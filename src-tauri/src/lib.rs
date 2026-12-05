@@ -130,21 +130,32 @@ fn spawn_background(app: tauri::AppHandle) {
                 Err(e) => eprintln!("rebased: skipping repo {}: {e}", repo.root),
             }
         }
-        {
+        let merged = {
             let mut repos = state.open_repos.write().expect("open repos lock");
             let mut active = state.active_repo.write().expect("active repo lock");
-            *active = summaries
-                .first()
-                .and_then(|s| s["root"].as_str())
-                .map(str::to_string);
-            *repos = summaries.clone();
-        }
-        if !summaries.is_empty() {
+            // Preserve repositories opened by the user while startup probing was in flight.
+            for summary in summaries {
+                let root = summary["root"].as_str();
+                if let Some(r) = root {
+                    if !repos.iter().any(|existing| existing["root"].as_str() == Some(r)) {
+                        repos.push(summary);
+                    }
+                }
+            }
+            if active.is_none() {
+                *active = repos
+                    .first()
+                    .and_then(|s| s["root"].as_str())
+                    .map(str::to_string);
+            }
+            repos.clone()
+        };
+        if !merged.is_empty() {
             events::emit_event(
                 &restore_app,
                 "app",
                 "repos",
-                serde_json::to_value(&summaries).unwrap_or(Value::Null),
+                serde_json::to_value(&merged).unwrap_or(Value::Null),
             );
         }
     });

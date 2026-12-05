@@ -199,3 +199,16 @@ impl Store {
 
 - 本文件 v1 由 Wave 0 冻结。任何 worker 修改 §2–§5 即触发契约破坏，必须停止实现并向主脑申请契约修订（主脑评审通过后 bump v2 并广播）。
 - 附录扩充（新增方法、新增事件、DTO 新增可选字段）由对应 Wave 的 worker 在交付说明中申报，主脑合入时统一回填。
+
+---
+
+## 附录 A：Wave 1 实装冻结回填
+
+- **已冻结 DTO 精确命名**（以 `crates/rebased-types` & `web/src/types/generated.ts` 为单一真源）：
+  - 事件信封类型：`RpcEvent`（对应 §5.1 中的事件信封）。
+  - 提交选项类型：`CommitOptionsState`（对应 §5.1 中的提交选项）。
+  - 通知与进度：`Toast { id, level: 'info' | 'warn' | 'error', title, message?, durationMs? }`、`ProgressEvent { id, title, message?, fraction?, done }`。
+- **新增原生菜单事件**（`scope: "app"`，定向发往主窗口）：
+  - `menu:openSettings`（`data: null`）—— macOS App 菜单 Settings (`⌘,`)。
+  - `menu:toggleConsole`（`data: null`）—— macOS View 菜单 Toggle Git Console。
+  - `menu:closeTab`（`data: null`）—— macOS File 菜单 Close Tab (`⌘W`)。
