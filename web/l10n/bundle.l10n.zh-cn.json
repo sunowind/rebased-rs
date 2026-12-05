@@ -1358,5 +1358,7 @@
   "Light": "浅色",
   "Dark": "深色",
   "Console line limit": "控制台行数上限",
-  "Save": "保存"
+  "Save": "保存",
+  "Missing URL parameters: {0}": "缺少 URL 参数：{0}",
+  "File content is unavailable.": "文件内容不可用。"
 }
