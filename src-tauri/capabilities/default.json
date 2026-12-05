@@ -1,0 +1,15 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Default capability set for the main window and child (merge/diff) windows",
+  "windows": ["main", "merge", "diff"],
+  "permissions": [
+    "core:default",
+    "core:window:default",
+    "core:webview:default",
+    "core:event:default",
+    "dialog:default",
+    "clipboard-manager:default",
+    "opener:default"
+  ]
+}

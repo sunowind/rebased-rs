@@ -1,0 +1,16 @@
+{
+  "name": "rebased-rs",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "typecheck": "pnpm --dir web typecheck",
+    "gen-types": "bash scripts/gen-types.sh",
+    "l10n-check": "node scripts/l10n-check.mjs",
+    "test": "cargo test --workspace && pnpm --dir web test"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

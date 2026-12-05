@@ -1,0 +1,15 @@
+[package]
+name = "rebased-merge-wasm"
+description = "wasm-bindgen thin wrapper over rebased-merge, consumed synchronously by CodeMirror 6 StateField.update in web/src/merge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+rebased-merge.workspace = true
+wasm-bindgen.workspace = true
+serde.workspace = true
+serde_json.workspace = true

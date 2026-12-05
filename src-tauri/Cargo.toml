@@ -1,0 +1,23 @@
+[package]
+name = "rebased-rs"
+description = "Rebased-rs — macOS-first lightweight standalone Git desktop client (Tauri 2 shell)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+default-run = "rebased-rs"
+
+[lib]
+name = "rebased_rs_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[dependencies]
+rebased-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tauri.workspace = true
+tauri-plugin-clipboard-manager.workspace = true
+tauri-plugin-dialog.workspace = true
+tauri-plugin-opener.workspace = true

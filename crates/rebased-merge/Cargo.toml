@@ -1,0 +1,10 @@
+[package]
+name = "rebased-merge"
+description = "Pure Rust diff & 3-way merge algorithms (no IO, native + wasm32) — port of shared/intellijDiff.ts, shared/lineDiff.ts, shared/mergeResolve.ts, shared/mergeModel.ts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
