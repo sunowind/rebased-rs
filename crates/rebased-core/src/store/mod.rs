@@ -1,7 +1,19 @@
-//! SQLite persistence (rusqlite `bundled`) + shelf on-disk directory management.
-//! Schema v1: open repos, recent repos, favorites, changelists, commit
-//! draft/history, per-repo log/UI settings, KV store. Public surface: `open`,
-//! `list_open_repos`, `add_open_repo`, `remove_open_repo`, `list_recent_repos`,
-//! `get_kv`, `set_kv` — Wave 1, P0-B.
+//! SQLite persistence (rusqlite `bundled`) — Wave 1, P0-B.
 //!
-//! Submodules (`migrations`, `state`) land with P0-B.
+//! Schema v1 tables (see [`migrations`]): `schema_migrations`, `open_repos`,
+//! `recent_repos`, `kv_settings`, `favorites`, `changelists`,
+//! `commit_history`. The favorites / changelists / commit_history tables are
+//! created now and exercised by later waves.
+//!
+//! Public surface (docs/CONTRACTS.md §5.2): [`Store::open`],
+//! [`Store::open_in_memory`], [`Store::list_open_repos`],
+//! [`Store::add_open_repo`], [`Store::remove_open_repo`],
+//! [`Store::list_recent_repos`], [`Store::get_kv`], [`Store::set_kv`], plus
+//! the `AppSettings` convenience wrappers [`Store::get_settings`] /
+//! [`Store::save_settings`].
+
+mod migrations;
+mod state;
+
+pub use migrations::SCHEMA_VERSION;
+pub use state::{Store, DEFAULT_CONSOLE_LINE_LIMIT, SETTINGS_KV_KEY};

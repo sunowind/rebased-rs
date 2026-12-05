@@ -1,0 +1,653 @@
+/*
+ * Desktop workbench shell styles (Wave 1 P0-D). Palette and shared controls come from
+ * web/src/lib/base.css (IntelliJ New UI, body.ij-dark / body.ij-light).
+ */
+
+.shell-root {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+/* ---------- Top toolbar (macOS overlay title bar, 38px) ---------- */
+.top-toolbar {
+  height: 38px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 4px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+}
+
+.titlebar-safe {
+  width: 76px;
+  height: 100%;
+  flex: none;
+}
+
+.top-toolbar .drag-fill {
+  flex: 1;
+  height: 100%;
+}
+
+.repo-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.repo-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 24px;
+  padding: 0 2px 0 8px;
+  border-radius: 4px;
+  color: var(--fg);
+  cursor: pointer;
+  max-width: 200px;
+}
+
+.repo-tab:hover {
+  background: var(--bg-action-hover);
+}
+
+.repo-tab.active {
+  background: var(--bg-hover);
+  box-shadow: inset 0 0 0 1px var(--border-control);
+}
+
+.repo-tab .name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.repo-tab .close {
+  width: 18px;
+  height: 18px;
+  border-radius: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  color: var(--fg-secondary);
+  padding: 0;
+}
+
+.repo-tab .close:hover {
+  background: var(--bg-action-pressed);
+  color: var(--fg);
+}
+
+.branch-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1px solid var(--border-control);
+  background: var(--bg-input);
+  color: var(--fg);
+  cursor: pointer;
+  font: inherit;
+  max-width: 280px;
+  flex: none;
+}
+
+.branch-pill:hover {
+  border-color: var(--focus);
+}
+
+.branch-pill .name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.branch-pill .ahead-behind {
+  color: var(--fg-secondary);
+  font-size: 12px;
+  display: inline-flex;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+/* ---------- Preview banner (browser, no Tauri) ---------- */
+.preview-banner {
+  flex: none;
+  padding: 6px 12px;
+  background: var(--bg-banner-warning);
+  border-bottom: 1px solid var(--border);
+}
+
+/* ---------- Body: sidebar + main area ---------- */
+.shell-body {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+
+.shell-sidebar {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.side-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 6px 0;
+  flex: none;
+}
+
+.side-tab {
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--fg-secondary);
+  cursor: pointer;
+  border: none;
+  background: transparent;
+  font: inherit;
+  white-space: nowrap;
+}
+
+.side-tab:hover {
+  background: var(--bg-action-hover);
+  color: var(--fg);
+}
+
+.side-tab.active {
+  background: var(--bg-hover);
+  color: var(--fg);
+  box-shadow: inset 0 0 0 1px var(--border-control);
+}
+
+.side-content {
+  flex: 1;
+  overflow: auto;
+  min-height: 0;
+}
+
+.shell-side-resizer {
+  flex: none;
+  width: 1px;
+  background: var(--border);
+  cursor: col-resize;
+  position: relative;
+}
+
+.shell-side-resizer::after,
+.shell-console-resizer::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+}
+
+.shell-main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.main-repo-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.main-repo-header .repo-name {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.main-repo-header .repo-root {
+  margin-top: 2px;
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.repo-meta {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  color: var(--fg-secondary);
+  white-space: nowrap;
+}
+
+.repo-meta .item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.repo-meta .label {
+  color: var(--fg-info);
+}
+
+/* Wave 2 <LogTabView> mount point placeholder */
+.log-mount {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--fg-secondary);
+  margin: 14px;
+  border: 1px dashed var(--border-control);
+  border-radius: 8px;
+  min-height: 0;
+}
+
+/* ---------- Git Console ---------- */
+.shell-console-resizer {
+  flex: none;
+  height: 1px;
+  background: var(--border);
+  cursor: row-resize;
+  position: relative;
+}
+
+.shell-console {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 120px;
+  background: var(--bg);
+}
+
+.git-console {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.console-header {
+  flex: none;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 4px 0 10px;
+  border-bottom: 1px solid var(--border);
+  color: var(--fg-secondary);
+}
+
+.console-header .title {
+  font-size: 12px;
+  margin-left: 4px;
+}
+
+.console-header .spacer {
+  flex: 1;
+}
+
+.console-body {
+  flex: 1;
+  overflow: auto;
+  min-height: 0;
+  padding: 4px 0;
+  font-family: 'JetBrains Mono', 'SF Mono', Menlo, monospace;
+  font-size: 12px;
+}
+
+.console-line {
+  display: flex;
+  gap: 10px;
+  padding: 1px 10px;
+  line-height: 16px;
+}
+
+.console-line .console-time {
+  color: var(--fg-disabled);
+  flex: none;
+}
+
+.console-line .console-text {
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.console-line.k-cmd .console-text {
+  color: var(--fg-strong);
+}
+
+.console-line.k-out .console-text {
+  color: var(--fg);
+}
+
+.console-line.k-err .console-text {
+  color: var(--fg-error);
+}
+
+.console-line.k-done .console-text {
+  color: var(--fg-secondary);
+}
+
+.console-line .console-exit {
+  color: var(--fg-info);
+  flex: none;
+}
+
+/* ---------- Welcome view ---------- */
+.welcome {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 80px;
+  padding: 40px;
+  overflow: auto;
+  min-height: 0;
+}
+
+.welcome-hero {
+  width: 360px;
+  flex: none;
+}
+
+.welcome-logo {
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+}
+
+.welcome-subtitle {
+  color: var(--fg-secondary);
+  margin: 6px 0 24px;
+}
+
+.welcome-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.welcome-action {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--border-control);
+  border-radius: 8px;
+  background: var(--bg-input);
+  color: var(--fg);
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+
+.welcome-action:hover {
+  background: var(--bg-action-hover);
+  border-color: var(--focus);
+}
+
+.welcome-recent {
+  width: 360px;
+  flex: none;
+}
+
+.welcome-recent-title {
+  color: var(--fg-secondary);
+  font-size: 12px;
+  margin-bottom: 8px;
+}
+
+.welcome-recent-item {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 8px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.welcome-recent-item:hover {
+  background: var(--bg-row-hover);
+}
+
+.welcome-recent-item .path {
+  margin-top: 2px;
+  color: var(--fg-secondary);
+  font-size: 12px;
+  word-break: break-all;
+}
+
+/* ---------- Modal host ---------- */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1500;
+  background: rgba(0, 0, 0, 0.35);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.modal-frame {
+  position: relative;
+  background: var(--bg-popup);
+  border: 1px solid var(--border-popup);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+  min-width: 420px;
+  max-width: calc(100vw - 60px);
+  max-height: calc(100vh - 60px);
+  display: flex;
+  flex-direction: column;
+  outline: none;
+}
+
+.modal-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 8px 8px 14px;
+  font-weight: 600;
+}
+
+.modal-header .spacer {
+  flex: 1;
+}
+
+.modal-close {
+  width: 24px;
+  height: 24px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  color: var(--fg-secondary);
+  cursor: pointer;
+  padding: 0;
+}
+
+.modal-close:hover {
+  background: var(--bg-action-hover);
+  color: var(--fg);
+}
+
+.modal-body {
+  padding: 2px 16px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow: auto;
+}
+
+.modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--border);
+}
+
+.form-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 28px;
+}
+
+.form-row > label {
+  width: 150px;
+  color: var(--fg-secondary);
+  flex: none;
+}
+
+.form-row .text-field {
+  flex: 1;
+}
+
+.form-row .text-field.narrow {
+  flex: none;
+  width: 90px;
+}
+
+.form-controls {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+/* ---------- Toasts ---------- */
+.toast-host {
+  position: fixed;
+  right: 12px;
+  bottom: 12px;
+  z-index: 2000;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 360px;
+}
+
+.toast {
+  display: flex;
+  gap: 10px;
+  padding: 10px 12px;
+  background: var(--bg-popup);
+  border: 1px solid var(--border-popup);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+  animation: toast-in 0.18s ease-out;
+}
+
+.toast .icon {
+  margin-top: 1px;
+}
+
+.toast.info {
+  border-left: 3px solid var(--fg-link);
+}
+
+.toast.success {
+  border-left: 3px solid var(--fg-success);
+}
+
+.toast.warning {
+  border-left: 3px solid var(--fg-warning);
+}
+
+.toast.error {
+  border-left: 3px solid var(--fg-error);
+}
+
+.toast.progress {
+  border-left: 3px solid var(--accent);
+}
+
+.toast .toast-body {
+  min-width: 0;
+}
+
+.toast .toast-title {
+  font-weight: 600;
+}
+
+.toast .toast-message {
+  color: var(--fg-secondary);
+  margin-top: 2px;
+  word-break: break-word;
+}
+
+.toast-bar {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--bg-hover);
+  margin-top: 8px;
+  overflow: hidden;
+}
+
+.toast-bar .fill {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 2px;
+  transition: width 0.2s;
+}
+
+.toast-bar.indeterminate::after {
+  content: '';
+  display: block;
+  height: 100%;
+  width: 30%;
+  background: var(--accent);
+  border-radius: 2px;
+  animation: toast-bar-slide 1.2s infinite linear;
+}
+
+@keyframes toast-bar-slide {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(340%);
+  }
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* ---------- Cursors (shell-specific clickable elements) ---------- */
+.repo-tab,
+.repo-tab .close,
+.branch-pill,
+.side-tab,
+.welcome-action,
+.welcome-recent-item,
+.modal-close {
+  cursor: pointer;
+}

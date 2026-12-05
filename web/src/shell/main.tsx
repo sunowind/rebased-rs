@@ -1,13 +1,7 @@
-import { render } from "preact";
+// Entry point of the desktop workbench shell (Wave 1 P0-D).
+import { render } from 'preact';
+import '../lib/base.css';
+import './shell.css';
+import { App } from './App';
 
-// Wave 1 (P0-D) replaces this placeholder with the real desktop workbench
-// shell: Overlay title toolbar, multi-repo tabs, Branches Popup, Git Console,
-// ModalHost. Wire contract is frozen in docs/CONTRACTS.md.
-function App() {
-  return <div class="shell-placeholder">Rebased — shell placeholder (Wave 1, P0-D)</div>;
-}
-
-const root = document.getElementById("app");
-if (root) {
-  render(<App />, root);
-}
+render(<App />, document.getElementById('app')!);
