@@ -1,0 +1,31 @@
+# Rust / Cargo
+/target
+**/*.rs.bk
+Cargo.lock.bak
+
+# WASM build artifacts
+/web/src/wasm/pkg
+/crates/rebased-merge-wasm/pkg
+
+# Node / Web / Vite
+node_modules/
+/web/dist
+/web/.vite
+*.tsbuildinfo
+
+# Tauri
+/src-tauri/target
+/src-tauri/gen/schemas
+
+# macOS
+.DS_Store
+*.dmg
+*.app
+
+# Local env / logs / IDE
+.env
+.env.*
+*.log
+.idea/
+.vscode/
+!.vscode/extensions.json
