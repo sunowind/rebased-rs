@@ -77,10 +77,36 @@ export function App() {
     pushToast({ id: uid(), level: 'error', title: t('Error'), message: e instanceof Error ? e.message : String(e) });
   };
 
+  const activeRootRef = useRef(activeRoot);
+  activeRootRef.current = activeRoot;
+
   // ---------------------------------------------------------------- Bootstrap + events
 
   useEffect(() => {
     const offs: (() => void)[] = [];
+    offs.push(
+      on('menu:openSettings', () => {
+        setModals(m =>
+          m.some(x => x.key === 'settings')
+            ? m
+            : [...m, { key: 'settings', render: close => <SettingsModal settings={settingsRef.current} onSave={saveSettings} close={close} /> }],
+        );
+      }),
+    );
+    offs.push(
+      on('menu:toggleConsole', () => {
+        setConsoleVisible(v => {
+          persist('shell.consoleVisible', !v);
+          return !v;
+        });
+      }),
+    );
+    offs.push(
+      on('menu:closeTab', () => {
+        const root = activeRootRef.current;
+        if (root) send('closeRepo', { root });
+      }),
+    );
     offs.push(
       on<RepoSummary[]>('repos', list => {
         setRepos(list);
