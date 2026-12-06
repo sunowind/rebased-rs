@@ -595,6 +595,33 @@ signOff: boolean,
 extraMoveCommit: boolean, };
 
 /**
+ * Git identity / signing configuration in effect for the Commit tool window
+ * (the values of `user.name`, `user.email`, `commit.gpgsign`,
+ * `user.signingkey` and `gpg.format` of the first repository).
+ */
+export type CommitIdentity = { 
+/**
+ * `user.name` (empty when unconfigured).
+ */
+name: string, 
+/**
+ * `user.email` (empty when unconfigured).
+ */
+email: string, 
+/**
+ * `commit.gpgsign`.
+ */
+signingEnabled: boolean, 
+/**
+ * `user.signingkey`.
+ */
+signingKey?: string, 
+/**
+ * `gpg.format`: `"openpgp"` / `"ssh"` / `"x509"`.
+ */
+gpgFormat?: string, };
+
+/**
  * What a double click on a file does.
  */
 export type DoubleClickAction = "diff" | "source";

@@ -85,6 +85,10 @@ pub async fn dispatch(
             let author = state.commit.lock().await.default_author().await?;
             Value::String(author)
         }
+        "identity" => {
+            let identity = state.commit.lock().await.identity().await?;
+            to_json(&identity)?
+        }
         "setOptions" => {
             set_options(state, &params).await?;
             Value::Null
@@ -273,6 +277,7 @@ fn is_mutating(method: &str) -> bool {
             | "amendMessage"
             | "amendCandidates"
             | "defaultAuthor"
+            | "identity"
             | "stashFiles"
             | "shelfDiff"
             | "shelfCompareWithLocal"
@@ -360,16 +365,22 @@ async fn commit(_app: &AppHandle, state: &AppState, params: &Value) -> Result<Va
     let amend_hash = str_field(params, "amendHash");
     let keys = str_list_field(params, "keys");
     let push = bool_field(params, "push");
+    // "Skip Hooks & Retry (--no-verify)" after a hook failure.
+    let no_verify = bool_field(params, "noVerify");
     let outcome = {
         let mut commit = state.commit.lock().await;
         commit
-            .commit(&message, amend, amend_hash.as_deref(), &keys)
+            .commit_with_options(&message, amend, amend_hash.as_deref(), &keys, false, no_verify)
             .await?
     };
     if outcome.ok && push {
         push_current_branches(state).await?;
     }
-    Ok(json!({ "ok": outcome.ok, "error": outcome.error }))
+    Ok(json!({
+        "ok": outcome.ok,
+        "error": outcome.error,
+        "hookFailed": outcome.hook_failed
+    }))
 }
 
 /// `Commit and Push`: pushes the current branch of every repository that has
@@ -1333,6 +1344,32 @@ mod tests {
         assert!(!is_mutating("ready"));
         assert!(!is_mutating("stashFiles"));
         assert!(!is_mutating("showDiff"));
+        // `identity` only reads the git config: no state broadcast.
+        assert!(!is_mutating("identity"));
+    }
+
+    /// `commit.identity` answers the camelCase wire shape used by the web view.
+    #[tokio::test]
+    async fn identity_method_returns_the_camel_case_payload() {
+        let dir = crate::handlers::test_support::init_repo("commit-identity");
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        for (key, value) in [
+            ("commit.gpgsign", "true"),
+            ("gpg.format", "ssh"),
+            ("user.signingkey", "KEY123"),
+        ] {
+            crate::handlers::test_support::git(&dir, &["config", key, value]);
+        }
+        let state = test_state();
+        crate::handlers::app::open_repo(&state, &root).await.unwrap();
+
+        let identity = state.commit.lock().await.identity().await.unwrap();
+        let value = to_json(&identity).unwrap();
+        assert_eq!(value["name"], "Test");
+        assert_eq!(value["email"], "test@example.com");
+        assert_eq!(value["signingEnabled"], true);
+        assert_eq!(value["signingKey"], "KEY123");
+        assert_eq!(value["gpgFormat"], "ssh");
     }
 
     #[test]

@@ -1380,5 +1380,15 @@
   "Subject": "主题",
   "Commits": "提交",
   "Signature": "签名",
-  "{0} more…": "另有 {0} 项…"
+  "{0} more…": "另有 {0} 项…",
+  "Git identity not configured": "未配置 Git 身份",
+  "Author of the next commit (user.name / user.email)": "下一次提交的作者（user.name / user.email）",
+  "The Author option overrides the configured Git identity ({0} <{1}>)": "“作者”选项会覆盖已配置的 Git 身份（{0} <{1}>）",
+  "override": "覆盖",
+  "Unsigned": "未签名",
+  "Commit signing is off (commit.gpgsign) — the commit will be unsigned": "提交签名已关闭（commit.gpgsign），本次提交不会签名",
+  "Commits are signed with {0}": "提交使用 {0} 签名",
+  "Commits are signed with {0} (key …{1})": "提交使用 {0} 签名（密钥 …{1}）",
+  "Skip Hooks & Retry (--no-verify)": "跳过钩子并重试（--no-verify）",
+  "Retry the commit without running Git hooks (--no-verify)": "不运行 Git 钩子直接重试提交（--no-verify）"
 }

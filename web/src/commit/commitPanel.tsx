@@ -11,7 +11,7 @@ import { formatHint, shortcutKey } from '../lib/keys';
 import { t } from '../lib/l10n';
 import { anchorBelow, MenuEntry, showMenu, showPopup } from '../lib/menu';
 import type { ScopedRpc } from '../lib/rpc';
-import type { CommitOptionsState, CommitViewState } from '../types/generated';
+import type { CommitIdentity, CommitOptionsState, CommitViewState } from '../types/generated';
 
 interface AmendCandidate {
   hash: string;
@@ -53,6 +53,13 @@ export function CommitPanel({ rpc, state, included, commitTrigger, focusToken, d
   const [amendTarget, setAmendTarget] = useState<AmendCandidate | undefined>();
   const [error, setError] = useState<string | undefined>();
   const [busy, setBusy] = useState(false);
+  // The last commit was rejected by a Git hook: offer "Skip Hooks & Retry (--no-verify)".
+  const [hookFailed, setHookFailed] = useState(false);
+  // Which button (Commit / Commit and Push) the retry has to repeat.
+  const lastPush = useRef(false);
+  // Identity / signing configuration of the open repositories (shown above the editor).
+  const [identity, setIdentity] = useState<CommitIdentity>();
+  const repoKey = state.repos.map(r => r.root).join('\n');
   // Guards against a second commit before `busy` re-renders (e.g. a shell shortcut handled here too).
   const committing = useRef(false);
   const draftBeforeAmend = useRef('');
@@ -62,10 +69,21 @@ export function CommitPanel({ rpc, state, included, commitTrigger, focusToken, d
   const updateMessage = (m: string) => {
     setMessage(m);
     setError(undefined);
+    setHookFailed(false);
     rpc.persist('message', m);
     clearTimeout(saveTimer.current);
     saveTimer.current = window.setTimeout(() => rpc.send('saveDraft', { message: m }), 500);
   };
+
+  // The effective `user.name <email>` / signing configuration comes from the backend (first repository) and is
+  // refreshed whenever the set of open repositories changes.
+  useEffect(() => {
+    let cancelled = false;
+    rpc.call<CommitIdentity>('identity')
+      .then(i => { if (!cancelled) setIdentity(i); })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [repoKey]);
 
   useEffect(() => {
     if (commitTrigger) textRef.current?.focus();
@@ -91,18 +109,29 @@ export function CommitPanel({ rpc, state, included, commitTrigger, focusToken, d
     }
   };
 
-  const doCommit = async (push: boolean) => {
+  const doCommit = async (push: boolean, noVerify = false) => {
     if (committing.current) return;
     committing.current = true;
+    lastPush.current = push;
     setBusy(true);
     try {
-      const r = await rpc.call<{ ok: boolean; error?: string }>('commit', { message, amend, amendHash: amendTarget?.hash, push, keys: [...included] });
+      const r = await rpc.call<{ ok: boolean; error?: string; hookFailed?: boolean }>('commit', {
+        message,
+        amend,
+        amendHash: amendTarget?.hash,
+        push,
+        noVerify,
+        keys: [...included],
+      });
       if (r.ok) {
         setAmend(false);
         setAmendTarget(undefined);
         draftBeforeAmend.current = '';
         updateMessage('');
-      } else if (r.error) setError(r.error);
+      } else {
+        setHookFailed(Boolean(r.hookFailed));
+        if (r.error) setError(r.error);
+      }
     } catch {
       // Error notification is shown by the host.
     } finally {
@@ -183,6 +212,26 @@ export function CommitPanel({ rpc, state, included, commitTrigger, focusToken, d
   const emptyRepo = state.repos.length > 0 && state.repos.every(r => !r.headHash);
   const amendDisabled = emptyRepo || merging;
 
+  // Changing the commit options invalidates the previous "Skip Hooks & Retry" offer.
+  useEffect(() => {
+    setHookFailed(false);
+  }, [state.options.author, state.options.signOff, state.options.extraMoveCommit]);
+
+  // Effective identity of the next commit: the Author option wins over the configured `user.name`. A missing
+  // `user.name` / `user.email` is warned about here instead of failing the commit.
+  const authorOverride = state.options.author.trim();
+  const configuredName = [identity?.name, identity?.email ? `<${identity.email}>` : ''].filter(Boolean).join(' ').trim();
+  const authorConfigured = Boolean(authorOverride || configuredName);
+  const authorLabel = authorOverride || configuredName || t('Git identity not configured');
+  // `gpg.format` (`openpgp` / `ssh` / `x509`) — the tooltip names the format and the tail of the signing key.
+  const signingFormat = identity?.gpgFormat === 'ssh' ? 'SSH' : identity?.gpgFormat === 'x509' ? 'X.509' : 'GPG';
+  const signingKeyTail = identity?.signingKey ? identity.signingKey.slice(-8) : '';
+  const signingTip = !identity?.signingEnabled
+    ? t('Commit signing is off (commit.gpgsign) — the commit will be unsigned')
+    : signingKeyTail
+      ? t('Commits are signed with {0} (key …{1})', signingFormat, signingKeyTail)
+      : t('Commits are signed with {0}', signingFormat);
+
   return (
     <div class="commit-panel" onKeyDown={onKeyDown}>
       <div class="amend-row">
@@ -200,6 +249,20 @@ export function CommitPanel({ rpc, state, included, commitTrigger, focusToken, d
         </button>
         <ActionButton icon="general/history" tip={t('Commit Message History')} shortcut="Alt+H" onClick={e => showHistory(e.currentTarget as Element)} />
       </div>
+      {state.repos.length > 0 && (
+        <div class="identity-row">
+          <span
+            class={`identity-author ${authorConfigured ? '' : 'identity-unknown'}`}
+            data-tip={authorOverride ? t('The Author option overrides the configured Git identity ({0} <{1}>)', identity?.name ?? '', identity?.email ?? '') : t('Author of the next commit (user.name / user.email)')}
+          >
+            {authorLabel}
+          </span>
+          {authorOverride && <span class="identity-override">{t('override')}</span>}
+          <span class={`identity-sign ${identity?.signingEnabled ? 'on' : 'off'}`} data-tip={signingTip}>
+            {identity?.signingEnabled ? t('Signed') : t('Unsigned')}
+          </span>
+        </div>
+      )}
       <div class="message-box">
         <textarea
           ref={textRef}
@@ -214,7 +277,16 @@ export function CommitPanel({ rpc, state, included, commitTrigger, focusToken, d
       </div>
       {error && (
         <div class="message-error" role="alert">
-          {error}
+          <div class="message-error-text">{error}</div>
+          {hookFailed && (
+            <Button
+              onClick={() => void doCommit(lastPush.current, true)}
+              disabled={busy}
+              tip={t('Retry the commit without running Git hooks (--no-verify)')}
+            >
+              <span class="btn-label">{t('Skip Hooks & Retry (--no-verify)')}</span>
+            </Button>
+          )}
         </div>
       )}
       <div class="commit-buttons">

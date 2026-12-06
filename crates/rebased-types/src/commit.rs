@@ -43,6 +43,29 @@ pub struct CommitOptionsState {
     pub extra_move_commit: bool,
 }
 
+/// Git identity / signing configuration in effect for the Commit tool window
+/// (the values of `user.name`, `user.email`, `commit.gpgsign`,
+/// `user.signingkey` and `gpg.format` of the first repository).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct CommitIdentity {
+    /// `user.name` (empty when unconfigured).
+    pub name: String,
+    /// `user.email` (empty when unconfigured).
+    pub email: String,
+    /// `commit.gpgsign`.
+    pub signing_enabled: bool,
+    /// `user.signingkey`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub signing_key: Option<String>,
+    /// `gpg.format`: `"openpgp"` / `"ssh"` / `"x509"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub gpg_format: Option<String>,
+}
+
 /// What a double click on a file does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]

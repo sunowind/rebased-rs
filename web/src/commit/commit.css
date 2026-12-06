@@ -157,6 +157,50 @@
   height: 14px;
   flex: none;
 }
+/* Effective commit identity + signing state: one compact line above the editor, so the textarea keeps its space. */
+.identity-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 16px;
+  min-width: 0;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--fg-secondary);
+}
+.identity-author {
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.identity-author.identity-unknown {
+  color: var(--fg-error);
+}
+.identity-override {
+  flex: none;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--fg-link);
+}
+.identity-sign {
+  flex: none;
+  margin-left: auto;
+  padding: 0 6px;
+  border-radius: 8px;
+  font-size: 10px;
+  line-height: 14px;
+  white-space: nowrap;
+}
+.identity-sign.on {
+  color: var(--fg-link);
+  background: var(--bg-tag);
+}
+.identity-sign.off {
+  color: var(--fg-disabled);
+}
 .message-box {
   flex: 1;
   min-height: 40px;
@@ -182,6 +226,24 @@
 .message-error {
   color: var(--fg-error);
   font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+}
+/* Hook / git output keeps its line breaks, is capped so it never pushes the buttons out of the panel, and can
+   be selected for a copy into a terminal. */
+.message-error-text {
+  max-height: 120px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+  -webkit-user-select: text;
+  min-width: 0;
+  max-width: 100%;
 }
 .commit-buttons {
   display: flex;

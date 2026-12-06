@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rebased_types::{
-    Change, ChangeStatus, CommitOptionsState, CommitRepoInfo, CommitViewState, CommitViewSettings,
-    DoubleClickAction, OngoingOperation, ShelfInfo, StashInfo,
+    Change, ChangeStatus, CommitIdentity, CommitOptionsState, CommitRepoInfo, CommitViewState,
+    CommitViewSettings, DoubleClickAction, OngoingOperation, ShelfInfo, StashInfo,
 };
 use serde_json::Value;
 
@@ -41,6 +41,8 @@ const HISTORY_LIMIT: usize = 25;
 pub struct CommitOutcome {
     pub ok: bool,
     pub error: Option<String>,
+    /// The commit was rejected by a Git hook (`--no-verify` would skip it).
+    pub hook_failed: bool,
 }
 
 impl CommitOutcome {
@@ -48,8 +50,17 @@ impl CommitOutcome {
         CommitOutcome {
             ok: false,
             error: Some(message.into()),
+            hook_failed: false,
         }
     }
+}
+
+/// Whether a `git config` boolean is true (`true` / `yes` / `on` / `1`).
+pub fn config_bool(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "true" | "yes" | "on" | "1"
+    )
 }
 
 /// Result of `unshelve_all`.
@@ -425,6 +436,22 @@ impl CommitService {
         keys: &[String],
         allow_conflicts: bool,
     ) -> Result<CommitOutcome, CoreError> {
+        self.commit_with_options(message, amend, amend_hash, keys, allow_conflicts, false)
+            .await
+    }
+
+    /// `commit` with an explicit conflicts policy and hook policy:
+    /// `no_verify` runs the commit with `--no-verify` (the "Skip Hooks & Retry"
+    /// action after a hook failure).
+    pub async fn commit_with_options(
+        &mut self,
+        message: &str,
+        amend: bool,
+        amend_hash: Option<&str>,
+        keys: &[String],
+        allow_conflicts: bool,
+        no_verify: bool,
+    ) -> Result<CommitOutcome, CoreError> {
         let message = message.trim_end();
         // A fresh status snapshot is the basis of the whole operation.
         self.refresh().await?;
@@ -458,7 +485,7 @@ impl CommitService {
             author: (!options.author.is_empty()).then(|| options.author.clone()),
             sign_off: options.sign_off,
             gpg_sign: false,
-            run_hooks: true,
+            run_hooks: !no_verify,
             extra_move_commit: options.extra_move_commit,
         };
         let mut groups = group_by_root(&included);
@@ -469,6 +496,7 @@ impl CommitService {
                 groups.push((repo.root().to_string_lossy().into_owned(), Vec::new()));
             }
         }
+        let run_hooks = opts.run_hooks;
         for (root, list) in groups {
             let Some(repo) = self.manager.get(&root) else {
                 continue;
@@ -503,7 +531,15 @@ impl CommitService {
                 })
                 .await;
             if let Err(e) = result {
-                return Ok(CommitOutcome::err(e.to_string()));
+                let message = e.to_string();
+                // Only a real hook run can produce a hook failure.
+                let hook_failed =
+                    run_hooks && git_ops::is_hook_failure(Path::new(&root), &message);
+                return Ok(CommitOutcome {
+                    ok: false,
+                    error: Some(message),
+                    hook_failed,
+                });
             }
         }
         self.remember_message(message)?;
@@ -511,6 +547,36 @@ impl CommitService {
         Ok(CommitOutcome {
             ok: true,
             error: None,
+            hook_failed: false,
+        })
+    }
+
+    /// `identity` — the `user.name <email>` and signing configuration of the
+    /// first repository (the values the next commit will use).
+    pub async fn identity(&self) -> Result<CommitIdentity, CoreError> {
+        let repos = self.manager.repositories();
+        let Some(repo) = repos.first() else {
+            return Ok(CommitIdentity {
+                name: String::new(),
+                email: String::new(),
+                signing_enabled: false,
+                signing_key: None,
+                gpg_format: None,
+            });
+        };
+        let name = repo.get_config("user.name").await?.unwrap_or_default();
+        let email = repo.get_config("user.email").await?.unwrap_or_default();
+        let signing_enabled = repo
+            .get_config("commit.gpgsign")
+            .await?
+            .is_some_and(|value| config_bool(&value));
+        let non_empty = |value: Option<String>| value.filter(|v| !v.is_empty());
+        Ok(CommitIdentity {
+            name,
+            email,
+            signing_enabled,
+            signing_key: non_empty(repo.get_config("user.signingkey").await?),
+            gpg_format: non_empty(repo.get_config("gpg.format").await?),
         })
     }
 
@@ -1560,5 +1626,114 @@ mod tests {
         let state = service.build_state().await.unwrap();
         assert!(state.unversioned.iter().any(|c| c.path == "a.txt"));
         assert!(dir.path().join("a.txt").exists());
+    }
+
+    /// `git config` booleans: the accepted true spellings only.
+    #[test]
+    fn git_config_booleans_are_parsed() {
+        for value in ["true", "TRUE", "yes", "on", "1", " true "] {
+            assert!(config_bool(value), "{value} is true");
+        }
+        for value in ["false", "no", "off", "0", "", "maybe"] {
+            assert!(!config_bool(value), "{value} is false");
+        }
+    }
+
+    /// `identity` reports the values the next commit will use, including the
+    /// signing configuration.
+    #[tokio::test]
+    async fn identity_reads_the_git_configuration() {
+        let dir = TempDir::new("svc-identity");
+        let shelf_dir = TempDir::new("svc-identity-shelf");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        let service = service_with_repo(&exec, dir.path(), shelf_dir.path()).await;
+
+        // init_repo configures user.name / user.email and disables gpgsign.
+        let identity = service.identity().await.unwrap();
+        assert_eq!(identity.name, "Test");
+        assert_eq!(identity.email, "test@example.com");
+        assert!(!identity.signing_enabled);
+        assert_eq!(identity.signing_key, None);
+        assert_eq!(identity.gpg_format, None);
+
+        for (key, value) in [
+            ("commit.gpgsign", "yes"),
+            ("user.signingkey", "ABCD1234"),
+            ("gpg.format", "ssh"),
+        ] {
+            exec.run(Some(dir.path()), &["config", key, value])
+                .await
+                .unwrap();
+        }
+        let identity = service.identity().await.unwrap();
+        assert!(identity.signing_enabled);
+        assert_eq!(identity.signing_key.as_deref(), Some("ABCD1234"));
+        assert_eq!(identity.gpg_format.as_deref(), Some("ssh"));
+
+        // An empty `user.name` is reported as-is (the UI warns about it).
+        exec.run(Some(dir.path()), &["config", "user.name", ""])
+            .await
+            .unwrap();
+        assert_eq!(service.identity().await.unwrap().name, "");
+    }
+
+    /// A failing `pre-commit` hook fails the commit with `hook_failed`, and
+    /// `no_verify: true` skips it ("Skip Hooks & Retry").
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn failing_pre_commit_hook_is_reported_and_no_verify_retries() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new("svc-hook");
+        let shelf_dir = TempDir::new("svc-hook-shelf");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+        commit_all(&exec, dir.path(), "init").await;
+
+        let hooks = dir.path().join(".git/hooks");
+        fs::create_dir_all(&hooks).unwrap();
+        let hook = hooks.join("pre-commit");
+        fs::write(&hook, "#!/bin/sh\necho 'blocked by pre-commit' >&2\nexit 1\n").unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut service = service_with_repo(&exec, dir.path(), shelf_dir.path()).await;
+        fs::write(dir.path().join("a.txt"), "a2\n").unwrap();
+        service.refresh().await.unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        let key = change_key(&root, "a.txt");
+
+        // Default: the hook rejects the commit.
+        let outcome = service
+            .commit_with_options("hooked", false, None, &[key.clone()], false, false)
+            .await
+            .unwrap();
+        assert!(!outcome.ok);
+        assert!(outcome.hook_failed, "{outcome:?}");
+        assert!(outcome.error.as_deref().unwrap_or("").contains("pre-commit"));
+        assert_eq!(out(&exec, dir.path(), &["log", "-1", "--format=%s"]).await, "init");
+
+        // A silent hook is still recognized (an executable hook is active).
+        fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+        let outcome = service
+            .commit_with_options("hooked", false, None, &[key.clone()], false, false)
+            .await
+            .unwrap();
+        assert!(!outcome.ok);
+        assert!(outcome.hook_failed, "{outcome:?}");
+        assert_eq!(out(&exec, dir.path(), &["log", "-1", "--format=%s"]).await, "init");
+
+        // "Skip Hooks & Retry (--no-verify)" commits.
+        let outcome = service
+            .commit_with_options("hooked", false, None, &[key], false, true)
+            .await
+            .unwrap();
+        assert!(outcome.ok, "{outcome:?}");
+        assert!(!outcome.hook_failed);
+        assert_eq!(
+            out(&exec, dir.path(), &["log", "-1", "--format=%s"]).await,
+            "hooked"
+        );
     }
 }

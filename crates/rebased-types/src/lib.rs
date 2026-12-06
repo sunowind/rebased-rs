@@ -27,8 +27,8 @@ pub use branches::{
     RefAddress,
 };
 pub use commit::{
-    ChangelistEntry, CommitOptionsState, CommitRepoInfo, CommitViewState, CommitViewSettings,
-    DoubleClickAction, ShelfFileInfo, ShelfInfo, StashInfo,
+    ChangelistEntry, CommitIdentity, CommitOptionsState, CommitRepoInfo, CommitViewState,
+    CommitViewSettings, DoubleClickAction, ShelfFileInfo, ShelfInfo, StashInfo,
 };
 pub use git::{
     Change, ChangeListInfo, ChangeStatus, Commit, CommitDetails, EdgeArrow, GraphEdge, GraphRow,
@@ -136,6 +136,7 @@ mod export {
                 vec![
                     decl::<commit::CommitRepoInfo>(),
                     decl::<commit::CommitOptionsState>(),
+                    decl::<commit::CommitIdentity>(),
                     decl::<commit::DoubleClickAction>(),
                     decl::<commit::CommitViewSettings>(),
                     decl::<commit::ShelfFileInfo>(),

@@ -7,6 +7,7 @@
 //! committed instead (a partial commit is impossible then).
 
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use rebased_types::{Change, ChangeStatus, OngoingOperation};
 use serde::Serialize;
@@ -685,6 +686,135 @@ fn parse_ls_blob(line: &str) -> Option<(String, String)> {
     Some((mode.to_string(), sha.to_string()))
 }
 
+// ---------------------------------------------------------------- hook failures
+
+/// Hook files Git runs before / around a commit.
+const HOOK_NAMES: &[&str] = &["pre-commit", "commit-msg", "prepare-commit-msg"];
+
+/// Lower-case fragments that name a hook (Git itself or a hook manager).
+const HOOK_HINTS: &[&str] = &[
+    "pre-commit",
+    "commit-msg",
+    "prepare-commit-msg",
+    "husky",
+    "lefthook",
+    "lint-staged",
+    "hook declined",
+    "hook failed",
+];
+
+/// Lower-case fragments of failures that come from Git itself — a hook is
+/// never the reason when one of these is present.
+const NON_HOOK_HINTS: &[&str] = &[
+    "nothing to commit",
+    "merge conflict",
+    "gpg failed",
+    "author identity unknown",
+    "unable to create",
+    "index.lock",
+];
+
+/// Whether a failed commit was rejected by a Git hook (`pre-commit`,
+/// `commit-msg`, `prepare-commit-msg` or a hook manager driving them).
+///
+/// The host shows a "Skip Hooks & Retry (--no-verify)" action only then, so
+/// the check is deliberately conservative: an explicit hook name in the
+/// error wins, known Git failures are excluded, and the remaining errors
+/// count as hook failures only when the repository really has an active
+/// executable hook.
+pub fn is_hook_failure(repo_root: &Path, error_text: &str) -> bool {
+    let text = error_text.to_lowercase();
+    if HOOK_HINTS.iter().any(|hint| text.contains(hint)) {
+        return true;
+    }
+    if NON_HOOK_HINTS.iter().any(|hint| text.contains(hint)) {
+        return false;
+    }
+    has_active_hooks(repo_root)
+}
+
+/// Whether one of the commit hooks exists and is executable.
+fn has_active_hooks(repo_root: &Path) -> bool {
+    let hooks_dir = match hooks_path_override(repo_root) {
+        Some(dir) => dir,
+        None => git_dir(repo_root).join("hooks"),
+    };
+    HOOK_NAMES
+        .iter()
+        .any(|name| is_executable(&hooks_dir.join(name)))
+}
+
+/// The Git directory of `repo_root` (`.git` is a file for worktrees / submodules).
+fn git_dir(repo_root: &Path) -> PathBuf {
+    let dot_git = repo_root.join(".git");
+    if dot_git.is_dir() {
+        return dot_git;
+    }
+    if let Ok(text) = std::fs::read_to_string(&dot_git) {
+        if let Some(rest) = text.trim().strip_prefix("gitdir:") {
+            let path = PathBuf::from(rest.trim());
+            return if path.is_absolute() {
+                path
+            } else {
+                repo_root.join(path)
+            };
+        }
+    }
+    dot_git
+}
+
+/// `core.hooksPath` of the repository config, resolved against the root.
+fn hooks_path_override(repo_root: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(git_dir(repo_root).join("config")).ok()?;
+    let mut in_core = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_core = line.to_lowercase().starts_with("[core");
+            continue;
+        }
+        if !in_core {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if !key.trim().eq_ignore_ascii_case("hookspath") {
+            continue;
+        }
+        let value = value.trim().trim_matches('"');
+        if value.is_empty() {
+            return None;
+        }
+        let path = PathBuf::from(value);
+        return Some(if path.is_absolute() {
+            path
+        } else {
+            repo_root.join(path)
+        });
+    }
+    None
+}
+
+/// Whether `path` is a non-empty executable file.
+fn is_executable(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() == 0 {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1223,5 +1353,69 @@ mod tests {
         o.author = Some("not an author".into());
         let err = commit_changes(&exec, &repo, &[], "msg", &o).await;
         assert!(matches!(err, Err(CoreError::Git(_))));
+    }
+
+    /// A hook named in the error is a hook failure, even without hooks on disk.
+    #[test]
+    fn hook_names_in_the_error_are_hook_failures() {
+        let dir = TempDir::new("hook-hints");
+        let root = dir.path();
+        assert!(is_hook_failure(root, "pre-commit hook declined the commit"));
+        assert!(is_hook_failure(root, ".git/hooks/commit-msg exited with 1"));
+        assert!(is_hook_failure(root, "PRE-COMMIT: lint failed"));
+        assert!(is_hook_failure(root, "husky - pre-push hook failed"));
+        assert!(is_hook_failure(root, "lefthook: exit status 1"));
+        assert!(is_hook_failure(root, "lint-staged finished with errors"));
+        assert!(is_hook_failure(
+            root,
+            "Prepare-Commit-Msg hook exited with 1"
+        ));
+    }
+
+    /// Failures of git itself are never blamed on a hook.
+    #[test]
+    fn git_failures_are_not_hook_failures() {
+        let dir = TempDir::new("hook-git-errors");
+        let root = dir.path();
+        assert!(!is_hook_failure(root, "Author identity unknown"));
+        assert!(!is_hook_failure(root, "fatal: gpg failed to sign the data"));
+        assert!(!is_hook_failure(root, "nothing to commit, working tree clean"));
+        assert!(!is_hook_failure(root, "unable to create '.git/index.lock'"));
+        // No hooks on disk and no hook name: not a hook failure.
+        assert!(!is_hook_failure(root, "git commit failed with exit code 1"));
+    }
+
+    /// An executable `pre-commit` hook (or a `core.hooksPath` one) makes a
+    /// silent failure a hook failure.
+    #[test]
+    fn active_hooks_turn_a_silent_failure_into_a_hook_failure() {
+        let dir = TempDir::new("hook-active");
+        let root = dir.path();
+        fs::create_dir_all(root.join(".git/hooks")).unwrap();
+        assert!(!is_hook_failure(root, "git commit failed with exit code 1"));
+
+        let hook = root.join(".git/hooks/pre-commit");
+        fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+        // Not executable yet: git ignores it.
+        assert!(!is_hook_failure(root, "git commit failed with exit code 1"));
+
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(is_hook_failure(root, "git commit failed with exit code 1"));
+        // Git's own errors stay non-hook even with the hook in place.
+        assert!(!is_hook_failure(root, "nothing to commit, working tree clean"));
+
+        // `core.hooksPath` points elsewhere: the repository hooks no longer run.
+        std::fs::write(
+            root.join(".git/config"),
+            "[core]\n\thooksPath = my-hooks\n",
+        )
+        .unwrap();
+        assert!(!is_hook_failure(root, "git commit failed with exit code 1"));
+        fs::create_dir_all(root.join("my-hooks")).unwrap();
+        let custom = root.join("my-hooks/commit-msg");
+        fs::write(&custom, "#!/bin/sh\nexit 1\n").unwrap();
+        fs::set_permissions(&custom, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(is_hook_failure(root, "git commit failed with exit code 1"));
     }
 }
