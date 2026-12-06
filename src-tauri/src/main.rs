@@ -26,7 +26,7 @@ fn main() {
                 }
             }
         }
-        Ok(Startup::Gui) => rebased_rs_lib::run(),
+        Ok(Startup::Gui { open_paths }) => rebased_rs_lib::run_with_paths(open_paths),
         Err(message) => {
             eprintln!("rebased: {message}");
             std::process::exit(1);

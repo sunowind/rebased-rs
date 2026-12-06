@@ -409,6 +409,14 @@ export function App() {
       }),
     );
     offs.push(
+      on<string>('activeRepo', root => {
+        if (!root) return;
+        setActiveRoot(root);
+        const id = MAIN_TAB(root);
+        if (tabsRef.current.some(x => x.id === id)) setActiveTabId(id);
+      }),
+    );
+    offs.push(
       on<ConsoleLineEvent>('console', line =>
         setConsoleLines(lines => {
           const next = [...lines, line];

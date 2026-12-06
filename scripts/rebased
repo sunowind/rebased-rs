@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# Terminal launcher for Rebased.app (similar to `code .`).
+#
+#   rebased                 open / focus Rebased.app
+#   rebased .               open the current directory's Git repository
+#   rebased <path> [...]    open one or more repository paths
+#   rebased --wait [paths]  keep attached to the terminal until exit
+
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage: rebased [OPTIONS] [PATH ...]
+
+Open one or more Git repositories in Rebased.app (similar to `code .`).
+
+Options:
+  -w, --wait     Wait for the launched process instead of returning immediately
+  -h, --help     Show this help message
+  -V, --version  Show version
+
+Environment:
+  REBASED_BIN    Override path to the rebased-rs executable
+EOF
+}
+
+script_dir="$(python3 -c 'import os,sys; print(os.path.dirname(os.path.realpath(sys.argv[1])))' "$0")"
+repo_root="$(cd "$script_dir/.." && pwd)"
+
+find_bin() {
+  local candidates=(
+    "${REBASED_BIN:-}"
+    "/Applications/Rebased.app/Contents/MacOS/rebased-rs"
+    "$HOME/Applications/Rebased.app/Contents/MacOS/rebased-rs"
+    "$repo_root/target/release/bundle/macos/Rebased.app/Contents/MacOS/rebased-rs"
+    "$repo_root/target/release/rebased-rs"
+  )
+  for c in "${candidates[@]}"; do
+    if [[ -n "$c" && -x "$c" ]]; then
+      printf '%s\n' "$c"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Interactive-rebase editor submode must run synchronously in the foreground.
+for arg in "$@"; do
+  if [[ "$arg" == "--rebase-editor" ]]; then
+    bin="$(find_bin)" || {
+      echo "rebased: Rebased.app binary not found. Build it first or set REBASED_BIN." >&2
+      exit 1
+    }
+    exec "$bin" "$@"
+  fi
+done
+
+wait_mode=0
+after_dd=0
+raw_paths=()
+
+for arg in "$@"; do
+  if [[ $after_dd -eq 0 ]]; then
+    case "$arg" in
+      -h|--help)
+        usage
+        exit 0
+        ;;
+      -V|--version)
+        echo "rebased 0.1.0"
+        exit 0
+        ;;
+      -w|--wait)
+        wait_mode=1
+        continue
+        ;;
+      --)
+        after_dd=1
+        continue
+        ;;
+      -*)
+        echo "rebased: unknown option: $arg (use --help)" >&2
+        exit 2
+        ;;
+    esac
+  fi
+  raw_paths+=("$arg")
+done
+
+bin="$(find_bin)" || {
+  echo "rebased: Rebased.app binary not found. Run 'pnpm dlx @tauri-apps/cli@2 build --bundles app' or install Rebased.app into /Applications." >&2
+  exit 1
+}
+
+resolved_args=()
+if [[ ${#raw_paths[@]} -gt 0 ]]; then
+  while IFS= read -r -d '' p; do
+    resolved_args+=("$p")
+  done < <(python3 -c '
+import os, sys
+for raw in sys.argv[1:]:
+    p = os.path.abspath(os.path.expanduser(raw))
+    sys.stdout.buffer.write(p.encode("utf-8") + b"\0")
+' "${raw_paths[@]}")
+fi
+
+if [[ $wait_mode -eq 1 ]]; then
+  if [[ ${#resolved_args[@]} -gt 0 ]]; then
+    exec "$bin" -- "${resolved_args[@]}"
+  else
+    exec "$bin"
+  fi
+else
+  if [[ ${#resolved_args[@]} -gt 0 ]]; then
+    nohup "$bin" -- "${resolved_args[@]}" >/dev/null 2>&1 &
+  else
+    nohup "$bin" >/dev/null 2>&1 &
+  fi
+  disown 2>/dev/null || true
+fi

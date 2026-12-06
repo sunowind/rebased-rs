@@ -135,23 +135,94 @@ impl AppState {
 }
 
 pub fn run() {
+    run_with_paths(Vec::new());
+}
+
+pub fn run_with_paths(initial_paths: Vec<PathBuf>) {
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+            focus_main_window(app);
+            if let Ok(cli::Startup::Gui { open_paths }) =
+                cli::parse_args_with_cwd(argv, Some(std::path::Path::new(&cwd)))
+            {
+                if !open_paths.is_empty() {
+                    let handle = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        open_cli_paths(handle, open_paths).await;
+                    });
+                }
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![rpc::rpc])
         .on_window_event(on_window_event)
         .on_menu_event(menu::on_menu_event)
-        .setup(|app| {
+        .setup(move |app| {
             let handle = app.handle().clone();
             let state = init_state(&handle)?;
             app.manage(state);
             app.set_menu(menu::build(&handle)?)?;
-            spawn_background(handle);
+            spawn_background(handle, initial_paths);
             Ok(())
         })
         .run(tauri::generate_context!())
         .expect("error while running Rebased-rs");
+}
+
+/// Brings the main workbench window to the front (used when a second `rebased .`
+/// invocation wakes the running instance).
+fn focus_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window(windows::MAIN_WINDOW) {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+/// Opens repositories requested via CLI (`rebased .`, `rebased /path`), makes
+/// the last opened one active, and pushes refreshed state to the webview.
+async fn open_cli_paths(app: tauri::AppHandle, paths: Vec<PathBuf>) {
+    let state = app.state::<AppState>();
+    let mut activated: Option<String> = None;
+
+    for path in paths {
+        let raw = path.to_string_lossy().into_owned();
+        match handlers::app::open_repo(&state, &raw).await {
+            Ok(summary) => {
+                if let Some(root) = summary.get("root").and_then(Value::as_str) {
+                    activated = Some(root.to_string());
+                }
+            }
+            Err(err) => {
+                eprintln!("rebased: cannot open CLI path {raw}: {}", err.message);
+                events::emit_event(
+                    &app,
+                    "app",
+                    "toast",
+                    serde_json::json!({
+                        "id": format!("cli-open-{raw}"),
+                        "level": "warn",
+                        "title": "Cannot Open Repository",
+                        "message": err.message,
+                        "durationMs": 5000,
+                    }),
+                );
+            }
+        }
+    }
+
+    if let Some(root) = activated {
+        handlers::app::broadcast_repos(&app, &state);
+        events::emit_event(&app, "app", "activeRepo", serde_json::json!(root));
+        let _ = handlers::commit::broadcast_state(&app, &state).await;
+        if let Ok(branches) = handlers::branches::build_state(&state).await {
+            if let Ok(value) = serde_json::to_value(&branches) {
+                events::emit_event(&app, "branches", "state", value);
+            }
+        }
+    }
 }
 
 /// Boots the backend state (data dir → store → login-shell env → services).
@@ -189,24 +260,24 @@ fn resolve_data_dir(app: &tauri::AppHandle) -> PathBuf {
 
 /// Background workers: repository restore, git console, repository changes
 /// and log-tab events.
-fn spawn_background(app: tauri::AppHandle) {
+fn spawn_background(app: tauri::AppHandle, initial_paths: Vec<PathBuf>) {
     // 1. Restore the previously open repositories through the manager so
-    //    their FSEvents watchers come up.
+    //    their FSEvents watchers come up, then open any paths supplied on CLI.
     let restore_app = app.clone();
     tauri::async_runtime::spawn(async move {
         let state = restore_app.state::<AppState>();
-        let roots = match state.store.list_open_repos() {
-            Ok(roots) => roots,
+        match state.store.list_open_repos() {
+            Ok(roots) => {
+                for repo in roots {
+                    match state.repos.open(std::path::Path::new(&repo.root)).await {
+                        Ok(Some(_)) => {}
+                        Ok(None) => eprintln!("rebased: skipping non-repository {}", repo.root),
+                        Err(e) => eprintln!("rebased: skipping repo {}: {e}", repo.root),
+                    }
+                }
+            }
             Err(e) => {
                 eprintln!("rebased: cannot list open repos at startup: {e}");
-                return;
-            }
-        };
-        for repo in roots {
-            match state.repos.open(std::path::Path::new(&repo.root)).await {
-                Ok(Some(_)) => {}
-                Ok(None) => eprintln!("rebased: skipping non-repository {}", repo.root),
-                Err(e) => eprintln!("rebased: skipping repo {}: {e}", repo.root),
             }
         }
         if state.active_root().is_none() {
@@ -219,6 +290,9 @@ fn spawn_background(app: tauri::AppHandle) {
             );
         }
         handlers::app::broadcast_repos(&restore_app, &state);
+        if !initial_paths.is_empty() {
+            open_cli_paths(restore_app, initial_paths).await;
+        }
     });
 
     // 2. Git console (docs/CONTRACTS.md §3 `app` / `console`).
