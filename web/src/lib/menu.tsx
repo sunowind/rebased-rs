@@ -89,7 +89,19 @@ export function showPopup(content: (close: () => void) => ComponentChildren, anc
 
 function PopupFrame({ anchor, close, children, class: cls }: { anchor: Anchor; close: () => void; children: ComponentChildren; class?: string }) {
   const ref = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => position(ref.current!, anchor), []);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const reposition = () => position(el, anchor);
+    reposition();
+    const ro = new ResizeObserver(reposition);
+    ro.observe(el);
+    window.addEventListener('resize', reposition);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', reposition);
+    };
+  }, [anchor]);
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
       if (!ref.current?.contains(e.target as Node) && !(e.target as Element).closest?.('.popup')) close();
@@ -101,19 +113,20 @@ function PopupFrame({ anchor, close, children, class: cls }: { anchor: Anchor; c
       }
     };
     const onBlur = () => close();
-    setTimeout(() => {
+    const timer = window.setTimeout(() => {
       document.addEventListener('mousedown', onDown, true);
       document.addEventListener('contextmenu', onDown, true);
     });
     document.addEventListener('keydown', onKey, true);
     window.addEventListener('blur', onBlur);
     return () => {
+      window.clearTimeout(timer);
       document.removeEventListener('mousedown', onDown, true);
       document.removeEventListener('contextmenu', onDown, true);
       document.removeEventListener('keydown', onKey, true);
       window.removeEventListener('blur', onBlur);
     };
-  }, []);
+  }, [close]);
   return (
     <div class={`popup ${cls ?? ''}`} ref={ref} tabIndex={-1}>
       {children}
@@ -137,15 +150,29 @@ function position(el: HTMLElement, a: Anchor) {
 }
 
 /** Shows a popup menu (context menu / action group popup). */
-export function showMenu(entries: MenuEntry[], anchor: Anchor, opts: { title?: string; searchable?: boolean; onClose?: () => void } = {}) {
-  return showPopup(close => <MenuList entries={entries} close={close} title={opts.title} searchable={opts.searchable} />, anchor, { onClose: opts.onClose });
+export function showMenu(entries: MenuEntry[], anchor: Anchor, opts: { title?: string; searchable?: boolean; onClose?: () => void; class?: string } = {}) {
+  return showPopup(close => <MenuList entries={entries} close={close} title={opts.title} searchable={opts.searchable} />, anchor, { onClose: opts.onClose, class: opts.class });
 }
 
 function isItem(e: MenuEntry): e is MenuItem {
   return !e.separator;
 }
 
-function MenuList({ entries, close, title, searchable, depth = 0 }: { entries: MenuEntry[]; close: () => void; title?: string; searchable?: boolean; depth?: number }) {
+function MenuList({
+  entries,
+  close,
+  closeSelf,
+  title,
+  searchable,
+  depth = 0,
+}: {
+  entries: MenuEntry[];
+  close: () => void;
+  closeSelf?: () => void;
+  title?: string;
+  searchable?: boolean;
+  depth?: number;
+}) {
   const [active, setActive] = useState(-1);
   const [filter, setFilter] = useState('');
   const [submenu, setSubmenu] = useState<{ index: number; row: DOMRect; parent: DOMRect } | null>(null);
@@ -195,21 +222,30 @@ function MenuList({ entries, close, title, searchable, depth = 0 }: { entries: M
       if (submenu) return;
       if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
         ev.preventDefault();
+        if (visible.length === 0) return;
         const dir = ev.key === 'ArrowDown' ? 1 : -1;
         let i = active;
+        let found = false;
         for (let n = 0; n < visible.length; n++) {
           i = (i + dir + visible.length) % visible.length;
-          if (selectable(i)) break;
+          if (selectable(i)) {
+            found = true;
+            break;
+          }
         }
-        setActive(i);
+        if (found) setActive(i);
       } else if (ev.key === 'Enter') {
         ev.preventDefault();
         activate(active);
       } else if (ev.key === 'ArrowRight') {
         const e = visible[active];
-        if (e && isItem(e) && e.children) activate(active);
+        if (e && isItem(e) && e.children) {
+          ev.preventDefault();
+          activate(active);
+        }
       } else if (ev.key === 'ArrowLeft' && depth > 0) {
-        close();
+        ev.preventDefault();
+        (closeSelf ?? close)();
       } else if (searchable !== false && depth === 0 && ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
         setFilter(f => f + ev.key);
         setActive(-1);
@@ -229,7 +265,7 @@ function MenuList({ entries, close, title, searchable, depth = 0 }: { entries: M
   }, [visible]);
 
   return (
-    <div ref={listRef} onMouseLeave={() => !submenu && setActive(-1)}>
+    <div ref={listRef} role="menu" onMouseLeave={() => !submenu && setActive(-1)}>
       {title && <div class="menu-separator-text" style={{ paddingTop: 2 }}>{title}</div>}
       {filter && (
         <div class="menu-search">
@@ -239,16 +275,18 @@ function MenuList({ entries, close, title, searchable, depth = 0 }: { entries: M
       {visible.map((e, i) =>
         !isItem(e) ? (
           e.label ? (
-            <div class="menu-separator-text" key={`s${i}`}>
+            <div class="menu-separator-text" role="presentation" key={`s${i}`}>
               {e.label}
             </div>
           ) : (
-            <div class="menu-separator" key={`s${i}`} />
+            <div class="menu-separator" role="separator" key={`s${i}`} />
           )
         ) : (
           <div
             key={i}
             data-index={i}
+            role="menuitem"
+            aria-disabled={e.disabled || undefined}
             class={`menu-item ${i === active || submenu?.index === i ? 'active' : ''} ${e.disabled ? 'disabled' : ''}`}
             onMouseEnter={() => setActive(i)}
             onClick={() => activate(i)}
@@ -288,6 +326,7 @@ function SubmenuPopup({ row, parent, onEnter, entries, closeAll, closeSelf, dept
         entries={entries}
         depth={depth}
         searchable={false}
+        closeSelf={closeSelf}
         close={() => {
           closeSelf();
           closeAll();

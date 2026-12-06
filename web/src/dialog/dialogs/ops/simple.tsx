@@ -54,7 +54,7 @@ registerDialog<{ operation: string; files: string[]; untracked: boolean }>('ops.
           t('Your local changes to the following files would be overwritten by {0}.', op)
         )}
         <br />
-        {t('IdeaGitTool can stash the changes, {0} and unstash them after that.', op)}
+        {t('Rebased can stash the changes, {0} and unstash them after that.', op)}
       </div>
       <div class="panel-box file-list">
         {props.files.map(f => (

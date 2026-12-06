@@ -6,6 +6,7 @@
 
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import { BranchesPopupContent } from '../commit';
+import { t } from '../lib/l10n';
 
 const GAP = 6;
 /** Minimum distance the popup keeps to the window edges, px. */
@@ -17,30 +18,48 @@ export interface BranchesPopupProps {
   onClose: () => void;
 }
 
+/** Places the popup under its anchor, flipping above it (or clamping) so async content never clips. */
+function place(el: HTMLElement, anchor: DOMRect): void {
+  const w = el.offsetWidth;
+  const h = el.offsetHeight;
+  const x = Math.max(INSET, Math.min(anchor.left, window.innerWidth - w - INSET));
+  let y = anchor.bottom + GAP;
+  if (y + h > window.innerHeight - INSET) {
+    const above = anchor.top - h - GAP;
+    y = above >= INSET ? above : Math.max(INSET, window.innerHeight - h - INSET);
+  }
+  el.style.left = `${x}px`;
+  el.style.top = `${y}px`;
+}
+
 export function BranchesPopup({ anchor, onClose }: BranchesPopupProps) {
   const ref = useRef<HTMLDivElement>(null);
 
-  // Anchored below the pill; flips above it (or clamps) when the window is too short.
+  // Anchored below the pill; flips above it (or clamps) when the window is too short. Re-run when
+  // the branch list finishes loading (size change) or the window is resized / shrunk to 1024x680.
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const w = el.offsetWidth;
-    const h = el.offsetHeight;
-    let x = Math.min(anchor.left, window.innerWidth - w - INSET);
-    x = Math.max(INSET, x);
-    let y = anchor.bottom + GAP;
-    if (y + h > window.innerHeight - INSET) {
-      const above = anchor.top - h - GAP;
-      y = above >= INSET ? above : Math.max(INSET, window.innerHeight - h - INSET);
-    }
-    el.style.left = `${x}px`;
-    el.style.top = `${y}px`;
-  });
+    const reposition = () => place(el, anchor);
+    reposition();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(reposition);
+    observer?.observe(el);
+    window.addEventListener('resize', reposition);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', reposition);
+    };
+  }, [anchor]);
 
   useEffect(() => {
     const el = ref.current;
     const outside = (e: MouseEvent) => {
-      if (!el?.contains(e.target as Node)) onClose();
+      const target = e.target instanceof Element ? e.target : null;
+      if (!target || el?.contains(target)) return;
+      // Clicks inside the popup host, a nested menu / popup or on the branch pill itself must not
+      // close the branches popup (the pill toggles through its own click handler).
+      if (target.closest('.popup') || target.closest('.branch-pill')) return;
+      onClose();
     };
     // Escape is consumed by <BranchesPopupContent /> (it clears the search first, then calls
     // onCloseRequest); it only falls back to the host when the focus is outside the panel.
@@ -67,6 +86,8 @@ export function BranchesPopup({ anchor, onClose }: BranchesPopupProps) {
     <div
       ref={ref}
       class="popup branches-popup"
+      role="dialog"
+      aria-label={t('Branches')}
       style={{ left: `${anchor.left}px`, top: `${anchor.bottom + GAP}px` }}
     >
       <BranchesPopupContent autoFocus popup onCloseRequest={onClose} />

@@ -32,17 +32,30 @@
 .top-toolbar .drag-fill {
   flex: 1;
   height: 100%;
+  /* Always keep a draggable strip of the overlay title bar, even with the toolbar full of repos. */
+  min-width: 48px;
 }
 
 .repo-tabs {
   display: flex;
   align-items: center;
   gap: 2px;
-  flex: none;
+  flex: 0 1 auto;
+  /* Shrinkable scroll strip: opening 3+ repositories never pushes the right-side actions out. */
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.repo-tabs::-webkit-scrollbar {
+  width: 0;
+  height: 0;
 }
 
 .repo-tab {
   display: inline-flex;
+  flex: none;
   align-items: center;
   gap: 2px;
   height: 24px;
@@ -99,6 +112,7 @@
   color: var(--fg);
   cursor: pointer;
   font: inherit;
+  font-variant-numeric: tabular-nums;
   max-width: 280px;
   flex: none;
 }
@@ -119,6 +133,7 @@
   display: inline-flex;
   gap: 4px;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 /* ---------- Preview banner (browser, no Tauri) ---------- */
@@ -373,8 +388,33 @@
 /* ---------- Floating branches popup ---------- */
 /* <BranchesPopupContent /> sizes itself (420px); the host only anchors and clips it. */
 .branches-popup {
+  display: flex;
+  flex-direction: column;
   padding: 0;
+  max-height: calc(100vh - 16px);
   overflow: hidden;
+  z-index: var(--z-branches-popup);
+}
+
+/* <BranchesPopupContent popup /> also carries `.popup` for its own sizing. The host already draws
+   the floating frame, so the inner node must not become a second fixed popup (double frame). */
+.branches-popup .branches-tab.popup {
+  position: static;
+  z-index: auto;
+  min-width: 0;
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  overflow: visible;
+  outline: none;
+}
+
+.branches-popup .branches-tab.popup .branches-list {
+  max-height: min(440px, calc(100vh - 120px));
 }
 
 .branch-pill.open {
@@ -389,7 +429,6 @@
   flex-direction: column;
   min-height: 0;
 }
-
 .worktrees-toolbar {
   min-height: 30px;
   border-bottom: 1px solid var(--border);
@@ -404,10 +443,28 @@
 .worktrees-empty {
   flex: 1;
   display: flex;
+  flex-direction: column;
+  gap: 6px;
   align-items: center;
   justify-content: center;
   padding: 16px;
   text-align: center;
+  color: var(--fg-secondary);
+  word-break: break-word;
+}
+
+/* The host refused to list the worktrees: an error state, not an empty one (plus a retry). */
+.worktrees-empty.worktrees-error {
+  color: var(--fg-error);
+}
+
+.worktrees-error-title {
+  color: var(--fg-error);
+  font-weight: 600;
+}
+
+.worktrees-error-message {
+  max-width: 420px;
   color: var(--fg-secondary);
   word-break: break-word;
 }
@@ -509,6 +566,10 @@
   padding: 4px 0;
   font-family: 'JetBrains Mono', 'SF Mono', Menlo, monospace;
   font-size: 12px;
+  overscroll-behavior: contain;
+  /* Skip rendering the feed while the console is collapsed / off-screen. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 240px;
 }
 
 .console-line {
@@ -519,8 +580,9 @@
 }
 
 .console-line .console-time {
-  color: var(--fg-disabled);
+  color: var(--fg-info);
   flex: none;
+  font-variant-numeric: tabular-nums;
 }
 
 .console-line .console-text {
@@ -554,8 +616,12 @@
   flex: 1;
   display: flex;
   align-items: center;
+  /* `safe` keeps the top of a tall welcome view reachable at 1024x680 instead of clipping it. */
+  align-items: safe center;
   justify-content: center;
+  justify-content: safe center;
   gap: 80px;
+  margin: auto 0;
   padding: 40px;
   overflow: auto;
   min-height: 0;
@@ -584,6 +650,7 @@
 }
 
 .welcome-action {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -602,6 +669,17 @@
   border-color: var(--focus);
 }
 
+/* Status chip of the quick-start entries that are still placeholders. */
+.welcome-action-badge {
+  flex: none;
+  margin-left: auto;
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 7px;
+  background: var(--bg-tag);
+  color: var(--fg-secondary);
+}
+
 .welcome-recent {
   width: 360px;
   flex: none;
@@ -617,8 +695,14 @@
   display: flex;
   gap: 10px;
   align-items: center;
+  width: 100%;
   padding: 8px 10px;
+  border: none;
   border-radius: 6px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
   cursor: pointer;
 }
 
@@ -626,18 +710,33 @@
   background: var(--bg-row-hover);
 }
 
+/* Inner flex containers need `min-width: 0` so long paths wrap / ellipsize instead of growing. */
+.welcome-recent-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.welcome-recent-item .name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .welcome-recent-item .path {
+  display: block;
   margin-top: 2px;
   color: var(--fg-secondary);
   font-size: 12px;
-  word-break: break-all;
+  overflow-wrap: anywhere;
 }
 
 /* ---------- Modal host ---------- */
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 1500;
+  z-index: var(--z-modal);
   background: rgba(0, 0, 0, 0.35);
   display: flex;
   align-items: center;
@@ -695,6 +794,7 @@
   flex-direction: column;
   gap: 12px;
   overflow: auto;
+  overscroll-behavior: contain;
 }
 
 .modal-footer {
@@ -733,12 +833,18 @@
   gap: 16px;
 }
 
+.form-error {
+  flex: none;
+  color: var(--fg-error);
+  font-size: 12px;
+}
+
 /* ---------- Toasts ---------- */
 .toast-host {
   position: fixed;
   right: 12px;
   bottom: 12px;
-  z-index: 2000;
+  z-index: var(--z-toast);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -781,7 +887,29 @@
 }
 
 .toast .toast-body {
+  flex: 1;
   min-width: 0;
+}
+
+.toast-close {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: -2px -4px 0 0;
+  border: none;
+  border-radius: 3px;
+  padding: 0;
+  background: transparent;
+  color: var(--fg-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.toast-close:hover {
+  background: var(--bg-action-pressed);
+  color: var(--fg);
 }
 
 .toast .toast-title {
@@ -837,6 +965,35 @@
     opacity: 1;
     transform: none;
   }
+}
+
+/* Respect the system's reduced-motion preference: balloons appear instantly, bars do not slide. */
+@media (prefers-reduced-motion: reduce) {
+  .toast {
+    animation: none;
+  }
+  .toast-bar .fill {
+    transition: none;
+  }
+  .toast-bar.indeterminate::after {
+    animation: none;
+  }
+}
+
+/* ---------- Keyboard focus (visible on the shell's clickable widgets) ---------- */
+.repo-tab:focus-visible,
+.repo-tab .close:focus-visible,
+.branch-pill:focus-visible,
+.tab:focus-visible,
+.tab-close:focus-visible,
+.side-switch:focus-visible,
+.side-stripe-button:focus-visible,
+.welcome-action:focus-visible,
+.welcome-recent-item:focus-visible,
+.modal-close:focus-visible,
+.toast-close:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
 }
 
 /* ---------- Cursors (shell-specific clickable elements) ---------- */

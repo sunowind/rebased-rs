@@ -15,6 +15,7 @@
 // §2.3) and the browser preview rejects every call: a tab that cannot get its payload shows the
 // host's message with a retry action instead of a blank/frozen workbench.
 
+import { open as openNativeFolder } from '@tauri-apps/plugin-dialog';
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { CommitSidebar } from '../commit';
 import { DialogView } from '../dialog';
@@ -71,6 +72,10 @@ interface LogShellTab extends BaseTab {
   status: 'loading' | 'ready' | 'unavailable';
   /** `log.openTab` payload; absent until the host answered. */
   init?: LogInit;
+  /** Request the tab was opened with: retrying must keep filters / compare / selection. */
+  filters?: LogFilters;
+  compare?: LogCompare;
+  select?: string;
   error?: string;
 }
 
@@ -113,6 +118,17 @@ const newTabId = (kind: string) => `${kind}-${nextTabId++}`;
 
 let nextToastSeq = 1;
 const nextToastId = () => `shell-${nextToastSeq++}`;
+
+/** Auto-dismiss timer of a toast; `paused` keeps the remaining time while the balloon is hovered. */
+interface ToastTimer {
+  handle: number;
+  deadline: number;
+  remaining: number;
+  paused: boolean;
+}
+
+/** Balloons shown at once; older ones are dropped (and their timers cleared). */
+const TOAST_LIMIT = 7;
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -162,9 +178,11 @@ export function App() {
   const tabsRef = useRef<ShellTab[]>(tabs);
   const activeTabIdRef = useRef(activeTabId);
   const branchPillRef = useRef<HTMLButtonElement>(null);
+  const modalsRef = useRef<ModalEntry[]>(modals);
   activeRootRef.current = activeRoot;
   tabsRef.current = tabs;
   activeTabIdRef.current = activeTabId;
+  modalsRef.current = modals;
 
   useEffect(() => {
     settingsRef.current = settings;
@@ -174,21 +192,61 @@ export function App() {
 
   // ---------------------------------------------------------------- Toasts
 
-  const toastTimers = useRef(new Map<string, number>());
+  const toastTimers = useRef(new Map<string, ToastTimer>());
+  const toastsRef = useRef<ShellToast[]>([]);
 
-  const dismissToast = (id: string) => {
+  const dismissToast = useCallback((id: string) => {
     const timer = toastTimers.current.get(id);
-    if (timer !== undefined) {
-      clearTimeout(timer);
+    if (timer) {
+      clearTimeout(timer.handle);
       toastTimers.current.delete(id);
     }
-    setToasts(ts => ts.filter(x => x.id !== id));
+    const next = toastsRef.current.filter(x => x.id !== id);
+    toastsRef.current = next;
+    setToasts(next);
+  }, []);
+
+  /** Starts (or restarts) the auto-dismiss timer of a toast. */
+  const armToast = (id: string, ms: number) => {
+    const previous = toastTimers.current.get(id);
+    if (previous) clearTimeout(previous.handle);
+    const handle = window.setTimeout(() => dismissToast(id), ms);
+    toastTimers.current.set(id, { handle, deadline: performance.now() + ms, remaining: ms, paused: false });
   };
 
   const pushToast = (toast: ShellToast) => {
-    setToasts(ts => [...ts.slice(-7), toast]);
-    const timer = window.setTimeout(() => dismissToast(toast.id), toast.durationMs ?? 5000);
-    toastTimers.current.set(toast.id, timer);
+    // Dropped toasts must not leave their timers behind.
+    const overflow = toastsRef.current.length + 1 - TOAST_LIMIT;
+    if (overflow > 0) {
+      for (const dropped of toastsRef.current.slice(0, overflow)) {
+        const timer = toastTimers.current.get(dropped.id);
+        if (timer) {
+          clearTimeout(timer.handle);
+          toastTimers.current.delete(dropped.id);
+        }
+      }
+    }
+    const next = [...toastsRef.current.slice(-(TOAST_LIMIT - 1)), toast];
+    toastsRef.current = next;
+    setToasts(next);
+    armToast(toast.id, toast.durationMs ?? 5000);
+  };
+
+  /** Hovering a balloon pauses its auto-dismiss, so it can be read and dismissed by hand. */
+  const pauseToast = (id: string) => {
+    const timer = toastTimers.current.get(id);
+    if (!timer || timer.paused) return;
+    clearTimeout(timer.handle);
+    timer.paused = true;
+    timer.remaining = Math.max(300, timer.deadline - performance.now());
+  };
+
+  const resumeToast = (id: string) => {
+    const timer = toastTimers.current.get(id);
+    if (!timer || !timer.paused) return;
+    timer.paused = false;
+    timer.handle = window.setTimeout(() => dismissToast(id), timer.remaining);
+    timer.deadline = performance.now() + timer.remaining;
   };
 
   /** Toasts a failure unless it is a cancellation (silent) or the browser-preview state (bannered). */
@@ -228,6 +286,9 @@ export function App() {
         title: req.title ?? t('Log'),
         closable: req.closable ?? true,
         status: 'loading',
+        filters: req.filters,
+        compare: req.compare,
+        select: req.select,
       };
       setTabs(ts => [...ts.filter(x => x.id !== id), tab]);
       setActiveTabId(id);
@@ -534,9 +595,63 @@ export function App() {
     setConsoleLines([]);
   };
 
-  // Clone / Init are still backend-owned placeholders of the welcome view.
+  // Init is still a backend-owned placeholder of the welcome view.
   const placeholder = (action: string) => {
     pushToast({ id: nextToastId(), level: 'info', title: action, message: t('{0} is not implemented in this phase yet.', action) });
+  };
+
+  /** Welcome view "Clone from VCS…": the existing `ops.clone` dialog, committing through `ops.clone`. */
+  const openCloneDialog = async () => {
+    if (modals.some(m => m.key === 'dialog:clone')) return;
+    // Clone next to the most recent repository; without one, pick the destination folder up front
+    // (the dialog's own Browse button needs a backend dialog instance this frontend path has not).
+    let parent = recentRepos[0]?.root.replace(/[\\/][^\\/]+$/, '') ?? '';
+    if (!parent && inTauriShell) {
+      try {
+        const picked = await openNativeFolder({
+          directory: true,
+          multiple: false,
+          title: t('Select a folder for the cloned repository'),
+        });
+        if (typeof picked !== 'string') return;
+        parent = picked;
+      } catch (e) {
+        reportError(e);
+        return;
+      }
+    }
+    setModals(m => [
+      ...m,
+      {
+        key: 'dialog:clone',
+        render: close => (
+          <DialogView
+            kind="ops.clone"
+            props={{ parent }}
+            onSubmit={async value => {
+              try {
+                await call('clone', value, 'ops');
+                close();
+                pushToast({ id: nextToastId(), level: 'success', title: t('Repository cloned') });
+                // `ops.clone` does not broadcast `repos`; refresh the workbench state after it opened the clone.
+                void call<AppState>('getState').then(
+                  state => {
+                    setRepos(state.repos);
+                    setRecentRepos(state.recentRepos);
+                    setActiveRoot(state.activeRepo?.root ?? state.repos[0]?.root ?? null);
+                  },
+                  e => reportError(e),
+                );
+                return undefined;
+              } catch (e) {
+                return errorText(e);
+              }
+            }}
+            onCancel={() => close()}
+          />
+        ),
+      },
+    ]);
   };
 
   // ---------------------------------------------------------------- Settings
@@ -615,48 +730,55 @@ export function App() {
 
   // ---------------------------------------------------------------- Global shortcuts
 
+  // Stable ref: the listener is registered once, while it always sees the latest handlers.
+  const shortcuts = useRef({ toggleBranches, openNewLogTab, pickAndOpenRepo, openSettings, toggleConsole, runTopAction, focusCommit, showLog });
+  shortcuts.current = { toggleBranches, openNewLogTab, pickAndOpenRepo, openSettings, toggleConsole, runTopAction, focusCommit, showLog };
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // A modal dialog owns the keyboard (its frame handles Esc / Enter, the host traps Tab).
+      if (modalsRef.current.length > 0) return;
       const mod = e.metaKey || e.ctrlKey;
       const key = e.key.toLowerCase();
       const editable = isEditable(e.target);
+      const actions = shortcuts.current;
       // IntelliJ macOS: ⌃V is the branches popup (⌘V stays paste; text fields keep their keys).
       const branchesChord = (e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && key === 'v' && !editable) ||
         (mod && e.shiftKey && !e.altKey && e.code === 'Backquote');
       if (branchesChord) {
         e.preventDefault();
-        toggleBranches();
+        actions.toggleBranches();
       } else if (e.altKey && !mod && !e.shiftKey && shortcutKey(e) === 'g' && !(e.target as Element | null)?.closest?.('.log-tab')) {
         // Alt+G opens a new filtered log tab; inside a log tab <LogTabView/> handles it itself.
         e.preventDefault();
-        openNewLogTab();
+        actions.openNewLogTab();
       } else if (mod && !e.shiftKey && !e.altKey && key === 'o') {
         e.preventDefault();
-        void pickAndOpenRepo();
+        void actions.pickAndOpenRepo();
       } else if (mod && !e.shiftKey && !e.altKey && key === ',') {
         e.preventDefault();
-        openSettings();
+        actions.openSettings();
       } else if (mod && e.shiftKey && !e.altKey && key === 'c') {
         e.preventDefault();
-        toggleConsole();
+        actions.toggleConsole();
       } else if (mod && !e.shiftKey && !e.altKey && key === 't') {
         e.preventDefault();
-        runTopAction('updateProject');
+        actions.runTopAction('updateProject');
       } else if (mod && !e.shiftKey && !e.altKey && key === 'k') {
         e.preventDefault();
-        focusCommit();
+        actions.focusCommit();
       } else if (mod && e.shiftKey && !e.altKey && key === 'k') {
         e.preventDefault();
-        runTopAction('push');
+        actions.runTopAction('push');
       } else if (mod && !e.shiftKey && !e.altKey && key === '9') {
         e.preventDefault();
-        showLog();
+        actions.showLog();
       }
       // Esc: modal host, popups and menus keep their own paths (capture phase, topmost first).
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  });
+  }, []);
 
   // ---------------------------------------------------------------- Splitters
 
@@ -678,15 +800,25 @@ export function App() {
 
   const startConsoleDrag = (e: MouseEvent) => {
     e.preventDefault();
-    const anchor = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const startY = e.clientY;
+    const startHeight = consoleHeightRef.current;
+    const prevCursor = document.body.style.cursor;
+    const prevUserSelect = document.body.style.userSelect;
+    // Dragging the splitter must not select text or flicker the cursor over the webview.
+    document.body.style.cursor = 'row-resize';
+    document.body.style.userSelect = 'none';
     const move = (ev: MouseEvent) => {
-      const h = Math.max(120, Math.min(anchor.bottom - 38, anchor.bottom - ev.clientY));
+      // Height follows the pointer delta (never the absolute window position of the splitter).
+      const max = Math.max(120, startHeight + startY - 38);
+      const h = Math.max(120, Math.min(max, startHeight + (startY - ev.clientY)));
       consoleHeightRef.current = h;
       setConsoleHeight(h);
     };
     const up = () => {
       document.removeEventListener('mousemove', move);
       document.removeEventListener('mouseup', up);
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevUserSelect;
       persist('shell.consoleHeight', consoleHeightRef.current);
     };
     document.addEventListener('mousemove', move);
@@ -771,7 +903,13 @@ export function App() {
       )}
       <div class="shell-body">
         {repos.length === 0 ? (
-          <WelcomeView recent={recentRepos} onPick={() => void pickAndOpenRepo()} onOpen={root => void openRepo(root)} onPlaceholder={placeholder} />
+          <WelcomeView
+            recent={recentRepos}
+            onPick={() => void pickAndOpenRepo()}
+            onOpen={root => void openRepo(root)}
+            onClone={openCloneDialog}
+            onPlaceholder={placeholder}
+          />
         ) : (
           <>
             {sidebarVisible ? (
@@ -780,6 +918,8 @@ export function App() {
                   <div class="side-head">
                     <button
                       class={`side-switch ${sideView === 'commit' ? 'selected' : ''}`}
+                      aria-label={t('Commit')}
+                      aria-pressed={sideView === 'commit'}
                       data-tip={t('Commit')}
                       onClick={() => setSideView('commit')}
                     >
@@ -787,13 +927,15 @@ export function App() {
                     </button>
                     <button
                       class={`side-switch ${sideView === 'worktrees' ? 'selected' : ''}`}
+                      aria-label={t('Worktrees')}
+                      aria-pressed={sideView === 'worktrees'}
                       data-tip={t('Worktrees')}
                       onClick={() => setSideView('worktrees')}
                     >
                       <Icon name="nodes/folder" size={14} />
                     </button>
                     <span class="spacer" />
-                    <button class="side-switch" data-tip={t('Hide')} onClick={toggleSidebar}>
+                    <button class="side-switch" aria-label={t('Hide')} data-tip={t('Hide')} onClick={toggleSidebar}>
                       <Icon name="general/chevronLeft" size={14} />
                     </button>
                   </div>
@@ -818,11 +960,21 @@ export function App() {
               </>
             ) : (
               <div class="side-stripe">
-                <button class="side-stripe-button" data-tip={t('Commit')} onClick={toggleSidebar}>
+                <button
+                  class="side-stripe-button"
+                  aria-label={t('Commit')}
+                  data-tip={t('Commit')}
+                  onClick={() => {
+                    persist('shell.sidebarVisible', true);
+                    setSidebarVisible(true);
+                    setSideView('commit');
+                  }}
+                >
                   <Icon name="vcs/commit" size={14} />
                 </button>
                 <button
                   class="side-stripe-button"
+                  aria-label={t('Worktrees')}
                   data-tip={t('Worktrees')}
                   onClick={() => {
                     persist('shell.sidebarVisible', true);
@@ -836,19 +988,30 @@ export function App() {
             )}
             <div class="shell-main">
               <div class="tab-strip">
-                <div class="tabs">
+                <div class="tabs" role="tablist" aria-label={t('Open tabs')}>
                   {tabs.map(tab => (
                     <div
                       key={tab.id}
+                      role="tab"
+                      tabIndex={0}
+                      aria-selected={tab.id === activeTabId}
                       class={`tab ${tab.id === activeTabId ? 'active' : ''}`}
                       data-tip={tab.title}
                       onMouseDown={() => setActiveTabId(tab.id)}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setActiveTabId(tab.id);
+                        }
+                      }}
                     >
                       <Icon name={TAB_ICON[tab.kind]} size={14} />
                       <span class="tab-title">{tab.title}</span>
                       {tab.closable && (
                         <button
+                          type="button"
                           class="tab-close"
+                          aria-label={t('Close {0}', tab.title)}
                           data-tip={t('Close {0}', tab.title)}
                           onClick={e => {
                             e.stopPropagation();
@@ -901,7 +1064,18 @@ export function App() {
                         message={tab.status === 'loading' ? t('Loading…') : tab.error}
                         onRetry={
                           tab.error
-                            ? () => void openLogTab({ id: tab.id, kind: tab.kind, root: tab.root, title: tab.title, closable: tab.closable })
+                            ? () =>
+                                void openLogTab({
+                                  id: tab.id,
+                                  kind: tab.kind,
+                                  root: tab.root,
+                                  title: tab.title,
+                                  closable: tab.closable,
+                                  // A retried history / compare tab must keep its filters and refs.
+                                  filters: tab.filters,
+                                  compare: tab.compare,
+                                  select: tab.select,
+                                })
                             : undefined
                         }
                       />
@@ -923,7 +1097,7 @@ export function App() {
       )}
       {branchesAnchor && <BranchesPopup anchor={branchesAnchor} onClose={closeBranches} />}
       <ModalHost modals={modals} close={closeModal} closeTop={closeTopModal} />
-      <ToastHost toasts={toasts} progress={progress} />
+      <ToastHost toasts={toasts} progress={progress} onDismiss={dismissToast} onPause={pauseToast} onResume={resumeToast} />
     </div>
   );
 }

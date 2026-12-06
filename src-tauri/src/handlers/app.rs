@@ -197,6 +197,7 @@ fn update_settings(
         .executor
         .set_console_line_limit(merged["consoleLineLimit"].as_u64().unwrap_or(1000) as u32);
     if merged["themeMode"] != current["themeMode"] {
+        windows::sync_all_windows_theme(app, &merged);
         events::emit_event(app, "app", "theme", current_theme(app, &merged));
     }
     Ok(merged)

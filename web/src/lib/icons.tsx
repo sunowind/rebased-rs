@@ -14,13 +14,20 @@ export function Icon({ name, size = 16, class: cls, title }: { name: string; siz
     <img
       class={`icon s${size} ${cls ?? ''}`}
       src={src}
+      alt=""
+      aria-hidden="true"
+      width={size}
+      height={size}
       title={title}
       draggable={false}
       onError={e => {
-        // Not every icon has a dark variant.
+        // Not every icon has a dark variant. Compare against the src attribute (not resolved URL)
+        // and guard per-src so missing icons never loop.
         const img = e.currentTarget as HTMLImageElement;
         const light = iconUrl(name, false);
-        if (img.src !== light) img.src = light;
+        if (img.dataset.fallbackSrc === src) return;
+        img.dataset.fallbackSrc = src;
+        if (img.getAttribute('src') !== light) img.src = light;
       }}
     />
   );

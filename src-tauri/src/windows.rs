@@ -285,10 +285,13 @@ pub fn open_diff_window(
         return Ok(label);
     }
     let url = format!("diff.html?{}", request.query());
+    let (native_theme, bg) = window_theme_and_bg(app);
     let window = tauri::WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
         .title(request.title())
         .inner_size(940.0, 720.0)
         .min_inner_size(600.0, 400.0)
+        .theme(native_theme)
+        .background_color(bg)
         .build()
         .map_err(|e| {
             RpcError::new(
@@ -355,10 +358,13 @@ pub fn open_merge_window(
     }
     let url = format!("merge.html?session={}", encode_component(&win_id));
     let file_name = file_path.rsplit('/').next().unwrap_or(file_path);
+    let (native_theme, bg) = window_theme_and_bg(app);
     let built = tauri::WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
         .title(format!("Merge: {file_name} — Rebased"))
         .inner_size(1200.0, 760.0)
         .min_inner_size(900.0, 520.0)
+        .theme(native_theme)
+        .background_color(bg)
         .build();
     match built {
         Ok(window) => {
@@ -434,6 +440,56 @@ pub fn merge_win_id_of_label(window_label: &str) -> Option<&str> {
 }
 
 // ---------------------------------------------------------------- theme
+
+/// Maps `settings.themeMode` to an optional Tauri native theme override (`None` follows system).
+pub fn theme_for_mode(mode: &str) -> Option<tauri::Theme> {
+    match mode {
+        "light" => Some(tauri::Theme::Light),
+        "dark" => Some(tauri::Theme::Dark),
+        _ => None,
+    }
+}
+
+/// Matching initial webview background color so newly opened windows never flash white.
+pub fn background_color_for_dark(dark: bool) -> tauri::window::Color {
+    if dark {
+        tauri::window::Color(0x2b, 0x2d, 0x30, 255)
+    } else {
+        tauri::window::Color(0xf7, 0xf8, 0xfa, 255)
+    }
+}
+
+/// Resolves the `(native_theme_override, initial_background)` for newly created windows.
+fn window_theme_and_bg(app: &AppHandle) -> (Option<tauri::Theme>, tauri::window::Color) {
+    let settings = app
+        .try_state::<crate::AppState>()
+        .and_then(|s| s.store.get_settings().ok())
+        .and_then(|s| serde_json::to_value(s).ok())
+        .unwrap_or(Value::Null);
+    let mode = settings["themeMode"].as_str().unwrap_or("auto");
+    let dark = app
+        .get_webview_window(MAIN_WINDOW)
+        .map(|main| resolve_theme_data(&main, &settings)["dark"].as_bool().unwrap_or(true))
+        .unwrap_or_else(|| theme_data_for(mode, true)["dark"].as_bool().unwrap_or(true));
+    (theme_for_mode(mode), background_color_for_dark(dark))
+}
+
+/// Applies the configured native theme override and matching background color to one window.
+pub fn sync_window_theme(window: &WebviewWindow, settings: &Value) {
+    let mode = settings["themeMode"].as_str().unwrap_or("auto");
+    let _ = window.set_theme(theme_for_mode(mode));
+    let dark = resolve_theme_data(window, settings)["dark"]
+        .as_bool()
+        .unwrap_or(true);
+    let _ = window.set_background_color(Some(background_color_for_dark(dark)));
+}
+
+/// Synchronizes native window theme and background color across all open windows.
+pub fn sync_all_windows_theme(app: &AppHandle, settings: &Value) {
+    for window in app.webview_windows().values() {
+        sync_window_theme(window, settings);
+    }
+}
 
 /// Resolves the effective theme of `window` under `settings.themeMode`
 /// (docs/CONTRACTS.md §4): `auto` follows the system theme reported by the
@@ -516,6 +572,21 @@ mod tests {
         assert_eq!(
             theme_data_for("dark", false),
             json!({ "themeClass": "ij-dark", "dark": true })
+        );
+    }
+
+    #[test]
+    fn theme_mode_maps_native_override_and_background() {
+        assert_eq!(theme_for_mode("auto"), None);
+        assert_eq!(theme_for_mode("light"), Some(tauri::Theme::Light));
+        assert_eq!(theme_for_mode("dark"), Some(tauri::Theme::Dark));
+        assert_eq!(
+            background_color_for_dark(true),
+            tauri::window::Color(0x2b, 0x2d, 0x30, 255)
+        );
+        assert_eq!(
+            background_color_for_dark(false),
+            tauri::window::Color(0xf7, 0xf8, 0xfa, 255)
         );
     }
 

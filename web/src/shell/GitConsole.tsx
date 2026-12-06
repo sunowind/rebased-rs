@@ -23,10 +23,11 @@ function kindLabel(kind: ConsoleLineKind): string {
   }
 }
 
+/** Time column of the console: locale-aware, 24h, tabular digits (the CSS keeps the column aligned). */
+const TIME_FORMAT = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+
 function fmtTime(ts: number): string {
-  const d = new Date(ts);
-  const p = (n: number) => String(n).padStart(2, '0');
-  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  return TIME_FORMAT.format(new Date(ts));
 }
 
 export function GitConsole({ lines, onClear, onCollapse }: { lines: ConsoleLineEvent[]; onClear: () => void; onCollapse: () => void }) {

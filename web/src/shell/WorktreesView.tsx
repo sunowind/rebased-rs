@@ -34,7 +34,14 @@ export function WorktreesView({ root }: WorktreesViewProps) {
   useEffect(load, [load]);
 
   let body;
-  if (error) body = <div class="worktrees-empty">{error}</div>;
+  if (error)
+    body = (
+      <div class="worktrees-empty worktrees-error">
+        <div class="worktrees-error-title">{t('Error')}</div>
+        <div class="worktrees-error-message">{error}</div>
+        <ActionButton icon="general/refresh" tip={t('Refresh')} onClick={load} />
+      </div>
+    );
   else if (!list) body = <div class="worktrees-empty">{t('Loading…')}</div>;
   else if (list.length === 0) body = <div class="worktrees-empty">{t('Nothing found')}</div>;
   else

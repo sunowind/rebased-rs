@@ -1,5 +1,6 @@
 // Welcome view (Wave 1 P0-D), shown while no repository is open: IntelliJ-flavored quick start
-// actions and the recent repositories list. `Clone` / `Init` are placeholder entries for later waves.
+// actions and the recent repositories list. `Clone from VCS…` opens the real `ops.clone` dialog;
+// `Create New Repository…` is still a placeholder entry for a later wave and says so.
 
 import { Icon } from '../lib/icons';
 import { t } from '../lib/l10n';
@@ -9,27 +10,36 @@ export interface WelcomeViewProps {
   recent: RecentRepo[];
   onPick: () => void;
   onOpen: (root: string) => void;
+  /** Opens the `ops.clone` dialog (the Clone from VCS… entry). */
+  onClone: () => void;
+  /** Placeholder action of the entries that are not wired yet. */
   onPlaceholder: (action: string) => void;
 }
 
-export function WelcomeView({ recent, onPick, onOpen, onPlaceholder }: WelcomeViewProps) {
+export function WelcomeView({ recent, onPick, onOpen, onClone, onPlaceholder }: WelcomeViewProps) {
   return (
     <div class="welcome">
       <div class="welcome-hero">
         <div class="welcome-logo">{t('Rebased')}</div>
         <div class="welcome-subtitle">{t('A native Git workbench')}</div>
         <div class="welcome-actions">
-          <button class="welcome-action" onClick={onPick}>
+          <button type="button" class="welcome-action" onClick={onPick}>
             <Icon name="general/open" size={20} />
             <span>{t('Open Repository…')}</span>
           </button>
-          <button class="welcome-action" onClick={() => onPlaceholder(t('Clone from VCS…'))}>
+          <button type="button" class="welcome-action" onClick={onClone}>
             <Icon name="general/download" size={20} />
             <span>{t('Clone from VCS…')}</span>
           </button>
-          <button class="welcome-action" onClick={() => onPlaceholder(t('Create New Repository…'))}>
+          <button
+            type="button"
+            class="welcome-action"
+            data-tip={t('Coming soon')}
+            onClick={() => onPlaceholder(t('Create New Repository…'))}
+          >
             <Icon name="actions/newFolder" size={20} />
             <span>{t('Create New Repository…')}</span>
+            <span class="welcome-action-badge">{t('Coming soon')}</span>
           </button>
         </div>
       </div>
@@ -39,13 +49,13 @@ export function WelcomeView({ recent, onPick, onOpen, onPlaceholder }: WelcomeVi
           <div class="empty-text">{t('No recent repositories')}</div>
         ) : (
           recent.map(r => (
-            <div key={r.root} class="welcome-recent-item" onClick={() => onOpen(r.root)}>
+            <button key={r.root} type="button" class="welcome-recent-item" data-tip={r.root} onClick={() => onOpen(r.root)}>
               <Icon name="nodes/folder" size={20} />
-              <div>
-                <div class="name">{r.name}</div>
-                <div class="path mono">{r.root}</div>
-              </div>
-            </div>
+              <span class="welcome-recent-text">
+                <span class="name">{r.name}</span>
+                <span class="path mono">{r.root}</span>
+              </span>
+            </button>
           ))
         )}
       </div>

@@ -1360,5 +1360,15 @@
   "Console line limit": "控制台行数上限",
   "Save": "保存",
   "Missing URL parameters: {0}": "缺少 URL 参数：{0}",
-  "File content is unavailable.": "文件内容不可用。"
+  "File content is unavailable.": "文件内容不可用。",
+  "More options": "更多选项",
+  "Open repositories": "已打开的仓库",
+  "Open tabs": "已打开的标签页",
+  "Dismiss": "关闭通知",
+  "Coming soon": "即将支持",
+  "Repository cloned": "仓库已克隆",
+  "Saving…": "正在保存…",
+  "Console line limit must be a positive integer": "控制台行数上限必须为正整数",
+  "Rebased can stash the changes, {0} and unstash them after that.": "Rebased 可以暂存这些更改，{0}，然后再恢复暂存。",
+  "Select a folder for the cloned repository": "选择克隆仓库的存放文件夹"
 }

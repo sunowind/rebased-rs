@@ -162,6 +162,11 @@ pub fn run_with_paths(initial_paths: Vec<PathBuf>) {
         .setup(move |app| {
             let handle = app.handle().clone();
             let state = init_state(&handle)?;
+            if let Ok(settings) = state.store.get_settings() {
+                if let Ok(val) = serde_json::to_value(&settings) {
+                    windows::sync_all_windows_theme(&handle, &val);
+                }
+            }
             app.manage(state);
             app.set_menu(menu::build(&handle)?)?;
             spawn_background(handle, initial_paths);
@@ -415,6 +420,10 @@ fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
                     true,
                 ),
             };
+            let dark = theme["dark"].as_bool().unwrap_or(true);
+            for w in app.webview_windows().values() {
+                let _ = w.set_background_color(Some(windows::background_color_for_dark(dark)));
+            }
             events::emit_event(app, "app", "theme", theme);
         }
         tauri::WindowEvent::CloseRequested { api, .. } => {

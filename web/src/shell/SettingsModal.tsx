@@ -23,12 +23,15 @@ export function SettingsModal({ settings, onSave, close }: SettingsModalProps) {
   const [limit, setLimit] = useState(String(current.consoleLineLimit));
   const [saving, setSaving] = useState(false);
 
+  const parsed = Number.parseInt(limit, 10);
+  const limitValid = /^\d+$/.test(limit.trim()) && Number.isSafeInteger(parsed) && parsed > 0;
+
   const save = async () => {
-    const parsed = parseInt(limit, 10);
+    if (!limitValid) return;
     const partial: Partial<AppSettings> = {
       gitPath: gitPath.trim() === '' ? null : gitPath.trim(),
       themeMode,
-      consoleLineLimit: Number.isFinite(parsed) && parsed > 0 ? parsed : current.consoleLineLimit,
+      consoleLineLimit: parsed,
     };
     setSaving(true);
     try {
@@ -38,12 +41,21 @@ export function SettingsModal({ settings, onSave, close }: SettingsModalProps) {
     }
   };
 
+  // Enter / Cmd+Enter save the dialog, like the IntelliJ settings dialog; Esc is the ModalHost's.
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key !== 'Enter' || e.shiftKey || e.altKey) return;
+    // Buttons handle Enter themselves (Cancel must not turn into Save).
+    if ((e.target as HTMLElement | null)?.closest?.('button')) return;
+    e.preventDefault();
+    void save();
+  };
+
   return (
-    <div class="settings-modal">
+    <div class="settings-modal" onKeyDown={onKeyDown}>
       <div class="modal-header">
-        <span>{t('Settings…')}</span>
+        <span>{t('Settings')}</span>
         <span class="spacer" />
-        <button class="modal-close" onClick={close}>
+        <button type="button" class="modal-close" aria-label={t('Close')} data-tip={t('Close')} onClick={close}>
           <Icon name="general/closeSmall" size={14} />
         </button>
       </div>
@@ -55,7 +67,7 @@ export function SettingsModal({ settings, onSave, close }: SettingsModalProps) {
             class="text-field"
             placeholder={t('Auto-detected')}
             value={gitPath}
-            onChange={e => setGitPath((e.currentTarget as HTMLInputElement).value)}
+            onInput={e => setGitPath((e.currentTarget as HTMLInputElement).value)}
           />
         </div>
         <div class="form-row">
@@ -71,17 +83,28 @@ export function SettingsModal({ settings, onSave, close }: SettingsModalProps) {
           <input
             id="settings-line-limit"
             class="text-field narrow"
+            type="number"
+            min={1}
+            step={1}
+            inputMode="numeric"
             value={limit}
-            onChange={e => setLimit((e.currentTarget as HTMLInputElement).value)}
+            aria-invalid={!limitValid}
+            aria-describedby={limitValid ? undefined : 'settings-line-limit-error'}
+            onInput={e => setLimit((e.currentTarget as HTMLInputElement).value)}
           />
+          {!limitValid && (
+            <span id="settings-line-limit-error" class="form-error" role="alert">
+              {t('Console line limit must be a positive integer')}
+            </span>
+          )}
         </div>
       </div>
       <div class="modal-footer">
         <Button onClick={close} disabled={saving}>
           {t('Cancel')}
         </Button>
-        <Button primary onClick={() => void save()} disabled={saving}>
-          {t('Save')}
+        <Button primary onClick={() => void save()} disabled={saving || !limitValid}>
+          {saving ? t('Saving…') : t('Save')}
         </Button>
       </div>
     </div>

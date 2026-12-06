@@ -31,19 +31,32 @@ function persistValue(key: string, value: unknown) {
 
 let tooltipEl: HTMLDivElement | undefined;
 let tooltipTimer: number | undefined;
+let tooltipTarget: HTMLElement | null = null;
+
+function hideTooltip() {
+  clearTimeout(tooltipTimer);
+  tooltipTimer = undefined;
+  tooltipEl?.remove();
+  tooltipEl = undefined;
+  tooltipTarget = null;
+}
 
 /** Global tooltip for elements with `data-tip` (and optional `data-shortcut`), like IntelliJ's HelpTooltip. */
 function installTooltips() {
   document.addEventListener('mouseover', e => {
     const target = (e.target as Element).closest?.('[data-tip]') as HTMLElement | null;
-    clearTimeout(tooltipTimer);
-    tooltipEl?.remove();
-    tooltipEl = undefined;
+    if (target && target === tooltipTarget) return;
+    hideTooltip();
     if (!target) return;
+    tooltipTarget = target;
     tooltipTimer = window.setTimeout(() => {
-      if (!target.isConnected || !target.matches(':hover')) return;
+      if (!target.isConnected || !target.matches(':hover')) {
+        hideTooltip();
+        return;
+      }
       tooltipEl = document.createElement('div');
       tooltipEl.className = 'tooltip';
+      tooltipEl.setAttribute('role', 'tooltip');
       tooltipEl.textContent = target.dataset.tip!;
       if (target.dataset.shortcut) {
         const s = document.createElement('span');
@@ -58,14 +71,13 @@ function installTooltips() {
       if (x + tooltipEl.offsetWidth > window.innerWidth - 4) x = window.innerWidth - tooltipEl.offsetWidth - 4;
       if (y + tooltipEl.offsetHeight > window.innerHeight - 4) y = r.top - tooltipEl.offsetHeight - 6;
       tooltipEl.style.left = `${Math.max(4, x)}px`;
-      tooltipEl.style.top = `${y}px`;
+      tooltipEl.style.top = `${Math.max(4, y)}px`;
     }, 600);
   });
-  document.addEventListener('mousedown', () => {
-    clearTimeout(tooltipTimer);
-    tooltipEl?.remove();
-    tooltipEl = undefined;
-  });
+  document.addEventListener('mousedown', hideTooltip, true);
+  document.addEventListener('scroll', hideTooltip, true);
+  document.addEventListener('wheel', hideTooltip, { capture: true, passive: true });
+  document.addEventListener('keydown', hideTooltip, true);
 }
 installTooltips();
 
@@ -90,11 +102,15 @@ export function ActionButton({ icon, tip, shortcut, onClick, disabled, busy, tog
   return (
     <button
       ref={ref}
+      type="button"
       class={`action-button ${toggled ? 'toggled' : ''} ${pressed ? 'pressed' : ''}`}
       data-tip={tip}
       data-shortcut={shortcut}
       disabled={disabled || busy}
       aria-label={tip}
+      aria-pressed={toggled !== undefined ? toggled : undefined}
+      aria-haspopup={menu ? 'menu' : undefined}
+      aria-expanded={menu ? pressed : undefined}
       onClick={e => {
         if (menu) {
           setPressed(true);
@@ -146,7 +162,7 @@ export function Radio({ checked, onChange, label, name, disabled }: { checked: b
 
 export function Button({ children, primary, onClick, disabled, tip, shortcut, style }: { children: ComponentChildren; primary?: boolean; onClick?: () => void; disabled?: boolean; tip?: string; shortcut?: string; style?: JSX.CSSProperties }) {
   return (
-    <button class={`btn ${primary ? 'primary' : ''}`} onClick={onClick} disabled={disabled} data-tip={tip} data-shortcut={shortcut} style={style}>
+    <button type="button" class={`btn ${primary ? 'primary' : ''}`} onClick={onClick} disabled={disabled} data-tip={tip} data-shortcut={shortcut} style={style}>
       {children}
     </button>
   );
@@ -157,10 +173,18 @@ export function SplitButton({ children, primary, onClick, disabled, menu }: { ch
   const ref = useRef<HTMLButtonElement>(null);
   return (
     <span class="btn-split">
-      <button class={`btn ${primary ? 'primary' : ''}`} onClick={onClick} disabled={disabled}>
+      <button type="button" class={`btn ${primary ? 'primary' : ''}`} onClick={onClick} disabled={disabled}>
         {children}
       </button>
-      <button ref={ref} class={`btn arrow ${primary ? 'primary' : ''}`} disabled={disabled} onClick={() => showMenu(menu(), anchorBelow(ref.current!))}>
+      <button
+        ref={ref}
+        type="button"
+        class={`btn arrow ${primary ? 'primary' : ''}`}
+        aria-label={t('More options')}
+        aria-haspopup="menu"
+        disabled={disabled}
+        onClick={() => showMenu(menu(), anchorBelow(ref.current!))}
+      >
         <Icon name="general/chevronDown" />
       </button>
     </span>
@@ -187,28 +211,41 @@ export function Split({
   second?: boolean;
 }) {
   const [size, setSize] = useState<number>(() => persistedValue(`split:${persistKey}`, initial));
+  const [totalSize, setTotalSize] = useState<number>(0);
   const ref = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const measure = () => setTotalSize(vertical ? el.clientHeight : el.clientWidth);
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [vertical]);
+
+  const effectiveSize = totalSize > 0 ? Math.max(min, Math.min(Math.max(min, totalSize - min), size)) : size;
+
   const onDown = (e: MouseEvent) => {
     e.preventDefault();
     const rect = ref.current!.getBoundingClientRect();
     const total = vertical ? rect.height : rect.width;
+    let latest = effectiveSize;
     const move = (ev: MouseEvent) => {
       const pos = vertical ? ev.clientY - rect.top : ev.clientX - rect.left;
       const s = second ? total - pos : pos;
-      setSize(Math.max(min, Math.min(total - min, s)));
+      latest = Math.max(min, Math.min(Math.max(min, total - min), s));
+      setSize(latest);
     };
     const up = () => {
       document.removeEventListener('mousemove', move);
       document.removeEventListener('mouseup', up);
-      setSize(s => {
-        persistValue(`split:${persistKey}`, s);
-        return s;
-      });
+      persistValue(`split:${persistKey}`, latest);
     };
     document.addEventListener('mousemove', move);
     document.addEventListener('mouseup', up);
   };
-  const fixed: JSX.CSSProperties = vertical ? { height: `${size}px`, flex: 'none' } : { width: `${size}px`, flex: 'none' };
+  const fixed: JSX.CSSProperties = vertical ? { height: `${effectiveSize}px`, flex: 'none' } : { width: `${effectiveSize}px`, flex: 'none' };
   const fill: JSX.CSSProperties = { flex: 1 };
   return (
     <div class={`split ${vertical ? 'vertical' : ''}`} ref={ref}>
@@ -329,8 +366,13 @@ export function Tree<T>(props: TreeProps<T>) {
     let next: Set<string>;
     if (e?.shiftKey && anchorKey !== undefined) {
       const a = indexOf(anchorKey);
-      next = new Set(e.ctrlKey || e.metaKey ? selection : []);
-      for (let j = Math.min(a, i); j <= Math.max(a, i); j++) next.add(rows[j].node.key);
+      if (a >= 0) {
+        next = new Set(e.ctrlKey || e.metaKey ? selection : []);
+        for (let j = Math.min(a, i); j <= Math.max(a, i); j++) next.add(rows[j].node.key);
+      } else {
+        next = new Set([key]);
+        setAnchorKey(key);
+      }
     } else if (e && (e.ctrlKey || e.metaKey)) {
       next = new Set(selection);
       if (next.has(key)) next.delete(key);
@@ -396,25 +438,32 @@ export function Tree<T>(props: TreeProps<T>) {
         selectIndex(Math.max(0, i - 1), e);
         break;
       case 'Home':
+        e.preventDefault();
         selectIndex(0, e);
         break;
       case 'End':
+        e.preventDefault();
         selectIndex(rows.length - 1, e);
         break;
       case 'PageDown':
+        e.preventDefault();
         selectIndex(Math.min(rows.length - 1, i + Math.floor(height / ROW)), e);
         break;
       case 'PageUp':
+        e.preventDefault();
         selectIndex(Math.max(0, i - Math.floor(height / ROW)), e);
         break;
       case 'ArrowRight':
         if (row?.node.children) {
+          e.preventDefault();
           if (!expanded.has(row.node.key)) toggle(row.node, true);
           else selectIndex(i + 1);
         }
         break;
       case 'ArrowLeft':
-        if (row?.node.children && expanded.has(row.node.key)) toggle(row.node, false);
+        if (!row) break;
+        e.preventDefault();
+        if (row.node.children && expanded.has(row.node.key)) toggle(row.node, false);
         else {
           for (let j = i - 1; j >= 0; j--) {
             if (rows[j].depth < row.depth) {
@@ -426,7 +475,9 @@ export function Tree<T>(props: TreeProps<T>) {
         break;
       case 'Enter':
         if (row) {
-          if (row.node.children && !props.onOpen) toggle(row.node);
+          e.preventDefault();
+          e.stopPropagation();
+          if (row.node.children) toggle(row.node);
           else props.onOpen?.(row.node);
         }
         break;
@@ -470,6 +521,8 @@ export function Tree<T>(props: TreeProps<T>) {
     <div
       class={`tree ${props.class ?? ''}`}
       ref={ref}
+      role="tree"
+      aria-multiselectable="true"
       tabIndex={0}
       onScroll={e => setScrollTop((e.currentTarget as HTMLElement).scrollTop)}
       onKeyDown={onKeyDown}
@@ -489,6 +542,9 @@ export function Tree<T>(props: TreeProps<T>) {
           return (
             <div
               key={n.key}
+              role="treeitem"
+              aria-selected={selection.has(n.key)}
+              aria-expanded={n.children && n.children.length > 0 ? expanded.has(n.key) : undefined}
               class={`tree-row ${selection.has(n.key) ? 'selected' : ''} ${dropKey === n.key ? 'drop-target' : ''}`}
               style={{ position: 'absolute', top: `${i * ROW + 2}px`, left: 0, right: 0, paddingLeft: `${r.depth * indent + 2}px` }}
               data-tip={n.tip}
@@ -536,11 +592,13 @@ export function Tree<T>(props: TreeProps<T>) {
                   type="checkbox"
                   class={`tree-check ${check === 'mixed' ? 'indeterminate' : ''}`}
                   checked={check === 'on'}
-                  tabIndex={-1}
-                  onClick={e => {
-                    e.stopPropagation();
-                    props.onCheck!(n, check !== 'on');
+                  aria-checked={check === 'mixed' ? 'mixed' : check === 'on'}
+                  ref={el => {
+                    if (el) el.indeterminate = check === 'mixed';
                   }}
+                  tabIndex={-1}
+                  onClick={e => e.stopPropagation()}
+                  onChange={() => props.onCheck!(n, check !== 'on')}
                 />
               )}
               {n.prefix}

@@ -39,16 +39,28 @@ export function TopToolbar(props: TopToolbarProps) {
     <div class="top-toolbar" data-tauri-drag-region>
       {/* macOS traffic-light safe area (titleBarStyle: Overlay). */}
       <div class="titlebar-safe" data-tauri-drag-region />
-      <div class="repo-tabs">
+      <div class="repo-tabs" role="tablist" aria-label={t('Open repositories')}>
         {repos.map(repo => (
           <div
             key={repo.root}
+            role="tab"
+            tabIndex={0}
+            aria-selected={repo.root === activeRoot}
             class={`repo-tab ${repo.root === activeRoot ? 'active' : ''}`}
+            data-tip={repo.root}
             onClick={() => props.onSelectRepo(repo.root)}
+            onKeyDown={e => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                props.onSelectRepo(repo.root);
+              }
+            }}
           >
             <span class="name">{repo.name}</span>
             <button
+              type="button"
               class="close"
+              aria-label={t('Close {0}', repo.name)}
               data-tip={t('Close {0}', repo.name)}
               onClick={e => {
                 e.stopPropagation();
@@ -61,7 +73,8 @@ export function TopToolbar(props: TopToolbarProps) {
         ))}
         <ActionButton icon="general/add" tip={t('Open Repository…')} onClick={props.onPickRepo} />
       </div>
-      <Separator />
+      {/* Keep the draggable title-bar region to the right of the pill; no separator without a repository. */}
+      {active && <Separator />}
       {active && (
         <button
           ref={props.branchPillRef}

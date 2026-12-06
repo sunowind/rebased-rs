@@ -5,12 +5,24 @@
  * (there is no VS Code appearance; see web/src/lib/theme.ts).
  */
 
+:root {
+  --z-branches-popup: 1100;
+  --z-modal: 1500;
+  --z-menu: 1700;
+  --z-tooltip: 2000;
+  --z-toast: 2050;
+}
+
+:root.ij-dark,
 body.ij-dark {
   --bg: #2b2d30;            /* Gray2: panels */
   --bg-editor: #1e1f22;     /* Gray1: editor, frame */
   --bg-input: #2b2d30;
   --bg-hover: #393b40;      /* Gray3 */
-  --bg-row-hover: #2e3033;
+  --bg-row-hover: #35373b;
+  --bg-btn-hover: #393b40;
+  --bg-btn-primary-hover: #4682f5;
+  --border-btn-hover: #5e6168;
   --bg-selection: #2e436e;  /* Blue2 */
   --bg-selection-inactive: #43454a; /* Gray4 */
   --bg-current-branch: #283044;
@@ -29,29 +41,30 @@ body.ij-dark {
   --separator: #393b40;
   --fg: #dfe1e5;            /* Gray12 */
   --fg-strong: #ffffff;
-  --fg-secondary: #6f737a;  /* Gray7 */
-  --fg-info: #868a91;       /* Gray8 */
-  --fg-disabled: #5a5d63;
-  --fg-link: #548af7;
-  --fg-error: #db5c5c;
-  --fg-warning: #d6ae58;
-  --fg-success: #57965c;
+  --fg-secondary: #9da0a8;  /* WCAG AA >= 4.5:1 on #2b2d30 and #2e436e */
+  --fg-info: #a5a9b2;
+  --fg-disabled: #6d7078;
+  --fg-link: #6b9eff;
+  --fg-error: #f06e6e;
+  --fg-warning: #e0b863;
+  --fg-success: #68ad6d;
   --accent: #3574f0;        /* Blue6 */
   --accent-fg: #ffffff;
   --focus: #3574f0;
   --status-modified: #70aeff;
   --status-added: #73bd79;
-  --status-deleted: #6f737a;
+  --status-deleted: #9da0a8;
   --status-unknown: #e88f89;
   --status-ignored: #d69a6b;
-  --status-conflict: #de6a66;
+  --status-conflict: #f27470;
   --status-merged: #cf84cf;
   --ref-head: #f5d273;
   --ref-local: #5fad65;
   --ref-remote: #b189f5;
-  --ref-tag: #868a91;
+  --ref-tag: #a5a9b2;
   --diff-added: #73bd79;
-  --diff-deleted: #de6a66;
+  --diff-deleted: #f06e6e;
+  --diff-active-line: rgba(255, 255, 255, 0.04);
   --graph-saturation: 0.6;
   --graph-brightness: 0.6;
   --scrollbar: #ffffff26;
@@ -60,15 +73,19 @@ body.ij-dark {
   color-scheme: dark;
 }
 
+:root.ij-light,
 body.ij-light {
   --bg: #f7f8fa;            /* Gray13 */
   --bg-editor: #ffffff;
   --bg-input: #ffffff;
   --bg-hover: #dfe1e5;
-  --bg-row-hover: #edf3ff;
+  --bg-row-hover: #eef0f4;
+  --bg-btn-hover: #ebecf0;
+  --bg-btn-primary-hover: #2c67db;
+  --border-btn-hover: #a8adbd;
   --bg-selection: #d4e2ff;  /* Blue11 */
   --bg-selection-inactive: #dfe1e5;
-  --bg-current-branch: #edf3ff;
+  --bg-current-branch: #e6f0ff;
   --bg-popup: #ffffff;
   --bg-tooltip: #ffffff;
   --bg-action-hover: #dfe1e5;
@@ -77,36 +94,37 @@ body.ij-light {
   --bg-banner-info: #f5f8fe;
   --bg-banner-warning: #fffaeb;
   --bg-banner-error: #fff7f7;
-  --border: #ebecf0;
-  --border-subtle: #ebecf0;
+  --border: #d8dce3;
+  --border-subtle: #e2e5ec;
   --border-control: #c9ccd6;
-  --border-popup: #dfe1e5;
-  --separator: #ebecf0;
+  --border-popup: #cfd3dc;
+  --separator: #dfe2e8;
   --fg: #000000;
   --fg-strong: #000000;
-  --fg-secondary: #818594;
-  --fg-info: #6c707e;
-  --fg-disabled: #a8adbd;
-  --fg-link: #2e55a3;
-  --fg-error: #db3b4b;
-  --fg-warning: #a46704;
-  --fg-success: #208a3c;
+  --fg-secondary: #5a5e6b;  /* WCAG AA >= 5.5:1 on #f7f8fa */
+  --fg-info: #525663;
+  --fg-disabled: #9095a6;
+  --fg-link: #254d9e;
+  --fg-error: #cc293b;
+  --fg-warning: #945c00;
+  --fg-success: #1b7a34;
   --accent: #3574f0;
   --accent-fg: #ffffff;
   --focus: #3574f0;
   --status-modified: #0033b3;
   --status-added: #067d17;
-  --status-deleted: #6c707e;
+  --status-deleted: #5a5e6b;
   --status-unknown: #b23247;
   --status-ignored: #8c4f00;
-  --status-conflict: #de1b2e;
+  --status-conflict: #d1172a;
   --status-merged: #643cb8;
   --ref-head: #ffaf0f;
-  --ref-local: #369650;
-  --ref-remote: #834dF0;
-  --ref-tag: #6c707e;
-  --diff-added: #208a3c;
-  --diff-deleted: #db3b4b;
+  --ref-local: #2f8547;
+  --ref-remote: #723de0;
+  --ref-tag: #525663;
+  --diff-added: #1b7a34;
+  --diff-deleted: #cc293b;
+  --diff-active-line: rgba(0, 0, 0, 0.035);
   --graph-saturation: 0.6;
   --graph-brightness: 0.7;
   --scrollbar: #0000001f;
@@ -156,6 +174,12 @@ a,
 a:hover,
 .link:hover {
   text-decoration: underline;
+}
+a:focus-visible,
+.link:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+  border-radius: 2px;
 }
 
 .secondary {
@@ -293,12 +317,17 @@ a:hover,
   gap: 6px;
 }
 .btn:hover:not(:disabled) {
-  filter: brightness(1.08);
+  background: var(--bg-btn-hover);
+  border-color: var(--border-btn-hover);
 }
 .btn.primary {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--accent-fg);
+}
+.btn.primary:hover:not(:disabled) {
+  background: var(--bg-btn-primary-hover);
+  border-color: var(--bg-btn-primary-hover);
 }
 .btn:disabled {
   color: var(--fg-disabled);
@@ -324,7 +353,11 @@ a:hover,
   padding: 0;
   border-top-left-radius: 0;
   border-bottom-left-radius: 0;
-  border-left: 1px solid rgba(255, 255, 255, 0.3);
+  border-left: 1px solid var(--border-control);
+  margin-left: -1px;
+}
+.btn-split .btn.primary.arrow {
+  border-left-color: rgba(255, 255, 255, 0.3);
 }
 
 /* ---------- Inputs ---------- */
@@ -352,8 +385,14 @@ select.combo:focus {
   border-color: var(--focus);
   box-shadow: 0 0 0 1px var(--focus);
 }
-.text-field.error {
+.text-field.error,
+textarea.text-area.error {
   border-color: var(--fg-error);
+}
+.text-field.error:focus,
+textarea.text-area.error:focus {
+  border-color: var(--fg-error);
+  box-shadow: 0 0 0 1px var(--fg-error);
 }
 select.combo {
   padding: 0 4px;
@@ -401,9 +440,9 @@ select.combo {
   content: '';
   position: absolute;
   left: 3px;
-  top: 5.5px;
+  top: 5px;
   width: 6px;
-  height: 1.6px;
+  height: 2px;
   background: #fff;
 }
 .checkbox input:focus-visible,
@@ -413,6 +452,10 @@ select.combo {
 }
 .checkbox.disabled {
   color: var(--fg-disabled);
+}
+.checkbox.disabled input,
+.checkbox input:disabled {
+  opacity: 0.45;
 }
 
 .radio {
@@ -425,14 +468,23 @@ select.combo {
   accent-color: var(--accent);
   margin: 0;
 }
+.radio input:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
 
 /* ---------- Tree / list rows (rowHeight 24) ---------- */
 .tree {
   outline: none;
   overflow: auto;
+  overscroll-behavior: contain;
   position: relative;
   flex: 1;
   min-height: 0;
+}
+.tree:focus-visible {
+  outline: 1px solid var(--focus);
+  outline-offset: -1px;
 }
 .tree-row {
   height: 24px;
@@ -497,7 +549,7 @@ select.combo {
 /* ---------- Popup / context menu ---------- */
 .popup {
   position: fixed;
-  z-index: 1000;
+  z-index: var(--z-menu);
   background: var(--bg-popup);
   border: 1px solid var(--border-popup);
   border-radius: 8px;
@@ -508,6 +560,7 @@ select.combo {
   max-width: calc(100vw - 8px);
   max-height: calc(100vh - 16px);
   overflow-y: auto;
+  overscroll-behavior: contain;
   outline: none;
 }
 .menu-item {
@@ -577,7 +630,7 @@ select.combo {
 /* ---------- Tooltip ---------- */
 .tooltip {
   position: fixed;
-  z-index: 2000;
+  z-index: var(--z-tooltip);
   background: var(--bg-tooltip);
   border: 1px solid var(--border-popup);
   border-radius: 4px;
@@ -797,4 +850,21 @@ textarea,
 .btn:disabled,
 .action-button:disabled {
   cursor: default;
+}
+
+@media (pointer: fine) {
+  html {
+    overscroll-behavior: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation: none;
+  }
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+  }
 }
