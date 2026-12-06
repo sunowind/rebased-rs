@@ -7,10 +7,10 @@
 // TypeScript surface (MergeWasmApi, 100% identical to the wasm-bindgen exports) and typed wrappers;
 // the algorithm is never re-implemented here.
 //
-// The wasm-pack output is NOT part of the vite build: `initMergeWasm()` loads it with a runtime-only
-// dynamic import (neither tsc nor rollup resolves the path), so `pnpm --dir web build` /
-// `pnpm --dir web typecheck` pass without a built `web/src/wasm/pkg`. At runtime a missing module
-// produces the clear "build it first" error below instead of a silent fallback.
+// Built by `scripts/build-wasm.sh` into `web/src/wasm/pkg` (invoked automatically by `pnpm build` /
+// `pnpm dev` and Tauri's `beforeBuildCommand` / `beforeDevCommand`). Vite resolves the dynamic
+// import below and bundles both the JS glue and the `.wasm` binary into `web/dist/assets/` so the
+// standalone `.app` bundle loads the 3-way merge engine offline over `tauri://localhost`.
 
 import type { ChangeState, IgnorePolicy, LineEdit, MergeChange, Side, ThreeSide } from '../types/generated';
 
@@ -123,26 +123,23 @@ let api: MergeWasmApi | undefined;
 let pending: Promise<MergeWasmApi> | undefined;
 
 /**
- * Loads (once) the compiled WASM module from `../wasm/pkg/rebased_merge_wasm.js`. The path is
- * assembled at runtime so neither tsc nor vite tries to resolve it at build time.
+ * Loads (once) the compiled WASM module from `../wasm/pkg/rebased_merge_wasm.js`.
+ * Vite bundles both the JS glue and the `.wasm` binary into `web/dist/assets/`.
  */
 export function initMergeWasm(): Promise<MergeWasmApi> {
   if (api) return Promise.resolve(api);
   if (pending) return pending;
-  const path = ['..', 'wasm', 'pkg', 'rebased_merge_wasm.js'].join('/');
   pending = (async () => {
     try {
-      const mod = (await import(/* @vite-ignore */ path)) as unknown as MergeWasmModule;
+      const mod = (await import('../wasm/pkg/rebased_merge_wasm.js')) as unknown as MergeWasmModule;
       await mod.default();
       api = mod;
       return mod;
     } catch (e) {
       pending = undefined;
       throw new Error(
-        `rebased-merge WASM module not found at ${path}. ` +
-          `Build it first, e.g. ` +
-          `wasm-pack build crates/rebased-merge-wasm --target web --out-dir ../../web/src/wasm/pkg ` +
-          `(${e instanceof Error ? e.message : String(e)})`,
+        `rebased-merge WASM module failed to initialize (${e instanceof Error ? e.message : String(e)}). ` +
+          `Run \`bash scripts/build-wasm.sh\` first.`,
       );
     }
   })();

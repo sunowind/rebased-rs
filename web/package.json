@@ -4,8 +4,10 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "vite build",
+    "build:wasm": "bash ../scripts/build-wasm.sh",
+    "build:wasm:dev": "bash ../scripts/build-wasm.sh --dev",
+    "dev": "bash ../scripts/build-wasm.sh --dev && vite",
+    "build": "bash ../scripts/build-wasm.sh && vite build",
     "typecheck": "tsc --noEmit",
     "test": "echo 'web tests land with Wave 1 (P0-D)'"
   },
