@@ -139,6 +139,24 @@ fn canonical_ancestor(path: &Path) -> Option<PathBuf> {
     }
 }
 
+/// Lexically normalizes a path (`.` / `..` resolved, no filesystem access):
+/// used for symlink targets that cannot be canonicalized (dangling links).
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !normalized.pop() {
+                    normalized.push("..");
+                }
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
+}
+
 /// [`require_open_repo`] + [`validate_repo_relative_path`] in one step: the
 /// canonical root and the checked absolute path of a request.
 pub(crate) fn checked_repo_path(
@@ -200,6 +218,94 @@ pub(crate) fn validate_repo_relative_path(
                 "the path leaves the repository: {rel_path}"
             )));
         }
+    }
+    // Walk every component from `root_canonical`, expanding symlinks (including
+    // dangling intermediate directories and multi-hop chains) with a hop cap so
+    // no target can escape the repository root while valid in-repo dangling
+    // links still pass even when `repo_root` was non-canonical (e.g. /var vs /private/var).
+    const MAX_SYMLINK_HOPS: usize = 40;
+    let mut current = root_canonical.clone();
+    let mut queue: std::collections::VecDeque<std::ffi::OsString> = relative
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(seg) => Some(seg.to_os_string()),
+            _ => None,
+        })
+        .collect();
+    let mut hops = 0usize;
+    while let Some(seg) = queue.pop_front() {
+        let candidate = current.join(&seg);
+        if let Ok(metadata) = std::fs::symlink_metadata(&candidate) {
+            if metadata.file_type().is_symlink() {
+                hops += 1;
+                if hops > MAX_SYMLINK_HOPS {
+                    return Err(invalid(format!(
+                        "too many symlink levels: {rel_path}"
+                    )));
+                }
+                let target = std::fs::read_link(&candidate).map_err(|e| {
+                    invalid(format!("the symlink cannot be read: {rel_path}: {e}"))
+                })?;
+                if target.is_absolute() {
+                    let norm = target
+                        .canonicalize()
+                        .unwrap_or_else(|_| normalize_lexical(&target));
+                    let rest = norm.strip_prefix(&root_canonical).map_err(|_| {
+                        invalid(format!("the path leaves the repository: {rel_path}"))
+                    })?;
+                    let mut prefix: Vec<std::ffi::OsString> = Vec::new();
+                    for c in rest.components() {
+                        if let Component::Normal(s) = c {
+                            prefix.push(s.to_os_string());
+                        }
+                    }
+                    for s in prefix.into_iter().rev() {
+                        queue.push_front(s);
+                    }
+                    current = root_canonical.clone();
+                } else {
+                    let mut resolved = current.clone();
+                    for c in target.components() {
+                        match c {
+                            Component::CurDir => {}
+                            Component::ParentDir => {
+                                if !resolved.pop() || !resolved.starts_with(&root_canonical) {
+                                    return Err(invalid(format!(
+                                        "the path leaves the repository: {rel_path}"
+                                    )));
+                                }
+                            }
+                            Component::Normal(s) => resolved.push(s),
+                            Component::RootDir | Component::Prefix(_) => {
+                                return Err(invalid(format!(
+                                    "the path leaves the repository: {rel_path}"
+                                )));
+                            }
+                        }
+                    }
+                    let rest = resolved.strip_prefix(&root_canonical).map_err(|_| {
+                        invalid(format!("the path leaves the repository: {rel_path}"))
+                    })?;
+                    let mut prefix: Vec<std::ffi::OsString> = Vec::new();
+                    for c in rest.components() {
+                        if let Component::Normal(s) = c {
+                            prefix.push(s.to_os_string());
+                        }
+                    }
+                    for s in prefix.into_iter().rev() {
+                        queue.push_front(s);
+                    }
+                    current = root_canonical.clone();
+                }
+                continue;
+            }
+        }
+        current = candidate;
+    }
+    if !current.starts_with(&root_canonical) {
+        return Err(invalid(format!(
+            "the path leaves the repository: {rel_path}"
+        )));
     }
     Ok(absolute)
 }
@@ -334,8 +440,10 @@ impl Launch {
 }
 
 /// A program name / path is only accepted when it cannot smuggle anything
-/// past the argv boundary: no whitespace, no control characters and no
-/// leading `-` (option injection).
+/// past the argv boundary: no leading `-` (option injection) and no control
+/// characters. Whitespace is refused for bare names, but allowed for absolute
+/// paths so macOS app bundles (`/Applications/Visual Studio Code.app/...`)
+/// stay usable.
 pub(crate) fn validate_program(program: &str) -> Result<(), RpcError> {
     if program.is_empty() {
         return Err(invalid("a program name is required"));
@@ -345,7 +453,7 @@ pub(crate) fn validate_program(program: &str) -> Result<(), RpcError> {
             "a program cannot start with '-': {program:?}"
         )));
     }
-    if program.chars().any(char::is_whitespace) {
+    if !Path::new(program).is_absolute() && program.chars().any(char::is_whitespace) {
         return Err(invalid(format!(
             "a program cannot contain whitespace: {program:?}"
         )));
@@ -512,6 +620,72 @@ mod tests {
         assert!(validate_repo_relative_path(&root, "outside").is_err());
         let error = validate_repo_relative_path(&root, "outside/passwd").unwrap_err();
         assert_eq!(error.code, "invalid");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_symlinks_out_of_the_repository_are_rejected() {
+        let dir = test_support::temp_dir("dangling-symlink");
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        std::os::unix::fs::symlink("/etc/nonexistent-rebased-test", dir.join("dangling")).unwrap();
+        let error = validate_repo_relative_path(&root, "dangling").unwrap_err();
+        assert_eq!(error.code, "invalid");
+
+        // A relative dangling link that climbs out of the repository as well.
+        std::os::unix::fs::symlink("../outside-rebased-test", dir.join("up")).unwrap();
+        let error = validate_repo_relative_path(&root, "up").unwrap_err();
+        assert_eq!(error.code, "invalid");
+
+        // A link that stays inside the repository (existing or dangling) is fine.
+        std::fs::write(dir.join("a.txt"), "hello\n").unwrap();
+        std::os::unix::fs::symlink(dir.join("a.txt"), dir.join("inside")).unwrap();
+        assert!(validate_repo_relative_path(&root, "inside").is_ok());
+        std::os::unix::fs::symlink("a.txt", dir.join("inside-relative")).unwrap();
+        assert!(validate_repo_relative_path(&root, "inside-relative").is_ok());
+
+        // Intermediate dangling directory escaping the repository is rejected.
+        let error = validate_repo_relative_path(&root, "dangling/child.txt").unwrap_err();
+        assert_eq!(error.code, "invalid");
+
+        // Multi-hop dangling symlink chain escaping the repository is rejected.
+        std::os::unix::fs::symlink("dangling", dir.join("hop1")).unwrap();
+        let error = validate_repo_relative_path(&root, "hop1").unwrap_err();
+        assert_eq!(error.code, "invalid");
+
+        // Symlink loop is rejected cleanly without hanging.
+        std::os::unix::fs::symlink("loop_b", dir.join("loop_a")).unwrap();
+        std::os::unix::fs::symlink("loop_a", dir.join("loop_b")).unwrap();
+        let error = validate_repo_relative_path(&root, "loop_a").unwrap_err();
+        assert_eq!(error.code, "invalid");
+
+        // Valid dangling relative symlink inside an un-canonicalized repo root passes.
+        std::os::unix::fs::symlink("missing-inside.txt", dir.join("dangling-inside")).unwrap();
+        let alias_parent = test_support::temp_dir("dangling-symlink-alias");
+        let alias_root = alias_parent.join("repo-alias");
+        std::os::unix::fs::symlink(&dir, &alias_root).unwrap();
+        let alias_root_str = alias_root.to_string_lossy().into_owned();
+        assert!(validate_repo_relative_path(&alias_root_str, "dangling-inside").is_ok());
+    }
+
+    #[test]
+    fn absolute_programs_may_contain_spaces_but_bare_names_may_not() {
+        assert!(validate_program(
+            "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"
+        )
+        .is_ok());
+        assert!(validate_program("code").is_ok());
+        for bad in [
+            "foo bar",
+            "/app\nfoo",
+            "/app\rfoo",
+            "/app\tfoo",
+            "code\0",
+            "-a",
+            "",
+        ] {
+            let error = validate_program(bad).unwrap_err();
+            assert_eq!(error.code, "invalid", "program {bad:?}");
+        }
     }
 
     #[test]

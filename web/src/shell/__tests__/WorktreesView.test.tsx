@@ -1,0 +1,171 @@
+// Component tests for the Worktrees tool window (Wave 3 P3-C). The RPC transport is replaced by a
+// manual promise queue so every test decides when (and in which order) the host answers — that is
+// what makes the repo-switch race and the load-guard regressions observable.
+
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { WorktreeInfo } from '../../types/generated';
+import { WorktreesView } from '../WorktreesView';
+
+interface PendingCall {
+  root: string;
+  resolve: (rows: WorktreeInfo[]) => void;
+  reject: (e: unknown) => void;
+}
+
+const rpc = vi.hoisted(() => ({
+  calls: [] as PendingCall[],
+}));
+
+// `call('worktrees', { root, op: 'list' }, 'ops')` never settles on its own here: the test resolves it.
+vi.mock('../../lib/rpc', () => ({
+  call: (_method: string, params: { root: string }) =>
+    new Promise<WorktreeInfo[]>((resolve, reject) => {
+      rpc.calls.push({ root: params.root, resolve, reject });
+    }),
+  send: () => undefined,
+}));
+
+const worktree = (path: string, extra: Partial<WorktreeInfo> = {}): WorktreeInfo => ({
+  path,
+  head: '0123456789abcdef0123456789abcdef01234567',
+  branch: `branch-${path.split('/').pop()}`,
+  bare: false,
+  detached: false,
+  ...extra,
+});
+
+const roots = () => rpc.calls.map(c => c.root);
+const pending = (root: string): PendingCall => {
+  const call = rpc.calls.filter(c => c.root === root).pop();
+  if (!call) throw new Error(`no pending RPC for ${root}`);
+  return call;
+};
+
+/** Settles a pending RPC and lets Preact flush the resulting state updates. */
+const settle = async (root: string, rows: WorktreeInfo[] | Error) => {
+  await act(async () => {
+    const call = pending(root);
+    if (rows instanceof Error) call.reject(rows);
+    else call.resolve(rows);
+  });
+};
+
+beforeEach(() => {
+  rpc.calls.length = 0;
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+describe('WorktreesView', () => {
+  it('shows the loading hint until the host answers, then renders the worktree rows', async () => {
+    render(<WorktreesView root="/repo" />);
+
+    expect(screen.getByText('Loading…')).toBeTruthy();
+    expect(roots()).toEqual(['/repo']);
+
+    await settle('/repo', [
+      worktree('/repo'),
+      worktree('/repo/build', { branch: 'feature/x' }),
+      worktree('/repo/detached', { branch: null, detached: true, head: 'deadbeefcafe1234' }),
+      worktree('/repo/locked', { locked: 'on a usb stick' }),
+      worktree('/repo/stale', { prunable: 'gone' }),
+    ]);
+
+    await waitFor(() => expect(screen.getByText('/repo/build')).toBeTruthy());
+    expect(screen.getByText('branch-repo')).toBeTruthy();
+    expect(screen.getByText('feature/x')).toBeTruthy();
+    // Detached worktrees have no branch to name; locked / prunable ones carry a reason badge.
+    expect(screen.getByText('Detached HEAD')).toBeTruthy();
+    expect(screen.getByText('on a usb stick')).toBeTruthy();
+    expect(screen.getByText('gone')).toBeTruthy();
+    expect(screen.queryByText('Loading…')).toBeNull();
+    expect(screen.queryByText('Nothing found')).toBeNull();
+  });
+
+  it('renders the empty hint when the repository has no linked worktrees', async () => {
+    render(<WorktreesView root="/repo" />);
+    await settle('/repo', []);
+
+    await waitFor(() => expect(screen.getByText('Nothing found')).toBeTruthy());
+    expect(screen.queryByText('Loading…')).toBeNull();
+  });
+
+  it('renders the host error instead of pretending the list is empty, with a working retry', async () => {
+    render(<WorktreesView root="/repo" />);
+    await settle('/repo', new Error('git worktree list failed'));
+
+    await waitFor(() => expect(screen.getByText('git worktree list failed')).toBeTruthy());
+    expect(screen.getByText('Error')).toBeTruthy();
+    expect(screen.queryByText('Nothing found')).toBeNull();
+
+    // Both the toolbar and the error box offer a Refresh button; the error box one is the retry.
+    const errorBox = screen.getByText('Error').closest('.worktrees-empty') as HTMLElement;
+    fireEvent.click(within(errorBox).getByRole('button', { name: 'Refresh' }));
+    expect(roots()).toEqual(['/repo', '/repo']);
+
+    await settle('/repo', [worktree('/repo')]);
+    await waitFor(() => expect(screen.getByText('/repo')).toBeTruthy());
+    expect(screen.queryByText('git worktree list failed')).toBeNull();
+  });
+
+  it('does not call the host without an open repository', async () => {
+    render(<WorktreesView root={undefined} />);
+
+    await waitFor(() => expect(screen.getByText('Nothing found')).toBeTruthy());
+    expect(roots()).toEqual([]);
+    expect((screen.getByRole('button', { name: 'Refresh' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('loads the new repository when root switches and ignores the stale response of the old one', async () => {
+    const { rerender } = render(<WorktreesView root="/repo-a" />);
+    expect(roots()).toEqual(['/repo-a']);
+
+    // The switch happens while /repo-a is still in flight: /repo-b must be requested on its own.
+    rerender(<WorktreesView root="/repo-b" />);
+    expect(roots()).toEqual(['/repo-a', '/repo-b']);
+
+    await settle('/repo-b', [worktree('/repo-b')]);
+    await waitFor(() => expect(screen.getByText('/repo-b')).toBeTruthy());
+
+    // The late answer of the abandoned repository must not overwrite the current list...
+    await settle('/repo-a', [worktree('/repo-a')]);
+    expect(screen.queryByText('/repo-a')).toBeNull();
+    expect(screen.getByText('/repo-b')).toBeTruthy();
+    expect(screen.queryByText('Loading…')).toBeNull();
+
+    // ...and neither must a late failure of an already abandoned repository.
+    rerender(<WorktreesView root="/repo-c" />);
+    expect(roots()).toEqual(['/repo-a', '/repo-b', '/repo-c']);
+    await settle('/repo-c', [worktree('/repo-c')]);
+    await waitFor(() => expect(screen.getByText('/repo-c')).toBeTruthy());
+
+    await settle('/repo-b', new Error('repo-b is gone'));
+    expect(screen.queryByText('repo-b is gone')).toBeNull();
+    expect(screen.queryByText('Error')).toBeNull();
+    expect(screen.getByText('/repo-c')).toBeTruthy();
+  });
+
+  it('ignores the double click on Refresh while a manual load is in flight', async () => {
+    render(<WorktreesView root="/repo" />);
+    await settle('/repo', [worktree('/repo')]);
+    await waitFor(() => expect(screen.getByText('/repo')).toBeTruthy());
+
+    const refresh = screen.getByRole('button', { name: 'Refresh' }) as HTMLButtonElement;
+    fireEvent.click(refresh);
+    expect(roots()).toHaveLength(2);
+    expect(refresh.disabled).toBe(true);
+
+    // Second click of a double click: either swallowed by the disabled button or by the load guard.
+    fireEvent.click(refresh);
+    fireEvent.click(refresh);
+    expect(roots()).toHaveLength(2);
+
+    await settle('/repo', [worktree('/repo'), worktree('/repo/second')]);
+    await waitFor(() => expect(screen.getByText('/repo/second')).toBeTruthy());
+    expect(refresh.disabled).toBe(false);
+    expect(roots()).toHaveLength(2);
+  });
+});

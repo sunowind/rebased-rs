@@ -42,7 +42,13 @@ Inspect `web/src/**`, `web/*.html`, `src-tauri/tauri.conf.json`, and `src-tauri/
 
 ### Phase 2: Rendered Visual & Layout Inspection
 Prefer a live Tauri dev window via `tauri-pilot` (`.agents/skills/tauri-pilot/SKILL.md`) when available; otherwise serve the built frontend (`pnpm --dir web build && pnpm --dir web exec vite preview --port 4173`) and inspect via `playwright-cli` (`--browser=webkit` preferred to match macOS `WKWebView`, fallback `chromium`).
-- Inject a realistic `window.__TAURI_INTERNALS__` mock when running in headless browser so populated views (`TopToolbar`, `CommitSidebar`, `LogTabView`, `BranchesPopup`, `SettingsModal`, `DiffViewer`) render with real data—not just the Welcome fallback.
+- **Zero-setup sandbox (no host, no injection)**: the app ships a built-in `?mock=1` mode (`web/src/dev/mockTauri.ts`) that installs a full `window.__TAURI_INTERNALS__` stub — repositories, commit sidebar, ~64-commit log with graph lanes / ref pills / GPG badges, details panel, worktrees, file diffs — so every window renders populated data in a plain browser:
+  - `http://localhost:4173/?mock=1` — main workbench (light/dark follow the system).
+  - `http://localhost:4173/?mock=1&theme=dark` (or `&theme=light`) — force the theme for a side-by-side pass.
+  - `http://localhost:4173/?mock=1&stress=1` — very long branch names, deep paths, long commit subjects (worst-case density).
+  - `http://localhost:4173/diff.html?mock=1` — standalone multi-hunk diff viewer; add `&mode=blame` for the blame window.
+  - `http://localhost:4173/merge.html?mock=1` — live 3-pane 3-way merge with auto-resolvable and conflicting chunks.
+  - The same URLs work under `tauri dev` (`tauri://localhost/?mock=1`) but are unused there: the real runtime wins and the mock never installs.
 - Test **both `1280x800` (default) and `1024x680` (minimum)** across **Light and Dark** themes.
 - Run DOM geometry checks via `eval`:
   - Horizontal overflow (`scrollWidth > clientWidth`) on `documentElement` and key containers.

@@ -288,9 +288,9 @@ function CommitInfo({ c, single }: { c: CommitDetails; single: boolean }) {
               {branches.length === 1 ? t('In {0} branch:', 1) : t('In {0} branches:', branches.length)}{' '}
               {showAll || branches.length <= 3 ? branches.join(', ') : `${branches.slice(0, 3).join(', ').slice(0, 30)}…`}{' '}
               {branches.length > 3 && (
-                <span class="link" onClick={() => setShowAll(!showAll)}>
+                <button type="button" class="link" onClick={() => setShowAll(!showAll)}>
                   {showAll ? t('Hide') : t('Show all')}
-                </span>
+                </button>
               )}
             </>
           )}

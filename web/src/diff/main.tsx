@@ -5,7 +5,11 @@
 //
 // Window-level shortcuts: `F7` / `Shift+F7` navigate the diff hunks (forwarded to the viewer as
 // a `HUNK_NAV_EVENT`) and `Escape` closes the window while no popup owns the key.
-
+//
+// `/diff.html?mock=1` boots the built-in UI sandbox (web/src/dev/mockTauri.ts): the sandbox module
+// is imported first because it installs on import and `lib/rpc.ts` captures `inTauriShell` when it
+// is evaluated, and `readParams` falls back to the mock file when the URL carries no parameters.
+import { installMockTauriIfRequested, MOCK_DIFF_DEFAULTS } from '../dev/mockTauri';
 import { useCallback, useEffect, useState } from 'preact/hooks';
 import { render } from 'preact';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -17,6 +21,8 @@ import { applyTheme } from '../lib/theme';
 import { t } from '../lib/l10n';
 import { DiffViewer, HUNK_NAV_EVENT, type HunkNav } from './DiffViewer';
 import { BlameView } from './BlameView';
+
+void installMockTauriIfRequested();
 
 interface WindowParams {
   mode: 'diff' | 'blame';
@@ -31,15 +37,17 @@ interface WindowParams {
 
 function readParams(): { params?: WindowParams; missing: string[] } {
   const q = new URLSearchParams(window.location.search);
+  // `?mock=1` without host parameters (browser sandbox) opens the mock file instead of the hint.
+  const mock = installMockTauriIfRequested();
   const missing: string[] = [];
   const mode = q.get('mode') === 'blame' ? 'blame' : 'diff';
-  const repoRoot = q.get('repoRoot');
-  const path = q.get('path');
+  const repoRoot = q.get('repoRoot') ?? (mock ? MOCK_DIFF_DEFAULTS.repoRoot : null);
+  const path = q.get('path') ?? (mock ? MOCK_DIFF_DEFAULTS.path : null);
   if (!repoRoot) missing.push('repoRoot');
   if (!path) missing.push('path');
-  const before = q.get('before') ?? undefined;
-  const after = q.get('after') ?? undefined;
-  const revision = q.get('revision') ?? undefined;
+  const before = q.get('before') ?? (mock ? MOCK_DIFF_DEFAULTS.before : undefined);
+  const after = q.get('after') ?? (mock ? MOCK_DIFF_DEFAULTS.after : undefined);
+  const revision = q.get('revision') ?? (mock ? MOCK_DIFF_DEFAULTS.revision : undefined);
   const oldPath = q.get('oldPath') ?? undefined;
   if (mode === 'diff' && missing.length === 0 && (!before || !after)) {
     // A diff needs both sides; degrade to a hint instead of a broken viewer.

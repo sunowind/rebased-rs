@@ -702,6 +702,8 @@ fn split_command_line(input: &str) -> Result<Vec<String>, RpcError> {
 ///   1-based line, `1` when unknown);
 /// - a template without any target placeholder gets the target appended as a
 ///   last argument;
+/// - the program (the first token) is never expanded, and substitution is a
+///   single pass, so a path containing `{dir}` / `{line}` stays verbatim;
 /// - the result is never handed to a shell, and a rejected template can never
 ///   inject extra arguments through the path / line value.
 pub(crate) fn parse_custom_command(
@@ -738,22 +740,20 @@ pub(crate) fn parse_custom_command(
     };
     let dir = dir.to_string_lossy().into_owned();
     let line = line.unwrap_or(1).to_string();
+    // The program is never expanded: a `{path}` / `{dir}` / `{line}` in the
+    // executable position must not turn into the target path.
+    let program = parts.remove(0);
+    validate_program(&program)?;
     let mut has_target = false;
     for part in parts.iter_mut() {
-        if part.contains("{path}") || part.contains("{dir}") {
-            has_target = true;
-        }
-        *part = part
-            .replace("{path}", target)
-            .replace("{dir}", &dir)
-            .replace("{line}", &line);
+        let (expanded, had_target) = expand_placeholders(part, target, &dir, &line);
+        has_target |= had_target;
+        *part = expanded;
     }
     if !has_target {
         // The program itself cannot be the target: keep the path as an argument.
         parts.push(target.to_string());
     }
-    let program = parts.remove(0);
-    validate_program(&program)?;
     for arg in &parts {
         if arg.contains('\0') || arg.chars().any(char::is_control) {
             return Err(invalid(format!(
@@ -765,6 +765,34 @@ pub(crate) fn parse_custom_command(
         program,
         args: parts,
     })
+}
+
+/// Single-pass placeholder substitution for one argv item.
+///
+/// Only the *template* is scanned, so substituted values are never scanned
+/// again: a path that literally contains `{dir}` or `{line}` stays verbatim.
+fn expand_placeholders(part: &str, target: &str, dir: &str, line: &str) -> (String, bool) {
+    let mut expanded = String::with_capacity(part.len());
+    let mut has_target = false;
+    let mut rest = part;
+    while let Some(ch) = rest.chars().next() {
+        if let Some(tail) = rest.strip_prefix("{path}") {
+            expanded.push_str(target);
+            has_target = true;
+            rest = tail;
+        } else if let Some(tail) = rest.strip_prefix("{dir}") {
+            expanded.push_str(dir);
+            has_target = true;
+            rest = tail;
+        } else if let Some(tail) = rest.strip_prefix("{line}") {
+            expanded.push_str(line);
+            rest = tail;
+        } else {
+            expanded.push(ch);
+            rest = &rest[ch.len_utf8()..];
+        }
+    }
+    (expanded, has_target)
 }
 
 /// Hosting service of a remote host (`github.com`, `gitlab.example.com`, ...).
@@ -883,6 +911,9 @@ pub(crate) fn remote_web_url(
     let base = format!("https://{host}/{repository}");
     let hosting = hosting_of(&host);
     let rev = hash.map(str::trim).filter(|h| !h.is_empty());
+    if let Some(rev) = rev {
+        validate_rev(rev)?;
+    }
     let file = path.map(str::trim).filter(|p| !p.is_empty());
     match (rev, file) {
         (None, None) => Ok(base),
@@ -906,6 +937,21 @@ pub(crate) fn remote_web_url(
             })
         }
     }
+}
+
+/// A revision (`hash` / ref) is interpolated into one URL path segment: reject
+/// separators, traversal, query / fragment markers, whitespace and control
+/// characters so it can never change the shape of the generated URL.
+fn validate_rev(rev: &str) -> Result<(), RpcError> {
+    let forbidden = rev
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '/' | '\\' | '?' | '#'));
+    if forbidden || rev.contains("..") {
+        return Err(invalid(format!(
+            "the revision contains forbidden characters: {rev:?}"
+        )));
+    }
+    Ok(())
 }
 
 /// A remote name is passed to git as a single argv item; reject anything that
@@ -1196,8 +1242,44 @@ mod tests {
         }
         // A path with control characters is refused before it reaches argv.
         assert!(parse_custom_command("editor {path}", "/tmp/a\nb", None).is_err());
-        // A program with whitespace must be quoted (and is then still one item).
-        assert!(parse_custom_command("\"/My Tools/editor\" {path}", "/tmp/x", None).is_err());
+        // A bare program name with whitespace is refused, while an absolute
+        // path may keep the spaces of e.g. a macOS app bundle.
+        assert!(parse_custom_command("\"My Tools/editor\" {path}", "/tmp/x", None).is_err());
+        let launch = parse_custom_command(
+            "\"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code\" {path}",
+            "/tmp/x",
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            launch.program,
+            "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"
+        );
+        assert_eq!(launch.args, ["/tmp/x"]);
+    }
+
+    #[test]
+    fn placeholders_are_expanded_once_and_never_in_the_program() {
+        // A placeholder in the program position is not expanded as the target.
+        let launch = parse_custom_command("{path} --open", "/tmp/x.rs", None).unwrap();
+        assert_eq!(launch.program, "{path}");
+        assert_eq!(launch.args, ["--open", "/tmp/x.rs"]);
+
+        // Substitution is single pass: `{dir}` / `{line}` inside the target
+        // (or inside the expanded folder) stay verbatim.
+        let launch =
+            parse_custom_command("editor {path}", "/tmp/{dir}/{line}.rs", Some(4)).unwrap();
+        assert_eq!(launch.args, ["/tmp/{dir}/{line}.rs"]);
+
+        let launch =
+            parse_custom_command("editor {path}", "/tmp/{line}/{path}/a.rs", Some(4)).unwrap();
+        assert_eq!(launch.args, ["/tmp/{line}/{path}/a.rs"]);
+
+        // A folder that itself contains a placeholder is not re-expanded, while
+        // `{line}` on its own still expands once.
+        let launch =
+            parse_custom_command("editor {dir} {line}", "/tmp/{line}/a.rs", Some(4)).unwrap();
+        assert_eq!(launch.args, ["/tmp/{line}", "4"]);
     }
 
     #[test]
@@ -1285,6 +1367,41 @@ mod tests {
             assert!(
                 remote_web_url(bad, None, None, None).is_err(),
                 "remote URL {bad:?} must be rejected"
+            );
+        }
+        // Revisions / refs are one URL segment: no traversal, query, fragment,
+        // separator, whitespace or control characters.
+        for bad in [
+            "../../evil",
+            "abc?x=1",
+            "abc#frag",
+            "a/b",
+            "a\\b",
+            "a b",
+            "h1\n--upload-pack=x",
+        ] {
+            assert!(
+                remote_web_url("git@github.com:owner/repo.git", Some(bad), None, None).is_err(),
+                "revision {bad:?} must be rejected"
+            );
+            assert!(
+                remote_web_url(
+                    "git@gitlab.com:owner/repo.git",
+                    Some(bad),
+                    Some("src/lib.rs"),
+                    None
+                )
+                .is_err(),
+                "revision {bad:?} must be rejected for files too"
+            );
+        }
+        for good in ["abc123", "deadbeef", "HEAD", "v1.2.3", "h-1_2"] {
+            assert!(
+                remote_web_url("git@github.com:owner/repo.git", Some(good), None, None).is_ok(),
+                "revision {good:?} must be accepted"
+            );
+            assert!(
+                remote_web_url("https://github.com/o/r", Some(good), Some("a.rs"), Some(2)).is_ok()
             );
         }
     }

@@ -9,7 +9,7 @@
     "dev": "bash ../scripts/build-wasm.sh --dev && vite",
     "build": "bash ../scripts/build-wasm.sh && vite build",
     "typecheck": "tsc --noEmit",
-    "test": "echo 'web tests land with Wave 1 (P0-D)'"
+    "test": "vitest run"
   },
   "dependencies": {
     "@codemirror/commands": "^6.8.0",
@@ -26,8 +26,11 @@
   },
   "devDependencies": {
     "@preact/preset-vite": "^2.10.0",
+    "@testing-library/preact": "^3.2.6",
     "@types/node": "^22",
+    "jsdom": "^31.0.1",
     "typescript": "^5.8.0",
-    "vite": "^6.3.0"
+    "vite": "^6.3.0",
+    "vitest": "^5.1.2"
   }
 }

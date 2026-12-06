@@ -9,7 +9,11 @@
 // the merge algorithm is the synchronous `rebased-merge-wasm` module (see ./wasmBridge.ts), the
 // "ask" confirmations are a local modal instead of a host dialog, and clipboard cut/copy/paste go
 // through the Tauri clipboard plugin — the VS Code webview key-forwarding workarounds are gone.
-
+//
+// `/merge.html?mock=1` boots the built-in UI sandbox (web/src/dev/mockTauri.ts): the sandbox module
+// is imported first because it installs on import and `lib/rpc.ts` captures `inTauriShell` when it
+// is evaluated; without a `session` parameter the window falls back to the mock session.
+import { installMockTauriIfRequested, MOCK_MERGE_SESSION_ID } from '../dev/mockTauri';
 import { readText as readClipboardText, writeText as writeClipboardText } from '@tauri-apps/plugin-clipboard-manager';
 import { render } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
@@ -24,6 +28,8 @@ import { applyTheme, onThemeChange, theme } from '../lib/theme';
 import type { AppState, CompareMode, MergeFinish, MergeInit, MergeResult, MergeSettings, TitlePart } from '../types/generated';
 import { iterativeUnprocessedMessage, MergeController, Pane, statusText, unprocessedMessage } from './controller';
 import { initMergeWasm } from './wasmBridge';
+
+void installMockTauriIfRequested();
 
 function titlePlainText(parts: TitlePart[]): string {
   return parts.map(p => p.text).join('');
@@ -520,7 +526,8 @@ async function boot(): Promise<void> {
       return s;
     })
     .catch(() => undefined);
-  const sessionId = new URLSearchParams(window.location.search).get('session');
+  const query = new URLSearchParams(window.location.search);
+  const sessionId = query.get('session') ?? (installMockTauriIfRequested() ? MOCK_MERGE_SESSION_ID : null);
   if (!sessionId) {
     await appStatePromise;
     render(<div class="mg-empty">{t('Missing URL parameters: {0}', 'session')}</div>, root);
