@@ -121,7 +121,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let update_project = MenuItem::with_id(
         app,
         "gitUpdateProject",
-        "Update Project",
+        "Update Project…",
         true,
         Some("CmdOrCtrl+T"),
     )?;
@@ -134,6 +134,19 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         Some("CmdOrCtrl+Shift+K"),
     )?;
     let fetch = MenuItem::with_id(app, "gitFetch", "Fetch", true, None::<&str>)?;
+    let pull = MenuItem::with_id(app, "gitPull", "Pull…", true, None::<&str>)?;
+    let merge = MenuItem::with_id(app, "gitMerge", "Merge…", true, None::<&str>)?;
+    let rebase = MenuItem::with_id(app, "gitRebase", "Rebase…", true, None::<&str>)?;
+    let checkout_revision = MenuItem::with_id(
+        app,
+        "gitCheckoutRevision",
+        "Checkout Tag or Revision…",
+        true,
+        None::<&str>,
+    )?;
+    let reset_head = MenuItem::with_id(app, "gitResetHead", "Reset HEAD…", true, None::<&str>)?;
+    let manage_remotes =
+        MenuItem::with_id(app, "gitManageRemotes", "Manage Remotes…", true, None::<&str>)?;
     // ⌃V (Ctrl+V) is the IntelliJ branches chord; ⌘V stays paste.
     let branches = MenuItem::with_id(app, "gitBranches", "Branches…", true, Some("Ctrl+V"))?;
     let resolve_conflicts = MenuItem::with_id(
@@ -158,9 +171,16 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             &update_project,
             &commit,
             &push,
+            &pull,
             &fetch,
             &PredefinedMenuItem::separator(app)?,
+            &merge,
+            &rebase,
+            &PredefinedMenuItem::separator(app)?,
             &branches,
+            &checkout_revision,
+            &reset_head,
+            &manage_remotes,
             &resolve_conflicts,
             &PredefinedMenuItem::separator(app)?,
             &interactive_rebase,
@@ -213,7 +233,13 @@ pub fn on_menu_event(app: &AppHandle, event: MenuEvent) {
         "gitPush" => forward_shortcut(app, "k", true, false),
         "gitBranches" => forward_shortcut(app, "v", false, true),
         "gitFetch" => spawn_fetch(app),
-        "gitUpdateProject" => spawn_update_project(app),
+        "gitUpdateProject" => spawn_git_dialog(app, GitDialog::Update),
+        "gitPull" => spawn_git_dialog(app, GitDialog::Pull),
+        "gitMerge" => spawn_git_dialog(app, GitDialog::Merge),
+        "gitRebase" => spawn_git_dialog(app, GitDialog::Rebase),
+        "gitCheckoutRevision" => spawn_git_dialog(app, GitDialog::CheckoutRevision),
+        "gitResetHead" => spawn_git_dialog(app, GitDialog::ResetHead),
+        "gitManageRemotes" => spawn_git_dialog(app, GitDialog::Remotes),
         "gitResolveConflicts" => spawn_resolve_conflicts(app),
         "gitInteractiveRebase" => spawn_interactive_rebase(app),
         _ => {}
@@ -238,6 +264,66 @@ fn spawn_open_repository(app: &AppHandle) {
     });
 }
 
+/// Git menu entries that open one of the host-driven `ops.*` dialogs.
+#[derive(Clone, Copy)]
+enum GitDialog {
+    Update,
+    Pull,
+    Merge,
+    Rebase,
+    CheckoutRevision,
+    ResetHead,
+    Remotes,
+}
+
+impl GitDialog {
+    fn title(self) -> &'static str {
+        match self {
+            GitDialog::Update => "Update Project",
+            GitDialog::Pull => "Pull",
+            GitDialog::Merge => "Merge",
+            GitDialog::Rebase => "Rebase",
+            GitDialog::CheckoutRevision => "Checkout Tag or Revision",
+            GitDialog::ResetHead => "Reset HEAD",
+            GitDialog::Remotes => "Manage Remotes",
+        }
+    }
+}
+
+/// Opens a `Git` menu dialog on the active repository; the dialog itself
+/// runs the `rebased-core::ops` operation on `submit`.
+fn spawn_git_dialog(app: &AppHandle, dialog: GitDialog) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        let Some(root) = state.active_root() else {
+            events::emit_error_toast(&app, dialog.title(), "No repository is open".into());
+            return;
+        };
+        let result = match dialog {
+            GitDialog::Update => {
+                handlers::ops::open_update_project_dialog(&app, &state, &root).await
+            }
+            GitDialog::Pull => handlers::ops::open_pull_dialog(&app, &state, &root).await,
+            GitDialog::Merge => {
+                handlers::ops::open_merge_dialog(&app, &state, &root, None).await
+            }
+            GitDialog::Rebase => handlers::ops::open_rebase_dialog(&app, &state, &root).await,
+            GitDialog::CheckoutRevision => {
+                handlers::ops::open_checkout_revision_dialog(&app, &state, &root).await
+            }
+            GitDialog::ResetHead => {
+                handlers::ops::open_reset_dialog(&app, &state, &root, Vec::new(), None, true).await
+            }
+            GitDialog::Remotes => handlers::ops::open_remotes_dialog(&app, &state, &root).await,
+        };
+        if let Err(e) = result {
+            events::emit_error_toast(&app, dialog.title(), e.message);
+        }
+        handlers::app::broadcast_repos(&app, &state);
+    });
+}
+
 /// Git > Fetch — fetches every open repository.
 fn spawn_fetch(app: &AppHandle) {
     let app = app.clone();
@@ -257,39 +343,6 @@ fn spawn_fetch(app: &AppHandle) {
             }
         }
         handlers::app::broadcast_repos(&app, &state);
-    });
-}
-
-/// Git > Update Project — `UpdateMethodChoice::BranchDefault` on the active
-/// repository, then the Conflicts dialog when conflicts appeared.
-fn spawn_update_project(app: &AppHandle) {
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let state = app.state::<AppState>();
-        let Some(root) = state.active_root() else {
-            events::emit_error_toast(&app, "Update Project", "No repository is open".into());
-            return;
-        };
-        match rebased_core::ops::update::update_project(
-            &state.executor,
-            &[std::path::PathBuf::from(&root)],
-            rebased_core::ops::update::UpdateMethodChoice::BranchDefault,
-            rebased_core::ops::update::CleanWorkingTreePolicy::AutoStash,
-            None,
-        )
-        .await
-        {
-            Ok(results) => {
-                for result in &results {
-                    if let Err(e) =
-                        handlers::dialog::open_conflicts_if_any(&app, &state, &result.root).await
-                    {
-                        events::emit_error_toast(&app, "Update Project", e.message);
-                    }
-                }
-            }
-            Err(e) => events::emit_error_toast(&app, "Update Project", e.to_string()),
-        }
     });
 }
 

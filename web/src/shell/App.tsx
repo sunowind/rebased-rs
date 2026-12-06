@@ -974,13 +974,27 @@ export function App() {
     }
   }, []);
 
-  /** `branches` scope top actions: Update Project / Push (Fetch has its own method). */
+  /** `branches` scope top actions: the ones that open a webview dialog. */
   const runTopAction = useCallback(
-    (action: 'updateProject' | 'push') => {
+    (
+      action:
+        | 'updateProject'
+        | 'push'
+        | 'pull'
+        | 'merge'
+        | 'rebase'
+        | 'reset'
+        | 'manageRemotes'
+        | 'checkoutTagOrRevision',
+    ) => {
       const root = activeRootRef.current;
       if (!root) return;
-      const key = action === 'updateProject' ? 'update' : 'push';
-      void runToolbarAction(key, () => call('runTop', { action, root }, 'branches'));
+      if (action === 'updateProject' || action === 'push') {
+        const key: keyof ToolbarBusy = action === 'updateProject' ? 'update' : 'push';
+        void runToolbarAction(key, () => call('runTop', { action, root }, 'branches'));
+      } else {
+        void call('runTop', { action, root }, 'branches').catch(reportError);
+      }
     },
     [runToolbarAction],
   );
@@ -1115,6 +1129,60 @@ export function App() {
         keywords: ['push', 'upload', 'remote'],
         shortcut: 'Cmd+Shift+K',
         run: () => h.runTopAction('push'),
+      },
+      {
+        id: 'git.pull',
+        category: 'Git',
+        title: t('Pull…'),
+        enTitle: 'Pull…',
+        subtitle: root ?? undefined,
+        keywords: ['pull', 'download', 'fetch', 'remote', 'incoming'],
+        run: () => h.runTopAction('pull'),
+      },
+      {
+        id: 'git.merge',
+        category: 'Git',
+        title: t('Merge…'),
+        enTitle: 'Merge…',
+        subtitle: root ?? undefined,
+        keywords: ['merge', 'branch', 'combine'],
+        run: () => h.runTopAction('merge'),
+      },
+      {
+        id: 'git.rebase',
+        category: 'Git',
+        title: t('Rebase…'),
+        enTitle: 'Rebase…',
+        subtitle: root ?? undefined,
+        keywords: ['rebase', 'onto', 'upstream'],
+        run: () => h.runTopAction('rebase'),
+      },
+      {
+        id: 'git.checkoutRevision',
+        category: 'Git',
+        title: t('Checkout Tag or Revision…'),
+        enTitle: 'Checkout Tag or Revision…',
+        subtitle: root ?? undefined,
+        keywords: ['checkout', 'tag', 'revision', 'hash', 'detached'],
+        run: () => h.runTopAction('checkoutTagOrRevision'),
+      },
+      {
+        id: 'git.resetHead',
+        category: 'Git',
+        title: t('Reset HEAD…'),
+        enTitle: 'Reset HEAD…',
+        subtitle: root ?? undefined,
+        keywords: ['reset', 'head', 'soft', 'mixed', 'hard'],
+        run: () => h.runTopAction('reset'),
+      },
+      {
+        id: 'git.manageRemotes',
+        category: 'Git',
+        title: t('Manage Remotes…'),
+        enTitle: 'Manage Remotes…',
+        subtitle: root ?? undefined,
+        keywords: ['remote', 'remotes', 'origin', 'url', 'add'],
+        run: () => h.runTopAction('manageRemotes'),
       },
       {
         id: 'git.interactiveRebase',

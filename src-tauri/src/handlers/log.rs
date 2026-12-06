@@ -16,7 +16,7 @@ use std::sync::Arc;
 use rebased_core::log::filters::empty_filters;
 use rebased_core::log::model::default_options;
 use rebased_core::log::service::{LogTabEvent, OpenTabRequest};
-use rebased_core::ops::engine::{self, RunOptions, SmartPolicy, StashSaver};
+use rebased_core::ops::engine::{self, OperationOutcome, RunOptions, SmartPolicy, StashSaver};
 use rebased_core::ops::history;
 use rebased_core::ops::rebase_editor::RebaseEntry;
 use rebased_core::repo::relative_to_root;
@@ -403,14 +403,35 @@ async fn commit_action(
                 .cloned()
                 .ok_or_else(|| invalid("log.action checkoutRevision requires a hash"))?;
             let mut saver = StashSaver::new(true);
-            let outcome = history::checkout_revision(
+            let mut outcome = history::checkout_revision(
                 exec,
                 Path::new(&root),
                 &revision,
-                SmartPolicy::Smart,
+                SmartPolicy::Fail,
                 &mut saver,
             )
             .await?;
+            if matches!(outcome, OperationOutcome::LocalChanges { .. }) {
+                // `ops.smartOperation`: Smart Checkout / Force / Don't.
+                match crate::handlers::ops::ask_smart_operation(
+                    app, state, &root, "checkout", &outcome,
+                )
+                .await?
+                {
+                    Some(policy) => {
+                        let mut saver = StashSaver::new(true);
+                        outcome = history::checkout_revision(
+                            exec,
+                            Path::new(&root),
+                            &revision,
+                            policy,
+                            &mut saver,
+                        )
+                        .await?;
+                    }
+                    None => return Ok(Value::Null),
+                }
+            }
             dialog::open_conflicts_if_any(app, state, &root).await?;
             Ok(outcome_json(&outcome))
         }
@@ -493,19 +514,14 @@ async fn commit_action(
             Ok(Value::Null)
         }
         "reset" => {
-            let mode = match str_field(args, "arg").as_deref() {
-                Some("soft") => history::ResetMode::Soft,
-                Some("hard") => history::ResetMode::Hard,
-                Some("keep") => history::ResetMode::Keep,
-                _ => history::ResetMode::Mixed,
-            };
-            let target = hashes
-                .first()
-                .cloned()
-                .ok_or_else(|| invalid("log.action reset requires a hash"))?;
-            let outcome = history::reset_head(exec, Path::new(&root), mode, &target).await?;
-            dialog::open_conflicts_if_any(app, state, &root).await?;
-            Ok(outcome_json(&outcome))
+            if hashes.is_empty() {
+                return Err(invalid("log.action reset requires a hash"));
+            }
+            let mode = str_field(args, "arg");
+            let commits = crate::handlers::ops::commit_summaries(state, &root, &hashes).await?;
+            crate::handlers::ops::open_reset_dialog(app, state, &root, commits, mode, false)
+                .await?;
+            Ok(Value::Null)
         }
         "revert" => {
             let mut saver = StashSaver::new(true);
@@ -634,10 +650,14 @@ async fn commit_action(
                 target: branch,
                 ..Default::default()
             };
-            let outcome =
-                rebased_core::ops::remote::push(exec, Path::new(&root), &spec, &RunOptions::default())
-                    .await?;
-            Ok(json!({ "ok": outcome.is_ok(), "output": outcome.output }))
+            // A rejected push offers the Rebase / Merge retry dialog.
+            match crate::handlers::ops::push_with_recovery(app, state, &root, &spec).await {
+                Ok(outcome) => Ok(json!({ "ok": outcome.is_ok(), "output": outcome.output })),
+                Err(e) => {
+                    events::emit_error_toast(app, "Push", e.message);
+                    Ok(json!({ "ok": false }))
+                }
+            }
         }
         "newBranch" => {
             let from = hashes.first().cloned();
@@ -908,10 +928,33 @@ pub(crate) async fn branch_action(
             Ok(json!({ "outcome": format!("{outcome:?}") }))
         }
         "delete" => {
-            let deleted = rebased_core::ops::branches::delete_branch(
-                exec, root_path, &name, kind, false,
-            )
-            .await?;
+            let deleted =
+                rebased_core::ops::branches::delete_branch(exec, root_path, &name, kind, false)
+                    .await?;
+            if let rebased_core::ops::branches::DeleteBranchOutcome::NotFullyMerged { commits } =
+                &deleted
+            {
+                // `git branch -d` refused: `ops.notFullyMerged` lists the
+                // commits that would be lost and can force the delete.
+                let base = state
+                    .repos
+                    .get(&root)
+                    .and_then(|repo| repo.info().branch)
+                    .unwrap_or_else(|| "HEAD".to_string());
+                if crate::handlers::ops::confirm_force_delete_branch(
+                    app, state, &root, &name, &base, commits,
+                )
+                .await?
+                {
+                    let forced = rebased_core::ops::branches::delete_branch(
+                        exec, root_path, &name, kind, true,
+                    )
+                    .await?;
+                    crate::handlers::ops::after_dialog_operation(app, state, &root).await;
+                    return Ok(json!({ "outcome": format!("{forced:?}") }));
+                }
+                return Ok(Value::Null);
+            }
             Ok(json!({ "outcome": format!("{deleted:?}") }))
         }
         "rename" => {
@@ -1056,11 +1099,16 @@ pub(crate) async fn branch_action(
                 target: name.clone(),
                 ..Default::default()
             };
-            let outcome =
-                rebased_core::ops::remote::push(exec, root_path, &spec, &RunOptions::default())
-                    .await?;
-            let _ = repo.refresh().await;
-            Ok(json!({ "ok": outcome.is_ok(), "output": outcome.output }))
+            match crate::handlers::ops::push_with_recovery(app, state, &root, &spec).await {
+                Ok(outcome) => {
+                    let _ = repo.refresh().await;
+                    Ok(json!({ "ok": outcome.is_ok(), "output": outcome.output }))
+                }
+                Err(e) => {
+                    events::emit_error_toast(app, "Push", e.message);
+                    Ok(json!({ "ok": false }))
+                }
+            }
         }
         "pullMerge" | "pullRebase" => {
             if kind != rebased_types::branches::BranchRefKind::Remote {

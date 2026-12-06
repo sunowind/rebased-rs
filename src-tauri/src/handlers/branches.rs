@@ -7,7 +7,6 @@
 use rebased_core::ops::branches;
 use rebased_core::ops::engine::{self};
 use rebased_core::ops::remote::{self, FetchRemote};
-use rebased_core::ops::update;
 use rebased_types::branches::{BranchesSettings, BranchRefKind, RefAddress};
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -233,20 +232,42 @@ async fn run_top(app: &AppHandle, state: &AppState, params: &Value) -> Result<Va
         None => {}
     }
     match action_id {
+        // Every top action opens its webview dialog through the host glue in
+        // `handlers::ops` (Wave 2 plan 02a); the runs happen on `submit`.
         "updateProject" => {
-            let results = update::update_project(
-                &state.executor,
-                &[std::path::PathBuf::from(&root)],
-                update::UpdateMethodChoice::BranchDefault,
-                update::CleanWorkingTreePolicy::AutoStash,
-                None,
-            )
-            .await?;
-            for result in &results {
-                dialog::open_conflicts_if_any(app, state, &result.root).await?;
-            }
+            crate::handlers::ops::open_update_project_dialog(app, state, &root).await?;
             let _ = emit_state(app, state).await;
-            Ok(json!({ "updated": results.len() }))
+            Ok(Value::Null)
+        }
+        "pull" => {
+            crate::handlers::ops::open_pull_dialog(app, state, &root).await?;
+            let _ = emit_state(app, state).await;
+            Ok(Value::Null)
+        }
+        "merge" => {
+            crate::handlers::ops::open_merge_dialog(app, state, &root, None).await?;
+            let _ = emit_state(app, state).await;
+            Ok(Value::Null)
+        }
+        "rebase" => {
+            crate::handlers::ops::open_rebase_dialog(app, state, &root).await?;
+            let _ = emit_state(app, state).await;
+            Ok(Value::Null)
+        }
+        "reset" => {
+            crate::handlers::ops::open_reset_dialog(app, state, &root, Vec::new(), None, true)
+                .await?;
+            let _ = emit_state(app, state).await;
+            Ok(Value::Null)
+        }
+        "manageRemotes" | "remotes" => {
+            crate::handlers::ops::open_remotes_dialog(app, state, &root).await?;
+            Ok(Value::Null)
+        }
+        "checkoutTagOrRevision" | "checkoutRevision" => {
+            crate::handlers::ops::open_checkout_revision_dialog(app, state, &root).await?;
+            let _ = emit_state(app, state).await;
+            Ok(Value::Null)
         }
         "abortOperation" => {
             engine::abort_operation(&state.executor, std::path::Path::new(&root)).await?;
@@ -277,45 +298,17 @@ async fn run_top(app: &AppHandle, state: &AppState, params: &Value) -> Result<Va
             }
             Ok(Value::Null)
         }
-        // No Push dialog is driven by the host yet: the Branches "Push…"
-        // action pushes the current branch to the default remote directly.
+        // No Push dialog was driven by the host before Wave 2: the Branches
+        // "Push…" action and the toolbar Push button now open `ops.push`.
         "push" => {
-            let repo = state
-                .repos
-                .get(&root)
-                .ok_or_else(|| crate::errors::not_found(format!("repository is not open: {root}")))?;
-            let branch = repo
-                .info()
-                .branch
-                .ok_or_else(|| invalid("push is not possible in the detached HEAD state"))?;
-            let remotes = remote::list_remotes(&state.executor, std::path::Path::new(&root)).await?;
-            let remote_name = remote::default_remote(&remotes)
-                .ok_or_else(|| invalid("the repository has no remote"))?;
-            let spec = remote::PushSpec {
-                remote: remote_name,
-                source: branch.clone(),
-                target: branch,
-                set_upstream: true,
-                ..Default::default()
-            };
-            let outcome = remote::push(
-                &state.executor,
-                std::path::Path::new(&root),
-                &spec,
-                &rebased_core::ops::engine::RunOptions::default(),
-            )
-            .await?;
-            let _ = repo.refresh().await;
+            crate::handlers::ops::open_push_dialog(app, state, &root).await?;
             let _ = emit_state(app, state).await;
-            Ok(json!({ "ok": outcome.is_ok(), "output": outcome.output }))
+            Ok(Value::Null)
         }
         "createBranch" => {
             open_new_branch_dialog(app, state, &root, "", None).await?;
             Ok(Value::Null)
         }
-        other @ "checkoutTagOrRevision" => Err(crate::errors::unsupported(format!(
-            "branches.runTop {other}: the dialog flow is not wired yet"
-        ))),
         other => Err(invalid(format!("unknown top action {other:?}"))),
     }
 }
