@@ -1,7 +1,7 @@
 import { theme, useDark } from './theme';
 
 /** IntelliJ New UI (expUI) icons, served from web/public/icons. */
-export const iconsBase = '/icons';
+const iconsBase = '/icons';
 
 /**
  * IntelliJ New UI icon. `name` is a path under web/public/icons without extension, e.g. "vcs/push",

@@ -29,7 +29,7 @@ const ROOT_COLORS: [string, string][] = [
   ['#DAF4F5', '#204145'], ['#ECE0EC', '#503250'], ['#FDF0D7', '#594D36'], ['#EBECF0', '#494B57'],
 ];
 
-export function rootColor(index: number, dark: boolean) {
+function rootColor(index: number, dark: boolean) {
   const c = ROOT_COLORS[index % ROOT_COLORS.length];
   return dark ? c[1] : c[0];
 }

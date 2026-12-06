@@ -19,8 +19,8 @@ import { highlightTree, tags as t, type Highlighter, type Tag } from '@lezer/hig
 export type CmParser = InstanceType<typeof Language>['parser'];
 
 /** Shared code font of the diff / blame rows and the Merge editors (`diff.css` sets the tokens). */
-export const CODE_FONT_SIZE = 'var(--code-size, 12px)';
-export const CODE_LINE_HEIGHT = 'var(--code-line-height, 18px)';
+const CODE_FONT_SIZE = 'var(--code-size, 12px)';
+const CODE_LINE_HEIGHT = 'var(--code-line-height, 18px)';
 
 /** Editor look of IntelliJ New UI: JetBrains Mono over the base.css palette. */
 export const editorTheme: Extension = EditorView.theme({
@@ -115,7 +115,7 @@ export function syncSyntaxVars(dark: boolean): void {
  * depend on the appearance, so a single instance is cached and reused by every highlight pass.
  */
 let classHighlighter: Highlighter | undefined;
-export function domHighlighter(): Highlighter {
+function domHighlighter(): Highlighter {
   if (!classHighlighter) {
     classHighlighter = {
       style: tags => {

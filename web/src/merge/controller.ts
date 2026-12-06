@@ -55,9 +55,9 @@ const ICONS = {
 
 // ---------------------------------------------------------------- change state helpers (shared with the engine field)
 
-export const isResolved = (s: ChangeState) => s.resolvedLeft && s.resolvedRight;
-export const isSideResolved = (s: ChangeState, side: Side) => (side === 'left' ? s.resolvedLeft : s.resolvedRight);
-export const isChange = (c: MergeChange, side: Side) => (side === 'left' ? c.leftChange : c.rightChange);
+const isResolved = (s: ChangeState) => s.resolvedLeft && s.resolvedRight;
+const isSideResolved = (s: ChangeState, side: Side) => (side === 'left' ? s.resolvedLeft : s.resolvedRight);
+const isChange = (c: MergeChange, side: Side) => (side === 'left' ? c.leftChange : c.rightChange);
 
 /** DiffUtil.getLinesContent: the lines of a range joined by newlines, without a trailing newline. */
 const linesContent = (lines: string[], range: [number, number]) => lines.slice(range[0], range[1]).join('\n');

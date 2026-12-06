@@ -12,7 +12,6 @@ type LocaleListener = (lang: Language) => void;
 const listeners = new Set<LocaleListener>();
 const loadedBundles = new Map<Language, Record<string, string>>();
 
-let locale: Locale = 'system';
 let language: Language = 'en';
 let bundle: Record<string, string> = {};
 
@@ -50,15 +49,10 @@ export function t(message: string, ...args: (string | number | boolean)[]): stri
  * Resolves to the applied language; call again to switch at runtime.
  */
 export async function setLocale(lang: Locale): Promise<Language> {
-  locale = lang;
   language = lang === 'system' ? systemLanguage() : lang;
   bundle = await bundleFor(language);
   listeners.forEach(l => l(language));
   return language;
-}
-
-export function getLocale(): Locale {
-  return locale;
 }
 
 export function getLanguage(): Language {

@@ -86,7 +86,7 @@ export function alignHunks(hunks: DiffHunk[], oldTotal: number, newTotal: number
 }
 
 /** Common prefix / suffix of two lines, by word, for the inline highlighting of modified lines. */
-export function innerRange(a: string, b: string): [number, number, number, number] {
+function innerRange(a: string, b: string): [number, number, number, number] {
   const tokens = (s: string) => s.match(/\w+|\s+|[^\w\s]/g) ?? [];
   const ta = tokens(a);
   const tb = tokens(b);

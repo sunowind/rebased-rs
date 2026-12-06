@@ -32,7 +32,7 @@ export class CancelledError extends Error {
 }
 
 /** A structured RPC failure ({ code, message, cancelled? }, docs/CONTRACTS.md §2.2). */
-export class RpcCallError extends Error {
+class RpcCallError extends Error {
   readonly code: string;
   readonly cancelled: boolean;
   constructor(code: string, message: string, cancelled: boolean) {

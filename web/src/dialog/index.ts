@@ -13,6 +13,6 @@
 import './dialog.css';
 import './dialogs';
 
-export { registerDialog, getDialog, dialogKinds } from './registry';
+export { registerDialog, getDialog } from './registry';
 export type { DialogProps } from './registry';
 export { DialogFrame, DialogView, Group, Row, useDialogRpc, useEscClaim } from './frame';

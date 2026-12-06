@@ -69,14 +69,6 @@ export interface InnerDifferences {
   right: [number, number][];
 }
 
-/** A changed region of a two-way line diff: old `[a0, a1)` -> new `[b0, b1)`, 0-based. */
-export interface DiffBlock {
-  a0: number;
-  a1: number;
-  b0: number;
-  b1: number;
-}
-
 /**
  * The merge commands of `MergeController` (lib.rs `MergeCommand`, a `kind`-tagged camelCase enum).
  * `append` on `replaceChange` is the Ctrl+click "resolve the whole conflict" flag of the TS
@@ -202,20 +194,3 @@ export function computeInnerDifferences(base: string, left: string, right: strin
   }
 }
 
-/** Line diff for the Compare Contents views: changed blocks in order. */
-export function computeLineDiff(left: string, right: string): DiffBlock[] {
-  try {
-    return JSON.parse(requireApi().compute_line_diff(left, right)) as DiffBlock[];
-  } catch (e) {
-    throw new Error(`computeLineDiff failed: ${e instanceof Error ? e.message : String(e)}`);
-  }
-}
-
-/** Joins result lines back into a document, restoring CRLF when `crlf` is set. */
-export function joinTextWithEol(lines: string[], crlf: boolean): string {
-  try {
-    return requireApi().join_text_with_eol(JSON.stringify(lines), crlf);
-  } catch (e) {
-    throw new Error(`joinTextWithEol failed: ${e instanceof Error ? e.message : String(e)}`);
-  }
-}

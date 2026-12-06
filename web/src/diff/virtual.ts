@@ -23,7 +23,7 @@ export function rowOffsets(heights: readonly number[]): Float64Array {
 }
 
 /** Index of the row covering `y` (rows are contiguous and top-aligned); clamped to the list. */
-export function rowAt(offsets: Float64Array, y: number): number {
+function rowAt(offsets: Float64Array, y: number): number {
   const rows = offsets.length - 1;
   let lo = 0;
   let hi = rows - 1;
@@ -88,7 +88,7 @@ export function cssVars(vars: Record<string, string>): JSX.CSSProperties {
  * Display width of a line in monospace columns: tabs advance to the next multiple of 4 and
  * East-Asian wide characters take two columns. Used to size the horizontally scrolled canvas.
  */
-export function displayColumns(s: string): number {
+function displayColumns(s: string): number {
   let w = 0;
   for (let i = 0; i < s.length; i++) {
     const c = s.charCodeAt(i);
@@ -102,7 +102,7 @@ export function displayColumns(s: string): number {
 }
 
 /** Widest line of a diff row list / file content, capped so a minified bundle cannot blow up. */
-export const MAX_CANVAS_COLUMNS = 2000;
+const MAX_CANVAS_COLUMNS = 2000;
 
 export function widestColumns(lines: Iterable<string | undefined>, limit = MAX_CANVAS_COLUMNS): number {
   let widest = 0;

@@ -3,8 +3,9 @@
 //! Frozen decisions (docs/PLAN.md §2.2 decision D):
 //! - Overlay title bar: top toolbar reserves 76px on the left for traffic
 //!   lights; blank areas carry `data-tauri-drag-region`.
-//! - The menu action model is shared with the Branches popup action search;
-//!   the vendor command ids live in `rebased_core::ops::main_menu`.
+//! - The menu action model mirrors the Branches popup action search
+//!   (`rebased_core::ops::branches`); the item ids below keep the vendor
+//!   command ids of `ops/mainMenu.ts`.
 //!
 //! Menu items either run host actions directly (Open Repository, Fetch,
 //! Update Project, Resolve Conflicts, Interactive Rebase) or forward to the

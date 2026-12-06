@@ -64,7 +64,7 @@ export function refLabels(refs: string[], o: RefLabelOptions): RefLabel[] {
 export const REF_MASK = () => `url("${iconUrl('dvcs/branchLabel', false)}")`;
 
 /** `<head>` / current branch labels first, so a narrow row clips the tail instead of HEAD. */
-export function sortRefLabels(labels: RefLabel[]): RefLabel[] {
+function sortRefLabels(labels: RefLabel[]): RefLabel[] {
   return [...labels].sort((a, b) => (a.kinds.includes('head') ? 0 : 1) - (b.kinds.includes('head') ? 0 : 1));
 }
 

@@ -214,49 +214,6 @@ export function Hint({ children }: { children: ComponentChildren }) {
   return <div class="field-hint">{children}</div>;
 }
 
-/** Simple selectable list used inside dialogs. */
-export function ListBox<T>({
-  items,
-  render,
-  selected,
-  onSelect,
-  onDblClick,
-  height,
-  empty,
-}: {
-  items: T[];
-  render: (item: T, i: number) => ComponentChildren;
-  selected: number;
-  onSelect: (i: number) => void;
-  onDblClick?: (i: number) => void;
-  height?: number | string;
-  empty?: string;
-}) {
-  return (
-    <div
-      class="panel-box listbox"
-      tabIndex={0}
-      style={{ height: typeof height === 'number' ? `${height}px` : height, overflow: 'auto' }}
-      onKeyDown={e => {
-        if (e.key === 'ArrowDown') {
-          e.preventDefault();
-          onSelect(Math.min(items.length - 1, selected + 1));
-        } else if (e.key === 'ArrowUp') {
-          e.preventDefault();
-          onSelect(Math.max(0, selected - 1));
-        }
-      }}
-    >
-      {items.length === 0 && empty && <div class="empty-text">{empty}</div>}
-      {items.map((item, i) => (
-        <div class={`tree-row ${i === selected ? 'selected' : ''}`} key={i} onMouseDown={() => onSelect(i)} onDblClick={() => onDblClick?.(i)}>
-          {render(item, i)}
-        </div>
-      ))}
-    </div>
-  );
-}
-
 export function formatDate(sec: number) {
   const d = new Date(sec * 1000);
   const now = new Date();

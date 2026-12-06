@@ -57,12 +57,6 @@ pub async fn dispatch_namespace(
             state.log.close_tab(&p.tab_id).await;
             Ok(Value::Null)
         }
-        "getUiSettings" => to_json(&state.log.settings()),
-        "setUiSettings" => {
-            let patch = params.unwrap_or_else(|| json!({}));
-            let settings = state.log.set_settings(&patch)?;
-            to_json(&settings)
-        }
         other => Err(unknown_method("log", other)),
     }
 }
@@ -189,8 +183,6 @@ pub async fn dispatch_tab(
         // No native multi-select branch / date / text prompt: the frozen
         // contract maps "cancelled" to null (docs/CONTRACTS.md §7).
         "pickBranches" | "pickDate" | "input" => Ok(Value::Null),
-        // Reserved by the contract; paging is driven by `rows`.
-        "loadMore" => Ok(Value::Null),
         "action" => action(app, state, tab_id, params).await,
         other => tab_call(state, tab_id, other, params).await,
     }

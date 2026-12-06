@@ -18,20 +18,15 @@ pub async fn dispatch(
     params: Option<Value>,
 ) -> Result<Value, RpcError> {
     match method {
-        "blameFile" | "blameRevision" => {
+        "blameFile" => {
             let p: BlameParams = parse_params(params, "blame.blameFile")?;
             check(&p)?;
             // Only opened repositories, only paths that stay inside them.
             let (root, _) = checked_repo_path(state, &p.repo_root, &p.path)?;
-            let revision = if method == "blameRevision" {
-                Some(p.revision.clone().unwrap_or_else(|| "HEAD".into()))
-            } else {
-                p.revision.clone()
-            };
             let opts = p.opts.unwrap_or_default().into();
             let lines = state
                 .log
-                .blame_file(&root, &p.path, revision.as_deref(), opts)
+                .blame_file(&root, &p.path, p.revision.as_deref(), opts)
                 .await?;
             to_json(&lines)
         }

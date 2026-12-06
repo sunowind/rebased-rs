@@ -46,7 +46,7 @@ export interface FileNodeOptions {
 }
 
 /** Human name of a change status, so visually similar status colors differ in the row tooltip. */
-export function statusName(status: Change['status']): string {
+function statusName(status: Change['status']): string {
   switch (status) {
     case 'A':
       return t('Added');

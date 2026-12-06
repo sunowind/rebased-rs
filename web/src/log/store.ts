@@ -42,7 +42,7 @@ export interface LogStoreCallbacks {
   onOpenDiff?: (change: Change, left: string, right: string, files?: Change[]) => void;
 }
 
-/** State of one log tab. Components subscribe with useLogStore(). */
+/** State of one log tab. Components subscribe with useLogStoreSlice(). */
 export class LogStore {
   readonly init: LogInit;
   /** RPC surface bound to `log:<tabId>`. */
@@ -584,15 +584,6 @@ export function createLogStore(tabId: string, initial: LogInit, cb: LogStoreCall
 // ---------------------------------------------------------------- Preact context
 
 export const LogStoreContext = createContext<LogStore | null>(null);
-
-/** The store of the enclosing <LogTabView>; re-renders on every store emit. */
-export function useLogStore(): LogStore {
-  const store = useContext(LogStoreContext);
-  if (!store) throw new Error('useLogStore: no <LogTabView> above this component');
-  const [, set] = useState(0);
-  useEffect(() => store.subscribe(() => set(v => v + 1)), [store]);
-  return store;
-}
 
 /** The store of the enclosing <LogTabView>; re-renders only when one of `slices` is emitted. */
 export function useLogStoreSlice(slices: readonly LogStoreSlice[]): LogStore {

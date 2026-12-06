@@ -32,8 +32,3 @@ export function registerDialog<P>(kind: string, component: FunctionComponent<Dia
 export function getDialog(kind: string): FunctionComponent<DialogProps> | undefined {
   return registry.get(kind);
 }
-
-/** All registered dialog kinds (smoke checks, tests, future shell wiring). */
-export function dialogKinds(): string[] {
-  return [...registry.keys()];
-}

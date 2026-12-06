@@ -45,7 +45,7 @@ let diagramSeq = 0;
  * Intrinsic pixel size of the rendered SVG (`viewBox`), so the `<img>` has a real layout box:
  * mermaid emits `width="100%"`, which a replaced element cannot resolve on its own.
  */
-export function svgIntrinsicSize(svg: string): { width: number; height: number } | undefined {
+function svgIntrinsicSize(svg: string): { width: number; height: number } | undefined {
   const match = /\bviewBox\s*=\s*"([^"]+)"/i.exec(svg);
   if (!match) return undefined;
   const parts = match[1].trim().split(/[\s,]+/).map(Number);

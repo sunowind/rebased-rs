@@ -55,16 +55,6 @@ pub(crate) fn require_repo(
     Ok((root, repo))
 }
 
-/// Every open repository root, in workbench (sorted) order.
-pub(crate) fn repo_roots(state: &AppState) -> Vec<String> {
-    state
-        .repos
-        .repositories()
-        .iter()
-        .map(|r| r.root().to_string_lossy().into_owned())
-        .collect()
-}
-
 /// `"${root}\0${path}"` → `(root, path)` (docs/CONTRACTS.md change keys).
 pub(crate) fn split_change_key(key: &str) -> Option<(String, String)> {
     key.split_once('\0')

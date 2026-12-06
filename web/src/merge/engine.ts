@@ -18,7 +18,7 @@ export interface ModelValue {
   contentModified: boolean;
 }
 
-export const setModel = StateEffect.define<ModelValue>();
+const setModel = StateEffect.define<ModelValue>();
 
 function countNewlines(s: string) {
   let n = 0;
@@ -68,7 +68,7 @@ export function modelValue(state: EditorState): ModelValue {
 }
 
 /** Builds a WASM command snapshot from the result editor (a frozen copy; changes to it do not touch the editor). */
-export function modelSnapshot(view: EditorView, changes: MergeChange[], sides: MergeSides): MergeSnapshot {
+function modelSnapshot(view: EditorView, changes: MergeChange[], sides: MergeSides): MergeSnapshot {
   const v = modelValue(view.state);
   return {
     changes,
@@ -80,7 +80,7 @@ export function modelSnapshot(view: EditorView, changes: MergeChange[], sides: M
 }
 
 /** Converts one line edit of `lines` into a character change (DiffUtil.applyModification). */
-export function lineEditToChange(lines: string[], e: LineEdit): { from: number; to: number; insert: string } | undefined {
+function lineEditToChange(lines: string[], e: LineEdit): { from: number; to: number; insert: string } | undefined {
   const offsets: number[] = [];
   let o = 0;
   for (const l of lines) {

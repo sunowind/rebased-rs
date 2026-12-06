@@ -713,21 +713,6 @@ export function buildDirectoryTree<F extends FileLike>(
   return toNodes(root, '');
 }
 
-/** All leaf keys below a node. */
-export function leafKeys(n: TreeNode): string[] {
-  if (!n.children) return [n.key];
-  const out: string[] = [];
-  walkTree(n.children, c => {
-    if (!c.children) out.push(c.key);
-  });
-  return out;
-}
-
-export function useForceUpdate() {
-  const [, set] = useState(0);
-  return () => set(x => x + 1);
-}
-
 export function basename(p: string) {
   return p.slice(p.lastIndexOf('/') + 1);
 }

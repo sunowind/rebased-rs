@@ -2,9 +2,8 @@ import { ComponentChildren } from 'preact';
 import { useMemo, useState } from 'preact/hooks';
 import { Button, Checkbox, Radio } from '../../../lib/components';
 import { FileIcon, Icon } from '../../../lib/icons';
-import { formatHint } from '../../../lib/keys';
 import { t } from '../../../lib/l10n';
-import { DialogFrame, Group, Row, useDialogRpc } from '../../frame';
+import { DialogFrame, Group, Row } from '../../frame';
 import { registerDialog } from '../../registry';
 import { ComboField, ComboItem, formatDate } from './widgets';
 
@@ -309,54 +308,6 @@ registerDialog<{ commits: { hash: string; subject: string; author: string; repo:
   );
 });
 
-// ------------------------------------------------------------------ Commit message editor (reword / squash)
-
-registerDialog<{ title: string; message: string; okLabel?: string; commits?: { hash: string; subject: string }[]; root?: string }>('ops.commitMessage', ({ props, submit, cancel }) => {
-  const [message, setMessage] = useState(props.message);
-  const [busy, setBusy] = useState(false);
-  const ok = async () => {
-    if (busy || !message.trim()) return;
-    setBusy(true);
-    try {
-      await submit({ message: message.replace(/\s+$/, '') });
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <DialogFrame
-      title={props.title}
-      width={620}
-      onCancel={cancel}
-      onOk={ok}
-      okDisabled={busy}
-      buttons={
-        <>
-          <Button onClick={cancel}>{t('Cancel')}</Button>
-          <Button primary onClick={() => void ok()} disabled={busy || !message.trim()}>
-            {props.okLabel ?? t('OK')}
-          </Button>
-        </>
-      }
-      left={<span class="field-hint">{formatHint(t('Press Ctrl+Enter to apply changes'))}</span>}
-    >
-      {props.commits && props.commits.length > 1 && (
-        <div class="secondary" style={{ marginBottom: '4px' }}>
-          {t('{0} commits: {1}', props.commits.length, props.commits.map(c => c.hash.slice(0, 8)).join(', '))}
-        </div>
-      )}
-      <textarea
-        class="text-area mono"
-        style={{ height: '220px', width: '100%' }}
-        value={message}
-        autofocus
-        spellcheck={false}
-        onInput={e => setMessage((e.currentTarget as HTMLTextAreaElement).value)}
-      />
-    </DialogFrame>
-  );
-});
-
 // ------------------------------------------------------------------ Push Rejected (GitRejectedPushUpdateDialog)
 
 registerDialog<{ branch: string; hasMerges?: boolean }>('ops.pushRejected', ({ props, submit, cancel }) => {
@@ -458,62 +409,6 @@ registerDialog<{ method: string; saveChanges: string; repos: string[]; canReset?
         <Radio name="method" checked={method === 'merge'} onChange={() => setMethod('merge')} label={t('Merge incoming changes into the current branch')} />
         <Radio name="method" checked={method === 'rebase'} onChange={() => setMethod('rebase')} label={t('Rebase the current branch on top of incoming changes')} />
       </Group>
-    </DialogFrame>
-  );
-});
-
-// ------------------------------------------------------------------ Create Patch
-
-registerDialog<{ path: string; count: number }>('ops.createPatch', ({ props, submit, cancel, dialogRpc }) => {
-  const rpc = useDialogRpc(dialogRpc);
-  const [file, setFile] = useState(props.path);
-  const [reverse, setReverse] = useState(false);
-  const [toClipboard, setToClipboard] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const ok = async () => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      await submit({ path: file, reverse, clipboard: toClipboard });
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <DialogFrame
-      title={t('Create Patch')}
-      width={600}
-      onCancel={cancel}
-      onOk={ok}
-      okDisabled={busy}
-      buttons={
-        <>
-          <Button onClick={cancel}>{t('Cancel')}</Button>
-          <Button primary onClick={() => void ok()} disabled={busy || (!toClipboard && !file)}>
-            {t('OK')}
-          </Button>
-        </>
-      }
-    >
-      <div class="secondary">{props.count === 1 ? t('1 change') : t('{0} changes', props.count)}</div>
-      <Row label={t('File:')}>
-        <input class="text-field" value={file} disabled={toClipboard} spellcheck={false} onInput={e => setFile((e.currentTarget as HTMLInputElement).value)} />
-        <button
-          class="action-button"
-          data-tip={t('Browse…')}
-          disabled={toClipboard}
-          onClick={async () => {
-            const p = await rpc.call<string | null>('browse', file);
-            if (p) setFile(p);
-          }}
-        >
-          <Icon name="inline/browse" />
-        </button>
-      </Row>
-      <div style={{ marginLeft: '98px', display: 'flex', flexDirection: 'column' }}>
-        <Checkbox checked={toClipboard} onChange={setToClipboard} label={t('Copy patch to clipboard instead of saving to a file')} />
-        <Checkbox checked={reverse} onChange={setReverse} label={t('Reverse patch')} />
-      </div>
     </DialogFrame>
   );
 });

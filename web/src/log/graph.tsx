@@ -7,7 +7,7 @@ import type { GraphEdge, GraphRow } from '../types/generated';
 import { t } from '../lib/l10n';
 import { theme } from '../lib/theme';
 
-export const LANE = 14;
+const LANE = 14;
 export const ROW_H = 26;
 const R = 3.6;
 const ARROW = 3.5;
@@ -30,7 +30,7 @@ export function updateGraphTheme() {
 }
 
 /** Graph color for a color id (IntelliJ DefaultColorGenerator: pseudo-random hue per lane). */
-export function graphColor(colorId: number, saturation: number, brightness: number): string {
+function graphColor(colorId: number, saturation: number, brightness: number): string {
   const rangeFix = (n: number) => Math.abs(n % 100) + 70;
   const r = rangeFix(colorId * 200 + 30);
   const g = rangeFix(colorId * 130 + 50);
@@ -94,7 +94,7 @@ function hsbToRgb(hue: number, saturation: number, brightness: number): [number,
   return [Math.floor(r * 255 + 0.5), Math.floor(g * 255 + 0.5), Math.floor(b * 255 + 0.5)];
 }
 
-export function laneColor(id: number): string {
+function laneColor(id: number): string {
   // The first render happens before the mount effect: read the theme variables synchronously so a Light
   // theme does not paint its lanes with the dark default colors first.
   if (!ready) updateGraphTheme();

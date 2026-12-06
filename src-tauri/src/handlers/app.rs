@@ -59,7 +59,6 @@ pub async fn dispatch(
             state.executor.clear_console();
             Ok(Value::Null)
         }
-        "getSettings" => to_json(&state.store.get_settings()?),
         "updateSettings" => {
             let patch = params.ok_or_else(|| invalid("app.updateSettings requires params"))?;
             update_settings(app, state, patch)

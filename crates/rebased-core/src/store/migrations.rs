@@ -1,16 +1,18 @@
 //! SQLite schema migrations — Wave 1, P0-B.
 //!
-//! Schema v1 (docs/CONTRACTS.md §5.2): `schema_migrations`, `open_repos`,
-//! `recent_repos`, `kv_settings`, `favorites`, `changelists`,
-//! `commit_history`. All tables use `CREATE TABLE IF NOT EXISTS` so
-//! re-running a migration is a no-op. Per-connection pragmas:
-//! `journal_mode = WAL` (persistent), `foreign_keys = ON`.
+//! Schema v2 (docs/CONTRACTS.md §5.2): `schema_migrations`, `open_repos`,
+//! `recent_repos`, `kv_settings`. v1 additionally created `favorites`,
+//! `changelists` and `commit_history` for later waves; nothing ever read or
+//! wrote them, so v2 drops them (`DROP TABLE IF EXISTS`) and upgrades old
+//! databases in place. All statements are `IF [NOT] EXISTS` so re-running a
+//! migration is a no-op. Per-connection pragmas: `journal_mode = WAL`
+//! (persistent), `foreign_keys = ON`.
 
 use rusqlite::Connection;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Current schema version this build understands.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// Ordered migrations; element *i* upgrades the schema to version `i+1`.
 const MIGRATIONS: &[&str] = &[
@@ -56,6 +58,13 @@ const MIGRATIONS: &[&str] = &[
         message    TEXT NOT NULL,
         created_at INTEGER NOT NULL
     );
+    ",
+    // v2 — drop the never-used favorites / changelists / commit_history
+    // tables of v1 (no code path ever read or wrote them).
+    "
+    DROP TABLE IF EXISTS favorites;
+    DROP TABLE IF EXISTS changelists;
+    DROP TABLE IF EXISTS commit_history;
     ",
 ];
 
@@ -118,8 +127,24 @@ mod tests {
             == 1
     }
 
+    fn max_version(conn: &Connection) -> i64 {
+        conn.query_row("SELECT MAX(version) FROM schema_migrations", [], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    }
+
+    fn applied_versions(conn: &Connection) -> Vec<i64> {
+        conn.prepare("SELECT version FROM schema_migrations ORDER BY version")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
     #[test]
-    fn init_creates_schema_v1() {
+    fn init_creates_schema_v2() {
         let conn = Connection::open_in_memory().unwrap();
         init(&conn).unwrap();
 
@@ -128,18 +153,21 @@ mod tests {
             "open_repos",
             "recent_repos",
             "kv_settings",
-            "favorites",
-            "changelists",
-            "commit_history",
         ] {
             assert!(table_exists(&conn, table), "table {table} missing");
         }
-        let version: i64 = conn
-            .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        assert_eq!(version, SCHEMA_VERSION);
+        assert_eq!(max_version(&conn), SCHEMA_VERSION);
+        assert_eq!(SCHEMA_VERSION, 2);
+    }
+
+    #[test]
+    fn init_drops_the_dead_v1_tables() {
+        let conn = Connection::open_in_memory().unwrap();
+        init(&conn).unwrap();
+
+        for table in ["favorites", "changelists", "commit_history"] {
+            assert!(!table_exists(&conn, table), "dead table {table} survived");
+        }
     }
 
     #[test]
@@ -149,14 +177,50 @@ mod tests {
         init(&conn).unwrap();
         init(&conn).unwrap();
 
-        let versions: Vec<i64> = conn
-            .prepare("SELECT version FROM schema_migrations ORDER BY version")
-            .unwrap()
-            .query_map([], |r| r.get(0))
-            .unwrap()
-            .map(Result::unwrap)
-            .collect();
-        assert_eq!(versions, vec![1]);
+        assert_eq!(applied_versions(&conn), vec![1, 2]);
+    }
+
+    /// An existing v1 database (tables + rows, recorded migration) upgrades in
+    /// place: the live tables keep their data and the dead tables go away.
+    #[test]
+    fn upgrades_a_v1_database_without_losing_settings() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(MIGRATIONS[0]).unwrap();
+        conn.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (1, 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute_batch(
+            "INSERT INTO kv_settings (key, value_json, updated_at) VALUES ('app', '{\"theme\":\"dark\"}', 1);
+             INSERT INTO open_repos (root, name, sort_order, opened_at) VALUES ('/r', 'r', 0, 1);
+             INSERT INTO favorites (repo_root, ref_full_name) VALUES ('/r', 'refs/heads/main');
+             INSERT INTO changelists (id, repo_root, name, comment, is_default, files_json, updated_at)
+                 VALUES ('c1', '/r', 'Default', NULL, 1, '[]', 1);
+             INSERT INTO commit_history (repo_root, message, created_at) VALUES ('/r', 'msg', 1);",
+        )
+        .unwrap();
+
+        init(&conn).unwrap();
+
+        assert_eq!(max_version(&conn), 2);
+        let value: String = conn
+            .query_row("SELECT value_json FROM kv_settings WHERE key = 'app'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(value, "{\"theme\":\"dark\"}");
+        let repos: i64 = conn
+            .query_row("SELECT COUNT(*) FROM open_repos", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(repos, 1);
+        for table in ["favorites", "changelists", "commit_history"] {
+            assert!(!table_exists(&conn, table), "dead table {table} survived");
+        }
+
+        // A second boot on the upgraded database changes nothing.
+        init(&conn).unwrap();
+        assert_eq!(applied_versions(&conn), vec![1, 2]);
     }
 
     #[test]
