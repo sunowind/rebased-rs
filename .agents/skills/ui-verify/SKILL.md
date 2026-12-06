@@ -7,7 +7,7 @@ allowed-tools: Read, Grep, Glob, Bash
 
 # Rebased-rs UI Verify
 
-Project-specific verification loop combining build gates, DOM/screenshot checks (`playwright-cli`), design audit (`web-design-guidelines`), and real macOS window checks (`tauri-pilot` or `screencapture`).
+Project-specific verification loop combining build gates, DOM/screenshot checks (`playwright-cli`), desktop UI baseline checks, and real macOS window checks (`tauri-pilot` or `screencapture`). For rapid screenshot-driven bugfixes during active iteration, use `ui-screenshot-fix` first and run this skill as the full pre-commit / post-feature gate.
 
 ## 1. Static & Security Gates (Always Run First)
 
@@ -41,9 +41,12 @@ Required checks across **both `1024x680` (minimum window) and `1280x800`**, and 
 2. `console` error check: zero uncaught `pageerror` or unexpected `console.error`.
 3. `screenshot`: capture before/after PNGs into a temporary directory and **read the images directly** to inspect alignment, spacing, contrast, and text truncation. Close sessions (`close-all`) when done.
 
-## 3. UI Design Audit (`web-design-guidelines`)
+## 3. Desktop UI & Accessibility Baseline
 
-When reviewing broader layout/component changes, apply `.agents/skills/web-design-guidelines/SKILL.md` (`references/command.md`) on touched `web/src/**` files, respecting Rebased-rs's high-density IntelliJ New UI / macOS desktop aesthetic (do not replace desktop density with web marketing spacing).
+On touched `web/src/**` files, verify Rebased-rs desktop standards (keep high-density macOS / IntelliJ desktop ergonomics — do not introduce marketing-web spacing):
+- **Contrast & Surface Hierarchy**: Primary/secondary text, branch pills, status colors, and selected rows remain clearly readable in both Light and Dark themes.
+- **Keyboard & Focus**: Interactive controls use semantic elements (`<button>` / proper ARIA roles), visible `:focus-visible` rings, and working `Esc` / `Cmd+Enter` / arrow navigation without focus traps leaking.
+- **Responsive Clamping & Motion**: No clipped icons/buttons at `1024x680`, splitters stay clamped within viewport bounds, and animations respect `prefers-reduced-motion: reduce`.
 
 ## 4. Real macOS `WKWebView` Check
 
