@@ -99,3 +99,17 @@ export function innerRange(a: string, b: string): [number, number, number, numbe
   const bStart = len(tb, 0, p);
   return [aStart, a.length - len(ta, ta.length - q, ta.length), bStart, b.length - len(tb, tb.length - q, tb.length)];
 }
+
+/** `innerRange` results reused across renders / scroll windows (bounded, cleared when full). */
+const INNER_CACHE_LIMIT = 20_000;
+const innerCache = new Map<string, [number, number, number, number]>();
+
+export function innerRangeCached(a: string, b: string): [number, number, number, number] {
+  const key = `${a}\u0000${b}`;
+  const hit = innerCache.get(key);
+  if (hit) return hit;
+  if (innerCache.size >= INNER_CACHE_LIMIT) innerCache.clear();
+  const value = innerRange(a, b);
+  innerCache.set(key, value);
+  return value;
+}

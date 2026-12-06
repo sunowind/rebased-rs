@@ -1,10 +1,11 @@
-// Diff viewer of the standalone diff window and (later) the log / commit diff preview,
-// migrated from vendor `src/webview/log/diffView.tsx` (Apache-2.0). Side-by-side rows come
-// from diffAlign.ts; modified lines get the word-level `inner` highlight; syntax colors come
-// from cmTheme.ts through the lezer parsers of @codemirror/language-data (loaded lazily by
-// file extension, skipped for huge diffs to keep the preview fast).
+// Diff viewer of the standalone diff window and the embedded log / commit diff preview, migrated
+// from vendor `src/webview/log/diffView.tsx` (Apache-2.0). Side-by-side rows come from
+// diffAlign.ts; modified lines get the word-level `inner` highlight; syntax colors come from
+// cmTheme.ts through the lezer parsers of @codemirror/language-data (loaded lazily by file
+// extension, skipped for huge diffs to keep the preview fast). Rows are windowed (virtual.ts), so
+// multi-thousand-line diffs mount only the visible slice.
 
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { ComponentChildren } from 'preact';
 import type { DiffHunk, FileDiffResult } from '../types/generated';
 import { ActionButton, Separator, Spacer, Toolbar } from '../lib/components';
@@ -12,8 +13,9 @@ import { FileIcon } from '../lib/icons';
 import { t } from '../lib/l10n';
 import { persist, persisted } from '../lib/rpc';
 import { useDark } from '../lib/theme';
-import { alignHunks, hunkSideLines, innerRange, isGap, type Item, type SideRow } from './diffAlign';
-import { highlightLines, loadLanguageParser, type CmParser, type SyntaxSegment } from './cmTheme';
+import { alignHunks, hunkSideLines, innerRangeCached, isGap, type Gap, type Item, type Kind, type SideRow } from './diffAlign';
+import { highlightLines, loadLanguageParser, syncSyntaxVars, type CmParser, type SyntaxSegment } from './cmTheme';
+import { GAP_H, ROW_H, cssVars, rowOffsets, rowTop, useScrollMetrics, visibleRange, widestColumns } from './virtual';
 import './diff.css';
 
 /** Context lines requested around hunks: 3 when collapsed, effectively unlimited when expanded. */
@@ -21,6 +23,10 @@ const COLLAPSED_CONTEXT = 3;
 const FULL_CONTEXT = 1_000_000;
 /** Diff lines above which the lezer syntax pass is skipped (performance guard). */
 const MAX_HIGHLIGHT_LINES = 30_000;
+
+/** Window-level hunk navigation of the standalone diff window (`F7` / `Shift+F7`, see main.tsx). */
+export const HUNK_NAV_EVENT = 'rebased:diff-hunk';
+export type HunkNav = 'next' | 'previous';
 
 export interface DiffViewerProps {
   /** Repository-relative path of the new side (also selects the syntax language). */
@@ -42,16 +48,76 @@ interface SyntaxMaps {
   new: Map<number, SyntaxSegment[]>;
 }
 
-function computeSyntax(hunks: DiffHunk[], dark: boolean, parser: CmParser): SyntaxMaps {
+function computeSyntax(hunks: DiffHunk[], parser: CmParser): SyntaxMaps {
   const maps: SyntaxMaps = { old: new Map(), new: new Map() };
   for (const h of hunks) {
     const sides = hunkSideLines(h);
-    const oldSegs = highlightLines(parser, sides.old.map(l => l.s), dark);
+    const oldSegs = highlightLines(parser, sides.old.map(l => l.s));
     sides.old.forEach((l, i) => maps.old.set(l.n, oldSegs[i]));
-    const newSegs = highlightLines(parser, sides.new.map(l => l.s), dark);
+    const newSegs = highlightLines(parser, sides.new.map(l => l.s));
     sides.new.forEach((l, i) => maps.new.set(l.n, newSegs[i]));
   }
   return maps;
+}
+
+/** One visual row of either layout; `sign` is the unified `+` / `-` / ` ` marker column. */
+interface ViewRow {
+  kind: Kind;
+  block?: number;
+  left?: { n: number; s: string };
+  right?: { n: number; s: string };
+  sign?: string;
+}
+
+type ViewItem = ViewRow | Gap;
+
+interface View {
+  /** Rows in paint order (the unified layout moves removed lines before the added ones). */
+  rows: ViewItem[];
+  /** First painted row of every change block, for Next / Previous Difference. */
+  blockRow: Map<number, number>;
+  blocks: number;
+}
+
+/**
+ * Flattens the aligned items into the rows of the active layout. Building this list once makes
+ * the windowed rendering trivial: every layout row is one row on screen, gaps included.
+ */
+function buildView(items: Item[], blocks: number, unified: boolean): View {
+  const rows: ViewItem[] = [];
+  const blockRow = new Map<number, number>();
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    if (isGap(it)) {
+      rows.push(it);
+      continue;
+    }
+    if (it.block !== undefined && !blockRow.has(it.block)) blockRow.set(it.block, rows.length);
+    if (!unified) {
+      rows.push(it);
+      continue;
+    }
+    if (it.kind === 'equal') {
+      rows.push({ kind: 'equal', left: it.left, right: it.right, sign: ' ' });
+      continue;
+    }
+    // Changed block: all removed lines first, then all added lines (IntelliJ UnifiedDiffViewer).
+    const block_: SideRow[] = [];
+    while (i < items.length && !isGap(items[i]) && (items[i] as SideRow).block === it.block) block_.push(items[i++] as SideRow);
+    i--;
+    for (const r of block_) if (r.left) rows.push({ kind: 'deleted', block: it.block, left: r.left, sign: '-' });
+    for (const r of block_) if (r.right) rows.push({ kind: 'inserted', block: it.block, right: r.right, sign: '+' });
+  }
+  return { rows, blockRow, blocks };
+}
+
+/** Every code line of a view, for the widest-line measurement (generator: no intermediate array). */
+function* codeLines(rows: ViewItem[]): Generator<string> {
+  for (const it of rows) {
+    if (isGap(it)) continue;
+    yield it.left?.s ?? '';
+    yield it.right?.s ?? '';
+  }
 }
 
 /** One code cell: syntax-colored spans with the word-level `inner` range on top. */
@@ -69,98 +135,94 @@ function CodeText({ s, segs, innerFrom, innerTo }: { s: string; segs?: SyntaxSeg
     cuts.add(innerTo!);
   }
   const points = [...cuts].sort((a, b) => a - b);
-  const styleAt = (p: number): string | null => {
-    for (const g of segs ?? []) if (p >= g.start && p < g.end) return g.style;
-    return null;
+  // Cut points are ascending, so one cursor over the sorted segments replaces a per-point scan.
+  let si = 0;
+  const classAt = (p: number): string | undefined => {
+    while (segs && si < segs.length && segs[si].end <= p) si++;
+    const g = segs?.[si];
+    return g && p >= g.start && p < g.end ? g.cls : undefined;
   };
   const out: ComponentChildren[] = [];
-  for (let i = 0; i < points.length; i++) {
-    if (i + 1 >= points.length) break;
+  for (let i = 0; i + 1 < points.length; i++) {
     const a = points[i];
     const b = points[i + 1];
     if (b <= a) continue;
-    const style = styleAt(a);
+    const cls = classAt(a);
     const inner = hasInner && a >= innerFrom! && b <= innerTo!;
     const text = s.slice(a, b);
-    out.push(inner ? <span class="inner" style={style ?? undefined}>{text}</span> : style ? <span style={style}>{text}</span> : text);
+    if (!cls && !inner) out.push(text);
+    else out.push(<span class={cls ? (inner ? `${cls} inner` : cls) : 'inner'}>{text}</span>);
   }
   return <>{out}</>;
 }
 
-function SideBySide({ items, syntax, onExpand }: { items: Item[]; syntax: SyntaxMaps | null; onExpand: () => void }) {
+interface RowsProps {
+  rows: ViewItem[];
+  /** Half-open row range of the windowed rendering. */
+  from: number;
+  to: number;
+  syntax: SyntaxMaps | null;
+  /** Change block selected by F7, highlighted as a whole. */
+  current: number;
+  onExpand: () => void;
+}
+
+function rowClass(kind: string, block: number | undefined, current: number): string {
+  return `diff-row ${kind} ${block !== undefined && block === current ? 'current' : ''}`;
+}
+
+function GapRow({ gap, onExpand }: { gap: number; onExpand: () => void }) {
   return (
-    <>
-      {items.map((it, i) => {
-        if (isGap(it)) {
-          return (
-            <div key={i} class="diff-gap" onClick={onExpand} data-tip={t('Expand')}>
-              <span>{it.gap === 1 ? t('{0} unchanged line', 1) : t('{0} unchanged lines', it.gap)}</span>
-            </div>
-          );
-        }
-        const [la, lb, ra, rb] = it.kind === 'modified' && it.left && it.right ? innerRange(it.left.s, it.right.s) : [];
-        return (
-          <div key={i} class={`diff-row ${it.kind}`} data-block={it.block}>
-            <span class="ln">{it.left?.n ?? ''}</span>
-            <span class={`code left ${it.left ? '' : 'filler'}`}>
-              {it.left && <CodeText s={it.left.s} segs={syntax?.old.get(it.left.n)} innerFrom={la} innerTo={lb} />}
-            </span>
-            <span class="ln">{it.right?.n ?? ''}</span>
-            <span class={`code right ${it.right ? '' : 'filler'}`}>
-              {it.right && <CodeText s={it.right.s} segs={syntax?.new.get(it.right.n)} innerFrom={ra} innerTo={rb} />}
-            </span>
-          </div>
-        );
-      })}
-    </>
+    <div class="diff-gap" onClick={onExpand} data-tip={t('Expand')}>
+      <span>{gap === 1 ? t('{0} unchanged line', 1) : t('{0} unchanged lines', gap)}</span>
+    </div>
   );
 }
 
-function Unified({ items, syntax, onExpand }: { items: Item[]; syntax: SyntaxMaps | null; onExpand: () => void }) {
+function SideBySide({ rows, from, to, syntax, current, onExpand }: RowsProps) {
   const out: ComponentChildren[] = [];
-  let k = 0;
-  // Changed blocks: all removed lines first, then all added lines (IntelliJ UnifiedDiffViewer).
-  for (let i = 0; i < items.length; i++) {
-    const it = items[i];
+  for (let i = from; i < to; i++) {
+    const it = rows[i];
     if (isGap(it)) {
-      out.push(
-        <div key={k++} class="diff-gap" onClick={onExpand} data-tip={t('Expand')}>
-          <span>{it.gap === 1 ? t('{0} unchanged line', 1) : t('{0} unchanged lines', it.gap)}</span>
-        </div>,
-      );
+      out.push(<GapRow key={i} gap={it.gap} onExpand={onExpand} />);
       continue;
     }
-    if (it.kind === 'equal') {
-      out.push(
-        <div key={k++} class="diff-row unified equal">
-          <span class="ln">{it.left!.n}</span>
-          <span class="ln">{it.right!.n}</span>
-          <span class="code"><CodeText s={it.left!.s} segs={syntax?.old.get(it.left!.n)} /></span>
-        </div>,
-      );
+    const [la, lb, ra, rb] = it.kind === 'modified' && it.left && it.right ? innerRangeCached(it.left.s, it.right.s) : [];
+    out.push(
+      <div key={i} class={rowClass(it.kind, it.block, current)} data-block={it.block}>
+        <span class="ln">{it.left?.n ?? ''}</span>
+        <span class={`code left ${it.left ? '' : 'filler'}`}>
+          {it.left && <CodeText s={it.left.s} segs={syntax?.old.get(it.left.n)} innerFrom={la} innerTo={lb} />}
+        </span>
+        <span class="ln">{it.right?.n ?? ''}</span>
+        <span class={`code right ${it.right ? '' : 'filler'}`}>
+          {it.right && <CodeText s={it.right.s} segs={syntax?.new.get(it.right.n)} innerFrom={ra} innerTo={rb} />}
+        </span>
+      </div>,
+    );
+  }
+  return <>{out}</>;
+}
+
+function Unified({ rows, from, to, syntax, current, onExpand }: RowsProps) {
+  const out: ComponentChildren[] = [];
+  for (let i = from; i < to; i++) {
+    const it = rows[i];
+    if (isGap(it)) {
+      out.push(<GapRow key={i} gap={it.gap} onExpand={onExpand} />);
       continue;
     }
-    const block: SideRow[] = [];
-    while (i < items.length && !isGap(items[i]) && (items[i] as SideRow).block === it.block) block.push(items[i++] as SideRow);
-    i--;
-    for (const r of block)
-      if (r.left)
-        out.push(
-          <div key={k++} class="diff-row unified deleted" data-block={it.block}>
-            <span class="ln">{r.left.n}</span>
-            <span class="ln" />
-            <span class="code"><CodeText s={r.left.s} segs={syntax?.old.get(r.left.n)} /></span>
-          </div>,
-        );
-    for (const r of block)
-      if (r.right)
-        out.push(
-          <div key={k++} class="diff-row unified inserted" data-block={it.block}>
-            <span class="ln" />
-            <span class="ln">{r.right.n}</span>
-            <span class="code"><CodeText s={r.right.s} segs={syntax?.new.get(r.right.n)} /></span>
-          </div>,
-        );
+    // The unified layout only fills the side of the row that exists on the new / old revision.
+    const line = it.sign === '+' ? it.right : it.left;
+    const segs = it.sign === '+' ? syntax?.new.get(it.right!.n) : syntax?.old.get(it.left!.n);
+    out.push(
+      <div key={i} class={`${rowClass(it.kind, it.block, current)} unified`} data-block={it.block}>
+        <span class="ln">{it.left?.n ?? ''}</span>
+        <span class="ln">{it.right?.n ?? ''}</span>
+        <span class="sign">{it.sign ?? ' '}</span>
+        <span class="code">{line && <CodeText s={line.s} segs={segs} />}</span>
+      </div>,
+    );
   }
   return <>{out}</>;
 }
@@ -174,11 +236,16 @@ export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow }: DiffViewe
   const [full, setFull] = useState(false);
   const [unified, setUnified] = useState<boolean>(() => persisted('diff.unified', false));
   const [collapseSetting, setCollapseSetting] = useState<boolean>(() => persisted('diff.collapse', true));
+  const [wrap, setWrap] = useState<boolean>(() => persisted('diff.wrap', false));
   const [current, setCurrent] = useState(-1);
   const [syntax, setSyntax] = useState<SyntaxMaps | null>(null);
   const body = useRef<HTMLDivElement>(null);
 
   const collapse = collapseSetting && !full;
+
+  // Syntax colors as `--syn-*` custom properties: a theme switch repaints the existing rows, it
+  // never re-parses / re-highlights them (cmTheme.ts).
+  useLayoutEffect(() => syncSyntaxVars(dark), [dark]);
 
   // A new file / revision pair starts collapsed again (embedded preview switches in place).
   useEffect(() => setFull(false), [fetchDiff, path, oldPath]);
@@ -204,9 +271,10 @@ export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow }: DiffViewe
     () => (diff && !diff.binary && !diff.tooLarge ? alignHunks(diff.hunks, diff.oldTotal, diff.newTotal) : undefined),
     [diff],
   );
-  useEffect(() => setCurrent(-1), [aligned]);
+  const view = useMemo(() => (aligned ? buildView(aligned.items, aligned.blocks, unified) : undefined), [aligned, unified]);
+  useEffect(() => setCurrent(-1), [view]);
 
-  // Syntax highlight of the changed hunks, by file extension (lazy, dark-following, size-capped).
+  // Syntax highlight of the changed hunks, by file extension (lazy, size-capped, theme independent).
   useEffect(() => {
     if (!diff || diff.binary || diff.tooLarge || !diff.hunks.length) {
       setSyntax(null);
@@ -221,20 +289,46 @@ export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow }: DiffViewe
     let live = true;
     void loadLanguageParser(diff.path).then(parser => {
       if (!live) return;
-      setSyntax(parser ? computeSyntax(diff.hunks, dark, parser) : null);
+      setSyntax(parser ? computeSyntax(diff.hunks, parser) : null);
     });
     return () => {
       live = false;
     };
-  }, [diff, dark]);
+  }, [diff]);
 
-  const go = (dir: 1 | -1) => {
-    if (!aligned?.blocks) return;
-    const next = Math.max(0, Math.min(aligned.blocks - 1, current + dir));
-    setCurrent(next);
-    const el = body.current?.querySelector(`[data-block="${next}"]`) as HTMLElement | null;
-    if (el && body.current) body.current.scrollTop = el.offsetTop - body.current.clientHeight / 3;
-  };
+  // Row geometry (gaps are taller than code rows) and the widest line of the diff, which sizes
+  // the horizontally scrolled canvas.
+  const offsets = useMemo(() => (view ? rowOffsets(view.rows.map(it => (isGap(it) ? GAP_H : ROW_H))) : undefined), [view]);
+  const codeColumns = useMemo(() => (view ? widestColumns(codeLines(view.rows)) : 0), [view]);
+  // The line-number column grows with the largest line number of the diff (5+ digits never clip).
+  const lineDigits = useMemo(() => String(Math.max(9, diff?.oldTotal ?? 0, diff?.newTotal ?? 0)).length, [diff]);
+
+  const { scrollTop, height } = useScrollMetrics(body);
+  // Soft-wrapped rows have intrinsic heights, so the windowed rendering only runs in nowrap mode.
+  const [first, last] = wrap || !offsets ? [0, view?.rows.length ?? 0] : visibleRange(offsets, scrollTop, height);
+  const padTop = offsets?.[first] ?? 0;
+  const padBottom = offsets ? (offsets[offsets.length - 1] ?? 0) - (offsets[last] ?? 0) : 0;
+
+  const go = useCallback(
+    (dir: 1 | -1) => {
+      const blocks = view?.blocks ?? 0;
+      if (!blocks || !offsets) return;
+      const next = Math.max(0, Math.min(blocks - 1, current + dir));
+      setCurrent(next);
+      const el = body.current;
+      const index = view?.blockRow.get(next);
+      if (el && index !== undefined) el.scrollTop = Math.max(0, rowTop(offsets, index) - el.clientHeight / 3);
+    },
+    [view, offsets, current],
+  );
+
+  // F7 / Shift+F7 arrive as window events from the standalone window (main.tsx); the embedded
+  // preview stays free of global shortcuts.
+  useEffect(() => {
+    const onNav = (e: Event) => go((e as CustomEvent<HunkNav>).detail === 'previous' ? -1 : 1);
+    window.addEventListener(HUNK_NAV_EVENT, onNav);
+    return () => window.removeEventListener(HUNK_NAV_EVENT, onNav);
+  }, [go]);
 
   const title = oldPath && oldPath !== path ? `${oldPath} → ${path}` : path;
 
@@ -242,14 +336,26 @@ export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow }: DiffViewe
   if (!diff) content = loading ? t('Loading…') : <>{t('Cannot show diff')}{error && <span class="secondary diff-error">{error}</span>}</>;
   else if (diff.binary) content = t('Binary files differ');
   else if (diff.tooLarge) content = t('File is too large to show the difference.');
-  else if (!aligned!.items.length) content = t('Contents are identical');
-  else content = unified ? <Unified items={aligned!.items} syntax={syntax} onExpand={() => setFull(true)} /> : <SideBySide items={aligned!.items} syntax={syntax} onExpand={() => setFull(true)} />;
+  else if (!view?.rows.length) content = t('Contents are identical');
+  else {
+    const rows = { rows: view.rows, from: first, to: last, syntax, current, onExpand: () => setFull(true) };
+    content = (
+      <div
+        class="diff-canvas"
+        style={cssVars({ '--diff-code-ch': `${codeColumns + 4}ch`, '--diff-ln': `max(60px, calc(${lineDigits}ch + 20px))` })}
+      >
+        {padTop > 0 && <div style={{ height: `${padTop}px` }} />}
+        {unified ? <Unified {...rows} /> : <SideBySide {...rows} />}
+        {padBottom > 0 && <div style={{ height: `${padBottom}px` }} />}
+      </div>
+    );
+  }
 
   return (
     <div class="diff-viewer">
       <Toolbar class="diff-toolbar">
-        <ActionButton icon="general/up" tip={t('Previous Difference')} shortcut="Shift+F7" disabled={!aligned?.blocks || current <= 0} onClick={() => go(-1)} />
-        <ActionButton icon="general/down" tip={t('Next Difference')} shortcut="F7" disabled={!aligned?.blocks || current >= (aligned?.blocks ?? 0) - 1} onClick={() => go(1)} />
+        <ActionButton icon="general/up" tip={t('Previous Difference')} shortcut="Shift+F7" disabled={!view?.blocks || current <= 0} onClick={() => go(-1)} />
+        <ActionButton icon="general/down" tip={t('Next Difference')} shortcut="F7" disabled={!view?.blocks || current >= (view?.blocks ?? 0) - 1} onClick={() => go(1)} />
         {onOpenWindow && <ActionButton icon="general/openNewTab" tip={t('Open in New Window')} onClick={onOpenWindow} />}
         <Separator />
         <ActionButton
@@ -275,28 +381,27 @@ export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow }: DiffViewe
             persist('diff.collapse', !collapseSetting);
           }}
         />
+        <ActionButton
+          icon="general/softWrap"
+          tip={t('Soft Wrap')}
+          toggled={wrap}
+          onClick={() => {
+            setWrap(!wrap);
+            persist('diff.wrap', !wrap);
+          }}
+        />
         <Spacer />
-        <span class="diff-title">
+        <span class="diff-title" data-tip={title}>
           <FileIcon path={path} />
           <span>{title}</span>
         </span>
-        {aligned && (
+        {view && (
           <span class="secondary diff-count">
-            {aligned.blocks === 0 ? t('No differences') : aligned.blocks === 1 ? t('{0} difference', 1) : t('{0} differences', aligned.blocks)}
+            {view.blocks === 0 ? t('No differences') : view.blocks === 1 ? t('{0} difference', 1) : t('{0} differences', view.blocks)}
           </span>
         )}
       </Toolbar>
-      <div
-        class={`diff-body mono ${unified ? 'unified' : 'side'}`}
-        ref={body}
-        tabIndex={0}
-        onKeyDown={e => {
-          if (e.key === 'F7') {
-            e.preventDefault();
-            go(e.shiftKey ? -1 : 1);
-          }
-        }}
-      >
+      <div class={`diff-body mono ${unified ? 'unified' : 'side'} ${wrap ? 'wrap' : ''}`} ref={body} tabIndex={0}>
         {typeof content === 'string' ? <div class="diff-empty">{content}</div> : content}
       </div>
     </div>
