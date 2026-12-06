@@ -80,18 +80,40 @@
 
 ---
 
-## 4. 协作与验收规范（给新会话的建议）
+## 4. 已安装的仓库级 Skills 与 UI 验收闭环
 
-- **截图驱动**：先让用户在真机运行 `Rebased.app` 并提供问题区域截图（或按需跑 Playwright/CDP 截图），避免无依据盲改 CSS。
-- **范围控制**：UI 精雕优先限定在 `web/src/**`（除非涉及窗口属性或 `titleBarStyle` 才动 `src-tauri/src/windows.rs` / `tauri.conf.json`）。
-- **视觉验收**：改动前/后均对照截图检查亮暗双主题与最小窗口尺寸（`1024x680`）。
-- **必跑验证门禁（每次提交前）**：
-  ```bash
-  pnpm --dir web typecheck
-  pnpm --dir web build
-  node scripts/l10n-check.mjs
-  # 若改了 Rust / 窗口配置：
-  cargo check --workspace --all-targets
-  cargo test --workspace
-  ```
-- **安全红线**：禁止在 `web/src/**` 引入 `innerHTML` / `dangerouslySetInnerHTML` / `eval`；禁止手改 `web/src/types/generated.ts`。
+仓库 `.agents/skills/` 已预装 4 个项目级 Skill，新开会话打开 `rebased-rs` 即可直接调用：
+
+| Skill | 路径 | 用途 |
+|---|---|---|
+| **`ui-verify`**（自建编排） | `.agents/skills/ui-verify/SKILL.md` | **本仓库专用验收主流程**：串起静态门禁、3 入口/双主题/双尺寸检查与真机 `WKWebView` 核验 |
+| **`playwright-cli`** | `.agents/skills/playwright-cli/SKILL.md` | 无头浏览器（支持 `--browser=webkit`）DOM snapshot、console 检查与改前/改后截图 |
+| **`web-design-guidelines`** | `.agents/skills/web-design-guidelines/SKILL.md` | UI/UX 与无障碍/对比度/文案细节审校（保留桌面工具高密度，不套营销网页留白） |
+| **`tauri-pilot`** | `.agents/skills/tauri-pilot/SKILL.md` | 直接驱动运行中的 Tauri 2 `WKWebView` 窗口（若启用需在 debug 模式挂 `tauri-plugin-pilot` 并装 `tauri-pilot-cli`） |
+
+### 四层验收流程（每次改完 UI 按顺序走）
+
+1. **第一关：静态构建与安全门禁（AI 每次改完必跑）**
+   ```bash
+   pnpm --dir web typecheck
+   pnpm --dir web build
+   node scripts/l10n-check.mjs
+   # 若改了 tauri.conf.json / windows.rs / capabilities：
+   cargo check --workspace --all-targets
+   cargo test -p rebased-rs
+   ```
+   - 安全红线：禁止在 `web/src/**` 引入 `innerHTML` / `outerHTML` / `dangerouslySetInnerHTML` / `document.write` / `eval`；禁止手改 `web/src/types/generated.ts`。
+2. **第二关：无头浏览器 DOM 与截图自查（AI 交付前跑完）**
+   - 用 `playwright-cli`（全局未装时可用 `npx @playwright/cli`，优先 `--browser=webkit` 贴近 `WKWebView`）连接 `pnpm --dir web exec vite preview --port 4173`：
+   - 对受影响入口（`/`、`diff.html`、`merge.html`）在 **`1024x680`（最小窗口）+ `1280x800`** 与 **Light + Dark** 下做 `snapshot`、`console` 错误检查、`scrollWidth <= clientWidth` 无水平溢出检查，并截 PNG 读图目视排查遮挡、截断和对比度。
+   - 注意：`web/src/lib/rpc.ts` 会检测 `window.__TAURI_INTERNALS__`，脱离宿主时测有数据视图需注入轻量 mock stub。
+3. **第三关：真机 macOS `WKWebView` 验证**
+   - 热更新方式：`pnpm --dir web dev` + `cargo run -p rebased-rs`；或打正式 `.app` 后在仓库目录跑 `rebased .`。
+   - 原生窗口表现（红绿灯 ~76px 安全边距、标题栏拖拽区、字体渲染、三栏 Merge 对齐）由用户截图反馈，或使用 `tauri-pilot` / `/usr/sbin/screencapture`（需终端屏幕录制权限）让 AI 看图复核。
+4. **第四关：人工 1 分钟终审 Checklist**
+   - 标题栏红绿灯不与工具栏图标重叠、空白区可拖拽；
+   - Light / Dark 切换无闪烁、文字和状态色清晰；
+   - `1024x680` 下 `BranchesPopup` / 弹窗 / 右键菜单不被窗口裁切；
+   - Log 滚动、Diff 双栏、Merge 3 栏连接带对齐流畅；
+   - 所有弹窗 `Esc` / `Cmd+Enter` 与 Log `Cmd+F` 键盘流正常；
+   - 确认满意后重打 `pnpm dlx @tauri-apps/cli@2 build --bundles app`（如有更新同步到 `/Applications/Rebased.app`）。
