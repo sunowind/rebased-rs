@@ -1047,3 +1047,253 @@
 .modal-close {
   cursor: pointer;
 }
+
+/* ---------- Global command palette (Cmd/Ctrl+Shift+P, Cmd/Ctrl+P) ---------- */
+.palette-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal);
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  /* Near the top, like IntelliJ / VS Code: the workbench stays visible around the dialog. */
+  padding: 12vh 16px 16px;
+  background: rgba(0, 0, 0, 0.24);
+  backdrop-filter: blur(2px);
+}
+
+.palette {
+  width: min(620px, 100%);
+  max-height: min(72vh, 560px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg-popup);
+  border: 1px solid var(--border-float);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+}
+
+.palette-search {
+  flex: none;
+  padding: 10px 12px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.palette-input {
+  width: 100%;
+  box-sizing: border-box;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--border-control);
+  border-radius: 6px;
+  background: var(--bg-input);
+  color: var(--fg);
+  font: inherit;
+  outline: none;
+}
+
+.palette-input:focus {
+  border-color: var(--focus);
+  box-shadow: var(--focus-ring);
+}
+
+.palette-input::placeholder {
+  color: var(--fg-secondary);
+}
+
+.palette-modes {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  overflow: hidden;
+}
+
+.palette-chip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 11px;
+  background: var(--bg-tag);
+  color: var(--fg-secondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease-out, color 120ms ease-out;
+}
+
+.palette-chip:hover {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+
+.palette-chip.selected {
+  border-color: var(--focus);
+  background: var(--bg-selection);
+  color: var(--fg);
+}
+
+.palette-prefix {
+  color: var(--fg-link);
+  font-variant-numeric: tabular-nums;
+}
+
+.palette-loading {
+  margin-left: auto;
+  color: var(--fg-secondary);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.palette-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: 380px;
+  padding: 4px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+}
+
+.palette-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding: 4px 8px;
+  border-radius: 5px;
+  color: var(--fg);
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.palette-option.active {
+  background: var(--bg-selection);
+}
+
+.palette-option.active .palette-category {
+  background: var(--bg-action-hover);
+  color: var(--fg);
+}
+
+.palette-option.active .palette-subtitle {
+  color: var(--fg-info);
+}
+
+.palette-category {
+  flex: none;
+  min-width: 60px;
+  padding: 0 6px;
+  border-radius: 3px;
+  background: var(--bg-tag);
+  color: var(--fg-secondary);
+  font-size: 11px;
+  line-height: 16px;
+  text-align: center;
+  letter-spacing: 0.02em;
+}
+
+.palette-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.palette-title {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.palette-title mark {
+  background: transparent;
+  color: var(--fg-link);
+  font-weight: 600;
+}
+
+.palette-subtitle {
+  display: block;
+  color: var(--fg-secondary);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  /* Long repository paths and branch names ellipsize instead of widening the dialog. */
+  direction: ltr;
+}
+
+.palette-badge {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 3px;
+  background: var(--bg-tag);
+  color: var(--fg-secondary);
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.palette-shortcut {
+  flex: none;
+  color: var(--fg-secondary);
+  font-size: 12px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.palette-empty {
+  padding: 22px 16px;
+  color: var(--fg-secondary);
+  text-align: center;
+}
+
+.palette-footer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--border-subtle);
+  color: var(--fg-secondary);
+  font-size: 12px;
+}
+
+.palette-hint {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.palette-count,
+.palette-busy {
+  flex: none;
+  white-space: nowrap;
+}
+
+.palette-busy {
+  color: var(--fg-link);
+}
+
+.palette-chip:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .palette-chip {
+    transition: none;
+  }
+}

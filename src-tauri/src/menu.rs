@@ -8,8 +8,9 @@
 //!
 //! Menu items either run host actions directly (Open Repository, Fetch,
 //! Update Project, Resolve Conflicts, Interactive Rebase) or forward to the
-//! shell over `rpc:evt` (`menu:openSettings`, `menu:toggleConsole`,
-//! `menu:closeTab`, `menu:commit`, `menu:push`, `menu:branches`).
+//! shell over `rpc:evt` (`menu:openSettings`, `menu:openCommandPalette`,
+//! `menu:toggleConsole`, `menu:closeTab`, `menu:commit`, `menu:push`,
+//! `menu:branches`).
 //! The Edit menu uses the predefined native items so webview inputs get
 //! working Cmd+Z/X/C/V/A.
 
@@ -94,10 +95,27 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     // No accelerator on Toggle Git Console on purpose: Cmd+Shift+C stays a
     // webview shortcut handled by the shell (a menu key equivalent would be
     // swallowed by NSMenu before reaching WKWebView).
+    let command_palette = MenuItem::with_id(
+        app,
+        "commandPalette",
+        "Command Palette…",
+        true,
+        Some("CmdOrCtrl+Shift+P"),
+    )?;
     let toggle_console =
         MenuItem::with_id(app, "toggleConsole", "Toggle Git Console", true, None::<&str>)?;
     let reload = MenuItem::with_id(app, "reload", "Reload", true, Some("CmdOrCtrl+R"))?;
-    let view_menu = Submenu::with_items(app, "View", true, &[&toggle_console, &reload])?;
+    let view_menu = Submenu::with_items(
+        app,
+        "View",
+        true,
+        &[
+            &command_palette,
+            &PredefinedMenuItem::separator(app)?,
+            &toggle_console,
+            &reload,
+        ],
+    )?;
 
     // ---- Git ----
     let update_project = MenuItem::with_id(
@@ -184,6 +202,7 @@ pub fn on_menu_event(app: &AppHandle, event: MenuEvent) {
     match event.id().as_ref() {
         "openRepo" => spawn_open_repository(app),
         "settings" => emit_menu(app, "menu:openSettings"),
+        "commandPalette" => emit_menu(app, "menu:openCommandPalette"),
         "toggleConsole" => emit_menu(app, "menu:toggleConsole"),
         "closeTab" => emit_menu(app, "menu:closeTab"),
         "reload" => reload_main(app),

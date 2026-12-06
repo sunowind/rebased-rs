@@ -16,15 +16,18 @@
 // host's message with a retry action instead of a blank/frozen workbench.
 
 import { open as openNativeFolder } from '@tauri-apps/plugin-dialog';
-import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { CommitSidebar } from '../commit';
 import { DialogView } from '../dialog';
 import { BlameView } from '../diff/BlameView';
 import { DiffViewer } from '../diff/DiffViewer';
 import { ActionButton, basename } from '../lib/components';
+import type { PaletteItem } from '../lib/commandPalette';
+import { loadPaletteMru, recordPaletteMru } from '../lib/commandPalette';
 import { Icon } from '../lib/icons';
-import { shortcutKey } from '../lib/keys';
-import { t } from '../lib/l10n';
+import { isMac, shortcutKey } from '../lib/keys';
+import type { Language, Locale } from '../lib/l10n';
+import { getLanguage, onLocaleChange, setLocale, t } from '../lib/l10n';
 import type { MenuEntry } from '../lib/menu';
 import { BrowserPreviewError, CancelledError, call, inTauriShell, on, persist, persisted, send } from '../lib/rpc';
 import { applyTheme } from '../lib/theme';
@@ -33,6 +36,8 @@ import type {
   AppSettings,
   AppState,
   BlameLine,
+  BranchesState,
+  BranchRef,
   Change,
   ConsoleLineEvent,
   FileDiffResult,
@@ -46,6 +51,7 @@ import type {
   Toast,
 } from '../types/generated';
 import { BranchesPopup } from './BranchesPopup';
+import { CommandPalette } from './CommandPalette';
 import { GitConsole } from './GitConsole';
 import { ModalEntry, ModalHost } from './ModalHost';
 import { SettingsModal } from './SettingsModal';
@@ -133,6 +139,26 @@ const TOAST_LIMIT = 7;
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
+/**
+ * Palette entry of one branch / remote branch / tag: the checkout is exactly the `branches.runRef`
+ * call of <BranchesPopupContent/>, and its rejection reaches the palette's onError (shell toast).
+ */
+function branchItem(root: string, repoName: string, ref: BranchRef): PaletteItem {
+  const badge = ref.current ? t('Current') : ref.type === 'remote' ? t('Remote') : ref.type === 'tag' ? t('Tag') : undefined;
+  return {
+    id: `branch:${root}:${ref.type}:${ref.name}`,
+    category: 'Branch',
+    title: ref.name,
+    subtitle: ref.upstream ?? (ref.type === 'local' ? repoName : root),
+    badge,
+    keywords: ['branch', 'checkout', 'switch', ref.type],
+    run: () => {
+      if (ref.current) return undefined;
+      return call('runRef', { root, name: ref.name, type: ref.type, action: 'checkout' }, 'branches').then(() => undefined);
+    },
+  };
+}
+
 const isEditable = (target: EventTarget | null) => {
   const el = target as HTMLElement | null;
   if (!el) return false;
@@ -173,6 +199,17 @@ export function App() {
   const [focusMessageToken, setFocusMessageToken] = useState(0);
   const [modals, setModals] = useState<ModalEntry[]>([]);
   const [branchesAnchor, setBranchesAnchor] = useState<DOMRect | null>(null);
+  // Global command palette (M3.1): `null` = closed, `''` = open with an empty query (a leading `>` /
+  // `@` / `#` of the input switches the mode inside the component).
+  const [palettePrefix, setPalettePrefix] = useState<string | null>(null);
+  const [paletteMru, setPaletteMru] = useState<string[]>(() => loadPaletteMru());
+  // Branches model of the palette (`branches.ready`), fetched lazily when the palette opens.
+  const [paletteBranches, setPaletteBranches] = useState<BranchesState | null>(null);
+  const [paletteBranchesLoading, setPaletteBranchesLoading] = useState(false);
+  const [locale, setLocaleState] = useState<Locale>(() => {
+    const saved = persisted<Locale>('shell.locale', 'system');
+    return saved === 'en' || saved === 'zh-cn' ? saved : 'system';
+  });
   const [tabs, setTabs] = useState<ShellTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const savedTabIdRef = useRef<string | null>(persisted<string | null>('shell.activeTabId', null));
@@ -462,6 +499,9 @@ export function App() {
       }),
     );
     offs.push(on('menu:toggleConsole', toggleConsole));
+    // View > Command Palette… opens (never toggles) the palette: a menu click and the key chord can
+    // therefore never cancel each other into a no-op.
+    offs.push(on('menu:openCommandPalette', () => setPalettePrefix(prev => (prev === null ? '' : prev))));
     offs.push(
       on('menu:closeTab', () => {
         // ⌘W closes the active tab; the main log tab is permanent, so it falls back to closing the repo.
@@ -571,6 +611,50 @@ export function App() {
   useEffect(() => {
     persist('shell.sideView', sideView);
   }, [sideView]);
+
+  // Track the actually loaded bundle language so switching locale re-renders translated labels after fetch.
+  const [appliedLang, setAppliedLang] = useState<Language>(() => getLanguage());
+  useEffect(() => onLocaleChange(setAppliedLang), []);
+
+  // The UI language of the workbench (palette "Language: …" entries; 'system' follows the OS).
+  useEffect(() => {
+    persist('shell.locale', locale);
+    void setLocale(locale);
+  }, [locale]);
+
+  // The palette lists the branches of the open repositories: fetched only while it is open (and again
+  // when the active repository changed), so the workbench never pays for the popup's model up front.
+  const paletteOpen = palettePrefix !== null;
+  useEffect(() => {
+    const root = activeRepo?.root;
+    if (!root) {
+      setPaletteBranches(null);
+      setPaletteBranchesLoading(false);
+      return;
+    }
+    if (!paletteOpen || !inTauriShell) {
+      setPaletteBranchesLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setPaletteBranchesLoading(true);
+    call<BranchesState>('ready', undefined, 'branches')
+      .then(
+        state => {
+          if (!cancelled) setPaletteBranches(state);
+        },
+        () => {
+          if (!cancelled) setPaletteBranches(null);
+        },
+      )
+      .finally(() => {
+        if (!cancelled) setPaletteBranchesLoading(false);
+      });
+    return () => {
+      cancelled = true;
+      setPaletteBranchesLoading(false);
+    };
+  }, [paletteOpen, activeRepo?.root]);
 
   useEffect(() => {
     if (activeTabId) persist('shell.activeTabId', activeTabId);
@@ -772,11 +856,307 @@ export function App() {
 
   const closeBranches = useCallback(() => setBranchesAnchor(null), []);
 
+  // ---------------------------------------------------------------- Command palette
+
+  const togglePalette = useCallback(() => setPalettePrefix(prev => (prev === null ? '' : null)), []);
+
+  /** Palette entries run the very handlers of the toolbar / menus / shortcuts (no host duplication). */
+  const paletteHandlers = useRef({
+    fetchBranches,
+    runTopAction,
+    focusCommit,
+    toggleBranches,
+    toggleConsole,
+    toggleSidebar,
+    openNewLogTab,
+    openSettings,
+    saveSettings,
+    pickAndOpenRepo,
+    openRepo,
+    closeRepo,
+    selectRepo,
+    closeTab,
+  });
+  paletteHandlers.current = {
+    fetchBranches,
+    runTopAction,
+    focusCommit,
+    toggleBranches,
+    toggleConsole,
+    toggleSidebar,
+    openNewLogTab,
+    openSettings,
+    saveSettings,
+    pickAndOpenRepo,
+    openRepo,
+    closeRepo,
+    selectRepo,
+    closeTab,
+  };
+
+  /** "Open Worktrees": the Worktrees tool window replaces the Commit sidebar view. */
+  const openWorktrees = () => {
+    persist('shell.sidebarVisible', true);
+    setSidebarVisible(true);
+    setSideView('worktrees');
+  };
+
+  /** "Close Current Tab": the permanent main log tab is left alone (⌘W then closes its repository). */
+  const closeActiveTab = () => {
+    const tab = tabsRef.current.find(x => x.id === activeTabIdRef.current);
+    if (tab?.closable) closeTab(tab.id);
+  };
+
+  // The whole palette catalogue; rebuilt when the repository / branch / tab / language state changes.
+  const paletteItems = useMemo<PaletteItem[]>(() => {
+    const h = paletteHandlers.current;
+    const root = activeRepo?.root ?? null;
+    const items: PaletteItem[] = [];
+
+    // ---- Git ----
+    items.push(
+      {
+        id: 'git.fetch',
+        category: 'Git',
+        title: t('Fetch'),
+        enTitle: 'Fetch',
+        subtitle: root ?? undefined,
+        keywords: ['fetch', 'pull', 'download', 'origin'],
+        run: h.fetchBranches,
+      },
+      {
+        id: 'git.updateProject',
+        category: 'Git',
+        title: t('Update Project'),
+        enTitle: 'Update Project',
+        subtitle: root ?? undefined,
+        keywords: ['pull', 'update', 'merge', 'rebase', 'up'],
+        shortcut: 'Cmd+T',
+        run: () => h.runTopAction('updateProject'),
+      },
+      {
+        id: 'git.commit',
+        category: 'Git',
+        title: t('Commit…'),
+        enTitle: 'Commit…',
+        subtitle: root ?? undefined,
+        keywords: ['commit', 'changelist', 'message'],
+        shortcut: 'Cmd+K',
+        run: h.focusCommit,
+      },
+      {
+        id: 'git.push',
+        category: 'Git',
+        title: t('Push…'),
+        enTitle: 'Push…',
+        subtitle: root ?? undefined,
+        keywords: ['push', 'upload', 'remote'],
+        shortcut: 'Cmd+Shift+K',
+        run: () => h.runTopAction('push'),
+      },
+      {
+        id: 'git.interactiveRebase',
+        category: 'Git',
+        title: t('Interactive Rebase…'),
+        enTitle: 'Interactive Rebase…',
+        subtitle: root ?? undefined,
+        keywords: ['rebase', 'squash', 'edit', 'todo', 'rewrite'],
+        run: async () => {
+          if (root) await call('rebase', { root, interactive: true }, 'ops');
+        },
+      },
+      {
+        id: 'git.resolveConflicts',
+        category: 'Git',
+        title: t('Resolve Conflicts…'),
+        enTitle: 'Resolve Conflicts…',
+        subtitle: root ?? undefined,
+        keywords: ['conflict', 'merge', 'resolve', 'ours', 'theirs'],
+        run: async () => {
+          await call('resolveConflicts', root ? { root } : {}, 'commit');
+        },
+      },
+      {
+        id: 'git.branches',
+        category: 'Git',
+        title: t('Branches…'),
+        enTitle: 'Branches…',
+        subtitle: root ?? undefined,
+        keywords: ['branch', 'checkout', 'switch', 'popup'],
+        shortcut: 'Ctrl+V',
+        run: h.toggleBranches,
+      },
+    );
+
+    // ---- Repositories ----
+    items.push({
+      id: 'repo.open',
+      category: 'Repo',
+      title: t('Open Repository…'),
+      enTitle: 'Open Repository…',
+      keywords: ['open', 'add', 'folder', 'clone'],
+      shortcut: 'Cmd+O',
+      run: () => void h.pickAndOpenRepo(),
+    });
+    if (root) {
+      items.push({
+        id: 'repo.closeCurrent',
+        category: 'Repo',
+        title: t('Close Current Repository'),
+        enTitle: 'Close Current Repository',
+        subtitle: root,
+        keywords: ['close', 'remove', 'eject'],
+        run: () => h.closeRepo(root),
+      });
+    }
+    for (const repo of repos) {
+      items.push({
+        id: `repo:open:${repo.root}`,
+        category: 'Repo',
+        title: repo.name,
+        subtitle: repo.root,
+        badge: repo.root === root ? t('Current') : t('Open'),
+        keywords: ['repo', 'repository', 'switch', repo.name],
+        run: () => h.selectRepo(repo.root),
+      });
+    }
+    const openRoots = new Set(repos.map(r => r.root));
+    for (const recent of recentRepos) {
+      if (openRoots.has(recent.root)) continue;
+      items.push({
+        id: `repo:recent:${recent.root}`,
+        category: 'Repo',
+        title: recent.name,
+        subtitle: recent.root,
+        keywords: ['recent', 'repo', 'repository', recent.name],
+        run: () => void h.openRepo(recent.root),
+      });
+    }
+
+    // ---- Branches / tags of the open repositories (branches.ready model) ----
+    for (const repoState of paletteBranches?.repos ?? []) {
+      for (const ref of repoState.refs) {
+        items.push(branchItem(repoState.root, repoState.name, ref));
+      }
+    }
+
+    // ---- View ----
+    items.push(
+      {
+        id: 'view.sidebar',
+        category: 'View',
+        title: t('Toggle Commit Sidebar'),
+        enTitle: 'Toggle Commit Sidebar',
+        keywords: ['panel', 'sidebar', 'hide', 'show', 'toolwindow'],
+        run: h.toggleSidebar,
+      },
+      {
+        id: 'view.worktrees',
+        category: 'View',
+        title: t('Open Worktrees'),
+        enTitle: 'Open Worktrees',
+        keywords: ['wt', 'worktree', 'sidebar', 'folders'],
+        run: openWorktrees,
+      },
+      {
+        id: 'view.console',
+        category: 'View',
+        title: t('Toggle Git Console'),
+        enTitle: 'Toggle Git Console',
+        keywords: ['console', 'terminal', 'output', 'log'],
+        shortcut: 'Cmd+Shift+C',
+        run: h.toggleConsole,
+      },
+      {
+        id: 'view.newLogTab',
+        category: 'View',
+        title: t('Open New Git Log Tab'),
+        enTitle: 'Open New Git Log Tab',
+        keywords: ['log', 'tab', 'new', 'graph'],
+        shortcut: 'Alt+G',
+        run: h.openNewLogTab,
+      },
+      {
+        id: 'view.closeTab',
+        category: 'View',
+        title: t('Close Current Tab'),
+        enTitle: 'Close Current Tab',
+        keywords: ['tab', 'close'],
+        shortcut: 'Cmd+W',
+        run: closeActiveTab,
+      },
+    );
+
+    // ---- Settings ----
+    items.push(
+      {
+        id: 'settings.open',
+        category: 'Settings',
+        title: t('Open Settings…'),
+        enTitle: 'Open Settings…',
+        keywords: ['preferences', 'settings', 'options'],
+        shortcut: 'Cmd+,',
+        run: h.openSettings,
+      },
+      {
+        id: 'settings.theme.auto',
+        category: 'Settings',
+        title: t('Theme: Auto'),
+        enTitle: 'Theme: Auto',
+        keywords: ['theme', 'appearance', 'system'],
+        run: () => void h.saveSettings({ themeMode: 'auto' }),
+      },
+      {
+        id: 'settings.theme.light',
+        category: 'Settings',
+        title: t('Theme: Light'),
+        enTitle: 'Theme: Light',
+        keywords: ['theme', 'appearance', 'day'],
+        run: () => void h.saveSettings({ themeMode: 'light' }),
+      },
+      {
+        id: 'settings.theme.dark',
+        category: 'Settings',
+        title: t('Theme: Dark'),
+        enTitle: 'Theme: Dark',
+        keywords: ['theme', 'appearance', 'night'],
+        run: () => void h.saveSettings({ themeMode: 'dark' }),
+      },
+      {
+        id: 'settings.language.system',
+        category: 'Settings',
+        title: t('Language: System'),
+        enTitle: 'Language: System',
+        keywords: ['language', 'locale', 'english', 'chinese', '中文'],
+        run: () => setLocaleState('system'),
+      },
+      {
+        id: 'settings.language.en',
+        category: 'Settings',
+        title: t('Language: English'),
+        enTitle: 'Language: English',
+        keywords: ['language', 'locale', 'english'],
+        run: () => setLocaleState('en'),
+      },
+      {
+        id: 'settings.language.zh',
+        category: 'Settings',
+        title: t('Language: Chinese'),
+        enTitle: 'Language: Chinese',
+        keywords: ['language', 'locale', 'chinese', '中文'],
+        run: () => setLocaleState('zh-cn'),
+      },
+    );
+
+    return items;
+    // `t()` inside the memo re-runs after the new locale bundle finishes loading (`appliedLang`).
+  }, [activeRepo?.root, repos, recentRepos, paletteBranches, locale, appliedLang]);
+
   // ---------------------------------------------------------------- Global shortcuts
 
   // Stable ref: the listener is registered once, while it always sees the latest handlers.
-  const shortcuts = useRef({ toggleBranches, openNewLogTab, pickAndOpenRepo, openSettings, toggleConsole, runTopAction, focusCommit, showLog });
-  shortcuts.current = { toggleBranches, openNewLogTab, pickAndOpenRepo, openSettings, toggleConsole, runTopAction, focusCommit, showLog };
+  const shortcuts = useRef({ toggleBranches, openNewLogTab, pickAndOpenRepo, openSettings, toggleConsole, runTopAction, focusCommit, showLog, togglePalette });
+  shortcuts.current = { toggleBranches, openNewLogTab, pickAndOpenRepo, openSettings, toggleConsole, runTopAction, focusCommit, showLog, togglePalette };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -786,6 +1166,14 @@ export function App() {
       const key = e.key.toLowerCase();
       const editable = isEditable(e.target);
       const actions = shortcuts.current;
+      // ⌘P / ⇧⌘P on macOS (Ctrl+P / Ctrl+Shift+P elsewhere) toggle the command palette — before any
+      // focus check, so it also opens from editors without colliding with macOS Ctrl+P cursor-up.
+      const paletteChord = (isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && !e.altKey && key === 'p';
+      if (paletteChord) {
+        e.preventDefault();
+        actions.togglePalette();
+        return;
+      }
       // IntelliJ macOS: ⌃V is the branches popup (⌘V stays paste; text fields keep their keys).
       const branchesChord = (e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && key === 'v' && !editable) ||
         (mod && e.shiftKey && !e.altKey && e.code === 'Backquote');
@@ -1149,6 +1537,17 @@ export function App() {
         </>
       )}
       {branchesAnchor && <BranchesPopup anchor={branchesAnchor} onClose={closeBranches} />}
+      {palettePrefix !== null && (
+        <CommandPalette
+          items={paletteItems}
+          initialPrefix={palettePrefix}
+          mruIds={paletteMru}
+          loadingBranches={paletteBranchesLoading}
+          onClose={() => setPalettePrefix(null)}
+          onExecuted={id => setPaletteMru(recordPaletteMru(id))}
+          onError={reportError}
+        />
+      )}
       <ModalHost modals={modals} close={closeModal} closeTop={closeTopModal} />
       <ToastHost toasts={toasts} progress={progress} onDismiss={dismissToast} onPause={pauseToast} onResume={resumeToast} />
     </div>
