@@ -1,6 +1,7 @@
 // Welcome view (Wave 1 P0-D), shown while no repository is open: IntelliJ-flavored quick start
-// actions and the recent repositories list. `Clone from VCS…` opens the real `ops.clone` dialog;
-// `Create New Repository…` is still a placeholder entry for a later wave and says so.
+// actions and the recent repositories list. All three entries are wired: `Open Repository…` picks a
+// folder, `Clone from VCS…` opens the real `ops.clone` dialog, and `Create New Repository…` runs
+// `ops.init` in a picked folder through the shell (App.tsx).
 
 import { Icon } from '../lib/icons';
 import { t } from '../lib/l10n';
@@ -12,11 +13,11 @@ export interface WelcomeViewProps {
   onOpen: (root: string) => void;
   /** Opens the `ops.clone` dialog (the Clone from VCS… entry). */
   onClone: () => void;
-  /** Placeholder action of the entries that are not wired yet (kept optional: the entries are disabled). */
-  onPlaceholder?: (action: string) => void;
+  /** Creates a repository in a picked folder (`ops.init`) and opens it. */
+  onCreate: () => void;
 }
 
-export function WelcomeView({ recent, onPick, onOpen, onClone, onPlaceholder }: WelcomeViewProps) {
+export function WelcomeView({ recent, onPick, onOpen, onClone, onCreate }: WelcomeViewProps) {
   return (
     <div class="welcome">
       <div class="welcome-hero">
@@ -31,17 +32,9 @@ export function WelcomeView({ recent, onPick, onOpen, onClone, onPlaceholder }: 
             <Icon name="general/download" size={20} />
             <span>{t('Clone from VCS…')}</span>
           </button>
-          <button
-            type="button"
-            class="welcome-action"
-            disabled
-            aria-disabled="true"
-            data-tip={t('Coming soon')}
-            onClick={() => onPlaceholder?.(t('Create New Repository…'))}
-          >
+          <button type="button" class="welcome-action" onClick={onCreate}>
             <Icon name="actions/newFolder" size={20} />
             <span>{t('Create New Repository…')}</span>
-            <span class="welcome-action-badge">{t('Coming soon')}</span>
           </button>
         </div>
       </div>

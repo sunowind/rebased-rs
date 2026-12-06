@@ -2,6 +2,11 @@
 // repository, loaded over the routed `ops` scope (`ops.worktrees { root, op: 'list' }`). Until the
 // host answers, the panel shows the host's error (or the browser-preview hint) instead of pretending
 // to be empty, so the shell never looks broken.
+//
+// Besides the read-only list, the panel mutates worktrees through the same `ops.worktrees` route:
+// `remove` (never the main worktree, always behind an inline confirmation) and `prune` (drops the
+// records of worktrees whose directory is gone). Both refresh the list afterwards and report host
+// failures in the panel's error slot.
 
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { ActionButton, Toolbar } from '../lib/components';
@@ -17,6 +22,19 @@ export interface WorktreesViewProps {
   root: string | undefined;
 }
 
+/** `{ status, message }` of an `ops.*` OperationOutcome (`status: 'success'` on success). */
+interface OpOutcome {
+  status?: string;
+  message?: string;
+  output?: string;
+}
+
+/** Path identity for the "is this the repository's own worktree?" test (macOS is case-insensitive). */
+function sameWorktreePath(a: string, b: string): boolean {
+  const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  return norm(a) === norm(b);
+}
+
 export function WorktreesView({ root }: WorktreesViewProps) {
   const [list, setList] = useState<WorktreeInfo[] | undefined>();
   const [error, setError] = useState<string | undefined>();
@@ -25,7 +43,14 @@ export function WorktreesView({ root }: WorktreesViewProps) {
   const loadingRef = useRef(false);
   const [loading, setLoading] = useState(false);
   const launchingRef = useRef<string | null>(null);
+  const launchTimerRef = useRef<number | undefined>(undefined);
   const [launching, setLaunching] = useState<string | null>(null);
+  /** Worktree awaiting the remove confirmation; undefined when the inline prompt is closed. */
+  const [confirm, setConfirm] = useState<WorktreeInfo | undefined>();
+  /** Path of the worktree a `remove` is running for (row spinner), and the toolbar `prune` spinner. */
+  const [removing, setRemoving] = useState<string | null>(null);
+  const [pruning, setPruning] = useState(false);
+  const confirmCancelRef = useRef<HTMLButtonElement>(null);
 
   const load = useCallback(
     (force = false) => {
@@ -67,6 +92,22 @@ export function WorktreesView({ root }: WorktreesViewProps) {
     };
   }, [load]);
 
+  // The launch lock timer must not outlive the panel (repo switch / window close).
+  useEffect(() => () => window.clearTimeout(launchTimerRef.current), []);
+
+  // The inline remove confirmation owns Escape (and only while it is open).
+  useEffect(() => {
+    if (!confirm) return;
+    confirmCancelRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      setConfirm(undefined);
+    };
+    document.addEventListener('keydown', onKey, true);
+    return () => document.removeEventListener('keydown', onKey, true);
+  }, [confirm]);
+
   /** One-shot external tool launch keyed by row path + action, so rapid clicks do nothing extra. */
   const launch = (key: string, run: () => void) => {
     if (launchingRef.current) return;
@@ -74,11 +115,47 @@ export function WorktreesView({ root }: WorktreesViewProps) {
     setLaunching(key);
     run();
     // The RPC is fire-and-forget: hold the lock briefly so a double click cannot spawn twice.
-    window.setTimeout(() => {
+    launchTimerRef.current = window.setTimeout(() => {
       launchingRef.current = null;
       setLaunching(null);
     }, 350);
   };
+
+  /** Runs one `ops.worktrees` mutation and reloads the list; a non-success outcome lands in `error`. */
+  const mutate = useCallback(
+    async (params: Record<string, unknown>) => {
+      if (!root) return;
+      try {
+        const outcome = await call<OpOutcome | null>('worktrees', { root, ...params }, 'ops');
+        if (outcome && outcome.status && outcome.status !== 'success') {
+          setError(outcome.message ?? outcome.output ?? t('The operation failed: {0}', outcome.status));
+          return;
+        }
+        setError(undefined);
+        load(true);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+      }
+    },
+    [root, load],
+  );
+
+  const removeWorktree = async (wt: WorktreeInfo) => {
+    setConfirm(undefined);
+    setRemoving(wt.path);
+    await mutate({ op: 'remove', path: wt.path });
+    setRemoving(null);
+  };
+
+  const pruneWorktrees = async () => {
+    if (pruning) return;
+    setPruning(true);
+    await mutate({ op: 'prune' });
+    setPruning(false);
+  };
+
+  /** The repository's own worktree (`git worktree list` also lists it) and bare worktrees cannot be removed. */
+  const isMainWorktree = (wt: WorktreeInfo) => wt.bare || (!!root && sameWorktreePath(wt.path, root));
 
   let body;
   if (error)
@@ -132,6 +209,13 @@ export function WorktreesView({ root }: WorktreesViewProps) {
                 busy={launching === `${wt.path}|terminal`}
                 onClick={() => launch(`${wt.path}|terminal`, () => openInTerminal({ root: wt.path }))}
               />
+              <ActionButton
+                icon="general/delete"
+                tip={isMainWorktree(wt) ? t('The main worktree cannot be removed') : t('Remove…')}
+                disabled={isMainWorktree(wt) || removing !== null}
+                busy={removing === wt.path}
+                onClick={() => setConfirm(wt)}
+              />
             </span>
           </div>
         ))}
@@ -143,8 +227,25 @@ export function WorktreesView({ root }: WorktreesViewProps) {
       <Toolbar class="worktrees-toolbar">
         <span class="title">{t('Worktrees')}</span>
         <span class="spacer" />
+        <ActionButton icon="actions/clearCash" tip={t('Prune Stale Worktrees')} busy={pruning} disabled={!root || loading} onClick={() => void pruneWorktrees()} />
         <ActionButton icon="general/refresh" tip={t('Refresh')} busy={loading} disabled={!root} onClick={() => load(false)} />
       </Toolbar>
+      {confirm && (
+        <div class="worktrees-confirm" role="alertdialog" aria-label={t('Remove Worktree')}>
+          <div class="worktrees-confirm-title" data-tip={confirm.path}>
+            {t('Remove the worktree at {0}?', confirm.path)}
+          </div>
+          <div class="worktrees-confirm-hint">{t('The directory is deleted from disk. The branch itself is kept.')}</div>
+          <div class="worktrees-confirm-actions">
+            <button ref={confirmCancelRef} type="button" class="worktrees-confirm-button" onClick={() => setConfirm(undefined)}>
+              {t('Cancel')}
+            </button>
+            <button type="button" class="worktrees-confirm-button danger" onClick={() => void removeWorktree(confirm)}>
+              {t('Remove')}
+            </button>
+          </div>
+        </div>
+      )}
       {body}
     </div>
   );

@@ -7,7 +7,7 @@ import type { LogFilters } from '../types/generated';
 import { ActionButton } from '../lib/components';
 import { Icon } from '../lib/icons';
 import { t } from '../lib/l10n';
-import { anchorBelow, MenuEntry, showMenu } from '../lib/menu';
+import { Anchor, anchorBelow, MenuEntry, showMenu, showPopup } from '../lib/menu';
 import { graphOptionsMenu, runCommitAction, viewOptionsMenu } from './menus';
 import { focusLogTable } from './table';
 import { useLogStoreSlice, type LogStore } from './store';
@@ -37,6 +37,162 @@ function remember(store: LogStore, key: string, value: string[]) {
 
 function setFilter(store: LogStore, patch: Partial<LogFilters>) {
   void store.setFilters({ ...store.filters, ...patch });
+}
+
+// ---------------------------------------------------------------- Filter popovers
+//
+// The Branch / User / Date "Select…" entries used to call host prompts (`pickBranches` / `input` /
+// `pickDate`), which the host answers with `null` (no native prompt in the frozen contract), so the
+// entries silently did nothing. They open a light popover instead (`showPopup` gives the anchored
+// frame, the outside-click close and Escape handling).
+
+/** Cancel / OK row of a filter popover. */
+function PopupActions({ onCancel, onOk }: { onCancel: () => void; onOk: () => void }) {
+  return (
+    <div class="filter-popup-actions">
+      <button type="button" class="filter-popup-button" onClick={onCancel}>
+        {t('Cancel')}
+      </button>
+      <button type="button" class="filter-popup-button primary" onClick={onOk}>
+        {t('OK')}
+      </button>
+    </div>
+  );
+}
+
+/** Multi-select of the loaded refs, replacing the host `pickBranches` prompt. */
+function BranchPicker({ store, close }: { store: LogStore; close: () => void }) {
+  const [sel, setSel] = useState<string[]>(store.filters.branches);
+  const [query, setQuery] = useState('');
+  const q = query.trim().toLowerCase();
+  const matches = q ? store.refs.filter(r => r.name.toLowerCase().includes(q)) : store.refs;
+  const shown = matches.slice(0, MENU_LIMIT);
+  const apply = () => {
+    remember(store, 'branch', sel);
+    setFilter(store, { branches: sel });
+    close();
+  };
+  return (
+    <div class="filter-popup">
+      <div class="filter-popup-title">{t('Filter by Branch')}</div>
+      <input
+        class="text-field filter-popup-search"
+        placeholder={t('Text or hash')}
+        value={query}
+        autofocus
+        spellcheck={false}
+        onInput={e => setQuery((e.currentTarget as HTMLInputElement).value)}
+        onKeyDown={e => {
+          if (e.key !== 'Enter') return;
+          e.preventDefault();
+          apply();
+        }}
+      />
+      <div class="filter-popup-list" role="listbox" aria-multiselectable="true" aria-label={t('Filter by Branch')}>
+        {shown.map(r => {
+          const on = sel.includes(r.name);
+          return (
+            <button
+              key={`${r.type}:${r.name}`}
+              type="button"
+              class={`filter-popup-row ${on ? 'selected' : ''}`}
+              role="option"
+              aria-selected={on}
+              onClick={() => setSel(prev => (on ? prev.filter(x => x !== r.name) : [...prev, r.name]))}
+            >
+              <span class="filter-popup-check">{on && <Icon name="general/greenCheckmark" size={12} />}</span>
+              <span class="filter-popup-name">{r.name}</span>
+              <span class="filter-popup-hint">{r.type}</span>
+            </button>
+          );
+        })}
+        {shown.length === 0 && <div class="empty-text">{t('Nothing found')}</div>}
+      </div>
+      {matches.length > shown.length && <div class="filter-popup-more">{t('{0} more…', matches.length - shown.length)}</div>}
+      <PopupActions onCancel={close} onOk={apply} />
+    </div>
+  );
+}
+
+/** Free-text user filter (comma separated values), replacing the host `input` prompt. */
+function UserPrompt({ store, close }: { store: LogStore; close: () => void }) {
+  const [value, setValue] = useState(store.filters.users.join(', '));
+  const apply = () => {
+    const users = value
+      .split(',')
+      .map(x => x.trim())
+      .filter(Boolean);
+    remember(store, 'user', users);
+    setFilter(store, { users });
+    close();
+  };
+  return (
+    <div class="filter-popup">
+      <div class="filter-popup-title">{t('Filter by User')}</div>
+      <div class="filter-popup-prompt">{t('Select one or more values separated with commas')}</div>
+      <input
+        class="text-field filter-popup-search"
+        value={value}
+        autofocus
+        spellcheck={false}
+        placeholder="me, Jane Doe"
+        onInput={e => setValue((e.currentTarget as HTMLInputElement).value)}
+        onKeyDown={e => {
+          if (e.key !== 'Enter') return;
+          e.preventDefault();
+          apply();
+        }}
+      />
+      <PopupActions onCancel={close} onOk={apply} />
+    </div>
+  );
+}
+
+/** `YYYY-MM-DD` of a date input, in the local timezone (`toISOString` would shift the day). */
+function dateInput(ts?: number): string {
+  if (ts === undefined) return '';
+  const d = new Date(ts * 1000);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/** Epoch seconds of a `YYYY-MM-DD` value (`until` covers the whole day), or undefined when empty. */
+function parseDateInput(value: string, endOfDay: boolean): number | undefined {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!m) return undefined;
+  const d = endOfDay ? new Date(+m[1], +m[2] - 1, +m[3], 23, 59, 59) : new Date(+m[1], +m[2] - 1, +m[3]);
+  return Number.isNaN(d.getTime()) ? undefined : Math.floor(d.getTime() / 1000);
+}
+
+/** Since / until date range, replacing the two host `pickDate` prompts. */
+function DateRangePicker({ store, close }: { store: LogStore; close: () => void }) {
+  const [since, setSince] = useState(dateInput(store.filters.since));
+  const [until, setUntil] = useState(dateInput(store.filters.until));
+  const [error, setError] = useState<string>();
+  const apply = () => {
+    const from = parseDateInput(since, false);
+    const to = parseDateInput(until, true);
+    if (from !== undefined && to !== undefined && from > to) {
+      setError(t('The start date is after the end date'));
+      return;
+    }
+    setFilter(store, { since: from, until: to });
+    close();
+  };
+  return (
+    <div class="filter-popup">
+      <div class="filter-popup-title">{t('Filter by Date')}</div>
+      <label class="filter-popup-field">
+        <span>{t('Since')}</span>
+        <input class="text-field" type="date" value={since} onInput={e => setSince((e.currentTarget as HTMLInputElement).value)} />
+      </label>
+      <label class="filter-popup-field">
+        <span>{t('Until')}</span>
+        <input class="text-field" type="date" value={until} onInput={e => setUntil((e.currentTarget as HTMLInputElement).value)} />
+      </label>
+      {error && <div class="filter-popup-error">{error}</div>}
+      <PopupActions onCancel={close} onOk={apply} />
+    </div>
+  );
 }
 
 /** One filter component: "Branch", or "Branch: master ×" when set (VcsLogPopupComponent). */
@@ -150,7 +306,7 @@ function SearchField() {
   );
 }
 
-function branchMenu(store: LogStore): MenuEntry[] {
+function branchMenu(store: LogStore, anchor: Anchor): MenuEntry[] {
   const refs = store.refs;
   const pick = (v: string[]) => () => {
     remember(store, 'branch', v);
@@ -164,10 +320,7 @@ function branchMenu(store: LogStore): MenuEntry[] {
   const entries: MenuEntry[] = [
     {
       label: t('Select…'),
-      action: async () => {
-        const v = await store.rpc.call<string[] | undefined>('pickBranches');
-        if (v?.length) pick(v)();
-      },
+      action: () => showPopup(close => <BranchPicker store={store} close={close} />, anchor, { class: 'filter-popup-host' }),
     },
     { separator: true },
     { label: 'HEAD', action: pick(['HEAD']) },
@@ -196,7 +349,7 @@ function branchMenu(store: LogStore): MenuEntry[] {
   return entries;
 }
 
-async function userMenu(store: LogStore): Promise<MenuEntry[]> {
+async function userMenu(store: LogStore, anchor: Anchor): Promise<MenuEntry[]> {
   const authors = await store.rpc.call<string[]>('authors');
   const pick = (v: string[]) => () => {
     remember(store, 'user', v);
@@ -206,10 +359,7 @@ async function userMenu(store: LogStore): Promise<MenuEntry[]> {
   const entries: MenuEntry[] = [
     {
       label: t('Select…'),
-      action: async () => {
-        const v = await store.rpc.call<string | undefined>('input', { title: t('Filter by User'), prompt: t('Select one or more values separated with commas'), value: store.filters.users.join(', ') });
-        if (v) pick(v.split(',').map(x => x.trim()).filter(Boolean))();
-      },
+      action: () => showPopup(close => <UserPrompt store={store} close={close} />, anchor, { class: 'filter-popup-host' }),
     },
     { separator: true },
     { label: 'me', action: pick(['me']) },
@@ -228,19 +378,14 @@ async function userMenu(store: LogStore): Promise<MenuEntry[]> {
   return entries;
 }
 
-function dateMenu(store: LogStore): MenuEntry[] {
+function dateMenu(store: LogStore, anchor: Anchor): MenuEntry[] {
   const now = Math.floor(Date.now() / 1000);
   return [
     { label: t('Last 24 hours'), action: () => setFilter(store, { since: now - 86400, until: undefined }) },
     { label: t('Last 7 days'), action: () => setFilter(store, { since: now - 7 * 86400, until: undefined }) },
     {
       label: t('Select…'),
-      action: async () => {
-        const since = await store.rpc.call<number | undefined>('pickDate', { which: 'since' });
-        if (since === undefined) return;
-        const until = await store.rpc.call<number | undefined>('pickDate', { which: 'until' });
-        setFilter(store, { since, until });
-      },
+      action: () => showPopup(close => <DateRangePicker store={store} close={close} />, anchor, { class: 'filter-popup-host' }),
     },
   ];
 }
@@ -320,11 +465,36 @@ export function FilterBar({ onGoTo }: { onGoTo: () => void }) {
           name={t('Branch')}
           tip={t('Filter by Branch')}
           value={f.branches.length ? f.branches.join(', ') : undefined}
-          onOpen={el => showMenu(branchMenu(s), anchorBelow(el))}
+          onOpen={el => {
+            const anchor = anchorBelow(el);
+            showMenu(branchMenu(s, anchor), anchor);
+          }}
           onClear={() => setFilter(s, { branches: [] })}
         />
-        {!history && <FilterChip name={t('User')} tip={t('Filter by User')} value={f.users.length ? f.users.join(', ') : undefined} onOpen={async el => showMenu(await userMenu(s), anchorBelow(el))} onClear={() => setFilter(s, { users: [] })} />}
-        {!history && <FilterChip name={t('Date')} tip={t('Filter by Date')} value={dateText(f)} onOpen={el => showMenu(dateMenu(s), anchorBelow(el))} onClear={() => setFilter(s, { since: undefined, until: undefined })} />}
+        {!history && (
+          <FilterChip
+            name={t('User')}
+            tip={t('Filter by User')}
+            value={f.users.length ? f.users.join(', ') : undefined}
+            onOpen={async el => {
+              const anchor = anchorBelow(el);
+              showMenu(await userMenu(s, anchor), anchor);
+            }}
+            onClear={() => setFilter(s, { users: [] })}
+          />
+        )}
+        {!history && (
+          <FilterChip
+            name={t('Date')}
+            tip={t('Filter by Date')}
+            value={dateText(f)}
+            onOpen={el => {
+              const anchor = anchorBelow(el);
+              showMenu(dateMenu(s, anchor), anchor);
+            }}
+            onClear={() => setFilter(s, { since: undefined, until: undefined })}
+          />
+        )}
         {!history && (
           <FilterChip name={t('Paths')} tip={t('Filter by Paths')} value={pathsText(s, f)} onOpen={el => showMenu(pathsMenu(s), anchorBelow(el))} onClear={() => setFilter(s, { paths: [], roots: [] })} />
         )}

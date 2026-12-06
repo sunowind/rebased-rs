@@ -828,16 +828,40 @@ export function App() {
     setConsoleLines([]);
   };
 
-  // Init is still a backend-owned placeholder of the welcome view.
-  const placeholder = (action: string) => {
-    pushToast({ id: nextToastId(), level: 'info', title: action, message: t('{0} is not implemented in this phase yet.', action) });
+  /**
+   * Welcome view "Create New Repository…": pick a folder, `git init` it (`ops.init`) and open it as
+   * the active repository. Failures (not writable, not empty, no Git) surface as an error toast.
+   */
+  const createRepository = async () => {
+    if (!inTauriShell) {
+      pushToast({ id: nextToastId(), level: 'info', title: t('Create New Repository…'), message: t('The desktop backend is not connected in the browser preview.') });
+      return;
+    }
+    let picked: string | string[] | null;
+    try {
+      picked = await openNativeFolder({ directory: true, multiple: false, title: t('Select a folder for the new repository') });
+    } catch (e) {
+      reportError(e);
+      return;
+    }
+    if (typeof picked !== 'string' || !picked) return;
+    try {
+      // `ops.init` runs `git init` in the folder and opens it on the host side already.
+      await call('init', { dir: picked }, 'ops');
+      pushToast({ id: nextToastId(), level: 'success', title: t('Repository created'), message: picked });
+    } catch (e) {
+      reportError(e);
+      return;
+    }
+    // Make it the active repository (also refreshes the shell's repository list via `repos`).
+    await openRepo(picked);
   };
 
   /** Welcome view "Clone from VCS…": the existing `ops.clone` dialog, committing through `ops.clone`. */
   const openCloneDialog = async () => {
     if (modals.some(m => m.key === 'dialog:clone')) return;
-    // Clone next to the most recent repository; without one, pick the destination folder up front
-    // (the dialog's own Browse button needs a backend dialog instance this frontend path has not).
+    // Clone next to the most recent repository; without one, pick the destination folder up front.
+    // (The dialog's own Browse… button picks a folder through the Tauri dialog plugin.)
     let parent = recentRepos[0]?.root.replace(/[\\/][^\\/]+$/, '') ?? '';
     if (!parent && inTauriShell) {
       try {
@@ -1503,7 +1527,7 @@ export function App() {
             onPick={() => void pickAndOpenRepo()}
             onOpen={root => void openRepo(root)}
             onClone={openCloneDialog}
-            onPlaceholder={placeholder}
+            onCreate={() => void createRepository()}
           />
         ) : (
           <>

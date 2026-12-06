@@ -1,3 +1,4 @@
+import { open as openNativeFolder } from '@tauri-apps/plugin-dialog';
 import { useState } from 'preact/hooks';
 import { Button, Checkbox } from '../../../lib/components';
 import { Icon } from '../../../lib/icons';
@@ -173,8 +174,7 @@ registerDialog<{ remotes: RemoteRow[]; repos: { root: string; name: string }[] }
 
 // ------------------------------------------------------------------ Clone (GitCloneDialogComponent)
 
-registerDialog<{ parent: string }>('ops.clone', ({ props, submit, cancel, dialogRpc }) => {
-  const rpc = useDialogRpc(dialogRpc);
+registerDialog<{ parent: string }>('ops.clone', ({ props, submit, cancel }) => {
   const [url, setUrl] = useState('');
   const [dir, setDir] = useState(props.parent);
   const [dirTouched, setDirTouched] = useState(false);
@@ -192,6 +192,25 @@ registerDialog<{ parent: string }>('ops.clone', ({ props, submit, cancel, dialog
   const onUrl = (u: string) => {
     setUrl(u);
     if (!dirTouched) setDir(joinPath(props.parent, repoName(u)));
+  };
+  /** `Browse…`: the native folder picker. The shell mounts this dialog itself (no `dialog:<id>`
+   *  instance on the host), so it opens the Tauri dialog plugin directly instead of an RPC that the
+   *  host would reject as an unknown scope; a browser preview simply leaves the typed path alone. */
+  const browse = async () => {
+    try {
+      const picked = await openNativeFolder({
+        directory: true,
+        multiple: false,
+        title: t('Select a folder for the cloned repository'),
+        defaultPath: dir || undefined,
+      });
+      if (typeof picked === 'string' && picked) {
+        setDir(joinPath(picked, repoName(url)));
+        setDirTouched(true);
+      }
+    } catch {
+      // No native picker (browser preview / dialog plugin unavailable): keep the typed directory.
+    }
   };
   const ok = async () => {
     if (!url.trim() || !dir.trim()) return;
@@ -228,17 +247,7 @@ registerDialog<{ parent: string }>('ops.clone', ({ props, submit, cancel, dialog
             setDirTouched(true);
           }}
         />
-        <button
-          class="action-button"
-          data-tip={t('Browse…')}
-          onClick={async () => {
-            const p = await rpc.call<string | null>('browse', dir);
-            if (p) {
-              setDir(joinPath(p, repoName(url)));
-              setDirTouched(true);
-            }
-          }}
-        >
+        <button class="action-button" data-tip={t('Browse…')} aria-label={t('Browse…')} onClick={() => void browse()}>
           <Icon name="inline/browse" />
         </button>
       </Row>

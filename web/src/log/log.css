@@ -212,6 +212,125 @@
   background: var(--bg-action-pressed);
 }
 
+/* ---------- Filter popovers (Branch / User / Date "Select…") ---------- */
+/* The anchored popup frame of lib/menu sets a vertical-only padding; the filter forms need a box. */
+.popup.filter-popup-host {
+  width: 300px;
+  padding: 8px 10px 10px;
+}
+.filter-popup {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.filter-popup-title {
+  font-weight: 600;
+  color: var(--fg);
+}
+.filter-popup-prompt,
+.filter-popup-more {
+  color: var(--fg-secondary);
+}
+.filter-popup-search {
+  width: 100%;
+  box-sizing: border-box;
+}
+.filter-popup-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 240px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 2px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  background: var(--bg-input);
+}
+.filter-popup-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  height: 24px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.filter-popup-row:hover {
+  background: var(--bg-action-hover);
+}
+.filter-popup-row.selected {
+  background: var(--bg-action-pressed);
+}
+.filter-popup-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  flex: none;
+}
+.filter-popup-name {
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.filter-popup-hint {
+  flex: none;
+  font-size: 11px;
+  color: var(--fg-secondary);
+}
+.filter-popup-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.filter-popup-field > span {
+  flex: none;
+  width: 44px;
+  color: var(--fg-secondary);
+}
+.filter-popup-field > input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.filter-popup-error {
+  color: var(--fg-error);
+}
+.filter-popup-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 2px;
+}
+.filter-popup-button {
+  height: 26px;
+  padding: 0 14px;
+  border: 1px solid var(--border-control);
+  border-radius: 4px;
+  background: var(--bg-input);
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+}
+.filter-popup-button:hover {
+  background: var(--bg-action-hover);
+}
+.filter-popup-button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+}
+.filter-popup-button.primary:hover {
+  background: var(--bg-btn-primary-hover);
+}
+
 /* ---------- Table ---------- */
 .table-wrap {
   flex: 1;

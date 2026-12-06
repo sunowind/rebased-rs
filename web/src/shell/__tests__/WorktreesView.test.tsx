@@ -9,7 +9,9 @@ import { WorktreesView } from '../WorktreesView';
 
 interface PendingCall {
   root: string;
-  resolve: (rows: WorktreeInfo[]) => void;
+  /** Full params of the call (`{ root, op, path? }`), so mutations can be asserted. */
+  params: Record<string, unknown>;
+  resolve: (rows: unknown) => void;
   reject: (e: unknown) => void;
 }
 
@@ -17,11 +19,11 @@ const rpc = vi.hoisted(() => ({
   calls: [] as PendingCall[],
 }));
 
-// `call('worktrees', { root, op: 'list' }, 'ops')` never settles on its own here: the test resolves it.
+// `call('worktrees', { root, op, ... }, 'ops')` never settles on its own here: the test resolves it.
 vi.mock('../../lib/rpc', () => ({
-  call: (_method: string, params: { root: string }) =>
-    new Promise<WorktreeInfo[]>((resolve, reject) => {
-      rpc.calls.push({ root: params.root, resolve, reject });
+  call: (_method: string, params: { root: string } & Record<string, unknown>) =>
+    new Promise<unknown>((resolve, reject) => {
+      rpc.calls.push({ root: params.root, params, resolve, reject });
     }),
   send: () => undefined,
 }));
@@ -167,5 +169,57 @@ describe('WorktreesView', () => {
     await waitFor(() => expect(screen.getByText('/repo/second')).toBeTruthy());
     expect(refresh.disabled).toBe(false);
     expect(roots()).toHaveLength(2);
+  });
+
+  it('removes a linked worktree only after the inline confirmation, then reloads the list', async () => {
+    render(<WorktreesView root="/repo" />);
+    await settle('/repo', [worktree('/repo'), worktree('/repo/build')]);
+    await waitFor(() => expect(screen.getByText('/repo/build')).toBeTruthy());
+
+    const mainRow = screen.getByText('branch-repo').closest('.worktrees-row') as HTMLElement;
+    const linkedRow = screen.getByText('branch-build').closest('.worktrees-row') as HTMLElement;
+    expect(within(mainRow).getByRole('button', { name: 'The main worktree cannot be removed' })).toHaveProperty('disabled', true);
+
+    fireEvent.click(within(linkedRow).getByRole('button', { name: 'Remove…' }));
+    expect(screen.getByRole('alertdialog', { name: 'Remove Worktree' })).toBeTruthy();
+    // Opening the prompt is not a mutation: the host is not called yet.
+    expect(roots()).toEqual(['/repo']);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+    expect(pending('/repo').params).toMatchObject({ root: '/repo', op: 'remove', path: '/repo/build' });
+
+    await act(async () => pending('/repo').resolve(null));
+    await act(async () => pending('/repo').resolve([worktree('/repo')]));
+
+    await waitFor(() => expect(screen.queryByText('/repo/build')).toBeNull());
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(screen.queryByText('Error')).toBeNull();
+  });
+
+  it('cancels the remove confirmation with Escape without calling the host', async () => {
+    render(<WorktreesView root="/repo" />);
+    await settle('/repo', [worktree('/repo'), worktree('/repo/build')]);
+    await waitFor(() => expect(screen.getByText('branch-build')).toBeTruthy());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove…' }));
+    expect(screen.getByRole('alertdialog')).toBeTruthy();
+    await act(async () => {
+      fireEvent.keyDown(document, { key: 'Escape' });
+    });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(roots()).toEqual(['/repo']);
+  });
+
+  it('prunes stale worktree records from the toolbar and reports a host refusal', async () => {
+    render(<WorktreesView root="/repo" />);
+    await settle('/repo', [worktree('/repo'), worktree('/repo/stale', { prunable: 'gone' })]);
+    await waitFor(() => expect(screen.getByText('gone')).toBeTruthy());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Prune Stale Worktrees' }));
+    expect(pending('/repo').params).toMatchObject({ root: '/repo', op: 'prune' });
+
+    await act(async () => pending('/repo').resolve({ status: 'error', message: 'fatal: not a git repository' }));
+    await waitFor(() => expect(screen.getByText('fatal: not a git repository')).toBeTruthy());
+    expect(screen.getByText('Error')).toBeTruthy();
   });
 });

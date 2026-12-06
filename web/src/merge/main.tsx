@@ -1,7 +1,7 @@
 // Entry point of the standalone merge window (merge.html, Wave 5 P4-C). The host opens this
 // window with `?session=<sessionId>` and the view talks to it over the scoped RPC bridge
 // (`merge:<sessionId>`): `getInit` at boot, the debounced `progress` checkpoints, `compare` /
-// `compareClipboard` / `saveSettings` and — per docs/CONTRACTS.md §6 — the `merge:closeRequested`
+// `saveSettings` and — per docs/CONTRACTS.md §6 — the `merge:closeRequested`
 // -> `flushAndClose` close handshake, which flushes the current result lines / states /
 // contentModified before the host destroys the window.
 //
@@ -10,10 +10,11 @@
 // "ask" confirmations are a local modal instead of a host dialog, and clipboard cut/copy/paste go
 // through the Tauri clipboard plugin — the VS Code webview key-forwarding workarounds are gone.
 //
-// `/merge.html?mock=1` boots the built-in UI sandbox (web/src/dev/mockTauri.ts): the sandbox module
-// is imported first because it installs on import and `lib/rpc.ts` captures `inTauriShell` when it
-// is evaluated; without a `session` parameter the window falls back to the mock session.
-import { installMockTauriIfRequested, MOCK_MERGE_SESSION_ID } from '../dev/mockTauri';
+// `/merge.html?mock=1` boots the built-in UI sandbox (web/src/dev/mockTauri.ts) and, without a
+// `session` parameter, falls back to the mock session. The sandbox must install *before* `lib/rpc.ts`
+// is evaluated (it captures `inTauriShell` at module-evaluation time), so it and the RPC surface are
+// loaded dynamically after the optional install. `import.meta.env.DEV` folds to `false` in the
+// production build, which drops the sandbox (and its fixtures) from web/dist.
 import { readText as readClipboardText, writeText as writeClipboardText } from '@tauri-apps/plugin-clipboard-manager';
 import { render } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
@@ -23,16 +24,40 @@ import { ActionButton, Button, Separator, Spacer, Toolbar } from '../lib/compone
 import { Icon } from '../lib/icons';
 import { t } from '../lib/l10n';
 import { anchorAt, MenuEntry, showMenu } from '../lib/menu';
-import { call, createScopedRpc, inTauriShell, ScopedRpc } from '../lib/rpc';
 import { applyTheme, onThemeChange, theme } from '../lib/theme';
 import type { AppState, CompareMode, MergeFinish, MergeInit, MergeResult, MergeSettings, TitlePart } from '../types/generated';
 import { iterativeUnprocessedMessage, MergeController, Pane, statusText, unprocessedMessage } from './controller';
 import { initMergeWasm } from './wasmBridge';
+import type { ScopedRpc } from '../lib/rpc';
 
-void installMockTauriIfRequested();
+/** Dev sandbox (`?mock=1`): the session the window opens without a `?session=` parameter. */
+let mockSessionId: string | undefined;
+
+if (import.meta.env.DEV) {
+  const mock = await import('../dev/mockTauri');
+  if (mock.installMockTauriIfRequested()) mockSessionId = mock.MOCK_MERGE_SESSION_ID;
+}
+
+const { call, createScopedRpc, inTauriShell } = await import('../lib/rpc');
 
 function titlePlainText(parts: TitlePart[]): string {
   return parts.map(p => p.text).join('');
+}
+
+/**
+ * Drops the "Compare with Clipboard" entry of the editor context menu: the host answers
+ * `merge.compareClipboard` with `unsupported` (it would need a text diff window), so the entry can
+ * only ever fail. The separator the dropped entry leaves behind collapses with its neighbour.
+ */
+function withoutCompareWithClipboard(entries: MenuEntry[]): MenuEntry[] {
+  const label = t('Compare with Clipboard');
+  const out: MenuEntry[] = [];
+  for (const e of entries) {
+    if (!e.separator && e.label === label) continue;
+    if (e.separator && (!out.length || out[out.length - 1].separator)) continue;
+    out.push(e);
+  }
+  return out;
 }
 
 function Title({ parts }: { parts: TitlePart[] }) {
@@ -342,12 +367,15 @@ function MergeApp({ init, rpc }: { init: MergeInit; rpc: ScopedRpc }) {
       if (pos !== null && !v.state.selection.ranges.some(r => pos >= r.from && pos <= r.to)) v.dispatch({ selection: { anchor: pos } });
       const { clipboardItems: getClipboard, toggleCollapse: doCollapse, toggleSync: doSync } = latestRef.current;
       showMenu(
-        c.contextMenu(pane, {
-          clipboard: getClipboard(pane),
-          compareClipboard: () => rpc.send('compareClipboard', { text: c.selectionText(pane), fileName: init.fileName }),
-          toggleCollapse: doCollapse,
-          toggleSync: doSync,
-        }),
+        withoutCompareWithClipboard(
+          c.contextMenu(pane, {
+            clipboard: getClipboard(pane),
+            // Never reached: [withoutCompareWithClipboard] drops the entry before the menu opens.
+            compareClipboard: () => undefined,
+            toggleCollapse: doCollapse,
+            toggleSync: doSync,
+          }),
+        ),
         anchorAt(e),
       );
     };
@@ -527,7 +555,7 @@ async function boot(): Promise<void> {
     })
     .catch(() => undefined);
   const query = new URLSearchParams(window.location.search);
-  const sessionId = query.get('session') ?? (installMockTauriIfRequested() ? MOCK_MERGE_SESSION_ID : null);
+  const sessionId = query.get('session') ?? mockSessionId ?? null;
   if (!sessionId) {
     await appStatePromise;
     render(<div class="mg-empty">{t('Missing URL parameters: {0}', 'session')}</div>, root);

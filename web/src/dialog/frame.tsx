@@ -69,11 +69,33 @@ export function useEscClaim(active: boolean, claim: () => boolean): void {
 }
 
 /**
+ * RPC surface of a dialog the shell mounts on its own (`<DialogView>` without a host instance).
+ * The host only routes `dialog:<id>` scopes, so a bare `dialog` scope would be rejected as an
+ * unknown scope; every call therefore fails with an explicit message instead of sending an
+ * unroutable scope. Such dialogs do their work through `submit` / `cancel` and plugin APIs.
+ */
+function detachedDialogRpc(): ScopedRpc {
+  const fail = () =>
+    Promise.reject(new Error(t('This dialog is not connected to the host: close it and reopen it from the workbench.')));
+  return {
+    scope: 'detached',
+    call: fail,
+    send: () => {
+      void fail().catch(e => console.error(e));
+    },
+    on: () => () => undefined,
+    persisted: <T,>(_key: string, def: T) => def,
+    persist: () => undefined,
+  };
+}
+
+/**
  * The dialog's scoped RPC: the instance scope injected by <DialogView> when the dialog has an id
- * (concurrent dialogs stay isolated), or the shared `dialog` scope.
+ * (concurrent dialogs stay isolated). A dialog mounted without a host instance gets a detached
+ * surface that rejects with a clear message (see [detachedDialogRpc]).
  */
 export function useDialogRpc(dialogRpc?: ScopedRpc): ScopedRpc {
-  const fallback = useMemo(() => createScopedRpc('dialog'), []);
+  const fallback = useMemo(() => detachedDialogRpc(), []);
   return dialogRpc ?? fallback;
 }
 
@@ -230,7 +252,9 @@ export function DialogView({
   onCancel: () => void;
 }) {
   const Component = getDialog(kind);
-  const dialogRpc = useMemo(() => createScopedRpc(dialogId ? `dialog:${dialogId}` : 'dialog'), [dialogId]);
+  // Only a host dialog instance gets a scoped surface; a front-end mounted dialog has no backend
+  // instance to talk to, so it must not send the unroutable bare `dialog` scope.
+  const dialogRpc = useMemo(() => (dialogId ? createScopedRpc(`dialog:${dialogId}`) : detachedDialogRpc()), [dialogId]);
   if (!Component) return <div class="empty-text">{t('Unknown dialog: {0}', kind)}</div>;
   return <Component props={props} submit={onSubmit} cancel={onCancel} dialogRpc={dialogRpc} />;
 }
