@@ -10,6 +10,9 @@
 //  - an un-dirty view silently reloads when the window regains the focus or the tab becomes active
 //    again, so an external `git checkout` shows up without a manual refresh;
 //  - binary / oversized files degrade to a clear notice with the external-editor fallbacks;
+//  - previewable files (Markdown, Mermaid, CSV / TSV, SVG, raster images) open in the rich media
+//    preview of web/src/preview and switch to the code / editor surface from the toolbar; the
+//    editor keeps running while hidden, so an `Edit → Preview` switch shows the current buffer;
 //  - the syntax theme is reconfigured (never re-created) on a light / dark switch.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
@@ -20,13 +23,17 @@ import { languages } from '@codemirror/language-data';
 import { Compartment, EditorState } from '@codemirror/state';
 import { EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers } from '@codemirror/view';
 import type { RepoReadFileResult, RepoWriteFileResult } from '../types/generated';
-import { ActionButton, Button, Spacer, Toolbar, basename, dirname } from '../lib/components';
+import { ActionButton, Button, Segmented, Spacer, Toolbar, basename, dirname } from '../lib/components';
 import { openInEditor, revealInFinder } from '../lib/externalTools';
 import { FileIcon } from '../lib/icons';
 import { t } from '../lib/l10n';
 import { call } from '../lib/rpc';
 import { useDark } from '../lib/theme';
 import { editorTheme, syntaxTheme } from '../diff/cmTheme';
+import { FilePreview } from '../preview/FilePreview';
+import { formatBytes } from '../preview/format';
+import { ImagePreview } from '../preview/ImagePreview';
+import { getPreviewKind, isBinaryImage } from '../preview/mediaKind';
 import './fileViewer.css';
 
 export interface FileViewerProps {
@@ -38,6 +45,10 @@ export interface FileViewerProps {
   lineToken?: number;
   /** Whether the owning tab is the active one (used for the silent refresh on re-activation). */
   active?: boolean;
+  /** Starts with the editor surface instead of the preview (the log tab's inline edit). */
+  initialEdit?: boolean;
+  /** Renders without the path block of the toolbar, when the embedding view already shows it. */
+  embedded?: boolean;
   /** Notifies the shell so the tab strip can show the unsaved-changes marker. */
   onDirtyChange?: (dirty: boolean) => void;
   /** Reports a failed save / read to the shell toast channel. */
@@ -51,26 +62,19 @@ type ViewerState = { status: 'loading' } | { status: 'error'; message: string } 
 /** Silent refresh throttle: a focus storm must not flood the bridge. */
 const RELOAD_THROTTLE_MS = 600;
 
-/** Human readable byte size of the binary / oversized notice ("1.4 MB"). */
-function formatBytes(size: number): string {
-  if (!Number.isFinite(size) || size < 0) return '';
-  if (size < 1024) return `${size} B`;
-  const units = ['KB', 'MB', 'GB'];
-  let value = size / 1024;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit++;
-  }
-  return `${value >= 10 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`;
-}
-
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-export function FileViewer({ root, path, line, lineToken = 0, active = true, onDirtyChange, onError, onSaved }: FileViewerProps) {
+export function FileViewer({ root, path, line, lineToken = 0, active = true, initialEdit = false, embedded = false, onDirtyChange, onError, onSaved }: FileViewerProps) {
   const dark = useDark();
+  const previewKind = getPreviewKind(path);
+  /** Files with a rich media surface get the `Preview | Edit` switch. */
+  const previewable = previewKind !== 'none';
+  /** Raster images have no text form: the body is the image preview and nothing is read as text. */
+  const raster = isBinaryImage(path);
   const [state, setState] = useState<ViewerState>({ status: 'loading' });
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState(initialEdit);
+  /** `preview` shows the rich media surface, `edit` the CodeMirror document. */
+  const [mode, setMode] = useState<'preview' | 'edit'>(() => (previewable && !initialEdit ? 'preview' : 'edit'));
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [conflict, setConflict] = useState(false);
@@ -104,6 +108,8 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, onD
   const languageCompartment = useMemo(() => new Compartment(), []);
 
   const editable = state.status === 'ready' && state.file.kind === 'text' && !state.file.readonly;
+  /** Whether the CodeMirror document accepts input right now (edit surface of a writable file). */
+  const codeEditing = editable && (previewable ? mode === 'edit' : editing);
   // Stable identity of "which document is loaded": a silent refresh updates `state` without
   // re-creating the editor, a new file / payload kind does.
   const status = state.status;
@@ -168,26 +174,31 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, onD
     let live = true;
     setState({ status: 'loading' });
     setConflict(false);
-    setEditing(false);
+    setEditing(initialEdit);
+    setMode(previewable && !initialEdit ? 'preview' : 'edit');
     dirtyRef.current = false;
     setDirty(false);
     callbacks.current.onDirtyChange?.(false);
-    void call<RepoReadFileResult>('readFile', { root, path }, 'repo').then(
-      file => {
-        if (live) setState({ status: 'ready', file });
-      },
-      (e: unknown) => {
-        if (!live) return;
-        setState({ status: 'error', message: errorText(e) });
-        callbacks.current.onError?.(e);
-      },
-    );
+    // A raster image has no text form: <ImagePreview /> reads its own bytes, so the text RPC (and
+    // its binary error dead end) is skipped entirely.
+    if (!raster) {
+      void call<RepoReadFileResult>('readFile', { root, path }, 'repo').then(
+        file => {
+          if (live) setState({ status: 'ready', file });
+        },
+        (e: unknown) => {
+          if (!live) return;
+          setState({ status: 'error', message: errorText(e) });
+          callbacks.current.onError?.(e);
+        },
+      );
+    }
     return () => {
       live = false;
       // Invalidate a silent reload still in flight for the old path / tab.
       generation.current++;
     };
-  }, [root, path, reloadToken]);
+  }, [root, path, reloadToken, raster, previewable, initialEdit]);
 
   // ---------------------------------------------------------------- CodeMirror lifecycle
 
@@ -250,9 +261,14 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, onD
   // Edit mode: the whole read-only facet pair flips at once.
   useEffect(() => {
     view.current?.dispatch({
-      effects: readOnlyCompartment.reconfigure(editing ? [] : [EditorState.readOnly.of(true), EditorView.editable.of(false)]),
+      effects: readOnlyCompartment.reconfigure(codeEditing ? [] : [EditorState.readOnly.of(true), EditorView.editable.of(false)]),
     });
-  }, [editing, cmToken, readOnlyCompartment]);
+  }, [codeEditing, cmToken, readOnlyCompartment]);
+
+  // A preview → edit switch has to re-measure the (up to now hidden) editor.
+  useEffect(() => {
+    if (mode === 'edit') view.current?.requestMeasure();
+  }, [mode, cmToken]);
 
   // Lazily loaded lezer language of the file name (no language support for unknown extensions).
   useEffect(() => {
@@ -273,6 +289,11 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, onD
 
   // ---------------------------------------------------------------- line jump
 
+  /** A requested line always lands on the code surface of a previewable document. */
+  useEffect(() => {
+    if (line && line > 0 && previewable) setMode('edit');
+  }, [line, lineToken, previewable]);
+
   useEffect(() => {
     const v = view.current;
     if (!v || !line || line < 1) return;
@@ -284,9 +305,11 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, onD
 
   // ---------------------------------------------------------------- silent reload
 
-  /** Re-reads an un-dirty view (no-op while editing with unsaved changes). */
+  /** Re-reads an un-dirty view (no-op for raster images and while editing with unsaved changes). */
   const silentReload = useCallback(async () => {
-    if (!activeRef.current || dirtyRef.current) return;
+    // A raster image has no text document: its bytes belong to <ImagePreview />, which reads them
+    // on mount, so a focus / activation must not fire a `repo.readFile` here.
+    if (raster || !activeRef.current || dirtyRef.current) return;
     const now = Date.now();
     if (now - lastReload.current < RELOAD_THROTTLE_MS) return;
     lastReload.current = now;
@@ -314,7 +337,7 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, onD
     } catch {
       // A silent reload must never replace the visible content with an error page.
     }
-  }, [root, path]);
+  }, [root, path, raster]);
 
   // Window focus (the common case: an external tool rewrote the file).
   useEffect(() => {
@@ -354,7 +377,11 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, onD
   const dir = dirname(path);
 
   let body: ComponentChildren;
-  if (state.status === 'loading') {
+  if (raster) {
+    // Raster images: the bytes are read by <ImagePreview /> itself, the toolbar keeps Refresh
+    // (remount) plus the external-editor fallbacks.
+    body = <ImagePreview key={`${root}:${path}:${reloadToken}`} root={root} path={path} />;
+  } else if (state.status === 'loading') {
     body = (
       <div class="file-viewer-notice" role="status">
         <span class="spinner" />
@@ -393,6 +420,9 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, onD
       </div>
     );
   } else {
+    // Text: the editor stays mounted while the preview is shown, so switching back is instant and
+    // the preview always renders the current buffer (including after a `⌘S` save).
+    const buffer = view.current ? view.current.state.doc.toString() : (state.file.content ?? '');
     body = (
       <>
         {conflict && (
@@ -410,7 +440,8 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, onD
             </button>
           </div>
         )}
-        <div class="file-viewer-cm" ref={host} />
+        <div class={`file-viewer-cm ${mode === 'edit' ? '' : 'hidden'}`} ref={host} />
+        {previewable && mode === 'preview' && <FilePreview root={root} path={path} content={buffer} onError={onError} />}
       </>
     );
   }
@@ -418,24 +449,47 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, onD
   return (
     <div class="file-viewer">
       <Toolbar class="file-viewer-toolbar">
-        <span class="file-viewer-title" data-tip={path}>
-          <FileIcon path={path} />
-          <span class="file-viewer-name">{title}</span>
-          {dirty && <span class="file-dirty-dot" aria-label={t('Unsaved changes')} data-tip={t('Unsaved changes')} />}
-        </span>
-        {dir && (
-          <span class="file-viewer-dir" data-tip={path}>
-            {dir}
-          </span>
+        {!embedded && (
+          <>
+            <span class="file-viewer-title" data-tip={path}>
+              <FileIcon path={path} />
+              <span class="file-viewer-name">{title}</span>
+              {dirty && <span class="file-dirty-dot" aria-label={t('Unsaved changes')} data-tip={t('Unsaved changes')} />}
+            </span>
+            {dir && (
+              <span class="file-viewer-dir" data-tip={path}>
+                {dir}
+              </span>
+            )}
+          </>
         )}
+        {/* Embedded: the path block is gone, the unsaved marker is not. */}
+        {embedded && dirty && <span class="file-dirty-dot" aria-label={t('Unsaved changes')} data-tip={t('Unsaved changes')} />}
         <Spacer />
         {state.status === 'ready' && state.file.kind === 'text' && state.file.readonly && <span class="file-readonly-badge">{t('Read-only')}</span>}
-        {editable && !editing && <ActionButton icon="general/edit" tip={t('Edit')} onClick={() => setEditing(true)} />}
-        {editable && editing && <ActionButton icon="general/edit" tip={t('Read-only')} toggled disabled={dirty} onClick={() => setEditing(false)} />}
+        {previewable && !raster && !embedded && state.status === 'ready' && state.file.kind === 'text' && (
+          <Segmented
+            value={mode}
+            ariaLabel={t('View Mode')}
+            onChange={setMode}
+            options={[
+              { value: 'preview' as const, label: t('Preview'), icon: 'general/editorPreview' },
+              { value: 'edit' as const, label: editable ? t('Edit') : t('Code'), icon: 'general/edit' },
+            ]}
+          />
+        )}
+        {!previewable && editable && !editing && <ActionButton icon="general/edit" tip={t('Edit')} onClick={() => setEditing(true)} />}
+        {!previewable && editable && editing && <ActionButton icon="general/edit" tip={t('Read-only')} toggled disabled={dirty} onClick={() => setEditing(false)} />}
         {editable && (
           <span class={dirty ? 'file-save dirty' : 'file-save'}>
             <ActionButton icon="general/save" tip={t('Save')} shortcut="Cmd+S" busy={saving} disabled={!dirty} onClick={() => void save(false)} />
           </span>
+        )}
+        {raster && (
+          <>
+            <ActionButton icon="general/edit" tip={t('Open in Editor')} onClick={() => openInEditor({ root, path })} />
+            <ActionButton icon="nodes/folder" tip={t('Reveal in Finder')} onClick={() => revealInFinder({ root, path })} />
+          </>
         )}
         {/* A refresh replaces the buffer: never offer it while there are unsaved edits. */}
         <ActionButton icon="general/refresh" tip={t('Refresh')} disabled={dirty} onClick={() => setReloadToken(n => n + 1)} />

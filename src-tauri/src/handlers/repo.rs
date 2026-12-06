@@ -5,15 +5,17 @@
 //! Methods (docs/CONTRACTS.md §2.3 table, `repo` scope):
 //! - `repo.listFiles { root? }` → [`RepoListFilesResult`]
 //! - `repo.readFile { root?, path, rev? }` → [`RepoReadFileResult`]
+//! - `repo.readFileBytes { root?, path, rev? }` → [`RepoReadFileBytesResult`]
 //! - `repo.writeFile { root?, path, content, expectedMtimeMs? }` →
 //!   [`RepoWriteFileResult`]
 //!
 //! Every path goes through [`validate_repo_content_path`]: it must stay inside
 //! an already opened repository (no `..`, no absolute path, no symlink escape)
 //! and must never reach the `.git/` metadata directory. Reads are capped at
-//! [`MAX_TEXT_FILE_BYTES`] and binary content is reported, never decoded; the
-//! write is atomic (temp file + rename) and honours an optimistic
-//! modification-time lock (`file.conflict`).
+//! [`MAX_TEXT_FILE_BYTES`] and binary content is reported, never decoded; raw
+//! media bytes are served as base64 (`readFileBytes`) up to
+//! [`MAX_BINARY_FILE_BYTES`]. The write is atomic (temp file + rename) and
+//! honours an optimistic modification-time lock (`file.conflict`).
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -21,7 +23,8 @@ use std::time::UNIX_EPOCH;
 
 use rebased_core::exec::ExecOptions;
 use rebased_types::{
-    RepoFileContentKind, RepoListFilesResult, RepoReadFileResult, RepoWriteFileResult,
+    RepoFileContentKind, RepoListFilesResult, RepoReadFileBytesResult, RepoReadFileResult,
+    RepoWriteFileResult,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -34,6 +37,9 @@ use crate::AppState;
 
 /// Largest blob / file served as text (2 MB).
 pub(crate) const MAX_TEXT_FILE_BYTES: u64 = 2 * 1024 * 1024;
+
+/// Largest blob / file served as base64 raw bytes (10 MB).
+pub(crate) const MAX_BINARY_FILE_BYTES: u64 = 10 * 1024 * 1024;
 
 /// Number of leading bytes sniffed for NUL bytes when deciding text vs binary.
 const SNIFF_BYTES: usize = 8192;
@@ -48,6 +54,7 @@ pub async fn dispatch(
     match method {
         "listFiles" => list_files(state, params).await,
         "readFile" => read_file(state, params).await,
+        "readFileBytes" => read_file_bytes(state, params).await,
         "writeFile" => write_file(state, params).await,
         other => Err(unknown_method("repo", other)),
     }
@@ -300,6 +307,156 @@ fn validate_revision(rev: &str) -> Result<(), RpcError> {
     Ok(())
 }
 
+// -------------------------------------------------------------- readFileBytes
+
+async fn read_file_bytes(state: &AppState, params: Option<Value>) -> Result<Value, RpcError> {
+    let p: ReadFileParams = parse_params(params, "repo.readFileBytes")?;
+    let (root, _repo) = require_repo(state, p.root)?;
+    let result = read_file_bytes_at(state, &root, &p.path, p.rev.as_deref()).await?;
+    to_json(&result)
+}
+
+/// Reads one file / blob as raw bytes (base64), from the working tree (`rev`
+/// empty) or from one revision.
+pub(crate) async fn read_file_bytes_at(
+    state: &AppState,
+    root: &str,
+    path: &str,
+    rev: Option<&str>,
+) -> Result<RepoReadFileBytesResult, RpcError> {
+    let absolute = validate_repo_content_path(root, path)?;
+    match rev.map(str::trim).filter(|rev| !rev.is_empty()) {
+        Some(rev) => read_revision_bytes(state, root, path, rev).await,
+        None => read_worktree_bytes(root, path, &absolute),
+    }
+}
+
+/// Working-tree read: metadata first, so an oversized file is reported without
+/// ever being loaded into memory.
+fn read_worktree_bytes(
+    root: &str,
+    path: &str,
+    absolute: &Path,
+) -> Result<RepoReadFileBytesResult, RpcError> {
+    let meta = match std::fs::metadata(absolute) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(not_found(format!("file not found: {path}")))
+        }
+        Err(e) => return Err(invalid(format!("cannot read {path}: {e}"))),
+    };
+    if meta.is_dir() {
+        return Err(invalid(format!("not a file: {path}")));
+    }
+    if !meta.is_file() {
+        return Err(invalid(format!("not a regular file: {path}")));
+    }
+    let size = meta.len();
+    let base = RepoReadFileBytesResult {
+        root: root.to_string(),
+        path: path.to_string(),
+        base64: None,
+        size,
+        mime: mime_from_path(path),
+        too_large: false,
+    };
+    if size > MAX_BINARY_FILE_BYTES {
+        return Ok(RepoReadFileBytesResult {
+            too_large: true,
+            ..base
+        });
+    }
+    let bytes = std::fs::read(absolute).map_err(|e| invalid(format!("cannot read {path}: {e}")))?;
+    Ok(RepoReadFileBytesResult {
+        base64: Some(encode_base64(&bytes)),
+        size: bytes.len() as u64,
+        ..base
+    })
+}
+
+/// Revision read (`rev:path` through git): the blob type and size are resolved
+/// first, so a tree or an oversized blob never reaches memory as payload.
+async fn read_revision_bytes(
+    state: &AppState,
+    root: &str,
+    path: &str,
+    rev: &str,
+) -> Result<RepoReadFileBytesResult, RpcError> {
+    validate_revision(rev)?;
+    let spec = format!("{rev}:{}", git_path_expression(path));
+    let type_out = state
+        .executor
+        .run_with(
+            Some(Path::new(root)),
+            &["cat-file", "-t", &spec],
+            quiet_allow_failure(),
+        )
+        .await?;
+    if type_out.exit_code != 0 {
+        return Err(not_found(format!(
+            "no such file at revision: {path} ({rev})"
+        )));
+    }
+    if type_out.stdout_utf8().trim() != "blob" {
+        return Err(invalid(format!("not a file: {path}")));
+    }
+    let size_out = state
+        .executor
+        .run_with(
+            Some(Path::new(root)),
+            &["cat-file", "-s", &spec],
+            quiet_allow_failure(),
+        )
+        .await?;
+    if size_out.exit_code != 0 {
+        return Err(not_found(format!(
+            "no such file at revision: {path} ({rev})"
+        )));
+    }
+    let size = size_out
+        .stdout_utf8()
+        .trim()
+        .parse::<u64>()
+        .map_err(|e| invalid(format!("cannot read the size of {path} at {rev}: {e}")))?;
+    let base = RepoReadFileBytesResult {
+        root: root.to_string(),
+        path: path.to_string(),
+        base64: None,
+        size,
+        mime: mime_from_path(path),
+        too_large: false,
+    };
+    if size > MAX_BINARY_FILE_BYTES {
+        return Ok(RepoReadFileBytesResult {
+            too_large: true,
+            ..base
+        });
+    }
+    // Raw bytes only: `-p` prints the blob verbatim, without any filters.
+    let out = state
+        .executor
+        .run_with(
+            Some(Path::new(root)),
+            &["cat-file", "-p", &spec],
+            ExecOptions {
+                quiet: true,
+                allow_failure: true,
+                binary: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+    if out.exit_code != 0 {
+        return Err(not_found(format!(
+            "no such file at revision: {path} ({rev})"
+        )));
+    }
+    Ok(RepoReadFileBytesResult {
+        base64: Some(encode_base64(&out.stdout)),
+        ..base
+    })
+}
+
 // ------------------------------------------------------------------ writeFile
 
 async fn write_file(state: &AppState, params: Option<Value>) -> Result<Value, RpcError> {
@@ -456,6 +613,31 @@ fn has_git_segment(rel_path: &str) -> bool {
         .any(|segment| segment.eq_ignore_ascii_case(".git"))
 }
 
+/// Standard base64 (RFC 4648 §4: `A–Z a–z 0–9 + /` with `=` padding), encoded
+/// without any dependency so the wire payload matches what the webview decodes
+/// with `atob`.
+pub(crate) fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
+        let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(char::from(TABLE[(triple >> 18) as usize & 0x3f]));
+        out.push(char::from(TABLE[(triple >> 12) as usize & 0x3f]));
+        out.push(match chunk.len() {
+            1 => '=',
+            _ => char::from(TABLE[(triple >> 6) as usize & 0x3f]),
+        });
+        out.push(match chunk.len() {
+            3 => char::from(TABLE[triple as usize & 0x3f]),
+            _ => '=',
+        });
+    }
+    out
+}
+
 /// Text when the payload carries no NUL byte in its first [`SNIFF_BYTES`] and
 /// the whole payload is valid UTF-8; binary otherwise.
 fn decode_text(bytes: &[u8]) -> Option<String> {
@@ -474,6 +656,7 @@ pub(crate) fn mime_from_path(path: &str) -> Option<String> {
         .map(|e| e.to_ascii_lowercase())?;
     let mime = match ext.as_str() {
         "md" | "mdx" | "markdown" => "text/markdown",
+        "mmd" | "mermaid" => "text/plain",
         "csv" => "text/csv",
         "tsv" => "text/tab-separated-values",
         "json" | "jsonc" => "application/json",
@@ -482,6 +665,9 @@ pub(crate) fn mime_from_path(path: &str) -> Option<String> {
         "jpg" | "jpeg" => "image/jpeg",
         "webp" => "image/webp",
         "gif" => "image/gif",
+        "ico" => "image/x-icon",
+        "bmp" => "image/bmp",
+        "avif" => "image/avif",
         "pdf" => "application/pdf",
         _ => return None,
     };
@@ -715,6 +901,207 @@ mod tests {
         assert_eq!(error.code, "invalid");
     }
 
+    // ----------------------------------------------------------- readFileBytes
+
+    #[test]
+    fn base64_encoding_matches_rfc_4648_vectors() {
+        for (input, expected) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
+            assert_eq!(encode_base64(input.as_bytes()), expected, "input {input:?}");
+        }
+        // Arbitrary binary payloads, including NUL / high bytes and 8-byte
+        // PNG magic with a single `=` pad.
+        assert_eq!(encode_base64(&[0x00, 0xff, 0x10, 0x80, 0x7f]), "AP8QgH8=");
+        assert_eq!(
+            encode_base64(&[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+            "iVBORw0KGgo="
+        );
+        // Every byte value, with a 1-byte tail pad.
+        let all: Vec<u8> = (0..=255u8).collect();
+        let encoded = encode_base64(&all);
+        assert_eq!(encoded.len(), 344);
+        assert!(encoded.ends_with("=="), "{encoded}");
+        assert!(encoded
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=')));
+    }
+
+    #[tokio::test]
+    async fn read_file_bytes_serves_worktree_media() {
+        let (dir, state, root) = open_repo("repo-read-bytes").await;
+        let png = [0x89u8, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+        std::fs::write(dir.join("logo.png"), png).unwrap();
+        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\"><rect width=\"1\" height=\"1\"/></svg>";
+        test_support::write(&dir, "design/icon.svg", svg);
+
+        let result = read_file_bytes_at(&state, &root, "logo.png", None)
+            .await
+            .unwrap();
+        assert_eq!(result.root, root);
+        assert_eq!(result.path, "logo.png");
+        assert_eq!(result.base64.as_deref(), Some("iVBORw0KGgo="));
+        assert_eq!(result.size, 8);
+        assert_eq!(result.mime.as_deref(), Some("image/png"));
+        assert!(!result.too_large);
+
+        let svg_result = read_file_bytes_at(&state, &root, "design/icon.svg", None)
+            .await
+            .unwrap();
+        assert_eq!(svg_result.size, svg.len() as u64);
+        assert_eq!(
+            svg_result.base64.as_deref(),
+            Some("PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxIiBoZWlnaHQ9IjEiPjxyZWN0IHdpZHRoPSIxIiBoZWlnaHQ9IjEiLz48L3N2Zz4=")
+        );
+        assert_eq!(svg_result.mime.as_deref(), Some("image/svg+xml"));
+
+        // Text files are served byte-exactly, and an unknown extension has no MIME.
+        let text = read_file_bytes_at(&state, &root, "a.txt", None)
+            .await
+            .unwrap();
+        assert_eq!(text.base64.as_deref(), Some("aGVsbG8K"));
+        assert_eq!(text.size, 6);
+        assert_eq!(text.mime, None);
+
+        // A directory and a missing file are reported distinctly.
+        std::fs::create_dir_all(dir.join("folder")).unwrap();
+        let error = read_file_bytes_at(&state, &root, "folder", None)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "invalid");
+        assert!(error.message.contains("not a file"), "{}", error.message);
+        let error = read_file_bytes_at(&state, &root, "nope.png", None)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "notFound");
+    }
+
+    #[tokio::test]
+    async fn read_file_bytes_reports_oversized_files_without_a_payload() {
+        let (_dir, state, root) = open_repo("repo-read-bytes-limits").await;
+        let big = Path::new(&root).join("big.png");
+        std::fs::write(&big, vec![0x41u8; MAX_BINARY_FILE_BYTES as usize + 1]).unwrap();
+        let result = read_file_bytes_at(&state, &root, "big.png", None)
+            .await
+            .unwrap();
+        assert!(result.too_large);
+        assert!(result.base64.is_none());
+        assert_eq!(result.size, MAX_BINARY_FILE_BYTES + 1);
+        assert_eq!(result.mime.as_deref(), Some("image/png"));
+        std::fs::remove_file(&big).unwrap();
+
+        // A file exactly at the limit is still served whole.
+        let edge = Path::new(&root).join("edge.png");
+        std::fs::write(&edge, vec![0x42u8; MAX_BINARY_FILE_BYTES as usize]).unwrap();
+        let result = read_file_bytes_at(&state, &root, "edge.png", None)
+            .await
+            .unwrap();
+        assert!(!result.too_large);
+        assert_eq!(result.size, MAX_BINARY_FILE_BYTES);
+        assert_eq!(
+            result.base64.map(|b| b.len()),
+            Some((MAX_BINARY_FILE_BYTES as usize).div_ceil(3) * 4)
+        );
+        std::fs::remove_file(&edge).unwrap();
+    }
+
+    #[tokio::test]
+    async fn read_file_bytes_reads_revision_snapshots() {
+        let (dir, state, root) = open_repo("repo-read-bytes-rev").await;
+        let png = [0x89u8, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+        std::fs::write(dir.join("shot.png"), png).unwrap();
+        test_support::write(&dir, "design/icon.svg", "<svg/>\n");
+        test_support::commit_all(&dir, "add media");
+        // The worktree moves on, HEAD keeps the committed blob.
+        std::fs::write(dir.join("shot.png"), b"replaced in the worktree").unwrap();
+
+        let result = read_file_bytes_at(&state, &root, "shot.png", Some("HEAD"))
+            .await
+            .unwrap();
+        assert_eq!(result.base64.as_deref(), Some("iVBORw0KGgo="));
+        assert_eq!(result.size, 8);
+        assert_eq!(result.mime.as_deref(), Some("image/png"));
+        assert!(!result.too_large);
+
+        // A leading `./` names the same blob.
+        let dotted = read_file_bytes_at(&state, &root, "./shot.png", Some("HEAD"))
+            .await
+            .unwrap();
+        assert_eq!(dotted.base64, result.base64);
+
+        // A directory is a tree object, never a file.
+        let error = read_file_bytes_at(&state, &root, "design", Some("HEAD"))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "invalid");
+        assert!(error.message.contains("not a file"), "{}", error.message);
+
+        // An empty revision string falls back to the worktree.
+        let fallback = read_file_bytes_at(&state, &root, "shot.png", Some("  "))
+            .await
+            .unwrap();
+        assert_eq!(
+            fallback.size,
+            "replaced in the worktree".len() as u64,
+            "an empty rev must read the worktree"
+        );
+
+        // Unknown revision / path pairs are `notFound`, not a git error.
+        for (path, rev) in [("shot.png", "HEAD~99"), ("missing.png", "HEAD")] {
+            let error = read_file_bytes_at(&state, &root, path, Some(rev))
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "notFound", "{path}@{rev}");
+        }
+
+        // Option injection / object expressions never reach git.
+        for bad in ["--help", "-p", "--", "HE\u{7}AD", "HEAD:main", "HEAD main"] {
+            let error = read_file_bytes_at(&state, &root, "shot.png", Some(bad))
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "invalid", "rev {bad:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn read_file_bytes_rejects_git_metadata_and_symlink_escapes() {
+        let (dir, state, root) = open_repo("repo-read-bytes-guards").await;
+        for bad in [".git/HEAD", "./.git/config", "../escape.png", "/etc/passwd"] {
+            let error = read_file_bytes_at(&state, &root, bad, None)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "invalid", "path {bad:?}");
+            let error = read_file_bytes_at(&state, &root, bad, Some("HEAD"))
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "invalid", "path {bad:?} @HEAD");
+        }
+
+        // An in-repo symlink is served, links leaving the repository are not.
+        std::fs::write(dir.join("pixel.png"), [0x89u8, 0x50]).unwrap();
+        std::os::unix::fs::symlink("pixel.png", dir.join("alias.png")).unwrap();
+        std::os::unix::fs::symlink("/etc/hosts", dir.join("outside.png")).unwrap();
+        std::os::unix::fs::symlink("../escape.png", dir.join("up.png")).unwrap();
+        let inside = read_file_bytes_at(&state, &root, "alias.png", None)
+            .await
+            .unwrap();
+        assert_eq!(inside.base64.as_deref(), Some("iVA="));
+        assert_eq!(inside.size, 2);
+        for bad in ["outside.png", "up.png"] {
+            let error = read_file_bytes_at(&state, &root, bad, None)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "invalid", "path {bad:?}");
+        }
+    }
+
     // --------------------------------------------------------------- writeFile
 
     #[tokio::test]
@@ -840,6 +1227,15 @@ mod tests {
         );
         assert_eq!(mime_from_path("a.rs"), None);
         assert_eq!(mime_from_path("Makefile"), None);
+        // Media / diagram formats of the rich preview.
+        assert_eq!(mime_from_path("logo.ico").as_deref(), Some("image/x-icon"));
+        assert_eq!(mime_from_path("scan.BMP").as_deref(), Some("image/bmp"));
+        assert_eq!(mime_from_path("photo.avif").as_deref(), Some("image/avif"));
+        assert_eq!(mime_from_path("flow.mmd").as_deref(), Some("text/plain"));
+        assert_eq!(
+            mime_from_path("flow.mermaid").as_deref(),
+            Some("text/plain")
+        );
     }
 
     #[test]

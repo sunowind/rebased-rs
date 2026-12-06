@@ -330,6 +330,10 @@ export function DiffPreview({ onOpenFile }: { onOpenFile?: OpenFile } = {}) {
       repoRoot={change.root ?? s.root}
       onOpenWindow={() => s.openDiff(change, revs.left, revs.right)}
       onOpenFile={onOpenFile}
+      // Commit snapshot: the rich media preview reads the blob of the side that still exists, and
+      // there is no embedded editor for a historical revision.
+      rev={change.status === 'D' ? revs.left : revs.right}
+      editable={false}
     />
   );
 }

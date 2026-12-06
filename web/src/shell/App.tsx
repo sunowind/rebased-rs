@@ -1720,7 +1720,8 @@ function DiffTabView({ tab, onOpenFile }: { tab: DiffShellTab; onOpenFile?: (roo
       ),
     [change.root, change.path, change.oldPath],
   );
-  return <DiffViewer path={change.path} oldPath={change.oldPath} fetchDiff={fetchDiff} repoRoot={change.root} onOpenFile={onOpenFile} />;
+  // A local change of the working tree: the embedded editor is available next to the preview.
+  return <DiffViewer path={change.path} oldPath={change.oldPath} fetchDiff={fetchDiff} repoRoot={change.root} onOpenFile={onOpenFile} editable />;
 }
 
 /** "Unsaved changes in <file>" of a dirty `file` tab: Discard & Close, or keep editing. */

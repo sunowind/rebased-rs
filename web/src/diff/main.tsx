@@ -64,7 +64,8 @@ function DiffWindow({ repoRoot, path, oldPath, before, after }: { repoRoot: stri
     (context: number) => call<FileDiffResult>('getDiff', { repoRoot, path, before, after, context }, 'diff'),
     [repoRoot, path, before, after],
   );
-  return <DiffViewer path={path} oldPath={oldPath} fetchDiff={fetchDiff} repoRoot={repoRoot} />;
+  // `after` empty = working-tree diff (editable); otherwise a read-only commit snapshot.
+  return <DiffViewer path={path} oldPath={oldPath} fetchDiff={fetchDiff} repoRoot={repoRoot} rev={after || undefined} editable={!after} />;
 }
 
 /** Blame window: `blame.blameFile` for the annotation, `blame.fileContent` for the code lines. */

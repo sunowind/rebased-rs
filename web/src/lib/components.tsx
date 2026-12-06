@@ -168,8 +168,40 @@ export function Button({ children, primary, onClick, disabled, tip, shortcut, st
   );
 }
 
-/** Button with a dropdown arrow part, like IntelliJ's JBOptionButton ("Commit ▾", "Push ▾"). */
-export function SplitButton({ children, primary, onClick, disabled, menu }: { children: ComponentChildren; primary?: boolean; onClick: () => void; disabled?: boolean; menu: () => MenuEntry[] }) {
+/** One option of the <Segmented /> mode switch. */
+export interface SegmentedOption<T extends string> {
+  value: T;
+  label: string;
+  /** Optional expUI icon name (web/public/icons). */
+  icon?: string;
+  disabled?: boolean;
+}
+
+/**
+ * Compact segmented control for the small exclusive mode switches of a toolbar (Diff | Preview |
+ * Edit): one row of adjacent buttons with a single selected state.
+ */
+export function Segmented<T extends string>({ value, options, onChange, class: cls, ariaLabel }: { value: T; options: SegmentedOption<T>[]; onChange: (value: T) => void; class?: string; ariaLabel?: string }) {
+  return (
+    <span class={`segmented ${cls ?? ''}`} role="group" aria-label={ariaLabel}>
+      {options.map(o => (
+        <button
+          key={o.value}
+          type="button"
+          class={o.value === value ? 'selected' : ''}
+          aria-pressed={o.value === value}
+          disabled={o.disabled}
+          onClick={() => onChange(o.value)}
+        >
+          {o.icon && <Icon name={o.icon} />}
+          {o.label}
+        </button>
+      ))}
+    </span>
+  );
+}
+
+/** Button with a dropdown arrow part, like IntelliJ's JBOptionButton ("Commit ▾", "Push ▾"). */export function SplitButton({ children, primary, onClick, disabled, menu }: { children: ComponentChildren; primary?: boolean; onClick: () => void; disabled?: boolean; menu: () => MenuEntry[] }) {
   const ref = useRef<HTMLButtonElement>(null);
   return (
     <span class="btn-split">

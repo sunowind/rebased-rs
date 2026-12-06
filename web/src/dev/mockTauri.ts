@@ -55,6 +55,7 @@ import type {
   Ref,
   RepoHead,
   RepoListFilesResult,
+  RepoReadFileBytesResult,
   RepoReadFileResult,
   RepoSummary,
   RepoWriteFileResult,
@@ -816,8 +817,53 @@ const MOCK_REPO_PATHS: string[] = [
   'web/src/types/generated.ts',
 ];
 
+/** Sandbox document of the rich media preview: headings, tasks, a table, a fence and a diagram. */
+const MOCK_MARKDOWN = [
+  '# Sandbox preview',
+  '',
+  'Rendered by the **rich media preview** of `web/src/preview`: tokens become VNodes, so a document',
+  'never injects markup of its own.',
+  '',
+  '## Lists and tables',
+  '',
+  '- [x] headings, quotes and tables',
+  '- [ ] record the diagram theme',
+  '',
+  '| File | Kind |',
+  '|:-----|-----:|',
+  '| README.md | markdown |',
+  '| flow.mmd | mermaid |',
+  '',
+  '> A blockquote keeps the reading rhythm of the IntelliJ docs.',
+  '',
+  '```ts',
+  "export const preview = 'ok';",
+  '```',
+  '',
+  '```mermaid',
+  'graph TD; A[Markdown] --> B[Preview]; B --> C{Theme}; C -->|dark| D[Dark]; C -->|light| E[Light];',
+  '```',
+  '',
+].join('\n');
+
+/** Sandbox CSV of the preview table (quoted field included, so the parser is exercised). */
+const MOCK_CSV = ['name,kind,size', 'README.md,markdown,412', 'flow.mmd,mermaid,64', '"logo, large.svg",image,1024', 'notes.txt,text,0', ''].join('\n');
+
+/** Sandbox SVG: valid markup, rendered as an image by the preview (never injected as DOM). */
+const MOCK_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="48" viewBox="0 0 160 48">' +
+  '<rect width="160" height="48" rx="6" fill="#3574f0"/>' +
+  '<text x="80" y="30" font-family="Inter, sans-serif" font-size="14" fill="#ffffff" text-anchor="middle">rebased</text></svg>';
+
 /** Deterministic sandbox text of `repo.readFile` (long enough to scroll, stable across reloads). */
 function mockFileText(path: string): string {
+  const lower = path.toLowerCase();
+  // The rich media preview paths answer content that actually exercises their surface.
+  if (lower.endsWith('.md') || lower.endsWith('.mdx') || lower.endsWith('.markdown')) return MOCK_MARKDOWN;
+  if (lower.endsWith('.csv')) return MOCK_CSV;
+  if (lower.endsWith('.tsv')) return MOCK_CSV.replace(/,/g, '\t');
+  if (lower.endsWith('.svg')) return MOCK_SVG;
+  if (lower.endsWith('.mmd') || lower.endsWith('.mermaid')) return 'graph LR; A[Markdown] --> B[Preview];';
   const name = path.slice(path.lastIndexOf('/') + 1);
   const crates = ['rebased-core', 'rebased-types', 'rebased-git', 'rebased-web'];
   const out: string[] = [
@@ -840,6 +886,66 @@ function mockFileText(path: string): string {
   ];
   for (let i = 0; i < 30; i++) out.push('// line ' + (i + 1) + ' of ' + name + ' — ' + crates[i % crates.length]);
   return out.join('\n');
+}
+
+/**
+ * Standard RFC 4648 base64 of the UTF-8 bytes of `text` — the counterpart of
+ * the backend `repo.readFileBytes` payload (no `btoa`: the mock also runs in
+ * Node / jsdom).
+ */
+function base64Of(text: string): string {
+  const table = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  const bytes = new TextEncoder().encode(text);
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i];
+    const b1 = i + 1 < bytes.length ? bytes[i + 1] : 0;
+    const b2 = i + 2 < bytes.length ? bytes[i + 2] : 0;
+    const triple = (b0 << 16) | (b1 << 8) | b2;
+    out += table[(triple >> 18) & 63] + table[(triple >> 12) & 63];
+    out += i + 1 < bytes.length ? table[(triple >> 6) & 63] : '=';
+    out += i + 2 < bytes.length ? table[triple & 63] : '=';
+  }
+  return out;
+}
+
+/** Decoded byte length of a standard base64 payload (padding aware). */
+function base64ByteLength(payload: string): number {
+  const padding = payload.endsWith('==') ? 2 : payload.endsWith('=') ? 1 : 0;
+  return (payload.length * 3) / 4 - padding;
+}
+
+/** 1×1 transparent PNG served by `repo.readFileBytes` for the binary sandbox files. */
+const MOCK_BINARY_BASE64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+
+/** Detected MIME of the sandbox `repo.readFileBytes` payload (extension driven, like the backend). */
+function mockMimeFromPath(path: string): string | null {
+  const match = /\.([A-Za-z0-9]+)$/.exec(path);
+  switch (match?.[1].toLowerCase()) {
+    case 'svg':
+      return 'image/svg+xml';
+    case 'png':
+      return 'image/png';
+    case 'jpg':
+    case 'jpeg':
+      return 'image/jpeg';
+    case 'gif':
+      return 'image/gif';
+    case 'webp':
+      return 'image/webp';
+    case 'ico':
+      return 'image/x-icon';
+    case 'bmp':
+      return 'image/bmp';
+    case 'avif':
+      return 'image/avif';
+    case 'md':
+    case 'mdx':
+      return 'text/markdown';
+    default:
+      return null;
+  }
 }
 
 /** A realistic `__TAURI_INTERNALS__`: `invoke('rpc', ...)` + the event plugin + window metadata. */
@@ -1141,7 +1247,7 @@ class MockHost {
     }
   }
 
-  // ------------------------------------------------------------ repo (listFiles / readFile / writeFile)
+  // ------------------------------------------------- repo (listFiles / readFile / readFileBytes / writeFile)
 
   private repoEntry(path: string): { content: string; mtimeMs: number } {
     let entry = this.repoContent.get(path);
@@ -1167,8 +1273,9 @@ class MockHost {
       }
       case 'readFile': {
         if (path.includes('..')) throw { code: 'repo.invalidPath', message: 'invalid path: ' + path, cancelled: false };
-        // The icon is the one binary of the sandbox: the viewer's fallback notice needs it.
-        if (/\.(png|jpe?g|gif|ico|zip|woff2?)$/i.test(path) || path.endsWith('.svg')) {
+        // The raster / archive files are the binaries of the sandbox: the viewer's fallback notice
+        // needs one. An SVG stays text there (it is editable source *and* previewable as an image).
+        if (/\.(png|jpe?g|gif|ico|zip|woff2?)$/i.test(path)) {
           const result: RepoReadFileResult = {
             root: MOCK_ROOT,
             path,
@@ -1191,6 +1298,21 @@ class MockHost {
           mtimeMs: entry.mtimeMs,
           mime: 'text/plain',
           readonly: false,
+        };
+        return result;
+      }
+      case 'readFileBytes': {
+        if (path.includes('..')) throw { code: 'repo.invalidPath', message: 'invalid path: ' + path, cancelled: false };
+        // Real binaries answer the 1×1 PNG payload; text (and SVG) answers its own bytes.
+        const binary = /\.(png|jpe?g|gif|ico|bmp|avif|webp|zip|woff2?)$/i.test(path);
+        const base64 = binary ? MOCK_BINARY_BASE64 : base64Of(this.repoEntry(path).content);
+        const result: RepoReadFileBytesResult = {
+          root: MOCK_ROOT,
+          path,
+          base64,
+          size: base64ByteLength(base64),
+          mime: mockMimeFromPath(path),
+          tooLarge: false,
         };
         return result;
       }

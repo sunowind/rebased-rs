@@ -47,9 +47,9 @@ pub use merge::{
 pub use ops::{ConflictContext, PushPlan, RebaseTodoAction, RebaseTodoItem, WorktreeInfo};
 pub use rpc::{
     AppSettings, AppState, ConsoleLineEvent, ConsoleLineKind, ExternalEditor, ExternalTerminal,
-    ProgressEvent, RecentRepo, RepoFileContentKind, RepoListFilesResult, RepoReadFileResult,
-    RepoSummary, RepoWriteFileResult, RpcError, RpcEvent, RpcRequest, RpcResponse, ThemeClass,
-    ThemeData, ThemeMode, Toast, ToastLevel,
+    ProgressEvent, RecentRepo, RepoFileContentKind, RepoListFilesResult, RepoReadFileBytesResult,
+    RepoReadFileResult, RepoSummary, RepoWriteFileResult, RpcError, RpcEvent, RpcRequest, RpcResponse,
+    ThemeClass, ThemeData, ThemeMode, Toast, ToastLevel,
 };
 
 #[cfg(test)]
@@ -200,6 +200,7 @@ mod export {
                     decl::<rpc::RepoFileContentKind>(),
                     decl::<rpc::RepoListFilesResult>(),
                     decl::<rpc::RepoReadFileResult>(),
+                    decl::<rpc::RepoReadFileBytesResult>(),
                     decl::<rpc::RepoWriteFileResult>(),
                     decl::<rpc::RpcRequest>(),
                     decl::<rpc::RpcError>(),

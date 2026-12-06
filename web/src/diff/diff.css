@@ -122,6 +122,26 @@ body {
   min-width: 100%;
 }
 
+/* Embedded rich media preview / editor of the working-tree diff: the diff body stays mounted (and
+ * scrollable) behind it, so switching back keeps the hunk position of the virtualized rows. */
+.diff-body.hidden {
+  display: none;
+}
+
+.diff-embedded {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg-editor);
+}
+
+.diff-embedded.hidden {
+  display: none;
+}
+
 .diff-body:not(.wrap) .diff-canvas {
   width: max(100%, calc(2 * var(--diff-ln) + 2 * var(--diff-code-ch, 0ch) + 2px));
 }

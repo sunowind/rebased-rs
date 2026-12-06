@@ -272,19 +272,21 @@ describe('FileViewer save conflicts', () => {
 
 describe('FileViewer fallbacks', () => {
   it('explains binary files and offers the external-editor actions', async () => {
-    route({ read: () => readResult({ kind: 'binary', content: null, size: 2048, mime: 'image/png', readonly: true }) });
-    render(<FileViewer root={ROOT} path="assets/logo.png" />);
+    // A raster image is not a binary dead end anymore: it has its own preview. Any other binary
+    // file (here an archive) still degrades to the notice with the external-editor fallbacks.
+    route({ read: () => readResult({ kind: 'binary', content: null, size: 2048, mime: 'application/zip', readonly: true }) });
+    render(<FileViewer root={ROOT} path="assets/archive.zip" />);
 
     await waitFor(() => expect(screen.getByText('Binary file. No text preview is available.')).toBeTruthy());
     // The path shows up in the toolbar and again in the notice.
-    expect(screen.getAllByText('assets/logo.png').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText('2.0 KB · image/png')).toBeTruthy();
+    expect(screen.getAllByText('assets/archive.zip').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('2.0 KB · application/zip')).toBeTruthy();
     expect(document.querySelector('.cm-editor')).toBeNull();
 
     fireEvent.click(button('Open in Editor'));
-    expect(tools.openInEditor).toHaveBeenCalledWith({ root: ROOT, path: 'assets/logo.png' });
+    expect(tools.openInEditor).toHaveBeenCalledWith({ root: ROOT, path: 'assets/archive.zip' });
     fireEvent.click(button('Reveal in Finder'));
-    expect(tools.revealInFinder).toHaveBeenCalledWith({ root: ROOT, path: 'assets/logo.png' });
+    expect(tools.revealInFinder).toHaveBeenCalledWith({ root: ROOT, path: 'assets/archive.zip' });
   });
 
   it('explains oversized files', async () => {
@@ -311,5 +313,91 @@ describe('FileViewer fallbacks', () => {
     fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: 'Refresh' }));
     await waitFor(() => expect(document.querySelector('.cm-editor')).not.toBeNull());
     expect(attempt).toBe(2);
+  });
+});
+
+describe('FileViewer rich media preview', () => {
+  const blobUrls = { create: vi.fn(), revoke: vi.fn() };
+
+  beforeEach(() => {
+    let n = 0;
+    blobUrls.create.mockReset();
+    blobUrls.revoke.mockReset();
+    blobUrls.create.mockImplementation(() => `blob:mock-${++n}`);
+    URL.createObjectURL = blobUrls.create as unknown as typeof URL.createObjectURL;
+    URL.revokeObjectURL = blobUrls.revoke as unknown as typeof URL.revokeObjectURL;
+  });
+
+  it('opens a Markdown file in the preview and switches to the editor and back', async () => {
+    route({ read: () => readResult({ path: 'docs/readme.md', content: '# Title\n\nbody\n', mtimeMs: 111 }) });
+    render(<FileViewer root={ROOT} path="docs/readme.md" />);
+
+    // A previewable file starts on its rendered preview; the editor is mounted but hidden.
+    await waitFor(() => expect(document.querySelector('.preview-markdown h1')?.textContent).toBe('Title'));
+    await waitFor(() => expect(document.querySelector('.cm-editor')).not.toBeNull());
+    expect(document.querySelector('.file-viewer-cm')?.classList.contains('hidden')).toBe(true);
+    expect(editorView().state.readOnly).toBe(true);
+
+    fireEvent.click(button('Edit'));
+    await waitFor(() => expect(document.querySelector('.file-viewer-cm')?.classList.contains('hidden')).toBe(false));
+    await waitFor(() => expect(editorView().state.readOnly).toBe(false));
+
+    typeInEditor('# Title\n\nedited in the editor\n');
+    await waitFor(() => expect(document.querySelector('.file-dirty-dot')).not.toBeNull());
+    fireEvent.click(button('Save'));
+    await waitFor(() => expect(callMock).toHaveBeenCalledWith('writeFile', { root: ROOT, path: 'docs/readme.md', content: '# Title\n\nedited in the editor\n', expectedMtimeMs: 111 }, 'repo'));
+    await waitFor(() => expect(document.querySelector('.file-dirty-dot')).toBeNull());
+
+    // Back to the preview: it renders the current buffer (the just-saved text), not the old read.
+    fireEvent.click(button('Preview'));
+    await waitFor(() => expect(document.querySelector('.preview-markdown h1')?.textContent).toBe('Title'));
+    expect(document.querySelector('.preview-markdown')?.textContent).toContain('edited in the editor');
+    expect(document.querySelector('.file-viewer-cm')?.classList.contains('hidden')).toBe(true);
+  });
+
+  it('renders a raster image instead of the binary notice and reads no text', async () => {
+    callMock.mockImplementation((method: string) => {
+      if (method === 'readFileBytes') return Promise.resolve({ root: ROOT, path: 'assets/logo.png', base64: 'aGk=', size: 2048, mime: 'image/png', tooLarge: false });
+      return Promise.reject(new Error(`unexpected method ${method}`));
+    });
+    render(<FileViewer root={ROOT} path="assets/logo.png" />);
+
+    await waitFor(() => expect(document.querySelector('.preview-image-canvas img')).not.toBeNull());
+    expect(callMock).not.toHaveBeenCalledWith('readFile', expect.anything(), 'repo');
+    expect(screen.queryByText('Binary file. No text preview is available.')).toBeNull();
+    expect(document.querySelector('.cm-editor')).toBeNull();
+    // No Preview | Edit switch: there is no text form of a raster image.
+    expect(screen.queryByRole('button', { name: 'Preview' })).toBeNull();
+    expect(callMock).toHaveBeenCalledWith('readFileBytes', { root: ROOT, path: 'assets/logo.png', rev: undefined }, 'repo');
+  });
+
+  it('never re-reads a raster image on window focus or tab activation', async () => {
+    callMock.mockImplementation((method: string) => {
+      if (method === 'readFileBytes') return Promise.resolve({ root: ROOT, path: 'assets/logo.png', base64: 'aGk=', size: 2048, mime: 'image/png', tooLarge: false });
+      return Promise.reject(new Error(`unexpected method ${method}`));
+    });
+    const { rerender } = render(<FileViewer root={ROOT} path="assets/logo.png" active={false} />);
+    await waitFor(() => expect(document.querySelector('.preview-image-canvas img')).not.toBeNull());
+    const before = callMock.mock.calls.length;
+
+    // The tab becomes active again and the window regains the focus: a raster image has no text
+    // document, so neither trigger may fire `repo.readFile`.
+    rerender(<FileViewer root={ROOT} path="assets/logo.png" active />);
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      await Promise.resolve();
+    });
+
+    expect(callMock.mock.calls.length).toBe(before);
+    expect(callMock).not.toHaveBeenCalledWith('readFile', expect.anything(), 'repo');
+  });
+
+  it('opens a requested line on the code surface of a Markdown file', async () => {
+    route({ read: () => readResult({ path: 'docs/readme.md', content: '# Title\n\nbody\n' }) });
+    render(<FileViewer root={ROOT} path="docs/readme.md" line={3} lineToken={1} />);
+
+    await waitFor(() => expect(document.querySelector('.cm-editor')).not.toBeNull());
+    await waitFor(() => expect(document.querySelector('.file-viewer-cm')?.classList.contains('hidden')).toBe(false));
+    expect(document.querySelector('.preview-markdown')).toBeNull();
   });
 });

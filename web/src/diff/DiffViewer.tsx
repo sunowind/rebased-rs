@@ -8,12 +8,15 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { ComponentChildren } from 'preact';
 import type { DiffHunk, FileDiffResult } from '../types/generated';
-import { ActionButton, Separator, Spacer, Toolbar } from '../lib/components';
+import { ActionButton, Segmented, Separator, Spacer, Toolbar } from '../lib/components';
 import { FileIcon } from '../lib/icons';
 import { t } from '../lib/l10n';
 import { openInEditor, revealInFinder } from '../lib/externalTools';
 import { persist, persisted } from '../lib/rpc';
 import { useDark } from '../lib/theme';
+import { FileViewer } from '../file/FileViewer';
+import { FilePreview } from '../preview/FilePreview';
+import { getPreviewKind, isBinaryImage } from '../preview/mediaKind';
 import { alignHunks, hunkSideLines, innerRangeCached, isGap, type Gap, type Item, type Kind, type SideRow } from './diffAlign';
 import { highlightLines, loadLanguageParser, syncSyntaxVars, type CmParser, type SyntaxSegment } from './cmTheme';
 import { GAP_H, ROW_H, cssVars, rowOffsets, rowTop, useScrollMetrics, visibleRange, widestColumns } from './virtual';
@@ -51,7 +54,20 @@ export interface DiffViewerProps {
    * button opens it there and the external editor stays one click away.
    */
   onOpenFile?: (root: string, path: string, line?: number) => void;
+  /**
+   * Historical revision of the previewed snapshot (`Diff | Preview`): the rich media preview reads
+   * the blob of this revision. Leave empty / undefined for the working tree.
+   */
+  rev?: string;
+  /**
+   * `true` for a working-tree diff, which can additionally switch to the embedded editor
+   * (`Diff | Preview | Edit`). Commit snapshots are read-only and stay at `Diff | Preview`.
+   */
+  editable?: boolean;
 }
+
+/** Toolbar surfaces of the viewer: the diff itself, the rich media preview, the embedded editor. */
+type ViewerMode = 'diff' | 'preview' | 'edit';
 
 /** Per-line syntax segments of both sides, by absolute line number. */
 interface SyntaxMaps {
@@ -239,8 +255,18 @@ function Unified({ rows, from, to, syntax, current, onExpand }: RowsProps) {
 }
 
 /** Side-by-side / unified diff viewer (SimpleDiffViewer / UnifiedDiffViewer). */
-export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot, onOpenFile }: DiffViewerProps) {
+export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot, onOpenFile, rev, editable = false }: DiffViewerProps) {
   const dark = useDark();
+  const previewKind = getPreviewKind(path);
+  /** Rich media preview is offered for a previewable file of a known repository. */
+  const canPreview = !!repoRoot && previewKind !== 'none';
+  /** The embedded editor only makes sense for a writable working-tree text diff. */
+  const canEdit = canPreview && editable && !isBinaryImage(path);
+  const [mode, setMode] = useState<ViewerMode>('diff');
+  /** The embedded editor mounts on its first use and then stays alive (see the render below). */
+  const [editMounted, setEditMounted] = useState(false);
+  /** Bumped by a successful save of the embedded editor, so the diff is recomputed. */
+  const [diffToken, setDiffToken] = useState(0);
   const [diff, setDiff] = useState<FileDiffResult | undefined>();
   const [error, setError] = useState<string | undefined>();
   const [loading, setLoading] = useState(true);
@@ -261,6 +287,17 @@ export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot, o
   // A new file / revision pair starts collapsed again (embedded preview switches in place).
   useEffect(() => setFull(false), [fetchDiff, path, oldPath]);
 
+  // A different file or revision always opens on the diff itself, with a fresh embedded editor.
+  useEffect(() => {
+    setMode('diff');
+    setEditMounted(false);
+  }, [path, oldPath, rev]);
+
+  // The editor stays mounted once it was shown, so an unsaved buffer survives a mode switch.
+  useEffect(() => {
+    if (mode === 'edit') setEditMounted(true);
+  }, [mode]);
+
   useEffect(() => {
     let live = true;
     setLoading(true);
@@ -276,7 +313,7 @@ export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot, o
     return () => {
       live = false;
     };
-  }, [fetchDiff, path, oldPath, collapse]);
+  }, [fetchDiff, path, oldPath, collapse, diffToken]);
 
   const aligned = useMemo(
     () => (diff && !diff.binary && !diff.tooLarge ? alignHunks(diff.hunks, diff.oldTotal, diff.newTotal) : undefined),
@@ -365,9 +402,58 @@ export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot, o
   return (
     <div class="diff-viewer">
       <Toolbar class="diff-toolbar">
-        <ActionButton icon="general/up" tip={t('Previous Difference')} shortcut="Shift+F7" disabled={!view?.blocks || current <= 0} onClick={() => go(-1)} />
-        <ActionButton icon="general/down" tip={t('Next Difference')} shortcut="F7" disabled={!view?.blocks || current >= (view?.blocks ?? 0) - 1} onClick={() => go(1)} />
-        {onOpenWindow && <ActionButton icon="general/openNewTab" tip={t('Open in New Window')} onClick={onOpenWindow} />}
+        {canPreview && (
+          <Segmented
+            value={mode}
+            ariaLabel={t('View Mode')}
+            onChange={setMode}
+            options={[
+              { value: 'diff' as const, label: t('Diff'), icon: 'diff/sideBySide' },
+              { value: 'preview' as const, label: t('Preview'), icon: 'general/editorPreview' },
+              ...(canEdit ? [{ value: 'edit' as const, label: t('Edit'), icon: 'general/edit' }] : []),
+            ]}
+          />
+        )}
+        {mode === 'diff' && (
+          <>
+            <ActionButton icon="general/up" tip={t('Previous Difference')} shortcut="Shift+F7" disabled={!view?.blocks || current <= 0} onClick={() => go(-1)} />
+            <ActionButton icon="general/down" tip={t('Next Difference')} shortcut="F7" disabled={!view?.blocks || current >= (view?.blocks ?? 0) - 1} onClick={() => go(1)} />
+            {onOpenWindow && <ActionButton icon="general/openNewTab" tip={t('Open in New Window')} onClick={onOpenWindow} />}
+            <Separator />
+            <ActionButton
+              icon={unified ? 'diff/unified' : 'diff/sideBySide'}
+              tip={t('Viewer')}
+              menu={() => [
+                { label: t('Side-by-side viewer'), icon: 'diff/sideBySide', checked: !unified, action: () => {
+                  setUnified(false);
+                  persist('diff.unified', false);
+                } },
+                { label: t('Unified viewer'), icon: 'diff/unified', checked: unified, action: () => {
+                  setUnified(true);
+                  persist('diff.unified', true);
+                } },
+              ]}
+            />
+            <ActionButton
+              icon="actions/unselectAll"
+              tip={t('Collapse Unchanged Fragments')}
+              toggled={collapseSetting}
+              onClick={() => {
+                setCollapseSetting(!collapseSetting);
+                persist('diff.collapse', !collapseSetting);
+              }}
+            />
+            <ActionButton
+              icon="general/softWrap"
+              tip={t('Soft Wrap')}
+              toggled={wrap}
+              onClick={() => {
+                setWrap(!wrap);
+                persist('diff.wrap', !wrap);
+              }}
+            />
+          </>
+        )}
         {repoRoot && (
           <>
             {onOpenFile && <ActionButton icon="general/edit" tip={t('Edit Source')} shortcut="F4" onClick={() => onOpenFile(repoRoot, path)} />}
@@ -375,53 +461,32 @@ export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot, o
             <ActionButton icon="nodes/folder" tip={t('Reveal in Finder')} onClick={() => revealInFinder({ root: repoRoot, path })} />
           </>
         )}
-        <Separator />
-        <ActionButton
-          icon={unified ? 'diff/unified' : 'diff/sideBySide'}
-          tip={t('Viewer')}
-          menu={() => [
-            { label: t('Side-by-side viewer'), icon: 'diff/sideBySide', checked: !unified, action: () => {
-              setUnified(false);
-              persist('diff.unified', false);
-            } },
-            { label: t('Unified viewer'), icon: 'diff/unified', checked: unified, action: () => {
-              setUnified(true);
-              persist('diff.unified', true);
-            } },
-          ]}
-        />
-        <ActionButton
-          icon="actions/unselectAll"
-          tip={t('Collapse Unchanged Fragments')}
-          toggled={collapseSetting}
-          onClick={() => {
-            setCollapseSetting(!collapseSetting);
-            persist('diff.collapse', !collapseSetting);
-          }}
-        />
-        <ActionButton
-          icon="general/softWrap"
-          tip={t('Soft Wrap')}
-          toggled={wrap}
-          onClick={() => {
-            setWrap(!wrap);
-            persist('diff.wrap', !wrap);
-          }}
-        />
         <Spacer />
         <span class="diff-title" data-tip={title}>
           <FileIcon path={path} />
           <span>{title}</span>
         </span>
-        {view && (
+        {mode === 'diff' && view && (
           <span class="secondary diff-count">
             {view.blocks === 0 ? t('No differences') : view.blocks === 1 ? t('{0} difference', 1) : t('{0} differences', view.blocks)}
           </span>
         )}
       </Toolbar>
-      <div class={`diff-body mono ${unified ? 'unified' : 'side'} ${wrap ? 'wrap' : ''}`} ref={body} tabIndex={0}>
+      <div class={`diff-body mono ${unified ? 'unified' : 'side'} ${wrap ? 'wrap' : ''} ${mode === 'diff' ? '' : 'hidden'}`} ref={body} tabIndex={0}>
         {typeof content === 'string' ? <div class="diff-empty">{content}</div> : content}
       </div>
+      {canPreview && mode === 'preview' && (
+        <div class="diff-embedded">
+          <FilePreview root={repoRoot!} path={path} rev={rev} />
+        </div>
+      )}
+      {/* Mounted from the first `Edit` on and kept alive afterwards: an unsaved editor buffer must
+          never be lost by switching back to the diff or the preview. */}
+      {canEdit && editMounted && (
+        <div class={`diff-embedded ${mode === 'edit' ? '' : 'hidden'}`}>
+          <FileViewer root={repoRoot!} path={path} initialEdit embedded active={mode === 'edit'} onSaved={() => setDiffToken(n => n + 1)} />
+        </div>
+      )}
     </div>
   );
 }

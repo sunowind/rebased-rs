@@ -280,6 +280,28 @@ pub struct RepoReadFileResult {
     pub readonly: bool,
 }
 
+/// Result of `repo.readFileBytes` for one blob (working tree or one revision):
+/// the raw bytes as standard RFC 4648 base64, for the rich media preview
+/// (images, SVG, Markdown relative-path images, historical media snapshots).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct RepoReadFileBytesResult {
+    /// realpath-normalized repository root.
+    pub root: String,
+    /// Repository-relative path, as requested.
+    pub path: String,
+    /// Standard (RFC 4648) base64 payload; `None` when `too_large` is `true`.
+    pub base64: Option<String>,
+    /// Exact byte size of the file / blob.
+    #[ts(type = "number")]
+    pub size: u64,
+    /// Detected MIME type from the path extension, `None` when unknown.
+    pub mime: Option<String>,
+    /// True when `size` exceeds the 10 MB binary limit (payload omitted).
+    pub too_large: bool,
+}
+
 /// Result of `repo.writeFile` (atomic worktree write).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]

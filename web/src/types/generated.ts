@@ -1157,6 +1157,37 @@ mime: string | null,
 readonly: boolean, };
 
 /**
+ * Result of `repo.readFileBytes` for one blob (working tree or one revision):
+ * the raw bytes as standard RFC 4648 base64, for the rich media preview
+ * (images, SVG, Markdown relative-path images, historical media snapshots).
+ */
+export type RepoReadFileBytesResult = { 
+/**
+ * realpath-normalized repository root.
+ */
+root: string, 
+/**
+ * Repository-relative path, as requested.
+ */
+path: string, 
+/**
+ * Standard (RFC 4648) base64 payload; `None` when `too_large` is `true`.
+ */
+base64: string | null, 
+/**
+ * Exact byte size of the file / blob.
+ */
+size: number, 
+/**
+ * Detected MIME type from the path extension, `None` when unknown.
+ */
+mime: string | null, 
+/**
+ * True when `size` exceeds the 10 MB binary limit (payload omitted).
+ */
+tooLarge: boolean, };
+
+/**
  * Result of `repo.writeFile` (atomic worktree write).
  */
 export type RepoWriteFileResult = { 
