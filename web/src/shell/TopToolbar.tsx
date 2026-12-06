@@ -1,9 +1,10 @@
-// Top toolbar of the macOS desktop shell (Wave 1 P0-D): 38px tall, fused with the overlay title bar
+// Top toolbar of the macOS desktop shell (Wave 3 P3-C): 38px tall, fused with the overlay title bar
 // (76px safe area for the traffic lights, empty areas carry data-tauri-drag-region). Shows the open
-// repository tabs, the current branch pill (placeholder for the Phase 3 Branches popup), the quick
-// VCS actions (Fetch / Update / Commit / Push — placeholders until their waves), the Git Console
-// toggle and the Settings button.
+// repository tabs, the current branch pill (opens the floating <BranchesPopup /> right below it) and
+// the quick VCS actions (Fetch / Update / Commit / Push) wired to their real host actions, plus the
+// Git Console toggle and the Settings button.
 
+import type { RefObject } from 'preact';
 import { ActionButton, Separator } from '../lib/components';
 import { Icon } from '../lib/icons';
 import { t } from '../lib/l10n';
@@ -14,11 +15,19 @@ export interface TopToolbarProps {
   /** Root of the selected repository tab; null while none is open. */
   activeRoot: string | null;
   consoleVisible: boolean;
+  /** The floating branches popup is open (the pill is shown pressed). */
+  branchesOpen: boolean;
+  /** Attached to the branch pill, so the shell anchors the popup directly under it. */
+  branchPillRef: RefObject<HTMLButtonElement>;
   onPickRepo: () => void;
   onSelectRepo: (root: string) => void;
   onCloseRepo: (root: string) => void;
-  /** A Phase 0 placeholder action was clicked; the shell shows a "not implemented yet" toast. */
-  onPlaceholder: (action: string) => void;
+  /** Opens / closes the floating branches popup (also `Ctrl+V` / `Cmd+Shift+\``). */
+  onToggleBranches: () => void;
+  onFetch: () => void;
+  onUpdateProject: () => void;
+  onCommit: () => void;
+  onPush: () => void;
   onToggleConsole: () => void;
   onOpenSettings: () => void;
 }
@@ -54,7 +63,13 @@ export function TopToolbar(props: TopToolbarProps) {
       </div>
       <Separator />
       {active && (
-        <button class="branch-pill" data-tip={t('Branches')} onClick={() => props.onPlaceholder(t('Branches'))}>
+        <button
+          ref={props.branchPillRef}
+          class={`branch-pill ${props.branchesOpen ? 'open' : ''}`}
+          data-tip={t('Branches…')}
+          data-shortcut="Ctrl+V"
+          onClick={props.onToggleBranches}
+        >
           <Icon name="dvcs/currentBranchLabel" size={14} />
           <span class="name">{active.activeBranch ?? t('Detached HEAD')}</span>
           {(active.ahead > 0 || active.behind > 0) && (
@@ -66,10 +81,10 @@ export function TopToolbar(props: TopToolbarProps) {
         </button>
       )}
       <div class="drag-fill" data-tauri-drag-region />
-      <ActionButton icon="vcs/fetch" tip={t('Fetch')} onClick={() => props.onPlaceholder(t('Fetch'))} />
-      <ActionButton icon="vcs/update" tip={t('Update Project')} onClick={() => props.onPlaceholder(t('Update Project'))} />
-      <ActionButton icon="vcs/commit" tip={t('Commit')} onClick={() => props.onPlaceholder(t('Commit'))} />
-      <ActionButton icon="vcs/push" tip={t('Push')} onClick={() => props.onPlaceholder(t('Push'))} />
+      <ActionButton icon="vcs/fetch" tip={t('Fetch')} disabled={!active} onClick={props.onFetch} />
+      <ActionButton icon="vcs/update" tip={t('Update Project')} shortcut="Ctrl+T" disabled={!active} onClick={props.onUpdateProject} />
+      <ActionButton icon="vcs/commit" tip={t('Commit')} shortcut="Ctrl+K" disabled={!active} onClick={props.onCommit} />
+      <ActionButton icon="vcs/push" tip={t('Push')} shortcut="Ctrl+Shift+K" disabled={!active} onClick={props.onPush} />
       <Separator />
       <ActionButton icon="general/listFiles" tip={t('Git Console')} shortcut="Ctrl+Shift+C" toggled={props.consoleVisible} onClick={props.onToggleConsole} />
       <ActionButton icon="general/settings" tip={t('Settings…')} shortcut="Cmd+," onClick={props.onOpenSettings} />

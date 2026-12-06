@@ -1,6 +1,9 @@
-// Floating modal host (Wave 1 P0-D): a stack of centered dialogs with a shared dim backdrop,
-// Esc-to-close for the topmost dialog and a Tab focus trap inside it. Every later dialog
-// (Wave 2+) renders through this host.
+// Floating modal host (Wave 1 P0-D, dialog stack in P3-C): a stack of centered dialogs with a shared
+// dim backdrop, Esc-to-close for the topmost dialog and a Tab focus trap inside it. The host renders
+// the topmost entry only — a modal is modal, like IntelliJ's DialogWrapper stack: the dialogs below
+// it keep their place in the stack (and are revealed again when the top one closes) but do not
+// receive keys or focus. Every dialog of the app (Dialogs opened by the host over `dialog:open` and
+// the shell's own settings window) renders through this host.
 
 import { ComponentChildren } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
@@ -31,10 +34,12 @@ function trapTab(e: KeyboardEvent, frame: HTMLElement): void {
 
 export function ModalHost({ modals, close, closeTop }: { modals: ModalEntry[]; close: (key: string) => void; closeTop: () => void }) {
   const topRef = useRef<HTMLDivElement>(null);
+  const top = modals[modals.length - 1];
 
   useEffect(() => {
-    if (!modals.length) return;
-    // Focus management: focus the first field of the dialog on open.
+    if (!top) return;
+    // Focus management: focus the first field of the dialog on open (the dialog frame focuses its
+    // own first widget later, which wins for the IntelliJ dialogs).
     const frame = topRef.current;
     if (frame) {
       (frame.querySelector<HTMLElement>('input, select, textarea') ?? frame).focus();
@@ -50,16 +55,14 @@ export function ModalHost({ modals, close, closeTop }: { modals: ModalEntry[]; c
     };
     document.addEventListener('keydown', onKey, true);
     return () => document.removeEventListener('keydown', onKey, true);
-  }, [modals.length, closeTop]);
+  }, [top, closeTop]);
 
-  if (!modals.length) return null;
+  if (!top) return null;
   return (
     <div class="modal-backdrop">
-      {modals.map((m, i) => (
-        <div key={m.key} class="modal-frame" ref={i === modals.length - 1 ? topRef : undefined} tabIndex={-1}>
-          {m.render(() => close(m.key))}
-        </div>
-      ))}
+      <div key={top.key} class="modal-frame" ref={topRef} tabIndex={-1}>
+        {top.render(() => close(top.key))}
+      </div>
     </div>
   );
 }
