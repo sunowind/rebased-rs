@@ -35,3 +35,6 @@ node_modules/
 
 # Playwright CLI artifacts
 /.playwright-cli/
+
+# Local planning & handover notes
+/docs/

@@ -1,16 +1,22 @@
 Rebased-rs
+Copyright 2026 Rebased-rs contributors
 
 This project (Rebased-rs) is a ground-up reimplementation of the Rebased / IntelliJ-style
 Git workflow as a standalone macOS desktop application (Tauri 2 + Rust + Preact), based on the
 vs-idea-gittool extension (https://github.com/PGshen/vs-idea-gittool, Apache-2.0) which is
-itself based on the IntelliJ Platform and Rebased (https://github.com/detachhead/rebased).
+itself based on Rebased (https://github.com/detachhead/rebased) and the IntelliJ Platform
+(https://github.com/JetBrains/intellij-community).
 
-IdeaGitTool
+Third-party attributions:
 
-This extension re-creates the git UI of Rebased (https://github.com/detachhead/rebased),
-which is based on the IntelliJ Platform (https://github.com/JetBrains/intellij-community).
+1. vs-idea-gittool (IdeaGitTool)
+   https://github.com/PGshen/vs-idea-gittool
+   Licensed under the Apache License, Version 2.0.
+   Re-creates the Git UI of Rebased (https://github.com/detachhead/rebased),
+   which is based on the IntelliJ Platform (https://github.com/JetBrains/intellij-community).
 
-The icons in media/icons are copied from those projects (the extension logo, media/ideagittool.*, is original):
-  Copyright 2000-2026 JetBrains s.r.o. and contributors.
-  Licensed under the Apache License, Version 2.0.
-UI texts follow GitBundle.properties / VcsBundle.properties of the IntelliJ Platform (Apache 2.0).
+2. IntelliJ Platform icons & UI terminology
+   The expui SVG icons in web/public/icons/ are copied from the IntelliJ Platform / Rebased / vs-idea-gittool:
+     Copyright 2000-2026 JetBrains s.r.o. and contributors.
+     Licensed under the Apache License, Version 2.0.
+   UI texts follow GitBundle.properties / VcsBundle.properties of the IntelliJ Platform (Apache-2.0).
