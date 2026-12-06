@@ -4,7 +4,7 @@
 // routed instance scope `log:<tabId>` (docs/CONTRACTS.md §2.3 / §7).
 
 import { useEffect, useRef, useState } from 'preact/hooks';
-import type { LogFilters, LogInit } from '../types/generated';
+import type { Change, LogFilters, LogInit } from '../types/generated';
 import { Split } from '../lib/components';
 import { Icon } from '../lib/icons';
 import { shortcutKey } from '../lib/keys';
@@ -33,6 +33,8 @@ export interface LogTabViewProps {
    * context menu and the diff-preview toolbar use it; the external editor stays available.
    */
   onOpenFile?: (root: string, path: string, line?: number) => void;
+  /** Opens a file diff in a shell `diff` tab; falls back to the standalone diff window when omitted. */
+  onOpenDiff?: (change: Change, left: string, right: string) => void;
 }
 
 /** "Go To Hash/Branch/Tag" popup (Ctrl+F). */
@@ -289,13 +291,14 @@ function LogTabBody({ onOpenFile }: { onOpenFile?: (root: string, path: string, 
 }
 
 /** One Git log tab. Mount any number of instances; each owns its LogStore and `log:<tabId>` scope. */
-export function LogTabView({ tabId, initial, onNewTab, onOpenBlame, onOpenFile }: LogTabViewProps) {
+export function LogTabView({ tabId, initial, onNewTab, onOpenBlame, onOpenFile, onOpenDiff }: LogTabViewProps) {
   const [store] = useState(() => createLogStore(tabId, initial));
 
   // Keep the shell callbacks current without re-creating the store.
   useEffect(() => {
     store.cb.onNewTab = onNewTab;
     store.cb.onOpenBlame = onOpenBlame;
+    store.cb.onOpenDiff = onOpenDiff;
   });
 
   useEffect(() => {

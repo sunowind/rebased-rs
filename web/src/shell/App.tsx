@@ -102,6 +102,10 @@ interface BlameShellTab extends BaseTab {
 interface DiffShellTab extends BaseTab {
   kind: 'diff';
   change: Change;
+  /** Left revision (`HEAD` for working-tree diffs). */
+  before: string;
+  /** Right revision (`''` for working-tree diffs). */
+  after: string;
 }
 
 interface FileShellTab extends BaseTab {
@@ -443,12 +447,33 @@ export function App() {
     [patchBlameTab],
   );
 
-  /** Shows a single local change in the main area; the diff preview tab is reused, like IntelliJ's. */
+  /** Shows a single local change in the main area; the working-tree diff preview tab is reused. */
   const previewDiff = useCallback((change: Change) => {
-    const existing = tabsRef.current.find(x => x.kind === 'diff');
+    const existing = tabsRef.current.find((x): x is DiffShellTab => x.kind === 'diff' && x.after === '');
     const id = existing?.id ?? newTabId('diff');
-    const tab: DiffShellTab = { id, kind: 'diff', root: change.root, title: basename(change.path), closable: true, change };
+    const tab: DiffShellTab = { id, kind: 'diff', root: change.root, title: basename(change.path), closable: true, change, before: 'HEAD', after: '' };
     setTabs(ts => (existing ? ts.map(x => (x.id === id ? tab : x)) : [...ts, tab]));
+    setActiveTabId(id);
+  }, []);
+
+  /** Opens (or re-activates) a `diff` tab for a commit / revision file diff in the main tab strip. */
+  const openDiffTab = useCallback((change: Change, before: string, after: string) => {
+    const existing = tabsRef.current.find(
+      (x): x is DiffShellTab =>
+        x.kind === 'diff' &&
+        x.root === change.root &&
+        x.change.path === change.path &&
+        x.change.oldPath === change.oldPath &&
+        x.before === before &&
+        x.after === after,
+    );
+    if (existing) {
+      setActiveTabId(existing.id);
+      return;
+    }
+    const id = newTabId('diff');
+    const tab: DiffShellTab = { id, kind: 'diff', root: change.root, title: basename(change.path), closable: true, change, before, after };
+    setTabs(ts => [...ts, tab]);
     setActiveTabId(id);
   }, []);
 
@@ -1632,6 +1657,7 @@ export function App() {
                         onNewTab={filters => void openLogTab({ kind: 'log', root: tab.root, filters })}
                         onOpenBlame={(root, path, revision) => void openBlameTab(root, path, revision)}
                         onOpenFile={openFileTab}
+                        onOpenDiff={(change, left, right) => openDiffTab({ ...change, root: change.root ?? tab.root }, left, right)}
                       />
                     ) : (
                       <TabNotice
@@ -1708,20 +1734,21 @@ function TabNotice({ icon, title, message, onRetry }: { icon: string; title: str
   );
 }
 
-/** Diff preview tab: a single local change (HEAD ↔ working tree) in the shell's <DiffViewer/>. */
+/** Diff tab: working-tree (`after === ''`) or historical commit diff in the shell's <DiffViewer/>. */
 function DiffTabView({ tab, onOpenFile }: { tab: DiffShellTab; onOpenFile?: (root: string, path: string, line?: number) => void }) {
-  const change = tab.change;
+  const { change, before, after } = tab;
   const fetchDiff = useCallback(
     (context: number) =>
       call<FileDiffResult>(
         'getDiff',
-        { repoRoot: change.root, path: change.path, oldPath: change.oldPath, before: 'HEAD', after: '', context },
+        { repoRoot: change.root, path: change.path, oldPath: change.oldPath, before, after, context },
         'diff',
       ),
-    [change.root, change.path, change.oldPath],
+    [change.root, change.path, change.oldPath, before, after],
   );
-  // A local change of the working tree: the embedded editor is available next to the preview.
-  return <DiffViewer path={change.path} oldPath={change.oldPath} fetchDiff={fetchDiff} repoRoot={change.root} onOpenFile={onOpenFile} editable />;
+  const editable = after === '';
+  const rev = editable ? undefined : change.status === 'D' ? before : after;
+  return <DiffViewer path={change.path} oldPath={change.oldPath} fetchDiff={fetchDiff} repoRoot={change.root} onOpenFile={onOpenFile} rev={rev} editable={editable} />;
 }
 
 /** "Unsaved changes in <file>" of a dirty `file` tab: Discard & Close, or keep editing. */

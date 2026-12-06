@@ -38,6 +38,8 @@ export interface LogStoreCallbacks {
   onNewTab?: (filters: LogFilters) => void;
   /** Annotate / blame request; fallback `openBlame { root, path, revision }`. */
   onOpenBlame?: (root: string, path: string, revision: string) => void;
+  /** Opens a file diff in the shell's main tab strip; fallback `openDiff` standalone window. */
+  onOpenDiff?: (change: Change, left: string, right: string) => void;
 }
 
 /** State of one log tab. Components subscribe with useLogStore(). */
@@ -539,8 +541,14 @@ export class LogStore {
     this.sendAction('openUrl', { url });
   }
 
-  /** Opens this file's diff in the standalone diff window (`log:<tabId>` / `openDiff`). */
+  /** Opens this file's diff in the shell tab strip when available, otherwise a standalone window. */
   openDiff(change: Change, left: string, right: string) {
+    if (this.cb.onOpenDiff) this.cb.onOpenDiff(change, left, right);
+    else this.openDiffWindow(change, left, right);
+  }
+
+  /** Explicitly opens this file's diff in a standalone diff window (`log:<tabId>` / `openDiff`). */
+  openDiffWindow(change: Change, left: string, right: string) {
     this.rpc.send('openDiff', {
       root: change.root ?? this.root,
       path: change.path,

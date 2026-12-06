@@ -245,7 +245,20 @@ export async function changesMenu(store: LogStore, anchor: Anchor, changes: Chan
   const hash = store.selectedRows()[0]?.h;
   showMenu(
     [
-      { label: t('Show Diff'), icon: 'vcs/diff', shortcut: 'Ctrl+D', disabled: none, action: c('diff') },
+      {
+        label: t('Show Diff'),
+        icon: 'vcs/diff',
+        shortcut: 'Ctrl+D',
+        disabled: none,
+        action:
+          changes.length === 1 && store.details
+            ? () => {
+                const target = changes[0];
+                const revs = store.details!.revs?.[target.root ?? ''] ?? { left: store.details!.left, right: store.details!.right };
+                store.openDiff(target, revs.left, revs.right);
+              }
+            : c('diff'),
+      },
       { label: t('Compare with Local'), disabled: none, action: c('compareWithLocal') },
       { label: t('Compare Before with Local'), disabled: none, action: c('compareBeforeWithLocal') },
       {

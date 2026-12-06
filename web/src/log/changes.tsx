@@ -176,7 +176,7 @@ function ChangesTree({ onOpenFile }: { onOpenFile?: OpenFile }) {
       onOpen={n => {
         const c = n.data?.change;
         if (!c) return;
-        // Double click opens the standalone diff window.
+        // Double click opens the diff in a shell tab (falling back to a standalone window).
         const revs = s.details ? (s.details.revs?.[c.root ?? ''] ?? { left: s.details.left, right: s.details.right }) : undefined;
         if (revs) s.openDiff(c, revs.left, revs.right);
         else changeAction(s, 'diff', [c]);
@@ -184,7 +184,13 @@ function ChangesTree({ onOpenFile }: { onOpenFile?: OpenFile }) {
       onKeyDown={(e, sel) => {
         const ch = selectedChanges(new Set(sel.map(n => n.key)));
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
-          changeAction(s, 'diff', ch);
+          if (ch.length === 1 && s.details) {
+            const c = ch[0];
+            const revs = s.details.revs?.[c.root ?? ''] ?? { left: s.details.left, right: s.details.right };
+            s.openDiff(c, revs.left, revs.right);
+          } else {
+            changeAction(s, 'diff', ch);
+          }
           return true;
         }
         if (e.key === 'F4') {
@@ -328,7 +334,7 @@ export function DiffPreview({ onOpenFile }: { onOpenFile?: OpenFile } = {}) {
       oldPath={change.oldPath}
       fetchDiff={fetchDiff}
       repoRoot={change.root ?? s.root}
-      onOpenWindow={() => s.openDiff(change, revs.left, revs.right)}
+      onOpenWindow={() => s.openDiffWindow(change, revs.left, revs.right)}
       onOpenFile={onOpenFile}
       // Commit snapshot: the rich media preview reads the blob of the side that still exists, and
       // there is no embedded editor for a historical revision.
