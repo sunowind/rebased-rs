@@ -144,6 +144,7 @@ export function StashTab({ rpc, state }: StashTabProps) {
         onContextMenu={(e, sel) => showMenu(stashMenu(sel.map(n => stashOf(n.key)).find(Boolean)), anchorAt(e))}
         onKeyDown={(e, sel) => {
           const s = sel.map(n => stashOf(n.key)).find(Boolean);
+          if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && files?.[0]) return void rpc.send('stashDiff', { file: files[0] }), true;
           if ((e.key === 'Delete' || (isMac && e.key === 'Backspace' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey)) && s) return void rpc.send('stashDrop', { root: s.root, ref: s.ref, message: s.message }), true;
           if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && s) return void rpc.send('stashApply', { root: s.root, ref: s.ref, pop: false }), true;
           return false;
@@ -162,15 +163,24 @@ export function StashTab({ rpc, state }: StashTabProps) {
           onKeyDown={(e, sel) => {
             const f = selectedFile(sel);
             if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && f) return void rpc.send('stashDiff', { file: f }), true;
+            if (e.key === 'F4' && f) return void rpc.send('openSource', { keys: [changeKey(f)] }), true;
             return false;
           }}
           emptyText={files ? t('No changes') : <span class="spinner" style={{ display: 'inline-block' }} />}
         />
-        <div class="stash-buttons" data-tip={t('Apply — apply and keep the stash in the list. Pop — apply and remove the stash from the list.')}>
-          <Button disabled={!selectedStash} onClick={() => selectedStash && rpc.send('stashApply', { root: selectedStash.root, ref: selectedStash.ref, pop: false })}>
+        <div class="stash-buttons">
+          <Button
+            disabled={!selectedStash}
+            tip={t('Apply — apply and keep the stash in the list.')}
+            onClick={() => selectedStash && rpc.send('stashApply', { root: selectedStash.root, ref: selectedStash.ref, pop: false })}
+          >
             {t('Apply')}
           </Button>
-          <Button disabled={!selectedStash} onClick={() => selectedStash && rpc.send('stashApply', { root: selectedStash.root, ref: selectedStash.ref, pop: true })}>
+          <Button
+            disabled={!selectedStash}
+            tip={t('Pop — apply and remove the stash from the list.')}
+            onClick={() => selectedStash && rpc.send('stashApply', { root: selectedStash.root, ref: selectedStash.ref, pop: true })}
+          >
             {t('Pop')}
           </Button>
         </div>
