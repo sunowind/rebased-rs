@@ -165,6 +165,8 @@ pub fn run_with_paths(initial_paths: Vec<PathBuf>) {
         .on_window_event(on_window_event)
         .on_menu_event(menu::on_menu_event)
         .setup(move |app| {
+            #[cfg(target_os = "macos")]
+            set_macos_app_icon();
             let handle = app.handle().clone();
             let state = init_state(&handle)?;
             windows::restore_main_window_bounds(&handle, &state.store);
@@ -180,6 +182,38 @@ pub fn run_with_paths(initial_paths: Vec<PathBuf>) {
         })
         .run(tauri::generate_context!())
         .expect("error while running Rebased-rs");
+}
+
+/// Decodes the bundled app icon PNG into an `NSImage`.
+#[cfg(target_os = "macos")]
+fn load_macos_app_icon() -> Option<objc2::rc::Retained<objc2_app_kit::NSImage>> {
+    use objc2::AnyThread;
+    use objc2_app_kit::NSImage;
+    use objc2_foundation::NSData;
+
+    const ICON_PNG: &[u8] = include_bytes!("../icons/icon.png");
+
+    let data = NSData::with_bytes(ICON_PNG);
+    NSImage::initWithData(NSImage::alloc(), &data)
+}
+
+/// Sets the macOS Dock and Command+Tab app switcher icon at runtime from the
+/// bundled PNG. Needed in `tauri dev` (an unbundled binary has no `Info.plist`
+/// icon) and bypasses stale macOS IconServices caches on icon updates.
+#[cfg(target_os = "macos")]
+fn set_macos_app_icon() {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSApplication;
+
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    if let Some(image) = load_macos_app_icon() {
+        let app = NSApplication::sharedApplication(mtm);
+        unsafe {
+            app.setApplicationIconImage(Some(&image));
+        }
+    }
 }
 
 /// Brings the main workbench window to the front (used when a second `rebased .`
@@ -632,5 +666,14 @@ mod tests {
         assert!(state.active_root().is_none());
         assert!(state.store.list_recent_repos().unwrap().len() == 1);
         handlers::test_support::assert_clean(&dir);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_app_icon_decodes_as_512px_image() {
+        let img = load_macos_app_icon().expect("bundled icon.png should decode into NSImage");
+        let size = img.size();
+        assert_eq!(size.width, 512.0);
+        assert_eq!(size.height, 512.0);
     }
 }
