@@ -7,6 +7,7 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import type { ScopedRpc } from '../lib/rpc';
 import { Button, Split, Tree, TreeNode } from '../lib/components';
+import { externalToolEntries } from '../lib/externalTools';
 import { isMac } from '../lib/keys';
 import { anchorAt, MenuEntry, showMenu } from '../lib/menu';
 import { t } from '../lib/l10n';
@@ -25,13 +26,18 @@ const stashKey = (s: StashInfo) => `stash:${s.root}\u0000${s.hash}`;
 export interface StashTabProps {
   rpc: ScopedRpc;
   state: CommitViewState;
+  /**
+   * Opens a file in the built-in viewer (`file` tab). `Edit Source (F4)` uses it, so the viewer
+   * shows the working-tree version of the file; `openSource` stays the fallback.
+   */
+  onOpenFile?: (root: string, path: string, line?: number) => void;
 }
 
 /**
  * The Stash tab (SavedPatchesUi with the git stash provider): the list of stashes on top,
  * the changes of the selected stash below, and Apply / Pop buttons.
  */
-export function StashTab({ rpc, state }: StashTabProps) {
+export function StashTab({ rpc, state, onOpenFile }: StashTabProps) {
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(state.repos.map(r => `repo:${r.root}`)));
   const [selection, setSelection] = useState<Set<string>>(new Set());
   const [fileExpanded, setFileExpanded] = useState<Set<string>>(new Set());
@@ -100,6 +106,14 @@ export function StashTab({ rpc, state }: StashTabProps) {
     { label: t('Compare with Local'), disabled: !files?.length, action: () => files?.[0] && rpc.send('stashDiff', { file: files[0], withLocal: 'after' }) },
   ];
 
+  /** Edit Source (F4): the built-in viewer first, the host's `openSource` as the fallback. */
+  const editSource = (f: StashFile | undefined) => {
+    // A file deleted by the stash has no content to show in the viewer.
+    if (!f || f.status === 'D') return;
+    if (onOpenFile) onOpenFile(f.root ?? state.repos[0]?.root ?? '', f.path);
+    else rpc.send('openSource', { keys: [changeKey(f)] });
+  };
+
   const selectedFile = (sel?: TreeNode<NodeData>[]) => {
     const list = sel ?? fileNodes;
     for (const n of list) if (n.data?.kind === 'file' && (sel || fileSelection.has(n.key))) return n.data.change as StashFile;
@@ -113,7 +127,11 @@ export function StashTab({ rpc, state }: StashTabProps) {
         { label: t('Show Diff'), icon: 'vcs/diff', shortcut: 'Ctrl+D', disabled: !f, action: () => rpc.send('stashDiff', { file: f }) },
         { label: t('Compare with Local'), disabled: !f, action: () => rpc.send('stashDiff', { file: f, withLocal: 'after' }) },
         { label: t('Compare Before with Local'), disabled: !f, action: () => rpc.send('stashDiff', { file: f, withLocal: 'before' }) },
-        { label: t('Edit Source'), icon: 'general/edit', shortcut: 'F4', disabled: !f, action: () => f && rpc.send('openSource', { keys: [changeKey(f)] }) },
+        { label: t('Edit Source'), icon: 'general/edit', shortcut: 'F4', disabled: !f || f.status === 'D', action: () => editSource(f) },
+        // The external-editor entries stay the second option next to the built-in viewer.
+        ...(f
+          ? [{ separator: true } as MenuEntry, ...externalToolEntries({ root: f.root ?? state.repos[0]?.root ?? '', path: f.path })]
+          : []),
       ],
       anchorAt(e),
     );
@@ -163,7 +181,7 @@ export function StashTab({ rpc, state }: StashTabProps) {
           onKeyDown={(e, sel) => {
             const f = selectedFile(sel);
             if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && f) return void rpc.send('stashDiff', { file: f }), true;
-            if (e.key === 'F4' && f) return void rpc.send('openSource', { keys: [changeKey(f)] }), true;
+            if (e.key === 'F4' && f) return void editSource(f), true;
             return false;
           }}
           emptyText={files ? t('No changes') : <span class="spinner" style={{ display: 'inline-block' }} />}

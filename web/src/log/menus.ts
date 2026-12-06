@@ -231,8 +231,8 @@ export function changeAction(store: LogStore, id: string, changes: Change[]) {
   store.sendAction('change', { id, changes, left: d.left, right: d.right, hashes: store.selectedRows().map(r => r.h) });
 }
 
-/** Vcs.Log.ChangesBrowser.Popup */
-export async function changesMenu(store: LogStore, anchor: Anchor, changes: Change[]) {
+/** Vcs.Log.ChangesBrowser.Popup; `onOpenFile` routes Edit Source into the built-in viewer. */
+export async function changesMenu(store: LogStore, anchor: Anchor, changes: Change[], onOpenFile?: (root: string, path: string, line?: number) => void) {
   const none = changes.length === 0;
   const c = (id: string) => () => changeAction(store, id, changes);
   const single = store.selection.size === 1;
@@ -248,7 +248,20 @@ export async function changesMenu(store: LogStore, anchor: Anchor, changes: Chan
       { label: t('Show Diff'), icon: 'vcs/diff', shortcut: 'Ctrl+D', disabled: none, action: c('diff') },
       { label: t('Compare with Local'), disabled: none, action: c('compareWithLocal') },
       { label: t('Compare Before with Local'), disabled: none, action: c('compareBeforeWithLocal') },
-      { label: t('Edit Source'), icon: 'general/edit', shortcut: 'F4', disabled: none, action: c('editSource') },
+      {
+        label: t('Edit Source'),
+        icon: 'general/edit',
+        shortcut: 'F4',
+        disabled: none,
+        // Edit Source (F4) opens the built-in viewer; the host's `editSource` stays the fallback.
+        action:
+          onOpenFile && changes.some(x => x.status !== 'D')
+            ? () => {
+                const target = changes.find(x => x.status !== 'D')!;
+                onOpenFile(target.root ?? repoRootOf(store, store.selectedRows()[0]), target.path);
+              }
+            : c('editSource'),
+      },
       { label: t('Open Repository Version'), disabled: none, action: c('openRepositoryVersion') },
       { separator: true },
       { label: t('Revert Selected Changes'), icon: 'vcs/revert', disabled: none, action: c('revertSelected') },

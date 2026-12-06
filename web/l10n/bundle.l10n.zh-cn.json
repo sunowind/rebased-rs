@@ -798,5 +798,21 @@
   "No matching commands": "没有匹配的命令",
   "Enter to run · Esc to close": "回车执行 · Esc 关闭",
   "{0} results": "{0} 个结果",
-  "Running…": "正在执行…"
+  "Running…": "正在执行…",
+  "Files": "文件",
+  "Quick Open File": "快速打开文件",
+  "Search files by name": "按名称搜索文件",
+  "No matching files": "没有匹配的文件",
+  "Enter to open · Esc to close": "回车打开 · Esc 关闭",
+  "Read-only": "只读",
+  "Unsaved changes": "未保存的更改",
+  "Unsaved changes in {0}": "{0} 有未保存的更改",
+  "The editor has changes that are not saved to disk yet.": "编辑器中有尚未保存到磁盘的更改。",
+  "Discard & Close": "放弃并关闭",
+  "Saved": "已保存",
+  "Binary file. No text preview is available.": "二进制文件，无法提供文本预览。",
+  "File is too large to show the contents.": "文件过大，无法显示内容。",
+  "This file has changed on disk since you opened it.": "该文件在打开后已在磁盘上发生变化。",
+  "Overwrite Disk": "覆盖磁盘文件",
+  "Reload from Disk": "从磁盘重新加载"
 }

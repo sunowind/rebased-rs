@@ -21,6 +21,7 @@ import { CommitSidebar } from '../commit';
 import { DialogView } from '../dialog';
 import { BlameView } from '../diff/BlameView';
 import { DiffViewer } from '../diff/DiffViewer';
+import { FileViewer } from '../file/FileViewer';
 import { ActionButton, basename } from '../lib/components';
 import type { PaletteItem } from '../lib/commandPalette';
 import { loadPaletteMru, recordPaletteMru } from '../lib/commandPalette';
@@ -29,6 +30,7 @@ import { isMac, shortcutKey } from '../lib/keys';
 import type { Language, Locale } from '../lib/l10n';
 import { getLanguage, onLocaleChange, setLocale, t } from '../lib/l10n';
 import type { MenuEntry } from '../lib/menu';
+import { recordQuickOpenMru } from '../lib/quickOpen';
 import { BrowserPreviewError, CancelledError, call, inTauriShell, on, persist, persisted, send } from '../lib/rpc';
 import { applyTheme } from '../lib/theme';
 import { LogTabView } from '../log/LogTabView';
@@ -54,6 +56,7 @@ import { BranchesPopup } from './BranchesPopup';
 import { CommandPalette } from './CommandPalette';
 import { GitConsole } from './GitConsole';
 import { ModalEntry, ModalHost } from './ModalHost';
+import { QuickOpenModal } from './QuickOpenModal';
 import { SettingsModal } from './SettingsModal';
 import { ShellToast, ShellToastLevel, ToastHost } from './ToastHost';
 import { TopToolbar } from './TopToolbar';
@@ -101,7 +104,19 @@ interface DiffShellTab extends BaseTab {
   change: Change;
 }
 
-type ShellTab = LogShellTab | BlameShellTab | DiffShellTab;
+interface FileShellTab extends BaseTab {
+  kind: 'file';
+  /** Repository-relative path of the opened file. */
+  path: string;
+  /** 1-based line to scroll to (Jump to Source / Blame line). */
+  line?: number;
+  /** Incremented on every jump request, so a repeated jump to the same line still scrolls. */
+  lineToken: number;
+  /** Unsaved CodeMirror changes; a closing tab asks before discarding them. */
+  dirty: boolean;
+}
+
+type ShellTab = LogShellTab | BlameShellTab | DiffShellTab | FileShellTab;
 
 const isLogTab = (tab: ShellTab): tab is LogShellTab => tab.kind === 'log' || tab.kind === 'history' || tab.kind === 'compare';
 
@@ -111,6 +126,7 @@ const TAB_ICON: Record<ShellTab['kind'], string> = {
   compare: 'vcs/diff',
   blame: 'nodes/annotation',
   diff: 'vcs/diff',
+  file: 'fileTypes/text',
 };
 
 /** Filters of a fresh log tab (no filtering); the host extends them per tab. */
@@ -202,6 +218,8 @@ export function App() {
   // Global command palette (M3.1): `null` = closed, `''` = open with an empty query (a leading `>` /
   // `@` / `#` of the input switches the mode inside the component).
   const [palettePrefix, setPalettePrefix] = useState<string | null>(null);
+  // Quick Open (⌘P): the root whose files are listed, or null while the popup is closed.
+  const [quickOpenRoot, setQuickOpenRoot] = useState<string | null>(null);
   const [paletteMru, setPaletteMru] = useState<string[]>(() => loadPaletteMru());
   // Branches model of the palette (`branches.ready`), fetched lazily when the palette opens.
   const [paletteBranches, setPaletteBranches] = useState<BranchesState | null>(null);
@@ -312,13 +330,49 @@ export function App() {
     setTabs(ts => ts.map(x => (x.id === id && x.kind === 'blame' ? update(x) : x)));
   }, []);
 
-  const closeTab = useCallback((id: string) => {
+  /** Removes a tab without any question (the confirmation, if any, already happened). */
+  const dropTab = useCallback((id: string) => {
     const tab = tabsRef.current.find(x => x.id === id);
-    if (!tab || !tab.closable) return;
+    if (!tab) return;
     // Log tabs own a host model: release it before dropping the view.
     if (isLogTab(tab) && tab.init) send('closeTab', { tabId: tab.init.tabId }, 'log');
     setTabs(ts => ts.filter(x => x.id !== id));
   }, []);
+
+  const closeTab = useCallback(
+    (id: string) => {
+      const tab = tabsRef.current.find(x => x.id === id);
+      if (!tab || !tab.closable) return;
+      // An edited file must never lose its CodeMirror buffer on a stray ⌘W / close click.
+      if (tab.kind === 'file' && tab.dirty) {
+        const key = `confirm-close:${id}`;
+        setModals(m =>
+          m.some(x => x.key === key)
+            ? m
+            : [
+                ...m,
+                {
+                  key,
+                  render: close => (
+                    <UnsavedChangesDialog
+                      title={tab.title}
+                      path={tab.path}
+                      onDiscard={() => {
+                        close();
+                        dropTab(id);
+                      }}
+                      onCancel={close}
+                    />
+                  ),
+                },
+              ],
+        );
+        return;
+      }
+      dropTab(id);
+    },
+    [dropTab],
+  );
 
   /** Opens (or reopens, when `id` is reused) a log / file history / compare refs tab via `log.openTab`. */
   const openLogTab = useCallback(
@@ -396,6 +450,35 @@ export function App() {
     const tab: DiffShellTab = { id, kind: 'diff', root: change.root, title: basename(change.path), closable: true, change };
     setTabs(ts => (existing ? ts.map(x => (x.id === id ? tab : x)) : [...ts, tab]));
     setActiveTabId(id);
+  }, []);
+
+  /**
+   * Opens (or re-activates) the `file` tab of a repository path — Quick Open, Jump to Source (F4),
+   * the blame / diff toolbars and the palette all end up here. `line` scrolls and focuses the editor.
+   */
+  const openFileTab = useCallback((root: string, path: string, line?: number) => {
+    recordQuickOpenMru(root, path);
+    const existing = tabsRef.current.find((x): x is FileShellTab => x.kind === 'file' && x.root === root && x.path === path);
+    if (existing) {
+      setTabs(ts =>
+        ts.map(x =>
+          x.id === existing.id && x.kind === 'file'
+            ? { ...x, line: line ?? x.line, lineToken: line === undefined ? x.lineToken : x.lineToken + 1 }
+            : x,
+        ),
+      );
+      setActiveTabId(existing.id);
+      return;
+    }
+    const id = newTabId('file');
+    const tab: FileShellTab = { id, kind: 'file', root, title: basename(path), closable: true, path, line, lineToken: line === undefined ? 0 : 1, dirty: false };
+    setTabs(ts => [...ts, tab]);
+    setActiveTabId(id);
+  }, []);
+
+  /** <FileViewer/> reports its CodeMirror dirty state here, for the tab marker and the close guard. */
+  const setFileTabDirty = useCallback((id: string, dirty: boolean) => {
+    setTabs(ts => ts.map(x => (x.id === id && x.kind === 'file' && x.dirty !== dirty ? { ...x, dirty } : x)));
   }, []);
 
   /** Links a commit of the Commit sidebar / Blame view into the log: selects it in the main log tab. */
@@ -501,7 +584,13 @@ export function App() {
     offs.push(on('menu:toggleConsole', toggleConsole));
     // View > Command Palette… opens (never toggles) the palette: a menu click and the key chord can
     // therefore never cancel each other into a no-op.
-    offs.push(on('menu:openCommandPalette', () => setPalettePrefix(prev => (prev === null ? '' : prev))));
+    offs.push(
+      on('menu:openCommandPalette', () => {
+        // The two popups never stack: the menu command closes Quick Open like the ⇧⌘P chord does.
+        setQuickOpenRoot(null);
+        setPalettePrefix(prev => (prev === null ? '' : prev));
+      }),
+    );
     offs.push(
       on('menu:closeTab', () => {
         // ⌘W closes the active tab; the main log tab is permanent, so it falls back to closing the repo.
@@ -858,7 +947,19 @@ export function App() {
 
   // ---------------------------------------------------------------- Command palette
 
-  const togglePalette = useCallback(() => setPalettePrefix(prev => (prev === null ? '' : null)), []);
+  const togglePalette = useCallback(() => {
+    // The two popups never stack: opening the palette closes Quick Open (and vice versa).
+    setQuickOpenRoot(null);
+    setPalettePrefix(prev => (prev === null ? '' : null));
+  }, []);
+
+  /** ⌘P / the palette's "Quick Open File": lists the files of the active repository. */
+  const openQuickOpen = useCallback(() => {
+    const root = activeRootRef.current;
+    if (!root) return;
+    setPalettePrefix(null);
+    setQuickOpenRoot(root);
+  }, []);
 
   /** Palette entries run the very handlers of the toolbar / menus / shortcuts (no host duplication). */
   const paletteHandlers = useRef({
@@ -876,6 +977,7 @@ export function App() {
     closeRepo,
     selectRepo,
     closeTab,
+    openQuickOpen,
   });
   paletteHandlers.current = {
     fetchBranches,
@@ -892,6 +994,7 @@ export function App() {
     closeRepo,
     selectRepo,
     closeTab,
+    openQuickOpen,
   };
 
   /** "Open Worktrees": the Worktrees tool window replaces the Commit sidebar view. */
@@ -1077,6 +1180,16 @@ export function App() {
         run: h.openNewLogTab,
       },
       {
+        id: 'view.quickOpen',
+        category: 'View',
+        title: t('Quick Open File'),
+        enTitle: 'Quick Open File',
+        subtitle: root ?? undefined,
+        keywords: ['file', 'open', 'find', 'go to', 'quick', 'source'],
+        shortcut: 'Cmd+P',
+        run: h.openQuickOpen,
+      },
+      {
         id: 'view.closeTab',
         category: 'View',
         title: t('Close Current Tab'),
@@ -1155,8 +1268,8 @@ export function App() {
   // ---------------------------------------------------------------- Global shortcuts
 
   // Stable ref: the listener is registered once, while it always sees the latest handlers.
-  const shortcuts = useRef({ toggleBranches, openNewLogTab, pickAndOpenRepo, openSettings, toggleConsole, runTopAction, focusCommit, showLog, togglePalette });
-  shortcuts.current = { toggleBranches, openNewLogTab, pickAndOpenRepo, openSettings, toggleConsole, runTopAction, focusCommit, showLog, togglePalette };
+  const shortcuts = useRef({ toggleBranches, openNewLogTab, pickAndOpenRepo, openSettings, toggleConsole, runTopAction, focusCommit, showLog, togglePalette, openQuickOpen });
+  shortcuts.current = { toggleBranches, openNewLogTab, pickAndOpenRepo, openSettings, toggleConsole, runTopAction, focusCommit, showLog, togglePalette, openQuickOpen };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -1166,12 +1279,14 @@ export function App() {
       const key = e.key.toLowerCase();
       const editable = isEditable(e.target);
       const actions = shortcuts.current;
-      // ⌘P / ⇧⌘P on macOS (Ctrl+P / Ctrl+Shift+P elsewhere) toggle the command palette — before any
-      // focus check, so it also opens from editors without colliding with macOS Ctrl+P cursor-up.
+      // ⌘P / ⇧⌘P on macOS (Ctrl+P / Ctrl+Shift+P elsewhere): ⌘P opens Quick Open, ⇧⌘P the command
+      // palette — before any focus check, so it also opens from editors without colliding with the
+      // macOS Ctrl+P cursor-up.
       const paletteChord = (isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && !e.altKey && key === 'p';
       if (paletteChord) {
         e.preventDefault();
-        actions.togglePalette();
+        if (e.shiftKey) actions.togglePalette();
+        else actions.openQuickOpen();
         return;
       }
       // IntelliJ macOS: ⌃V is the branches popup (⌘V stays paste; text fields keep their keys).
@@ -1268,7 +1383,12 @@ export function App() {
 
   const activeTab = tabs.find(x => x.id === activeTabId) ?? null;
   /** The file the active tab shows (diff / blame), for the History / Blame entries of the `+` menu. */
-  const activeFile = activeTab?.kind === 'diff' ? activeTab.change.path : activeTab?.kind === 'blame' ? activeTab.path : undefined;
+  const activeFile =
+    activeTab?.kind === 'diff'
+      ? activeTab.change.path
+      : activeTab?.kind === 'blame' || activeTab?.kind === 'file'
+        ? activeTab.path
+        : undefined;
   /** Compare target of the `+` menu: the active branch against its upstream (or another ref). */
   const compareTarget = ((): LogCompare | undefined => {
     if (!activeTab || !isLogTab(activeTab) || !activeTab.init) return undefined;
@@ -1389,6 +1509,7 @@ export function App() {
                         onShowFileHistory={(root, path) => void openLogTab({ kind: 'history', root, filters: { ...EMPTY_FILTERS, paths: [path] } })}
                         onShowConsole={showConsole}
                         onShowLog={showLog}
+                        onOpenFile={openFileTab}
                       />
                     </div>
                     <div class="side-view" style={{ display: sideView === 'worktrees' ? 'flex' : 'none' }}>
@@ -1447,6 +1568,7 @@ export function App() {
                     >
                       <Icon name={TAB_ICON[tab.kind]} size={14} />
                       <span class="tab-title">{tab.title}</span>
+                      {tab.kind === 'file' && tab.dirty && <span class="tab-dirty-dot" aria-label={t('Unsaved changes')} data-tip={t('Unsaved changes')} />}
                       {tab.closable && (
                         <button
                           type="button"
@@ -1471,8 +1593,19 @@ export function App() {
               <div class="tab-views">
                 {tabs.map(tab => (
                   <div key={tab.id} class={`tab-view ${tab.id === activeTabId ? 'active' : ''}`}>
-                    {tab.kind === 'diff' ? (
-                      <DiffTabView tab={tab} />
+                    {tab.kind === 'file' ? (
+                      <FileViewer
+                        root={tab.root}
+                        path={tab.path}
+                        line={tab.line}
+                        lineToken={tab.lineToken}
+                        active={tab.id === activeTabId}
+                        onDirtyChange={dirty => setFileTabDirty(tab.id, dirty)}
+                        onError={reportError}
+                        onSaved={path => pushToast({ id: nextToastId(), level: 'success', title: t('Saved'), message: path, durationMs: 2000 })}
+                      />
+                    ) : tab.kind === 'diff' ? (
+                      <DiffTabView tab={tab} onOpenFile={openFileTab} />
                     ) : tab.kind === 'blame' ? (
                       tab.lines ? (
                         <BlameView
@@ -1481,6 +1614,7 @@ export function App() {
                           content={tab.content ?? undefined}
                           repoRoot={tab.root}
                           onSelectCommit={hash => selectCommit(tab.root, hash)}
+                          onOpenFile={openFileTab}
                         />
                       ) : (
                         <TabNotice
@@ -1497,6 +1631,7 @@ export function App() {
                         initial={tab.init}
                         onNewTab={filters => void openLogTab({ kind: 'log', root: tab.root, filters })}
                         onOpenBlame={(root, path, revision) => void openBlameTab(root, path, revision)}
+                        onOpenFile={openFileTab}
                       />
                     ) : (
                       <TabNotice
@@ -1548,6 +1683,13 @@ export function App() {
           onError={reportError}
         />
       )}
+      {quickOpenRoot && (
+        <QuickOpenModal
+          root={quickOpenRoot}
+          onOpenFile={(root, path) => openFileTab(root, path)}
+          onClose={() => setQuickOpenRoot(null)}
+        />
+      )}
       <ModalHost modals={modals} close={closeModal} closeTop={closeTopModal} />
       <ToastHost toasts={toasts} progress={progress} onDismiss={dismissToast} onPause={pauseToast} onResume={resumeToast} />
     </div>
@@ -1567,7 +1709,7 @@ function TabNotice({ icon, title, message, onRetry }: { icon: string; title: str
 }
 
 /** Diff preview tab: a single local change (HEAD ↔ working tree) in the shell's <DiffViewer/>. */
-function DiffTabView({ tab }: { tab: DiffShellTab }) {
+function DiffTabView({ tab, onOpenFile }: { tab: DiffShellTab; onOpenFile?: (root: string, path: string, line?: number) => void }) {
   const change = tab.change;
   const fetchDiff = useCallback(
     (context: number) =>
@@ -1578,5 +1720,26 @@ function DiffTabView({ tab }: { tab: DiffShellTab }) {
       ),
     [change.root, change.path, change.oldPath],
   );
-  return <DiffViewer path={change.path} oldPath={change.oldPath} fetchDiff={fetchDiff} repoRoot={change.root} />;
+  return <DiffViewer path={change.path} oldPath={change.oldPath} fetchDiff={fetchDiff} repoRoot={change.root} onOpenFile={onOpenFile} />;
+}
+
+/** "Unsaved changes in <file>" of a dirty `file` tab: Discard & Close, or keep editing. */
+function UnsavedChangesDialog({ title, path, onDiscard, onCancel }: { title: string; path: string; onDiscard: () => void; onCancel: () => void }) {
+  return (
+    <div class="shell-confirm">
+      <div class="shell-confirm-title">{t('Unsaved changes in {0}', title)}</div>
+      <div class="shell-confirm-message" data-tip={path}>
+        {path}
+      </div>
+      <div class="shell-confirm-hint">{t('The editor has changes that are not saved to disk yet.')}</div>
+      <div class="shell-confirm-actions">
+        <button type="button" class="btn" onClick={onCancel}>
+          {t('Cancel')}
+        </button>
+        <button type="button" class="btn primary" onClick={onDiscard}>
+          {t('Discard & Close')}
+        </button>
+      </div>
+    </div>
+  );
 }

@@ -46,6 +46,11 @@ export interface DiffViewerProps {
    * "Reveal in Finder" for this file; the host validates the path against the opened repos.
    */
   repoRoot?: string;
+  /**
+   * Opens this file in the shell's built-in viewer (`file` tab). When set, the toolbar's edit
+   * button opens it there and the external editor stays one click away.
+   */
+  onOpenFile?: (root: string, path: string, line?: number) => void;
 }
 
 /** Per-line syntax segments of both sides, by absolute line number. */
@@ -234,7 +239,7 @@ function Unified({ rows, from, to, syntax, current, onExpand }: RowsProps) {
 }
 
 /** Side-by-side / unified diff viewer (SimpleDiffViewer / UnifiedDiffViewer). */
-export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot }: DiffViewerProps) {
+export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot, onOpenFile }: DiffViewerProps) {
   const dark = useDark();
   const [diff, setDiff] = useState<FileDiffResult | undefined>();
   const [error, setError] = useState<string | undefined>();
@@ -365,6 +370,7 @@ export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot }:
         {onOpenWindow && <ActionButton icon="general/openNewTab" tip={t('Open in New Window')} onClick={onOpenWindow} />}
         {repoRoot && (
           <>
+            {onOpenFile && <ActionButton icon="general/edit" tip={t('Edit Source')} shortcut="F4" onClick={() => onOpenFile(repoRoot, path)} />}
             <ActionButton icon="general/edit" tip={t('Open in Editor')} onClick={() => openInEditor({ root: repoRoot, path })} />
             <ActionButton icon="nodes/folder" tip={t('Reveal in Finder')} onClick={() => revealInFinder({ root: repoRoot, path })} />
           </>

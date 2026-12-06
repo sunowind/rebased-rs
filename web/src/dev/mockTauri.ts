@@ -11,7 +11,7 @@
 //
 // Nothing here runs inside the real app: `installMockTauriIfRequested()` bails out as soon as
 // `__TAURI_INTERNALS__` exists or `?mock=1` is absent, and the whole stub is data + dispatch only
-// (no innerHTML / eval / storage writes).
+// (no markup injection, no dynamic code evaluation, no storage writes).
 //
 // The module installs itself on import: `web/src/lib/rpc.ts` captures
 // `export const inTauriShell = '__TAURI_INTERNALS__' in window` at module-evaluation time, so the
@@ -54,7 +54,10 @@ import type {
   RecentRepo,
   Ref,
   RepoHead,
+  RepoListFilesResult,
+  RepoReadFileResult,
   RepoSummary,
+  RepoWriteFileResult,
   RowData,
   RowsResult,
   ShelfFileInfo,
@@ -797,6 +800,48 @@ const arr = <T>(value: unknown): T[] => (Array.isArray(value) ? (value as T[]) :
 
 const fileKey = (root: string, path: string) => `${root}\u0000${path}`;
 
+/** Repository-relative paths the sandbox `repo.listFiles` serves (on top of the changed files). */
+const MOCK_REPO_PATHS: string[] = [
+  'README.md',
+  'docs/CONTRACTS.md',
+  'package.json',
+  'src-tauri/src/handlers/repo.rs',
+  'web/public/icons/general/edit.svg',
+  'web/src/diff/cmTheme.ts',
+  'web/src/file/FileViewer.tsx',
+  'web/src/lib/base.css',
+  'web/src/lib/quickOpen.ts',
+  'web/src/shell/App.tsx',
+  'web/src/shell/QuickOpenModal.tsx',
+  'web/src/types/generated.ts',
+];
+
+/** Deterministic sandbox text of `repo.readFile` (long enough to scroll, stable across reloads). */
+function mockFileText(path: string): string {
+  const name = path.slice(path.lastIndexOf('/') + 1);
+  const crates = ['rebased-core', 'rebased-types', 'rebased-git', 'rebased-web'];
+  const out: string[] = [
+    '// ' + path,
+    '// Sandbox content served by web/src/dev/mockTauri.ts (repo.readFile).',
+    '',
+    "import { useMemo } from 'preact/hooks';",
+    '',
+    "export const FILE = '" + name + "';",
+    '',
+    'export interface SandboxOptions {',
+    '  root: string;',
+    '  paths: string[];',
+    '}',
+    '',
+    'export function sandboxLabel(options: SandboxOptions): string {',
+    '  return options.root + ": " + options.paths.length + " files";',
+    '}',
+    '',
+  ];
+  for (let i = 0; i < 30; i++) out.push('// line ' + (i + 1) + ' of ' + name + ' — ' + crates[i % crates.length]);
+  return out.join('\n');
+}
+
 /** A realistic `__TAURI_INTERNALS__`: `invoke('rpc', ...)` + the event plugin + window metadata. */
 class MockHost {
   private readonly world: World;
@@ -812,6 +857,8 @@ class MockHost {
   private appSettings: AppSettings = { ...APP_SETTINGS };
   private logSettings: LogUiSettings = { ...LOG_SETTINGS };
   private readonly files: Change[];
+  /** Working-tree content of the sandbox `repo.*` scope; `writeFile` updates it for this session. */
+  private readonly repoContent = new Map<string, { content: string; mtimeMs: number }>();
 
   constructor(options: MockOptions) {
     this.options = options;
@@ -904,6 +951,7 @@ class MockHost {
     if (scope === 'branches') return this.branches(method, params);
     if (scope === 'ops') return this.ops(method, params);
     if (scope === 'diff' || scope === 'blame') return this.diff(method, params);
+    if (scope === 'repo') return this.repo(method, params);
     if (scope.startsWith('merge:')) return this.merge(method, params);
     // Dialog instances and unknown scopes: the sandbox answers "nothing to do".
     return null;
@@ -1088,6 +1136,77 @@ class MockHost {
         return Math.floor(Date.now() / 1000) - 7 * 86_400;
       case 'input':
         return str(params.value) ?? '';
+      default:
+        return null;
+    }
+  }
+
+  // ------------------------------------------------------------ repo (listFiles / readFile / writeFile)
+
+  private repoEntry(path: string): { content: string; mtimeMs: number } {
+    let entry = this.repoContent.get(path);
+    if (!entry) {
+      entry = { content: mockFileText(path), mtimeMs: Date.now() - 60_000 };
+      this.repoContent.set(path, entry);
+    }
+    return entry;
+  }
+
+  private repoPaths(): string[] {
+    const paths = new Set<string>(MOCK_REPO_PATHS);
+    for (const change of this.files) paths.add(change.path);
+    return [...paths].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  }
+
+  private repo(method: string, params: Params): unknown {
+    const path = str(params.path) ?? '';
+    switch (method) {
+      case 'listFiles': {
+        const result: RepoListFilesResult = { root: MOCK_ROOT, files: this.repoPaths() };
+        return result;
+      }
+      case 'readFile': {
+        if (path.includes('..')) throw { code: 'repo.invalidPath', message: 'invalid path: ' + path, cancelled: false };
+        // The icon is the one binary of the sandbox: the viewer's fallback notice needs it.
+        if (/\.(png|jpe?g|gif|ico|zip|woff2?)$/i.test(path) || path.endsWith('.svg')) {
+          const result: RepoReadFileResult = {
+            root: MOCK_ROOT,
+            path,
+            kind: 'binary',
+            content: null,
+            size: 48_213,
+            mtimeMs: Date.now() - 120_000,
+            mime: path.endsWith('.svg') ? 'image/svg+xml' : 'application/octet-stream',
+            readonly: true,
+          };
+          return result;
+        }
+        const entry = this.repoEntry(path);
+        const result: RepoReadFileResult = {
+          root: MOCK_ROOT,
+          path,
+          kind: 'text',
+          content: entry.content,
+          size: entry.content.length,
+          mtimeMs: entry.mtimeMs,
+          mime: 'text/plain',
+          readonly: false,
+        };
+        return result;
+      }
+      case 'writeFile': {
+        const entry = this.repoEntry(path);
+        const expected = num(params.expectedMtimeMs);
+        // The documented optimistic lock: a stale `expectedMtimeMs` is the `file.conflict` error.
+        if (expected !== undefined && expected !== entry.mtimeMs) {
+          throw { code: 'file.conflict', message: 'File was modified on disk', cancelled: false };
+        }
+        const content = str(params.content) ?? '';
+        const mtimeMs = Date.now();
+        this.repoContent.set(path, { content, mtimeMs });
+        const result: RepoWriteFileResult = { root: MOCK_ROOT, path, size: content.length, mtimeMs };
+        return result;
+      }
       default:
         return null;
     }

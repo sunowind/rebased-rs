@@ -8,8 +8,8 @@
 //! - events flow over `listen('rpc:evt', ...)` as `{ scope, name, data }`
 //!
 //! The scope table is frozen since v1: `app`, `log`, `log:<tabId>`, `commit`,
-//! `branches`, `ops`, `diff`, `blame`, `merge:<sessionId>` and the dialog
-//! instance scope `dialog:<dialogId>`. [`resolve_scope`] is the single
+//! `branches`, `ops`, `diff`, `blame`, `repo`, `merge:<sessionId>` and the
+//! dialog instance scope `dialog:<dialogId>`. [`resolve_scope`] is the single
 //! place that parses it, so the routing table and its error shape are
 //! unit-tested without a live `AppHandle`.
 
@@ -73,6 +73,7 @@ pub enum Route {
     Commit,
     Branches,
     Ops,
+    Repo,
     Merge(String),
     Dialog(String),
 }
@@ -100,6 +101,7 @@ pub fn resolve_scope(scope: &str) -> Result<Route, RpcError> {
         ("commit", None) => Ok(Route::Commit),
         ("branches", None) => Ok(Route::Branches),
         ("ops", None) => Ok(Route::Ops),
+        ("repo", None) => Ok(Route::Repo),
         ("merge", Some(id)) if !id.is_empty() => Ok(Route::Merge(id.to_string())),
         ("dialog", Some(id)) if !id.is_empty() => Ok(Route::Dialog(id.to_string())),
         _ => Err(unknown_scope(scope)),
@@ -137,6 +139,7 @@ pub async fn route(
         Route::Commit => handlers::commit::dispatch(app, state, method, params).await,
         Route::Branches => handlers::branches::dispatch(app, state, method, params).await,
         Route::Ops => handlers::ops::dispatch(app, state, method, params).await,
+        Route::Repo => handlers::repo::dispatch(app, state, method, params).await,
         Route::Merge(win_id) => handlers::merge::dispatch(app, state, &win_id, method, params).await,
         Route::Dialog(dialog_id) => {
             handlers::dialog::dispatch(app, state, &dialog_id, method, params).await
@@ -158,7 +161,7 @@ mod tests {
     }
 
     #[test]
-    fn all_eight_namespaces_resolve() {
+    fn every_namespace_resolves() {
         assert_eq!(resolve_scope("app").unwrap(), Route::App);
         assert_eq!(resolve_scope("log").unwrap(), Route::Log);
         assert_eq!(
@@ -168,6 +171,7 @@ mod tests {
         assert_eq!(resolve_scope("commit").unwrap(), Route::Commit);
         assert_eq!(resolve_scope("branches").unwrap(), Route::Branches);
         assert_eq!(resolve_scope("ops").unwrap(), Route::Ops);
+        assert_eq!(resolve_scope("repo").unwrap(), Route::Repo);
         assert_eq!(resolve_scope("diff").unwrap(), Route::Diff);
         assert_eq!(resolve_scope("blame").unwrap(), Route::Blame);
         assert_eq!(
@@ -181,11 +185,20 @@ mod tests {
     }
 
     #[test]
+    fn repo_scope_routes_only_without_an_instance_id() {
+        assert_eq!(resolve_scope("repo").unwrap(), Route::Repo);
+        let err = resolve_scope("repo:1").unwrap_err();
+        assert_eq!(err.code, "unknownScope");
+        assert!(err.message.contains("unknown RPC scope"));
+    }
+
+    #[test]
     fn unknown_and_bare_instance_scopes_are_rejected() {
         for scope in [
             "",
             "nope",
             "commit:1",
+            "repo:1",
             "log:",
             "merge:",
             "dialog:",

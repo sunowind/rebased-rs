@@ -232,6 +232,72 @@ impl Default for AppSettings {
     }
 }
 
+/// How the byte payload of a repository file is served to the webview
+/// (`repo.readFile`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum RepoFileContentKind {
+    Text,
+    Binary,
+    TooLarge,
+}
+
+/// Result of `repo.listFiles`: repository-relative paths of the working tree
+/// (tracked + untracked, ignored files excluded, `.git/` always excluded).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct RepoListFilesResult {
+    /// realpath-normalized repository root.
+    pub root: String,
+    /// Sorted, de-duplicated repository-relative paths.
+    pub files: Vec<String>,
+}
+
+/// Result of `repo.readFile` for one blob (working tree or one revision).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct RepoReadFileResult {
+    /// realpath-normalized repository root.
+    pub root: String,
+    /// Repository-relative path, as requested.
+    pub path: String,
+    pub kind: RepoFileContentKind,
+    /// UTF-8 text; present exactly when `kind` is `text`.
+    pub content: Option<String>,
+    /// Byte size of the blob / file.
+    #[ts(type = "number")]
+    pub size: u64,
+    /// Unix milliseconds; `None` for revision snapshots.
+    #[ts(type = "number | null")]
+    pub mtime_ms: Option<u64>,
+    /// Detected MIME type, `None` when unknown.
+    pub mime: Option<String>,
+    /// True for revision snapshots, binaries, oversized files and read-only
+    /// files.
+    pub readonly: bool,
+}
+
+/// Result of `repo.writeFile` (atomic worktree write).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct RepoWriteFileResult {
+    /// realpath-normalized repository root.
+    pub root: String,
+    /// Repository-relative path, as requested.
+    pub path: String,
+    /// New byte size on disk.
+    #[ts(type = "number")]
+    pub size: u64,
+    /// New modification time (Unix milliseconds), for the next optimistic
+    /// lock check.
+    #[ts(type = "number")]
+    pub mtime_ms: u64,
+}
+
 /// Full application state, result of `app.getState`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]

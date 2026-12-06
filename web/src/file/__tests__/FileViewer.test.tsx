@@ -1,0 +1,315 @@
+// Component tests of the main-area file tab (Phase 2B). The RPC transport is mocked, so every test
+// decides what `repo.readFile` / `repo.writeFile` answer; the CodeMirror document is edited through
+// `EditorView.findFromDOM`, which drives the very transactions the user's typing produces.
+
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
+import { EditorView } from '@codemirror/view';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { RepoReadFileResult, RepoWriteFileResult } from '../../types/generated';
+import { FileViewer } from '../FileViewer';
+
+// jsdom has no layout engine; CodeMirror only needs the observer API to exist.
+if (!('ResizeObserver' in globalThis)) {
+  (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+}
+
+const transport = vi.hoisted(() => ({ call: vi.fn() }));
+vi.mock('../../lib/rpc', () => ({ call: transport.call }));
+
+const tools = vi.hoisted(() => ({ openInEditor: vi.fn(), revealInFinder: vi.fn() }));
+vi.mock('../../lib/externalTools', () => tools);
+
+const callMock = transport.call;
+
+const ROOT = '/repo';
+const PATH = 'src/fileViewer.ts';
+
+const readResult = (extra: Partial<RepoReadFileResult> = {}): RepoReadFileResult => ({
+  root: ROOT,
+  path: PATH,
+  kind: 'text',
+  content: 'const a = 1;\nconst b = 2;\n',
+  size: 26,
+  mtimeMs: 111,
+  mime: 'text/typescript',
+  readonly: false,
+  ...extra,
+});
+
+const writeResult = (mtimeMs = 222): RepoWriteFileResult => ({ root: ROOT, path: PATH, size: 12, mtimeMs });
+
+/** Routes the transport by method: `readFile` and `writeFile` answers are per test. */
+function route(answers: { read?: (call: number) => RepoReadFileResult | Promise<RepoReadFileResult>; write?: (params: Record<string, unknown>) => RepoWriteFileResult | Promise<RepoWriteFileResult> }) {
+  let reads = 0;
+  callMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+    if (method === 'readFile') {
+      reads++;
+      return Promise.resolve(answers.read ? answers.read(reads) : readResult());
+    }
+    if (method === 'writeFile') return Promise.resolve(answers.write ? answers.write(params ?? {}) : writeResult());
+    return Promise.reject(new Error(`unexpected method ${method}`));
+  });
+}
+
+const editorView = (): EditorView => {
+  const el = document.querySelector<HTMLElement>('.cm-editor');
+  if (!el) throw new Error('no CodeMirror editor mounted');
+  const view = EditorView.findFromDOM(el);
+  if (!view) throw new Error('no EditorView for the mounted editor');
+  return view;
+};
+
+/** Types `text` into the editor through a real transaction (what EditorView.updateListener sees). */
+function typeInEditor(text: string) {
+  const view = editorView();
+  view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });
+}
+
+const button = (name: string) => screen.getByRole('button', { name }) as HTMLButtonElement;
+
+beforeEach(() => {
+  callMock.mockReset();
+  tools.openInEditor.mockReset();
+  tools.revealInFinder.mockReset();
+});
+
+afterEach(cleanup);
+
+describe('FileViewer text files', () => {
+  it('loads the file, mounts CodeMirror and starts read-only', async () => {
+    route({});
+    const onDirtyChange = vi.fn();
+    render(<FileViewer root={ROOT} path={PATH} onDirtyChange={onDirtyChange} />);
+
+    await waitFor(() => expect(document.querySelector('.cm-editor')).not.toBeNull());
+    expect(callMock).toHaveBeenCalledWith('readFile', { root: ROOT, path: PATH }, 'repo');
+    expect(editorView().state.doc.toString()).toBe('const a = 1;\nconst b = 2;\n');
+    expect(editorView().state.readOnly).toBe(true);
+    // The toolbar offers the edit switch and no read-only badge (the file is writable).
+    expect(button('Edit')).toBeTruthy();
+    expect(screen.queryByText('Read-only')).toBeNull();
+    expect(onDirtyChange).toHaveBeenCalledWith(false);
+  });
+
+  it('switches to editing, marks the tab dirty and saves with the optimistic lock', async () => {
+    route({});
+    const onDirtyChange = vi.fn();
+    const onSaved = vi.fn();
+    render(<FileViewer root={ROOT} path={PATH} onDirtyChange={onDirtyChange} onSaved={onSaved} />);
+
+    await waitFor(() => expect(document.querySelector('.cm-editor')).not.toBeNull());
+    fireEvent.click(button('Edit'));
+    await waitFor(() => expect(editorView().state.readOnly).toBe(false));
+
+    typeInEditor('export const changed = true;\n');
+    await waitFor(() => expect(document.querySelector('.file-dirty-dot')).not.toBeNull());
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+
+    fireEvent.click(button('Save'));
+    await waitFor(() => expect(callMock.mock.calls.some(c => c[0] === 'writeFile')).toBe(true));
+    expect(callMock).toHaveBeenCalledWith(
+      'writeFile',
+      { root: ROOT, path: PATH, content: 'export const changed = true;\n', expectedMtimeMs: 111 },
+      'repo',
+    );
+    await waitFor(() => expect(document.querySelector('.file-dirty-dot')).toBeNull());
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+    expect(onSaved).toHaveBeenCalledWith(PATH);
+  });
+
+  it('cannot leave the edit mode while there are unsaved changes', async () => {
+    route({});
+    render(<FileViewer root={ROOT} path={PATH} />);
+    await waitFor(() => expect(document.querySelector('.cm-editor')).not.toBeNull());
+    fireEvent.click(button('Edit'));
+    await waitFor(() => expect(editorView().state.readOnly).toBe(false));
+    typeInEditor('dirty\n');
+    await waitFor(() => expect(document.querySelector('.file-dirty-dot')).not.toBeNull());
+    // The read-only toggle is disabled by the unsaved changes (Save is the way out).
+    expect(button('Read-only').disabled).toBe(true);
+    expect(button('Save').disabled).toBe(false);
+  });
+
+  it('shows a host-side read-only file as read-only, without an edit switch', async () => {
+    route({ read: () => readResult({ readonly: true }) });
+    render(<FileViewer root={ROOT} path={PATH} />);
+    await waitFor(() => expect(document.querySelector('.cm-editor')).not.toBeNull());
+    expect(screen.getByText('Read-only')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
+    expect(editorView().state.readOnly).toBe(true);
+  });
+});
+
+describe('FileViewer external changes', () => {
+  const readCalls = () => callMock.mock.calls.filter(c => c[0] === 'readFile').length;
+
+  it('silently reloads an un-dirty document on window focus and stays clean', async () => {
+    route({ read: call => (call === 1 ? readResult() : readResult({ content: '// rewritten on disk\n', mtimeMs: 555 })) });
+    const onDirtyChange = vi.fn();
+    render(<FileViewer root={ROOT} path={PATH} onDirtyChange={onDirtyChange} />);
+
+    await waitFor(() => expect(editorView().state.doc.toString()).toBe('const a = 1;\nconst b = 2;\n'));
+    expect(readCalls()).toBe(1);
+
+    // Coming back from another window: the view re-reads the file and swaps the document in place.
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(editorView().state.doc.toString()).toBe('// rewritten on disk\n'));
+    expect(readCalls()).toBe(2);
+    // The replacement is not a user edit: no dirty marker and no dirty notification.
+    expect(document.querySelector('.file-dirty-dot')).toBeNull();
+    expect(onDirtyChange).not.toHaveBeenCalledWith(true);
+    expect(editorView().state.readOnly).toBe(true);
+  });
+
+  it('never overwrites unsaved edits on focus', async () => {
+    route({ read: () => readResult() });
+    render(<FileViewer root={ROOT} path={PATH} />);
+    await waitFor(() => expect(document.querySelector('.cm-editor')).not.toBeNull());
+    fireEvent.click(button('Edit'));
+    await waitFor(() => expect(editorView().state.readOnly).toBe(false));
+    typeInEditor('local edit\n');
+    await waitFor(() => expect(document.querySelector('.file-dirty-dot')).not.toBeNull());
+
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      await Promise.resolve();
+    });
+
+    expect(readCalls()).toBe(1);
+    expect(editorView().state.doc.toString()).toBe('local edit\n');
+    expect(document.querySelector('.file-dirty-dot')).not.toBeNull();
+    // A dirty buffer also keeps the toolbar refresh disabled.
+    expect(button('Refresh').disabled).toBe(true);
+  });
+});
+
+describe('FileViewer save conflicts', () => {
+  const conflict = () => Object.assign(new Error('File was modified on disk'), { code: 'file.conflict' });
+
+  it('opens the conflict banner and forces the write with Overwrite Disk', async () => {
+    const writes: Record<string, unknown>[] = [];
+    route({
+      write: params => {
+        writes.push(params);
+        if (writes.length === 1) throw conflict();
+        return writeResult(333);
+      },
+    });
+    render(<FileViewer root={ROOT} path={PATH} />);
+    await waitFor(() => expect(document.querySelector('.cm-editor')).not.toBeNull());
+    fireEvent.click(button('Edit'));
+    await waitFor(() => expect(editorView().state.readOnly).toBe(false));
+
+    typeInEditor('local edit\n');
+    await waitFor(() => expect(document.querySelector('.file-dirty-dot')).not.toBeNull());
+    fireEvent.click(button('Save'));
+
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('This file has changed on disk since you opened it.'));
+    expect(writes[0].expectedMtimeMs).toBe(111);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Overwrite Disk' }));
+    await waitFor(() => expect(writes).toHaveLength(2));
+    // Forcing the write drops the optimistic lock on purpose.
+    expect(writes[1]).toEqual({ root: ROOT, path: PATH, content: 'local edit\n', expectedMtimeMs: undefined });
+    await waitFor(() => expect(screen.queryByText('This file has changed on disk since you opened it.')).toBeNull());
+    expect(document.querySelector('.file-dirty-dot')).toBeNull();
+  });
+
+  it('reloads the disk content with Reload from Disk, dropping the local edits', async () => {
+    route({
+      read: call => (call === 1 ? readResult() : readResult({ content: 'disk content\n', mtimeMs: 999 })),
+      write: () => {
+        throw conflict();
+      },
+    });
+    const onDirtyChange = vi.fn();
+    render(<FileViewer root={ROOT} path={PATH} onDirtyChange={onDirtyChange} />);
+    await waitFor(() => expect(document.querySelector('.cm-editor')).not.toBeNull());
+    fireEvent.click(button('Edit'));
+    await waitFor(() => expect(editorView().state.readOnly).toBe(false));
+
+    typeInEditor('local edit\n');
+    await waitFor(() => expect(document.querySelector('.file-dirty-dot')).not.toBeNull());
+    fireEvent.click(button('Save'));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('changed on disk'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reload from Disk' }));
+    await waitFor(() => expect(editorView().state.doc.toString()).toBe('disk content\n'));
+    expect(document.querySelector('.file-dirty-dot')).toBeNull();
+    expect(screen.queryByText('This file has changed on disk since you opened it.')).toBeNull();
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it('keeps the banner open with Close and stays in the edit mode', async () => {
+    route({
+      write: () => {
+        throw conflict();
+      },
+    });
+    render(<FileViewer root={ROOT} path={PATH} />);
+    await waitFor(() => expect(document.querySelector('.cm-editor')).not.toBeNull());
+    fireEvent.click(button('Edit'));
+    await waitFor(() => expect(editorView().state.readOnly).toBe(false));
+    typeInEditor('local edit\n');
+    await waitFor(() => expect(document.querySelector('.file-dirty-dot')).not.toBeNull());
+    fireEvent.click(button('Save'));
+    await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(editorView().state.readOnly).toBe(false);
+    expect(editorView().state.doc.toString()).toBe('local edit\n');
+  });
+});
+
+describe('FileViewer fallbacks', () => {
+  it('explains binary files and offers the external-editor actions', async () => {
+    route({ read: () => readResult({ kind: 'binary', content: null, size: 2048, mime: 'image/png', readonly: true }) });
+    render(<FileViewer root={ROOT} path="assets/logo.png" />);
+
+    await waitFor(() => expect(screen.getByText('Binary file. No text preview is available.')).toBeTruthy());
+    // The path shows up in the toolbar and again in the notice.
+    expect(screen.getAllByText('assets/logo.png').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('2.0 KB · image/png')).toBeTruthy();
+    expect(document.querySelector('.cm-editor')).toBeNull();
+
+    fireEvent.click(button('Open in Editor'));
+    expect(tools.openInEditor).toHaveBeenCalledWith({ root: ROOT, path: 'assets/logo.png' });
+    fireEvent.click(button('Reveal in Finder'));
+    expect(tools.revealInFinder).toHaveBeenCalledWith({ root: ROOT, path: 'assets/logo.png' });
+  });
+
+  it('explains oversized files', async () => {
+    route({ read: () => readResult({ kind: 'tooLarge', content: null, size: 5 * 1024 * 1024, mime: null, readonly: true }) });
+    render(<FileViewer root={ROOT} path={PATH} />);
+    await waitFor(() => expect(screen.getByText('File is too large to show the contents.')).toBeTruthy());
+    expect(screen.getByText('5.0 MB')).toBeTruthy();
+    expect(button('Open in Editor')).toBeTruthy();
+  });
+
+  it('shows a read error and retries on Refresh', async () => {
+    let attempt = 0;
+    callMock.mockImplementation((method: string) => {
+      if (method !== 'readFile') return Promise.reject(new Error('unexpected'));
+      attempt++;
+      return attempt === 1 ? Promise.reject(new Error('file not found: src/fileViewer.ts')) : Promise.resolve(readResult());
+    });
+    const onError = vi.fn();
+    render(<FileViewer root={ROOT} path={PATH} onError={onError} />);
+
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('file not found: src/fileViewer.ts'));
+    expect(onError).toHaveBeenCalled();
+    // The toolbar also has a refresh button; the notice's own one retries the read.
+    fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(document.querySelector('.cm-editor')).not.toBeNull());
+    expect(attempt).toBe(2);
+  });
+});

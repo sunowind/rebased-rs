@@ -1,0 +1,161 @@
+/* <FileViewer /> — the main-area `file` tab (Phase 2B).
+ *
+ * Only layout + the few accents that the palette of base.css does not already provide; every color
+ * comes from a `--token` so the Light / Dark switch needs no second rule set. The CodeMirror chrome
+ * itself is themed by web/src/diff/cmTheme.ts (editorTheme + syntaxTheme). */
+
+.file-viewer {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-editor);
+}
+
+.file-viewer-toolbar {
+  flex: none;
+}
+
+/* Path block of the toolbar: file name, unsaved marker, muted full path. */
+.file-viewer-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 40%;
+  color: var(--fg);
+}
+
+.file-viewer-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+/* Folder of the open file, muted next to its name; it truncates before the toolbar actions. */
+.file-viewer-dir {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-secondary);
+  font-size: 12px;
+}
+
+.file-dirty-dot,
+.tab-dirty-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.file-readonly-badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 9px;
+  border: 1px solid var(--border-control);
+  color: var(--fg-secondary);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+/* Unsaved state of the Save button: an accent ring instead of a second icon color. */
+.file-save {
+  display: inline-flex;
+  border-radius: 4px;
+}
+
+.file-save.dirty {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+/* Editor host: CodeMirror fills it (editorTheme sets height: 100%). */
+.file-viewer-cm {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--bg-editor);
+}
+
+/* Loading / error / binary / oversized notice. */
+.file-viewer-notice {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  text-align: center;
+  color: var(--fg-secondary);
+  background: var(--bg-editor);
+}
+
+.file-viewer-notice-title {
+  color: var(--fg);
+  font-weight: 600;
+  word-break: break-word;
+}
+
+.file-viewer-notice-text {
+  max-width: 620px;
+  word-break: break-word;
+}
+
+.file-viewer-error {
+  color: var(--fg-error);
+}
+
+.file-viewer-notice-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+/* "This file has changed on disk since you opened it." */
+.file-conflict-banner {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  background: var(--bg-banner-warning);
+  color: var(--fg);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.file-conflict-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-conflict-banner .link {
+  flex: none;
+  white-space: nowrap;
+  color: var(--fg-link);
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
+}
+
+.file-conflict-banner .link:hover {
+  text-decoration: underline;
+}
+
+.file-conflict-banner .link:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: 3px;
+}

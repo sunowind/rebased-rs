@@ -28,6 +28,11 @@ export interface LogTabViewProps {
   onNewTab?: (filters: LogFilters) => void;
   /** Opens the blame view for a file; falls back to the scoped `openBlame` when omitted. */
   onOpenBlame?: (root: string, path: string, revision: string) => void;
+  /**
+   * Opens a file in the built-in viewer (`file` tab): `Edit Source (F4)`, the changes-browser
+   * context menu and the diff-preview toolbar use it; the external editor stays available.
+   */
+  onOpenFile?: (root: string, path: string, line?: number) => void;
 }
 
 /** "Go To Hash/Branch/Tag" popup (Ctrl+F). */
@@ -162,7 +167,8 @@ function OperationBanner() {
 }
 
 /** Tab content; needs the LogStoreContext provider above it. */
-function LogTabBody() {
+function LogTabBody({ onOpenFile }: { onOpenFile?: (root: string, path: string, line?: number) => void }) {
+  const openFile = onOpenFile;
   const s = useLogStoreSlice(['settings', 'refs']);
   const [goTo, setGoTo] = useState(false);
   const settings = s.settings;
@@ -219,7 +225,7 @@ function LogTabBody() {
         {settings.showDiffPreview && settings.diffPreviewLocation === 'bottom' ? (
           <Split vertical persistKey="diffPreviewSize" initial={settings.diffPreviewSize} second min={80}>
             <LogTable />
-            <DiffPreview />
+            <DiffPreview onOpenFile={openFile} />
           </Split>
         ) : (
           <LogTable />
@@ -231,7 +237,7 @@ function LogTabBody() {
   const withRight = (
     <Split persistKey="rightWidth" initial={settings.rightWidth} second min={160}>
       {center}
-      <RightPanel />
+      <RightPanel onOpenFile={openFile} />
     </Split>
   );
   // Diff Preview Location: Right puts the preview next to the changes browser.
@@ -239,7 +245,7 @@ function LogTabBody() {
     settings.showDiffPreview && settings.diffPreviewLocation === 'right' ? (
       <Split persistKey="diffPreviewRightWidth" initial={Math.max(320, settings.diffPreviewSize)} second min={200}>
         {withRight}
-        <DiffPreview />
+        <DiffPreview onOpenFile={openFile} />
       </Split>
     ) : (
       withRight
@@ -283,7 +289,7 @@ function LogTabBody() {
 }
 
 /** One Git log tab. Mount any number of instances; each owns its LogStore and `log:<tabId>` scope. */
-export function LogTabView({ tabId, initial, onNewTab, onOpenBlame }: LogTabViewProps) {
+export function LogTabView({ tabId, initial, onNewTab, onOpenBlame, onOpenFile }: LogTabViewProps) {
   const [store] = useState(() => createLogStore(tabId, initial));
 
   // Keep the shell callbacks current without re-creating the store.
@@ -309,7 +315,7 @@ export function LogTabView({ tabId, initial, onNewTab, onOpenBlame }: LogTabView
   return (
     <div id={`log-tab-${tabId}`} class="log-tab" style={{ '--ref-mask': REF_MASK() } as any}>
       <LogStoreContext.Provider value={store}>
-        <LogTabBody />
+        <LogTabBody onOpenFile={onOpenFile} />
       </LogStoreContext.Provider>
     </div>
   );

@@ -30,6 +30,11 @@ export interface CommitSidebarProps {
   onOpenBlame?: (root: string, path: string) => void;
   /** Opens the file history of a file; hides the "Show History" action when omitted. */
   onShowFileHistory?: (root: string, path: string) => void;
+  /**
+   * Opens a file in the built-in viewer (`file` tab). `Jump to Source (F4)` / `Edit Source` and the
+   * "Show Source on Double-Click" setting prefer it; the external editor stays on the context menu.
+   */
+  onOpenFile?: (root: string, path: string, line?: number) => void;
   /** Shows the bottom Git Console; hides the "Show Git Console" options entry when omitted. */
   onShowConsole?: () => void;
   /** Shows the Git Log; hides the "Show Git Log" options entry when omitted. */
@@ -123,6 +128,7 @@ export function CommitSidebar(props: CommitSidebarProps) {
               onSelectCommit={props.onSelectCommit}
               onOpenBlame={props.onOpenBlame}
               onShowFileHistory={props.onShowFileHistory}
+              onOpenFile={props.onOpenFile}
             />
           </div>
           {current === 'shelf' && (
@@ -132,7 +138,7 @@ export function CommitSidebar(props: CommitSidebarProps) {
           )}
           {current === 'stash' && (
             <div class="tab-body">
-              <StashTab rpc={rpc} state={state} />
+              <StashTab rpc={rpc} state={state} onOpenFile={props.onOpenFile} />
             </div>
           )}
         </>

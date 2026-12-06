@@ -17,6 +17,9 @@ import { formatDate } from './table';
 
 const onDate = (ts: number) => formatDate(ts);
 
+/** Opens a file of the log tab in the shell's built-in viewer (`file` tab). */
+type OpenFile = (root: string, path: string, line?: number) => void;
+
 type CNode = TreeNode<{ change?: Change }>;
 
 function statusTip(c: Change) {
@@ -32,7 +35,7 @@ function fileNode(c: Change, flat: boolean): CNode {
   return { key: `f:${c.oldPath ?? ''}>${c.path}`, label: name, text: name, icon: fileIconName(c.path), labelClass: `st-${c.status}`, hint, data: { change: c }, tip: `${c.path}\n${statusTip(c)}` };
 }
 
-function ChangesTree() {
+function ChangesTree({ onOpenFile }: { onOpenFile?: OpenFile }) {
   const s = useLogStoreSlice(['details', 'settings', 'filters', 'selection', 'rows']);
   const d = s.details;
   const grouped = s.settings.changesGroupByDirectory;
@@ -185,7 +188,10 @@ function ChangesTree() {
           return true;
         }
         if (e.key === 'F4') {
-          changeAction(s, 'editSource', ch);
+          // Edit Source (F4) opens the built-in viewer; the host's action stays the fallback.
+          const target = ch.find(c => c.status !== 'D');
+          if (onOpenFile && target) onOpenFile(target.root ?? s.root, target.path);
+          else changeAction(s, 'editSource', ch);
           return true;
         }
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
@@ -193,7 +199,7 @@ function ChangesTree() {
           return true;
         }
       }}
-      onContextMenu={(e, sel) => changesMenu(s, anchorAt(e), selectedChanges(new Set(sel.map(n => n.key))))}
+      onContextMenu={(e, sel) => changesMenu(s, anchorAt(e), selectedChanges(new Set(sel.map(n => n.key))), onOpenFile)}
       emptyText={t('No changes')}
     />
   );
@@ -304,7 +310,7 @@ function CommitInfo({ c, single }: { c: CommitDetails; single: boolean }) {
  * Embedded diff preview: the file selected in the changes tree, rendered by the shared
  * <DiffViewer /> (web/src/diff). The diff itself comes from `log:<tabId>` / `fileDiff`.
  */
-export function DiffPreview() {
+export function DiffPreview({ onOpenFile }: { onOpenFile?: OpenFile } = {}) {
   const s = useLogStoreSlice(['details']);
   const d = s.details;
   const change = s.previewChange ?? d?.changes[0];
@@ -323,12 +329,13 @@ export function DiffPreview() {
       fetchDiff={fetchDiff}
       repoRoot={change.root ?? s.root}
       onOpenWindow={() => s.openDiff(change, revs.left, revs.right)}
+      onOpenFile={onOpenFile}
     />
   );
 }
 
 /** Right panel of the log tab: the changed files tree above, optional details below. */
-export function RightPanel() {
+export function RightPanel({ onOpenFile }: { onOpenFile?: OpenFile } = {}) {
   const s = useLogStoreSlice(['details', 'settings', 'filters']);
   const groupMenu = (): MenuEntry[] => [
     {
@@ -357,7 +364,7 @@ export function RightPanel() {
         <ActionButton icon="general/expandAll" tip={t('Expand All')} onClick={() => s.treeCommand('expand')} />
         <ActionButton icon="general/collapseAll" tip={t('Collapse All')} onClick={() => s.treeCommand('collapse')} />
       </Toolbar>
-      <ChangesTree />
+      <ChangesTree onOpenFile={onOpenFile} />
     </div>
   );
   if (!s.settings.showDetails) return tree;

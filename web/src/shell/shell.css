@@ -340,6 +340,16 @@
   white-space: nowrap;
 }
 
+/* Unsaved-changes marker of a `file` tab (the dirty CodeMirror buffer). */
+.tab-dirty-dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--accent);
+  margin-left: 1px;
+}
+
 .tab-close {
   width: 16px;
   height: 16px;
@@ -1048,7 +1058,43 @@
   cursor: pointer;
 }
 
-/* ---------- Global command palette (Cmd/Ctrl+Shift+P, Cmd/Ctrl+P) ---------- */
+/* ---------- "Unsaved changes" confirmation of a dirty file tab ---------- */
+.shell-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 360px;
+  max-width: min(560px, 90vw);
+  padding: 16px;
+  background: var(--bg-popup);
+  border-radius: 10px;
+}
+
+.shell-confirm-title {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.shell-confirm-message {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-secondary);
+  font-size: 12px;
+}
+
+.shell-confirm-hint {
+  color: var(--fg-secondary);
+}
+
+.shell-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+/* ---------- Global command palette (⌘P Quick Open, ⇧⌘P commands) ---------- */
 .palette-backdrop {
   position: fixed;
   inset: 0;
@@ -1250,6 +1296,38 @@
   font-size: 12px;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+
+/* Quick Open (⌘P) reuses the palette chrome; the rows stack the file name over its folder. */
+.quick-open-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.quick-open-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg);
+}
+
+.quick-open-name mark {
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
+  color: var(--fg);
+  border-radius: 2px;
+}
+
+.quick-open-dir {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-secondary);
+  font-size: 11px;
 }
 
 .palette-empty {

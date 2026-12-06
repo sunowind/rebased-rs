@@ -1103,6 +1103,82 @@ customTerminalCommand: string | null, };
 export type AppState = { repos: Array<RepoSummary>, recentRepos: Array<RecentRepo>, activeRepo: RepoSummary | null, theme: ThemeData, settings: AppSettings, };
 
 /**
+ * How the byte payload of a repository file is served to the webview
+ * (`repo.readFile`).
+ */
+export type RepoFileContentKind = "text" | "binary" | "tooLarge";
+
+/**
+ * Result of `repo.listFiles`: repository-relative paths of the working tree
+ * (tracked + untracked, ignored files excluded, `.git/` always excluded).
+ */
+export type RepoListFilesResult = { 
+/**
+ * realpath-normalized repository root.
+ */
+root: string, 
+/**
+ * Sorted, de-duplicated repository-relative paths.
+ */
+files: Array<string>, };
+
+/**
+ * Result of `repo.readFile` for one blob (working tree or one revision).
+ */
+export type RepoReadFileResult = { 
+/**
+ * realpath-normalized repository root.
+ */
+root: string, 
+/**
+ * Repository-relative path, as requested.
+ */
+path: string, kind: RepoFileContentKind, 
+/**
+ * UTF-8 text; present exactly when `kind` is `text`.
+ */
+content: string | null, 
+/**
+ * Byte size of the blob / file.
+ */
+size: number, 
+/**
+ * Unix milliseconds; `None` for revision snapshots.
+ */
+mtimeMs: number | null, 
+/**
+ * Detected MIME type, `None` when unknown.
+ */
+mime: string | null, 
+/**
+ * True for revision snapshots, binaries, oversized files and read-only
+ * files.
+ */
+readonly: boolean, };
+
+/**
+ * Result of `repo.writeFile` (atomic worktree write).
+ */
+export type RepoWriteFileResult = { 
+/**
+ * realpath-normalized repository root.
+ */
+root: string, 
+/**
+ * Repository-relative path, as requested.
+ */
+path: string, 
+/**
+ * New byte size on disk.
+ */
+size: number, 
+/**
+ * New modification time (Unix milliseconds), for the next optimistic
+ * lock check.
+ */
+mtimeMs: number, };
+
+/**
  * One RPC command (frontend -> backend, see docs/CONTRACTS.md §2.1).
  */
 export type RpcRequest = { 

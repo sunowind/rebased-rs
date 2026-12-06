@@ -1,4 +1,5 @@
-// <CommandPalette /> — the global, keyboard-first command palette (M3.1, `Cmd+Shift+P` / `Cmd+P`).
+// <CommandPalette /> — the global, keyboard-first command palette (M3.1, `⇧⌘P` / `Ctrl+Shift+P`;
+// plain `⌘P` opens the Quick Open file popup instead, see <QuickOpenModal />).
 //
 // The palette is a pure UI layer: the shell builds the <PaletteItem/> list (its own toolbar, menu and
 // shortcut handlers wrapped in `run()` closures), this component owns the query, the mode prefixes

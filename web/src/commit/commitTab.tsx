@@ -62,6 +62,11 @@ export interface CommitTabProps {
   onOpenBlame?: (root: string, path: string) => void;
   /** Opens the file history of a file; hides the "Show History" action when omitted. */
   onShowFileHistory?: (root: string, path: string) => void;
+  /**
+   * Opens a file in the built-in viewer (`file` tab). `Jump to Source (F4)` / `Edit Source` and the
+   * "Show Source on Double-Click" setting use it; the external editor stays on the context menu.
+   */
+  onOpenFile?: (root: string, path: string, line?: number) => void;
   /** Draft commit message restored by <CommitSidebar> from the `ready` result. */
   draft?: string;
   /** Increments focus the commit message editor (shell "Commit" action). */
@@ -70,7 +75,7 @@ export interface CommitTabProps {
   onSelectCommit?: (root: string, hash: string) => void;
 }
 
-export function CommitTab({ rpc, state, onPreviewDiff, onOpenBlame, onShowFileHistory, focusMessageToken, draft, onSelectCommit }: CommitTabProps) {
+export function CommitTab({ rpc, state, onPreviewDiff, onOpenBlame, onShowFileHistory, onOpenFile, focusMessageToken, draft, onSelectCommit }: CommitTabProps) {
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(rpc.persisted<string[]>('expanded', [])));
   const [known, setKnown] = useState<Set<string>>(() => new Set(rpc.persisted<string[]>('knownGroups', [])));
   const [selection, setSelection] = useState<Set<string>>(new Set());
@@ -196,7 +201,17 @@ export function CommitTab({ rpc, state, onPreviewDiff, onOpenBlame, onShowFileHi
     if (files.length === 1 && onPreviewDiff) return onPreviewDiff(files[0]);
     rpc.send('showDiff', { keys: keysOf(files) });
   };
-  const openSource = (files = selectedFiles()) => files.length && rpc.send('openSource', { keys: keysOf(files) });
+  // Jump to Source (F4) / Edit Source prefer the built-in viewer; the host's openSource stays the
+  // fallback for shells that do not embed <FileViewer/>. Deleted files have nothing to show.
+  const openSource = (files = selectedFiles()) => {
+    if (!files.length) return;
+    const target = files.find(f => f.status !== 'D');
+    if (onOpenFile) {
+      if (target) onOpenFile(target.root, target.path);
+      return;
+    }
+    rpc.send('openSource', { keys: keysOf(files) });
+  };
   // Show Diff Preview: the shell's <DiffViewer /> follows the selected file. Waits briefly so that holding an arrow
   // key does not open every file on the way; a refresh that keeps the same file selected does not reopen it.
   const previewKey = settings.showDiffPreview ? diffPreviewKey(selectedNodes()) : undefined;

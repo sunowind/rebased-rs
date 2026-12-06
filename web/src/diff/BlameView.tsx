@@ -38,6 +38,11 @@ export interface BlameViewProps {
    * "Open in Editor at Line N", "Reveal in Finder" and "Open Remote in Browser".
    */
   repoRoot?: string;
+  /**
+   * Opens the file in the shell's built-in viewer at the clicked line. The external editor entries
+   * of the row menu stay available as the second option.
+   */
+  onOpenFile?: (root: string, path: string, line?: number) => void;
 }
 
 type ColorMode = 'order' | 'author' | 'hide';
@@ -67,7 +72,7 @@ function CodeText({ s, segs }: { s: string; segs?: SyntaxSegment[] }) {
   return <>{out}</>;
 }
 
-export function BlameView({ path, lines, content, onSelectCommit, repoRoot }: BlameViewProps) {
+export function BlameView({ path, lines, content, onSelectCommit, repoRoot, onOpenFile }: BlameViewProps) {
   const dark = useDark();
   const [colors, setColors] = useState<ColorMode>(() => persisted<ColorMode>('diff.blameColors', 'order'));
   const [segs, setSegs] = useState<SyntaxSegment[][] | null>(null);
@@ -118,8 +123,14 @@ export function BlameView({ path, lines, content, onSelectCommit, repoRoot }: Bl
     if (!repoRoot) return;
     e.preventDefault();
     const zero = ZERO_HASH.test(l.hash);
+    const line = l.line + 1;
     showMenu(
-      externalToolEntries({ root: repoRoot, path, line: l.line + 1, hash: zero ? undefined : l.hash }, { remote: !zero }),
+      [
+        // Annotate → the built-in viewer, positioned on the clicked line.
+        ...(onOpenFile ? [{ label: t('Edit Source'), icon: 'general/edit', action: () => onOpenFile(repoRoot, path, line) }] : []),
+        { separator: true },
+        ...externalToolEntries({ root: repoRoot, path, line, hash: zero ? undefined : l.hash }, { remote: !zero }),
+      ],
       anchorAt(e),
     );
   };
@@ -182,6 +193,7 @@ export function BlameView({ path, lines, content, onSelectCommit, repoRoot }: Bl
           <span>{path}</span>
         </span>
         <Spacer />
+        {repoRoot && onOpenFile && <ActionButton icon="general/edit" tip={t('Edit Source')} onClick={() => onOpenFile(repoRoot, path)} />}
         <ActionButton
           icon="general/settings"
           tip={t('View Options…')}

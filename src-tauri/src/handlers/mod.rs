@@ -14,6 +14,7 @@ pub mod diff;
 pub mod log;
 pub mod merge;
 pub mod ops;
+pub mod repo;
 
 #[cfg(test)]
 pub mod test_support;
@@ -178,6 +179,30 @@ pub(crate) fn validate_repo_relative_path(
     repo_root: &str,
     rel_path: &str,
 ) -> Result<PathBuf, RpcError> {
+    resolve_repo_relative_path(repo_root, rel_path).map(|resolved| resolved.absolute)
+}
+
+/// Result of [`resolve_repo_relative_path`]: the requested absolute path, the
+/// canonical repository root and the path with every symlink expanded.
+#[derive(Debug, Clone)]
+pub(crate) struct ResolvedRepoPath {
+    /// `repo_root.join(rel_path)` (the path as requested, symlinks not
+    /// followed).
+    pub absolute: PathBuf,
+    /// Canonicalized `repo_root`.
+    pub root_canonical: PathBuf,
+    /// `absolute` after expanding every symlink component (the deepest
+    /// reachable path; it may not exist yet, e.g. `.git/hooks/new-hook`).
+    pub walked: PathBuf,
+}
+
+/// [`validate_repo_relative_path`] plus the walked path: the `.git/` guard of
+/// the `repo.*` methods needs the expanded path even when the leaf does not
+/// exist yet (`canonicalize()` alone cannot see through a dangling link).
+pub(crate) fn resolve_repo_relative_path(
+    repo_root: &str,
+    rel_path: &str,
+) -> Result<ResolvedRepoPath, RpcError> {
     let trimmed = rel_path.trim();
     if trimmed.is_empty() {
         return Err(invalid("a repository-relative path is required"));
@@ -306,6 +331,93 @@ pub(crate) fn validate_repo_relative_path(
         return Err(invalid(format!(
             "the path leaves the repository: {rel_path}"
         )));
+    }
+    Ok(ResolvedRepoPath {
+        absolute,
+        root_canonical,
+        walked: current,
+    })
+}
+
+/// True when one component of `path` is the git metadata directory (matched
+/// case-insensitively: macOS file systems are case-insensitive, so `.GIT/config`
+/// must be rejected as well).
+fn has_git_metadata_component(path: &Path) -> bool {
+    path.components().any(|component| match component {
+        Component::Normal(segment) => segment
+            .to_str()
+            .map(|s| s.eq_ignore_ascii_case(".git"))
+            .unwrap_or(false),
+        _ => false,
+    })
+}
+
+/// Like [`has_git_metadata_component`] for a plain repository-relative string
+/// (`"/"`-separated, as reported by git).
+fn has_git_metadata_segment(rel_path: &str) -> bool {
+    rel_path
+        .split('/')
+        .any(|segment| segment.eq_ignore_ascii_case(".git"))
+}
+
+/// [`validate_repo_relative_path`] plus the `.git/` guard used by every
+/// `repo.*` file method: neither the requested path nor any symlink target may
+/// reach the git metadata directory (`.git/config`, `.git/HEAD`, ...), which
+/// would otherwise expose credentials (remote URLs) or corrupt the repository
+/// (`.git/hooks/post-checkout`).
+///
+/// The guard is evaluated on three views of the request, so it never depends on
+/// the leaf existing: the requested path (lexical), the symlink-expanded
+/// [`ResolvedRepoPath::walked`] path and the deepest existing ancestor of the
+/// joined path.
+pub(crate) fn validate_repo_content_path(
+    repo_root: &str,
+    rel_path: &str,
+) -> Result<PathBuf, RpcError> {
+    let resolved = resolve_repo_relative_path(repo_root, rel_path)?;
+    let ResolvedRepoPath {
+        absolute,
+        root_canonical,
+        walked,
+    } = resolved;
+    let forbidden = || {
+        invalid(format!(
+            "accessing .git metadata is forbidden: {rel_path}"
+        ))
+    };
+    // 1. The requested path itself (lexical, before any symlink walk so the
+    //    rejection never depends on the target existing).
+    if has_git_metadata_segment(rel_path) || has_git_metadata_component(Path::new(rel_path)) {
+        return Err(forbidden());
+    }
+    // 2. The symlink-expanded path: catches in-repo links into `.git/` even
+    //    when the link target does not exist yet (dangling `.git/hooks/x`).
+    if has_git_metadata_component(walked.strip_prefix(&root_canonical).unwrap_or(&walked)) {
+        return Err(forbidden());
+    }
+    // 3. The deepest existing ancestor of the joined path (`git-dir-link/hooks`
+    //    canonicalizes into `.git/hooks`).
+    if let Some(ancestor) = canonical_ancestor(&absolute) {
+        if has_git_metadata_component(
+            ancestor.strip_prefix(&root_canonical).unwrap_or(&ancestor),
+        ) {
+            return Err(forbidden());
+        }
+    }
+    // 4. An existing target: its canonical form must stay inside the
+    //    repository and outside `.git/`.
+    if let Ok(canonical) = absolute.canonicalize() {
+        if !canonical.starts_with(&root_canonical) {
+            return Err(invalid(format!(
+                "the path leaves the repository: {rel_path}"
+            )));
+        }
+        let relative_canonical = canonical
+            .strip_prefix(&root_canonical)
+            .unwrap_or(&canonical);
+        if has_git_metadata_component(relative_canonical) {
+            return Err(forbidden());
+        }
     }
     Ok(absolute)
 }
@@ -697,6 +809,99 @@ mod tests {
         std::os::unix::fs::symlink(&dir, &alias_root).unwrap();
         let alias_root_str = alias_root.to_string_lossy().into_owned();
         assert!(validate_repo_relative_path(&alias_root_str, "dangling-inside").is_ok());
+    }
+
+    #[test]
+    fn repo_content_paths_refuse_git_metadata() {
+        let dir = test_support::temp_dir("content-paths");
+        // A real `.git` directory so nothing here depends on git itself.
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        std::fs::write(dir.join(".git/config"), "[remote]\n").unwrap();
+        std::fs::write(dir.join("a.txt"), "hello\n").unwrap();
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+
+        // The happy path stays unchanged.
+        assert_eq!(
+            validate_repo_content_path(&root, "a.txt").unwrap(),
+            Path::new(&root).join("a.txt")
+        );
+
+        for bad in [
+            ".git/config",
+            ".GIT/HEAD",
+            "./.git/config",
+            ".git",
+            "src/.Git/config",
+            "../outside",
+            "sub/../../outside",
+            "/etc/passwd",
+            "",
+        ] {
+            let error = validate_repo_content_path(&root, bad).unwrap_err();
+            assert_eq!(error.code, "invalid", "path {bad:?}");
+            if bad.to_ascii_lowercase().contains(".git") {
+                assert!(
+                    error.message.contains(".git metadata"),
+                    "path {bad:?} → {}",
+                    error.message
+                );
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repo_content_paths_follow_symlinks_before_allowing_them() {
+        let dir = test_support::temp_dir("content-symlink");
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        std::fs::write(dir.join(".git/config"), "[remote \"origin\"]\n").unwrap();
+        std::fs::write(dir.join("a.txt"), "hello\n").unwrap();
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+
+        // Absolute and relative in-repo links into `.git/` are refused...
+        std::os::unix::fs::symlink(dir.join(".git/config"), dir.join("leak-abs")).unwrap();
+        std::os::unix::fs::symlink(".git/config", dir.join("leak-rel")).unwrap();
+        std::os::unix::fs::symlink(dir.join(".git"), dir.join("git-dir-link")).unwrap();
+        for bad in ["leak-abs", "leak-rel", "git-dir-link", "git-dir-link/config"] {
+            let error = validate_repo_content_path(&root, bad).unwrap_err();
+            assert_eq!(error.code, "invalid", "path {bad:?}");
+            assert!(
+                error.message.contains(".git metadata"),
+                "path {bad:?} → {}",
+                error.message
+            );
+        }
+
+        // ... including paths whose leaf does not exist yet: `canonicalize()`
+        // alone fails there, the symlink walk must still catch the target.
+        std::fs::create_dir_all(dir.join(".git/hooks")).unwrap();
+        std::os::unix::fs::symlink(".git/hooks/post-checkout", dir.join("evil")).unwrap();
+        for bad in [
+            "evil",
+            "git-dir-link/hooks/new-hook",
+            "git-dir-link/hooks",
+            "evil/hooks",
+        ] {
+            let error = validate_repo_content_path(&root, bad).unwrap_err();
+            assert_eq!(error.code, "invalid", "path {bad:?}");
+            assert!(
+                error.message.contains(".git metadata"),
+                "path {bad:?} → {}",
+                error.message
+            );
+        }
+        // Nothing was created by the checks themselves.
+        assert!(!dir.join(".git/hooks/post-checkout").exists());
+        assert!(!dir.join(".git/hooks/new-hook").exists());
+
+        // ... while links to ordinary repository files still work.
+        std::os::unix::fs::symlink("a.txt", dir.join("ok-rel")).unwrap();
+        assert!(validate_repo_content_path(&root, "ok-rel").is_ok());
+
+        // A link leaving the repository is still rejected by the base check.
+        std::os::unix::fs::symlink("/etc", dir.join("outside")).unwrap();
+        let error = validate_repo_content_path(&root, "outside/passwd").unwrap_err();
+        assert_eq!(error.code, "invalid");
     }
 
     #[test]
