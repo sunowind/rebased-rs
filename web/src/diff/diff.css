@@ -1,17 +1,38 @@
 /* Diff & blame views (SimpleDiffViewer / UnifiedDiffViewer / Annotate colors), migrated from
-   vendor `src/webview/log/diffView.css` (Apache-2.0) onto the base.css palette. */
+   vendor `src/webview/log/diffView.css` (Apache-2.0) onto the base.css palette.
+   Row heights below are mirrored by web/src/diff/virtual.ts (ROW_H / GAP_H) for the windowed
+   rendering, and the `--syn-*` colors are published by cmTheme.ts#syncSyntaxVars().
+   `--diff-active-line` and the `--diff-*` status colors stay owned by base.css. */
 
 body.ij-dark {
   --diff-inserted: #294436;
   --diff-deleted-bg: #484a4a;
   --diff-modified: #385570;
-  --diff-active-line: #313234;
+  --diff-current-line: #2f3f5c;
+  --diff-inner: #4a6f96;
+  /* Comments / docs must stay readable on the changed-line backgrounds (>= 4.5:1). */
+  --diff-comment-on-change: #a8adb6;
+  --blame-age-rgb: 87 150 92;
+  --blame-age-max: 0.32;
+  --blame-age-min: 0.02;
 }
+
 body.ij-light {
   --diff-inserted: #bee6be;
   --diff-deleted-bg: #d6d6d6;
   --diff-modified: #cad9fa;
-  --diff-active-line: #f2f3f5;
+  --diff-current-line: #dbe6ff;
+  --diff-inner: #a8c3f0;
+  --diff-comment-on-change: #5f5f5f;
+  --blame-age-rgb: 32 138 60;
+  --blame-age-max: 0.224;
+  --blame-age-min: 0.014;
+}
+
+body {
+  /* One code font for the diff / blame rows and the Merge editors (cmTheme.ts editorTheme). */
+  --code-size: 12px;
+  --code-line-height: 18px;
 }
 
 .diff-window {
@@ -40,9 +61,18 @@ body.ij-light {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  flex: 0 1 auto;
+  max-width: 45vw;
+  min-width: 0;
   overflow: hidden;
   white-space: nowrap;
+}
+
+/* The label itself must be the ellipsized box; the icon stays at its natural width. */
+.diff-title > span {
+  overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
   min-width: 0;
 }
 
@@ -56,11 +86,17 @@ body.ij-light {
 }
 
 .diff-body {
+  --diff-row-height: 18px; /* ROW_H in virtual.ts */
+  --diff-gap-height: 22px; /* GAP_H in virtual.ts */
+  --diff-ln: 60px;
+  --diff-sign: 18px;
+  --diff-ln-font: 11.5px;
+
   flex: 1;
   min-height: 0;
   overflow: auto;
-  font-size: 12.5px;
-  line-height: 19px;
+  font-size: var(--code-size);
+  line-height: var(--code-line-height);
   outline: none;
   user-select: text;
   position: relative;
@@ -75,29 +111,76 @@ body.ij-light {
   color: var(--fg-secondary);
 }
 
+/* Windowing (virtual.ts): only the visible rows are mounted, two paddings stand in for the rest.
+   Without soft wrap the canvas is as wide as the longest line, which is what makes the body
+   scroll horizontally instead of clipping long code lines. */
+.diff-canvas,
+.blame-canvas {
+  min-width: 100%;
+}
+
+.diff-body:not(.wrap) .diff-canvas {
+  width: max(100%, calc(2 * var(--diff-ln) + 2 * var(--diff-code-ch, 0ch) + 2px));
+}
+
+.diff-body.unified:not(.wrap) .diff-canvas {
+  width: max(100%, calc(2 * var(--diff-ln) + var(--diff-sign) + var(--diff-code-ch, 0ch) + 2px));
+}
+
+.diff-body:not(.wrap) .blame-canvas {
+  width: max(100%, calc(var(--blame-gutter, 40ch) + var(--diff-ln) + var(--diff-code-ch, 0ch) + 2px));
+}
+
 .diff-row {
   display: grid;
-  grid-template-columns: 44px minmax(0, 1fr) 44px minmax(0, 1fr);
-  min-height: 19px;
+  grid-template-columns: var(--diff-ln) minmax(0, 1fr) var(--diff-ln) minmax(0, 1fr);
+  min-height: var(--diff-row-height);
+  width: 100%;
 }
 
 .diff-row.unified {
-  grid-template-columns: 44px 44px minmax(0, 1fr);
+  grid-template-columns: var(--diff-ln) var(--diff-ln) var(--diff-sign) minmax(0, 1fr);
 }
 
 .diff-row .ln {
   color: var(--fg-secondary);
   text-align: right;
-  padding-right: 8px;
+  padding-right: 6px;
   background: var(--bg-editor);
   user-select: none;
+  font-size: var(--diff-ln-font);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.diff-row .sign {
+  color: var(--fg-secondary);
+  text-align: center;
+  user-select: none;
+  font-weight: 600;
+}
+
+.diff-row.inserted .sign {
+  color: var(--diff-added, var(--status-added));
+}
+
+.diff-row.deleted .sign {
+  color: var(--diff-deleted, var(--status-deleted));
 }
 
 .diff-row .code {
   white-space: pre;
-  overflow: hidden;
   padding-left: 6px;
   tab-size: 4;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Soft wrap toggle: no horizontal scrolling, the row heights then vary (virtualization is off). */
+.diff-body.wrap .diff-row .code,
+.diff-body.wrap .blame-row .code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .diff-body.side .diff-row .code.left {
@@ -118,8 +201,15 @@ body.ij-light {
 
 .diff-row .code .inner,
 .blame-row .code .inner {
-  background: var(--diff-modified);
+  background: var(--diff-inner, var(--diff-modified));
   border-radius: 2px;
+}
+
+/* Deleted / inserted / modified rows shift the cell background (see below), so the dimmed comment
+   color of the plain editor would drop below AA there. The unified DTO has no conflict kind
+   (`DiffLineKind` is ' ' / '-' / '+'); conflict coloring stays in the Merge view. */
+.diff-row:is(.deleted, .modified, .inserted) :is(.syn-com, .syn-doc) {
+  color: var(--diff-comment-on-change);
 }
 
 .diff-row .code.filler {
@@ -134,11 +224,23 @@ body.ij-light {
   background-color: color-mix(in srgb, var(--diff-deleted-bg) 30%, transparent);
 }
 
+/* Next / Previous Difference (F7): the whole hunk is highlighted, IntelliJ-style. */
+.diff-row.current .ln {
+  background: var(--diff-current-line);
+  color: var(--fg-strong);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.diff-row.current .code {
+  background: color-mix(in srgb, var(--diff-current-line) 45%, transparent);
+}
+
 .diff-gap {
-  height: 22px;
+  height: var(--diff-gap-height);
   display: flex;
   align-items: center;
-  justify-content: center;
+  /* Left-aligned: with horizontally scrolled long lines a centered label would sit far off-screen. */
+  padding-left: 12px;
   color: var(--fg-secondary);
   background: var(--bg);
   border-top: 1px solid var(--border-subtle);
@@ -153,40 +255,94 @@ body.ij-light {
   color: var(--fg-link);
 }
 
+/* ---------------------------------------------------------------- Syntax classes (cmTheme.ts)
+
+   Colors come from the `--syn-*` custom properties published by syncSyntaxVars(); the classes
+   themselves only carry the theme-independent font styles, so an appearance switch repaints
+   instantly without re-highlighting any line. */
+
+.syn-kw { color: var(--syn-kw, #cf8e6d); }
+.syn-str { color: var(--syn-str, #6aab73); }
+.syn-num { color: var(--syn-num, #2aacb8); }
+.syn-com { color: var(--syn-com, #7a7e85); font-style: italic; }
+.syn-doc { color: var(--syn-doc, #5f826b); font-style: italic; }
+.syn-fn { color: var(--syn-fn, #56a8f5); }
+.syn-type { color: var(--syn-type, #bcbec4); }
+.syn-prop { color: var(--syn-prop, #c77dbb); }
+.syn-const { color: var(--syn-const, #c77dbb); }
+.syn-meta { color: var(--syn-meta, #b3ae60); }
+.syn-tag { color: var(--syn-tag, #d5b778); }
+.syn-attr { color: var(--syn-attr, #bababa); }
+.syn-heading { color: var(--syn-heading, #cf8e6d); font-weight: 600; }
+.syn-link { color: var(--syn-link, #6aab73); text-decoration: underline; }
+.syn-invalid { color: var(--syn-invalid, #f75464); }
+
 /* ---------------------------------------------------------------- Blame (Annotate) */
 
 .blame-row {
   display: grid;
-  grid-template-columns: var(--blame-gutter, 40ch) 56px minmax(0, 1fr);
-  min-height: 19px;
+  grid-template-columns: var(--blame-gutter, 40ch) var(--diff-ln) minmax(0, 1fr);
+  min-height: var(--diff-row-height);
+  width: 100%;
 }
 
+/* Only the annotation cell is clickable (it opens the commit); the code stays freely selectable. */
 .blame-row .annotate {
-  padding-left: 8px;
+  appearance: none;
+  border: none;
+  margin: 0;
+  padding: 0 4px 0 8px;
+  font: inherit;
+  font-size: var(--diff-ln-font);
+  text-align: left;
   white-space: pre;
   overflow: hidden;
+  background: transparent;
   color: var(--fg-secondary);
   user-select: none;
 }
 
-.blame-row.linked .annotate {
+.blame-row .annotate.linked {
   cursor: pointer;
 }
 
-.blame-row.linked:hover .annotate {
+.blame-row .annotate.linked:hover {
   color: var(--fg-link);
 }
+
+/* Commit age gradient: `--blame-age-*` tokens keep the foreground at --fg on every bucket. */
+.blame-row .annotate:is(.age-0, .age-1, .age-2, .age-3, .age-4, .age-5, .age-6, .age-7) {
+  background: rgb(var(--blame-age-rgb) / calc(var(--blame-age-max) - var(--age, 0) * (var(--blame-age-max) - var(--blame-age-min)) / 7));
+  color: var(--fg);
+}
+
+.blame-row .annotate.age-1 { --age: 1; }
+.blame-row .annotate.age-2 { --age: 2; }
+.blame-row .annotate.age-3 { --age: 3; }
+.blame-row .annotate.age-4 { --age: 4; }
+.blame-row .annotate.age-5 { --age: 5; }
+.blame-row .annotate.age-6 { --age: 6; }
+.blame-row .annotate.age-7 { --age: 7; }
 
 .blame-row .ln {
   color: var(--fg-secondary);
   text-align: right;
-  padding-right: 8px;
+  padding-right: 6px;
   user-select: none;
+  font-size: var(--diff-ln-font);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
 }
 
 .blame-row .code {
   white-space: pre;
-  overflow: hidden;
   padding-left: 6px;
   tab-size: 4;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Uncommitted lines ("Not Committed Yet") read as the conflict accent, IntelliJ's annotate hint. */
+.blame-row.uncommitted .ln {
+  color: var(--status-conflict);
 }

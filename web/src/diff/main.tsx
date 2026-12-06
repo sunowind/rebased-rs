@@ -1,23 +1,29 @@
 // Entry point of the standalone diff / blame window (diff.html, Wave 2 P1-E). The host opens
-// this window with URL parameters (`mode=diff|blame`, `repoRoot`, `path`, and either
-// `before`+`after` for diffs or `revision` for blame) and the view talks to the host over the
-// RPC bridge (`diff.getDiff` / `blame.blameFile`, docs/CONTRACTS.md §7).
+// this window with URL parameters (`mode=diff|blame`, `repoRoot`, `path`, `oldPath` for renames,
+// and either `before`+`after` for diffs or `revision` for blame) and the view talks to the host
+// over the RPC bridge (`diff.getDiff` / `blame.blameFile`, docs/CONTRACTS.md §7).
+//
+// Window-level shortcuts: `F7` / `Shift+F7` navigate the diff hunks (forwarded to the viewer as
+// a `HUNK_NAV_EVENT`) and `Escape` closes the window while no popup owns the key.
 
 import { useCallback, useEffect, useState } from 'preact/hooks';
 import { render } from 'preact';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import '../lib/base.css';
 import './diff.css';
 import type { AppState, BlameLine, FileDiffResult } from '../types/generated';
 import { call, inTauriShell, on } from '../lib/rpc';
 import { applyTheme } from '../lib/theme';
 import { t } from '../lib/l10n';
-import { DiffViewer } from './DiffViewer';
+import { DiffViewer, HUNK_NAV_EVENT, type HunkNav } from './DiffViewer';
 import { BlameView } from './BlameView';
 
 interface WindowParams {
   mode: 'diff' | 'blame';
   repoRoot: string;
   path: string;
+  /** Source path of renames / copies; the viewer shows `old → new`. */
+  oldPath?: string;
   before?: string;
   after?: string;
   revision?: string;
@@ -34,22 +40,23 @@ function readParams(): { params?: WindowParams; missing: string[] } {
   const before = q.get('before') ?? undefined;
   const after = q.get('after') ?? undefined;
   const revision = q.get('revision') ?? undefined;
+  const oldPath = q.get('oldPath') ?? undefined;
   if (mode === 'diff' && missing.length === 0 && (!before || !after)) {
     // A diff needs both sides; degrade to a hint instead of a broken viewer.
     if (!before) missing.push('before');
     if (!after) missing.push('after');
   }
   if (missing.length) return { missing };
-  return { params: { mode, repoRoot: repoRoot!, path: path!, before, after, revision }, missing: [] };
+  return { params: { mode, repoRoot: repoRoot!, path: path!, oldPath, before, after, revision }, missing: [] };
 }
 
 /** Diff window: `diff.getDiff` with the context the viewer asks for (3 collapsed / huge expanded). */
-function DiffWindow({ repoRoot, path, before, after }: { repoRoot: string; path: string; before: string; after: string }) {
+function DiffWindow({ repoRoot, path, oldPath, before, after }: { repoRoot: string; path: string; oldPath?: string; before: string; after: string }) {
   const fetchDiff = useCallback(
     (context: number) => call<FileDiffResult>('getDiff', { repoRoot, path, before, after, context }, 'diff'),
     [repoRoot, path, before, after],
   );
-  return <DiffViewer path={path} fetchDiff={fetchDiff} />;
+  return <DiffViewer path={path} oldPath={oldPath} fetchDiff={fetchDiff} />;
 }
 
 /** Blame window: `blame.blameFile` for the annotation, `blame.fileContent` for the code lines. */
@@ -94,6 +101,25 @@ function App() {
     if (params) document.title = `${params.path} — Rebased`;
   }, [params?.path]);
 
+  // Window-level keys of the standalone window (the embedded previews keep their own shortcuts).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'F7' && !e.altKey && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent<HunkNav>(HUNK_NAV_EVENT, { detail: e.shiftKey ? 'previous' : 'next' }));
+        return;
+      }
+      if (e.key !== 'Escape') return;
+      // An open popup (toolbar menu, completion) consumes Escape itself.
+      if (document.querySelector('.popup')) return;
+      if (!inTauriShell) return;
+      e.preventDefault();
+      void getCurrentWindow().close().catch(() => undefined);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   if (!inTauriShell) return <div class="diff-empty">{t('Browser preview: the desktop backend is not connected. Run the Rebased desktop app for full functionality.')}</div>;
   if (!params) return <div class="diff-empty">{t('Missing URL parameters: {0}', missing.join(', '))}</div>;
 
@@ -102,7 +128,7 @@ function App() {
       {params.mode === 'blame' ? (
         <BlameWindow repoRoot={params.repoRoot} path={params.path} revision={params.revision} />
       ) : (
-        <DiffWindow repoRoot={params.repoRoot} path={params.path} before={params.before!} after={params.after!} />
+        <DiffWindow repoRoot={params.repoRoot} path={params.path} oldPath={params.oldPath} before={params.before!} after={params.after!} />
       )}
     </div>
   );
