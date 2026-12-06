@@ -1,0 +1,708 @@
+//! The shelf: IntelliJ's ShelveChangesManager — port of
+//! `src/features/commit/shelf.ts`.
+//!
+//! Every shelved changelist is a binary patch (`<dir>/<id>.patch`) plus
+//! metadata in `<dir>/shelf.json`. Unversioned files are included (their
+//! blobs are recorded). The storage directory is injectable (production:
+//! app data dir; tests: a temp dir).
+
+use std::path::PathBuf;
+
+use rebased_types::{Change, ChangeStatus, ShelfFileInfo, ShelfInfo};
+use serde::{Deserialize, Serialize};
+
+use crate::commit::git_ops::{delete_paths, rollback_changes};
+use crate::commit::patch::{
+    apply_patch, create_patch_from_changes, split_patch, CreatePatchOptions, PatchFile,
+};
+use crate::commit::{new_id, unix_now_secs};
+use crate::error::CoreError;
+use crate::exec::GitExecutor;
+use crate::repo::Repository;
+
+/// Metadata record persisted in `shelf.json` (camelCase, mirrors the
+/// reference `StoredShelf`).
+/// A shelved changelist as stored in `shelf.json` (fields are
+/// module-private; the type is public because [`Shelf::get`] exposes it).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredShelf {
+    id: String,
+    root: String,
+    name: String,
+    date: i64,
+    files: Vec<PatchFile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    deleted: Option<bool>,
+}
+
+/// The shelf storage: `<dir>/{id}.patch` + `shelf.json`.
+pub struct Shelf {
+    dir: PathBuf,
+    items: Vec<StoredShelf>,
+}
+
+impl Shelf {
+    /// Opens (creating if needed) the shelf directory and loads
+    /// `shelf.json` (missing / corrupt → empty shelf).
+    pub fn new(dir: PathBuf) -> Result<Shelf, CoreError> {
+        std::fs::create_dir_all(&dir)?;
+        let items = std::fs::read_to_string(dir.join("shelf.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+        Ok(Shelf { dir, items })
+    }
+
+    fn save(&self) -> Result<(), CoreError> {
+        let text = serde_json::to_string_pretty(&self.items)
+            .map_err(|e| CoreError::Other(format!("shelf not serializable: {e}")))?;
+        std::fs::write(self.dir.join("shelf.json"), text)?;
+        Ok(())
+    }
+
+    fn patch_path(&self, id: &str) -> PathBuf {
+        self.dir.join(format!("{id}.patch"))
+    }
+
+    /// The stored patch text of a shelf (empty when the file is gone).
+    pub fn read_patch(&self, id: &str) -> String {
+        std::fs::read_to_string(self.patch_path(id)).unwrap_or_default()
+    }
+
+    /// The shelves, newest first, mapped onto the wire `ShelfInfo` DTOs.
+    pub fn list(&self) -> Vec<ShelfInfo> {
+        let mut items = self.items.clone();
+        items.sort_by(|a, b| b.date.cmp(&a.date));
+        items
+            .into_iter()
+            .map(|s| ShelfInfo {
+                id: s.id,
+                root: s.root.clone(),
+                name: s.name,
+                date: s.date,
+                deleted: s.deleted,
+                files: s
+                    .files
+                    .into_iter()
+                    .map(|f| ShelfFileInfo {
+                        root: s.root.clone(),
+                        path: f.path,
+                        old_path: f.old_path,
+                        status: f.status,
+                        index: None,
+                        work_tree: None,
+                        additions: None,
+                        deletions: None,
+                        binary: f.binary,
+                        old_blob: f.old_blob,
+                        new_blob: f.new_blob,
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
+    /// A shelf by id.
+    pub fn get(&self, id: &str) -> Option<&StoredShelf> {
+        self.items.iter().find(|s| s.id == id)
+    }
+
+    /// The root of a shelf (for finding its repository).
+    pub fn root_of(&self, id: &str) -> Option<&str> {
+        self.get(id).map(|s| s.root.as_str())
+    }
+
+    /// Saves changes to the shelf; when `rollback`, reverts them in the
+    /// work tree (Shelve Changes). Unversioned files are deleted from disk
+    /// when rolling back, like the reference.
+    pub async fn shelve(
+        &mut self,
+        exec: &GitExecutor,
+        repo: &Repository,
+        changes: &[Change],
+        name: &str,
+        rollback: bool,
+    ) -> Result<ShelfInfo, CoreError> {
+        let result =
+            create_patch_from_changes(exec, repo, changes, &CreatePatchOptions::default())
+                .await?;
+        if result.files.is_empty() {
+            return Err(CoreError::Invalid(
+                "The selected changes affect only directories and no files, so they cannot be shelved"
+                    .into(),
+            ));
+        }
+        let id = new_id("shelf");
+        std::fs::write(self.patch_path(&id), &result.patch)?;
+        let item = StoredShelf {
+            id: id.clone(),
+            root: repo.root().to_string_lossy().into_owned(),
+            name: {
+                let trimmed = name.trim();
+                if trimmed.is_empty() {
+                    "Shelved changes".to_string()
+                } else {
+                    trimmed.to_string()
+                }
+            },
+            date: unix_now_secs(),
+            files: result.files,
+            deleted: None,
+        };
+        self.items.push(item);
+        self.save()?;
+        if rollback {
+            rollback_changes(exec, repo, changes, true).await?;
+            let unversioned: Vec<String> = changes
+                .iter()
+                .filter(|c| c.status == ChangeStatus::Unversioned)
+                .map(|c| c.path.clone())
+                .collect();
+            delete_paths(repo, &unversioned);
+        }
+        Ok(self.list().into_iter().find(|s| s.id == id).expect("just added"))
+    }
+
+    /// Applies shelved files to the work tree. `paths` limits the files
+    /// (the whole shelf otherwise). Applied files are removed from the
+    /// shelf when `remove_applied`; an emptied shelf goes to Recently
+    /// Deleted. Returns whether applying ended with conflicts.
+    pub async fn unshelve(
+        &mut self,
+        exec: &GitExecutor,
+        repo: &Repository,
+        id: &str,
+        paths: Option<&[String]>,
+        remove_applied: bool,
+    ) -> Result<bool, CoreError> {
+        let Some(idx) = self.items.iter().position(|s| s.id == id) else {
+            return Err(CoreError::NotFound(format!(
+                "Shelved changeList {id} not found"
+            )));
+        };
+        let sections = split_patch(&self.read_patch(id));
+        let files: Vec<PatchFile> = self.items[idx]
+            .files
+            .iter()
+            .filter(|f| paths.is_none_or(|ps| ps.contains(&f.path)))
+            .cloned()
+            .collect();
+        let patch = files
+            .iter()
+            .map(|f| sections.iter().find(|(k, _)| k == &f.path).map(|(_, s)| s.as_str()).unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join("");
+        let conflicts = apply_patch(exec, repo, &patch, &files).await?;
+        if remove_applied {
+            if files.len() == self.items[idx].files.len() {
+                // The whole shelf was applied.
+                self.items[idx].deleted = Some(true);
+            } else {
+                // Applied files move to a new entry in Recently Deleted,
+                // the rest stays.
+                let applied_id = format!("{id}-a{}", unix_now_secs());
+                std::fs::write(self.patch_path(&applied_id), &patch)?;
+                let (root, name, date) = {
+                    let item = &self.items[idx];
+                    (item.root.clone(), item.name.clone(), item.date)
+                };
+                self.items.push(StoredShelf {
+                    id: applied_id,
+                    root,
+                    name,
+                    date,
+                    files: files.clone(),
+                    deleted: Some(true),
+                });
+                let remaining: Vec<PatchFile> = self.items[idx]
+                    .files
+                    .iter()
+                    .filter(|f| !files.contains(f))
+                    .cloned()
+                    .collect();
+                let remaining_patch = remaining
+                    .iter()
+                    .map(|f| {
+                        sections
+                            .iter()
+                            .find(|(k, _)| k == &f.path)
+                            .map(|(_, s)| s.as_str())
+                            .unwrap_or("")
+                    })
+                    .collect::<Vec<_>>()
+                    .join("");
+                std::fs::write(self.patch_path(id), remaining_patch)?;
+                self.items[idx].files = remaining;
+            }
+        }
+        self.save()?;
+        Ok(conflicts)
+    }
+
+    /// Renames a shelved changelist.
+    pub fn rename(&mut self, id: &str, name: &str) -> Result<(), CoreError> {
+        if let Some(item) = self.items.iter_mut().find(|s| s.id == id) {
+            item.name = name.to_string();
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    /// Delete moves to Recently Deleted; deleting an already deleted
+    /// shelf (or `permanently`) removes it for good.
+    pub fn delete(&mut self, ids: &[String], permanently: bool) -> Result<(), CoreError> {
+        for id in ids {
+            let Some(idx) = self.items.iter().position(|s| &s.id == id) else {
+                continue;
+            };
+            if self.items[idx].deleted == Some(true) || permanently {
+                self.items.remove(idx);
+                let _ = std::fs::remove_file(self.patch_path(id));
+            } else {
+                self.items[idx].deleted = Some(true);
+            }
+        }
+        self.save()
+    }
+
+    /// Removes files from a shelved changelist; an emptied shelf goes to
+    /// Recently Deleted.
+    pub fn delete_files(&mut self, id: &str, paths: &[String]) -> Result<(), CoreError> {
+        let Some(idx) = self.items.iter().position(|s| s.id == id) else {
+            return Ok(());
+        };
+        let sections = split_patch(&self.read_patch(id));
+        self.items[idx]
+            .files
+            .retain(|f| !paths.contains(&f.path));
+        if self.items[idx].files.is_empty() {
+            return self.delete(&[id.to_string()], false);
+        }
+        let remaining: Vec<String> = self.items[idx]
+            .files
+            .iter()
+            .map(|f| f.path.clone())
+            .collect();
+        let patch = remaining
+            .iter()
+            .map(|p| {
+                sections
+                    .iter()
+                    .find(|(k, _)| k == p)
+                    .map(|(_, s)| s.as_str())
+                    .unwrap_or("")
+            })
+            .collect::<Vec<_>>()
+            .join("");
+        std::fs::write(self.patch_path(id), patch)?;
+        self.save()
+    }
+
+    /// Restores shelves from Recently Deleted.
+    pub fn restore(&mut self, ids: &[String]) -> Result<(), CoreError> {
+        for id in ids {
+            if let Some(item) = self.items.iter_mut().find(|s| s.id == id.as_str()) {
+                item.deleted = None;
+            }
+        }
+        self.save()
+    }
+
+    /// Permanently deletes all applied (Recently Deleted) shelves.
+    pub fn clean_deleted(&mut self) -> Result<(), CoreError> {
+        let ids: Vec<String> = self
+            .items
+            .iter()
+            .filter(|s| s.deleted == Some(true))
+            .map(|s| s.id.clone())
+            .collect();
+        self.delete(&ids, true)
+    }
+
+    /// Patch text of some files of a shelf (the whole patch otherwise).
+    pub fn patch_for(&self, id: &str, paths: Option<&[String]>) -> String {
+        let all = self.read_patch(id);
+        let Some(paths) = paths else {
+            return all;
+        };
+        let sections = split_patch(&all);
+        paths
+            .iter()
+            .map(|p| {
+                sections
+                    .iter()
+                    .find(|(k, _)| k == p)
+                    .map(|(_, s)| s.as_str())
+                    .unwrap_or("")
+            })
+            .collect::<Vec<_>>()
+            .join("")
+    }
+
+    /// Imports a patch file into the shelf as a new shelved changelist.
+    pub fn import_patch(&mut self, root: &str, name: &str, patch: &str) -> Result<(), CoreError> {
+        let id = new_id("shelf");
+        std::fs::write(self.patch_path(&id), patch)?;
+        let mut files: Vec<PatchFile> = Vec::new();
+        for (path, section) in split_patch(patch) {
+            let status = if section.lines().any(|l| l.starts_with("new file mode")) {
+                ChangeStatus::Added
+            } else if section.lines().any(|l| l.starts_with("deleted file mode")) {
+                ChangeStatus::Deleted
+            } else if let Some(old) = section
+                .lines()
+                .find_map(|l| l.strip_prefix("rename from ").or_else(|| l.strip_prefix("copy from ")))
+            {
+                let _ = old;
+                ChangeStatus::Renamed
+            } else {
+                ChangeStatus::Modified
+            };
+            let old_path = section
+                .lines()
+                .find_map(|l| l.strip_prefix("rename from ").map(str::to_string));
+            let (old_blob, new_blob) = section
+                .lines()
+                .find_map(|l| l.strip_prefix("index "))
+                .and_then(parse_index_blobs)
+                .unwrap_or((None, None));
+            files.push(PatchFile {
+                path,
+                old_path,
+                status,
+                old_blob,
+                new_blob,
+                binary: None,
+            });
+        }
+        self.items.push(StoredShelf {
+            id,
+            root: root.to_string(),
+            name: name.to_string(),
+            date: unix_now_secs(),
+            files,
+            deleted: None,
+        });
+        self.save()
+    }
+}
+
+/// `index <hex>..<hex>` blob hashes (all-zero hashes → `None`).
+fn parse_index_blobs(rest: &str) -> Option<(Option<String>, Option<String>)> {
+    let dotdot = rest.find("..")?;
+    let old = &rest[..dotdot];
+    let after = &rest[dotdot + 2..];
+    let hex_len = after
+        .find(|c: char| !c.is_ascii_hexdigit())
+        .unwrap_or(after.len());
+    let new = &after[..hex_len];
+    let is_zero = |s: &str| !s.is_empty() && s.bytes().all(|b| b == b'0');
+    Some((
+        (!is_zero(old)).then(|| old.to_string()),
+        (!is_zero(new)).then(|| new.to_string()),
+    ))
+}
+
+/// Allows applying a patch that lives as a file on disk (Import Patches…).
+pub async fn import_patch_files(
+    shelf: &mut Shelf,
+    root: &str,
+    files: &[PathBuf],
+) -> Result<(), CoreError> {
+    for file in files {
+        let name = file
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "imported".into());
+        let patch = std::fs::read_to_string(file)?;
+        shelf.import_patch(root, &name, &patch)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commit::testutil::{
+        commit_all, find, init_repo, open_repo, out, test_executor, TempDir,
+    };
+    use std::fs;
+
+    /// All local changes + unversioned files of a refreshed repo.
+    fn local_changes(repo: &Repository) -> Vec<Change> {
+        let snap = repo.status();
+        let mut all = snap.changes.clone();
+        all.extend(snap.unversioned.clone());
+        all
+    }
+
+    #[tokio::test]
+    async fn shelve_unshelve_lifecycle_with_untracked_and_binary() {
+        // Port of `test/shelf.test.ts` "shelve, partially unshelve…",
+        // extended with a binary file.
+        let dir = TempDir::new("shelf");
+        let storage = TempDir::new("shelf-storage");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+        fs::write(dir.path().join("b.txt"), "b\n").unwrap();
+        commit_all(&exec, dir.path(), "init").await;
+
+        fs::write(dir.path().join("a.txt"), "A\n").unwrap();
+        fs::write(dir.path().join("b.txt"), "B\n").unwrap();
+        fs::write(dir.path().join("new.txt"), "new\n").unwrap();
+        fs::write(dir.path().join("blob.bin"), [9u8, 8, 7, 6]).unwrap();
+        let repo = open_repo(&exec, dir.path());
+        repo.refresh().await.unwrap();
+
+        let mut shelf = Shelf::new(storage.path().to_path_buf()).unwrap();
+        let item = shelf
+            .shelve(&exec, &repo, &local_changes(&repo), "my shelf", true)
+            .await
+            .unwrap();
+        repo.refresh().await.unwrap();
+        assert_eq!(
+            repo.status().changes.len() + repo.status().unversioned.len(),
+            0,
+            "work tree reverted"
+        );
+        let mut paths: Vec<String> = item.files.iter().map(|f| f.path.clone()).collect();
+        paths.sort();
+        assert_eq!(paths, vec!["a.txt", "b.txt", "blob.bin", "new.txt"]);
+
+        // Partial unshelve: the applied part goes to Recently Deleted.
+        shelf
+            .unshelve(&exec, &repo, &item.id, Some(&["a.txt".into(), "new.txt".into()]), true)
+            .await
+            .unwrap();
+        assert_eq!(fs::read_to_string(dir.path().join("a.txt")).unwrap(), "A\n");
+        assert_eq!(fs::read_to_string(dir.path().join("b.txt")).unwrap(), "b\n");
+        assert!(dir.path().join("new.txt").exists());
+        let list = shelf.list();
+        let remaining = list.iter().find(|s| s.id == item.id).unwrap();
+        let remaining_paths: Vec<String> =
+            remaining.files.iter().map(|f| f.path.clone()).collect();
+        assert_eq!(
+            remaining_paths,
+            vec!["b.txt".to_string(), "blob.bin".to_string()],
+            "remaining files: {:?}",
+            remaining.files
+        );
+        assert!(
+            list.iter()
+                .any(|s| s.deleted == Some(true) && s.files.len() == 2),
+            "applied part is in Recently Deleted: {:?}",
+            list
+        );
+
+        // Reload from disk keeps the state.
+        let mut again = Shelf::new(storage.path().to_path_buf()).unwrap();
+        assert_eq!(again.list().len(), 2);
+        again
+            .unshelve(&exec, &repo, &item.id, None, true)
+            .await
+            .unwrap();
+        assert_eq!(fs::read_to_string(dir.path().join("b.txt")).unwrap(), "B\n");
+        assert_eq!(
+            fs::read(dir.path().join("blob.bin")).unwrap(),
+            vec![9u8, 8, 7, 6]
+        );
+        assert!(again.list().iter().all(|s| s.deleted == Some(true)));
+        again.clean_deleted().unwrap();
+        assert!(again.list().is_empty());
+        // Unshelving everything leaves the restored changes in the work
+        // tree (text files modified, untracked files re-added by the
+        // unshelve, like IntelliJ's).
+        let status = out(&exec, dir.path(), &["status", "--porcelain"]).await;
+        for path in ["a.txt", "b.txt", "blob.bin", "new.txt"] {
+            assert!(status.contains(path), "{path} missing from: {status}");
+        }
+        assert_eq!(fs::read_to_string(dir.path().join("a.txt")).unwrap(), "A\n");
+    }
+
+    #[tokio::test]
+    async fn rename_restore_delete_and_delete_files() {
+        let dir = TempDir::new("shelf-ops");
+        let storage = TempDir::new("shelf-ops-storage");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+        fs::write(dir.path().join("b.txt"), "b\n").unwrap();
+        commit_all(&exec, dir.path(), "init").await;
+        fs::write(dir.path().join("a.txt"), "A\n").unwrap();
+        fs::write(dir.path().join("b.txt"), "B\n").unwrap();
+        let repo = open_repo(&exec, dir.path());
+        repo.refresh().await.unwrap();
+
+        let mut shelf = Shelf::new(storage.path().to_path_buf()).unwrap();
+        let item = shelf
+            .shelve(&exec, &repo, &local_changes(&repo), "to rename", true)
+            .await
+            .unwrap();
+        repo.refresh().await.unwrap();
+
+        shelf.rename(&item.id, "renamed").unwrap();
+        assert_eq!(shelf.get(&item.id).unwrap().name, "renamed");
+
+        // Remove one file from the shelf; the other stays.
+        shelf.delete_files(&item.id, &["a.txt".to_string()]).unwrap();
+        assert_eq!(shelf.get(&item.id).unwrap().files.len(), 1);
+        assert_eq!(shelf.get(&item.id).unwrap().files[0].path, "b.txt");
+
+        // Soft delete → Recently Deleted; restore brings it back.
+        shelf.delete(&[item.id.clone()], false).unwrap();
+        assert_eq!(shelf.get(&item.id).unwrap().deleted, Some(true));
+        shelf.restore(&[item.id.clone()]).unwrap();
+        assert_eq!(shelf.get(&item.id).unwrap().deleted, None);
+
+        // Deleting the last file soft-deletes the shelf; permanent delete
+        // removes the patch file too.
+        shelf.delete_files(&item.id, &["b.txt".to_string()]).unwrap();
+        assert_eq!(shelf.get(&item.id).unwrap().deleted, Some(true));
+        shelf.delete(&[item.id.clone()], true).unwrap();
+        assert!(shelf.get(&item.id).is_none());
+        assert!(!storage.path().join(format!("{}.patch", item.id)).exists());
+        assert!(shelf.list().is_empty());
+    }
+
+    #[tokio::test]
+    async fn import_patch_creates_a_new_shelf_and_unshelves() {
+        let dir = TempDir::new("shelf-import");
+        let storage = TempDir::new("shelf-import-storage");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+        commit_all(&exec, dir.path(), "init").await;
+        fs::write(dir.path().join("a.txt"), "A\n").unwrap();
+        fs::write(dir.path().join("extra.txt"), "extra\n").unwrap();
+
+        // Produce a patch, then reset the work tree.
+        let repo = open_repo(&exec, dir.path());
+        repo.refresh().await.unwrap();
+        let changes = local_changes(&repo);
+        let result = create_patch_from_changes(
+            &exec,
+            &repo,
+            &changes,
+            &CreatePatchOptions::default(),
+        )
+        .await
+        .unwrap();
+        let patch_path = storage.path().join("changes.patch");
+        fs::write(&patch_path, &result.patch).unwrap();
+        rollback_changes(&exec, &repo, &changes, true).await.unwrap();
+        delete_paths(&repo, &["extra.txt".to_string()]);
+        assert_eq!(out(&exec, dir.path(), &["status", "--porcelain"]).await, "");
+
+        let mut shelf = Shelf::new(storage.path().join("shelf").to_path_buf()).unwrap();
+        import_patch_files(
+            &mut shelf,
+            &dir.path().to_string_lossy(),
+            &[patch_path.clone()],
+        )
+        .await
+        .unwrap();
+        let list = shelf.list();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "changes");
+        let imported = &list[0];
+        let a = imported.files.iter().find(|f| f.path == "a.txt").unwrap();
+        assert_eq!(a.status, ChangeStatus::Modified);
+        assert!(a.old_blob.is_some() && a.new_blob.is_some());
+        let extra = imported.files.iter().find(|f| f.path == "extra.txt").unwrap();
+        assert_eq!(extra.status, ChangeStatus::Added);
+        assert!(extra.new_blob.is_some());
+
+        shelf
+            .unshelve(&exec, &repo, &imported.id, None, false)
+            .await
+            .unwrap();
+        assert_eq!(fs::read_to_string(dir.path().join("a.txt")).unwrap(), "A\n");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("extra.txt")).unwrap(),
+            "extra\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn patch_for_selects_sections() {
+        let dir = TempDir::new("shelf-patchfor");
+        let storage = TempDir::new("shelf-patchfor-storage");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+        fs::write(dir.path().join("b.txt"), "b\n").unwrap();
+        commit_all(&exec, dir.path(), "init").await;
+        fs::write(dir.path().join("a.txt"), "A\n").unwrap();
+        fs::write(dir.path().join("b.txt"), "B\n").unwrap();
+        let repo = open_repo(&exec, dir.path());
+        repo.refresh().await.unwrap();
+        let mut shelf = Shelf::new(storage.path().to_path_buf()).unwrap();
+        let item = shelf
+            .shelve(&exec, &repo, &local_changes(&repo), "both", true)
+            .await
+            .unwrap();
+
+        let whole = shelf.patch_for(&item.id, None);
+        assert!(whole.contains("a.txt") && whole.contains("b.txt"));
+        let only_a = shelf.patch_for(&item.id, Some(&["a.txt".to_string()]));
+        assert!(only_a.contains("a.txt"));
+        assert!(!only_a.contains("diff --git a/b.txt"));
+        let missing = shelf.patch_for(&item.id, Some(&["nope.txt".to_string()]));
+        assert!(missing.is_empty());
+    }
+
+    #[tokio::test]
+    async fn shelve_of_only_directories_is_rejected() {
+        let dir = TempDir::new("shelf-empty");
+        let storage = TempDir::new("shelf-empty-storage");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+        commit_all(&exec, dir.path(), "init").await;
+        let repo = open_repo(&exec, dir.path());
+        repo.refresh().await.unwrap();
+
+        let mut shelf = Shelf::new(storage.path().to_path_buf()).unwrap();
+        let err = shelf
+            .shelve(&exec, &repo, &[], "nothing", true)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, CoreError::Invalid(_)));
+    }
+
+    /// Shelve of an explicit selection rolls back only that selection.
+    #[tokio::test]
+    async fn shelve_selection_only_touchs_selected_changes() {
+        let dir = TempDir::new("shelf-select");
+        let storage = TempDir::new("shelf-select-storage");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+        fs::write(dir.path().join("keep.txt"), "keep\n").unwrap();
+        commit_all(&exec, dir.path(), "init").await;
+        fs::write(dir.path().join("a.txt"), "A\n").unwrap();
+        fs::write(dir.path().join("keep.txt"), "KEEP\n").unwrap();
+        let repo = open_repo(&exec, dir.path());
+        repo.refresh().await.unwrap();
+        let selected = vec![find(&repo.status().changes, "a.txt").clone()];
+
+        let mut shelf = Shelf::new(storage.path().to_path_buf()).unwrap();
+        shelf
+            .shelve(&exec, &repo, &selected, "just a", true)
+            .await
+            .unwrap();
+        assert_eq!(fs::read_to_string(dir.path().join("a.txt")).unwrap(), "a\n");
+        // The unselected change survives in the work tree.
+        assert_eq!(
+            fs::read_to_string(dir.path().join("keep.txt")).unwrap(),
+            "KEEP\n"
+        );
+        // `out` trims, so the unstaged " M" shows as "M".
+        assert_eq!(
+            out(&exec, dir.path(), &["status", "--porcelain"]).await,
+            "M keep.txt"
+        );
+    }
+}

@@ -1,0 +1,1227 @@
+//! No-staging-area commit engine — port of
+//! `src/features/commit/gitOps.ts`, strictly aligned with docs/PLAN.md §2.2
+//! decision C: checked paths are committed via
+//! `git commit --only --pathspec-from-file=- --pathspec-file-nul`; the
+//! real index is never copied or synced back. During a merge /
+//! cherry-pick / revert the paths are staged and the whole index is
+//! committed instead (a partial commit is impossible then).
+
+use std::collections::{HashMap, HashSet};
+
+use rebased_types::{Change, ChangeStatus, OngoingOperation};
+use serde::Serialize;
+
+use crate::commit::{arg_refs, change_paths, nul_list, TempPath};
+use crate::error::CoreError;
+use crate::exec::{ExecOptions, GitExecutor};
+use crate::repo::Repository;
+
+/// Options of one commit (port of `CommitOptions`).
+#[derive(Debug, Clone, Default)]
+pub struct CommitOptions {
+    pub amend: bool,
+    /// `"Name <email>"` override.
+    pub author: Option<String>,
+    pub sign_off: bool,
+    pub gpg_sign: bool,
+    /// Run git hooks (`false` → `--no-verify`).
+    pub run_hooks: bool,
+    /// Commit renames separately first ("Create extra commit with file
+    /// movements").
+    pub extra_move_commit: bool,
+}
+
+/// One entry of the "Commit to Amend" candidates list.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AmendCandidate {
+    pub hash: String,
+    pub subject: String,
+    pub author: String,
+    /// Unix seconds.
+    pub date: i64,
+    pub root: String,
+}
+
+/// Whose side wins a conflict resolution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Ours,
+    Theirs,
+}
+
+impl Side {
+    fn as_flag(self) -> &'static str {
+        match self {
+            Side::Ours => "--ours",
+            Side::Theirs => "--theirs",
+        }
+    }
+}
+
+/// Conflict type of an unmerged index entry (port of `ConflictKind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConflictKind {
+    BothDeleted,
+    BothAdded,
+    BothModified,
+    DeletedByYou,
+    DeletedByThem,
+    AddedByYou,
+    AddedByThem,
+}
+
+/// Conflict kind from the porcelain XY of an unmerged entry.
+pub fn conflict_kind(xy: &str) -> ConflictKind {
+    match xy {
+        "DD" => ConflictKind::BothDeleted,
+        "AU" => ConflictKind::AddedByYou,
+        "UD" => ConflictKind::DeletedByThem,
+        "UA" => ConflictKind::AddedByThem,
+        "DU" => ConflictKind::DeletedByYou,
+        "AA" => ConflictKind::BothAdded,
+        _ => ConflictKind::BothModified,
+    }
+}
+
+/// Quiet `ExecOptions` with extra env overrides.
+fn quiet_env(env: HashMap<String, String>) -> ExecOptions {
+    ExecOptions {
+        quiet: true,
+        env,
+        ..ExecOptions::default()
+    }
+}
+
+/// Quiet `ExecOptions` that keeps a non-zero exit as `Ok`.
+fn quiet_allow_failure() -> ExecOptions {
+    ExecOptions {
+        quiet: true,
+        allow_failure: true,
+        ..ExecOptions::default()
+    }
+}
+
+async fn has_head(exec: &GitExecutor, repo: &Repository) -> Result<bool, CoreError> {
+    let out = exec
+        .run_with(
+            Some(repo.root()),
+            &["rev-parse", "-q", "--verify", "HEAD"],
+            quiet_allow_failure(),
+        )
+        .await?;
+    Ok(out.exit_code == 0)
+}
+
+/// Adds files to git (Add to VCS):
+/// `git add [--force] --pathspec-from-file=- --pathspec-file-nul`.
+pub async fn add_files(
+    exec: &GitExecutor,
+    repo: &Repository,
+    paths: &[String],
+    force: bool,
+) -> Result<(), CoreError> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let mut args: Vec<String> = vec!["add".into()];
+    if force {
+        args.push("-f".into());
+    }
+    args.push("--pathspec-from-file=-".into());
+    args.push("--pathspec-file-nul".into());
+    exec.run_with(
+        Some(repo.root()),
+        &arg_refs(&args),
+        ExecOptions {
+            input: Some(nul_list(paths)),
+            ..ExecOptions::default()
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+/// Commits exactly the given changes, like IntelliJ with the staging area
+/// disabled: unversioned files are added, then `git commit --only` takes
+/// the work tree state of the checked paths — the rest of the index and
+/// the unchecked local changes stay untouched. During a merge /
+/// cherry-pick / revert the paths are staged (`git add -A`) and the whole
+/// index is committed.
+pub async fn commit_changes(
+    exec: &GitExecutor,
+    repo: &Repository,
+    changes: &[Change],
+    message: &str,
+    opts: &CommitOptions,
+) -> Result<(), CoreError> {
+    let to_add: Vec<String> = changes
+        .iter()
+        .filter(|c| matches!(c.status, ChangeStatus::Unversioned | ChangeStatus::Unmerged))
+        .map(|c| c.path.clone())
+        .collect();
+    let mut paths = change_paths(changes);
+    let merging = matches!(
+        repo.detect_operation(),
+        OngoingOperation::Merge | OngoingOperation::CherryPick | OngoingOperation::Revert
+    );
+    add_files(exec, repo, &to_add, true).await?;
+    if opts.extra_move_commit && !merging && !opts.amend {
+        if commit_movements(exec, repo, changes).await? {
+            // The old paths are gone from HEAD now; only the new paths
+            // remain to commit.
+            paths = change_paths(
+                &changes
+                    .iter()
+                    .map(|c| Change {
+                        old_path: None,
+                        ..c.clone()
+                    })
+                    .collect::<Vec<_>>(),
+            );
+        }
+    }
+    let mut args: Vec<String> = vec!["commit".into(), "-m".into(), message.into()];
+    if opts.amend {
+        args.push("--amend".into());
+    }
+    if let Some(author) = opts.author.as_deref().filter(|a| !a.is_empty()) {
+        args.push(format!("--author={author}"));
+    }
+    if opts.sign_off {
+        args.push("--signoff".into());
+    }
+    if opts.gpg_sign {
+        args.push("-S".into());
+    }
+    if !opts.run_hooks {
+        args.push("--no-verify".into());
+    }
+    if merging {
+        if !paths.is_empty() {
+            exec.run_with(
+                Some(repo.root()),
+                &[
+                    "add",
+                    "-A",
+                    "--pathspec-from-file=-",
+                    "--pathspec-file-nul",
+                ],
+                ExecOptions {
+                    input: Some(nul_list(&paths)),
+                    ..ExecOptions::default()
+                },
+            )
+            .await?;
+        }
+        exec.run(Some(repo.root()), &arg_refs(&args)).await?;
+    } else if !paths.is_empty() {
+        args.push("--only".into());
+        args.push("--pathspec-from-file=-".into());
+        args.push("--pathspec-file-nul".into());
+        exec.run_with(
+            Some(repo.root()),
+            &arg_refs(&args),
+            ExecOptions {
+                input: Some(nul_list(&paths)),
+                ..ExecOptions::default()
+            },
+        )
+        .await?;
+    } else {
+        // Amend of the message only (or an intentional empty commit).
+        args.push("--only".into());
+        if !opts.amend {
+            args.push("--allow-empty".into());
+        }
+        exec.run(Some(repo.root()), &arg_refs(&args)).await?;
+    }
+    Ok(())
+}
+
+/// Commits only the file movements (old content at the new path), so that
+/// history follows renames even when the moved files were also changed.
+/// Uses a temporary `GIT_INDEX_FILE`; the real index keeps the rest of
+/// the changes. Returns whether a move commit was created.
+pub async fn commit_movements(
+    exec: &GitExecutor,
+    repo: &Repository,
+    changes: &[Change],
+) -> Result<bool, CoreError> {
+    let renames: Vec<&Change> = changes
+        .iter()
+        .filter(|c| c.status == ChangeStatus::Renamed && c.old_path.is_some())
+        .collect();
+    if renames.is_empty() || !has_head(exec, repo).await? {
+        return Ok(false);
+    }
+    let index = TempPath::file("rebased-move-index")?;
+    let env = HashMap::from([(
+        "GIT_INDEX_FILE".to_string(),
+        index.to_string(),
+    )]);
+    exec.run_with(Some(repo.root()), &["read-tree", "HEAD"], quiet_env(env.clone()))
+        .await?;
+    let mut info = String::new();
+    for c in &renames {
+        let old_path = c.old_path.as_deref().expect("checked above");
+        let out = exec
+            .run_with(
+                Some(repo.root()),
+                &["ls-tree", "HEAD", "--", old_path],
+                quiet_env(env.clone()),
+            )
+            .await?;
+        let Some((mode, blob)) = parse_ls_blob(out.stdout_utf8().trim()) else {
+            continue;
+        };
+        info.push_str(&format!(
+            "0 {}\t{}\n{} {}\t{}\n",
+            "0".repeat(40),
+            old_path,
+            mode,
+            blob,
+            c.path
+        ));
+    }
+    if info.is_empty() {
+        return Ok(false);
+    }
+    exec.run_with(
+        Some(repo.root()),
+        &["update-index", "--index-info"],
+        ExecOptions {
+            quiet: true,
+            env: env.clone(),
+            input: Some(info.into_bytes()),
+            ..ExecOptions::default()
+        },
+    )
+    .await?;
+    let tree = exec
+        .run_with(Some(repo.root()), &["write-tree"], quiet_env(env.clone()))
+        .await?
+        .stdout_utf8()
+        .trim()
+        .to_string();
+    let n = renames.len();
+    let message = if n == 1 {
+        "Move 1 file".to_string()
+    } else {
+        format!("Move {n} files")
+    };
+    let tree_arg = tree;
+    let commit = exec
+        .run(
+            Some(repo.root()),
+            &["commit-tree", &tree_arg, "-p", "HEAD", "-m", &message],
+        )
+        .await?
+        .stdout_utf8()
+        .trim()
+        .to_string();
+    exec.run(
+        Some(repo.root()),
+        &["update-ref", "-m", "commit: move files", "HEAD", &commit],
+    )
+    .await?;
+    Ok(true)
+}
+
+/// Amends an older commit of the current branch: `amend!` commit +
+/// autosquash rebase (port of `amendSpecificCommit`, `gitOps.ts:94-100`).
+pub async fn amend_specific_commit(
+    exec: &GitExecutor,
+    repo: &Repository,
+    hash: &str,
+    changes: &[Change],
+    message: &str,
+    opts: &CommitOptions,
+) -> Result<(), CoreError> {
+    let amend_message = format!("amend! {hash}\n\n{message}");
+    let mut opts = opts.clone();
+    opts.amend = false;
+    commit_changes(exec, repo, changes, &amend_message, &opts).await?;
+    let onto = format!("{hash}~1");
+    exec.run_with(
+        Some(repo.root()),
+        &[
+            "-c",
+            "sequence.editor=:",
+            "rebase",
+            "-i",
+            "--autosquash",
+            "--autostash",
+            &onto,
+        ],
+        ExecOptions {
+            env: HashMap::from([
+                ("GIT_SEQUENCE_EDITOR".to_string(), ":".to_string()),
+                ("GIT_EDITOR".to_string(), ":".to_string()),
+            ]),
+            ..ExecOptions::default()
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+/// The full commit message of `hash` (default `HEAD`), empty on failure
+/// (port of `lastCommitMessage`).
+pub async fn last_commit_message(
+    exec: &GitExecutor,
+    repo: &Repository,
+    hash: Option<&str>,
+) -> Result<String, CoreError> {
+    let hash = hash.unwrap_or("HEAD");
+    let out = exec
+        .run_with(
+            Some(repo.root()),
+            &["log", "-1", "--format=%B", hash],
+            quiet_allow_failure(),
+        )
+        .await?;
+    Ok(if out.exit_code == 0 {
+        out.stdout_utf8().trim_end().to_string()
+    } else {
+        String::new()
+    })
+}
+
+/// The last 10 commits of the repository as amend candidates.
+pub async fn amend_candidates(
+    exec: &GitExecutor,
+    repo: &Repository,
+) -> Result<Vec<AmendCandidate>, CoreError> {
+    if repo.info().empty {
+        return Ok(Vec::new());
+    }
+    let out = exec
+        .run_with(
+            Some(repo.root()),
+            &["log", "-10", "--format=%H%x00%s%x00%an%x00%at"],
+            quiet_env(HashMap::new()),
+        )
+        .await?;
+    let root = repo.root().to_string_lossy().into_owned();
+    let mut out_vec = Vec::new();
+    for line in out.stdout_utf8().lines() {
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.splitn(4, '\0');
+        let (Some(hash), Some(subject), Some(author), Some(date)) = (
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+        ) else {
+            continue;
+        };
+        out_vec.push(AmendCandidate {
+            hash: hash.to_string(),
+            subject: subject.to_string(),
+            author: author.to_string(),
+            date: date.parse().unwrap_or(0),
+            root: root.clone(),
+        });
+    }
+    Ok(out_vec)
+}
+
+/// Reverts changes to HEAD (Rollback): modified files are restored,
+/// added files are unversioned again (deleted from disk when
+/// `delete_added`), moved files go back to their old path.
+pub async fn rollback_changes(
+    exec: &GitExecutor,
+    repo: &Repository,
+    changes: &[Change],
+    delete_added: bool,
+) -> Result<(), CoreError> {
+    let head = has_head(exec, repo).await?;
+    let mut restore: Vec<String> = Vec::new();
+    let mut unstage: Vec<String> = Vec::new();
+    let mut remove: Vec<String> = Vec::new();
+    for c in changes {
+        if matches!(c.status, ChangeStatus::Unversioned | ChangeStatus::Ignored) {
+            continue;
+        }
+        let added = !head
+            || matches!(c.status, ChangeStatus::Added | ChangeStatus::Copied)
+            || (c.status == ChangeStatus::Unmerged
+                && (c.index.as_deref() == Some("A") || c.work_tree.as_deref() == Some("A"))
+                && c.index.as_deref() != Some("U"));
+        if c.status == ChangeStatus::Renamed && c.old_path.is_some() {
+            restore.push(c.old_path.clone().expect("checked above"));
+            unstage.push(c.path.clone());
+            remove.push(c.path.clone());
+        } else if added {
+            unstage.push(c.path.clone());
+            if delete_added {
+                remove.push(c.path.clone());
+            }
+        } else {
+            restore.push(c.path.clone());
+        }
+    }
+    if !unstage.is_empty() {
+        exec.run_with(
+            Some(repo.root()),
+            &[
+                "rm",
+                "--cached",
+                "-q",
+                "-f",
+                "-r",
+                "--ignore-unmatch",
+                "--pathspec-from-file=-",
+                "--pathspec-file-nul",
+            ],
+            ExecOptions {
+                input: Some(nul_list(&unstage)),
+                ..ExecOptions::default()
+            },
+        )
+        .await?;
+    }
+    if !restore.is_empty() {
+        exec.run_with(
+            Some(repo.root()),
+            &[
+                "restore",
+                "--source=HEAD",
+                "--staged",
+                "--worktree",
+                "--pathspec-from-file=-",
+                "--pathspec-file-nul",
+            ],
+            ExecOptions {
+                input: Some(nul_list(&restore)),
+                ..ExecOptions::default()
+            },
+        )
+        .await?;
+    }
+    delete_paths(repo, &remove);
+    Ok(())
+}
+
+/// Deletes paths from disk (unversioned files; directories recursively).
+pub fn delete_paths(repo: &Repository, paths: &[String]) {
+    for p in paths {
+        let abs = repo.abs_path(p);
+        if abs.is_dir() {
+            let _ = std::fs::remove_dir_all(&abs);
+        } else {
+            let _ = std::fs::remove_file(&abs);
+        }
+    }
+}
+
+/// Removes files from version control (`git rm --cached`); the files stay
+/// on disk and become unversioned.
+pub async fn remove_from_vcs(
+    exec: &GitExecutor,
+    repo: &Repository,
+    paths: &[String],
+) -> Result<(), CoreError> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let mut args: Vec<String> = vec![
+        "rm".into(),
+        "--cached".into(),
+        "-r".into(),
+        "-q".into(),
+        "--ignore-unmatch".into(),
+        "--".into(),
+    ];
+    args.extend(paths.iter().cloned());
+    exec.run(Some(repo.root()), &arg_refs(&args)).await?;
+    Ok(())
+}
+
+/// Adds patterns to the `.gitignore` of the repository root.
+pub fn add_to_gitignore(repo: &Repository, rel_paths: &[String]) -> Result<(), CoreError> {
+    let file = repo.root().join(".gitignore");
+    let mut text = std::fs::read_to_string(&file).unwrap_or_default();
+    let lines: HashSet<String> = text.lines().map(String::from).collect();
+    let add: Vec<String> = rel_paths
+        .iter()
+        .map(|p| format!("/{}", p.trim_start_matches('/')))
+        .filter(|p| !lines.contains(p))
+        .collect();
+    if add.is_empty() {
+        return Ok(());
+    }
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    for (i, p) in add.iter().enumerate() {
+        if i > 0 {
+            text.push('\n');
+        }
+        text.push_str(p);
+    }
+    text.push('\n');
+    std::fs::write(&file, text)?;
+    Ok(())
+}
+
+/// Files resolved during the ongoing operation that still have
+/// resolve-undo information (port of `revertableResolvedFiles`).
+pub async fn revertable_resolved_files(
+    exec: &GitExecutor,
+    repo: &Repository,
+) -> Vec<String> {
+    let Ok(out) = exec
+        .run_with(
+            Some(repo.root()),
+            &["ls-files", "--resolve-undo", "-z"],
+            quiet_allow_failure(),
+        )
+        .await
+    else {
+        return Vec::new();
+    };
+    if out.exit_code != 0 {
+        return Vec::new();
+    }
+    let unresolved: std::collections::HashSet<String> = repo
+        .status()
+        .conflicts
+        .iter()
+        .map(|c| c.path.clone())
+        .collect();
+    let mut paths: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for rec in crate::exec::split_nul(&out.stdout_utf8()) {
+        if let Some(tab) = rec.find('\t') {
+            if tab > 0 {
+                paths.insert(rec[tab + 1..].to_string());
+            }
+        }
+    }
+    paths.into_iter().filter(|p| !unresolved.contains(p)).collect()
+}
+
+/// Accepts one side for conflicted files (`checkout --ours/--theirs` +
+/// `add`; wholly deleted sides are `git rm`-ed instead).
+pub async fn accept_side(
+    exec: &GitExecutor,
+    repo: &Repository,
+    conflicts: &[Change],
+    side: Side,
+) -> Result<(), CoreError> {
+    let mut del: Vec<String> = Vec::new();
+    let mut take: Vec<String> = Vec::new();
+    for c in conflicts {
+        let xy = format!(
+            "{}{}",
+            c.index.as_deref().unwrap_or(""),
+            c.work_tree.as_deref().unwrap_or("")
+        );
+        let deleted = match side {
+            Side::Ours => xy == "DU" || xy == "DD",
+            Side::Theirs => xy == "UD" || xy == "DD",
+        };
+        if deleted {
+            del.push(c.path.clone());
+        } else {
+            take.push(c.path.clone());
+        }
+    }
+    if !take.is_empty() {
+        exec.run_with(
+            Some(repo.root()),
+            &[
+                "checkout",
+                side.as_flag(),
+                "--pathspec-from-file=-",
+                "--pathspec-file-nul",
+            ],
+            ExecOptions {
+                input: Some(nul_list(&take)),
+                ..ExecOptions::default()
+            },
+        )
+        .await?;
+        add_files(exec, repo, &take, true).await?;
+    }
+    if !del.is_empty() {
+        exec.run_with(
+            Some(repo.root()),
+            &[
+                "rm",
+                "-q",
+                "-f",
+                "--pathspec-from-file=-",
+                "--pathspec-file-nul",
+            ],
+            ExecOptions {
+                input: Some(nul_list(&del)),
+                ..ExecOptions::default()
+            },
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Parses one `ls-tree` line: `<mode> blob <sha>\t<path>`.
+fn parse_ls_blob(line: &str) -> Option<(String, String)> {
+    let mut parts = line.splitn(3, ' ');
+    let mode = parts.next()?;
+    if mode.is_empty() || !mode.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if parts.next() != Some("blob") {
+        return None;
+    }
+    let rest = parts.next()?;
+    let sha = rest.split('\t').next()?;
+    if sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some((mode.to_string(), sha.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commit::testutil::{
+        commit_all, find, init_repo, open_repo, out, test_executor, TempDir,
+    };
+    use crate::error::CoreError;
+    use rebased_types::ChangeStatus;
+    use std::fs;
+    use std::path::Path as P;
+
+    fn opts() -> CommitOptions {
+        CommitOptions {
+            run_hooks: true,
+            ..CommitOptions::default()
+        }
+    }
+
+    /// The status letters of one path (`git status --porcelain` line), or
+    /// `None` when the path is clean.
+    async fn porcelain(exec: &GitExecutor, dir: &P, path: &str) -> Option<String> {
+        // Raw output (trim_end only): the leading XY space is significant.
+        let text = exec
+            .run(Some(dir), &["status", "--porcelain", "--", path])
+            .await
+            .unwrap()
+            .stdout_utf8()
+            .trim_end()
+            .to_string();
+        if text.is_empty() {
+            None
+        } else {
+            Some(text)
+        }
+    }
+
+    #[tokio::test]
+    async fn commits_only_the_selected_files_including_unversioned_and_deleted() {
+        // Port of `commit.test.ts` "commits only the selected files…" plus
+        // the docs/PLAN.md §2.2 blocking item: a pre-existing staged file
+        // and an unchecked modification must survive untouched.
+        let dir = TempDir::new("commit-only");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        for (name, content) in [
+            ("a.txt", "a\n"),
+            ("b.txt", "b\n"),
+            ("c.txt", "c\n"),
+            ("s.txt", "s\n"),
+        ] {
+            fs::write(dir.path().join(name), content).unwrap();
+        }
+        commit_all(&exec, dir.path(), "init").await;
+
+        fs::write(dir.path().join("a.txt"), "a2\n").unwrap();
+        fs::write(dir.path().join("b.txt"), "b2\n").unwrap();
+        fs::remove_file(dir.path().join("c.txt")).unwrap();
+        fs::write(dir.path().join("new.txt"), "n\n").unwrap();
+        // A pre-existing staged modification of an unchecked file.
+        fs::write(dir.path().join("s.txt"), "staged\n").unwrap();
+        exec.run(Some(dir.path()), &["add", "s.txt"]).await.unwrap();
+
+        let repo = open_repo(&exec, dir.path());
+        repo.refresh().await.unwrap();
+        let snap = repo.status();
+        let sel = vec![
+            find(&snap.changes, "a.txt").clone(),
+            find(&snap.changes, "c.txt").clone(),
+            find(&snap.unversioned, "new.txt").clone(),
+        ];
+        commit_changes(&exec, &repo, &sel, "my commit\n\nbody", &opts())
+            .await
+            .unwrap();
+
+        assert_eq!(
+            out(&exec, dir.path(), &["log", "-1", "--format=%B"]).await,
+            "my commit\n\nbody"
+        );
+        let mut changed: Vec<String> = out(&exec, dir.path(), &[
+            "show", "--name-status", "--format=", "HEAD",
+        ]).await
+        .lines()
+        .map(str::to_string)
+        .collect();
+        changed.sort();
+        assert_eq!(changed, vec!["A\tnew.txt", "D\tc.txt", "M\ta.txt"]);
+
+        // The unchecked modification is still there, uncommitted.
+        assert_eq!(
+            porcelain(&exec, dir.path(), "b.txt").await,
+            Some(" M b.txt".into())
+        );
+        // The pre-existing staged file is still staged, untouched.
+        assert_eq!(
+            porcelain(&exec, dir.path(), "s.txt").await,
+            Some("M  s.txt".into())
+        );
+        // The checked paths are gone from the status.
+        assert_eq!(porcelain(&exec, dir.path(), "a.txt").await, None);
+        assert_eq!(porcelain(&exec, dir.path(), "new.txt").await, None);
+        assert_eq!(porcelain(&exec, dir.path(), "c.txt").await, None);
+    }
+
+    #[tokio::test]
+    async fn amend_message_only() {
+        let dir = TempDir::new("amend-msg");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+        commit_all(&exec, dir.path(), "init").await;
+        let repo = open_repo(&exec, dir.path());
+        repo.refresh().await.unwrap();
+
+        let mut o = opts();
+        o.amend = true;
+        commit_changes(&exec, &repo, &[], "reworded", &o)
+            .await
+            .unwrap();
+        assert_eq!(
+            out(&exec, dir.path(), &["log", "-1", "--format=%s"]).await,
+            "reworded"
+        );
+        assert_eq!(
+            out(&exec, dir.path(), &["rev-list", "--count", "HEAD"]).await,
+            "1"
+        );
+    }
+
+    #[tokio::test]
+    async fn rollback_restores_modified_deleted_and_added_files() {
+        let dir = TempDir::new("rollback");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+        fs::write(dir.path().join("b.txt"), "b\n").unwrap();
+        commit_all(&exec, dir.path(), "init").await;
+
+        fs::write(dir.path().join("a.txt"), "changed\n").unwrap();
+        fs::remove_file(dir.path().join("b.txt")).unwrap();
+        fs::write(dir.path().join("added.txt"), "x\n").unwrap();
+        exec.run(Some(dir.path()), &["add", "added.txt"])
+            .await
+            .unwrap();
+
+        let repo = open_repo(&exec, dir.path());
+        repo.refresh().await.unwrap();
+        rollback_changes(&exec, &repo, &repo.status().changes, true)
+            .await
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            "a\n"
+        );
+        assert!(dir.path().join("b.txt").exists());
+        assert!(!dir.path().join("added.txt").exists());
+        assert_eq!(out(&exec, dir.path(), &["status", "--porcelain"]).await, "");
+    }
+
+    #[tokio::test]
+    async fn rollback_moves_renamed_files_back_to_the_old_path() {
+        let dir = TempDir::new("rollback-rename");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+        commit_all(&exec, dir.path(), "init").await;
+        exec.run(Some(dir.path()), &["mv", "a.txt", "moved.txt"])
+            .await
+            .unwrap();
+
+        let repo = open_repo(&exec, dir.path());
+        repo.refresh().await.unwrap();
+        rollback_changes(&exec, &repo, &repo.status().changes, true)
+            .await
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            "a\n"
+        );
+        assert!(!dir.path().join("moved.txt").exists());
+        assert_eq!(out(&exec, dir.path(), &["status", "--porcelain"]).await, "");
+    }
+
+    #[tokio::test]
+    async fn extra_commit_with_file_movements_keeps_rename_history() {
+        let dir = TempDir::new("move-commit");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+        commit_all(&exec, dir.path(), "init").await;
+        exec.run(Some(dir.path()), &["mv", "a.txt", "moved.txt"])
+            .await
+            .unwrap();
+        fs::write(dir.path().join("moved.txt"), "a\nmore\n").unwrap();
+
+        let repo = open_repo(&exec, dir.path());
+        repo.refresh().await.unwrap();
+        let snap = repo.status();
+        let r = find(&snap.changes, "moved.txt");
+        assert_eq!(r.status, ChangeStatus::Renamed);
+
+        let mut o = opts();
+        o.extra_move_commit = true;
+        commit_changes(&exec, &repo, std::slice::from_ref(r), "edit moved", &o)
+            .await
+            .unwrap();
+        assert_eq!(
+            out(&exec, dir.path(), &["log", "--format=%s", "-2"]).await,
+            "edit moved\nMove 1 file"
+        );
+        let name_status = out(&exec, dir.path(), &[
+            "show", "--name-status", "--format=", "HEAD~1",
+        ]).await;
+        assert_eq!(
+            name_status.replace(|c: char| c.is_ascii_digit(), ""),
+            "R\ta.txt\tmoved.txt"
+        );
+        // The move commit carries the old content at the new path
+        // (`out` trims the trailing newline).
+        assert_eq!(
+            out(&exec, dir.path(), &["show", "HEAD~1:moved.txt"]).await,
+            "a"
+        );
+        assert_eq!(out(&exec, dir.path(), &["status", "--porcelain"]).await, "");
+    }
+
+    #[tokio::test]
+    async fn merge_commit_degrades_to_the_whole_index() {
+        let dir = TempDir::new("merge-commit");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        fs::write(dir.path().join("a.txt"), "base\n").unwrap();
+        commit_all(&exec, dir.path(), "base").await;
+        let main = out(&exec, dir.path(), &["rev-parse", "--abbrev-ref", "HEAD"]).await;
+
+        exec.run(Some(dir.path()), &["checkout", "-qb", "other"])
+            .await
+            .unwrap();
+        fs::write(dir.path().join("a.txt"), "other\n").unwrap();
+        commit_all(&exec, dir.path(), "other").await;
+        exec.run(Some(dir.path()), &["checkout", "-q", &main])
+            .await
+            .unwrap();
+        fs::write(dir.path().join("a.txt"), "mine\n").unwrap();
+        commit_all(&exec, dir.path(), "mine").await;
+        // The merge conflicts.
+        exec.run_with(
+            Some(dir.path()),
+            &["merge", "other"],
+            ExecOptions {
+                allow_failure: true,
+                ..ExecOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        let repo = open_repo(&exec, dir.path());
+        repo.refresh().await.unwrap();
+        assert_eq!(repo.status().conflicts.len(), 1);
+
+        // Take their side, then commit during the merge: the whole index
+        // is committed and the merge commit gets two parents.
+        accept_side(&exec, &repo, &repo.status().conflicts, Side::Theirs)
+            .await
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            "other\n"
+        );
+        repo.refresh().await.unwrap();
+        assert!(repo.status().conflicts.is_empty());
+        commit_changes(&exec, &repo, &repo.status().changes, "merge", &opts())
+            .await
+            .unwrap();
+        let parents = out(&exec, dir.path(), &["log", "-1", "--format=%P"]).await;
+        assert_eq!(parents.split(' ').count(), 2);
+    }
+
+    #[tokio::test]
+    async fn amend_specific_commit_rewrites_the_history() {
+        let dir = TempDir::new("amend-specific");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        fs::write(dir.path().join("a.txt"), "base\n").unwrap();
+        commit_all(&exec, dir.path(), "base").await; // root commit
+        fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+        commit_all(&exec, dir.path(), "one").await;
+        let target = out(&exec, dir.path(), &["rev-parse", "HEAD"]).await;
+        fs::write(dir.path().join("b.txt"), "b\n").unwrap();
+        commit_all(&exec, dir.path(), "second").await;
+
+        // New work-tree content for the target commit's file.
+        fs::write(dir.path().join("a.txt"), "one fixed\n").unwrap();
+        let repo = open_repo(&exec, dir.path());
+        repo.refresh().await.unwrap();
+        let snap = repo.status();
+        let change = find(&snap.changes, "a.txt").clone();
+
+        amend_specific_commit(
+            &exec,
+            &repo,
+            &target,
+            std::slice::from_ref(&change),
+            "fix: one",
+            &opts(),
+        )
+        .await
+        .unwrap();
+        repo.refresh().await.unwrap();
+
+        // Same number of commits; the older one was rewritten in place.
+        assert_eq!(
+            out(&exec, dir.path(), &["rev-list", "--count", "HEAD"]).await,
+            "3"
+        );
+        let log = out(&exec, dir.path(), &["log", "--format=%s", "-3"]).await;
+        assert_eq!(log, "second\nfix: one\nbase");
+        assert_eq!(
+            out(&exec, dir.path(), &["show", "HEAD~1:a.txt"]).await,
+            "one fixed"
+        );
+        assert_eq!(out(&exec, dir.path(), &["status", "--porcelain"]).await, "");
+    }
+
+    #[tokio::test]
+    async fn unmerged_index_conflict_state_and_accept_ours() {
+        // Rewritten port of the `git merge-file` test scenario of
+        // `commit.test.ts` (the merge-file resolver is not used in
+        // production): build an unmerged index entry by hand and assert
+        // the detected conflict state + a side acceptance.
+        let dir = TempDir::new("unmerged");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        fs::write(dir.path().join("a.txt"), "base\n").unwrap();
+        commit_all(&exec, dir.path(), "init").await;
+
+        async fn blob(exec: &GitExecutor, dir: &P, content: &str) -> String {
+            let out = exec
+                .run_with(
+                    Some(dir),
+                    &["hash-object", "-w", "--stdin"],
+                    ExecOptions {
+                        input: Some(content.as_bytes().to_vec()),
+                        ..ExecOptions::default()
+                    },
+                )
+                .await
+                .unwrap();
+            out.stdout_utf8().trim().to_string()
+        }
+        let base = blob(&exec, dir.path(), "1\n2\n3\n4\n5\n6\n").await;
+        let ours = blob(&exec, dir.path(), "1\n2\n3\n4\n5\nsix\n").await;
+        let theirs = blob(&exec, dir.path(), "one\n2\n3\n4\n5\n6\n").await;
+        let info = format!(
+            "0 {}\ta.txt\n100644 {base} 1\ta.txt\n100644 {ours} 2\ta.txt\n100644 {theirs} 3\ta.txt\n",
+            "0".repeat(40)
+        );
+        exec.run_with(
+            Some(dir.path()),
+            &["update-index", "--index-info"],
+            ExecOptions {
+                input: Some(info.into_bytes()),
+                ..ExecOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+        fs::write(dir.path().join("a.txt"), "conflict markers\n").unwrap();
+
+        let repo = open_repo(&exec, dir.path());
+        repo.refresh().await.unwrap();
+        let snap = repo.status();
+        assert_eq!(snap.conflicts.len(), 1);
+        let c = &snap.conflicts[0];
+        assert_eq!(c.index.as_deref(), Some("U"));
+        assert_eq!(c.work_tree.as_deref(), Some("U"));
+        assert_eq!(conflict_kind("UU"), ConflictKind::BothModified);
+        assert_eq!(conflict_kind("DD"), ConflictKind::BothDeleted);
+        assert_eq!(conflict_kind("AU"), ConflictKind::AddedByYou);
+        assert_eq!(conflict_kind("UA"), ConflictKind::AddedByThem);
+
+        // Taking "ours" writes stage 2 and resolves the conflict.
+        accept_side(&exec, &repo, &snap.conflicts, Side::Ours)
+            .await
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            "1\n2\n3\n4\n5\nsix\n"
+        );
+        repo.refresh().await.unwrap();
+        assert!(repo.status().conflicts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn last_commit_message_and_amend_candidates() {
+        let dir = TempDir::new("last-msg");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+        commit_all(&exec, dir.path(), "first\n\nbody").await;
+        fs::write(dir.path().join("b.txt"), "b\n").unwrap();
+        commit_all(&exec, dir.path(), "second").await;
+
+        let repo = open_repo(&exec, dir.path());
+        repo.refresh().await.unwrap();
+        assert_eq!(
+            last_commit_message(&exec, &repo, None).await.unwrap(),
+            "second"
+        );
+        let first = out(&exec, dir.path(), &["rev-parse", "HEAD~1"]).await;
+        assert_eq!(
+            last_commit_message(&exec, &repo, Some(&first)).await.unwrap(),
+            "first\n\nbody"
+        );
+        assert_eq!(
+            last_commit_message(&exec, &repo, Some("deadbeef"))
+                .await
+                .unwrap(),
+            ""
+        );
+
+        let candidates = amend_candidates(&exec, &repo).await.unwrap();
+        assert_eq!(candidates.len(), 2);
+        assert_eq!(candidates[0].subject, "second");
+        assert_eq!(candidates[0].author, "Test");
+        assert!(candidates[0].date > 0);
+        assert_eq!(candidates[0].root, dir.path().to_string_lossy());
+        assert_eq!(candidates[1].subject, "first");
+    }
+
+    #[tokio::test]
+    async fn add_to_gitignore_and_remove_from_vcs() {
+        let dir = TempDir::new("ignore");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+        commit_all(&exec, dir.path(), "init").await;
+        fs::write(dir.path().join("build.artifact"), "x\n").unwrap();
+        fs::write(dir.path().join("sub"), b"").ok(); // placeholder
+        let _ = fs::remove_file(dir.path().join("sub"));
+
+        let repo = open_repo(&exec, dir.path());
+        repo.refresh().await.unwrap();
+        assert_eq!(repo.status().unversioned.len(), 1);
+
+        add_to_gitignore(&repo, &["build.artifact".to_string()]).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join(".gitignore")).unwrap(),
+            "/build.artifact\n"
+        );
+        repo.refresh().await.unwrap();
+        // build.artifact is gone from the untracked list (the fresh
+        // .gitignore itself is untracked now).
+        assert!(!repo
+            .status()
+            .unversioned
+            .iter()
+            .any(|c| c.path == "build.artifact"));
+        // Adding it twice does not duplicate the entry.
+        add_to_gitignore(&repo, &["build.artifact".to_string()]).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join(".gitignore")).unwrap(),
+            "/build.artifact\n"
+        );
+
+        // Remove from VCS: the file stays on disk, unversioned again.
+        remove_from_vcs(&exec, &repo, &["a.txt".to_string()])
+            .await
+            .unwrap();
+        repo.refresh().await.unwrap();
+        assert!(dir.path().join("a.txt").exists());
+        let snap = repo.status();
+        assert!(snap.unversioned.iter().any(|c| c.path == "a.txt"));
+    }
+
+    #[tokio::test]
+    async fn commit_options_flags_reach_git() {
+        let dir = TempDir::new("flags");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+        commit_all(&exec, dir.path(), "init").await;
+
+        let repo = open_repo(&exec, dir.path());
+        fs::write(dir.path().join("a.txt"), "a2\n").unwrap();
+        repo.refresh().await.unwrap();
+        let change = find(&repo.status().changes, "a.txt").clone();
+        let mut o = opts();
+        o.author = Some("Over Rider <over@example.com>".into());
+        o.sign_off = true;
+        o.run_hooks = false; // --no-verify: no hooks exist, still accepted
+        commit_changes(&exec, &repo, std::slice::from_ref(&change), "by other", &o)
+            .await
+            .unwrap();
+        let body = out(&exec, dir.path(), &["log", "-1", "--format=%an <%ae>:%B"]).await;
+        assert_eq!(
+            body,
+            "Over Rider <over@example.com>:by other\n\nSigned-off-by: Test <test@example.com>"
+        );
+    }
+
+    #[tokio::test]
+    async fn empty_commit_path_is_allowed_when_explicit() {
+        let dir = TempDir::new("empty");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+        commit_all(&exec, dir.path(), "init").await;
+        let repo = open_repo(&exec, dir.path());
+
+        // No changes, no amend: --allow-empty keeps the flow going.
+        commit_changes(&exec, &repo, &[], "empty marker", &opts())
+            .await
+            .unwrap();
+        assert_eq!(
+            out(&exec, dir.path(), &["log", "-1", "--format=%s"]).await,
+            "empty marker"
+        );
+        assert_eq!(
+            out(&exec, dir.path(), &["rev-list", "--count", "HEAD"]).await,
+            "2"
+        );
+    }
+
+    #[tokio::test]
+    async fn commit_failure_surfaces_as_git_error() {
+        let dir = TempDir::new("fail");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+        commit_all(&exec, dir.path(), "init").await;
+        let repo = open_repo(&exec, dir.path());
+
+        // A bogus author is rejected by git.
+        let mut o = opts();
+        o.author = Some("not an author".into());
+        let err = commit_changes(&exec, &repo, &[], "msg", &o).await;
+        assert!(matches!(err, Err(CoreError::Git(_))));
+    }
+}

@@ -1,0 +1,1564 @@
+//! `CommitService` — the host of the Commit tool window (port of the
+//! non-UI half of `src/features/commit/view.ts`): builds the complete
+//! `CommitViewState`, manages the commit message draft & history and the
+//! Commit / Changelists / Shelf / Stash / Patch operations of the
+//! `commit` RPC scope (p2-commit-web-summary.md §2.1).
+//!
+//! Confirmation dialogs of the reference (rollback / delete / shelve …)
+//! stay in the host layer; the service exposes the underlying operations
+//! without prompting.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use rebased_types::{
+    Change, ChangeStatus, CommitOptionsState, CommitRepoInfo, CommitViewState, CommitViewSettings,
+    DoubleClickAction, OngoingOperation, ShelfInfo, StashInfo,
+};
+use serde_json::Value;
+
+use crate::commit::changelists::{ChangeLists, DEFAULT_CHANGELIST_NAME};
+use crate::commit::git_ops::{self, AmendCandidate, CommitOptions, Side};
+use crate::commit::patch::{self, CreatePatchOptions};
+use crate::commit::shelf::{import_patch_files, Shelf};
+use crate::commit::stash::{self, StashApplyOutcome, StashFile, StashPushOptions};
+use crate::commit::change_key_of;
+use crate::error::CoreError;
+use crate::exec::GitExecutor;
+use crate::repo::{Repository, RepositoryManager};
+use crate::store::Store;
+
+const SETTINGS_KV_KEY: &str = "commit.settings";
+const OPTIONS_KV_KEY: &str = "commit.options";
+const HISTORY_KV_KEY: &str = "commit.messageHistory";
+const DRAFT_KV_KEY: &str = "commit.draft";
+/// Upper bound of remembered commit messages.
+const HISTORY_LIMIT: usize = 25;
+
+/// Result of the `commit` RPC.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitOutcome {
+    pub ok: bool,
+    pub error: Option<String>,
+}
+
+impl CommitOutcome {
+    fn err(message: impl Into<String>) -> CommitOutcome {
+        CommitOutcome {
+            ok: false,
+            error: Some(message.into()),
+        }
+    }
+}
+
+/// Result of `unshelve_all`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnshelveResult {
+    pub ok: bool,
+    pub conflicts: Vec<String>,
+}
+
+/// Groups changes by repository root, first-seen order.
+fn group_by_root(changes: &[Change]) -> Vec<(String, Vec<Change>)> {
+    let mut order: Vec<String> = Vec::new();
+    let mut map: HashMap<String, Vec<Change>> = HashMap::new();
+    for c in changes {
+        let entry = map.entry(c.root.clone()).or_insert_with(|| {
+            order.push(c.root.clone());
+            Vec::new()
+        });
+        entry.push(c.clone());
+    }
+    order
+        .into_iter()
+        .map(|root| {
+            let list = map.remove(&root).unwrap_or_default();
+            (root, list)
+        })
+        .collect()
+}
+
+fn default_view_settings() -> CommitViewSettings {
+    CommitViewSettings {
+        group_by_directory: false,
+        group_by_repository: true,
+        show_ignored: false,
+        double_click: DoubleClickAction::Diff,
+        show_diff_preview: false,
+        show_recycled_shelves: false,
+    }
+}
+
+fn view_settings_from(value: Option<&Value>) -> CommitViewSettings {
+    let mut settings = default_view_settings();
+    let Some(v) = value else {
+        return settings;
+    };
+    if let Some(b) = v.get("groupByDirectory").and_then(Value::as_bool) {
+        settings.group_by_directory = b;
+    }
+    if let Some(b) = v.get("groupByRepository").and_then(Value::as_bool) {
+        settings.group_by_repository = b;
+    }
+    if let Some(b) = v.get("showIgnored").and_then(Value::as_bool) {
+        settings.show_ignored = b;
+    }
+    if let Some(b) = v.get("showDiffPreview").and_then(Value::as_bool) {
+        settings.show_diff_preview = b;
+    }
+    if let Some(b) = v.get("showRecycledShelves").and_then(Value::as_bool) {
+        settings.show_recycled_shelves = b;
+    }
+    if let Some(d) = v.get("doubleClick").and_then(Value::as_str) {
+        settings.double_click = if d == "source" {
+            DoubleClickAction::Source
+        } else {
+            DoubleClickAction::Diff
+        };
+    }
+    settings
+}
+
+fn default_options() -> CommitOptionsState {
+    CommitOptionsState {
+        author: String::new(),
+        sign_off: false,
+        extra_move_commit: false,
+    }
+}
+
+fn options_from(value: Option<&Value>) -> CommitOptionsState {
+    let mut options = default_options();
+    let Some(v) = value else {
+        return options;
+    };
+    if let Some(a) = v.get("author").and_then(Value::as_str) {
+        options.author = a.to_string();
+    }
+    if let Some(b) = v.get("signOff").and_then(Value::as_bool) {
+        options.sign_off = b;
+    }
+    if let Some(b) = v.get("extraMoveCommit").and_then(Value::as_bool) {
+        options.extra_move_commit = b;
+    }
+    options
+}
+
+/// The Commit tool window core.
+pub struct CommitService {
+    exec: GitExecutor,
+    manager: Arc<RepositoryManager>,
+    store: Arc<Store>,
+    changelists: ChangeLists,
+    shelf: Shelf,
+}
+
+impl CommitService {
+    /// `shelf_dir` is the injectable shelf storage (production: the app
+    /// data dir); `workspace` scopes the changelists KV.
+    pub fn new(
+        exec: GitExecutor,
+        manager: Arc<RepositoryManager>,
+        store: Arc<Store>,
+        shelf_dir: PathBuf,
+        workspace: &str,
+    ) -> Result<CommitService, CoreError> {
+        let changelists = ChangeLists::new(Arc::clone(&store), workspace);
+        let shelf = Shelf::new(shelf_dir)?;
+        Ok(CommitService {
+            exec,
+            manager,
+            store,
+            changelists,
+            shelf,
+        })
+    }
+
+    /// The underlying shelf (host UI reads / drives it directly).
+    pub fn shelf(&self) -> &Shelf {
+        &self.shelf
+    }
+
+    pub fn shelf_mut(&mut self) -> &mut Shelf {
+        &mut self.shelf
+    }
+
+    pub fn changelists(&self) -> &ChangeLists {
+        &self.changelists
+    }
+
+    pub fn changelists_mut(&mut self) -> &mut ChangeLists {
+        &mut self.changelists
+    }
+
+    // ---- State ----------------------------------------------------------------
+
+    /// The full `CommitViewState` (port of `view.buildState`).
+    pub async fn build_state(&mut self) -> Result<CommitViewState, CoreError> {
+        let repos = self.manager.repositories();
+        let mut changes: Vec<Change> = Vec::new();
+        let mut unversioned: Vec<Change> = Vec::new();
+        let mut ignored: Vec<Change> = Vec::new();
+        let mut conflicts: Vec<Change> = Vec::new();
+        for r in &repos {
+            let snap = r.status();
+            changes.extend(snap.changes.iter().cloned());
+            unversioned.extend(snap.unversioned.iter().cloned());
+            ignored.extend(snap.ignored.iter().cloned());
+            conflicts.extend(snap.conflicts.iter().cloned());
+        }
+        // Conflicted files stay outside the changelists (they are shown
+        // in their own tree section).
+        let non_conflict: Vec<Change> = changes
+            .iter()
+            .filter(|c| c.status != ChangeStatus::Unmerged)
+            .cloned()
+            .collect();
+        let changelists = self.changelists.sync(&non_conflict, &unversioned)?;
+        let settings = self.settings()?;
+        let stashes: Vec<StashInfo> = repos
+            .iter()
+            .flat_map(|r| {
+                let root = r.root().to_string_lossy().into_owned();
+                let name = r.name().to_string();
+                r.stashes()
+                    .into_iter()
+                    .map(move |s| StashInfo {
+                        index: s.index,
+                        ref_name: s.ref_name,
+                        hash: s.hash,
+                        message: s.message,
+                        branch: s.branch,
+                        date: s.date,
+                        root: root.clone(),
+                        repo_name: name.clone(),
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        Ok(CommitViewState {
+            repos: repos.iter().map(|r| self.repo_info(r)).collect(),
+            changelists,
+            unversioned,
+            ignored: if settings.show_ignored {
+                ignored
+            } else {
+                Vec::new()
+            },
+            conflicts,
+            included: self.changelists.get_included(),
+            settings,
+            options: self.options()?,
+            shelves: self.shelf.list(),
+            stashes,
+            message_history: self.message_history()?,
+            loading: false,
+        })
+    }
+
+    /// One repository's summary row (port of `view.repoInfo`).
+    fn repo_info(&self, repo: &Repository) -> CommitRepoInfo {
+        let info = repo.info();
+        let read = |rel: &str| {
+            std::fs::read_to_string(repo.git_dir().join(rel))
+                .ok()
+                .map(|s| s.trim().to_string())
+        };
+        let target = match info.operation {
+            OngoingOperation::Rebase => read("rebase-merge/onto").or_else(|| read("rebase-apply/onto")),
+            OngoingOperation::Merge => read("MERGE_MSG")
+                .and_then(|msg| merge_msg_branch(&msg))
+                .or_else(|| read("MERGE_HEAD")),
+            OngoingOperation::CherryPick => read("CHERRY_PICK_HEAD"),
+            OngoingOperation::Revert => read("REVERT_HEAD"),
+            _ => None,
+        };
+        CommitRepoInfo {
+            root: info.root,
+            name: info.name,
+            branch: info.branch,
+            head_hash: info.head_hash,
+            operation: info.operation,
+            rebase_head_name: info.rebase_head_name,
+            operation_target: target.map(|t| t.chars().take(8).collect()),
+        }
+    }
+
+    /// `ready`: the initial state plus the persisted message draft.
+    pub async fn ready(&mut self) -> Result<(CommitViewState, String), CoreError> {
+        let state = self.build_state().await?;
+        Ok((state, self.draft()?))
+    }
+
+    /// Refreshes every open repository (the `refresh` RPC).
+    pub async fn refresh(&self) -> Result<(), CoreError> {
+        for repo in self.manager.repositories() {
+            repo.refresh().await?;
+        }
+        Ok(())
+    }
+
+    /// The changes behind the given keys, from the (cached) repository
+    /// statuses. Unchanged tracked files are not listed by git status —
+    /// callers that need them (`remove_from_vcs`) build them from the key.
+    fn changes_for_keys(&self, keys: &[String]) -> Vec<Change> {
+        let mut map: HashMap<String, Change> = HashMap::new();
+        for repo in self.manager.repositories() {
+            let snap = repo.status();
+            for c in snap
+                .changes
+                .iter()
+                .chain(snap.unversioned.iter())
+                .chain(snap.ignored.iter())
+            {
+                map.insert(change_key_of(c), c.clone());
+            }
+        }
+        keys.iter().filter_map(|k| map.get(k).cloned()).collect()
+    }
+
+    // ---- Included set / draft / history --------------------------------------
+
+    /// `setIncluded`.
+    pub fn set_included(&mut self, keys: &[String], value: bool) -> Result<(), CoreError> {
+        self.changelists.set_included(keys, value)
+    }
+
+    /// `setIncludedExactly` ("Commit File…").
+    pub fn set_included_exactly(&mut self, keys: &[String]) -> Result<(), CoreError> {
+        self.changelists.set_included_exactly(keys)
+    }
+
+    /// `saveDraft`: persists the commit message draft (SQLite KV).
+    pub fn save_draft(&self, message: &str) -> Result<(), CoreError> {
+        self.store.set_kv(DRAFT_KV_KEY, Value::String(message.to_string()))
+    }
+
+    /// The persisted message draft (empty when never saved).
+    pub fn draft(&self) -> Result<String, CoreError> {
+        Ok(self
+            .store
+            .get_kv(DRAFT_KV_KEY)?
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_default())
+    }
+
+    /// `setSettings`: persists the view settings and applies
+    /// `showIgnored` to the open repositories.
+    pub fn set_settings(&mut self, settings: &CommitViewSettings) -> Result<(), CoreError> {
+        self.store.set_kv(
+            SETTINGS_KV_KEY,
+            serde_json::to_value(settings)
+                .map_err(|e| CoreError::Other(format!("settings not serializable: {e}")))?,
+        )?;
+        for repo in self.manager.repositories() {
+            repo.set_show_ignored(settings.show_ignored);
+        }
+        Ok(())
+    }
+
+    /// The view settings (per-field merge over the defaults).
+    pub fn settings(&self) -> Result<CommitViewSettings, CoreError> {
+        Ok(view_settings_from(self.store.get_kv(SETTINGS_KV_KEY)?.as_ref()))
+    }
+
+    /// `setOptions`: persists the Commit options.
+    pub fn set_options(&mut self, options: &CommitOptionsState) -> Result<(), CoreError> {
+        self.store.set_kv(
+            OPTIONS_KV_KEY,
+            serde_json::to_value(options)
+                .map_err(|e| CoreError::Other(format!("options not serializable: {e}")))?,
+        )
+    }
+
+    pub fn options(&self) -> Result<CommitOptionsState, CoreError> {
+        Ok(options_from(self.store.get_kv(OPTIONS_KV_KEY)?.as_ref()))
+    }
+
+    /// The remembered commit messages, newest first.
+    pub fn message_history(&self) -> Result<Vec<String>, CoreError> {
+        Ok(self
+            .store
+            .get_kv(HISTORY_KV_KEY)?
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default())
+    }
+
+    /// Adds a message to the history (deduplicated, capped).
+    pub fn remember_message(&self, message: &str) -> Result<(), CoreError> {
+        let mut list: Vec<String> = self
+            .message_history()?
+            .into_iter()
+            .filter(|m| m != message)
+            .collect();
+        list.insert(0, message.to_string());
+        list.truncate(HISTORY_LIMIT);
+        let value = serde_json::to_value(list)
+            .map_err(|e| CoreError::Other(format!("history not serializable: {e}")))?;
+        self.store.set_kv(HISTORY_KV_KEY, value)
+    }
+
+    // ---- Commit -----------------------------------------------------------------
+
+    /// `commit` — dialog-confirmed conflicts refuse to commit; the host
+    /// re-invokes [`CommitService::commit_with`] with `allow_conflicts`
+    /// when the user picks "Commit Anyway".
+    pub async fn commit(
+        &mut self,
+        message: &str,
+        amend: bool,
+        amend_hash: Option<&str>,
+        keys: &[String],
+    ) -> Result<CommitOutcome, CoreError> {
+        self.commit_with(message, amend, amend_hash, keys, false)
+            .await
+    }
+
+    /// `commit` with an explicit conflicts policy (port of `view.commit`
+    /// without the dialogs). `push` stays a separate host concern.
+    pub async fn commit_with(
+        &mut self,
+        message: &str,
+        amend: bool,
+        amend_hash: Option<&str>,
+        keys: &[String],
+        allow_conflicts: bool,
+    ) -> Result<CommitOutcome, CoreError> {
+        let message = message.trim_end();
+        // A fresh status snapshot is the basis of the whole operation.
+        self.refresh().await?;
+        let included = self.changes_for_keys(keys);
+        if message.trim().is_empty() && included.is_empty() && !amend {
+            return Ok(CommitOutcome::err(
+                "Select files to commit and specify commit message",
+            ));
+        }
+        if included.is_empty() && !amend {
+            return Ok(CommitOutcome::err("Select files to commit"));
+        }
+        if message.trim().is_empty() {
+            return Ok(CommitOutcome::err("Specify commit message"));
+        }
+        if !allow_conflicts {
+            let conflicted = included
+                .iter()
+                .filter(|c| c.status == ChangeStatus::Unmerged)
+                .count();
+            if conflicted > 0 {
+                return Ok(CommitOutcome::err(format!(
+                    "{conflicted} file(s) have unresolved merge conflicts"
+                )));
+            }
+        }
+
+        let options = self.options()?;
+        let opts = CommitOptions {
+            amend,
+            author: (!options.author.is_empty()).then(|| options.author.clone()),
+            sign_off: options.sign_off,
+            gpg_sign: false,
+            run_hooks: true,
+            extra_move_commit: options.extra_move_commit,
+        };
+        let mut groups = group_by_root(&included);
+        if groups.is_empty() && amend {
+            // Amend of the message only.
+            let repos = self.manager.repositories();
+            if let Some(repo) = repos.first() {
+                groups.push((repo.root().to_string_lossy().into_owned(), Vec::new()));
+            }
+        }
+        for (root, list) in groups {
+            let Some(repo) = self.manager.get(&root) else {
+                continue;
+            };
+            let exec = self.exec.clone();
+            let amend = amend;
+            let amend_hash = amend_hash.map(str::to_string);
+            let message = message.to_string();
+            let opts = opts.clone();
+            let repo_in_batch = Arc::clone(&repo);
+            let result = repo
+                .batch(async move {
+                    let target_amends = match amend_hash.as_deref() {
+                        Some(h) => repo_in_batch.info().head_hash.as_deref() != Some(h),
+                        None => false,
+                    };
+                    if amend && target_amends {
+                        let hash = amend_hash.as_deref().expect("checked above");
+                        git_ops::amend_specific_commit(
+                            &exec,
+                            &repo_in_batch,
+                            hash,
+                            &list,
+                            &message,
+                            &opts,
+                        )
+                        .await
+                    } else {
+                        git_ops::commit_changes(&exec, &repo_in_batch, &list, &message, &opts)
+                            .await
+                    }
+                })
+                .await;
+            if let Err(e) = result {
+                return Ok(CommitOutcome::err(e.to_string()));
+            }
+        }
+        self.remember_message(message)?;
+        self.save_draft("")?;
+        Ok(CommitOutcome {
+            ok: true,
+            error: None,
+        })
+    }
+
+    /// `defaultAuthor` — `"Name <email>"` of the first repository.
+    pub async fn default_author(&self) -> Result<String, CoreError> {
+        let repos = self.manager.repositories();
+        let Some(repo) = repos.first() else {
+            return Ok(String::new());
+        };
+        let name = repo.get_config("user.name").await?;
+        let email = repo.get_config("user.email").await?.unwrap_or_default();
+        Ok(match name {
+            Some(name) if !name.is_empty() => format!("{name} <{email}>"),
+            _ => String::new(),
+        })
+    }
+
+    /// `amendMessage` — the original message of the amend target.
+    pub async fn amend_message(
+        &self,
+        root: Option<&str>,
+        hash: Option<&str>,
+    ) -> Result<String, CoreError> {
+        let repos = self.manager.repositories();
+        let repo = match root {
+            Some(root) => self.manager.get(root).or_else(|| repos.first().cloned()),
+            None => repos.first().cloned(),
+        };
+        match repo {
+            Some(repo) => git_ops::last_commit_message(&self.exec, &repo, hash).await,
+            None => Ok(String::new()),
+        }
+    }
+
+    /// `amendCandidates` — the last 10 commits of the first repository.
+    pub async fn amend_candidates(&self) -> Result<Vec<AmendCandidate>, CoreError> {
+        let repos = self.manager.repositories();
+        match repos.first() {
+            Some(repo) => git_ops::amend_candidates(&self.exec, repo).await,
+            None => Ok(Vec::new()),
+        }
+    }
+
+    // ---- File-level operations ---------------------------------------------------
+
+    /// `rollback` (the dialog's delete-added choice is a host concern).
+    pub async fn rollback(&mut self, keys: &[String], delete_added: bool) -> Result<(), CoreError> {
+        self.refresh().await?;
+        let changes = self.changes_for_keys(keys);
+        for (root, list) in group_by_root(&changes) {
+            let Some(repo) = self.manager.get(&root) else {
+                continue;
+            };
+            let exec = self.exec.clone();
+            let repo_in_batch = Arc::clone(&repo);
+            repo.batch(async move {
+                git_ops::rollback_changes(&exec, &repo_in_batch, &list, delete_added).await
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// `deleteFiles` — deletes the files from disk (the host may move them
+    /// to the trash instead).
+    pub fn delete_files(&mut self, keys: &[String]) -> Result<(), CoreError> {
+        for (root, list) in group_by_root(&self.changes_for_keys(keys)) {
+            if let Some(repo) = self.manager.get(&root) {
+                let paths: Vec<String> = list
+                    .iter()
+                    .filter(|c| c.status != ChangeStatus::Deleted)
+                    .map(|c| c.path.clone())
+                    .collect();
+                git_ops::delete_paths(&repo, &paths);
+            }
+        }
+        Ok(())
+    }
+
+    /// `addToVcs`.
+    pub async fn add_to_vcs(&mut self, keys: &[String]) -> Result<(), CoreError> {
+        for (root, list) in group_by_root(&self.changes_for_keys(keys)) {
+            if let Some(repo) = self.manager.get(&root) {
+                let paths: Vec<String> = list.iter().map(|c| c.path.clone()).collect();
+                let exec = self.exec.clone();
+                let repo_in_batch = Arc::clone(&repo);
+                repo.batch(async move {
+                    git_ops::add_files(&exec, &repo_in_batch, &paths, true).await
+                })
+                .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `ignore` — adds the selected files to `.gitignore`.
+    pub fn ignore(&mut self, keys: &[String]) -> Result<(), CoreError> {
+        for (root, list) in group_by_root(&self.changes_for_keys(keys)) {
+            if let Some(repo) = self.manager.get(&root) {
+                let paths: Vec<String> = list.iter().map(|c| c.path.clone()).collect();
+                git_ops::add_to_gitignore(&repo, &paths)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `removeFromVcs` — unchanged tracked files are built from the key.
+    pub async fn remove_from_vcs(&mut self, keys: &[String]) -> Result<(), CoreError> {
+        let mut by_root: HashMap<String, Vec<String>> = HashMap::new();
+        let mut order: Vec<String> = Vec::new();
+        for key in keys {
+            let (root, path) = split_key(key);
+            // Unversioned / ignored files have nothing to remove.
+            if let Some(change) = self.changes_for_keys(std::slice::from_ref(key)).first() {
+                if matches!(change.status, ChangeStatus::Unversioned | ChangeStatus::Ignored) {
+                    continue;
+                }
+            }
+            let root_key = root.clone();
+            let entry = by_root.entry(root).or_insert_with(|| {
+                order.push(root_key);
+                Vec::new()
+            });
+            entry.push(path);
+        }
+        for root in order {
+            if let Some(repo) = self.manager.get(&root) {
+                let paths = by_root.remove(&root).unwrap_or_default();
+                let exec = self.exec.clone();
+                let repo_in_batch = Arc::clone(&repo);
+                repo.batch(async move {
+                    git_ops::remove_from_vcs(&exec, &repo_in_batch, &paths).await
+                })
+                .await?;
+            }
+        }
+        Ok(())
+    }
+
+    // ---- Changelists -----------------------------------------------------------
+
+    /// `moveToChangelist`.
+    pub fn move_to_changelist(&mut self, keys: &[String], list_id: &str) -> Result<(), CoreError> {
+        self.changelists.move_to(keys, list_id)
+    }
+
+    /// `newChangelist` — returns the new list's id.
+    pub fn new_changelist(
+        &mut self,
+        name: &str,
+        comment: Option<&str>,
+        make_active: bool,
+        keys: Option<&[String]>,
+    ) -> Result<String, CoreError> {
+        let id = self.changelists.add(name, comment, make_active)?;
+        if let Some(keys) = keys {
+            if !keys.is_empty() {
+                self.changelists.move_to(keys, &id)?;
+            }
+        }
+        Ok(id)
+    }
+
+    /// `editChangelist`.
+    pub fn edit_changelist(
+        &mut self,
+        id: &str,
+        name: &str,
+        comment: Option<&str>,
+    ) -> Result<(), CoreError> {
+        self.changelists.edit(id, name, comment)
+    }
+
+    /// `removeChangelist` — its changes move to the active one.
+    pub fn remove_changelist(&mut self, id: &str) -> Result<(), CoreError> {
+        self.changelists.remove(id)
+    }
+
+    /// `setActiveChangelist`.
+    pub fn set_active_changelist(&mut self, id: &str) -> Result<(), CoreError> {
+        self.changelists.set_active(id)
+    }
+
+    // ---- Conflicts ----------------------------------------------------------------
+
+    /// `acceptYours` / `acceptTheirs` (the side flips during a rebase,
+    /// where git's "ours" is the branch rebased onto).
+    pub async fn accept(&mut self, keys: &[String], yours: bool) -> Result<(), CoreError> {
+        self.refresh().await?;
+        let conflicts = self.changes_for_keys(keys);
+        for (root, list) in group_by_root(&conflicts) {
+            let Some(repo) = self.manager.get(&root) else {
+                continue;
+            };
+            let reversed = repo.info().operation == OngoingOperation::Rebase;
+            let side = if yours != reversed {
+                Side::Ours
+            } else {
+                Side::Theirs
+            };
+            let exec = self.exec.clone();
+            let repo_in_batch = Arc::clone(&repo);
+            repo.batch(async move {
+                git_ops::accept_side(&exec, &repo_in_batch, &list, side).await
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// `revertResolved` — brings back merge conflicts of files that were
+    /// resolved during the ongoing operation. Returns how many files were
+    /// reverted.
+    pub async fn revert_resolved(
+        &mut self,
+        keys: Option<&[String]>,
+    ) -> Result<usize, CoreError> {
+        let mut done = 0usize;
+        for repo in self.manager.repositories() {
+            if repo.info().operation == OngoingOperation::None {
+                continue;
+            }
+            let undo = git_ops::revertable_resolved_files(&self.exec, &repo).await;
+            let root = repo.root().to_string_lossy().into_owned();
+            let paths: Vec<String> = match keys {
+                Some(keys) => self
+                    .changes_for_keys(keys)
+                    .iter()
+                    .filter(|c| c.root == root)
+                    .map(|c| c.path.clone())
+                    .filter(|p| undo.contains(p))
+                    .collect(),
+                None => undo,
+            };
+            if paths.is_empty() {
+                continue;
+            }
+            let exec = self.exec.clone();
+            let repo_in_batch = Arc::clone(&repo);
+            let paths_arg = paths.clone();
+            repo.batch(async move {
+                let mut args: Vec<String> = vec!["checkout".into(), "-m".into(), "--".into()];
+                args.extend(paths_arg);
+                exec.run(Some(repo_in_batch.root()), &crate::commit::arg_refs(&args))
+                    .await
+                    .map(|_| ())
+            })
+            .await?;
+            done += paths.len();
+        }
+        Ok(done)
+    }
+
+    // ---- Patch -----------------------------------------------------------------
+
+    /// `createPatch` / `copyPatch` — the patch text of the selected local
+    /// changes (reverse or re-rooted at the host's request).
+    pub async fn create_patch(
+        &mut self,
+        keys: &[String],
+        reverse: bool,
+        base_path: Option<&Path>,
+    ) -> Result<String, CoreError> {
+        self.refresh().await?;
+        let changes = self.changes_for_keys(keys);
+        let mut text = String::new();
+        for (root, list) in group_by_root(&changes) {
+            let Some(repo) = self.manager.get(&root) else {
+                continue;
+            };
+            let patch = patch::create_patch_from_changes(
+                &self.exec,
+                &repo,
+                &list,
+                &CreatePatchOptions {
+                    reverse,
+                    ..CreatePatchOptions::default()
+                },
+            )
+            .await?
+            .patch;
+            let base = base_path.unwrap_or(repo.root());
+            text.push_str(&patch::rebase_patch_paths(&patch, repo.root(), base));
+        }
+        Ok(text)
+    }
+
+    /// Create Patch from commits (log / file history).
+    pub async fn create_patch_from_commits(
+        &self,
+        root: &str,
+        hashes: &[String],
+        only: Option<&[String]>,
+        reverse: bool,
+    ) -> Result<patch::CommitsPatch, CoreError> {
+        let Some(repo) = self.manager.get(root) else {
+            return Err(CoreError::NotFound(format!("Repository {root} is not available")));
+        };
+        patch::create_patch_from_commits(&self.exec, &repo, hashes, only, reverse).await
+    }
+
+    // ---- Shelf -------------------------------------------------------------------
+
+    /// Shelves the given changes (dialog-free core of `shelve`).
+    pub async fn shelve_changes(
+        &mut self,
+        changes: &[Change],
+        name: &str,
+        rollback: bool,
+    ) -> Result<Vec<ShelfInfo>, CoreError> {
+        self.refresh().await?;
+        let mut created: Vec<ShelfInfo> = Vec::new();
+        for (root, list) in group_by_root(changes) {
+            let Some(repo) = self.manager.get(&root) else {
+                continue;
+            };
+            let item = self.shelf.shelve(&self.exec, &repo, &list, name, rollback).await?;
+            created.push(item);
+        }
+        Ok(created)
+    }
+
+    /// `shelveSilently` — shelves the selected (or checked) changes under
+    /// the name of their changelist.
+    pub async fn shelve_silently(
+        &mut self,
+        keys: &[String],
+    ) -> Result<Option<Vec<ShelfInfo>>, CoreError> {
+        self.refresh().await?;
+        let mut changes = self.changes_for_keys(keys);
+        if changes.is_empty() {
+            changes = self.changes_for_keys(&self.changelists.get_included());
+        }
+        if changes.is_empty() {
+            return Ok(None);
+        }
+        let list_id = self.changelists.list_of(&change_key_of(&changes[0]));
+        let name = self
+            .changelists
+            .name_of(&list_id)
+            .unwrap_or_else(|| DEFAULT_CHANGELIST_NAME.to_string());
+        Ok(Some(self.shelve_changes(&changes, &name, true).await?))
+    }
+
+    /// Shelves all tracked local changes of one repository (Update Project
+    /// with "Shelve"); unversioned files stay in place. Returns the shelf
+    /// id, or `None` when there was nothing to shelve.
+    pub async fn shelve_all(
+        &mut self,
+        root: &str,
+        name: &str,
+    ) -> Result<Option<String>, CoreError> {
+        let Some(repo) = self.manager.get(root) else {
+            return Err(CoreError::NotFound(format!("Repository {root} is not available")));
+        };
+        repo.refresh().await?;
+        let changes: Vec<Change> = repo
+            .status()
+            .changes
+            .iter()
+            .filter(|c| c.status != ChangeStatus::Unmerged)
+            .cloned()
+            .collect();
+        if changes.is_empty() {
+            return Ok(None);
+        }
+        let item = self.shelf.shelve(&self.exec, &repo, &changes, name, true).await?;
+        Ok(Some(item.id))
+    }
+
+    /// Opens (or finds) the repository a shelf belongs to.
+    async fn repo_for(&self, root: &str) -> Result<Option<Arc<Repository>>, CoreError> {
+        if let Some(repo) = self.manager.get(root) {
+            return Ok(Some(repo));
+        }
+        self.manager.open(Path::new(root)).await
+    }
+
+    /// `unshelve` — applies shelved files; `remove_applied` moves the
+    /// applied part to Recently Deleted. Returns whether conflicts arose.
+    pub async fn unshelve(
+        &mut self,
+        id: &str,
+        paths: Option<&[String]>,
+        remove_applied: bool,
+    ) -> Result<bool, CoreError> {
+        let Some(root) = self.shelf.root_of(id).map(str::to_string) else {
+            return Err(CoreError::NotFound(format!("Shelved changeList {id} not found")));
+        };
+        let Some(repo) = self.repo_for(&root).await? else {
+            return Err(CoreError::NotFound(format!("Repository {root} is not available")));
+        };
+        let exec = self.exec.clone();
+        let repo_in_batch = Arc::clone(&repo);
+        let shelf = &mut self.shelf;
+        repo.batch(async move {
+            shelf
+                .unshelve(&exec, &repo_in_batch, id, paths, remove_applied)
+                .await
+        })
+        .await
+    }
+
+    /// `unshelveSilently` — applies the shelves and removes what applied.
+    pub async fn unshelve_silently(
+        &mut self,
+        ids: &[String],
+        paths: Option<&[String]>,
+    ) -> Result<(), CoreError> {
+        for id in ids {
+            self.unshelve(id, paths, true).await?;
+        }
+        Ok(())
+    }
+
+    /// `unshelve_all` (Update Project flow): applies a whole shelf,
+    /// removes it and reports the conflicted paths.
+    pub async fn unshelve_all(&mut self, id: &str) -> Result<UnshelveResult, CoreError> {
+        let Some(root) = self.shelf.root_of(id).map(str::to_string) else {
+            return Ok(UnshelveResult {
+                ok: false,
+                conflicts: Vec::new(),
+            });
+        };
+        let Some(repo) = self.repo_for(&root).await? else {
+            return Ok(UnshelveResult {
+                ok: false,
+                conflicts: Vec::new(),
+            });
+        };
+        let conflicts = self.shelf.unshelve(&self.exec, &repo, id, None, true).await?;
+        repo.refresh().await?;
+        let conflicted: Vec<String> = if conflicts {
+            repo.status()
+                .conflicts
+                .iter()
+                .map(|c| c.path.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Ok(UnshelveResult {
+            ok: !conflicts,
+            conflicts: conflicted,
+        })
+    }
+
+    /// `deleteShelves` — to Recently Deleted, or permanently when all the
+    /// selected shelves already live there.
+    pub fn delete_shelves(&mut self, ids: &[String], permanently: bool) -> Result<(), CoreError> {
+        self.shelf.delete(ids, permanently)
+    }
+
+    /// `deleteShelfFiles`.
+    pub fn delete_shelf_files(&mut self, id: &str, paths: &[String]) -> Result<(), CoreError> {
+        self.shelf.delete_files(id, paths)
+    }
+
+    /// `restoreShelves`.
+    pub fn restore_shelves(&mut self, ids: &[String]) -> Result<(), CoreError> {
+        self.shelf.restore(ids)
+    }
+
+    /// `cleanShelves` — empties Recently Deleted.
+    pub fn clean_shelves(&mut self) -> Result<(), CoreError> {
+        self.shelf.clean_deleted()
+    }
+
+    /// `renameShelf`.
+    pub fn rename_shelf(&mut self, id: &str, name: &str) -> Result<(), CoreError> {
+        self.shelf.rename(id, name)
+    }
+
+    /// `shelfCopyPatch` / `shelfCreatePatch` payload.
+    pub fn shelf_patch_text(&self, id: &str, paths: Option<&[String]>) -> String {
+        self.shelf.patch_for(id, paths)
+    }
+
+    /// `importPatches` — patch files (or one explicit patch text) become
+    /// new shelves of `root`.
+    pub async fn import_patches(
+        &mut self,
+        root: &str,
+        files: &[PathBuf],
+        patch_text: Option<(&str, &str)>,
+    ) -> Result<(), CoreError> {
+        import_patch_files(&mut self.shelf, root, files).await?;
+        if let Some((name, text)) = patch_text {
+            self.shelf.import_patch(root, name, text)?;
+        }
+        Ok(())
+    }
+
+    // ---- Stash -----------------------------------------------------------------
+
+    /// Stash Changes (dialog-free core).
+    pub async fn stash_push(
+        &self,
+        root: &str,
+        opts: &StashPushOptions,
+    ) -> Result<(), CoreError> {
+        let Some(repo) = self.manager.get(root) else {
+            return Err(CoreError::NotFound(format!("Repository {root} is not available")));
+        };
+        let exec = self.exec.clone();
+        let repo_in_batch = Arc::clone(&repo);
+        let opts = opts.clone();
+        repo.batch(async move {
+            stash::stash_push(&exec, &repo_in_batch, &opts).await
+        })
+        .await
+    }
+
+    /// `stashFiles` — the files of one stash.
+    pub async fn stash_files(
+        &self,
+        root: &str,
+        hash: &str,
+    ) -> Result<Vec<StashFile>, CoreError> {
+        let Some(repo) = self.manager.get(root) else {
+            return Ok(Vec::new());
+        };
+        stash::stash_files(&self.exec, &repo, hash).await
+    }
+
+    /// `stashApply` — Apply / Pop, with the conflicts outcome.
+    pub async fn stash_apply(
+        &self,
+        root: &str,
+        ref_name: &str,
+        pop: bool,
+        reinstate_index: bool,
+    ) -> Result<StashApplyOutcome, CoreError> {
+        let Some(repo) = self.manager.get(root) else {
+            return Err(CoreError::NotFound(format!("Repository {root} is not available")));
+        };
+        let exec = self.exec.clone();
+        let repo_in_batch = Arc::clone(&repo);
+        repo.batch(async move {
+            stash::stash_apply_or_pop(&exec, &repo_in_batch, ref_name, pop, reinstate_index).await
+        })
+        .await
+    }
+
+    /// Unstash As (a new branch from the stash).
+    pub async fn stash_branch(
+        &self,
+        root: &str,
+        name: &str,
+        ref_name: &str,
+    ) -> Result<(), CoreError> {
+        let Some(repo) = self.manager.get(root) else {
+            return Err(CoreError::NotFound(format!("Repository {root} is not available")));
+        };
+        let exec = self.exec.clone();
+        let repo_in_batch = Arc::clone(&repo);
+        repo.batch(async move { stash::stash_branch(&exec, &repo_in_batch, name, ref_name).await })
+            .await
+    }
+
+    /// `stashDrop`.
+    pub async fn stash_drop(&self, root: &str, ref_name: &str) -> Result<(), CoreError> {
+        let Some(repo) = self.manager.get(root) else {
+            return Err(CoreError::NotFound(format!("Repository {root} is not available")));
+        };
+        let exec = self.exec.clone();
+        let repo_in_batch = Arc::clone(&repo);
+        repo.batch(async move { stash::stash_drop(&exec, &repo_in_batch, ref_name).await })
+            .await
+    }
+
+    /// `stashClear`.
+    pub async fn stash_clear(&self, root: &str) -> Result<(), CoreError> {
+        let Some(repo) = self.manager.get(root) else {
+            return Err(CoreError::NotFound(format!("Repository {root} is not available")));
+        };
+        let exec = self.exec.clone();
+        let repo_in_batch = Arc::clone(&repo);
+        repo.batch(async move { stash::stash_clear(&exec, &repo_in_batch).await })
+            .await
+    }
+}
+
+/// `${root}\0${path}` → `(root, path)`.
+fn split_key(key: &str) -> (String, String) {
+    match key.split_once('\0') {
+        Some((root, path)) => (root.to_string(), path.to_string()),
+        None => (String::new(), key.to_string()),
+    }
+}
+
+/// `Merge branch '<name>'` of a `MERGE_MSG`.
+fn merge_msg_branch(msg: &str) -> Option<String> {
+    let idx = msg.find("branch '")?;
+    let rest = &msg[idx + "branch '".len()..];
+    let end = rest.find('\'')?;
+    Some(rest[..end].to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commit::changelists::DEFAULT_ID;
+    use crate::commit::change_key;
+    use crate::commit::testutil::{commit_all, init_repo, out, test_executor, TempDir};
+    use std::fs;
+
+    /// A `CommitService` over one freshly-opened repository.
+    async fn service_with_repo(
+        exec: &GitExecutor,
+        dir: &Path,
+        shelf_dir: &Path,
+    ) -> CommitService {
+        let manager = Arc::new(RepositoryManager::new(exec.clone(), None));
+        manager.open(dir).await.unwrap().unwrap();
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        CommitService::new(
+            exec.clone(),
+            manager,
+            store,
+            shelf_dir.to_path_buf(),
+            "test",
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn build_state_commit_flow_and_history() {
+        let dir = TempDir::new("svc-commit");
+        let shelf_dir = TempDir::new("svc-commit-shelf");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+        fs::write(dir.path().join("b.txt"), "b\n").unwrap();
+        commit_all(&exec, dir.path(), "init").await;
+
+        let mut service = service_with_repo(&exec, dir.path(), shelf_dir.path()).await;
+        fs::write(dir.path().join("a.txt"), "a2\n").unwrap();
+        fs::write(dir.path().join("new.txt"), "n\n").unwrap();
+        service.refresh().await.unwrap();
+
+        let state = service.build_state().await.unwrap();
+        assert_eq!(state.repos.len(), 1);
+        assert_eq!(state.repos[0].root, dir.path().to_string_lossy());
+        assert!(state.repos[0].branch.is_some());
+        assert!(state.repos[0].head_hash.is_some());
+        assert_eq!(state.repos[0].operation, OngoingOperation::None);
+        assert_eq!(state.changelists.len(), 1);
+        assert_eq!(state.changelists[0].id, DEFAULT_ID);
+        assert_eq!(state.changelists[0].name, "Changes");
+        assert!(state.changelists[0].is_default);
+        assert_eq!(state.changelists[0].files.len(), 1); // a.txt
+        assert_eq!(state.unversioned.len(), 1);
+        assert!(state.ignored.is_empty());
+        assert!(state.included.is_empty());
+        assert_eq!(state.message_history, Vec::<String>::new());
+        assert_eq!(state.stashes.len(), 0);
+        assert_eq!(state.shelves.len(), 0);
+
+        let root = dir.path().to_string_lossy().into_owned();
+        let a_key = change_key(&root, "a.txt");
+        let new_key = change_key(&root, "new.txt");
+        service.set_included(&[a_key.clone(), new_key.clone()], true).unwrap();
+        assert_eq!(service.changelists().get_included().len(), 2);
+
+        // Empty message with files: refused with the exact reason.
+        let outcome = service.commit("  ", false, None, &[a_key.clone()]).await.unwrap();
+        assert!(!outcome.ok);
+        assert_eq!(outcome.error.as_deref(), Some("Specify commit message"));
+
+        let (state, draft) = service.ready().await.unwrap();
+        let _ = state;
+        assert_eq!(draft, "");
+
+        let outcome = service
+            .commit("feat: checked only\n\nbody", false, None, &[a_key.clone(), new_key.clone()])
+            .await
+            .unwrap();
+        assert!(outcome.ok, "{outcome:?}");
+        assert_eq!(
+            out(&exec, dir.path(), &["log", "-1", "--format=%B"]).await,
+            "feat: checked only\n\nbody"
+        );
+        // Only the checked paths were committed.
+        let changed: Vec<String> = out(&exec, dir.path(), &[
+            "show", "--name-status", "--format=", "HEAD",
+        ]).await
+        .lines()
+        .map(str::to_string)
+        .collect();
+        assert_eq!(changed, vec!["M\ta.txt", "A\tnew.txt"]);
+
+        // History remembered, draft cleared, included pruned.
+        assert_eq!(
+            service.message_history().unwrap(),
+            vec!["feat: checked only\n\nbody".to_string()]
+        );
+        assert_eq!(service.draft().unwrap(), "");
+        let state = service.build_state().await.unwrap();
+        assert!(state.included.is_empty());
+        assert!(state.changelists[0].changes.is_empty());
+        assert!(state.unversioned.is_empty());
+
+        // Draft persistence round-trips.
+        service.save_draft("work in progress").unwrap();
+        assert_eq!(service.draft().unwrap(), "work in progress");
+        // amend message reads HEAD.
+        assert_eq!(
+            service.amend_message(None, None).await.unwrap(),
+            "feat: checked only\n\nbody"
+        );
+        assert!(service.default_author().await.unwrap().starts_with("Test <"));
+        let candidates = service.amend_candidates().await.unwrap();
+        assert_eq!(candidates.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn commit_reports_a_conflicted_selection() {
+        let dir = TempDir::new("svc-conflict");
+        let shelf_dir = TempDir::new("svc-conflict-shelf");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        fs::write(dir.path().join("a.txt"), "base\n").unwrap();
+        commit_all(&exec, dir.path(), "base").await;
+        let main = out(&exec, dir.path(), &["rev-parse", "--abbrev-ref", "HEAD"]).await;
+        exec.run(Some(dir.path()), &["checkout", "-qb", "other"])
+            .await
+            .unwrap();
+        fs::write(dir.path().join("a.txt"), "other\n").unwrap();
+        commit_all(&exec, dir.path(), "other").await;
+        exec.run(Some(dir.path()), &["checkout", "-q", &main])
+            .await
+            .unwrap();
+        fs::write(dir.path().join("a.txt"), "mine\n").unwrap();
+        commit_all(&exec, dir.path(), "mine").await;
+        exec.run_with(
+            Some(dir.path()),
+            &["merge", "other"],
+            crate::exec::ExecOptions {
+                allow_failure: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        let mut service = service_with_repo(&exec, dir.path(), shelf_dir.path()).await;
+        let state = service.build_state().await.unwrap();
+        assert_eq!(state.conflicts.len(), 1);
+        assert_eq!(state.repos[0].operation, OngoingOperation::Merge);
+        let key = change_key_of(&state.conflicts[0]);
+        let outcome = service
+            .commit("merge it", false, None, &[key.clone()])
+            .await
+            .unwrap();
+        assert!(!outcome.ok);
+        assert!(
+            outcome
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("unresolved merge conflicts")
+        );
+        // The host may confirm: allow_conflicts commits the whole index.
+        let outcome = service
+            .commit_with("merge it", false, None, &[key], true)
+            .await
+            .unwrap();
+        assert!(outcome.ok, "{outcome:?}");
+        assert_eq!(out(&exec, dir.path(), &["log", "-1", "--format=%s"]).await, "merge it");
+        assert_eq!(out(&exec, dir.path(), &["log", "-1", "--format=%P"]).await.split(' ').count(), 2);
+    }
+
+    #[tokio::test]
+    async fn shelve_all_and_unshelve_all() {
+        let dir = TempDir::new("svc-shelve");
+        let shelf_dir = TempDir::new("svc-shelve-storage");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+        commit_all(&exec, dir.path(), "init").await;
+
+        let mut service = service_with_repo(&exec, dir.path(), shelf_dir.path()).await;
+        fs::write(dir.path().join("a.txt"), "wip\n").unwrap();
+        fs::write(dir.path().join("u.txt"), "untracked\n").unwrap();
+        service.refresh().await.unwrap();
+
+        let root = dir.path().to_string_lossy().into_owned();
+        let id = service
+            .shelve_all(&root, "before update")
+            .await
+            .unwrap()
+            .expect("something to shelve");
+        // Tracked changes reverted, untracked files stay in place.
+        assert_eq!(fs::read_to_string(dir.path().join("a.txt")).unwrap(), "a\n");
+        assert!(dir.path().join("u.txt").exists());
+        let state = service.build_state().await.unwrap();
+        assert_eq!(state.shelves.len(), 1);
+        assert_eq!(state.shelves[0].name, "before update");
+        assert_eq!(state.shelves[0].root, root);
+        assert_eq!(state.shelves[0].files.len(), 1);
+        assert_eq!(state.shelves[0].files[0].path, "a.txt");
+
+        let result = service.unshelve_all(&id).await.unwrap();
+        assert!(result.ok, "{result:?}");
+        assert!(result.conflicts.is_empty());
+        assert_eq!(fs::read_to_string(dir.path().join("a.txt")).unwrap(), "wip\n");
+        // Fully applied → moved to Recently Deleted.
+        let state = service.build_state().await.unwrap();
+        assert_eq!(state.shelves[0].deleted, Some(true));
+    }
+
+    #[tokio::test]
+    async fn changelist_flow_via_service_state() {
+        let dir = TempDir::new("svc-lists");
+        let shelf_dir = TempDir::new("svc-lists-storage");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+        fs::write(dir.path().join("b.txt"), "b\n").unwrap();
+        commit_all(&exec, dir.path(), "init").await;
+        let mut service = service_with_repo(&exec, dir.path(), shelf_dir.path()).await;
+        fs::write(dir.path().join("a.txt"), "A\n").unwrap();
+        fs::write(dir.path().join("b.txt"), "B\n").unwrap();
+        service.refresh().await.unwrap();
+        // One sync pass first: both files are assigned to the default list,
+        // like the reference test (otherwise new files would land in the
+        // new *active* changelist).
+        let _ = service.build_state().await.unwrap();
+
+        let root = dir.path().to_string_lossy().into_owned();
+        let b_key = change_key(&root, "b.txt");
+        let id = service
+            .new_changelist("Feature", Some("wip"), true, Some(&[b_key.clone()]))
+            .unwrap();
+        let state = service.build_state().await.unwrap();
+        let feature = state.changelists.iter().find(|l| l.id == id).unwrap();
+        assert!(feature.is_default);
+        assert_eq!(feature.comment.as_deref(), Some("wip"));
+        assert_eq!(feature.files, vec![b_key.clone()]);
+        let default = state
+            .changelists
+            .iter()
+            .find(|l| l.id == DEFAULT_ID)
+            .unwrap();
+        assert_eq!(default.files.len(), 1);
+
+        // Move back and remove the list.
+        service.move_to_changelist(&[b_key], DEFAULT_ID).unwrap();
+        service.set_active_changelist(DEFAULT_ID).unwrap();
+        service.remove_changelist(&id).unwrap();
+        let state = service.build_state().await.unwrap();
+        assert_eq!(state.changelists.len(), 1);
+        assert_eq!(state.changelists[0].files.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn settings_and_options_persist_and_apply() {
+        let dir = TempDir::new("svc-settings");
+        let shelf_dir = TempDir::new("svc-settings-storage");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        fs::write(dir.path().join(".gitignore"), "/ignored.txt\n").unwrap();
+        commit_all(&exec, dir.path(), "init").await;
+        fs::write(dir.path().join("ignored.txt"), "x\n").unwrap();
+        let mut service = service_with_repo(&exec, dir.path(), shelf_dir.path()).await;
+
+        let mut settings = service.settings().unwrap();
+        assert!(!settings.show_ignored);
+        settings.show_ignored = true;
+        service.set_settings(&settings).unwrap();
+        service.refresh().await.unwrap();
+        let state = service.build_state().await.unwrap();
+        assert_eq!(state.ignored.len(), 1, "{:?}", state.ignored);
+        assert_eq!(state.settings.show_ignored, true);
+
+        let mut options = service.options().unwrap();
+        options.author = "Some One <some@one.example>".into();
+        options.sign_off = true;
+        options.extra_move_commit = true;
+        service.set_options(&options).unwrap();
+        assert_eq!(service.options().unwrap(), options);
+    }
+
+    #[tokio::test]
+    async fn stash_operations_via_service() {
+        let dir = TempDir::new("svc-stash");
+        let shelf_dir = TempDir::new("svc-stash-storage");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+        commit_all(&exec, dir.path(), "init").await;
+        let mut service = service_with_repo(&exec, dir.path(), shelf_dir.path()).await;
+        let root = dir.path().to_string_lossy().into_owned();
+
+        fs::write(dir.path().join("a.txt"), "wip\n").unwrap();
+        service
+            .stash_push(
+                &root,
+                &StashPushOptions {
+                    message: Some("svc".into()),
+                    include_untracked: true,
+                    ..StashPushOptions::default()
+                },
+            )
+            .await
+            .unwrap();
+        let state = service.build_state().await.unwrap();
+        assert_eq!(state.stashes.len(), 1);
+        assert_eq!(state.stashes[0].repo_name, dir.path().file_name().unwrap().to_string_lossy());
+        assert!(state.stashes[0].message.contains("svc"));
+
+        let hash = out(&exec, dir.path(), &["rev-parse", "stash@{0}"]).await;
+        let files = service.stash_files(&root, &hash).await.unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path, "a.txt");
+
+        let outcome = service
+            .stash_apply(&root, "stash@{0}", true, false)
+            .await
+            .unwrap();
+        assert!(outcome.ok);
+        assert_eq!(fs::read_to_string(dir.path().join("a.txt")).unwrap(), "wip\n");
+        assert_eq!(out(&exec, dir.path(), &["stash", "list"]).await, "");
+
+        // Dropping requires a live stash (git rejects empty stacks);
+        // clearing always succeeds.
+        fs::write(dir.path().join("a.txt"), "again\n").unwrap();
+        service
+            .stash_push(&root, &StashPushOptions::default())
+            .await
+            .unwrap();
+        service.stash_drop(&root, "stash@{0}").await.unwrap();
+        assert_eq!(out(&exec, dir.path(), &["stash", "list"]).await, "");
+        service.stash_clear(&root).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn patch_and_rollback_via_service() {
+        let dir = TempDir::new("svc-patch");
+        let shelf_dir = TempDir::new("svc-patch-storage");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+        commit_all(&exec, dir.path(), "init").await;
+        let mut service = service_with_repo(&exec, dir.path(), shelf_dir.path()).await;
+        fs::write(dir.path().join("a.txt"), "changed\n").unwrap();
+        service.refresh().await.unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        let a_key = change_key(&root, "a.txt");
+
+        let patch = service.create_patch(&[a_key.clone()], false, None).await.unwrap();
+        assert!(patch.contains("+changed"));
+        let reversed = service.create_patch(&[a_key.clone()], true, None).await.unwrap();
+        assert!(reversed.contains("-changed"));
+
+        service.rollback(&[a_key], true).await.unwrap();
+        assert_eq!(fs::read_to_string(dir.path().join("a.txt")).unwrap(), "a\n");
+        assert_eq!(out(&exec, dir.path(), &["status", "--porcelain"]).await, "");
+
+        // Create Patch from commits of the init commit.
+        let head = out(&exec, dir.path(), &["rev-parse", "HEAD"]).await;
+        let commits_patch = service
+            .create_patch_from_commits(&root, &[head], None, false)
+            .await
+            .unwrap();
+        assert_eq!(commits_patch.files.len(), 1);
+        assert!(commits_patch.patch.contains("+a"));
+    }
+
+    #[tokio::test]
+    async fn revert_resolved_via_service() {
+        let dir = TempDir::new("svc-revert");
+        let shelf_dir = TempDir::new("svc-revert-storage");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        fs::write(dir.path().join("old.txt"), "base\n").unwrap();
+        commit_all(&exec, dir.path(), "base").await;
+        let main = out(&exec, dir.path(), &["rev-parse", "--abbrev-ref", "HEAD"]).await;
+        exec.run(Some(dir.path()), &["checkout", "-qb", "other"])
+            .await
+            .unwrap();
+        fs::write(dir.path().join("old.txt"), "theirs\n").unwrap();
+        commit_all(&exec, dir.path(), "theirs").await;
+        exec.run(Some(dir.path()), &["checkout", "-q", &main])
+            .await
+            .unwrap();
+        fs::write(dir.path().join("old.txt"), "ours\n").unwrap();
+        commit_all(&exec, dir.path(), "ours").await;
+        exec.run_with(
+            Some(dir.path()),
+            &["merge", "other"],
+            crate::exec::ExecOptions {
+                allow_failure: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        let mut service = service_with_repo(&exec, dir.path(), shelf_dir.path()).await;
+        // Unresolved: nothing to revert.
+        assert_eq!(service.revert_resolved(None).await.unwrap(), 0);
+
+        // Resolve by hand, then bring the conflict back.
+        fs::write(dir.path().join("old.txt"), "resolved\n").unwrap();
+        exec.run(Some(dir.path()), &["add", "old.txt"]).await.unwrap();
+        service.refresh().await.unwrap();
+        let done = service.revert_resolved(None).await.unwrap();
+        assert_eq!(done, 1);
+        service.refresh().await.unwrap();
+        let state = service.build_state().await.unwrap();
+        assert_eq!(state.conflicts.len(), 1, "conflict restored");
+        assert!(fs::read_to_string(dir.path().join("old.txt"))
+            .unwrap()
+            .contains("<<<<<<<"));
+    }
+
+    #[tokio::test]
+    async fn ignore_and_delete_files_via_service() {
+        let dir = TempDir::new("svc-files");
+        let shelf_dir = TempDir::new("svc-files-storage");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+        commit_all(&exec, dir.path(), "init").await;
+        let mut service = service_with_repo(&exec, dir.path(), shelf_dir.path()).await;
+        fs::write(dir.path().join("junk.artifact"), "junk\n").unwrap();
+        service.refresh().await.unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        let junk_key = change_key(&root, "junk.artifact");
+        let a_key = change_key(&root, "a.txt");
+
+        // junk.log is unversioned → ignore writes it into .gitignore.
+        service.ignore(&[junk_key.clone()]).unwrap();
+        assert!(fs::read_to_string(dir.path().join(".gitignore"))
+            .unwrap()
+            .contains("/junk.artifact"));
+
+        // Delete the unversioned file from disk.
+        service.delete_files(&[junk_key]).unwrap();
+        assert!(!dir.path().join("junk.artifact").exists());
+
+        // Remove a.txt from VCS: it stays on disk, unversioned again.
+        service.remove_from_vcs(&[a_key]).await.unwrap();
+        service.refresh().await.unwrap();
+        let state = service.build_state().await.unwrap();
+        assert!(state.unversioned.iter().any(|c| c.path == "a.txt"));
+        assert!(dir.path().join("a.txt").exists());
+    }
+}
