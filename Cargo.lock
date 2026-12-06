@@ -2947,6 +2947,7 @@ name = "rebased-core"
 version = "0.1.0"
 dependencies = [
  "notify",
+ "rebased-merge",
  "rebased-types",
  "rusqlite",
  "serde",
