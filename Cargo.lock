@@ -3012,6 +3012,9 @@ dependencies = [
 name = "rebased-rs"
 version = "0.2.0"
 dependencies = [
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
  "rebased-core",
  "rebased-types",
  "serde",
