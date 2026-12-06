@@ -396,27 +396,6 @@
   z-index: var(--z-branches-popup);
 }
 
-/* <BranchesPopupContent popup /> also carries `.popup` for its own sizing. The host already draws
-   the floating frame, so the inner node must not become a second fixed popup (double frame). */
-.branches-popup .branches-tab.popup {
-  position: static;
-  z-index: auto;
-  min-width: 0;
-  max-width: none;
-  max-height: none;
-  padding: 0;
-  border: none;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-  overflow: visible;
-  outline: none;
-}
-
-.branches-popup .branches-tab.popup .branches-list {
-  max-height: min(440px, calc(100vh - 120px));
-}
-
 .branch-pill.open {
   border-color: var(--focus);
   background: var(--bg-hover);
