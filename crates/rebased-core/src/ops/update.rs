@@ -1,0 +1,1039 @@
+//! Update Project (port of the reference `src/features/ops/update.ts` and
+//! the update parts of `engine.ts`): fetch the tracked remote, then merge
+//! or rebase onto the upstream, with the "Clean working tree using Stash /
+//! Shelve" policy. Also "Reset to the Remote Branch" and IntelliJ's
+//! "Update Force-Pushed Branch".
+//!
+//! The shelve policy stays decoupled from the commit feature: the host
+//! injects a [`ShelfBackend`] (the `shelveSilently` / `unshelveSilently`
+//! commands of the reference); without one, `ShelveSaver` is not available
+//! and the stash is used.
+
+use std::path::{Path, PathBuf};
+
+use crate::error::CoreError;
+use crate::exec::GitExecutor;
+use crate::ops::engine::{
+    self, BoxFuture, ChangesSaver, OperationOutcome, RunOptions, SaverMethod, StashSaver,
+};
+use crate::ops::remote::{fetch, FetchRemote};
+use rebased_types::OngoingOperation;
+
+/// Update method of one repository.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateMethod {
+    Merge,
+    Rebase,
+}
+
+/// The Update Project dialog choice: an explicit method, or `branchDefault`
+/// (per-branch `branch.<name>.rebase` / `pull.rebase` git config).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateMethodChoice {
+    Merge,
+    Rebase,
+    BranchDefault,
+}
+
+/// "Clean working tree using …" policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CleanWorkingTreePolicy {
+    /// No saver: `--autostash` handles the local changes.
+    AutoStash,
+    /// `git stash push` / `stash pop --index` around the update.
+    Stash,
+    /// The host-provided [`ShelfBackend`]; falls back to the stash when the
+    /// shelf is unavailable.
+    Shelve,
+}
+
+/// The commit feature's shelf, injected by the host (decoupled from the
+/// `commit` module).
+pub trait ShelfBackend: Send + Sync {
+    /// Shelves the current local changes, returning the shelf id.
+    fn shelve<'a>(
+        &'a self,
+        root: &'a Path,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<String, CoreError>>;
+    /// Unshelves a shelf entry; `ok: false` reports the conflicted files.
+    fn unshelve<'a>(
+        &'a self,
+        root: &'a Path,
+        id: &'a str,
+    ) -> BoxFuture<'a, Result<UnshelveResult, CoreError>>;
+}
+
+/// Result of an unshelve.
+#[derive(Debug, Clone)]
+pub struct UnshelveResult {
+    pub ok: bool,
+    /// Paths that could not be applied cleanly.
+    pub conflicts: Vec<String>,
+}
+
+/// A shelve-based [`ChangesSaver`] over a [`ShelfBackend`]; falls back to a
+/// [`StashSaver`] when the backend fails (port of `ShelveSaver`).
+pub struct ShelveSaver {
+    backend: std::sync::Arc<dyn ShelfBackend>,
+    include_untracked: bool,
+    id: Option<String>,
+    fallback: Option<StashSaver>,
+}
+
+impl ShelveSaver {
+    pub fn new(backend: std::sync::Arc<dyn ShelfBackend>, include_untracked: bool) -> ShelveSaver {
+        ShelveSaver {
+            backend,
+            include_untracked,
+            id: None,
+            fallback: None,
+        }
+    }
+}
+
+impl ChangesSaver for ShelveSaver {
+    fn method(&self) -> SaverMethod {
+        if self.fallback.is_some() {
+            SaverMethod::Stash
+        } else {
+            SaverMethod::Shelve
+        }
+    }
+
+    fn save<'a>(
+        &'a mut self,
+        exec: &'a GitExecutor,
+        root: &'a Path,
+        reason: &'a str,
+    ) -> BoxFuture<'a, Result<bool, CoreError>> {
+        Box::pin(async move {
+            let name = format!("Uncommitted changes before {reason}");
+            if !engine::has_local_changes(exec, root, self.include_untracked).await {
+                return Ok(false);
+            }
+            match self.backend.shelve(root, &name).await {
+                Ok(id) => {
+                    self.id = Some(id);
+                    Ok(true)
+                }
+                Err(_) => {
+                    // The shelf is not available: stash instead.
+                    self.fallback = Some(StashSaver::new(self.include_untracked));
+                    self.fallback
+                        .as_mut()
+                        .expect("fallback just set")
+                        .save(exec, root, reason)
+                        .await
+                }
+            }
+        })
+    }
+
+    fn restore<'a>(
+        &'a mut self,
+        exec: &'a GitExecutor,
+        root: &'a Path,
+    ) -> BoxFuture<'a, Result<OperationOutcome, CoreError>> {
+        Box::pin(async move {
+            if let Some(fallback) = self.fallback.as_mut() {
+                return fallback.restore(exec, root).await;
+            }
+            match self.backend.unshelve(root, self.id.as_deref().unwrap_or_default()).await {
+                Ok(result) if result.ok => Ok(OperationOutcome::success()),
+                Ok(result) => {
+                    let files = if result.conflicts.is_empty() {
+                        engine::conflicted_files(exec, root).await
+                    } else {
+                        result.conflicts
+                    };
+                    if !files.is_empty() {
+                        Ok(OperationOutcome::Conflicts {
+                            output: String::new(),
+                            files,
+                            saved_changes_kept: true,
+                        })
+                    } else {
+                        Err(CoreError::Other("Could not unshelve local changes".into()))
+                    }
+                }
+                Err(e) => Err(e),
+            }
+        })
+    }
+}
+
+/// Builds the saver of the configured policy (`None` for `AutoStash`).
+pub fn make_saver(
+    policy: CleanWorkingTreePolicy,
+    shelf: Option<std::sync::Arc<dyn ShelfBackend>>,
+) -> Option<Box<dyn ChangesSaver>> {
+    match (policy, shelf) {
+        (CleanWorkingTreePolicy::AutoStash, _) => None,
+        (CleanWorkingTreePolicy::Stash, _) => Some(Box::new(StashSaver::new(false))),
+        (CleanWorkingTreePolicy::Shelve, Some(backend)) => {
+            Some(Box::new(ShelveSaver::new(backend, true)))
+        }
+        // No shelf backend: fall back to the stash.
+        (CleanWorkingTreePolicy::Shelve, None) => Some(Box::new(StashSaver::new(true))),
+    }
+}
+
+/// Outcome of one repository's update.
+#[derive(Debug, Clone)]
+pub enum UpdateOutcome {
+    /// The merge / rebase outcome itself.
+    Operation(OperationOutcome),
+    /// Nothing to update: 'detached HEAD' or 'no tracked branch'.
+    Skipped { reason: String },
+}
+
+impl UpdateOutcome {
+    pub fn output(&self) -> &str {
+        match self {
+            UpdateOutcome::Operation(op) => op.output(),
+            UpdateOutcome::Skipped { .. } => "",
+        }
+    }
+
+    pub fn is_success(&self) -> bool {
+        matches!(self, UpdateOutcome::Operation(op) if op.is_success())
+            || matches!(self, UpdateOutcome::Skipped { .. })
+    }
+}
+
+/// The tracked branch was force-pushed: its previous position is not an
+/// ancestor of the fetched one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForcePushed {
+    pub upstream: String,
+    pub old_hash: String,
+    pub new_hash: String,
+}
+
+/// "Update Project" result of one repository (port of `UpdateResult`).
+#[derive(Debug, Clone)]
+pub struct UpdateResult {
+    pub outcome: UpdateOutcome,
+    /// Incoming commits.
+    pub commits: u32,
+    /// Files changed by the update.
+    pub files: u32,
+    pub before: Option<String>,
+    pub after: Option<String>,
+    /// Result of restoring the saved local changes, when they were saved
+    /// and restored.
+    pub restore: Option<OperationOutcome>,
+    /// The saved changes are still in the stash / shelf (the update
+    /// stopped, or restoring failed).
+    pub saved_changes_kept: bool,
+    pub force_pushed: Option<ForcePushed>,
+}
+
+/// Resolves `branchDefault` per repository: `branch.<name>.rebase`, then
+/// `pull.rebase`.
+pub async fn method_for(
+    exec: &GitExecutor,
+    root: &Path,
+    choice: UpdateMethodChoice,
+) -> Result<UpdateMethod, CoreError> {
+    if choice != UpdateMethodChoice::BranchDefault {
+        return Ok(match choice {
+            UpdateMethodChoice::Rebase => UpdateMethod::Rebase,
+            _ => UpdateMethod::Merge,
+        });
+    }
+    let branch = engine::current_branch(exec, root)
+        .await
+        .ok_or_else(|| CoreError::Invalid("detached HEAD".into()))?;
+    let cfg = engine::get_config(exec, root, &format!("branch.{branch}.rebase"))
+        .await
+        .or_else(|| None)
+        .or(engine::get_config(exec, root, "pull.rebase").await);
+    Ok(match cfg.as_deref() {
+        Some("true") | Some("merges") | Some("interactive") => UpdateMethod::Rebase,
+        _ => UpdateMethod::Merge,
+    })
+}
+
+/// Update one repository (port of `updateRepository`): fetch the tracked
+/// remote, then merge or rebase onto the upstream. With a `saver`, local
+/// changes are saved before and restored after; without one `--autostash`
+/// keeps them. Detects a force-pushed tracked branch.
+pub async fn update_repository(
+    exec: &GitExecutor,
+    root: &Path,
+    method: UpdateMethod,
+    mut saver: Option<&mut dyn ChangesSaver>,
+) -> Result<UpdateResult, CoreError> {
+    let opts = RunOptions::default();
+    let upstream = exec
+        .run_with(
+            Some(root),
+            &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"],
+            quiet_allow(),
+        )
+        .await?;
+    let branch = exec
+        .run_with(
+            Some(root),
+            &["symbolic-ref", "-q", "--short", "HEAD"],
+            quiet_allow(),
+        )
+        .await?;
+    if branch.exit_code != 0 {
+        return Ok(skipped("detached HEAD"));
+    }
+    if upstream.exit_code != 0 {
+        return Ok(skipped("no tracked branch"));
+    }
+    let up = upstream.stdout_utf8().trim().to_string();
+    let branch_name = branch.stdout_utf8().trim().to_string();
+    let up_before = engine::rev_parse(exec, root, &up).await;
+    let remote_name = engine::get_config(exec, root, &format!("branch.{branch_name}.remote")).await;
+    if let Some(remote) = remote_name.as_deref().filter(|r| *r != ".") {
+        let f = fetch(exec, root, &FetchRemote::One(remote.to_string()), false, &opts).await?;
+        if !f.ok {
+            return Ok(UpdateResult {
+                outcome: UpdateOutcome::Operation(OperationOutcome::Error {
+                    output: f.output.clone(),
+                    error: f
+                        .error
+                        .clone()
+                        .unwrap_or_else(|| git_error("fetch", &f.output)),
+                }),
+                commits: 0,
+                files: 0,
+                before: None,
+                after: None,
+                restore: None,
+                saved_changes_kept: false,
+                force_pushed: None,
+            });
+        }
+    }
+    let up_after = engine::rev_parse(exec, root, &up).await;
+    let force_pushed = match (&up_before, &up_after) {
+        (Some(before), Some(after)) if before != after => {
+            if !engine::is_ancestor(exec, root, before, after).await {
+                Some(ForcePushed {
+                    upstream: up.clone(),
+                    old_hash: before.clone(),
+                    new_hash: after.clone(),
+                })
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    let before = engine::rev_parse(exec, root, "HEAD").await;
+    let incoming = engine::count_commits(exec, root, &format!("HEAD..{up}")).await;
+    if incoming == 0 {
+        return Ok(UpdateResult {
+            outcome: UpdateOutcome::Operation(OperationOutcome::success()),
+            commits: 0,
+            files: 0,
+            before: before.clone(),
+            after: before,
+            restore: None,
+            saved_changes_kept: false,
+            force_pushed,
+        });
+    }
+    let mut saved = false;
+    if let Some(saver) = saver.as_deref_mut() {
+        saved = saver.save(exec, root, "update").await?;
+    }
+    let auto: &[&str] = if saver.is_some() { &[] } else { &["--autostash"] };
+    let args: Vec<String> = match method {
+        UpdateMethod::Rebase => {
+            let mut a = vec!["rebase".to_string()];
+            a.extend(auto.iter().map(|s| s.to_string()));
+            a.push(up.clone());
+            a
+        }
+        UpdateMethod::Merge => {
+            let mut a = vec!["merge".to_string()];
+            a.extend(auto.iter().map(|s| s.to_string()));
+            a.push("--no-edit".into());
+            a.push(up.clone());
+            a
+        }
+    };
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let op_outcome = engine::run_conflict_aware(exec, root, &arg_refs, &opts).await?;
+    let after = engine::rev_parse(exec, root, "HEAD").await.or_else(|| before.clone());
+    let mut files = 0;
+    if op_outcome.is_success() {
+        if let (Some(b), Some(a)) = (&before, &after) {
+            let range = format!("{b}..{a}");
+            let out = exec
+                .run_with(
+                    Some(root),
+                    &["diff", "--name-only", "-z", &range],
+                    quiet_allow(),
+                )
+                .await;
+            if let Ok(o) = out {
+                files = o.stdout_utf8().split('\0').filter(|s| !s.is_empty()).count() as u32;
+            }
+        }
+    }
+    let mut restore = None;
+    let mut saved_changes_kept = false;
+    if saved {
+        if let Some(saver) = saver.as_deref_mut() {
+            match &op_outcome {
+                OperationOutcome::Conflicts { .. } | OperationOutcome::Stopped { .. } => {
+                    // IntelliJ keeps the changes saved until the operation
+                    // is finished.
+                    saved_changes_kept = true;
+                }
+                _ => {
+                    let r = saver.restore(exec, root).await?;
+                    saved_changes_kept = matches!(r, OperationOutcome::Error { .. });
+                    restore = Some(r);
+                }
+            }
+        }
+    }
+    Ok(UpdateResult {
+        outcome: UpdateOutcome::Operation(op_outcome),
+        commits: incoming,
+        files,
+        before,
+        after,
+        restore,
+        saved_changes_kept,
+        force_pushed,
+    })
+}
+
+/// One repository's row of a multi-root Update Project.
+#[derive(Debug, Clone)]
+pub struct RootUpdateResult {
+    /// Repository root.
+    pub root: String,
+    /// Repository name (directory name).
+    pub name: String,
+    pub result: UpdateResult,
+}
+
+/// Update Project over all repositories (merge / rebase / branchDefault),
+/// returning the per-repository results in order.
+pub async fn update_project(
+    exec: &GitExecutor,
+    roots: &[PathBuf],
+    choice: UpdateMethodChoice,
+    policy: CleanWorkingTreePolicy,
+    shelf: Option<std::sync::Arc<dyn ShelfBackend>>,
+) -> Result<Vec<RootUpdateResult>, CoreError> {
+    let mut results = Vec::new();
+    for root in roots {
+        let method = method_for(exec, root, choice).await?;
+        // Repositories with an unfinished operation or unmerged files are
+        // skipped with an error outcome, like the reference.
+        if engine::detect_operation(exec, root).await != OngoingOperation::None
+            || !engine::conflicted_files(exec, root).await.is_empty()
+        {
+            results.push(RootUpdateResult {
+                root: root.to_string_lossy().into_owned(),
+                name: repo_name(root),
+                result: UpdateResult {
+                    outcome: UpdateOutcome::Operation(OperationOutcome::Error {
+                        output: "Can't update: You have unfinished operation. These conflicts must be resolved before update.".into(),
+                        error: git_error("update", "unfinished operation in progress"),
+                    }),
+                    commits: 0,
+                    files: 0,
+                    before: engine::rev_parse(exec, root, "HEAD").await,
+                    after: None,
+                    restore: None,
+                    saved_changes_kept: false,
+                    force_pushed: None,
+                },
+            });
+            continue;
+        }
+        let mut saver = make_saver(policy, shelf.clone());
+        let result = match saver.as_mut() {
+            Some(boxed) => {
+                update_repository(exec, root, method, Some(boxed.as_mut())).await?
+            }
+            None => update_repository(exec, root, method, None).await?,
+        };
+        results.push(RootUpdateResult {
+            root: root.to_string_lossy().into_owned(),
+            name: repo_name(root),
+            result,
+        });
+    }
+    Ok(results)
+}
+
+/// "Reset to the Remote Branch" (port of `resetToRemoteBranch`): fetch,
+/// then recreate the current branch from its tracked branch (`checkout -B`),
+/// dropping local commits.
+pub async fn reset_to_remote_branch(
+    exec: &GitExecutor,
+    root: &Path,
+    force: bool,
+) -> Result<ResetRemoteResult, CoreError> {
+    let branch = engine::current_branch(exec, root).await;
+    let Some(branch) = branch else {
+        return Ok(ResetRemoteResult {
+            outcome: UpdateOutcome::Skipped {
+                reason: "detached HEAD".into(),
+            },
+            before: None,
+            after: None,
+        });
+    };
+    let upstream = exec
+        .run_with(
+            Some(root),
+            &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"],
+            quiet_allow(),
+        )
+        .await?;
+    if upstream.exit_code != 0 {
+        return Ok(ResetRemoteResult {
+            outcome: UpdateOutcome::Skipped {
+                reason: "no tracked branch".into(),
+            },
+            before: None,
+            after: None,
+        });
+    }
+    let up = upstream.stdout_utf8().trim().to_string();
+    let remote = engine::get_config(exec, root, &format!("branch.{branch}.remote")).await;
+    if let Some(remote) = remote.as_deref().filter(|r| *r != ".") {
+        let f = fetch(exec, root, &FetchRemote::One(remote.to_string()), false, &RunOptions::default())
+            .await?;
+        if !f.ok {
+            return Ok(ResetRemoteResult {
+                outcome: UpdateOutcome::Operation(OperationOutcome::Error {
+                    output: f.output.clone(),
+                    error: f.error.unwrap_or_else(|| git_error("fetch", &f.output)),
+                }),
+                before: None,
+                after: None,
+            });
+        }
+    }
+    let before = engine::rev_parse(exec, root, "HEAD").await;
+    let spec = engine::CheckoutSpec {
+        force,
+        new_branch: Some(branch.clone()),
+        overwrite: true,
+        track: None,
+        ignore_other_worktrees: false,
+    };
+    let outcome = engine::checkout(exec, root, &up, &spec, &RunOptions::default()).await?;
+    if outcome.is_success() {
+        let _ = exec
+            .run_with(
+                Some(root),
+                &["branch", "--set-upstream-to", &up, &branch],
+                quiet_allow(),
+            )
+            .await;
+    }
+    let after = engine::rev_parse(exec, root, "HEAD").await;
+    Ok(ResetRemoteResult {
+        outcome: UpdateOutcome::Operation(outcome),
+        before,
+        after,
+    })
+}
+
+/// Result of `reset_to_remote_branch`.
+#[derive(Debug, Clone)]
+pub struct ResetRemoteResult {
+    pub outcome: UpdateOutcome,
+    pub before: Option<String>,
+    pub after: Option<String>,
+}
+
+/// Result kind of [`update_force_pushed_branch`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForcePushedStatus {
+    /// The branch was reset and the local commits cherry-picked again.
+    Success,
+    /// Nothing to do (no branch / no tracked remote).
+    Nothing,
+    /// Some local commits could not be cherry-picked; the backup branch is
+    /// kept.
+    Incomplete,
+    /// A git step failed.
+    Error,
+    /// Local merge commits exist: a regular update was done instead.
+    Regular,
+}
+
+/// Result of [`update_force_pushed_branch`] (port of
+/// `ForcePushedUpdateResult`).
+#[derive(Debug)]
+pub struct ForcePushedUpdateResult {
+    pub status: ForcePushedStatus,
+    /// Backup branch with the old local commits; kept when not all of them
+    /// could be cherry-picked.
+    pub backup: Option<String>,
+    pub error: Option<CoreError>,
+    pub update: Option<UpdateResult>,
+    pub cherry_pick: Option<OperationOutcome>,
+    pub restore: Option<OperationOutcome>,
+}
+
+/// IntelliJ's "Update Force-Pushed Branch": back up the current branch,
+/// hard-reset it to the fetched tracked branch and cherry-pick the local
+/// commits again. With merge commits among the local commits a regular
+/// update is done instead.
+pub async fn update_force_pushed_branch(
+    exec: &GitExecutor,
+    root: &Path,
+    method: UpdateMethod,
+    mut saver: Option<&mut dyn ChangesSaver>,
+) -> Result<ForcePushedUpdateResult, CoreError> {
+    let branch = engine::current_branch(exec, root).await;
+    let Some(branch) = branch else {
+        return Ok(nothing());
+    };
+    let upstream = exec
+        .run_with(
+            Some(root),
+            &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"],
+            quiet_allow(),
+        )
+        .await?;
+    if upstream.exit_code != 0 {
+        return Ok(nothing());
+    }
+    let up = upstream.stdout_utf8().trim().to_string();
+    let remote = engine::get_config(exec, root, &format!("branch.{branch}.remote")).await;
+    if remote.is_none() || remote.as_deref() == Some(".") {
+        return Ok(nothing());
+    }
+    // Local commits relative to the tracked branch as it was known before
+    // fetching.
+    let range = format!("{up}..{branch}");
+    let log = exec
+        .run_with(Some(root), &["log", "--format=%H %P", &range], quiet_allow())
+        .await?;
+    let local: Vec<Vec<String>> = log
+        .stdout_utf8()
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(|l| l.split(' ').map(str::to_string).collect())
+        .collect();
+    if local.iter().any(|c| c.len() > 2) {
+        // Merge commits: a regular update instead.
+        let update = update_repository(exec, root, method, saver).await?;
+        return Ok(ForcePushedUpdateResult {
+            status: ForcePushedStatus::Regular,
+            backup: None,
+            error: None,
+            update: Some(update),
+            cherry_pick: None,
+            restore: None,
+        });
+    }
+    let backup = if !local.is_empty() {
+        let name = format!("{branch}-{}", random_id());
+        exec.run(Some(root), &["branch", &name, "HEAD"]).await?;
+        Some(name)
+    } else {
+        None
+    };
+    let remote_name = remote.expect("checked above");
+    let f = fetch(exec, root, &FetchRemote::One(remote_name.clone()), false, &RunOptions::default())
+        .await?;
+    if !f.ok {
+        delete_backup(exec, root, &backup).await;
+        return Ok(ForcePushedUpdateResult {
+            status: ForcePushedStatus::Error,
+            backup,
+            error: Some(CoreError::Git(
+                f.error.unwrap_or_else(|| git_error("fetch", &f.output)),
+            )),
+            update: None,
+            cherry_pick: None,
+            restore: None,
+        });
+    }
+    let mut saved = false;
+    if let Some(saver) = saver.as_deref_mut() {
+        saved = saver.save(exec, root, "update").await?;
+    }
+    let reset = exec
+        .run_with(Some(root), &["reset", "--hard", &up], quiet_allow())
+        .await?;
+    if reset.exit_code != 0 {
+        let restore = if saved {
+            Some(
+                saver
+                    .as_deref_mut()
+                    .expect("saved implies saver")
+                    .restore(exec, root)
+                    .await?,
+            )
+        } else {
+            None
+        };
+        return Ok(ForcePushedUpdateResult {
+            status: ForcePushedStatus::Error,
+            backup,
+            error: Some(CoreError::Git(crate::error::GitError {
+                repo_root: Some(root.to_string_lossy().into_owned()),
+                args: vec!["reset".into(), "--hard".into(), up.clone()],
+                exit_code: Some(reset.exit_code),
+                stdout: reset.stdout_utf8(),
+                stderr: reset.stderr.clone(),
+                message: reset.stderr.trim().to_string(),
+            })),
+            update: None,
+            cherry_pick: None,
+            restore,
+        });
+    }
+    let mut cherry_pick = None;
+    if !local.is_empty() {
+        let mut hashes: Vec<String> = local.iter().map(|c| c[0].clone()).collect();
+        hashes.reverse();
+        let arg_refs: Vec<&str> = std::iter::once("cherry-pick")
+            .chain(hashes.iter().map(String::as_str))
+            .collect();
+        let outcome = engine::run_conflict_aware(exec, root, &arg_refs, &RunOptions::default()).await?;
+        if !outcome.is_success() {
+            return Ok(ForcePushedUpdateResult {
+                status: ForcePushedStatus::Incomplete,
+                backup,
+                error: None,
+                update: None,
+                cherry_pick: Some(outcome),
+                restore: None,
+            });
+        }
+        cherry_pick = Some(outcome);
+        delete_backup(exec, root, &backup).await;
+    }
+    let restore = if saved {
+        let r = saver
+            .as_deref_mut()
+            .expect("saved implies saver")
+            .restore(exec, root)
+            .await?;
+        Some(r)
+    } else {
+        None
+    };
+    Ok(ForcePushedUpdateResult {
+        status: ForcePushedStatus::Success,
+        backup: None,
+        error: None,
+        update: None,
+        cherry_pick,
+        restore,
+    })
+}
+
+fn nothing() -> ForcePushedUpdateResult {
+    ForcePushedUpdateResult {
+        status: ForcePushedStatus::Nothing,
+        backup: None,
+        error: None,
+        update: None,
+        cherry_pick: None,
+        restore: None,
+    }
+}
+
+fn skipped(reason: &str) -> UpdateResult {
+    UpdateResult {
+        outcome: UpdateOutcome::Skipped {
+            reason: reason.to_string(),
+        },
+        commits: 0,
+        files: 0,
+        before: None,
+        after: None,
+        restore: None,
+        saved_changes_kept: false,
+        force_pushed: None,
+    }
+}
+
+async fn delete_backup(exec: &GitExecutor, root: &Path, backup: &Option<String>) {
+    if let Some(name) = backup {
+        let _ = exec
+            .run_with(Some(root), &["branch", "-D", name], quiet_allow())
+            .await;
+    }
+}
+
+fn repo_name(root: &Path) -> String {
+    root.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| root.to_string_lossy().into_owned())
+}
+
+fn random_id() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    format!("{:08x}-{:04x}", nanos, std::process::id() & 0xffff)
+}
+
+fn quiet_allow() -> crate::exec::ExecOptions {
+    crate::exec::ExecOptions {
+        quiet: true,
+        allow_failure: true,
+        ..Default::default()
+    }
+}
+
+fn git_error(command: &str, message: &str) -> crate::error::GitError {
+    crate::error::GitError {
+        repo_root: None,
+        args: vec![command.to_string()],
+        exit_code: Some(1),
+        stdout: String::new(),
+        stderr: message.to_string(),
+        message: message.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ops::test_support::*;
+
+    /// A bare remote, a pushing clone `a` (tracking origin/master) and a
+    /// second clone `b` for remote-side changes.
+    async fn remote_setup(tag: &str) -> (TempDir, TempDir, TempDir, GitExecutor) {
+        let bare = TempDir::new(&format!("{tag}-bare"));
+        let a = TempDir::new(&format!("{tag}-a"));
+        let b = TempDir::new(&format!("{tag}-b"));
+        let exec = test_executor();
+        exec.run(Some(bare.path()), &["init", "-q", "--bare", "-b", "master", "."])
+            .await
+            .unwrap();
+        init_repo(&exec, a.path()).await;
+        commit_file(&exec, a.path(), "base", "base").await;
+        exec.run(
+            Some(a.path()),
+            &["remote", "add", "origin", &bare.path().to_string_lossy()],
+        )
+        .await
+        .unwrap();
+        sh(&exec, a.path(), &["push", "-q", "-u", "origin", "master"]).await;
+        crate::ops::remote::clone_repo(
+            &exec,
+            &bare.path().to_string_lossy(),
+            b.path(),
+            None,
+            &RunOptions::default(),
+        )
+        .await
+        .unwrap();
+        init_repo(&exec, b.path()).await;
+        (bare, a, b, exec)
+    }
+
+    /// A real shelf backend: shelve snapshots `git diff HEAD` and reverts
+    /// the working tree, unshelve applies the patch back.
+    struct PatchShelf {
+        patch: std::sync::Mutex<String>,
+        calls: std::sync::Mutex<Vec<&'static str>>,
+    }
+
+    impl ShelfBackend for PatchShelf {
+        fn shelve<'a>(
+            &'a self,
+            root: &'a Path,
+            _name: &'a str,
+        ) -> BoxFuture<'a, Result<String, CoreError>> {
+            Box::pin(async move {
+                self.calls.lock().unwrap().push("shelve");
+                let exec = test_executor();
+                let out = exec.run(Some(root), &["diff", "HEAD"]).await?;
+                *self.patch.lock().unwrap() = out.stdout_utf8();
+                exec.run(Some(root), &["checkout", "--", "."]).await?;
+                Ok("shelf-1".into())
+            })
+        }
+
+        fn unshelve<'a>(
+            &'a self,
+            root: &'a Path,
+            _id: &'a str,
+        ) -> BoxFuture<'a, Result<UnshelveResult, CoreError>> {
+            Box::pin(async move {
+                self.calls.lock().unwrap().push("unshelve");
+                let exec = test_executor();
+                let patch = self.patch.lock().unwrap().clone();
+                let opts = crate::exec::ExecOptions {
+                    input: Some(patch.into_bytes()),
+                    ..Default::default()
+                };
+                exec.run_with(Some(root), &["apply", "-"], opts).await?;
+                Ok(UnshelveResult {
+                    ok: true,
+                    conflicts: vec![],
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_shelf_backend_is_used_instead_of_autostash() {
+        let (_bare, a, b, exec) = remote_setup("shelve").await;
+        commit_file(&exec, b.path(), "remote", "remote").await;
+        sh(&exec, b.path(), &["push", "-q"]).await;
+        std::fs::write(a.path().join("base.txt"), "base\nlocal\n").unwrap();
+
+        let shelf = std::sync::Arc::new(PatchShelf {
+            patch: std::sync::Mutex::new(String::new()),
+            calls: std::sync::Mutex::new(vec![]),
+        });
+        let mut saver = ShelveSaver::new(shelf.clone(), true);
+        let up = update_repository(&exec, a.path(), UpdateMethod::Rebase, Some(&mut saver))
+            .await
+            .unwrap();
+        assert!(up.outcome.is_success(), "{}", up.outcome.output());
+        let calls = shelf.calls.lock().unwrap().clone();
+        assert_eq!(calls, vec!["shelve", "unshelve"]);
+        assert!(
+            std::fs::read_to_string(a.path().join("base.txt"))
+                .unwrap()
+                .contains("local"),
+            "the shelved patch was applied back"
+        );
+    }
+
+    #[tokio::test]
+    async fn force_pushed_tracked_branch_is_detected_and_updated_by_cherry_picking() {
+        let (_bare, a, b, exec) = remote_setup("forcepush").await;
+        commit_file(&exec, b.path(), "one", "one").await;
+        sh(&exec, b.path(), &["push", "-q"]).await;
+        sh(&exec, a.path(), &["pull", "-q", "--no-rebase"]).await;
+        // b rewrites history: amend "one" and force-push.
+        std::fs::write(b.path().join("one.txt"), "one-amended\n").unwrap();
+        sh(
+            &exec,
+            b.path(),
+            &["commit", "-qa", "--amend", "-m", "one (amended)"],
+        )
+        .await;
+        sh(&exec, b.path(), &["push", "-q", "--force"]).await;
+        // A plain update detects the force push.
+        let probe = update_repository(&exec, a.path(), UpdateMethod::Merge, None)
+            .await
+            .unwrap();
+        assert!(probe.force_pushed.is_some(), "force push detected on fetch");
+        // Undo the merge the plain update performed; a has one local
+        // commit on the old history.
+        sh(&exec, a.path(), &["reset", "-q", "--hard", "origin/master"]).await;
+        commit_file(&exec, a.path(), "mine", "mine").await;
+
+        let r = update_force_pushed_branch(&exec, a.path(), UpdateMethod::Merge, None)
+            .await
+            .unwrap();
+        assert_eq!(r.status, ForcePushedStatus::Success);
+        assert_eq!(
+            subjects(&exec, a.path()).await,
+            vec!["mine", "one (amended)", "base"]
+        );
+        assert_eq!(
+            sh(&exec, a.path(), &["branch", "--list", "master-*"]).await,
+            "",
+            "the backup branch is deleted"
+        );
+    }
+
+    #[tokio::test]
+    async fn reset_to_the_remote_branch_drops_local_commits() {
+        let (_bare, a, b, exec) = remote_setup("reset").await;
+        commit_file(&exec, b.path(), "remote", "remote").await;
+        sh(&exec, b.path(), &["push", "-q"]).await;
+        commit_file(&exec, a.path(), "local", "local").await;
+
+        let r = reset_to_remote_branch(&exec, a.path(), false)
+            .await
+            .unwrap();
+        assert!(r.outcome.is_success(), "{}", r.outcome.output());
+        assert_eq!(subjects(&exec, a.path()).await, vec!["remote", "base"]);
+        assert_eq!(
+            sh(&exec, a.path(), &["rev-parse", "--abbrev-ref", "@{upstream}"]).await,
+            "origin/master"
+        );
+    }
+
+    #[tokio::test]
+    async fn update_via_merge_keeps_local_changes_with_autostash() {
+        let (_bare, a, b, exec) = remote_setup("autostash").await;
+        commit_file(&exec, b.path(), "x", "from b").await;
+        sh(&exec, b.path(), &["push", "-q"]).await;
+        commit_file(&exec, a.path(), "y", "from a").await;
+        std::fs::write(a.path().join("base.txt"), "base\ndirty\n").unwrap();
+
+        let up = update_repository(&exec, a.path(), UpdateMethod::Merge, None)
+            .await
+            .unwrap();
+        assert!(up.outcome.is_success(), "{}", up.outcome.output());
+        assert!(
+            sh(&exec, a.path(), &["log", "-1", "--format=%s"])
+                .await
+                .starts_with("Merge"),
+            "merge commit created"
+        );
+        assert!(
+            std::fs::read_to_string(a.path().join("base.txt"))
+                .unwrap()
+                .contains("dirty"),
+            "local changes survive (autostash)"
+        );
+    }
+
+    #[tokio::test]
+    async fn update_project_runs_over_multiple_roots_and_branch_default() {
+        let (_bare, a, b, exec) = remote_setup("multi").await;
+        commit_file(&exec, b.path(), "x", "from b").await;
+        sh(&exec, b.path(), &["push", "-q"]).await;
+        let c = TempDir::new("multi-c");
+        // A repo without a tracked branch: skipped with the reason.
+        init_repo(&exec, c.path()).await;
+        commit_file(&exec, c.path(), "solo", "solo").await;
+
+        let results = update_project(
+            &exec,
+            &[a.path().to_path_buf(), c.path().to_path_buf()],
+            UpdateMethodChoice::BranchDefault,
+            CleanWorkingTreePolicy::AutoStash,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(results.len(), 2);
+        assert!(results[0].result.outcome.is_success(), "{}", results[0].result.outcome.output());
+        assert_eq!(results[0].result.commits, 1);
+        match &results[1].result.outcome {
+            UpdateOutcome::Skipped { reason } => assert_eq!(reason, "no tracked branch"),
+            other => panic!("expected skip, got {other:?}"),
+        }
+
+        // branchDefault honours pull.rebase=true: the update rebases.
+        exec.run(Some(a.path()), &["config", "pull.rebase", "true"])
+            .await
+            .unwrap();
+        commit_file(&exec, b.path(), "x2", "from b 2").await;
+        sh(&exec, b.path(), &["push", "-q"]).await;
+        let method = method_for(&exec, a.path(), UpdateMethodChoice::BranchDefault)
+            .await
+            .unwrap();
+        assert_eq!(method, UpdateMethod::Rebase);
+    }
+}
