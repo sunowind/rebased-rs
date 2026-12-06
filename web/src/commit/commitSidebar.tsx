@@ -1,0 +1,142 @@
+// <CommitSidebar /> — the Commit tool window as an embeddable sidebar component of the desktop
+// shell: Commit / Shelf / Stash tabs (with change-count badges), the tab state persisted locally.
+// Migrated from vendor vs-idea-gittool src/webview/commit/main.tsx (P2-C): no boot.initial (the
+// state comes from the routed `commit` scope `ready` call + `state` event), the AI commit message
+// generator is removed (docs/PLAN.md §1.2), the Branches tab moved out into <BranchesPopupContent />
+// (`branches` scope) and the VS Code `gitCommand` entries became optional shell callbacks.
+
+import { useEffect, useMemo, useState } from 'preact/hooks';
+import { ActionButton } from '../lib/components';
+import { t } from '../lib/l10n';
+import { createScopedRpc } from '../lib/rpc';
+import type { Change, CommitViewState } from '../types/generated';
+import { CommitTab } from './commitTab';
+import { ShelfTab } from './shelfTab';
+import { StashTab } from './stashTab';
+import './commit.css';
+
+export type TabId = 'commit' | 'shelf' | 'stash';
+
+export interface CommitSidebarProps {
+  /** Initial tab; the last used tab (localStorage) wins when omitted. */
+  initialTab?: TabId;
+  /** Increments focus the commit message editor (shell "Commit" action). */
+  focusMessageToken?: number;
+  /** Shows a single file diff in the shell's <DiffViewer />; falls back to the `showDiff` RPC when omitted. */
+  onPreviewDiff?: (change: Change) => void;
+  /** Notified when the user picks a commit (amend target); lets the shell select it in the Log. */
+  onSelectCommit?: (root: string, hash: string) => void;
+  /** Opens the blame view of a file; hides the "Annotate with Git Blame" action when omitted. */
+  onOpenBlame?: (root: string, path: string) => void;
+  /** Opens the file history of a file; hides the "Show History" action when omitted. */
+  onShowFileHistory?: (root: string, path: string) => void;
+  /** Shows the bottom Git Console; hides the "Show Git Console" options entry when omitted. */
+  onShowConsole?: () => void;
+  /** Shows the Git Log; hides the "Show Git Log" options entry when omitted. */
+  onShowLog?: () => void;
+}
+
+export function CommitSidebar(props: CommitSidebarProps) {
+  const rpc = useMemo(() => createScopedRpc('commit'), []);
+  const [state, setState] = useState<CommitViewState | undefined>();
+  const [draft, setDraft] = useState<string | undefined>(undefined);
+  const [tab, setTab] = useState<TabId>(() => props.initialTab ?? rpc.persisted<TabId>('tab', 'commit'));
+
+  const show = (id: TabId) => {
+    setTab(id);
+    rpc.persist('tab', id);
+  };
+
+  useEffect(() => {
+    const off = rpc.on<CommitViewState>('state', setState);
+    rpc
+      .call<{ state: CommitViewState; draft?: string }>('ready')
+      .then(r => {
+        setState(r.state);
+        setDraft(r.draft);
+      })
+      .catch(() => undefined);
+    return off;
+  }, []);
+
+  // The Branches tab lives in its own `branches` scope popup; the sidebar only has the three tabs.
+  const hasStashes = (state?.stashes.length ?? 0) > 0;
+  const current: TabId = tab === 'stash' && !hasStashes ? 'commit' : tab;
+  const commitCount = state ? state.changelists.reduce((n, l) => n + l.changes.length, 0) + state.unversioned.length : 0;
+  const shelfCount = state ? state.shelves.filter(s => !s.deleted).length : 0;
+
+  return (
+    <div class="commit-sidebar">
+      <div class="tw-tabs">
+        <span class={`tw-tab ${current === 'commit' ? 'selected' : ''}`} onClick={() => show('commit')}>
+          {t('Commit')}
+          {commitCount > 0 && <span class="tab-badge">{commitCount}</span>}
+        </span>
+        <span class={`tw-tab ${current === 'shelf' ? 'selected' : ''}`} onClick={() => show('shelf')}>
+          {t('Shelf')}
+          {shelfCount > 0 && <span class="tab-badge">{shelfCount}</span>}
+        </span>
+        {hasStashes && (
+          <span class={`tw-tab ${current === 'stash' ? 'selected' : ''}`} onClick={() => show('stash')}>
+            {t('Stash')}
+            <span class="tab-badge">{state!.stashes.length}</span>
+          </span>
+        )}
+        <span style={{ flex: 1 }} />
+        <ActionButton
+          icon="general/moreVertical"
+          tip={t('Options')}
+          menu={() => [
+            {
+              label: t('Show Diff Preview'),
+              checked: state?.settings.showDiffPreview,
+              action: () => rpc.send('setSettings', { showDiffPreview: !state?.settings.showDiffPreview }),
+            },
+            {
+              label: t('Show on Double-Click'),
+              children: [
+                { label: t('Show Diff on Double-Click'), checked: state?.settings.doubleClick === 'diff', action: () => rpc.send('setSettings', { doubleClick: 'diff' }) },
+                { label: t('Show Source on Double-Click'), checked: state?.settings.doubleClick === 'source', action: () => rpc.send('setSettings', { doubleClick: 'source' }) },
+              ],
+            },
+            ...(props.onShowConsole || props.onShowLog
+              ? [
+                  { separator: true } as const,
+                  ...(props.onShowConsole ? [{ label: t('Show Git Console'), action: () => props.onShowConsole?.() }] : []),
+                  ...(props.onShowLog ? [{ label: t('Show Git Log'), icon: 'general/history', action: () => props.onShowLog?.() }] : []),
+                ]
+              : []),
+          ]}
+        />
+      </div>
+      {state && (
+        <>
+          <div class="tab-body" style={{ display: current === 'commit' ? 'flex' : 'none' }}>
+            <CommitTab
+              rpc={rpc}
+              state={state}
+              visible={current === 'commit'}
+              focusMessageToken={props.focusMessageToken}
+              draft={draft}
+              onPreviewDiff={props.onPreviewDiff}
+              onSelectCommit={props.onSelectCommit}
+              onOpenBlame={props.onOpenBlame}
+              onShowFileHistory={props.onShowFileHistory}
+            />
+          </div>
+          {current === 'shelf' && (
+            <div class="tab-body">
+              <ShelfTab rpc={rpc} state={state} />
+            </div>
+          )}
+          {current === 'stash' && (
+            <div class="tab-body">
+              <StashTab rpc={rpc} state={state} />
+            </div>
+          )}
+        </>
+      )}
+      {!state && <div class="empty-text">{t('Loading…')}</div>}
+    </div>
+  );
+}

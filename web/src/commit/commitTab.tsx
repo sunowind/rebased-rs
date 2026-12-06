@@ -1,0 +1,475 @@
+// The Commit tab of the Commit sidebar: the changes tree (changelists / unversioned / ignored /
+// conflicts) with checkboxes, the ongoing-operation banner and the commit panel below.
+// Migrated from vendor vs-idea-gittool src/webview/commit/commitTab.tsx (P2-C): the RPC surface is
+// the routed `commit` scope (createScopedRpc, passed in by <CommitSidebar>), Local History and the
+// VS Code `gitCommand` / `activeFileKey` bridges are removed (docs/PLAN.md §1.2) and Blame / File
+// History jump to the embedding shell through the optional callbacks instead.
+
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import type { ScopedRpc } from '../lib/rpc';
+import { ActionButton, Separator, Split, Toolbar, Tree, TreeNode } from '../lib/components';
+import { shortcutKey, isMac } from '../lib/keys';
+import { anchorAt, MenuEntry, showMenu } from '../lib/menu';
+import { t } from '../lib/l10n';
+import type { Change, CommitRepoInfo, CommitViewState } from '../types/generated';
+import { allGroupKeys, countText, changeKey, filesOfNodes, groupFiles, makeCheckState, NodeData } from './changesTree';
+import { CommitPanel } from './commitPanel';
+import { diffPreviewKey } from './diffPreview';
+
+const keysOf = (changes: Change[]) => changes.map(changeKey);
+
+export function operationText(r: CommitRepoInfo, multi: boolean): string {
+  const where = (text: string) => (multi ? t('{0} in {1}', text, r.name) : text);
+  const head = r.rebaseHeadName;
+  const target = r.operationTarget;
+  switch (r.operation) {
+    case 'rebase':
+      return where(
+        head && target ? t('Rebasing {0} onto {1}', head, target) : head ? t('Rebasing {0}', head) : target ? t('Rebasing onto {0}', target) : t('Rebasing'),
+      );
+    case 'merge':
+      return where(target ? t('Merging {0} into {1}', target, r.branch ?? 'HEAD') : t('Merging into {0}', r.branch ?? 'HEAD'));
+    case 'cherry-pick':
+      return where(target ? t('Cherry-picking {0}', target) : t('Cherry-picking'));
+    case 'revert':
+      return where(target ? t('Reverting {0}', target) : t('Reverting'));
+    case 'am':
+      return where(t('Applying patches'));
+    case 'bisect':
+      return where(t('Bisecting'));
+    default:
+      return '';
+  }
+}
+
+/** "Continue …" / "Abort …" links of the operation banner. */
+const OPERATION_ACTIONS: Record<string, { continue: string; abort: string }> = {
+  rebase: { continue: t('Continue Rebase'), abort: t('Abort Rebase') },
+  merge: { continue: t('Continue Merge'), abort: t('Abort Merge') },
+  'cherry-pick': { continue: t('Continue Cherry-Pick'), abort: t('Abort Cherry-Pick') },
+  revert: { continue: t('Continue Revert'), abort: t('Abort Revert') },
+  am: { continue: t('Continue Apply'), abort: t('Abort Apply') },
+  bisect: { continue: t('Continue Bisect'), abort: t('Abort Bisect') },
+};
+
+export interface CommitTabProps {
+  rpc: ScopedRpc;
+  state: CommitViewState;
+  visible: boolean;
+  /** Shows a single file diff in the shell <DiffViewer />; falls back to the `showDiff` RPC when omitted. */
+  onPreviewDiff?: (change: Change) => void;
+  /** Opens the blame view of a file; hides the "Annotate with Git Blame" action when omitted. */
+  onOpenBlame?: (root: string, path: string) => void;
+  /** Opens the file history of a file; hides the "Show History" action when omitted. */
+  onShowFileHistory?: (root: string, path: string) => void;
+  /** Draft commit message restored by <CommitSidebar> from the `ready` result. */
+  draft?: string;
+  /** Increments focus the commit message editor (shell "Commit" action). */
+  focusMessageToken?: number;
+  /** Notified when the user picks a commit (amend target); lets the shell select it in the Log. */
+  onSelectCommit?: (root: string, hash: string) => void;
+}
+
+export function CommitTab({ rpc, state, visible, onPreviewDiff, onOpenBlame, onShowFileHistory, focusMessageToken, draft, onSelectCommit }: CommitTabProps) {
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set(rpc.persisted<string[]>('expanded', [])));
+  const [known, setKnown] = useState<Set<string>>(() => new Set(rpc.persisted<string[]>('knownGroups', [])));
+  const [selection, setSelection] = useState<Set<string>>(new Set());
+  const [included, setIncluded] = useState<Set<string>>(new Set(state.included));
+  useEffect(() => setIncluded(new Set(state.included)), [state.included]);
+
+  const { settings, repos } = state;
+  const multiRepo = repos.length > 1;
+  const groupOpts = { groupByDirectory: settings.groupByDirectory, groupByRepository: settings.groupByRepository, repos };
+
+  const nodes = useMemo(() => {
+    const out: TreeNode<NodeData>[] = [];
+    if (state.conflicts.length) {
+      out.push({
+        key: 'conflicts',
+        label: t('Merge Conflicts'),
+        text: t('Merge Conflicts'),
+        hint: (
+          <>
+            {countText(state.conflicts.length)}
+            <span class="conflict-link" onClick={e => (e.stopPropagation(), rpc.send('resolveConflicts', {}))}>
+              {t('Resolve')}
+            </span>
+          </>
+        ),
+        labelClass: 'st-U',
+        children: groupFiles(state.conflicts, 'conflicts/', { ...groupOpts, checkable: false }),
+        data: { kind: 'conflicts' },
+      });
+    }
+    for (const l of state.changelists) {
+      out.push({
+        key: `cl:${l.id}`,
+        label: l.name,
+        text: l.name,
+        bold: l.isDefault && state.changelists.length > 1,
+        hint: countText(l.changes.length),
+        checkable: true,
+        tip: l.comment || undefined,
+        children: groupFiles(l.changes, `cl:${l.id}/`, { ...groupOpts, checkable: true }),
+        data: { kind: 'changelist', id: l.id },
+      });
+    }
+    if (state.unversioned.length) {
+      out.push({
+        key: 'unversioned',
+        label: t('Unversioned Files'),
+        text: t('Unversioned Files'),
+        hint: countText(state.unversioned.length),
+        checkable: true,
+        children: groupFiles(state.unversioned, 'unversioned/', { ...groupOpts, checkable: true }),
+        data: { kind: 'unversioned' },
+      });
+    }
+    if (state.ignored.length) {
+      out.push({
+        key: 'ignored',
+        label: t('Ignored Files'),
+        text: t('Ignored Files'),
+        hint: countText(state.ignored.length),
+        children: groupFiles(state.ignored, 'ignored/', { ...groupOpts, checkable: false }),
+        data: { kind: 'ignored' },
+      });
+    }
+    return out;
+  }, [state, settings.groupByDirectory, settings.groupByRepository]);
+
+  // Changelists and conflict nodes start expanded; directory nodes too.
+  useEffect(() => {
+    const next = new Set(expanded);
+    const nextKnown = new Set(known);
+    let changed = false;
+    const visit = (list: TreeNode<NodeData>[]) => {
+      for (const n of list) {
+        if (!n.children) continue;
+        if (!nextKnown.has(n.key)) {
+          nextKnown.add(n.key);
+          if (n.key !== 'unversioned' && n.key !== 'ignored') next.add(n.key);
+          changed = true;
+        }
+        visit(n.children);
+      }
+    };
+    visit(nodes);
+    if (changed) {
+      setExpanded(next);
+      setKnown(nextKnown);
+      rpc.persist('expanded', [...next]);
+      rpc.persist('knownGroups', [...nextKnown].slice(-2000));
+    }
+  }, [nodes]);
+
+  const checkState = useMemo(() => makeCheckState(included), [included, nodes]);
+
+  const allNodes = useMemo(() => {
+    const m = new Map<string, TreeNode<NodeData>>();
+    const visit = (list: TreeNode<NodeData>[]) => list.forEach(n => (m.set(n.key, n), n.children && visit(n.children)));
+    visit(nodes);
+    return m;
+  }, [nodes]);
+
+  const selectedNodes = () => [...selection].map(k => allNodes.get(k)).filter((n): n is TreeNode<NodeData> => !!n);
+  const selectedFiles = () => filesOfNodes(selectedNodes());
+  const selectedChangelist = () => {
+    const n = selectedNodes().find(x => x.data?.kind === 'changelist');
+    if (n) return state.changelists.find(l => l.id === (n.data as { id: string }).id);
+    const f = selectedFiles()[0];
+    return f ? state.changelists.find(l => l.files.includes(changeKey(f))) : undefined;
+  };
+
+  const onCheck = (n: TreeNode<NodeData>, value: boolean) => {
+    const keys = keysOf(filesOfNodes([n]));
+    const next = new Set(included);
+    keys.forEach(k => (value ? next.add(k) : next.delete(k)));
+    setIncluded(next);
+    rpc.send('setIncluded', { keys, value });
+  };
+
+  const showDiff = (files = selectedFiles()) => {
+    if (!files.length) return;
+    if (files.length === 1 && onPreviewDiff) return onPreviewDiff(files[0]);
+    rpc.send('showDiff', { keys: keysOf(files) });
+  };
+  const openSource = (files = selectedFiles()) => files.length && rpc.send('openSource', { keys: keysOf(files) });
+  // Show Diff Preview: the shell's <DiffViewer /> follows the selected file. Waits briefly so that holding an arrow
+  // key does not open every file on the way; a refresh that keeps the same file selected does not reopen it.
+  const previewKey = settings.showDiffPreview ? diffPreviewKey(selectedNodes()) : undefined;
+  const previewed = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!previewKey) return void (previewed.current = undefined);
+    if (previewKey === previewed.current) return;
+    const timer = setTimeout(() => {
+      previewed.current = previewKey;
+      if (onPreviewDiff) {
+        const n = selectedNodes()[0];
+        if (n?.data?.kind === 'file') onPreviewDiff(n.data.change);
+      } else rpc.send('previewDiff', { key: previewKey });
+    }, 120);
+    return () => clearTimeout(timer);
+  }, [previewKey]);
+
+  const rollback = () => rpc.send('rollback', { keys: keysOf(selectedFiles().filter(f => f.status !== '?')) });
+
+  const contextMenu = (e: MouseEvent, sel: TreeNode<NodeData>[]) => {
+    const files = filesOfNodes(sel);
+    const keys = keysOf(files);
+    const conflicts = files.filter(f => f.status === 'U');
+    const unversioned = files.filter(f => f.status === '?');
+    const tracked = files.filter(f => f.status !== '?' && f.status !== '!');
+    const list = selectedChangelist();
+    const listNode = sel.find(n => n.data?.kind === 'changelist');
+    const single = files.length === 1 ? files[0] : undefined;
+    const entries: MenuEntry[] = [];
+    const inOperation = state.repos.some(r => r.operation !== 'none');
+    const revertResolved: MenuEntry = { label: t('Revert Resolved'), icon: 'vcs/revert', disabled: !inOperation || !tracked.length, action: () => rpc.send('revertResolved', { keys: keysOf(tracked) }) };
+    const rollbackFile: MenuEntry = { label: t('Rollback File…'), disabled: !tracked.length, action: () => rpc.send('rollback', { keys: keysOf(tracked) }) };
+    if (conflicts.length) {
+      entries.push(
+        { label: t('Merge…'), icon: 'vcs/merge', disabled: conflicts.length !== 1, action: () => rpc.send('mergeConflict', { key: changeKey(conflicts[0]) }) },
+        { label: t('Accept Theirs'), action: () => rpc.send('acceptTheirs', { keys: keysOf(conflicts) }) },
+        { label: t('Accept Yours'), action: () => rpc.send('acceptYours', { keys: keysOf(conflicts) }) },
+        { separator: true },
+      );
+    }
+    entries.push(
+      revertResolved,
+      { label: files.length > 1 ? t('Commit Files…') : t('Commit File…'), disabled: !files.length, action: () => commitSelected(files) },
+      { label: t('Rollback…'), icon: 'vcs/revert', shortcut: 'Ctrl+Alt+Z', disabled: !tracked.length, action: () => rpc.send('rollback', { keys: keysOf(tracked) }) },
+      rollbackFile,
+      { label: t('Move to Another Changelist…'), shortcut: 'Alt+Shift+M', disabled: !tracked.length, action: () => rpc.send('moveToChangelist', { keys: keysOf(tracked) }) },
+      { label: t('Show Diff'), icon: 'vcs/diff', shortcut: 'Ctrl+D', disabled: !files.length, action: () => showDiff(files) },
+      { label: t('Jump to Source'), shortcut: 'F4', disabled: !files.some(f => f.status !== 'D'), action: () => openSource(files) },
+      {
+        label: t('Copy Path/Reference…'),
+        disabled: !files.length,
+        children: [
+          { label: t('Absolute Path'), action: () => rpc.send('copyPath', { keys, kind: 'absolute' }) },
+          { label: t('File Name'), action: () => rpc.send('copyPath', { keys, kind: 'name' }) },
+          { separator: true },
+          { label: t('Path with Line Number'), action: () => rpc.send('copyPath', { keys, kind: 'lineNumber' }) },
+          { label: t('Path from Content Root'), action: () => rpc.send('copyPath', { keys, kind: 'contentRoot' }) },
+          { label: t('Path From Repository Root'), action: () => rpc.send('copyPath', { keys, kind: 'repo' }) },
+          { separator: true },
+          { label: t('Copy Reference'), action: () => rpc.send('copyPath', { keys, kind: 'reference' }) },
+        ],
+      },
+      { separator: true },
+      { label: t('Delete'), shortcut: 'Delete', disabled: !files.some(f => f.status !== 'D'), action: () => rpc.send('deleteFiles', { keys }) },
+      { label: t('Add to VCS'), shortcut: 'Ctrl+Alt+A', disabled: !unversioned.length, action: () => rpc.send('addToVcs', { keys: keysOf(unversioned) }) },
+      { label: t('Add to .gitignore'), disabled: !unversioned.length, action: () => rpc.send('ignore', { keys: keysOf(unversioned) }) },
+      { label: t('Remove from VCS'), icon: 'general/remove', disabled: !tracked.length, action: () => rpc.send('removeFromVcs', { keys: keysOf(tracked) }) },
+      { separator: true },
+      { label: t('New Changelist…'), icon: 'general/add', action: () => rpc.send('newChangelist', { keys: keysOf(tracked) }) },
+      {
+        label: t('Delete Changelist'),
+        icon: 'general/remove',
+        disabled: !listNode || state.changelists.length <= 1,
+        action: () => list && rpc.send('removeChangelist', { id: list.id }),
+      },
+      { label: t('Set Active Changelist'), icon: 'actions/selectAll', shortcut: 'Ctrl+Space', disabled: !list || list.isDefault, action: () => list && rpc.send('setActiveChangelist', { id: list.id }) },
+      { label: t('Edit Changelist…'), icon: 'general/edit', shortcut: 'F2', disabled: !listNode, action: () => list && rpc.send('editChangelist', { id: list.id }) },
+      { label: t('Create Patch from Local Changes…'), icon: 'vcs/patch', disabled: !files.length, action: () => rpc.send('createPatch', { keys }) },
+      { label: t('Copy as Patch to Clipboard'), disabled: !files.length, action: () => rpc.send('copyPatch', { keys }) },
+      { label: t('Shelve Changes…'), icon: 'vcsimpl/stash', disabled: !files.length, action: () => rpc.send('shelve', { keys }) },
+      { separator: true },
+      { label: t('Refresh'), icon: 'general/refresh', action: () => rpc.send('refresh') },
+    );
+    const gitEntries: MenuEntry[] = [
+      { label: files.length > 1 ? t('Commit Files…') : t('Commit File…'), disabled: !files.length, action: () => commitSelected(files) },
+      { label: t('Add'), icon: 'general/add', shortcut: 'Ctrl+Alt+A', disabled: !unversioned.length, action: () => rpc.send('addToVcs', { keys: keysOf(unversioned) }) },
+      { label: t('Add to .gitignore'), disabled: !unversioned.length, action: () => rpc.send('ignore', { keys: keysOf(unversioned) }) },
+    ];
+    if (onOpenBlame && single && single.status !== '?' && single.status !== 'A') {
+      gitEntries.push({ label: t('Annotate with Git Blame'), action: () => onOpenBlame(single.root, single.path) });
+    }
+    if (onShowFileHistory && single && single.status !== '?') {
+      gitEntries.push({ label: t('Show History'), icon: 'general/history', action: () => onShowFileHistory(single.root, single.path) });
+    }
+    gitEntries.push(
+      { separator: true },
+      { label: t('Compare with Same Repository Version'), icon: 'vcs/diff', shortcut: 'Ctrl+D', disabled: !single, action: () => showDiff([single!]) },
+      { label: t('Rollback…'), icon: 'vcs/revert', shortcut: 'Ctrl+Alt+Z', disabled: !tracked.length, action: () => rpc.send('rollback', { keys: keysOf(tracked) }) },
+      rollbackFile,
+      { separator: true },
+      { label: t('Resolve Conflicts…'), disabled: !state.conflicts.length, action: () => rpc.send('resolveConflicts', {}) },
+      revertResolved,
+    );
+    entries.push({ label: 'Git', children: gitEntries });
+    // Like IntelliJ popups, actions that are not applicable are hidden.
+    showMenu(hideDisabled(entries), anchorAt(e));
+  };
+
+  const [commitTrigger, setCommitTrigger] = useState(0);
+  const commitSelected = (files: Change[]) => {
+    const keys = keysOf(files.filter(f => f.status !== 'U' && f.status !== '!'));
+    setIncluded(new Set(keys));
+    rpc.send('setIncludedExactly', { keys });
+    setCommitTrigger(x => x + 1);
+  };
+
+  const onKeyDown = (e: KeyboardEvent, sel: TreeNode<NodeData>[]) => {
+    const files = filesOfNodes(sel);
+    const ctrl = e.ctrlKey || e.metaKey;
+    if (ctrl && e.key.toLowerCase() === 'd') return void showDiff(files), true;
+    if (e.key === 'F4') return void openSource(files), true;
+    // Ctrl+K: move to the commit message (there is no host-side keybinding inside the sidebar).
+    if (ctrl && !e.altKey && !e.shiftKey && shortcutKey(e) === 'k') return void document.querySelector<HTMLElement>('.commit-panel .text-area')?.focus(), true;
+    if (e.key === 'Enter') {
+      if (sel.length === 1 && sel[0].children) return false;
+      if (settings.doubleClick === 'source') openSource(files);
+      else showDiff(files);
+      return true;
+    }
+    if (e.key === 'Delete' || (isMac && e.key === 'Backspace' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey)) return void rpc.send('deleteFiles', { keys: keysOf(files) }), true;
+    if (ctrl && e.altKey && shortcutKey(e) === 'z') return void rollback(), true;
+    if (ctrl && e.altKey && shortcutKey(e) === 'a') return void rpc.send('addToVcs', { keys: keysOf(files.filter(f => f.status === '?')) }), true;
+    if (e.altKey && e.shiftKey && shortcutKey(e) === 'm') return void rpc.send('moveToChangelist', { keys: keysOf(files) }), true;
+    if (e.key === 'F2') {
+      const l = selectedChangelist();
+      if (l) rpc.send('editChangelist', { id: l.id });
+      return true;
+    }
+    if (ctrl && e.key === ' ') {
+      const l = selectedChangelist();
+      if (l) rpc.send('setActiveChangelist', { id: l.id });
+      return true;
+    }
+    if (ctrl && e.shiftKey && e.key.toLowerCase() === 'h') return void rpc.send('shelveSilently', { keys: keysOf(files) }), true;
+    return false;
+  };
+
+  const viewOptions = (): MenuEntry[] => [
+    { separator: true, label: t('Group By') },
+    { label: t('Directory'), checked: settings.groupByDirectory, action: () => rpc.send('setSettings', { groupByDirectory: !settings.groupByDirectory }) },
+    ...(multiRepo ? [{ label: t('Repository'), checked: settings.groupByRepository, action: () => rpc.send('setSettings', { groupByRepository: !settings.groupByRepository }) }] : []),
+    { separator: true, label: t('Show') },
+    { label: t('Ignored Files'), icon: settings.showIgnored ? undefined : 'actions/toggleVisibility', checked: settings.showIgnored, action: () => rpc.send('setSettings', { showIgnored: !settings.showIgnored }) },
+  ];
+
+  const changelistMenu = (): MenuEntry[] => {
+    const list = selectedChangelist();
+    const tracked = selectedFiles().filter(f => f.status !== '?' && f.status !== '!' && f.status !== 'U');
+    const listSelected = selectedNodes().some(n => n.data?.kind === 'changelist');
+    return [
+      { label: t('New Changelist…'), icon: 'general/add', action: () => rpc.send('newChangelist', { keys: keysOf(tracked) }) },
+      { label: t('Edit Changelist…'), icon: 'general/edit', shortcut: 'F2', disabled: !list, action: () => list && rpc.send('editChangelist', { id: list.id }) },
+      { label: t('Delete Changelist'), icon: 'general/remove', disabled: !listSelected || state.changelists.length <= 1, action: () => list && rpc.send('removeChangelist', { id: list.id }) },
+      { label: t('Set Active Changelist'), icon: 'actions/selectAll', shortcut: 'Ctrl+Space', disabled: !list || list.isDefault, action: () => list && rpc.send('setActiveChangelist', { id: list.id }) },
+      { label: t('Move to Another Changelist…'), shortcut: 'Alt+Shift+M', disabled: !tracked.length, action: () => rpc.send('moveToChangelist', { keys: keysOf(tracked) }) },
+    ];
+  };
+
+  const ops = repos.filter(r => r.operation !== 'none');
+
+  return (
+    <>
+      <Toolbar class="changes-toolbar">
+        <ActionButton icon="general/refresh" tip={t('Refresh')} onClick={() => rpc.send('refresh')} />
+        <ActionButton icon="vcs/revert" tip={t('Rollback…')} shortcut="Ctrl+Alt+Z" onClick={rollback} />
+        <ActionButton icon="vcs/diff" tip={t('Show Diff')} shortcut="Ctrl+D" disabled={!selectedFiles().length} onClick={() => showDiff()} />
+        <ActionButton icon="vcs/changelist" tip={t('Changelists')} menu={changelistMenu} />
+        <ActionButton icon="vcs/shelve" tip={t('Shelve Silently')} shortcut="Ctrl+Shift+H" onClick={() => rpc.send('shelveSilently', { keys: keysOf(selectedFiles()) })} />
+        <ActionButton icon="general/show" tip={t('View Options')} menu={viewOptions} />
+        <Separator />
+        <ActionButton
+          icon="general/expandAll"
+          tip={t('Expand All')}
+          onClick={() => {
+            const next = new Set([...expanded, ...allGroupKeys(nodes)]);
+            setExpanded(next);
+            rpc.persist('expanded', [...next]);
+          }}
+        />
+        <ActionButton
+          icon="general/collapseAll"
+          tip={t('Collapse All')}
+          onClick={() => {
+            setExpanded(new Set());
+            rpc.persist('expanded', []);
+          }}
+        />
+      </Toolbar>
+      {ops.map(r => (
+        <div class="banner operation-banner" key={r.root}>
+          <span>{operationText(r, multiRepo)}</span>
+          <span class="spacer" />
+          {state.conflicts.some(c => c.root === r.root) ? (
+            <span class="link" onClick={() => rpc.send('resolveConflicts', { root: r.root })}>
+              {t('Resolve…')}
+            </span>
+          ) : (
+            r.operation !== 'bisect' && (
+              <span class="link" onClick={() => rpc.send('operation', { action: 'continue', root: r.root })}>
+                {OPERATION_ACTIONS[r.operation]?.continue}
+              </span>
+            )
+          )}
+          {(r.operation === 'rebase' || r.operation === 'cherry-pick' || r.operation === 'revert') && (
+            <span class="link" onClick={() => rpc.send('operation', { action: 'skip', root: r.root })}>
+              {t('Skip Commit')}
+            </span>
+          )}
+          <span class="link" onClick={() => rpc.send('operation', { action: 'abort', root: r.root })}>
+            {OPERATION_ACTIONS[r.operation]?.abort}
+          </span>
+        </div>
+      ))}
+      {state.conflicts.length > 0 && ops.length === 0 && (
+        <div class="banner warning">
+          <span>{t('Cannot proceed due to merge conflicts')}</span>
+          <span class="spacer" />
+          <span class="link" onClick={() => rpc.send('resolveConflicts', {})}>
+            {t('Resolve…')}
+          </span>
+        </div>
+      )}
+      <Split vertical persistKey="commit-panel" initial={290} second min={120}>
+        <Tree<NodeData>
+          class="changes-tree"
+          nodes={nodes}
+          expanded={expanded}
+          onExpandedChange={e => {
+            setExpanded(e);
+            rpc.persist('expanded', [...e]);
+          }}
+          selection={selection}
+          onSelectionChange={setSelection}
+          checkState={checkState}
+          onCheck={onCheck}
+          onOpen={n => {
+            if (n.data?.kind !== 'file') return;
+            if (settings.doubleClick === 'source') openSource([n.data.change]);
+            else showDiff([n.data.change]);
+          }}
+          onContextMenu={contextMenu}
+          onKeyDown={onKeyDown}
+          draggable
+          onDrop={(target, keys) => {
+            const listNode = target.data?.kind === 'changelist' ? target : undefined;
+            const id = listNode ? (listNode.data as { id: string }).id : state.changelists.find(l => target.data?.kind === 'file' && l.files.includes(changeKey(target.data.change)))?.id;
+            if (!id) return;
+            const files = filesOfNodes(keys.map(k => allNodes.get(k)).filter((n): n is TreeNode<NodeData> => !!n)).filter(f => f.status !== '?');
+            if (files.length) rpc.send('moveToChangelist', { keys: keysOf(files), listId: id });
+          }}
+          emptyText={
+            <>
+              <div>{t('No changes')}</div>
+              <div class="secondary" style={{ marginTop: '4px' }}>
+                {t('Modified files will appear here')}
+              </div>
+            </>
+          }
+        />
+        <CommitPanel rpc={rpc} state={state} included={included} commitTrigger={commitTrigger} visible={visible} focusToken={focusMessageToken} draft={draft} onSelectCommit={onSelectCommit} />
+      </Split>
+    </>
+  );
+}
+
+function hideDisabled(entries: MenuEntry[]): MenuEntry[] {
+  return entries.filter(e => e.separator || !e.disabled).map(e => (!e.separator && e.children ? { ...e, children: hideDisabled(e.children) } : e));
+}
