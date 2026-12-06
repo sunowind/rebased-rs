@@ -139,6 +139,10 @@ enum MergeCommand {
         #[serde(default)]
         force: bool,
     },
+    MarkResolved {
+        index: usize,
+    },
+    MarkAllResolved,
 }
 
 // ---------------------------------------------------------------- helpers
@@ -340,6 +344,14 @@ fn apply_user_edits_impl(
         edits: Vec::new(),
         content_modified: false,
     };
+    for (i, e) in edits.iter().enumerate() {
+        if e.line1 < 0 || e.line2 < e.line1 || e.shift < e.line1 - e.line2 {
+            return Err(js_err(format!(
+                "applyUserEdits: invalid edit at index {i} (line1={}, line2={}, shift={})",
+                e.line1, e.line2, e.shift
+            )));
+        }
+    }
     let batch: Vec<(i64, i64, i64)> = edits.iter().map(|e| (e.line1, e.line2, e.shift)).collect();
     model.apply_user_edits(&batch);
     serde_json::to_string(&model.states).map_err(|e| {
@@ -406,6 +418,13 @@ fn run_merge_command_impl(snapshot_json: &str, cmd_json: &str) -> Result<String,
         MergeCommand::ResetChange { index, force } => {
             check_index(index, n)?;
             model.reset_resolved_change(index, force);
+        }
+        MergeCommand::MarkResolved { index } => {
+            check_index(index, n)?;
+            model.mark_resolved(index);
+        }
+        MergeCommand::MarkAllResolved => {
+            model.mark_all_changes_resolved();
         }
     }
     let edits = model.take_edits();
@@ -927,5 +946,50 @@ mod tests {
         assert_eq!(out, "a\nb");
         let msg = err_message(join_text_with_eol_impl("[1]", false));
         assert!(msg.contains("invalid lines JSON"), "{msg}");
+    }
+
+    #[test]
+    fn mark_resolved_and_mark_all_resolved_commands() {
+        let m: Value =
+            serde_json::from_str(&create_merge_model_impl("a\nb\nc", "a1\nb\nc1", "a2\nb\nc2", "none").unwrap())
+                .unwrap();
+        let snap = serde_json::to_string(&json!({
+            "changes": m["changes"],
+            "sides": m["sides"],
+            "lines": m["lines"],
+            "states": m["states"],
+            "contentModified": false,
+        }))
+        .unwrap();
+        let res1: Value = serde_json::from_str(
+            &run_merge_command_impl(&snap, r#"{"kind":"markResolved","index":0}"#).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(res1["resolvedCount"], 1);
+        assert_eq!(res1["states"][0]["resolvedLeft"], true);
+        assert_eq!(res1["states"][0]["resolvedRight"], true);
+        assert_eq!(res1["states"][1]["resolvedLeft"], false);
+
+        let res2: Value = serde_json::from_str(
+            &run_merge_command_impl(&snap, r#"{"kind":"markAllResolved"}"#).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(res2["resolvedCount"], 2);
+        assert_eq!(res2["states"][1]["resolvedLeft"], true);
+        assert_eq!(res2["states"][1]["resolvedRight"], true);
+    }
+
+    #[test]
+    fn user_edits_reject_impossible_negative_shift() {
+        let m: Value =
+            serde_json::from_str(&create_merge_model_impl("a\nb", "a1\nb", "a2\nb", "none").unwrap())
+                .unwrap();
+        let msg = err_message(apply_user_edits_impl(
+            &m["changes"].to_string(),
+            &m["sides"].to_string(),
+            &m["states"].to_string(),
+            r#"[{"line1":1,"line2":2,"shift":-2}]"#,
+        ));
+        assert!(msg.contains("invalid edit"), "{msg}");
     }
 }
