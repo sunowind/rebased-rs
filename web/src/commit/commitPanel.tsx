@@ -195,10 +195,9 @@ export function CommitPanel({ rpc, state, included, commitTrigger, focusToken, d
           disabled={amendDisabled}
           onClick={e => void chooseAmendTarget(e.currentTarget as Element)}
         >
-          {amendLabel}
+          <span class="amend-target-label">{amendLabel}</span>
           <Icon name="general/chevronDown" size={14} />
         </button>
-        <span style={{ width: '4px' }} />
         <ActionButton icon="general/history" tip={t('Commit Message History')} shortcut="Alt+H" onClick={e => showHistory(e.currentTarget as Element)} />
       </div>
       <div class="message-box">

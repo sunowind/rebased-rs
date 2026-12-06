@@ -72,14 +72,11 @@
   margin-left: auto;
 }
 .changes-toolbar {
-  min-height: 32px;
-  padding: 0 6px;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: none;
-}
-.changes-toolbar::-webkit-scrollbar {
-  height: 0;
+  height: auto;
+  min-height: 30px;
+  padding: 3px 6px;
+  flex-wrap: wrap;
+  row-gap: 2px;
 }
 .changes-toolbar > * {
   flex: none;
@@ -106,11 +103,17 @@
 .amend-row {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
   min-height: 26px;
+  min-width: 0;
 }
 .amend-row .checkbox {
   gap: 6px;
+  flex: none;
+}
+.amend-row .action-button {
+  margin-left: auto;
+  flex: none;
 }
 .amend-target {
   color: var(--fg-link);
@@ -118,10 +121,9 @@
   align-items: center;
   gap: 1px;
   cursor: pointer;
+  min-width: 0;
+  flex: 0 1 auto;
   max-width: 220px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   border-radius: 4px;
   padding: 0 2px;
   /* A <button>, so the native chrome is reset here. */
@@ -130,6 +132,12 @@
   border: none;
   font: inherit;
   text-align: left;
+}
+.amend-target-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .amend-target:hover:not(.disabled) {
   background: var(--bg-action-hover);
@@ -178,6 +186,7 @@
 .commit-buttons {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
 }
 /* The settings gear stays on the right without a dead 16px spacer that starved the labels. */
@@ -187,11 +196,11 @@
 }
 .commit-buttons .btn {
   min-width: 0;
-  flex: 0 1 auto;
+  flex: 0 0 auto;
+  max-width: 100%;
   overflow: hidden;
-  /* IntelliJ's commit panel buttons are compact: the default 14px padding does not fit "Commit" +
-     "Commit and Push…" + the gear in a 260px sidebar (and squeezes the labels into an ellipsis). */
-  padding: 0 7px;
+  /* Keep labels readable by wrapping the row on narrow sidebars instead of squeezing "Commit" into "C...". */
+  padding: 0 10px;
 }
 /* Narrow panel: shrink the labels with an ellipsis instead of letting the text spill over the neighbouring button (#34). */
 .commit-buttons .btn-label {

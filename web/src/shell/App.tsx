@@ -161,7 +161,7 @@ export function App() {
   const [progress, setProgress] = useState<ProgressEvent[]>([]);
   const [consoleVisible, setConsoleVisible] = useState<boolean>(() => persisted('shell.consoleVisible', true));
   const [consoleHeight, setConsoleHeight] = useState<number>(() => persisted('shell.consoleHeight', 220));
-  const [sidebarWidth, setSidebarWidth] = useState<number>(() => persisted('shell.sidebarWidth', 260));
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => persisted('shell.sidebarWidth', 280));
   const [sidebarVisible, setSidebarVisible] = useState<boolean>(() => persisted('shell.sidebarVisible', true));
   const [sideView, setSideView] = useState<'commit' | 'worktrees'>(() => {
     const saved = persisted<string>('shell.sideView', 'commit');
@@ -803,14 +803,21 @@ export function App() {
 
   const startSidebarDrag = (e: MouseEvent) => {
     e.preventDefault();
+    const prevCursor = document.body.style.cursor;
+    const prevUserSelect = document.body.style.userSelect;
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
     const move = (ev: MouseEvent) => {
-      const w = Math.max(180, Math.min(480, ev.clientX));
+      const maxW = Math.max(200, Math.min(480, Math.floor(window.innerWidth * 0.4)));
+      const w = Math.max(180, Math.min(maxW, ev.clientX));
       sidebarWidthRef.current = w;
       setSidebarWidth(w);
     };
     const up = () => {
       document.removeEventListener('mousemove', move);
       document.removeEventListener('mouseup', up);
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevUserSelect;
       persist('shell.sidebarWidth', sidebarWidthRef.current);
     };
     document.addEventListener('mousemove', move);

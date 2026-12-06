@@ -63,9 +63,11 @@
 .filter-bar {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 2px;
-  height: 38px;
-  padding: 0 6px 0 8px;
+  row-gap: 4px;
+  min-height: 38px;
+  padding: 4px 6px 4px 8px;
   flex: none;
   min-width: 0;
   border-bottom: 1px solid var(--border);
@@ -73,19 +75,20 @@
 .filter-bar .filters {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 2px;
+  row-gap: 4px;
   min-width: 0;
-  overflow: hidden;
-  flex: 1;
+  flex: 1 1 auto;
 }
 .search-field {
   display: flex;
   align-items: center;
   height: 28px;
-  /* Shrinks before the filter chips on narrow viewports, but never grows into a wide empty bar. */
+  /* Keeps the search input readable; wraps with chips instead of crushing to 2 characters. */
   flex: 1 1 160px;
-  max-width: 220px;
-  min-width: 90px;
+  max-width: 240px;
+  min-width: 130px;
   border: 1px solid var(--border-control);
   border-radius: 4px;
   background: var(--bg-input);
