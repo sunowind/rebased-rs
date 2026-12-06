@@ -9,6 +9,7 @@
     "typecheck": "pnpm --dir web typecheck",
     "gen-types": "bash scripts/gen-types.sh",
     "l10n-check": "node scripts/l10n-check.mjs",
+    "test:ui": "bash scripts/run-ui-tests.sh",
     "bump": "node scripts/bump-version.mjs",
     "test": "cargo test --workspace && pnpm --dir web test"
   },

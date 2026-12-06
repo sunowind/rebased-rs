@@ -1,0 +1,158 @@
+# 02 · New Tag dialog (commit context menu → ops.tag → log refresh)
+#
+# Drives the commit context menu of the log table to create a lightweight tag on the fixture HEAD
+# and verifies that the tag pill appears on that row afterwards. This is the smallest end-to-end
+# round trip of the workbench: DOM gesture → `log:<tabId> action commit newTag` → host dialog
+# (`ops.tag`, dialog:open) → `dialog.submit` → Git → refreshed log rows.
+#
+# `eval` is used for the two gestures CSS cannot express: finding a virtualized row by its subject
+# text, and picking the "New Tag…" entry of the rendered menu by its label (the menus are plain
+# divs without stable data-* hooks).
+
+[scenario]
+name = "02 · new tag dialog"
+fail_fast = true
+
+# ---------------------------------------------------------------- setup
+[[step]]
+name = "open the fixture repository on a clean log"
+action = "eval"
+timeout_ms = 30000
+script = '''
+(async () => {
+  const root = '/tmp/rebased-ui-fixture';
+  const rpc = (method, params) => window.__TAURI_INTERNALS__.invoke('rpc', { scope: 'app', method, params });
+
+  const state = await rpc('getState', {});
+  for (const repo of state.repos || []) {
+    try { await rpc('closeRepo', { root: repo.root }); } catch (err) { /* already gone */ }
+  }
+  await rpc('openRepo', { path: root });
+  await rpc('setActiveRepo', { root });
+
+  for (const close of document.querySelectorAll('.toast-host .toast-close')) close.click();
+
+  window.__pilotErrors = [];
+  if (!window.__pilotCollector) {
+    window.__pilotCollector = true;
+    addEventListener('error', event => window.__pilotErrors.push(String(event.message || event)));
+    addEventListener('unhandledrejection', event => window.__pilotErrors.push(String(event.reason)));
+    const original = console.error;
+    console.error = (...args) => {
+      window.__pilotErrors.push(args.map(value => String(value)).join(' '));
+      original.apply(console, args);
+    };
+  }
+  return (await rpc('getState', {})).repos.map(repo => repo.root).join(',');
+})()
+'''
+
+[[step]]
+name = "the log table is rendered"
+action = "wait"
+selector = ".tab-view.active .log-table"
+timeout_ms = 20000
+
+# ---------------------------------------------------------------- context menu → New Tag…
+[[step]]
+name = "open the context menu of the HEAD commit and choose New Tag…"
+action = "eval"
+timeout_ms = 30000
+script = '''
+(async () => {
+  const subject = 'fixture: main side of the conflict';
+  const row = [...document.querySelectorAll('.tab-view.active .log-row')]
+    .find(candidate => ((candidate.querySelector('.subject-text') || {}).textContent || '').includes(subject));
+  if (!row) throw new Error('the HEAD commit "' + subject + '" is not rendered');
+  const box = row.getBoundingClientRect();
+  const at = { bubbles: true, cancelable: true, button: 2, clientX: box.left + 40, clientY: box.top + 8 };
+
+  // Select the row (the menu only offers "New Tag…" for exactly one selected commit) …
+  row.dispatchEvent(new MouseEvent('mousedown', Object.assign({}, at, { button: 0 })));
+  await new Promise(resolve => setTimeout(resolve, 150));
+  // … then open its context menu. commitMenu() resolves the selection asynchronously.
+  row.dispatchEvent(new MouseEvent('contextmenu', at));
+
+  const deadline = Date.now() + 6000;
+  while (Date.now() < deadline) {
+    const item = [...document.querySelectorAll('.popup .menu-item')].find(candidate =>
+      (((candidate.querySelector('.menu-text') || {}).textContent) || '').trim().startsWith('New Tag'));
+    if (item) {
+      if (item.getAttribute('aria-disabled') === 'true') throw new Error('the New Tag… entry is disabled');
+      item.click();
+      return 'New Tag… chosen';
+    }
+    await new Promise(resolve => setTimeout(resolve, 120));
+  }
+  throw new Error('the "New Tag…" context menu entry never appeared');
+})()
+'''
+
+# ---------------------------------------------------------------- dialog
+[[step]]
+name = "the Tag dialog opens"
+action = "wait"
+selector = ".modal-frame .dialog[aria-label=\"Tag\"]"
+timeout_ms = 15000
+
+[[step]]
+name = "the Tag dialog is visible"
+action = "assert-visible"
+target = ".modal-frame .dialog[aria-label=\"Tag\"]"
+
+[[step]]
+name = "type the tag name"
+action = "fill"
+target = ".modal-frame .dialog[aria-label=\"Tag\"] .form-field input.text-field:not(.mono)"
+value = "v0.1.0-test"
+
+[[step]]
+name = "the tag name landed in the field"
+action = "assert-value"
+target = ".modal-frame .dialog[aria-label=\"Tag\"] .form-field input.text-field:not(.mono)"
+expected = "v0.1.0-test"
+
+[[step]]
+name = "create the tag"
+action = "click"
+target = ".modal-frame .dialog[aria-label=\"Tag\"] .dialog-south .btn.primary"
+
+[[step]]
+name = "the Tag dialog closes after a successful submit"
+action = "wait"
+selector = ".modal-frame .dialog[aria-label=\"Tag\"]"
+gone = true
+timeout_ms = 20000
+
+# ---------------------------------------------------------------- result
+[[step]]
+name = "the new tag pill appears on the HEAD commit"
+action = "eval"
+timeout_ms = 30000
+script = '''
+(async () => {
+  const deadline = Date.now() + 7000;
+  while (Date.now() < deadline) {
+    const pill = document.querySelector('.tab-view.active .log-row .ref-label[data-tip="v0.1.0-test"]');
+    if (pill) return (pill.textContent || '').trim() || 'v0.1.0-test';
+    await new Promise(resolve => setTimeout(resolve, 150));
+  }
+  throw new Error('the log never showed the new tag pill (v0.1.0-test)');
+})()
+'''
+
+[[step]]
+name = "no error balloon is shown"
+action = "assert-hidden"
+target = ".toast.error"
+
+[[step]]
+name = "no page error was logged"
+action = "eval"
+script = '''
+(() => {
+  const errors = window.__pilotErrors || [];
+  if (errors.length) throw new Error('the page logged ' + errors.length + ' error(s): ' + errors.join(' | '));
+  return 0;
+})()
+'''

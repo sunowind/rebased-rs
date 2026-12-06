@@ -1,0 +1,284 @@
+# 03 · Commit tool window: commit the working tree, then pop the fixture stash
+#
+# The fixture repository carries one modified file + one untracked file in the working tree
+# (`src/app.txt`, `notes/scratch.txt`) and one prepared stash (`stash@{0}` with a `src/util.txt`
+# change that is *not* in the working tree). The scenario:
+#   * opens the Commit tool window and checks that both working-tree entries are listed,
+#   * adds the untracked file to VCS (only tracked changes are checked by default), then commits
+#     everything through the message panel and checks that the tree becomes clean and that the new
+#     commit is the top row of the log,
+#   * switches to the Stash tab, checks the fixture stash is listed, pops it (it applies cleanly
+#     because the commit above did not touch `src/util.txt`) and checks the change comes back.
+#
+# The Commit tab body stays mounted while the Stash tab is active (commitSidebar.tsx renders the
+# Commit tab with `display:none`), so its tree is addressed as the first `.commit-sidebar .tab-body`
+# instead of by the textual "no changes" state of the visible tab.
+
+[scenario]
+name = "03 · commit and stash"
+fail_fast = true
+
+# ---------------------------------------------------------------- setup
+[[step]]
+name = "open the fixture repository on a clean log"
+action = "eval"
+timeout_ms = 30000
+script = '''
+(async () => {
+  const root = '/tmp/rebased-ui-fixture';
+  const rpc = (method, params) => window.__TAURI_INTERNALS__.invoke('rpc', { scope: 'app', method, params });
+
+  const state = await rpc('getState', {});
+  for (const repo of state.repos || []) {
+    try { await rpc('closeRepo', { root: repo.root }); } catch (err) { /* already gone */ }
+  }
+  await rpc('openRepo', { path: root });
+  await rpc('setActiveRepo', { root });
+
+  for (const close of document.querySelectorAll('.toast-host .toast-close')) close.click();
+
+  window.__pilotErrors = [];
+  if (!window.__pilotCollector) {
+    window.__pilotCollector = true;
+    addEventListener('error', event => window.__pilotErrors.push(String(event.message || event)));
+    addEventListener('unhandledrejection', event => window.__pilotErrors.push(String(event.reason)));
+    const original = console.error;
+    console.error = (...args) => {
+      window.__pilotErrors.push(args.map(value => String(value)).join(' '));
+      original.apply(console, args);
+    };
+  }
+  return (await rpc('getState', {})).repos.map(repo => repo.root).join(',');
+})()
+'''
+
+[[step]]
+name = "the log table is rendered"
+action = "wait"
+selector = ".tab-view.active .log-table"
+timeout_ms = 20000
+
+# ---------------------------------------------------------------- Commit tool window
+[[step]]
+name = "show the Commit tool window"
+action = "eval"
+timeout_ms = 20000
+script = '''
+(async () => {
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  // The sidebar starts collapsed in a fresh profile: the left stripe re-opens it.
+  const stripe = document.querySelector('.side-stripe-button[aria-label="Commit"]');
+  if (stripe) stripe.click();
+  await wait(250);
+  // The sidebar remembers its last view (Commit or Worktrees).
+  const sideSwitch = document.querySelector('.side-head .side-switch[aria-label="Commit"]');
+  if (sideSwitch) sideSwitch.click();
+  await wait(150);
+  const tab = [...document.querySelectorAll('.commit-tabs .tw-tab')].find(button => (button.textContent || '').trim().startsWith('Commit'));
+  if (!tab) throw new Error('the Commit tab of the tool window is missing');
+  tab.click();
+  await wait(150);
+  return (tab.textContent || '').trim();
+})()
+'''
+
+[[step]]
+name = "the commit message panel is mounted"
+action = "wait"
+selector = ".commit-panel .message-box textarea"
+timeout_ms = 15000
+
+[[step]]
+name = "the working tree changes are listed"
+action = "eval"
+script = '''
+(() => {
+  const body = document.querySelector('.commit-sidebar .tab-body');
+  if (!body) throw new Error('the Commit tool window body is missing');
+  const text = body.textContent || '';
+  for (const name of ['app.txt', 'scratch.txt']) {
+    if (!text.includes(name)) throw new Error('the changes tree does not list ' + name + ': ' + text);
+  }
+  return text.length;
+})()
+'''
+
+# ---------------------------------------------------------------- commit
+[[step]]
+name = "add the untracked file to VCS so the commit includes it"
+action = "eval"
+timeout_ms = 20000
+script = '''
+(async () => {
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  // Only tracked changes are auto-checked (`auto_include` in commit/changelists.rs); an untracked
+  // file has to be added to the index first, exactly like the user would do it.
+  const row = [...document.querySelectorAll('.commit-sidebar .tab-body .changes-tree .tree-row')]
+    .find(candidate => (candidate.textContent || '').includes('scratch.txt'));
+  if (!row) throw new Error('notes/scratch.txt is not listed in the Commit tree');
+  const box = row.getBoundingClientRect();
+  const at = { bubbles: true, cancelable: true, button: 2, clientX: box.left + 30, clientY: box.top + 6 };
+  row.dispatchEvent(new MouseEvent('mousedown', at));
+  row.dispatchEvent(new MouseEvent('contextmenu', at));
+
+  const label = item => (((item.querySelector('.menu-text') || {}).textContent) || '').trim();
+  const deadline = Date.now() + 6000;
+  while (Date.now() < deadline) {
+    const item = [...document.querySelectorAll('.popup .menu-item')].find(candidate => label(candidate) === 'Add to VCS');
+    if (item) {
+      if (item.getAttribute('aria-disabled') === 'true') throw new Error('the "Add to VCS" action is disabled for notes/scratch.txt');
+      item.click();
+      await wait(500);
+      return 'notes/scratch.txt added to VCS';
+    }
+    await wait(120);
+  }
+  throw new Error('the "Add to VCS" action never appeared');
+})()
+'''
+
+[[step]]
+name = "type the commit message"
+action = "fill"
+target = ".commit-panel .message-box textarea"
+value = "ui-test: commit the fixture working tree"
+
+[[step]]
+name = "the commit message landed in the editor"
+action = "assert-value"
+target = ".commit-panel .message-box textarea"
+expected = "ui-test: commit the fixture working tree"
+
+[[step]]
+name = "click Commit"
+action = "click"
+target = ".commit-panel .commit-buttons .btn.primary"
+
+[[step]]
+name = "the working tree is clean after the commit"
+action = "eval"
+timeout_ms = 30000
+script = '''
+(async () => {
+  const deadline = Date.now() + 7000;
+  let text = '';
+  while (Date.now() < deadline) {
+    const body = document.querySelector('.commit-sidebar .tab-body');
+    text = body ? body.textContent || '' : '';
+    if (text.includes('No changes')) return 'clean';
+    await new Promise(resolve => setTimeout(resolve, 200));
+  }
+  throw new Error('the changes tree is still not empty after Commit: ' + text);
+})()
+'''
+
+[[step]]
+name = "the new commit is the top row of the log"
+action = "eval"
+timeout_ms = 30000
+script = '''
+(async () => {
+  const message = 'ui-test: commit the fixture working tree';
+  const deadline = Date.now() + 7000;
+  while (Date.now() < deadline) {
+    const top = document.querySelector('.tab-view.active .log-row[data-index="0"] .subject-text');
+    if (top && (top.textContent || '').includes(message)) return (top.textContent || '').trim();
+    await new Promise(resolve => setTimeout(resolve, 200));
+  }
+  const top = document.querySelector('.tab-view.active .log-row[data-index="0"] .subject-text');
+  throw new Error('the log top row is "' + (top ? top.textContent : 'missing') + '" instead of the new commit');
+})()
+'''
+
+# ---------------------------------------------------------------- stash
+[[step]]
+name = "switch to the Stash tab"
+action = "eval"
+timeout_ms = 20000
+script = '''
+(async () => {
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const deadline = Date.now() + 6000;
+  while (Date.now() < deadline) {
+    const tab = [...document.querySelectorAll('.commit-tabs .tw-tab')].find(button => (button.textContent || '').trim().startsWith('Stash'));
+    if (tab) {
+      tab.click();
+      await wait(250);
+      return (tab.textContent || '').trim();
+    }
+    await wait(200);
+  }
+  throw new Error('the Stash tab is missing although the fixture has a stash');
+})()
+'''
+
+[[step]]
+name = "the fixture stash is listed"
+action = "eval"
+timeout_ms = 30000
+script = '''
+(async () => {
+  const message = 'fixture: stash of the util change';
+  const deadline = Date.now() + 7000;
+  while (Date.now() < deadline) {
+    const bodies = [...document.querySelectorAll('.commit-sidebar .tab-body')];
+    const stashBody = bodies[bodies.length - 1];
+    const row = stashBody
+      ? [...stashBody.querySelectorAll('.changes-tree .tree-row')].find(node => (node.textContent || '').includes(message))
+      : undefined;
+    if (row) return (row.textContent || '').trim();
+    await new Promise(resolve => setTimeout(resolve, 200));
+  }
+  throw new Error('the stash "' + message + '" is not listed in the Stash tab');
+})()
+'''
+
+[[step]]
+name = "Pop the stash"
+action = "eval"
+script = '''
+(() => {
+  const button = [...document.querySelectorAll('.commit-sidebar .stash-buttons .btn')].find(candidate => (candidate.textContent || '').trim() === 'Pop');
+  if (!button) throw new Error('the Pop button of the Stash tab is missing');
+  if (button.disabled) throw new Error('the Pop button is disabled although a stash is selected');
+  button.click();
+  return 'Pop clicked';
+})()
+'''
+
+[[step]]
+name = "the popped change reappears in the Commit tree"
+action = "eval"
+timeout_ms = 30000
+script = '''
+(async () => {
+  const tab = [...document.querySelectorAll('.commit-tabs .tw-tab')].find(button => (button.textContent || '').trim().startsWith('Commit'));
+  if (tab) tab.click();
+  const deadline = Date.now() + 7000;
+  let text = '';
+  while (Date.now() < deadline) {
+    const body = document.querySelector('.commit-sidebar .tab-body');
+    text = body ? body.textContent || '' : '';
+    if (text.includes('util.txt')) return 'util.txt restored';
+    await new Promise(resolve => setTimeout(resolve, 200));
+  }
+  throw new Error('the popped stash did not restore src/util.txt in the Commit tree: ' + text);
+})()
+'''
+
+# ---------------------------------------------------------------- no errors
+[[step]]
+name = "no error balloon is shown"
+action = "assert-hidden"
+target = ".toast.error"
+
+[[step]]
+name = "no page error was logged"
+action = "eval"
+script = '''
+(() => {
+  const errors = window.__pilotErrors || [];
+  if (errors.length) throw new Error('the page logged ' + errors.length + ' error(s): ' + errors.join(' | '));
+  return 0;
+})()
+'''

@@ -1,0 +1,249 @@
+# 04 · Standalone diff window + Blame view
+#
+# Opens the commit diff of the fixture in its own OS window (`diff-<id>` webview, opened by the
+# "Open in New Window" action of the embedded diff toolbar) and then the Blame view of the same
+# file in the main window.
+#
+# The standalone window is a second webview: a scenario step can only drive the window it is
+# attached to, so this file asserts the main-window side of the flow (the preview keeps rendering,
+# no error balloon, no page error). scripts/run-ui-tests.sh checks the `diff-…` window itself with
+# `tauri-pilot --window <label>` right after this scenario, while it is still open.
+
+[scenario]
+name = "04 · standalone diff window"
+fail_fast = true
+
+# ---------------------------------------------------------------- setup
+[[step]]
+name = "open the fixture repository on a clean log"
+action = "eval"
+timeout_ms = 30000
+script = '''
+(async () => {
+  const root = '/tmp/rebased-ui-fixture';
+  const rpc = (method, params) => window.__TAURI_INTERNALS__.invoke('rpc', { scope: 'app', method, params });
+
+  const state = await rpc('getState', {});
+  for (const repo of state.repos || []) {
+    try { await rpc('closeRepo', { root: repo.root }); } catch (err) { /* already gone */ }
+  }
+  await rpc('openRepo', { path: root });
+  await rpc('setActiveRepo', { root });
+
+  for (const close of document.querySelectorAll('.toast-host .toast-close')) close.click();
+
+  window.__pilotErrors = [];
+  if (!window.__pilotCollector) {
+    window.__pilotCollector = true;
+    addEventListener('error', event => window.__pilotErrors.push(String(event.message || event)));
+    addEventListener('unhandledrejection', event => window.__pilotErrors.push(String(event.reason)));
+    const original = console.error;
+    console.error = (...args) => {
+      window.__pilotErrors.push(args.map(value => String(value)).join(' '));
+      original.apply(console, args);
+    };
+  }
+  return (await rpc('getState', {})).repos.map(repo => repo.root).join(',');
+})()
+'''
+
+[[step]]
+name = "the log table is rendered"
+action = "wait"
+selector = ".tab-view.active .log-table"
+timeout_ms = 20000
+
+[[step]]
+name = "turn the log diff preview on (off by default)"
+action = "eval"
+timeout_ms = 30000
+script = '''
+(async () => {
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  if (document.querySelector('.tab-view.active .log-tab .diff-body')) return 'preview already visible';
+  const options = document.querySelector('.tab-view.active .log-right .action-button[aria-label="View Options"]');
+  if (!options) throw new Error('the View Options button of the changes browser is missing');
+  options.click();
+  await wait(250);
+  const items = () => [...document.querySelectorAll('.popup .menu-item')];
+  const label = item => (((item.querySelector('.menu-text') || {}).textContent) || '').trim();
+  const layout = items().find(item => label(item).startsWith('Configure Layout'));
+  if (!layout) throw new Error('the Configure Layout menu entry is missing');
+  layout.click();
+  await wait(300);
+  const show = items().find(item => label(item).startsWith('Show Diff Preview'));
+  if (!show) throw new Error('the Show Diff Preview menu entry is missing');
+  if (!show.querySelector('.menu-icon img[src*="actions/checked"]')) show.click();
+  await wait(400);
+  return 'diff preview enabled';
+})()
+'''
+
+[[step]]
+name = "select the commit that changed two files"
+action = "eval"
+timeout_ms = 20000
+script = '''
+(async () => {
+  const subject = 'fixture: two changed files';
+  const row = [...document.querySelectorAll('.tab-view.active .log-row')]
+    .find(candidate => ((candidate.querySelector('.subject-text') || {}).textContent || '').includes(subject));
+  if (!row) throw new Error('row "' + subject + '" is not rendered in the log table');
+  const box = row.getBoundingClientRect();
+  row.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX: box.left + 40, clientY: box.top + 8 }));
+  return row.getAttribute('data-index');
+})()
+'''
+
+[[step]]
+name = "the embedded diff preview renders"
+action = "wait"
+selector = ".tab-view.active .log-tab .diff-body.side .diff-row"
+timeout_ms = 20000
+
+# ---------------------------------------------------------------- standalone window
+[[step]]
+name = "open the diff in a new window"
+action = "eval"
+timeout_ms = 30000
+script = '''
+(async () => {
+  const deadline = Date.now() + 7000;
+  while (Date.now() < deadline) {
+    const button = document.querySelector('.tab-view.active .log-tab .diff-toolbar [aria-label="Open in New Window"]');
+    if (button && !button.disabled) {
+      button.click();
+      return 'requested a standalone diff window';
+    }
+    await new Promise(resolve => setTimeout(resolve, 150));
+  }
+  throw new Error('the "Open in New Window" action is missing from the diff toolbar');
+})()
+'''
+
+[[step]]
+name = "the main window keeps the diff preview after the window request"
+action = "assert-visible"
+target = ".tab-view.active .log-tab .diff-body.side"
+
+[[step]]
+name = "opening the window logged no page error"
+action = "eval"
+timeout_ms = 30000
+script = '''
+(async () => {
+  await new Promise(resolve => setTimeout(resolve, 900));
+  const rows = document.querySelectorAll('.tab-view.active .log-tab .diff-body.side .diff-row').length;
+  if (!rows) throw new Error('the embedded diff preview disappeared after opening the standalone window');
+  const errors = window.__pilotErrors || [];
+  if (errors.length) throw new Error('the page logged ' + errors.length + ' error(s): ' + errors.join(' | '));
+  return rows;
+})()
+'''
+
+[[step]]
+name = "no error balloon is shown"
+action = "assert-hidden"
+target = ".toast.error"
+
+# ---------------------------------------------------------------- blame in the main window
+[[step]]
+name = "show the Commit tool window"
+action = "eval"
+timeout_ms = 20000
+script = '''
+(async () => {
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const stripe = document.querySelector('.side-stripe-button[aria-label="Commit"]');
+  if (stripe) stripe.click();
+  await wait(250);
+  const sideSwitch = document.querySelector('.side-head .side-switch[aria-label="Commit"]');
+  if (sideSwitch) sideSwitch.click();
+  await wait(150);
+  const tab = [...document.querySelectorAll('.commit-tabs .tw-tab')].find(button => (button.textContent || '').trim().startsWith('Commit'));
+  if (!tab) throw new Error('the Commit tab of the tool window is missing');
+  tab.click();
+  await wait(150);
+  return (tab.textContent || '').trim();
+})()
+'''
+
+[[step]]
+name = "open the blame view of src/app.txt from the changes tree"
+action = "eval"
+timeout_ms = 30000
+script = '''
+(async () => {
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const row = [...document.querySelectorAll('.commit-sidebar .tab-body .changes-tree .tree-row')]
+    .find(candidate => (candidate.textContent || '').includes('app.txt'));
+  if (!row) throw new Error('src/app.txt is not listed in the Commit tree');
+  const box = row.getBoundingClientRect();
+  const at = { bubbles: true, cancelable: true, button: 2, clientX: box.left + 30, clientY: box.top + 6 };
+  row.dispatchEvent(new MouseEvent('mousedown', at));
+  row.dispatchEvent(new MouseEvent('contextmenu', at));
+
+  const label = item => (((item.querySelector('.menu-text') || {}).textContent) || '').trim();
+  const find = text => [...document.querySelectorAll('.popup .menu-item')].find(item => label(item) === text);
+
+  // "Annotate with Git Blame" lives in the "Git" submenu of the changes-tree context menu.
+  let deadline = Date.now() + 6000;
+  while (Date.now() < deadline && !find('Git')) await wait(120);
+  const git = find('Git');
+  if (!git) throw new Error('the "Git" submenu of the changes tree is missing');
+  git.click();
+  await wait(300);
+
+  deadline = Date.now() + 6000;
+  while (Date.now() < deadline) {
+    const blame = find('Annotate with Git Blame');
+    if (blame) {
+      if (blame.getAttribute('aria-disabled') === 'true') throw new Error('"Annotate with Git Blame" is disabled');
+      blame.click();
+      return 'blame requested';
+    }
+    await wait(120);
+  }
+  throw new Error('the "Annotate with Git Blame" entry never appeared');
+})()
+'''
+
+[[step]]
+name = "the blame view opens"
+action = "wait"
+selector = ".tab-view.active .blame-viewer"
+timeout_ms = 25000
+
+[[step]]
+name = "the blame view renders the annotated lines"
+action = "eval"
+script = '''
+(() => {
+  const rows = document.querySelectorAll('.tab-view.active .blame-viewer .blame-row').length;
+  if (rows < 5) throw new Error('the blame view rendered only ' + rows + ' rows');
+  return rows;
+})()
+'''
+
+[[step]]
+name = "the blame view shows src/app.txt"
+action = "assert-contains"
+target = ".tab-view.active .blame-viewer .diff-title"
+expected = "src/app.txt"
+
+# ---------------------------------------------------------------- no errors
+[[step]]
+name = "no error balloon is shown after the blame view"
+action = "assert-hidden"
+target = ".toast.error"
+
+[[step]]
+name = "no page error was logged"
+action = "eval"
+script = '''
+(() => {
+  const errors = window.__pilotErrors || [];
+  if (errors.length) throw new Error('the page logged ' + errors.length + ' error(s): ' + errors.join(' | '));
+  return 0;
+})()
+'''

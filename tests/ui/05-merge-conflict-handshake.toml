@@ -1,0 +1,234 @@
+# 05 · Merge conflict handshake (branches pane → merge → Conflicts dialog → 3-way window)
+#
+# Merges `feature/conflict` into `main` from the branches pane of the log tab. Both branches change
+# line 3 of `src/conflict.txt`, so the merge stops with one conflict:
+#   * the host opens the iterative Conflicts dialog (`commit.conflicts`) on top of the workbench,
+#   * the changes tree of the Commit tool window shows the in-progress merge / conflict banner,
+#   * "Resolve Manually" asks the host to open the 3-way merge window (`merge-<id>` webview) and the
+#     dialog must stay interactive afterwards (the open handshake must not hang),
+#   * closing the dialog resolves the event flow without leaving a stuck modal or an error balloon.
+#
+# The 3-way window is a second webview, so its three panes are checked by scripts/run-ui-tests.sh
+# right after this scenario (`tauri-pilot --window merge-… assert count ".mg-pane" 3`).
+
+[scenario]
+name = "05 · merge conflict handshake"
+fail_fast = true
+
+# ---------------------------------------------------------------- setup
+[[step]]
+name = "open the fixture repository on a clean log"
+action = "eval"
+timeout_ms = 30000
+script = '''
+(async () => {
+  const root = '/tmp/rebased-ui-fixture';
+  const rpc = (method, params) => window.__TAURI_INTERNALS__.invoke('rpc', { scope: 'app', method, params });
+
+  const state = await rpc('getState', {});
+  for (const repo of state.repos || []) {
+    try { await rpc('closeRepo', { root: repo.root }); } catch (err) { /* already gone */ }
+  }
+  await rpc('openRepo', { path: root });
+  await rpc('setActiveRepo', { root });
+
+  for (const close of document.querySelectorAll('.toast-host .toast-close')) close.click();
+
+  window.__pilotErrors = [];
+  if (!window.__pilotCollector) {
+    window.__pilotCollector = true;
+    addEventListener('error', event => window.__pilotErrors.push(String(event.message || event)));
+    addEventListener('unhandledrejection', event => window.__pilotErrors.push(String(event.reason)));
+    const original = console.error;
+    console.error = (...args) => {
+      window.__pilotErrors.push(args.map(value => String(value)).join(' '));
+      original.apply(console, args);
+    };
+  }
+  return (await rpc('getState', {})).repos.map(repo => repo.root).join(',');
+})()
+'''
+
+[[step]]
+name = "the log table is rendered"
+action = "wait"
+selector = ".tab-view.active .log-table"
+timeout_ms = 20000
+
+# ---------------------------------------------------------------- merge from the branches pane
+[[step]]
+name = "show the branches pane (collapsed by default)"
+action = "eval"
+timeout_ms = 20000
+script = '''
+(async () => {
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  if (document.querySelector('.tab-view.active .branches-panel')) return 'branches pane already open';
+  const toggle = document.querySelector('.tab-view.active .log-tab .stripe-toggle[aria-label="Show Branches"]')
+    || document.querySelector('.tab-view.active .log-tab .stripe-label');
+  if (!toggle) throw new Error('the Show Branches stripe of the log tab is missing');
+  toggle.click();
+  const deadline = Date.now() + 6000;
+  while (Date.now() < deadline) {
+    if (document.querySelector('.tab-view.active .branches-panel')) return 'branches pane opened';
+    await wait(150);
+  }
+  throw new Error('the branches pane did not open');
+})()
+'''
+
+[[step]]
+name = "merge feature/conflict into main"
+action = "eval"
+timeout_ms = 40000
+script = '''
+(async () => {
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const deadline = Date.now() + 8000;
+  let row;
+  while (Date.now() < deadline) {
+    row = [...document.querySelectorAll('.tab-view.active .branches-panel .tree-row')]
+      .find(candidate => (((candidate.querySelector('.label') || {}).textContent) || '').trim() === 'feature/conflict');
+    if (row) break;
+    await wait(150);
+  }
+  if (!row) throw new Error('the branch feature/conflict is not listed in the branches pane');
+
+  const box = row.getBoundingClientRect();
+  const at = { bubbles: true, cancelable: true, button: 2, clientX: box.left + 30, clientY: box.top + 6 };
+  row.dispatchEvent(new MouseEvent('mousedown', at));
+  row.dispatchEvent(new MouseEvent('contextmenu', at));
+
+  const label = item => (((item.querySelector('.menu-text') || {}).textContent) || '').trim();
+  const until = Date.now() + 6000;
+  while (Date.now() < until) {
+    const item = [...document.querySelectorAll('.popup .menu-item')].find(candidate => label(candidate).startsWith("Merge 'feature/conflict'"));
+    if (item) {
+      if (item.getAttribute('aria-disabled') === 'true') throw new Error('the merge action is disabled');
+      item.click();
+      return label(item);
+    }
+    await wait(150);
+  }
+  throw new Error('the merge action of feature/conflict never appeared in the context menu');
+})()
+'''
+
+# ---------------------------------------------------------------- conflicts dialog
+[[step]]
+name = "the Conflicts dialog opens"
+action = "wait"
+selector = ".modal-frame .dialog[aria-label=\"Conflicts\"]"
+timeout_ms = 30000
+
+[[step]]
+name = "the dialog lists the conflicting file"
+action = "eval"
+script = '''
+(() => {
+  const dialog = document.querySelector('.modal-frame .dialog[aria-label="Conflicts"]');
+  if (!dialog) throw new Error('the Conflicts dialog is missing');
+  const rows = dialog.querySelectorAll('.conflicts-table tbody tr[data-key]');
+  if (!rows.length) throw new Error('the conflicts table has no file rows');
+  const text = dialog.textContent || '';
+  if (!text.includes('conflict.txt')) throw new Error('src/conflict.txt is not listed in the Conflicts dialog');
+  return rows.length;
+})()
+'''
+
+[[step]]
+name = "the Commit tool window reports the merge/conflict state"
+action = "eval"
+script = '''
+(async () => {
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const deadline = Date.now() + 6000;
+  let banners = [];
+  while (Date.now() < deadline) {
+    banners = [...document.querySelectorAll('.commit-sidebar .banner')].map(banner => (banner.textContent || '').trim());
+    if (banners.some(text => /conflict|merge/i.test(text))) return banners.join(' | ');
+    await wait(200);
+  }
+  throw new Error('the Commit tool window shows no merge/conflict banner: ' + JSON.stringify(banners));
+})()
+'''
+
+# ---------------------------------------------------------------- 3-way merge window request
+[[step]]
+name = "resolve the conflict manually (opens the 3-way merge window)"
+action = "eval"
+script = '''
+(() => {
+  const dialog = document.querySelector('.modal-frame .dialog[aria-label="Conflicts"]');
+  if (!dialog) throw new Error('the Conflicts dialog is missing');
+  const button = [...dialog.querySelectorAll('.dialog-south .btn')].find(candidate => (candidate.textContent || '').trim() === 'Resolve Manually');
+  if (!button) throw new Error('the "Resolve Manually" button is missing');
+  if (button.disabled) throw new Error('the "Resolve Manually" button is disabled');
+  button.click();
+  return 'resolve requested';
+})()
+'''
+
+[[step]]
+name = "the dialog stays responsive after opening the merge window"
+action = "eval"
+timeout_ms = 30000
+script = '''
+(async () => {
+  const deadline = Date.now() + 8000;
+  let state = '';
+  while (Date.now() < deadline) {
+    const dialog = document.querySelector('.modal-frame .dialog[aria-label="Conflicts"]');
+    if (!dialog) throw new Error('the Conflicts dialog disappeared while opening the merge window');
+    state = (dialog.textContent || '').slice(0, 120);
+    // The dialog disables its table while `dialog.open` runs; it must come back.
+    if (!dialog.querySelector('.panel-box.disabled')) return 'dialog responsive: ' + state;
+    await new Promise(resolve => setTimeout(resolve, 200));
+  }
+  throw new Error('the Conflicts dialog stayed disabled after opening the merge window: ' + state);
+})()
+'''
+
+# ---------------------------------------------------------------- close handshake
+[[step]]
+name = "close the Conflicts dialog"
+action = "eval"
+script = '''
+(() => {
+  const dialog = document.querySelector('.modal-frame .dialog[aria-label="Conflicts"]');
+  if (!dialog) throw new Error('the Conflicts dialog is missing');
+  const button = [...dialog.querySelectorAll('.dialog-south .btn')].find(candidate => (candidate.textContent || '').trim() === 'Close');
+  if (!button) throw new Error('the Close button of the Conflicts dialog is missing');
+  button.click();
+  return 'close requested';
+})()
+'''
+
+[[step]]
+name = "the modal closes cleanly"
+action = "wait"
+selector = ".modal-frame .dialog[aria-label=\"Conflicts\"]"
+gone = true
+timeout_ms = 20000
+
+[[step]]
+name = "no modal is left behind"
+action = "assert-hidden"
+target = ".modal-frame"
+
+# ---------------------------------------------------------------- no errors
+[[step]]
+name = "no error balloon is shown"
+action = "assert-hidden"
+target = ".toast.error"
+
+[[step]]
+name = "no page error was logged"
+action = "eval"
+script = '''
+(() => {
+  const errors = window.__pilotErrors || [];
+  if (errors.length) throw new Error('the page logged ' + errors.length + ' error(s): ' + errors.join(' | '));
+  return 0;
+})()
+'''

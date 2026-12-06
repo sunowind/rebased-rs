@@ -1,0 +1,238 @@
+# 01 · Git log list + embedded diff preview
+#
+# Verifies the first screen of the workbench against the deterministic fixture repository
+# (scripts/create-ui-fixture-repo.sh):
+#   * the commit table renders the fixture history (aria-rowcount from log/table.tsx),
+#   * selecting the commit that touched two files drives the Details pane,
+#   * the embedded <DiffViewer /> previews the first changed file,
+#   * Previous File / Next File walk the commit's file list,
+#   * the side-by-side layout really renders both code columns (plan 05 gate),
+#   * nothing failed on the way (no error balloon, no page error).
+#
+# All steps are declarative: `eval` is only used where CSS cannot express the check (text search in
+# a virtualized row, computed style of the right-hand code column, waiting for a re-render).
+#
+# The app must run with the English UI: the selectors assert the English aria-label / data-tip
+# texts of the IntelliJ labels.
+
+[scenario]
+name = "01 · log and diff"
+fail_fast = true
+
+# ---------------------------------------------------------------- setup
+[[step]]
+name = "open the fixture repository on a clean log"
+action = "eval"
+timeout_ms = 30000
+script = '''
+(async () => {
+  const root = '/tmp/rebased-ui-fixture';
+  const rpc = (method, params) => window.__TAURI_INTERNALS__.invoke('rpc', { scope: 'app', method, params });
+
+  // Reopen the repository: closing it first kills its tabs, so the log store and the diff preview
+  // are rebuilt from the freshly generated fixture instead of reusing cached rows.
+  const state = await rpc('getState', {});
+  for (const repo of state.repos || []) {
+    try { await rpc('closeRepo', { root: repo.root }); } catch (err) { /* already gone */ }
+  }
+  await rpc('openRepo', { path: root });
+  await rpc('setActiveRepo', { root });
+
+  // Balloons left over from the fixture reset (the watcher may have reported the deleted tree).
+  for (const close of document.querySelectorAll('.toast-host .toast-close')) close.click();
+
+  // Collect page errors for the final assertion of this scenario.
+  window.__pilotErrors = [];
+  if (!window.__pilotCollector) {
+    window.__pilotCollector = true;
+    addEventListener('error', event => window.__pilotErrors.push(String(event.message || event)));
+    addEventListener('unhandledrejection', event => window.__pilotErrors.push(String(event.reason)));
+    const original = console.error;
+    console.error = (...args) => {
+      window.__pilotErrors.push(args.map(value => String(value)).join(' '));
+      original.apply(console, args);
+    };
+  }
+  return (await rpc('getState', {})).repos.map(repo => repo.root).join(',');
+})()
+'''
+
+[[step]]
+name = "the log table is rendered"
+action = "wait"
+selector = ".tab-view.active .log-table"
+timeout_ms = 20000
+
+[[step]]
+name = "the fixture history has at least three commits"
+action = "eval"
+script = '''
+(() => {
+  const table = document.querySelector('.tab-view.active .log-table');
+  if (!table) throw new Error('no log table in the active tab');
+  const total = Number(table.getAttribute('aria-rowcount'));
+  if (!(total >= 3)) throw new Error('expected >= 3 commits, aria-rowcount is ' + table.getAttribute('aria-rowcount'));
+  return total;
+})()
+'''
+
+# ---------------------------------------------------------------- multi-file commit
+[[step]]
+name = "turn the log diff preview on (off by default)"
+action = "eval"
+timeout_ms = 30000
+script = '''
+(async () => {
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  if (document.querySelector('.tab-view.active .log-tab .diff-body')) return 'preview already visible';
+  const options = document.querySelector('.tab-view.active .log-right .action-button[aria-label="View Options"]');
+  if (!options) throw new Error('the View Options button of the changes browser is missing');
+  options.click();
+  await wait(250);
+  const items = () => [...document.querySelectorAll('.popup .menu-item')];
+  const label = item => (((item.querySelector('.menu-text') || {}).textContent) || '').trim();
+  const layout = items().find(item => label(item).startsWith('Configure Layout'));
+  if (!layout) throw new Error('the Configure Layout menu entry is missing');
+  // Submenus open on click only (lib/menu.tsx activate), not on hover.
+  layout.click();
+  await wait(300);
+  const show = items().find(item => label(item).startsWith('Show Diff Preview'));
+  if (!show) throw new Error('the Show Diff Preview menu entry is missing');
+  if (!show.querySelector('.menu-icon img[src*="actions/checked"]')) show.click();
+  await wait(400);
+  return 'diff preview enabled';
+})()
+'''
+
+[[step]]
+name = "select the commit that changed two files"
+action = "eval"
+timeout_ms = 20000
+script = '''
+(async () => {
+  const subject = 'fixture: two changed files';
+  const row = [...document.querySelectorAll('.tab-view.active .log-row')]
+    .find(candidate => ((candidate.querySelector('.subject-text') || {}).textContent || '').includes(subject));
+  if (!row) throw new Error('row "' + subject + '" is not rendered in the log table');
+  const box = row.getBoundingClientRect();
+  row.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX: box.left + 40, clientY: box.top + 8 }));
+  return row.getAttribute('data-index');
+})()
+'''
+
+[[step]]
+name = "the commit details pane shows the selected commit"
+action = "wait"
+selector = ".tab-view.active .details .subject-line"
+timeout_ms = 15000
+
+[[step]]
+name = "the details pane shows the subject of the two-file commit"
+action = "assert-contains"
+target = ".tab-view.active .details .subject-line"
+expected = "fixture: two changed files"
+
+[[step]]
+name = "the changes browser lists both files"
+action = "eval"
+script = '''
+(() => {
+  const tree = document.querySelector('.tab-view.active .log-right .changes-tree');
+  if (!tree) throw new Error('the changed-files tree of the log tab is missing');
+  const text = tree.textContent || '';
+  for (const file of ['app.txt', 'util.txt']) {
+    if (!text.includes(file)) throw new Error('the changes browser does not list ' + file + ': ' + text);
+  }
+  return text.length;
+})()
+'''
+
+# ---------------------------------------------------------------- embedded diff preview
+[[step]]
+name = "the embedded diff preview is visible"
+action = "wait"
+selector = ".tab-view.active .log-tab .diff-body.side .diff-row"
+timeout_ms = 20000
+
+[[step]]
+name = "the preview shows the first changed file"
+action = "assert-contains"
+target = ".tab-view.active .log-tab .diff-title"
+expected = "src/app.txt"
+
+[[step]]
+name = "side-by-side renders a left and a right code column"
+action = "eval"
+script = '''
+(() => {
+  const body = document.querySelector('.tab-view.active .log-tab .diff-body.side');
+  if (!body) throw new Error('the preview is not in the side-by-side layout');
+  const left = body.querySelector('.diff-row .code.left');
+  const right = body.querySelector('.diff-row .code.right');
+  if (!left || !right) throw new Error('a diff row is missing its left or right code column');
+  const display = getComputedStyle(right).display;
+  if (display === 'none') throw new Error('the right code column is display:none');
+  if (right.getBoundingClientRect().width <= 0) throw new Error('the right code column has no width');
+  return display;
+})()
+'''
+
+# ---------------------------------------------------------------- file pagination (F7 / Shift+F7 on the toolbar)
+[[step]]
+name = "Next File switches the preview to the second file"
+action = "eval"
+timeout_ms = 20000
+script = '''
+(async () => {
+  const button = document.querySelector('.tab-view.active .log-tab .diff-toolbar [aria-label="Next File"]');
+  if (!button) throw new Error('the Next File button of the diff preview is missing');
+  if (button.disabled) throw new Error('the Next File button is disabled although two files changed');
+  button.click();
+  const deadline = Date.now() + 6000;
+  let title = '';
+  while (Date.now() < deadline) {
+    title = ((document.querySelector('.tab-view.active .log-tab .diff-title') || {}).textContent || '').trim();
+    if (title.includes('src/util.txt')) return title;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  throw new Error('the preview did not switch to src/util.txt, title is "' + title + '"');
+})()
+'''
+
+[[step]]
+name = "Previous File switches the preview back"
+action = "eval"
+timeout_ms = 20000
+script = '''
+(async () => {
+  const button = document.querySelector('.tab-view.active .log-tab .diff-toolbar [aria-label="Previous File"]');
+  if (!button) throw new Error('the Previous File button of the diff preview is missing');
+  if (button.disabled) throw new Error('the Previous File button is disabled although the second file is shown');
+  button.click();
+  const deadline = Date.now() + 6000;
+  let title = '';
+  while (Date.now() < deadline) {
+    title = ((document.querySelector('.tab-view.active .log-tab .diff-title') || {}).textContent || '').trim();
+    if (title.includes('src/app.txt')) return title;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  throw new Error('the preview did not switch back to src/app.txt, title is "' + title + '"');
+})()
+'''
+
+# ---------------------------------------------------------------- no errors
+[[step]]
+name = "no error balloon is shown"
+action = "assert-hidden"
+target = ".toast.error"
+
+[[step]]
+name = "no page error was logged"
+action = "eval"
+script = '''
+(() => {
+  const errors = window.__pilotErrors || [];
+  if (errors.length) throw new Error('the page logged ' + errors.length + ' error(s): ' + errors.join(' | '));
+  return 0;
+})()
+'''

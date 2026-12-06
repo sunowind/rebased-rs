@@ -1,0 +1,137 @@
+# tests/ui — macOS desktop UI regression scenarios
+
+Declarative [tauri-pilot](https://crates.io/crates/tauri-pilot-cli) scenarios that drive the real
+WKWebView of the Rebased-rs workbench: a real gesture in the DOM, the real `rpc` round trip to the
+Rust host, and a real assertion on the rendered result. They complement the unit tests
+(`cargo test --workspace`, `pnpm --dir web test`); they are not a replacement for them.
+
+```
+tests/ui/01-log-and-diff.toml              log table, commit details, embedded diff, Next/Previous File, side-by-side
+tests/ui/02-new-tag-dialog.toml            commit context menu → `ops.tag` dialog → tag pill in the log
+tests/ui/03-commit-and-stash.toml          Commit tool window: add the untracked file, commit the working tree, pop the fixture stash
+tests/ui/04-standalone-diff-window.toml    "Open in New Window" diff window + Blame view of the main window
+tests/ui/05-merge-conflict-handshake.toml  merge feature/conflict → Conflicts dialog → 3-way merge window request → close
+```
+
+## Prerequisites
+
+1. **`tauri-pilot`** — `cargo install tauri-pilot-cli` (the runner also looks in `$HOME/.cargo/bin`;
+   override with `TAURI_PILOT=/path/to/tauri-pilot`).
+2. **A debug build of the app is running.** The pilot plugin is registered behind
+   `#[cfg(debug_assertions)]` (`src-tauri/src/lib.rs`), so a release build exposes no socket.
+
+   ```bash
+   pnpm tauri dev -- -- /tmp/rebased-ui-fixture
+   ```
+
+   Passing the fixture path opens it on startup; the scenarios re-open it themselves, so any
+   repository (or none) also works — they only need the window to be up.
+3. **English UI** — Settings → Appearance → Language → English. The scenarios assert the English
+   IntelliJ texts, which the components expose as `aria-label` / `data-tip` (for example
+   `[aria-label="Next File"]` and `.ref-label[data-tip="v0.1.0-test"]`). The Chinese bundle would
+   change those strings, and label-based selectors would stop matching.
+4. Node.js is on `PATH` (the runner uses it to parse `tauri-pilot windows --json`).
+
+## Running
+
+```bash
+pnpm test:ui                      # same as: bash scripts/run-ui-tests.sh
+bash scripts/run-ui-tests.sh 03   # only tests/ui/03-commit-and-stash.toml
+UI_TEST_KEEP_FIXTURE=1 bash scripts/run-ui-tests.sh   # keep the fixture state between scenarios
+```
+
+The runner
+
+1. resolves `tauri-pilot` and refuses to start when `tauri-pilot ping` does not answer (exit code 2),
+2. recreates the fixture repository **before every scenario** (exit code 2 when that fails), so each
+   scenario starts from the exact same Git state even after a previous scenario committed, tagged or
+   merged,
+3. runs every scenario with `--screenshots-dir /tmp/rebased-ui-failures`,
+4. checks the secondary windows opened by scenarios 04/05 (`diff-…`, `merge-…`) with
+   `tauri-pilot --window <label>`,
+5. prints a PASS/FAIL summary; exit code 0 = green, 1 = at least one scenario (or secondary-window
+   check) failed.
+
+A failed step prints the failing assertion and writes a PNG of the window to the screenshots
+directory.
+
+## The fixture repository
+
+`scripts/create-ui-fixture-repo.sh` generates `/tmp/rebased-ui-fixture`
+(`FIXTURE_DIR` overrides it; the scenarios hard-code the default path, so keep it unless you also
+edit the `root` constant in their first step):
+
+| Ref / state | Content |
+| --- | --- |
+| `main` @ c1 | `fixture: initial commit` — `README.md`, `src/app.txt` (40 lines), `src/util.txt`, `src/conflict.txt`, `notes/` |
+| `main` @ c2 | `fixture: two changed files` — `src/app.txt` + `src/util.txt` (one commit, two files → Diff Next/Previous File) |
+| `feature/conflict` @ c3 | `fixture: feature side of the conflict` — `src/conflict.txt` line 3 |
+| `main` @ c4 | `fixture: main side of the conflict` — the same line 3, so merging `feature/conflict` conflicts |
+| `stash@{0}` | `fixture: stash of the util change` — a `src/util.txt` change kept **out** of the working tree |
+| working tree | `src/app.txt` modified, `notes/scratch.txt` untracked |
+
+The repository is hermetic: frozen author/committer identity and dates, no hooks, no signing, no
+remote, no global/system Git config. Only the contents of the `rebased-ui-fixture*` directory under
+`/tmp` are deleted, never the directory itself and nothing outside `/tmp`.
+
+The stash exists because the **Stash** tab is only reachable when a stash is present
+(`commitSidebar.tsx` hides the tab while `stashes.length === 0`). Its change touches `src/util.txt`,
+which scenario 03 does not commit, so `Pop` applies cleanly *after* the commit scenario.
+
+## Conventions used by the scenarios
+
+- **Real gestures, real host calls.** Rows are selected and context menus are opened with real
+  `mousedown` / `contextmenu` events, dialogs are filled through the same inputs a user types into,
+  and every action goes through the app's own RPC scopes (`log:<tabId> action commit newTag`,
+  `commit commit`, `branch mergeIntoCurrent`, …). No IPC shortcut is used to fake a state.
+- **`eval` only where CSS cannot express the check**: text search in a virtualized row, picking a
+  menu entry by its label (menus are plain divs without `data-testid`), computed style of the
+  side-by-side code column, and short polling loops (≤ 7 s, under the bridge's 10 s eval timeout)
+  for re-renders that follow a host round trip.
+- **Selectors come from the components**, not from guesses: `.log-table` / `.log-row` /
+  `.subject-text` (`log/table.tsx`), `.diff-body.side` / `.diff-row` / `.code.right`
+  (`diff/DiffViewer.tsx`), `.commit-panel` / `.commit-buttons .btn.primary` (`commit/commitPanel.tsx`),
+  `.dialog[aria-label="…"]` (`dialog/frame.tsx`), `.conflicts-table`
+  (`dialog/dialogs/commit/conflictsDialog.tsx`), `.mg-pane` (`merge/main.tsx`).
+- Every scenario opens with the same **setup step**: it closes every open repository, reopens
+  `/tmp/rebased-ui-fixture`, activates it, dismisses stale balloons and installs an error collector
+  (`window.__pilotErrors`) that the last step asserts to be empty. Closing the repository first
+  guarantees fresh tabs and log rows instead of cached state from the previous run.
+  Scenario 03 also demonstrates the one non-obvious default: only tracked changes are checked for a
+  commit (`auto_include` in `crates/rebased-core/src/commit/changelists.rs`), so the untracked
+  fixture file is added to VCS through its context menu before the commit.
+- The scenarios assume **default UI settings** except where they explicitly toggle one: the log diff
+  preview is off by default (`show_diff_preview: false` in `crates/rebased-core/src/log/service.rs`)
+  and scenario 01/04 turn it on through View Options ▸ Configure Layout ▸ Show Diff Preview, and the
+  branches pane starts collapsed and scenario 05 opens it through the left stripe.
+
+## Secondary windows
+
+`diff-…` and `merge-…` are separate webviews, and a scenario step can only act on the window the
+`run` command is attached to. The runner therefore checks them from the outside:
+
+```bash
+~/.cargo/bin/tauri-pilot windows
+~/.cargo/bin/tauri-pilot --window diff-<id>  assert visible ".diff-body.side"
+~/.cargo/bin/tauri-pilot --window merge-<id> assert count ".mg-pane" 3
+```
+
+They stay open after the run (closing them is the manual close handshake: closing a merge window with
+unsaved result lines asks "Save and Close" first). Close them by hand or restart the app before the
+next run; the fixture reset deletes their files, and a stale window then only shows its already loaded
+buffer.
+
+## Maintenance notes
+
+- **Keep `web/src/**` untouched.** When a class name or a label changes, update the scenario in the
+  same change — the selector is the contract. Prefer a stable `aria-label` / `data-tip` over a
+  positional selector, and prefer an `eval` text check over a CSS `:nth-child` guess.
+- **Never `git add` the fixture.** It lives in `/tmp`, never in the repository.
+- Static validation without a running app (the CLI validates the step schema before it connects):
+
+  ```bash
+  bash -n scripts/run-ui-tests.sh
+  ~/.cargo/bin/tauri-pilot run tests/ui/01-log-and-diff.toml   # fails at "No tauri-pilot socket found" when the schema is valid
+  ```
+
+- Screenshots of failed steps land in `/tmp/rebased-ui-failures` (`UI_TEST_SCREENSHOTS` overrides it).
