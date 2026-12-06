@@ -51,6 +51,7 @@ import { ModalEntry, ModalHost } from './ModalHost';
 import { SettingsModal } from './SettingsModal';
 import { ShellToast, ShellToastLevel, ToastHost } from './ToastHost';
 import { TopToolbar } from './TopToolbar';
+import type { ToolbarBusy } from './TopToolbar';
 import { WelcomeView } from './WelcomeView';
 import { WorktreesView } from './WorktreesView';
 
@@ -159,7 +160,9 @@ export function App() {
   const [consoleLines, setConsoleLines] = useState<ConsoleLineEvent[]>([]);
   const [toasts, setToasts] = useState<ShellToast[]>([]);
   const [progress, setProgress] = useState<ProgressEvent[]>([]);
-  const [consoleVisible, setConsoleVisible] = useState<boolean>(() => persisted('shell.consoleVisible', true));
+  // The Git Console starts collapsed so the workbench owns >=80% of the canvas on first launch
+  // (and on the 1024x680 minimum window); the last explicit toggle is remembered.
+  const [consoleVisible, setConsoleVisible] = useState<boolean>(() => persisted('shell.consoleVisible', false));
   const [consoleHeight, setConsoleHeight] = useState<number>(() => persisted('shell.consoleHeight', 220));
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => persisted('shell.sidebarWidth', 280));
   const [sidebarVisible, setSidebarVisible] = useState<boolean>(() => persisted('shell.sidebarVisible', true));
@@ -183,6 +186,9 @@ export function App() {
   const activeTabIdRef = useRef(activeTabId);
   const branchPillRef = useRef<HTMLButtonElement>(null);
   const modalsRef = useRef<ModalEntry[]>(modals);
+  // In-flight guard for the top toolbar actions: a second click must not stack another fetch/update.
+  const toolbarBusyRef = useRef<ToolbarBusy>({});
+  const [toolbarBusy, setToolbarBusy] = useState<ToolbarBusy>({});
   activeRootRef.current = activeRoot;
   tabsRef.current = tabs;
   activeTabIdRef.current = activeTabId;
@@ -721,12 +727,31 @@ export function App() {
     setFocusMessageToken(n => n + 1);
   }, []);
 
-  /** `branches` scope top actions: Update Project / Push (Fetch has its own method). */
-  const runTopAction = useCallback((action: 'updateProject' | 'push') => {
-    const root = activeRootRef.current;
-    if (!root) return;
-    send('runTop', { action, root }, 'branches');
+  /** Runs one toolbar action at most once at a time, so double-clicks never stack host calls. */
+  const runToolbarAction = useCallback(async (key: keyof ToolbarBusy, task: () => Promise<unknown>) => {
+    if (toolbarBusyRef.current[key]) return;
+    toolbarBusyRef.current = { ...toolbarBusyRef.current, [key]: true };
+    setToolbarBusy(toolbarBusyRef.current);
+    try {
+      await task();
+    } catch {
+      // Host failures arrive on the toast channel; a toolbar action never throws into the UI.
+    } finally {
+      toolbarBusyRef.current = { ...toolbarBusyRef.current, [key]: false };
+      setToolbarBusy(toolbarBusyRef.current);
+    }
   }, []);
+
+  /** `branches` scope top actions: Update Project / Push (Fetch has its own method). */
+  const runTopAction = useCallback(
+    (action: 'updateProject' | 'push') => {
+      const root = activeRootRef.current;
+      if (!root) return;
+      const key = action === 'updateProject' ? 'update' : 'push';
+      void runToolbarAction(key, () => call('runTop', { action, root }, 'branches'));
+    },
+    [runToolbarAction],
+  );
 
   const selectRepo = useCallback((root: string) => {
     setActiveRoot(root);
@@ -735,8 +760,8 @@ export function App() {
 
   const fetchBranches = useCallback(() => {
     if (!activeRootRef.current) return;
-    send('fetch', undefined, 'branches');
-  }, []);
+    void runToolbarAction('fetch', () => call('fetch', undefined, 'branches'));
+  }, [runToolbarAction]);
 
   /** Floating branches popup, anchored under the pill (also `Ctrl+V` / `Cmd+Shift+\``). */
   const toggleBranches = useCallback(() => {
@@ -911,6 +936,7 @@ export function App() {
         consoleVisible={consoleVisible}
         branchesOpen={branchesAnchor !== null}
         branchPillRef={branchPillRef}
+        busy={toolbarBusy}
         onPickRepo={() => void pickAndOpenRepo()}
         onSelectRepo={selectRepo}
         onCloseRepo={closeRepo}

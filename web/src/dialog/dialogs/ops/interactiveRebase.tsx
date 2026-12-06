@@ -71,6 +71,7 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
   const [rewording, setRewording] = useState<{ hash: string; text: string } | null>(null);
   const [modified, setModified] = useState(false);
   const [error, setError] = useState<string>();
+  const [busy, setBusy] = useState(false);
   const tableRef = useRef<HTMLDivElement>(null);
   const display = [...entries].reverse();
 
@@ -197,6 +198,7 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
   };
 
   const start = async () => {
+    if (busy) return;
     if (rewording) applyReword();
     if (entries.every(e => e.action === 'drop')) {
       setError(t('Cannot drop all commits'));
@@ -206,7 +208,12 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
       setError(t('Cannot squash or fixup the first commit'));
       return;
     }
-    setError(await submit({ entries }));
+    setBusy(true);
+    try {
+      setError(await submit({ entries }));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const doCancel = () => {
@@ -265,11 +272,12 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
       resizable
       onCancel={doCancel}
       onOk={start}
+      okDisabled={busy}
       error={error}
       buttons={
         <>
           <Button onClick={doCancel}>{t('Cancel')}</Button>
-          <Button primary onClick={start}>
+          <Button primary onClick={() => void start()} disabled={busy}>
             {t('Start Rebasing')}
           </Button>
         </>

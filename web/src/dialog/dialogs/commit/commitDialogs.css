@@ -72,18 +72,11 @@
   border-radius: 8px;
   line-height: 16px;
   font-size: 12px;
-  color: #5a5d6b;
-  background: rgba(90, 93, 107, 0.16);
+  /* Semantic tokens only: the same badge follows the light and the dark palette. */
+  color: var(--fg-secondary);
+  background: color-mix(in srgb, var(--fg-secondary) 16%, transparent);
 }
 .dialog .conflicts-badge.modified {
-  color: #2e55a3;
-  background: rgba(53, 116, 240, 0.16);
-}
-body.ij-dark .dialog .conflicts-badge {
-  color: #b4b8bf;
-  background: rgba(180, 184, 191, 0.2);
-}
-body.ij-dark .dialog .conflicts-badge.modified {
-  color: #d1e0ff;
-  background: rgba(53, 83, 143, 0.8);
+  color: var(--status-modified);
+  background: color-mix(in srgb, var(--status-modified) 16%, transparent);
 }

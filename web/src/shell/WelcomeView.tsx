@@ -12,8 +12,8 @@ export interface WelcomeViewProps {
   onOpen: (root: string) => void;
   /** Opens the `ops.clone` dialog (the Clone from VCS… entry). */
   onClone: () => void;
-  /** Placeholder action of the entries that are not wired yet. */
-  onPlaceholder: (action: string) => void;
+  /** Placeholder action of the entries that are not wired yet (kept optional: the entries are disabled). */
+  onPlaceholder?: (action: string) => void;
 }
 
 export function WelcomeView({ recent, onPick, onOpen, onClone, onPlaceholder }: WelcomeViewProps) {
@@ -34,8 +34,10 @@ export function WelcomeView({ recent, onPick, onOpen, onClone, onPlaceholder }: 
           <button
             type="button"
             class="welcome-action"
+            disabled
+            aria-disabled="true"
             data-tip={t('Coming soon')}
-            onClick={() => onPlaceholder(t('Create New Repository…'))}
+            onClick={() => onPlaceholder?.(t('Create New Repository…'))}
           >
             <Icon name="actions/newFolder" size={20} />
             <span>{t('Create New Repository…')}</span>

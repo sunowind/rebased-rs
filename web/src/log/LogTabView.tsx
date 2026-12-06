@@ -263,6 +263,7 @@ function LogTabBody() {
             type="button"
             class="stripe-label"
             data-tip={t('Show Branches')}
+            aria-expanded={false}
             onClick={() => s.updateSettings({ showBranches: true })}
           >
             {t('Branches')}

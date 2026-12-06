@@ -391,15 +391,15 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, popup =
         />
       </div>
       <div class="branches-header-sep" />
-      <div class="branches-list" ref={listRef} tabIndex={0} onScroll={e => setScrollTop((e.currentTarget as HTMLElement).scrollTop)}>
+      <div class="branches-list" role="listbox" aria-label={t('Branches')} ref={listRef} tabIndex={0} onScroll={e => setScrollTop((e.currentTarget as HTMLElement).scrollTop)}>
         <div style={{ height: `${offsets[rows.length]}px`, position: 'relative' }}>
           {rows.slice(first, last).map((r, k) => {
             const i = first + k;
             const style = { top: `${offsets[i]}px` };
-            if (r.kind === 'separator') return <div key={r.id} class="branches-sep" style={style} />;
+            if (r.kind === 'separator') return <div key={r.id} class="branches-sep" style={style} role="presentation" />;
             if (r.kind === 'empty')
               return (
-                <div key={r.id} class="branches-row empty" style={style}>
+                <div key={r.id} class="branches-row empty" style={style} role="presentation">
                   {ROW_LABELS[r.label] ?? r.label}
                 </div>
               );
@@ -410,6 +410,8 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, popup =
               'data-id': r.id,
               class: cls,
               style,
+              role: 'option' as const,
+              'aria-selected': sel,
               onMouseEnter: () => setHover(r.id),
               onMouseLeave: () => setHover(h => (h === r.id ? undefined : h)),
             };

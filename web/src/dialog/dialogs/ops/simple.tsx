@@ -29,19 +29,33 @@ const OPERATION_NAMES: Record<string, [string, string]> = {
 
 registerDialog<{ operation: string; files: string[]; untracked: boolean }>('ops.smartOperation', ({ props, submit, cancel }) => {
   const [Op, op] = OPERATION_NAMES[props.operation] ?? [cap(props.operation), props.operation];
+  const [busy, setBusy] = useState(false);
+  // `submit` starts the git operation on the host: guard it so a double click / repeated Enter cannot start it twice.
+  const send = async (button: 'smart' | 'dont' | 'force') => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await submit({ button });
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <DialogFrame
       title={t('Git {0} Problem', Op)}
       width={560}
       onCancel={cancel}
-      onOk={() => submit({ button: 'smart' })}
+      onOk={() => void send('smart')}
+      okDisabled={busy}
       buttons={
         <>
-          <Button onClick={() => void submit({ button: 'dont' })}>{t("Don't {0}", Op)}</Button>
-          <Button onClick={() => void submit({ button: 'force' })} tip={t('{0} and overwrite local changes', Op)}>
+          <Button onClick={() => void send('dont')} disabled={busy}>
+            {t("Don't {0}", Op)}
+          </Button>
+          <Button onClick={() => void send('force')} disabled={busy} tip={t('{0} and overwrite local changes', Op)}>
             {t('Force {0}', Op)}
           </Button>
-          <Button primary onClick={() => void submit({ button: 'smart' })} tip={t('Stash local changes, {0}, unstash', op)}>
+          <Button primary onClick={() => void send('smart')} disabled={busy} tip={t('Stash local changes, {0}, unstash', op)}>
             {t('Smart {0}', Op)}
           </Button>
         </>
@@ -116,12 +130,19 @@ registerDialog<NewBranchProps>('ops.newBranch', ({ props, submit, cancel }) => {
   const [overwrite, setOverwrite] = useState(false);
   const [touched, setTouched] = useState(false);
   const [hostError, setHostError] = useState<string>();
+  const [busy, setBusy] = useState(false);
   const exists = props.locals.includes(name) && name !== props.renaming;
   const error = validateBranchName(name, props, overwrite);
   const ok = async () => {
+    if (busy) return;
     setTouched(true);
     if (error) return;
-    setHostError(await submit({ name, checkout, overwrite }));
+    setBusy(true);
+    try {
+      setHostError(await submit({ name, checkout, overwrite }));
+    } finally {
+      setBusy(false);
+    }
   };
   return (
     <DialogFrame
@@ -129,12 +150,12 @@ registerDialog<NewBranchProps>('ops.newBranch', ({ props, submit, cancel }) => {
       width={480}
       onCancel={cancel}
       onOk={ok}
-      okDisabled={!!error && touched}
+      okDisabled={busy || (!!error && touched)}
       error={hostError}
       buttons={
         <>
           <Button onClick={cancel}>{t('Cancel')}</Button>
-          <Button primary onClick={ok} disabled={!!error && (touched || !name)}>
+          <Button primary onClick={() => void ok()} disabled={busy || (!!error && (touched || !name))}>
             {props.okLabel}
           </Button>
         </>
@@ -171,11 +192,17 @@ registerDialog<{ root: string; repoName: string; currentBranch: string; commit?:
   const [force, setForce] = useState(false);
   const [commit, setCommit] = useState(props.commit ?? '');
   const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string>();
   const exists = props.tags.includes(name);
   const ok = async () => {
-    if (!name || (exists && !force)) return;
-    setErr(await submit({ name, force, commit, message }));
+    if (busy || !name || (exists && !force)) return;
+    setBusy(true);
+    try {
+      setErr(await submit({ name, force, commit, message }));
+    } finally {
+      setBusy(false);
+    }
   };
   return (
     <DialogFrame
@@ -183,11 +210,12 @@ registerDialog<{ root: string; repoName: string; currentBranch: string; commit?:
       width={520}
       onCancel={cancel}
       onOk={ok}
+      okDisabled={busy}
       error={err}
       buttons={
         <>
           <Button onClick={cancel}>{t('Cancel')}</Button>
-          <Button primary onClick={ok} disabled={!name || (exists && !force)}>
+          <Button primary onClick={() => void ok()} disabled={busy || !name || (exists && !force)}>
             {t('Create Tag')}
           </Button>
         </>
@@ -226,17 +254,27 @@ const RESET_MODES = [
 registerDialog<{ commits: { hash: string; subject: string; author: string; repo: string }[]; branch: string; mode?: string; editable?: boolean }>('ops.reset', ({ props, submit, cancel }) => {
   const [mode, setMode] = useState(props.mode ?? 'mixed');
   const [target, setTarget] = useState(props.commits[0]?.hash ?? 'HEAD');
-  const ok = () => submit({ mode, target });
+  const [busy, setBusy] = useState(false);
+  const ok = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await submit({ mode, target });
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <DialogFrame
       title={t('Git Reset')}
       width={540}
       onCancel={cancel}
       onOk={ok}
+      okDisabled={busy}
       buttons={
         <>
           <Button onClick={cancel}>{t('Cancel')}</Button>
-          <Button primary onClick={ok}>
+          <Button primary onClick={() => void ok()} disabled={busy}>
             {mode === 'hard' ? t('Hard Reset') : t('Reset')}
           </Button>
         </>
@@ -275,17 +313,27 @@ registerDialog<{ commits: { hash: string; subject: string; author: string; repo:
 
 registerDialog<{ title: string; message: string; okLabel?: string; commits?: { hash: string; subject: string }[]; root?: string }>('ops.commitMessage', ({ props, submit, cancel }) => {
   const [message, setMessage] = useState(props.message);
-  const ok = () => message.trim() && submit({ message: message.replace(/\s+$/, '') });
+  const [busy, setBusy] = useState(false);
+  const ok = async () => {
+    if (busy || !message.trim()) return;
+    setBusy(true);
+    try {
+      await submit({ message: message.replace(/\s+$/, '') });
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <DialogFrame
       title={props.title}
       width={620}
       onCancel={cancel}
       onOk={ok}
+      okDisabled={busy}
       buttons={
         <>
           <Button onClick={cancel}>{t('Cancel')}</Button>
-          <Button primary onClick={ok} disabled={!message.trim()}>
+          <Button primary onClick={() => void ok()} disabled={busy || !message.trim()}>
             {props.okLabel ?? t('OK')}
           </Button>
         </>
@@ -313,19 +361,30 @@ registerDialog<{ title: string; message: string; okLabel?: string; commits?: { h
 
 registerDialog<{ branch: string; hasMerges?: boolean }>('ops.pushRejected', ({ props, submit, cancel }) => {
   const [remember, setRemember] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const send = async (button: 'merge' | 'rebase') => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await submit({ button, remember });
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <DialogFrame
       title={t('Push Rejected')}
       width={520}
       onCancel={cancel}
-      onOk={() => submit({ button: props.hasMerges ? 'merge' : 'rebase', remember })}
+      onOk={() => void send(props.hasMerges ? 'merge' : 'rebase')}
+      okDisabled={busy}
       buttons={
         <>
           <Button onClick={cancel}>{t('Cancel')}</Button>
-          <Button primary={!!props.hasMerges} onClick={() => void submit({ button: 'merge', remember })}>
+          <Button primary={!!props.hasMerges} onClick={() => void send('merge')} disabled={busy}>
             {t('Merge')}
           </Button>
-          <Button primary={!props.hasMerges} onClick={() => void submit({ button: 'rebase', remember })}>
+          <Button primary={!props.hasMerges} onClick={() => void send('rebase')} disabled={busy}>
             {props.hasMerges ? t('Rebase Anyway') : t('Rebase')}
           </Button>
         </>
@@ -357,17 +416,28 @@ registerDialog<{ method: string; saveChanges: string; repos: string[]; canReset?
   const [method, setMethod] = useState(props.method === 'rebase' ? 'rebase' : 'merge');
   const [save] = useState(props.saveChanges === 'shelve' ? 'shelve' : 'stash');
   const [dontShow, setDontShow] = useState(false);
-  const ok = () => submit({ method, saveChanges: save, dontShow });
+  const [busy, setBusy] = useState(false);
+  const send = async (value: { method: string; saveChanges: string; dontShow: boolean; button?: 'reset' }) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await submit(value);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const ok = () => void send({ method, saveChanges: save, dontShow });
   return (
     <DialogFrame
       title={t('Update Project')}
       width={props.canReset ? 600 : 520}
       onCancel={cancel}
       onOk={ok}
+      okDisabled={busy}
       left={
         <>
           {props.canReset && (
-            <Button tip={t('Checks out the corresponding remote branch')} onClick={() => void submit({ method, saveChanges: save, dontShow: false, button: 'reset' })}>
+            <Button tip={t('Checks out the corresponding remote branch')} disabled={busy} onClick={() => void send({ method, saveChanges: save, dontShow: false, button: 'reset' })}>
               {t('Reset to the Remote Branch')}
             </Button>
           )}
@@ -377,7 +447,7 @@ registerDialog<{ method: string; saveChanges: string; repos: string[]; canReset?
       buttons={
         <>
           <Button onClick={cancel}>{t('Cancel')}</Button>
-          <Button primary onClick={ok}>
+          <Button primary onClick={ok} disabled={busy}>
             {t('OK')}
           </Button>
         </>
@@ -399,17 +469,27 @@ registerDialog<{ path: string; count: number }>('ops.createPatch', ({ props, sub
   const [file, setFile] = useState(props.path);
   const [reverse, setReverse] = useState(false);
   const [toClipboard, setToClipboard] = useState(false);
-  const ok = () => submit({ path: file, reverse, clipboard: toClipboard });
+  const [busy, setBusy] = useState(false);
+  const ok = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await submit({ path: file, reverse, clipboard: toClipboard });
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <DialogFrame
       title={t('Create Patch')}
       width={600}
       onCancel={cancel}
       onOk={ok}
+      okDisabled={busy}
       buttons={
         <>
           <Button onClick={cancel}>{t('Cancel')}</Button>
-          <Button primary onClick={ok} disabled={!toClipboard && !file}>
+          <Button primary onClick={() => void ok()} disabled={busy || (!toClipboard && !file)}>
             {t('OK')}
           </Button>
         </>
@@ -440,60 +520,83 @@ registerDialog<{ path: string; count: number }>('ops.createPatch', ({ props, sub
 
 // ------------------------------------------------------------------ Branch Was Not Fully Merged
 
-registerDialog<{ branch: string; base: string; commits: { hash: string; subject: string; author: string; date: number }[] }>('ops.notFullyMerged', ({ props, submit, cancel }) => (
-  <DialogFrame
-    title={t('Branch Was Not Fully Merged')}
-    width={620}
-    onCancel={cancel}
-    onOk={() => submit({ button: 'delete' })}
-    buttons={
-      <>
-        <Button onClick={cancel}>{t('Cancel')}</Button>
-        <Button primary onClick={() => void submit({ button: 'delete' })}>
-          {t('Delete')}
-        </Button>
-      </>
+registerDialog<{ branch: string; base: string; commits: { hash: string; subject: string; author: string; date: number }[] }>('ops.notFullyMerged', ({ props, submit, cancel }) => {
+  const [busy, setBusy] = useState(false);
+  const ok = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await submit({ button: 'delete' });
+    } finally {
+      setBusy(false);
     }
-  >
-    <div style={{ lineHeight: '20px' }}>
-      {rich(t('The branch {0} was not fully merged to {1}.'), <b>{props.branch}</b>, <b>{props.base}</b>)}
-      <br />
-      {t('Below is the list of unmerged commits.')}
-    </div>
-    <div class="panel-box file-list" style={{ maxHeight: '260px' }}>
-      {props.commits.map(c => (
-        <div class="tree-row" key={c.hash}>
-          <span class="subject" style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-            {c.subject}
-          </span>
-          <span class="secondary">{c.author}</span>
-          <span class="secondary" style={{ width: '120px', textAlign: 'right' }}>
-            {formatDate(c.date)}
-          </span>
-        </div>
-      ))}
-    </div>
-  </DialogFrame>
-));
+  };
+  return (
+    <DialogFrame
+      title={t('Branch Was Not Fully Merged')}
+      width={620}
+      onCancel={cancel}
+      onOk={ok}
+      okDisabled={busy}
+      buttons={
+        <>
+          <Button onClick={cancel}>{t('Cancel')}</Button>
+          <Button primary onClick={() => void ok()} disabled={busy}>
+            {t('Delete')}
+          </Button>
+        </>
+      }
+    >
+      <div style={{ lineHeight: '20px' }}>
+        {rich(t('The branch {0} was not fully merged to {1}.'), <b>{props.branch}</b>, <b>{props.base}</b>)}
+        <br />
+        {t('Below is the list of unmerged commits.')}
+      </div>
+      <div class="panel-box file-list" style={{ maxHeight: '260px' }}>
+        {props.commits.map(c => (
+          <div class="tree-row" key={c.hash}>
+            <span class="subject" style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              {c.subject}
+            </span>
+            <span class="secondary">{c.author}</span>
+            <span class="secondary" style={{ width: '120px', textAlign: 'right' }}>
+              {formatDate(c.date)}
+            </span>
+          </div>
+        ))}
+      </div>
+    </DialogFrame>
+  );
+});
 
 // ------------------------------------------------------------------ Checkout Tag or Revision
 
 registerDialog<{ refs: ComboItem[] }>('ops.checkoutRevision', ({ props, submit, cancel }) => {
   const [ref, setRef] = useState('');
   const [err, setErr] = useState<string>();
+  const [busy, setBusy] = useState(false);
   const items = useMemo(() => props.refs, [props.refs]);
-  const ok = async () => ref.trim() && setErr(await submit({ ref: ref.trim() }));
+  const ok = async () => {
+    if (busy || !ref.trim()) return;
+    setBusy(true);
+    try {
+      setErr(await submit({ ref: ref.trim() }));
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <DialogFrame
       title={t('Checkout Tag or Revision')}
       width={480}
       onCancel={cancel}
       onOk={ok}
+      okDisabled={busy}
       error={err}
       buttons={
         <>
           <Button onClick={cancel}>{t('Cancel')}</Button>
-          <Button primary onClick={ok} disabled={!ref.trim()}>
+          <Button primary onClick={() => void ok()} disabled={busy || !ref.trim()}>
             {t('Checkout')}
           </Button>
         </>

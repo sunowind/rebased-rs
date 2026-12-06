@@ -124,9 +124,9 @@ export function StashTab({ rpc, state }: StashTabProps) {
       <div class="empty-text">
         {t('No stashes or shelves added.')}
         <br />
-        <span class="link" onClick={() => rpc.send('stashChanges')}>
+        <button type="button" class="link" onClick={() => rpc.send('stashChanges')}>
           {t('Stash Changes…')}
-        </span>
+        </button>
       </div>
     );
   }

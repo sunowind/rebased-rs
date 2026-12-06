@@ -285,7 +285,7 @@ a:focus-visible,
   cursor: pointer;
   flex: none;
   position: relative;
-  transition: background-color 120ms ease, color 120ms ease;
+  transition: background-color 120ms ease-out, color 120ms ease-out;
 }
 .action-button:hover:not(:disabled) {
   background: var(--bg-action-hover);
@@ -331,7 +331,7 @@ a:focus-visible,
   align-items: center;
   justify-content: center;
   gap: 6px;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  transition: background-color 120ms ease-out, border-color 120ms ease-out, color 120ms ease-out;
 }
 .btn:hover:not(:disabled) {
   background: var(--bg-btn-hover);
@@ -475,6 +475,23 @@ select.combo {
 .checkbox input:disabled {
   opacity: 0.45;
 }
+/* Light theme: a disabled checkbox must stay a visible outline on #ffffff / #f3f4f6 instead of
+ * dissolving into the surface (45% opacity alone leaves ~1.05:1 on the box border). */
+.ij-light .checkbox.disabled input,
+.ij-light .checkbox input:disabled {
+  opacity: 0.7;
+  outline: 1px solid var(--border-control);
+  outline-offset: 1px;
+}
+/* Same for disabled text fields / buttons: the light hairline tokens are too faint to read a control. */
+.ij-light .btn:disabled {
+  border-color: var(--border-control);
+}
+.ij-light input:disabled,
+.ij-light textarea:disabled,
+.ij-light .text-field:disabled {
+  border-color: var(--border-control);
+}
 
 .radio {
   display: inline-flex;
@@ -513,7 +530,7 @@ select.combo {
   gap: 4px;
   border-radius: 4px;
   margin: 0 6px;
-  transition: background-color 120ms ease;
+  transition: background-color 120ms ease-out;
 }
 .tree-row:hover {
   background: var(--bg-row-hover);
@@ -591,7 +608,7 @@ select.combo {
   align-items: center;
   gap: 8px;
   white-space: nowrap;
-  transition: background-color 120ms ease;
+  transition: background-color 120ms ease-out;
 }
 .menu-item.active:not(.disabled) {
   background: var(--bg-selection);
@@ -905,9 +922,15 @@ textarea,
   .spinner {
     animation: none;
   }
+  /* Motion is opt-in only: transitions snap, looping animations run once. */
   *,
   *::before,
   *::after {
     transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
   }
 }

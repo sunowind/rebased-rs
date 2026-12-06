@@ -193,9 +193,16 @@ export function OptionChips({ options, selected, onRemove }: { options: OptionDe
         return (
           <span class="chip" key={id} data-tip={o?.description}>
             {o?.flag ?? id}
-            <span class="chip-close" onClick={() => onRemove(id)}>
+            {/* A real button: focusable and activatable with Enter / Space, unlike the old span. */}
+            <button
+              type="button"
+              class="chip-close action-button"
+              style={{ width: '18px', height: '18px', borderRadius: '3px' }}
+              aria-label={`${t('Remove')} ${o?.flag ?? id}`}
+              onClick={() => onRemove(id)}
+            >
               <Icon name="general/closeSmall" />
-            </span>
+            </button>
           </span>
         );
       })}

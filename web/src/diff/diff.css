@@ -97,6 +97,7 @@ body {
   flex: 1;
   min-height: 0;
   overflow: auto;
+  overscroll-behavior: contain;
   font-size: var(--code-size);
   line-height: var(--code-line-height);
   outline: none;
@@ -239,22 +240,35 @@ body {
 
 .diff-gap {
   height: var(--diff-gap-height);
+  width: 100%;
   display: flex;
   align-items: center;
   /* Left-aligned: with horizontally scrolled long lines a centered label would sit far off-screen. */
-  padding-left: 12px;
+  padding: 0 0 0 12px;
+  /* A <button>, so the native chrome is reset here while the row layout stays block-wide. */
+  appearance: none;
+  text-align: left;
+  border-radius: 0;
+  box-sizing: border-box;
   color: var(--fg-secondary);
   background: var(--surface-sidebar);
+  border: none;
   border-top: 1px solid var(--border-subtle);
   border-bottom: 1px solid var(--border-subtle);
   font-family: 'Inter', -apple-system, 'Segoe UI', sans-serif;
   font-size: 12px;
+  font-weight: inherit;
   cursor: pointer;
   user-select: none;
 }
 
 .diff-gap:hover {
   color: var(--fg-link);
+}
+
+.diff-gap:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
 }
 
 /* ---------------------------------------------------------------- Syntax classes (cmTheme.ts)

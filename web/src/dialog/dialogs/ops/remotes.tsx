@@ -116,16 +116,25 @@ registerDialog<{ remotes: RemoteRow[]; repos: { root: string; name: string }[] }
       <div class="panel-box" style={{ minHeight: '240px' }}>
         <div class="toolbar" style={{ minHeight: '30px', borderBottom: '1px solid var(--border-subtle)' }}>
           <button
+            type="button"
             class="action-button"
             data-tip={t('Add')}
+            aria-label={t('Add')}
             onClick={() => setEditing({ mode: 'add', root: current?.root ?? props.repos[0].root, name: rows.some(r => r.name === 'origin') ? '' : 'origin', url: '' })}
           >
             <Icon name="general/add" />
           </button>
-          <button class="action-button" data-tip={t('Remove')} disabled={!current} onClick={remove}>
+          <button type="button" class="action-button" data-tip={t('Remove')} aria-label={t('Remove')} disabled={!current} onClick={remove}>
             <Icon name="general/remove" />
           </button>
-          <button class="action-button" data-tip={t('Edit')} disabled={!current} onClick={() => current && setEditing({ mode: 'edit', root: current.root, oldName: current.name, name: current.name, url: current.url })}>
+          <button
+            type="button"
+            class="action-button"
+            data-tip={t('Edit')}
+            aria-label={t('Edit')}
+            disabled={!current}
+            onClick={() => current && setEditing({ mode: 'edit', root: current.root, oldName: current.name, name: current.name, url: current.url })}
+          >
             <Icon name="general/edit" />
           </button>
         </div>

@@ -18,7 +18,8 @@ function initialDark(): boolean {
 export const theme = { dark: initialDark() };
 
 function updateThemeColorMeta(dark: boolean) {
-  const color = dark ? '#2b2d30' : '#f7f8fa';
+  // Matches the M2 surface-1 tokens (--surface-sidebar) of base.css for both themes.
+  const color = dark ? '#232528' : '#f3f4f6';
   let meta = document.querySelector('meta[name="theme-color"][data-rebased-active]') as HTMLMetaElement | null;
   if (!meta) {
     // Remove media-scoped initial tags once JS takes over so the active color always wins.

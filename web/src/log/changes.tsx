@@ -132,17 +132,17 @@ function ChangesTree() {
           <>
             {t('No merged conflicts.')}
             <br />
-            <span class="link" onClick={() => ((s.showChangesToParents = true), void s.loadDetails())}>
+            <button type="button" class="link" onClick={() => ((s.showChangesToParents = true), void s.loadDetails())}>
               {t('Show changes to parents')}
-            </span>
+            </button>
           </>
         ) : s.settings.showOnlyAffectedChanges && s.filters.paths.length ? (
           <>
             {t('No changes that affect selected paths.')}
             <br />
-            <span class="link" onClick={() => s.updateSettings({ showOnlyAffectedChanges: false })}>
+            <button type="button" class="link" onClick={() => s.updateSettings({ showOnlyAffectedChanges: false })}>
               {t('Show changes for all paths')}
-            </span>
+            </button>
           </>
         ) : (
           t('No changes')

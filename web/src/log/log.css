@@ -38,7 +38,7 @@
   padding: 6px 2px;
   border-radius: 5px;
   cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease;
+  transition: background-color 120ms ease-out, color 120ms ease-out;
   /* A <button> for keyboard / AT support: the native chrome is reset here. */
   appearance: none;
   background: none;
@@ -108,13 +108,34 @@
   /* Keeps the search input readable; wraps with chips instead of crushing to 2 characters. */
   flex: 1 1 160px;
   max-width: 240px;
-  min-width: 130px;
+  min-width: 120px;
   border: 1px solid var(--border-control);
   border-radius: 4px;
   background: var(--bg-input);
   padding: 0 2px 0 6px;
   gap: 4px;
   margin-right: 6px;
+}
+/* Narrow windows (e.g. 1024x680): tighter toolbar gaps so the filter bar keeps one row. */
+@media (max-width: 1200px) {
+  .filter-bar,
+  .filter-bar .filters {
+    gap: 1px;
+    row-gap: 2px;
+  }
+  .filter-bar {
+    padding: 4px 4px 4px 6px;
+  }
+  .filter-bar .search-field {
+    flex: 1 1 130px;
+    max-width: 200px;
+    min-width: 110px;
+    margin-right: 3px;
+  }
+  .filter-bar .filter-chip {
+    max-width: 150px;
+    padding: 0 5px;
+  }
 }
 .search-field:focus-within {
   border-color: var(--focus);
@@ -165,7 +186,7 @@
   flex: none;
   max-width: 220px;
   cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease;
+  transition: background-color 120ms ease-out, color 120ms ease-out;
 }
 .filter-chip:hover {
   background: var(--bg-action-hover);
@@ -236,6 +257,7 @@
 .log-table {
   flex: 1;
   overflow: auto;
+  overscroll-behavior: contain;
   outline: none;
   position: relative;
 }
@@ -463,6 +485,7 @@ button.link:focus-visible {
 }
 .details {
   overflow: auto;
+  overscroll-behavior: contain;
   padding: 12px 16px 18px;
   user-select: text;
   line-height: 20px;

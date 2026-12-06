@@ -456,10 +456,12 @@ pub fn theme_for_mode(mode: &str) -> Option<tauri::Theme> {
 
 /// Matching initial webview background color so newly opened windows never flash white.
 pub fn background_color_for_dark(dark: bool) -> tauri::window::Color {
+    // M2 surface-1 tokens (--surface-sidebar in web/src/lib/base.css), so the native window never
+    // flashes a different gray than the shell's first paint.
     if dark {
-        tauri::window::Color(0x2b, 0x2d, 0x30, 255)
+        tauri::window::Color(0x23, 0x25, 0x28, 255)
     } else {
-        tauri::window::Color(0xf7, 0xf8, 0xfa, 255)
+        tauri::window::Color(0xf3, 0xf4, 0xf6, 255)
     }
 }
 
@@ -711,11 +713,11 @@ mod tests {
         assert_eq!(theme_for_mode("dark"), Some(tauri::Theme::Dark));
         assert_eq!(
             background_color_for_dark(true),
-            tauri::window::Color(0x2b, 0x2d, 0x30, 255)
+            tauri::window::Color(0x23, 0x25, 0x28, 255)
         );
         assert_eq!(
             background_color_for_dark(false),
-            tauri::window::Color(0xf7, 0xf8, 0xfa, 255)
+            tauri::window::Color(0xf3, 0xf4, 0xf6, 255)
         );
     }
 

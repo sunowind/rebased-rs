@@ -179,9 +179,9 @@ function rowClass(kind: string, block: number | undefined, current: number): str
 
 function GapRow({ gap, onExpand }: { gap: number; onExpand: () => void }) {
   return (
-    <div class="diff-gap" onClick={onExpand} data-tip={t('Expand')}>
+    <button type="button" class="diff-gap" onClick={onExpand} data-tip={t('Expand')} aria-label={t('Expand')}>
       <span>{gap === 1 ? t('{0} unchanged line', 1) : t('{0} unchanged lines', gap)}</span>
-    </div>
+    </button>
   );
 }
 

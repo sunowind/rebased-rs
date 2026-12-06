@@ -5,7 +5,7 @@
 
 :root.ij-dark,
 body.ij-dark {
-  --mg-editor-bg: #1b1c1f;
+  --mg-editor-bg: var(--surface-canvas, #1b1c1f);
   --mg-line-number: #7b808c;
   --mg-modified: #385570;
   --mg-modified-inner: #43698d;
@@ -19,8 +19,8 @@ body.ij-dark {
   --mg-inserted-border: #447152;
   --mg-deleted-border: #656e76;
   --mg-conflict-border: #a8564b;
-  --mg-divider-bg: #232528;
-  --mg-fold-bg: #232528;
+  --mg-divider-bg: var(--surface-sidebar, #232528);
+  --mg-fold-bg: var(--surface-sidebar, #232528);
   --mg-fold-line: #4b5059;
   --mg-balloon-bg: #253627;
   --mg-balloon-border: #375239;
@@ -88,7 +88,7 @@ body.ij-light {
   font: inherit;
   font-size: 12px;
   white-space: nowrap;
-  transition: background-color 120ms ease;
+  transition: background-color 120ms ease-out;
 }
 .mg-text-action:hover:not(:disabled) {
   background: var(--bg-action-hover);
@@ -396,4 +396,11 @@ body.ij-light {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+
+/* Respect the OS "reduce motion" setting: no toolbar button transitions. */
+@media (prefers-reduced-motion: reduce) {
+  .mg-text-action {
+    transition: none;
+  }
 }

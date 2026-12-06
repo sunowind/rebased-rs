@@ -52,15 +52,22 @@ registerDialog<MergeProps>('ops.merge', ({ props, submit, cancel }) => {
   const [options, setOptions] = useState<string[]>([]);
   const [message, setMessage] = useState('');
   const [error, setError] = useState<string>();
+  const [busy, setBusy] = useState(false);
   const repo = props.repos.find(r => r.root === root) ?? props.repos[0];
   const items = props.branches[root] ?? [];
   const known = items.some(i => i.value === branch);
   const ok = async () => {
+    if (busy) return;
     if (!branch.trim()) {
       setError(t('The merge branch should be selected.'));
       return;
     }
-    setError(await submit({ root, branch: branch.trim(), options, message }));
+    setBusy(true);
+    try {
+      setError(await submit({ root, branch: branch.trim(), options, message }));
+    } finally {
+      setBusy(false);
+    }
   };
   return (
     <DialogFrame
@@ -68,11 +75,12 @@ registerDialog<MergeProps>('ops.merge', ({ props, submit, cancel }) => {
       width={580}
       onCancel={cancel}
       onOk={ok}
+      okDisabled={busy}
       error={error}
       buttons={
         <>
           <Button onClick={cancel}>{t('Cancel')}</Button>
-          <Button primary onClick={ok} disabled={!branch.trim()}>
+          <Button primary onClick={() => void ok()} disabled={!branch.trim() || busy}>
             {t('Merge')}
           </Button>
         </>
@@ -125,14 +133,21 @@ registerDialog<PullProps>('ops.pull', ({ props, submit, cancel }) => {
   const [branch, setBranch] = useState(props.defaultBranch[root] ?? '');
   const [options, setOptions] = useState<string[]>(props.options ?? []);
   const [error, setError] = useState<string>();
+  const [busy, setBusy] = useState(false);
   const repo = props.repos.find(r => r.root === root) ?? props.repos[0];
   const items: ComboItem[] = (props.remoteBranches[root]?.[remote] ?? []).map(b => ({ value: b, icon: 'general/vcs' }));
   const ok = async () => {
+    if (busy) return;
     if (!branch.trim()) {
       setError(t('Select a branch to pull'));
       return;
     }
-    setError(await submit({ root, remote, branch: branch.trim(), options }));
+    setBusy(true);
+    try {
+      setError(await submit({ root, remote, branch: branch.trim(), options }));
+    } finally {
+      setBusy(false);
+    }
   };
   return (
     <DialogFrame
@@ -140,11 +155,12 @@ registerDialog<PullProps>('ops.pull', ({ props, submit, cancel }) => {
       width={580}
       onCancel={cancel}
       onOk={ok}
+      okDisabled={busy}
       error={error}
       buttons={
         <>
           <Button onClick={cancel}>{t('Cancel')}</Button>
-          <Button primary onClick={ok} disabled={!remote || !branch.trim()}>
+          <Button primary onClick={() => void ok()} disabled={!remote || !branch.trim() || busy}>
             {t('Pull')}
           </Button>
         </>
@@ -198,15 +214,22 @@ registerDialog<RebaseProps>('ops.rebase', ({ props, submit, cancel }) => {
   const [onto, setOnto] = useState('');
   const [branch, setBranch] = useState('');
   const [error, setError] = useState<string>();
+  const [busy, setBusy] = useState(false);
   const repo = props.repos.find(r => r.root === root) ?? props.repos[0];
   const refs = props.refs[root] ?? [];
   const hasOnto = options.includes('onto');
   const isRoot = options.includes('root');
   const ok = async () => {
+    if (busy) return;
     if (hasOnto && !onto.trim()) return setError(t('Select a new base'));
     if (!isRoot && !upstream.trim()) return setError(hasOnto ? t('Select an upstream') : t('Select a new base'));
     if (options.includes('switch') && !branch.trim()) return setError(t('Select a branch to switch to'));
-    setError(await submit({ root, upstream: upstream.trim(), onto: onto.trim(), branch: branch.trim(), options }));
+    setBusy(true);
+    try {
+      setError(await submit({ root, upstream: upstream.trim(), onto: onto.trim(), branch: branch.trim(), options }));
+    } finally {
+      setBusy(false);
+    }
   };
   return (
     <DialogFrame
@@ -214,11 +237,12 @@ registerDialog<RebaseProps>('ops.rebase', ({ props, submit, cancel }) => {
       width={640}
       onCancel={cancel}
       onOk={ok}
+      okDisabled={busy}
       error={error}
       buttons={
         <>
           <Button onClick={cancel}>{t('Cancel')}</Button>
-          <Button primary onClick={ok}>
+          <Button primary onClick={() => void ok()} disabled={busy}>
             {t('Rebase')}
           </Button>
         </>

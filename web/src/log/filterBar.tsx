@@ -122,14 +122,28 @@ function SearchField() {
         }}
       />
       {text && (
-        <button class="inline-toggle" data-tip={t('Clear')} onClick={() => (setText(''), apply(''))}>
+        <button type="button" class="inline-toggle" data-tip={t('Clear')} aria-label={t('Clear')} onClick={() => (setText(''), apply(''))}>
           <Icon name="general/closeSmall" />
         </button>
       )}
-      <button class={`inline-toggle ${s.filters.regex ? 'on' : ''}`} data-tip={t('Regex')} onClick={() => setFilter(s, { regex: !s.filters.regex })}>
+      <button
+        type="button"
+        class={`inline-toggle ${s.filters.regex ? 'on' : ''}`}
+        data-tip={t('Regex')}
+        aria-label={t('Regex')}
+        aria-pressed={!!s.filters.regex}
+        onClick={() => setFilter(s, { regex: !s.filters.regex })}
+      >
         <Icon name="inline/regex" />
       </button>
-      <button class={`inline-toggle ${s.filters.matchCase ? 'on' : ''}`} data-tip={t('Match Case')} onClick={() => setFilter(s, { matchCase: !s.filters.matchCase })}>
+      <button
+        type="button"
+        class={`inline-toggle ${s.filters.matchCase ? 'on' : ''}`}
+        data-tip={t('Match Case')}
+        aria-label={t('Match Case')}
+        aria-pressed={!!s.filters.matchCase}
+        onClick={() => setFilter(s, { matchCase: !s.filters.matchCase })}
+      >
         <Icon name="inline/matchCase" />
       </button>
     </div>

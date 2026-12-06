@@ -175,7 +175,7 @@ export function DialogFrame({
       <div class="dialog-title">
         <span>{title}</span>
         <span class="spacer" />
-        <button class="action-button" data-tip={t('Close')} onClick={onCancel}>
+        <button type="button" class="action-button" data-tip={t('Close')} aria-label={t('Close')} onClick={onCancel}>
           <Icon name="general/close" />
         </button>
       </div>

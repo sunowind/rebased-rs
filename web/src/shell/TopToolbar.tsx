@@ -19,6 +19,8 @@ export interface TopToolbarProps {
   branchesOpen: boolean;
   /** Attached to the branch pill, so the shell anchors the popup directly under it. */
   branchPillRef: RefObject<HTMLButtonElement>;
+  /** Actions currently in flight: their button is disabled and shows the spinner. */
+  busy?: ToolbarBusy;
   onPickRepo: () => void;
   onSelectRepo: (root: string) => void;
   onCloseRepo: (root: string) => void;
@@ -30,6 +32,13 @@ export interface TopToolbarProps {
   onPush: () => void;
   onToggleConsole: () => void;
   onOpenSettings: () => void;
+}
+
+/** In-flight top toolbar actions; a key is true while its host call is still running. */
+export interface ToolbarBusy {
+  fetch?: boolean;
+  update?: boolean;
+  push?: boolean;
 }
 
 export function TopToolbar(props: TopToolbarProps) {
@@ -78,7 +87,10 @@ export function TopToolbar(props: TopToolbarProps) {
       {active && (
         <button
           ref={props.branchPillRef}
+          type="button"
           class={`branch-pill ${props.branchesOpen ? 'open' : ''}`}
+          aria-haspopup="dialog"
+          aria-expanded={props.branchesOpen}
           data-tip={t('Branches…')}
           data-shortcut="Ctrl+V"
           onClick={props.onToggleBranches}
@@ -94,10 +106,10 @@ export function TopToolbar(props: TopToolbarProps) {
         </button>
       )}
       <div class="drag-fill" data-tauri-drag-region />
-      <ActionButton icon="vcs/fetch" tip={t('Fetch')} disabled={!active} onClick={props.onFetch} />
-      <ActionButton icon="vcs/update" tip={t('Update Project')} shortcut="Ctrl+T" disabled={!active} onClick={props.onUpdateProject} />
+      <ActionButton icon="vcs/fetch" tip={t('Fetch')} busy={props.busy?.fetch} disabled={!active} onClick={props.onFetch} />
+      <ActionButton icon="vcs/update" tip={t('Update Project')} shortcut="Ctrl+T" busy={props.busy?.update} disabled={!active} onClick={props.onUpdateProject} />
       <ActionButton icon="vcs/commit" tip={t('Commit')} shortcut="Ctrl+K" disabled={!active} onClick={props.onCommit} />
-      <ActionButton icon="vcs/push" tip={t('Push')} shortcut="Ctrl+Shift+K" disabled={!active} onClick={props.onPush} />
+      <ActionButton icon="vcs/push" tip={t('Push')} shortcut="Ctrl+Shift+K" busy={props.busy?.push} disabled={!active} onClick={props.onPush} />
       <Separator />
       <ActionButton icon="general/listFiles" tip={t('Git Console')} shortcut="Ctrl+Shift+C" toggled={props.consoleVisible} onClick={props.onToggleConsole} />
       <ActionButton icon="general/settings" tip={t('Settings…')} shortcut="Cmd+," onClick={props.onOpenSettings} />

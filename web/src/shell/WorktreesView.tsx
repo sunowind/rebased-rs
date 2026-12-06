@@ -3,7 +3,7 @@
 // host answers, the panel shows the host's error (or the browser-preview hint) instead of pretending
 // to be empty, so the shell never looks broken.
 
-import { useCallback, useEffect, useState } from 'preact/hooks';
+import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { ActionButton, Toolbar } from '../lib/components';
 import { externalToolEntries, openInEditor, openInTerminal, revealInFinder } from '../lib/externalTools';
 import { Icon } from '../lib/icons';
@@ -20,20 +20,65 @@ export interface WorktreesViewProps {
 export function WorktreesView({ root }: WorktreesViewProps) {
   const [list, setList] = useState<WorktreeInfo[] | undefined>();
   const [error, setError] = useState<string | undefined>();
+  // Guard for rapid clicks and stale responses across repo switches.
+  const reqSeqRef = useRef(0);
+  const loadingRef = useRef(false);
+  const [loading, setLoading] = useState(false);
+  const launchingRef = useRef<string | null>(null);
+  const [launching, setLaunching] = useState<string | null>(null);
 
-  const load = useCallback(() => {
-    setError(undefined);
-    setList(undefined);
-    if (!root) {
-      setList([]);
-      return;
-    }
-    call<WorktreeInfo[]>('worktrees', { root, op: 'list' }, 'ops').then(setList, e =>
-      setError(e instanceof Error ? e.message : String(e)),
-    );
-  }, [root]);
+  const load = useCallback(
+    (force = false) => {
+      if (!force && loadingRef.current) return;
+      const seq = ++reqSeqRef.current;
+      loadingRef.current = true;
+      setLoading(true);
+      setError(undefined);
+      setList(undefined);
+      if (!root) {
+        setList([]);
+        loadingRef.current = false;
+        setLoading(false);
+        return;
+      }
+      call<WorktreeInfo[]>('worktrees', { root, op: 'list' }, 'ops')
+        .then(
+          rows => {
+            if (seq === reqSeqRef.current) setList(rows);
+          },
+          e => {
+            if (seq === reqSeqRef.current) setError(e instanceof Error ? e.message : String(e));
+          },
+        )
+        .finally(() => {
+          if (seq === reqSeqRef.current) {
+            loadingRef.current = false;
+            setLoading(false);
+          }
+        });
+    },
+    [root],
+  );
 
-  useEffect(load, [load]);
+  useEffect(() => {
+    load(true);
+    return () => {
+      reqSeqRef.current++;
+    };
+  }, [load]);
+
+  /** One-shot external tool launch keyed by row path + action, so rapid clicks do nothing extra. */
+  const launch = (key: string, run: () => void) => {
+    if (launchingRef.current) return;
+    launchingRef.current = key;
+    setLaunching(key);
+    run();
+    // The RPC is fire-and-forget: hold the lock briefly so a double click cannot spawn twice.
+    window.setTimeout(() => {
+      launchingRef.current = null;
+      setLaunching(null);
+    }, 350);
+  };
 
   let body;
   if (error)
@@ -41,7 +86,7 @@ export function WorktreesView({ root }: WorktreesViewProps) {
       <div class="worktrees-empty worktrees-error">
         <div class="worktrees-error-title">{t('Error')}</div>
         <div class="worktrees-error-message">{error}</div>
-        <ActionButton icon="general/refresh" tip={t('Refresh')} onClick={load} />
+        <ActionButton icon="general/refresh" tip={t('Refresh')} busy={loading} onClick={() => load(false)} />
       </div>
     );
   else if (!list) body = <div class="worktrees-empty">{t('Loading…')}</div>;
@@ -69,9 +114,24 @@ export function WorktreesView({ root }: WorktreesViewProps) {
             {wt.locked && <span class="worktrees-badge">{wt.locked}</span>}
             {wt.prunable && <span class="worktrees-badge">{wt.prunable}</span>}
             <span class="worktrees-actions">
-              <ActionButton icon="general/edit" tip={t('Open in Editor')} onClick={() => openInEditor({ root: wt.path })} />
-              <ActionButton icon="nodes/folder" tip={t('Reveal in Finder')} onClick={() => revealInFinder({ root: wt.path })} />
-              <ActionButton icon="toolwindows/run" tip={t('Open in Terminal')} onClick={() => openInTerminal({ root: wt.path })} />
+              <ActionButton
+                icon="general/edit"
+                tip={t('Open in Editor')}
+                busy={launching === `${wt.path}|editor`}
+                onClick={() => launch(`${wt.path}|editor`, () => openInEditor({ root: wt.path }))}
+              />
+              <ActionButton
+                icon="nodes/folder"
+                tip={t('Reveal in Finder')}
+                busy={launching === `${wt.path}|finder`}
+                onClick={() => launch(`${wt.path}|finder`, () => revealInFinder({ root: wt.path }))}
+              />
+              <ActionButton
+                icon="toolwindows/run"
+                tip={t('Open in Terminal')}
+                busy={launching === `${wt.path}|terminal`}
+                onClick={() => launch(`${wt.path}|terminal`, () => openInTerminal({ root: wt.path }))}
+              />
             </span>
           </div>
         ))}
@@ -83,7 +143,7 @@ export function WorktreesView({ root }: WorktreesViewProps) {
       <Toolbar class="worktrees-toolbar">
         <span class="title">{t('Worktrees')}</span>
         <span class="spacer" />
-        <ActionButton icon="general/refresh" tip={t('Refresh')} disabled={!root} onClick={load} />
+        <ActionButton icon="general/refresh" tip={t('Refresh')} busy={loading} disabled={!root} onClick={() => load(false)} />
       </Toolbar>
       {body}
     </div>

@@ -43,7 +43,7 @@
   gap: 4px;
   cursor: pointer;
   flex: none;
-  transition: background-color 120ms ease;
+  transition: background-color 120ms ease-out;
 }
 .commit-sidebar .tw-tab:hover {
   background: var(--bg-action-hover);
@@ -126,6 +126,7 @@
   min-width: 0;
   flex: 0 1 auto;
   max-width: 220px;
+  min-height: 20px;
   border-radius: 4px;
   padding: 0 2px;
   /* A <button>, so the native chrome is reset here. */
@@ -281,6 +282,7 @@
   flex-direction: column;
   gap: 4px;
   min-width: 300px;
+  max-width: calc(100vw - 16px);
 }
 .options-popup .section {
   color: var(--fg-secondary);
@@ -327,6 +329,15 @@
   outline: 2px solid var(--focus);
   outline-offset: 1px;
   border-radius: 2px;
+}
+/* Empty-state links are <button class="link">s as well: keep the link look, drop the native chrome. */
+.empty-text > button.link {
+  appearance: none;
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  color: var(--fg-link);
 }
 .conflict-link {
   color: var(--fg-link);
@@ -460,7 +471,7 @@
   border-radius: 5px;
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color 100ms ease;
+  transition: background-color 100ms ease-out;
 }
 .branches-row.action {
   padding-left: 8px;
@@ -569,4 +580,12 @@
 }
 .branches-more {
   opacity: 0.8;
+}
+
+/* Respect the OS "reduce motion" setting: no hover / tab-strip transitions. */
+@media (prefers-reduced-motion: reduce) {
+  .commit-sidebar .tw-tab,
+  .branches-row {
+    transition: none;
+  }
 }

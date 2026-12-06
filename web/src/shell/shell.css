@@ -65,7 +65,7 @@
   color: var(--fg);
   cursor: pointer;
   max-width: 200px;
-  transition: background-color 120ms ease;
+  transition: background-color 120ms ease-out;
 }
 
 .repo-tab:hover {
@@ -84,8 +84,11 @@
 }
 
 .repo-tab .close {
-  width: 18px;
-  height: 18px;
+  /* 20px hit target inside the 24px tab (never grows the 38px toolbar). */
+  width: 20px;
+  height: 20px;
+  min-width: 20px;
+  min-height: 20px;
   border-radius: 3px;
   display: inline-flex;
   align-items: center;
@@ -117,7 +120,7 @@
   font-variant-numeric: tabular-nums;
   max-width: 280px;
   flex: none;
-  transition: background-color 120ms ease, border-color 120ms ease;
+  transition: background-color 120ms ease-out, border-color 120ms ease-out;
 }
 
 .branch-pill:hover {
@@ -189,7 +192,7 @@
   align-items: center;
   justify-content: center;
   padding: 0;
-  transition: background-color 120ms ease, color 120ms ease;
+  transition: background-color 120ms ease-out, color 120ms ease-out;
 }
 
 .side-switch:hover {
@@ -240,7 +243,7 @@
   align-items: center;
   justify-content: center;
   padding: 0;
-  transition: background-color 120ms ease, color 120ms ease;
+  transition: background-color 120ms ease-out, color 120ms ease-out;
 }
 
 .side-stripe-button:hover {
@@ -254,7 +257,7 @@
   background: var(--border-subtle);
   cursor: col-resize;
   position: relative;
-  transition: background-color 120ms ease;
+  transition: background-color 120ms ease-out;
 }
 
 .shell-side-resizer:hover {
@@ -317,7 +320,7 @@
   padding: 0 4px 0 8px;
   border-radius: 5px;
   color: var(--fg-secondary);
-  transition: background-color 120ms ease, color 120ms ease;
+  transition: background-color 120ms ease-out, color 120ms ease-out;
 }
 
 .tab:hover {
@@ -676,12 +679,25 @@
   cursor: pointer;
   font: inherit;
   text-align: left;
-  transition: background-color 120ms ease, border-color 120ms ease;
+  transition: background-color 120ms ease-out, border-color 120ms ease-out;
 }
 
-.welcome-action:hover {
+.welcome-action:hover:not(:disabled) {
   background: var(--bg-action-hover);
   border-color: var(--focus);
+}
+
+/* Placeholder entry (`Create New Repository…`): readable but visibly not actionable yet. */
+.welcome-action:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+  border-color: var(--border-subtle);
+  background: var(--bg-input);
+}
+
+.welcome-action:disabled:hover {
+  background: var(--bg-input);
+  border-color: var(--border-subtle);
 }
 
 /* Status chip of the quick-start entries that are still placeholders. */
@@ -1026,7 +1042,7 @@
 .side-stripe-button,
 .tab,
 .tab-close,
-.welcome-action,
+.welcome-action:not(:disabled),
 .welcome-recent-item,
 .modal-close {
   cursor: pointer;
