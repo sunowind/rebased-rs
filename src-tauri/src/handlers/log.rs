@@ -34,7 +34,8 @@ use crate::events;
 use crate::handlers::dialog;
 use crate::handlers::ops::outcome_json;
 use crate::handlers::{
-    args_root, normalize_revision, open_external, require_root, write_clipboard,
+    args_root, normalize_revision, open_external_path, open_http_url, require_open_repo,
+    require_root, validate_repo_relative_path, write_clipboard,
 };
 use crate::rpc::RpcError;
 use crate::windows::{self, DiffWindowRequest, MAIN_WINDOW};
@@ -307,7 +308,7 @@ fn to_value<T: serde::Serialize>(value: &T) -> Value {
 pub async fn action(
     app: &AppHandle,
     state: &AppState,
-    _tab_id: &str,
+    tab_id: &str,
     params: Value,
 ) -> Result<Value, RpcError> {
     let command = str_field(&params, "command")
@@ -327,10 +328,12 @@ pub async fn action(
         "openUrl" => {
             let url = str_field(&args, "url")
                 .ok_or_else(|| invalid("log.action openUrl requires a url"))?;
-            open_external(&url)?;
+            // http(s) only: `file://`, `javascript:` and option-like targets
+            // never reach the platform opener.
+            open_http_url(&url)?;
             Ok(Value::Null)
         }
-        "commit" => commit_action(app, state, &args).await,
+        "commit" => commit_action(app, state, tab_id, &args).await,
         "change" => change_action(app, state, &args).await,
         "branch" => branch_action(app, state, &args).await,
         "command" => host_command(app, state, &args).await,
@@ -344,10 +347,12 @@ pub async fn action(
 async fn commit_action(
     app: &AppHandle,
     state: &AppState,
+    tab_id: &str,
     args: &Value,
 ) -> Result<Value, RpcError> {
     let id = str_field(args, "id").ok_or_else(|| invalid("log.action commit requires id"))?;
     let root = args_root(state, args)?;
+    let root = require_open_repo(state, &root)?;
     let hashes = str_list_field(args, "hashes");
     let exec = &state.executor;
     match id.as_str() {
@@ -414,21 +419,64 @@ async fn commit_action(
                 .first()
                 .cloned()
                 .ok_or_else(|| invalid("log.action requires a hash"))?;
-            let path = str_field(args, "path")
-                .ok_or_else(|| invalid("log.action requires a file path"))?;
+            let path = resolve_action_path(state, &root, args, &hashes).await?;
             windows::open_diff_window(
                 app,
                 &DiffWindowRequest::diff(&root, &path, &revision, "WORKTREE"),
             )?;
             Ok(Value::Null)
         }
+        // File History: `Get` / `Show File at Revision` / `Compare with
+        // Local` / `Show in VCS Log`.
+        "historyGet" => {
+            let hash = hashes
+                .first()
+                .cloned()
+                .ok_or_else(|| invalid("historyGet requires a hash"))?;
+            let path = resolve_action_path(state, &root, args, &hashes).await?;
+            restore_paths_from(&state.executor, &root, &hash, &[path]).await?;
+            refresh_repo(state, &root).await;
+            Ok(Value::Null)
+        }
+        "historyShowFile" => {
+            let hash = hashes
+                .first()
+                .cloned()
+                .ok_or_else(|| invalid("historyShowFile requires a hash"))?;
+            let path = resolve_action_path(state, &root, args, &hashes).await?;
+            // The content at the revision: the empty tree is the "before".
+            windows::open_diff_window(
+                app,
+                &DiffWindowRequest::diff(&root, &path, rebased_core::log::EMPTY_TREE, &hash),
+            )?;
+            Ok(Value::Null)
+        }
+        "historyCompareWithLocal" => {
+            let hash = hashes
+                .first()
+                .cloned()
+                .ok_or_else(|| invalid("historyCompareWithLocal requires a hash"))?;
+            let path = resolve_action_path(state, &root, args, &hashes).await?;
+            windows::open_diff_window(
+                app,
+                &DiffWindowRequest::diff(&root, &path, &hash, "WORKTREE"),
+            )?;
+            Ok(Value::Null)
+        }
+        "showInLog" => {
+            let hash = hashes
+                .first()
+                .cloned()
+                .ok_or_else(|| invalid("showInLog requires a hash"))?;
+            let _ = tab_id;
+            show_in_log(state, &root, &hash).await
+        }
         "compareVersions" => {
             let (left, right) = match hashes.as_slice() {
                 [left, right, ..] => (left.clone(), right.clone()),
                 _ => return Err(invalid("log.action compareVersions requires two hashes")),
             };
-            let path = str_field(args, "path")
-                .ok_or_else(|| invalid("log.action compareVersions requires a file path"))?;
+            let path = resolve_action_path(state, &root, args, &hashes).await?;
             windows::open_diff_window(app, &DiffWindowRequest::diff(&root, &path, &left, &right))?;
             Ok(Value::Null)
         }
@@ -437,8 +485,7 @@ async fn commit_action(
                 .first()
                 .cloned()
                 .ok_or_else(|| invalid("log.action showDiff requires a hash"))?;
-            let path = str_field(args, "path")
-                .ok_or_else(|| invalid("log.action showDiff requires a file path"))?;
+            let path = resolve_action_path(state, &root, args, &hashes).await?;
             windows::open_diff_window(
                 app,
                 &DiffWindowRequest::diff(&root, &path, &format!("{hash}^"), &hash),
@@ -632,8 +679,7 @@ async fn commit_action(
         }
         "compareVersionsFiles" | "historyAnnotate" => {
             let revision = hashes.first().cloned().unwrap_or_else(|| "HEAD".into());
-            let path = str_field(args, "path")
-                .ok_or_else(|| invalid("log.action requires a file path"))?;
+            let path = resolve_action_path(state, &root, args, &hashes).await?;
             windows::open_diff_window(
                 app,
                 &DiffWindowRequest::blame(&root, &path, Some(&revision)),
@@ -651,6 +697,7 @@ async fn change_action(
 ) -> Result<Value, RpcError> {
     let id = str_field(args, "id").ok_or_else(|| invalid("log.action change requires id"))?;
     let root = args_root(state, args)?;
+    let root = require_open_repo(state, &root)?;
     let changes: Vec<Change> = args
         .get("changes")
         .cloned()
@@ -658,6 +705,17 @@ async fn change_action(
         .transpose()
         .map_err(|e| invalid(format!("invalid changes payload: {e}")))?
         .unwrap_or_default();
+    // Every selected change must belong to an opened repository and stay
+    // inside it (multi-repository log tabs carry one root per change).
+    for change in &changes {
+        let change_root = if change.root.trim().is_empty() {
+            root.clone()
+        } else {
+            change.root.clone()
+        };
+        let change_root = require_open_repo(state, &change_root)?;
+        validate_repo_relative_path(&change_root, &change.path)?;
+    }
     let first = changes.first();
     match id.as_str() {
         "diff" => {
@@ -703,26 +761,64 @@ async fn change_action(
         }
         "editSource" => {
             for change in &changes {
-                open_external(&crate::handlers::abs_path(&root, &change.path).to_string_lossy())?;
+                open_external_path(&root, &change.path)?;
             }
             Ok(Value::Null)
         }
-        "revertSelected" | "dropSelected" => {
-            let keys: Vec<String> = changes
-                .iter()
-                .map(rebased_core::commit::change_key_of)
-                .collect();
-            let mut commit = state.commit.lock().await;
-            commit.rollback(&keys, false).await?;
+        // In-memory editing of one commit (Git 2.38 `commit-tree`): the
+        // selected files are dropped from the commit, never from the local
+        // working copy.
+        "dropSelected" => {
+            let hash = selected_commit(args)?;
+            let value = drop_selected_changes(state, &root, &hash, &changes).await?;
+            refresh_repo(state, &root).await;
+            Ok(value)
+        }
+        "extractSelected" => {
+            let hash = selected_commit(args)?;
+            let Some(message) = dialog::input_message(
+                app,
+                state,
+                "Extract Changes to Separate Commit",
+                "Extracted changes",
+                "OK",
+            )
+            .await?
+            else {
+                return Ok(Value::Null);
+            };
+            if message.trim().is_empty() {
+                return Err(invalid("the commit message cannot be empty"));
+            }
+            let value = extract_selected_changes(state, &root, &hash, &changes, &message).await?;
+            refresh_repo(state, &root).await;
+            Ok(value)
+        }
+        // Revert the commit's changes on the selected files only: their
+        // working-tree content goes back to the left revision, everything
+        // else (including unrelated local edits) stays untouched.
+        "revertSelected" => {
+            let left = str_field(args, "left")
+                .or_else(|| {
+                    str_list_field(args, "hashes")
+                        .first()
+                        .map(|hash| format!("{hash}^"))
+                })
+                .ok_or_else(|| invalid("revertSelected requires the commit revision"))?;
+            let paths = change_paths(&changes)?;
+            restore_paths_from(&state.executor, &root, &left, &paths).await?;
+            refresh_repo(state, &root).await;
             Ok(Value::Null)
         }
+        // Cherry-Pick Selected Changes: check the commit's version of the
+        // selected files out into the working tree (`Get`), never stage it.
         "applySelected" => {
-            let keys: Vec<String> = changes
-                .iter()
-                .map(rebased_core::commit::change_key_of)
-                .collect();
-            let mut commit = state.commit.lock().await;
-            commit.add_to_vcs(&keys).await?;
+            let right = str_field(args, "right")
+                .or_else(|| str_list_field(args, "hashes").first().cloned())
+                .ok_or_else(|| invalid("applySelected requires the commit revision"))?;
+            let paths = change_paths(&changes)?;
+            restore_paths_from(&state.executor, &root, &right, &paths).await?;
+            refresh_repo(state, &root).await;
             Ok(Value::Null)
         }
         "createPatch" => {
@@ -771,8 +867,15 @@ pub(crate) async fn branch_action(
         _ => rebased_types::branches::BranchRefKind::Local,
     };
     let root = args_root(state, args)?;
+    let root = require_open_repo(state, &root)?;
     let exec = &state.executor;
     let root_path = Path::new(&root);
+    // Ref submenu actions that are not plain branch commands. The prefix is
+    // kept: a bare `open` / `create` would be indistinguishable from branch
+    // commands, so both spellings are routed explicitly here.
+    if let Some(open) = crate::handlers::branches::worktree_command(&id) {
+        return worktree_action(app, state, &root, &name, args, open).await;
+    }
     let action_id = id.rsplit('.').next().unwrap_or(id.as_str());
     match action_id {
         "checkout" => {
@@ -796,8 +899,21 @@ pub(crate) async fn branch_action(
             Ok(json!({ "outcome": format!("{deleted:?}") }))
         }
         "rename" => {
-            let new_name = str_field(args, "arg")
-                .ok_or_else(|| invalid("log.action rename requires the new name"))?;
+            // Without an explicit name the host collects it in the text
+            // dialog (F2 / Rename… of the branch menus).
+            let new_name = match str_field(args, "arg") {
+                Some(new_name) => new_name,
+                None => {
+                    match dialog::input_message(app, state, "Rename Branch", &name, "Rename")
+                        .await?
+                    {
+                        Some(new_name) if !new_name.trim().is_empty() => {
+                            new_name.trim().to_string()
+                        }
+                        _ => return Ok(Value::Null),
+                    }
+                }
+            };
             rebased_core::ops::branches::rename_branch(exec, root_path, &name, &new_name).await?;
             Ok(Value::Null)
         }
@@ -877,8 +993,6 @@ pub(crate) async fn branch_action(
             Ok(json!({ "outcome": format!("{outcome:?}") }))
         }
         "compare" | "showDiffWithWorkingTree" => {
-            let path = str_field(args, "path")
-                .ok_or_else(|| invalid(format!("log.action {action_id} requires a file path")))?;
             let (before, after) = if action_id == "compare" {
                 (
                     str_field(args, "currentBranch").unwrap_or_else(|| "HEAD".into()),
@@ -887,15 +1001,27 @@ pub(crate) async fn branch_action(
             } else {
                 (name.clone(), "WORKTREE".to_string())
             };
-            windows::open_diff_window(app, &DiffWindowRequest::diff(&root, &path, &before, &after))?;
+            // Repository-level comparison: without a single `path` the first
+            // changed file of the range is diffed (never an error).
+            let path = match str_field(args, "path") {
+                Some(path) => {
+                    validate_repo_relative_path(&root, &path)?;
+                    Some(path)
+                }
+                None => first_changed_path(exec, &root, &before, &after).await?,
+            };
+            if let Some(path) = path {
+                windows::open_diff_window(
+                    app,
+                    &DiffWindowRequest::diff(&root, &path, &before, &after),
+                )?;
+            }
             Ok(Value::Null)
         }
         "toggleFavorite" => {
-            let full_name = if kind == rebased_types::branches::BranchRefKind::Tag {
-                format!("refs/tags/{name}")
-            } else {
-                format!("refs/heads/{name}")
-            };
+            // Tags and remote branches must never be pinned as
+            // `refs/heads/…`.
+            let full_name = crate::handlers::branches::full_ref_name_of(&name, kind);
             state.repos.toggle_favorite(&root, &full_name).await?;
             Ok(Value::Null)
         }
@@ -966,6 +1092,38 @@ pub(crate) async fn branch_action(
     }
 }
 
+/// `worktree.open` / `worktree.create` of the ref submenus
+/// (p2-commit-web-summary.md §2.2).
+async fn worktree_action(
+    app: &AppHandle,
+    state: &AppState,
+    root: &str,
+    name: &str,
+    args: &Value,
+    open: bool,
+) -> Result<Value, RpcError> {
+    if open {
+        let worktree = rebased_core::ops::worktrees::worktree_of_branch(
+            &state.executor,
+            Path::new(root),
+            name,
+        )
+        .await
+        .ok_or_else(|| {
+            not_found(format!(
+                "branch {name} is not checked out in another worktree"
+            ))
+        })?;
+        // The path comes from `git worktree list`; `open --` still keeps it
+        // from being parsed as an option.
+        crate::handlers::open_trusted_path(&worktree.path)?;
+        return Ok(Value::Null);
+    }
+    let from = str_field(args, "arg").unwrap_or_else(|| name.to_string());
+    crate::handlers::branches::open_new_worktree_dialog(app, state, root, &from).await?;
+    Ok(Value::Null)
+}
+
 async fn host_command(
     app: &AppHandle,
     state: &AppState,
@@ -1022,6 +1180,21 @@ async fn host_command(
             engine::abort_operation(&state.executor, Path::new(&root)).await?;
             Ok(Value::Null)
         }
+        // `Vcs.Branches` tag submenu: repository-level diff with the
+        // working tree (no single file is required).
+        "ideagittool.branch.showDiffWithWorkingTree" => {
+            let p = args.get("args").cloned().unwrap_or(Value::Null);
+            let name = str_field(&p, "name")
+                .ok_or_else(|| invalid("showDiffWithWorkingTree requires a branch"))?;
+            let address = json!({
+                "id": "showDiffWithWorkingTree",
+                "name": name,
+                "type": str_field(&p, "type").unwrap_or_else(|| "local".to_string()),
+                "root": str_field(&p, "root").unwrap_or(root),
+                "path": str_field(&p, "path"),
+            });
+            branch_action(app, state, &address).await
+        }
         "ideagittool.compareRefs" => {
             let p = args.get("args").cloned().unwrap_or(Value::Null);
             let path = str_field(&p, "path")
@@ -1046,6 +1219,220 @@ async fn host_command(
         ))),
         other => Err(invalid(format!("log.action command: unknown id {other:?}"))),
     }
+}
+
+// ---------------------------------------------------------------- commit-edit helpers
+
+/// The commit a change action operates on (`hashes[0]`, newest first).
+fn selected_commit(args: &Value) -> Result<String, RpcError> {
+    str_list_field(args, "hashes")
+        .first()
+        .cloned()
+        .ok_or_else(|| invalid("log.action requires the commit hash"))
+}
+
+/// Repository-relative paths of the selected changes (all validated).
+fn change_paths(changes: &[Change]) -> Result<Vec<String>, RpcError> {
+    if changes.is_empty() {
+        return Err(invalid("log.action change requires a change"));
+    }
+    Ok(changes.iter().map(|change| change.path.clone()).collect())
+}
+
+/// Path of a diff / blame / get action: the explicit `path`, otherwise the
+/// first changed file of the selected commits (File History rows carry no
+/// path of their own).
+pub async fn resolve_action_path(
+    state: &AppState,
+    root: &str,
+    args: &Value,
+    hashes: &[String],
+) -> Result<String, RpcError> {
+    if let Some(path) = str_field(args, "path") {
+        validate_repo_relative_path(root, &path)?;
+        return Ok(path);
+    }
+    let changes = load_commit_changes(&state.executor, root, hashes).await?;
+    changes
+        .first()
+        .map(|change| change.path.clone())
+        .ok_or_else(|| invalid("the commit has no changed file to open"))
+}
+
+/// Rejects a revision that could be parsed as a git option.
+fn validate_revision_arg(revision: &str) -> Result<(), RpcError> {
+    let trimmed = revision.trim();
+    if trimmed.is_empty() {
+        return Err(invalid("a revision is required"));
+    }
+    if trimmed.starts_with('-') || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(invalid(format!("invalid revision: {revision:?}")));
+    }
+    Ok(())
+}
+
+/// Restores worktree files from `revision` (`git restore --source=<rev>
+/// --worktree`): the workhorse of Get / Revert Selected Changes /
+/// Cherry-Pick Selected Changes. The index is left untouched.
+pub async fn restore_paths_from(
+    exec: &rebased_core::exec::GitExecutor,
+    root: &str,
+    revision: &str,
+    paths: &[String],
+) -> Result<(), RpcError> {
+    if paths.is_empty() {
+        return Err(invalid("no file is selected"));
+    }
+    validate_revision_arg(revision)?;
+    let mut args: Vec<String> = vec![
+        "restore".to_string(),
+        format!("--source={revision}"),
+        "--worktree".to_string(),
+        "--".to_string(),
+    ];
+    for path in paths {
+        validate_repo_relative_path(root, path)?;
+        args.push(path.clone());
+    }
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = exec
+        .run_with(
+            Some(Path::new(root)),
+            &arg_refs,
+            rebased_core::exec::ExecOptions {
+                quiet: true,
+                allow_failure: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+    if out.exit_code != 0 {
+        return Err(invalid(format!(
+            "git restore --source={revision} failed: {}",
+            out.stderr
+        )));
+    }
+    Ok(())
+}
+
+/// First file changed between two revisions (`git diff --name-only -z`),
+/// used for repository-level comparisons.
+pub async fn first_changed_path(
+    exec: &rebased_core::exec::GitExecutor,
+    root: &str,
+    before: &str,
+    after: &str,
+) -> Result<Option<String>, RpcError> {
+    validate_revision_arg(before)?;
+    validate_revision_arg(after)?;
+    let out = exec
+        .run_with(
+            Some(Path::new(root)),
+            &["diff", "--name-only", "-z", before, after, "--"],
+            rebased_core::exec::ExecOptions {
+                quiet: true,
+                allow_failure: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+    if out.exit_code != 0 {
+        return Err(invalid(format!("git diff failed: {}", out.stderr)));
+    }
+    Ok(out
+        .stdout_utf8()
+        .split('\0')
+        .find(|path| !path.is_empty())
+        .map(str::to_string))
+}
+
+/// `InMemoryError` → structured RPC error (conflicts keep their file list).
+fn in_memory_error(error: rebased_core::log::in_memory::InMemoryError) -> RpcError {
+    match error {
+        rebased_core::log::in_memory::InMemoryError::Error(message) => invalid(message),
+        rebased_core::log::in_memory::InMemoryError::Conflict(files) => {
+            invalid(format!("Merge conflict in {}", files.join(", ")))
+        }
+    }
+}
+
+/// `Drop Selected Changes` (in-memory commit edit; the working tree is only
+/// updated to the rewritten history, never rolled back file by file).
+pub async fn drop_selected_changes(
+    state: &AppState,
+    root: &str,
+    hash: &str,
+    changes: &[Change],
+) -> Result<Value, RpcError> {
+    let result = rebased_core::log::in_memory::drop_selected_changes(
+        &state.executor,
+        Path::new(root),
+        hash,
+        changes,
+    )
+    .await
+    .map_err(in_memory_error)?;
+    Ok(json!({
+        "oldHead": result.old_head,
+        "newHead": result.new_head,
+        "focus": result.focus,
+        "workingTree": result.working_tree,
+    }))
+}
+
+/// `Extract Selected Changes to Separate Commit…`.
+pub async fn extract_selected_changes(
+    state: &AppState,
+    root: &str,
+    hash: &str,
+    changes: &[Change],
+    message: &str,
+) -> Result<Value, RpcError> {
+    let result = rebased_core::log::in_memory::extract_selected_changes(
+        &state.executor,
+        Path::new(root),
+        hash,
+        changes,
+        message,
+    )
+    .await
+    .map_err(in_memory_error)?;
+    Ok(json!({
+        "oldHead": result.old_head,
+        "newHead": result.new_head,
+        "focus": result.focus,
+        "workingTree": result.working_tree,
+    }))
+}
+
+/// Re-probes one repository after a working-tree / history change.
+async fn refresh_repo(state: &AppState, root: &str) {
+    if let Some(repo) = state.repos.get(root) {
+        let _ = repo.refresh().await;
+    }
+}
+
+/// `Show in VCS Log`: selects the commit in an open log tab, else opens the
+/// main log tab with that commit selected.
+async fn show_in_log(state: &AppState, root: &str, hash: &str) -> Result<Value, RpcError> {
+    for tab_id in state.log.tab_ids() {
+        if let Some(tab) = state.log.tab(&tab_id) {
+            if tab.select(hash).await? {
+                return Ok(json!({ "tabId": tab_id, "selected": true }));
+            }
+        }
+    }
+    let init = open_tab(
+        state,
+        json!({
+            "mode": "log",
+            "repoRoots": [root],
+            "multi": false,
+            "select": hash,
+        }),
+    )
+    .await?;
+    Ok(json!({ "tabId": init["tabId"], "selected": true }))
 }
 
 // ---------------------------------------------------------------- interactive rebase
@@ -1080,37 +1467,66 @@ pub async fn open_interactive_rebase_dialog(
         let root = root_owned.clone();
         let base = base_owned.clone();
         Box::pin(async move {
-            if method != "submit" {
-                return Ok(DialogStep::KeepOpen);
-            }
-            let items: Vec<RebaseTodoItem> = params
-                .get("entries")
-                .cloned()
-                .map(serde_json::from_value)
-                .transpose()
-                .map_err(|e| invalid(format!("invalid rebase entries: {e}")))?
-                .unwrap_or_default();
-            if items.is_empty() {
-                return Ok(DialogStep::KeepOpen);
-            }
-            let entries: Vec<RebaseEntry> =
-                rebased_core::ops::rebase_editor::entries_from_todo_items(&items);
             let state = app.state::<AppState>();
-            let outcome = history::interactive_rebase(
-                &state.executor,
-                Path::new(&root),
-                base.as_deref(),
-                entries,
-                &history::InteractiveRebaseOptions::default(),
-            )
-            .await?;
-            if let Some(repo) = state.repos.get(&root) {
-                let _ = repo.refresh().await;
+            match method.as_str() {
+                // The commits browser of the dialog: changes of the selected
+                // commits (`commitChanges { root, hashes }`).
+                "commitChanges" => {
+                    let root = str_field(&params, "root").unwrap_or(root);
+                    let hashes = str_list_field(&params, "hashes");
+                    let changes = load_commit_changes(&state.executor, &root, &hashes).await?;
+                    Ok(DialogStep::Reply(to_json(&changes)?))
+                }
+                // Double clicking a change of the dialog opens it in the
+                // standalone diff window (`showDiff { change, hash }`).
+                "showDiff" => {
+                    let root = str_field(&params, "root").unwrap_or(root);
+                    let change: Change = params
+                        .get("change")
+                        .cloned()
+                        .ok_or_else(|| invalid("showDiff requires a change"))
+                        .and_then(|value| {
+                            serde_json::from_value(value)
+                                .map_err(|e| invalid(format!("invalid change: {e}")))
+                        })?;
+                    let hash = str_field(&params, "hash")
+                        .ok_or_else(|| invalid("showDiff requires a hash"))?;
+                    let root = crate::handlers::require_open_repo(&state, &root)?;
+                    crate::handlers::validate_repo_relative_path(&root, &change.path)?;
+                    windows::open_diff_window(&app, &commit_diff_request(&root, &change, &hash))?;
+                    Ok(DialogStep::Reply(Value::Null))
+                }
+                "submit" => {
+                    let items: Vec<RebaseTodoItem> = params
+                        .get("entries")
+                        .cloned()
+                        .map(serde_json::from_value)
+                        .transpose()
+                        .map_err(|e| invalid(format!("invalid rebase entries: {e}")))?
+                        .unwrap_or_default();
+                    if items.is_empty() {
+                        return Ok(DialogStep::KeepOpen);
+                    }
+                    let entries: Vec<RebaseEntry> =
+                        rebased_core::ops::rebase_editor::entries_from_todo_items(&items);
+                    let outcome = history::interactive_rebase(
+                        &state.executor,
+                        Path::new(&root),
+                        base.as_deref(),
+                        entries,
+                        &history::InteractiveRebaseOptions::default(),
+                    )
+                    .await?;
+                    if let Some(repo) = state.repos.get(&root) {
+                        let _ = repo.refresh().await;
+                    }
+                    if !matches!(outcome, engine::OperationOutcome::Success { .. }) {
+                        dialog::open_conflicts_if_any(&app, &state, &root).await?;
+                    }
+                    Ok(DialogStep::Resolve(outcome_json(&outcome)))
+                }
+                _ => Ok(DialogStep::KeepOpen),
             }
-            if !matches!(outcome, engine::OperationOutcome::Success { .. }) {
-                dialog::open_conflicts_if_any(&app, &state, &root).await?;
-            }
-            Ok(DialogStep::Resolve(outcome_json(&outcome)))
         })
     });
     let _ = show_dialog(
@@ -1125,6 +1541,29 @@ pub async fn open_interactive_rebase_dialog(
 }
 
 // ---------------------------------------------------------------- helpers
+
+/// Changes of the commits selected in a dialog (`commitChanges { root, hashes }`
+/// of `ops.interactiveRebase` and the Push dialog).
+pub async fn load_commit_changes(
+    exec: &rebased_core::exec::GitExecutor,
+    root: &str,
+    hashes: &[String],
+) -> Result<Vec<Change>, RpcError> {
+    if hashes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (changes, _, _) =
+        rebased_core::log::details::load_changes(exec, Path::new(root), hashes, |_| None).await?;
+    Ok(changes)
+}
+
+/// Diff request of one change of a commit (`showDiff { change, hash }`): the
+/// commit against its first parent.
+pub fn commit_diff_request(root: &str, change: &Change, hash: &str) -> DiffWindowRequest {
+    let mut request = DiffWindowRequest::diff(root, &change.path, &format!("{hash}^"), hash);
+    request.old_path = change.old_path.clone();
+    request
+}
 
 /// A plain non-interactive rebase (`RebaseBranchOptions` has no `Default`
 /// impl: every flag is explicit).
@@ -1184,8 +1623,7 @@ mod tests {
     }
 
     #[test]
-    fn change_keys_resolve_inside_a_view_state() {
-        use crate::handlers::split_change_key;
+    fn change_keys_resolve_inside_a_view_state() {        use crate::handlers::split_change_key;
         use rebased_types::ChangeStatus;
         let change = Change {
             root: "/r".into(),
@@ -1234,4 +1672,234 @@ mod tests {
         );
     }
 
+    /// `ops.interactiveRebase` / `commitChanges`: the dialog's commits
+    /// browser gets the real file list of the selected commits.
+    #[tokio::test]
+    async fn dialog_commit_changes_lists_the_commit_files() {
+        let dir = crate::handlers::test_support::init_repo("dialog-changes");
+        crate::handlers::test_support::write(&dir, "b.txt", "second\n");
+        crate::handlers::test_support::commit_all(&dir, "second");
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let hash = crate::handlers::test_support::git(&dir, &["rev-parse", "HEAD"])
+            .trim()
+            .to_string();
+        let state = test_state();
+
+        let changes = load_commit_changes(&state.executor, &root, &[hash.clone()])
+            .await
+            .unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].path, "b.txt");
+        assert_eq!(changes[0].root, root);
+
+        // No hashes → an empty list (never a serialization failure).
+        assert!(load_commit_changes(&state.executor, &root, &[])
+            .await
+            .unwrap()
+            .is_empty());
+
+        // `showDiff` opens the commit against its first parent.
+        let parent = format!("{hash}^");
+        let request = commit_diff_request(&root, &changes[0], &hash);
+        assert_eq!(request.mode, "diff");
+        assert_eq!(request.path, "b.txt");
+        assert_eq!(request.before.as_deref(), Some(parent.as_str()));
+        assert_eq!(request.after.as_deref(), Some(hash.as_str()));
+    }
+
+    fn change_at(root: &str, path: &str, status: rebased_types::ChangeStatus) -> Change {
+        Change {
+            root: root.to_string(),
+            path: path.to_string(),
+            old_path: None,
+            status,
+            index: None,
+            work_tree: None,
+            additions: None,
+            deletions: None,
+            binary: None,
+        }
+    }
+
+    /// File History actions carry no `path`: the commit's first changed file
+    /// is used instead of failing.
+    #[tokio::test]
+    async fn action_paths_fall_back_to_the_commit_changes() {
+        let dir = crate::handlers::test_support::init_repo("action-path");
+        crate::handlers::test_support::write(&dir, "only.txt", "content\n");
+        crate::handlers::test_support::commit_all(&dir, "only one file");
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let hash = crate::handlers::test_support::git(&dir, &["rev-parse", "HEAD"])
+            .trim()
+            .to_string();
+        let state = test_state();
+
+        let path = resolve_action_path(&state, &root, &json!({}), &[hash.clone()])
+            .await
+            .unwrap();
+        assert_eq!(path, "only.txt");
+        // An explicit path still wins.
+        assert_eq!(
+            resolve_action_path(&state, &root, &json!({ "path": "only.txt" }), &[hash.clone()])
+                .await
+                .unwrap(),
+            "only.txt"
+        );
+        // A traversal path is rejected even when it is explicit.
+        assert!(
+            resolve_action_path(&state, &root, &json!({ "path": "../x" }), &[hash]).await.is_err()
+        );
+    }
+
+    /// `revertSelected` / `applySelected` / `historyGet` restore worktree
+    /// content only: the index and unrelated local edits stay untouched.
+    #[tokio::test]
+    async fn restore_paths_only_touches_the_worktree() {
+        let dir = crate::handlers::test_support::init_repo("restore-paths");
+        crate::handlers::test_support::write(&dir, "a.txt", "second\n");
+        crate::handlers::test_support::write(&dir, "b.txt", "b\n");
+        crate::handlers::test_support::commit_all(&dir, "second");
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let log = crate::handlers::test_support::git(&dir, &["log", "--format=%H"]);
+        let mut lines = log.lines();
+        let head = lines.next().unwrap().to_string();
+        let parent = lines.next().unwrap().to_string();
+        let state = test_state();
+
+        // Revert selected changes: a.txt goes back to the parent revision.
+        restore_paths_from(&state.executor, &root, &parent, &["a.txt".to_string()])
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "hello\n"
+        );
+        // b.txt keeps the commit's content, nothing was staged.
+        assert_eq!(std::fs::read_to_string(dir.join("b.txt")).unwrap(), "b\n");
+        assert_eq!(
+            crate::handlers::test_support::git(&dir, &["diff", "--cached", "--name-only"]),
+            ""
+        );
+
+        // Cherry-Pick Selected Changes / Get: back to the commit revision.
+        restore_paths_from(&state.executor, &root, &head, &["a.txt".to_string()])
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "second\n"
+        );
+
+        // Paths outside the repository are rejected.
+        let error = restore_paths_from(&state.executor, &root, &head, &["../escape".to_string()])
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "invalid");
+        // So are revisions that look like options.
+        assert!(validate_revision_arg("-x").is_err());
+    }
+
+    #[tokio::test]
+    async fn first_changed_path_finds_the_range_file() {
+        let dir = crate::handlers::test_support::init_repo("first-changed");
+        crate::handlers::test_support::write(&dir, "c.txt", "c\n");
+        crate::handlers::test_support::commit_all(&dir, "add c");
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let state = test_state();
+        let path = first_changed_path(&state.executor, &root, "HEAD^", "HEAD")
+            .await
+            .unwrap();
+        assert_eq!(path.as_deref(), Some("c.txt"));
+        // An option-like revision is rejected before git runs.
+        assert!(first_changed_path(&state.executor, &root, "-x", "HEAD")
+            .await
+            .is_err());
+    }
+
+    /// `dropSelected` uses the in-memory commit editor: the commit loses the
+    /// selected file while unrelated local edits survive.
+    #[tokio::test]
+    async fn drop_selected_changes_keeps_unrelated_local_edits() {
+        let dir = crate::handlers::test_support::init_repo("drop-selected");
+        crate::handlers::test_support::write(&dir, "b.txt", "b\n");
+        crate::handlers::test_support::commit_all(&dir, "add b");
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let hash = crate::handlers::test_support::git(&dir, &["rev-parse", "HEAD"])
+            .trim()
+            .to_string();
+        // An unrelated local edit must not be rolled back.
+        crate::handlers::test_support::write(&dir, "a.txt", "local edit\n");
+        let state = test_state();
+        let change = change_at(&root, "b.txt", rebased_types::ChangeStatus::Added);
+
+        let value = drop_selected_changes(&state, &root, &hash, &[change])
+            .await
+            .unwrap();
+        assert_eq!(value["workingTree"], true);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "local edit\n"
+        );
+        assert!(!dir.join("b.txt").exists());
+        // The in-memory edit rewrites the commit without that file (the
+        // commit itself stays, now empty) — `commit.rollback` never ran.
+        assert_eq!(
+            crate::handlers::test_support::git(&dir, &["show", "--name-only", "--format=", "HEAD"])
+                .trim(),
+            ""
+        );
+        assert_eq!(
+            crate::handlers::test_support::git(&dir, &["log", "--format=%s"]).trim(),
+            "add b\ninitial"
+        );
+    }
+
+    /// `extractSelected` splits the selected file into its own commit.
+    #[tokio::test]
+    async fn extract_selected_changes_creates_a_separate_commit() {
+        let dir = crate::handlers::test_support::init_repo("extract-selected");
+        crate::handlers::test_support::write(&dir, "a.txt", "second\n");
+        crate::handlers::test_support::write(&dir, "b.txt", "b\n");
+        crate::handlers::test_support::commit_all(&dir, "second");
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let hash = crate::handlers::test_support::git(&dir, &["rev-parse", "HEAD"])
+            .trim()
+            .to_string();
+        let state = test_state();
+        let changes = load_commit_changes(&state.executor, &root, &[hash.clone()])
+            .await
+            .unwrap();
+        let only_b: Vec<Change> = changes
+            .into_iter()
+            .filter(|change| change.path == "b.txt")
+            .collect();
+        assert_eq!(only_b.len(), 1);
+
+        extract_selected_changes(&state, &root, &hash, &only_b, "extracted b")
+            .await
+            .unwrap();
+        assert_eq!(
+            crate::handlers::test_support::git(&dir, &["log", "--format=%s"]).trim(),
+            "extracted b\nsecond\ninitial"
+        );
+        assert_eq!(
+            crate::handlers::test_support::git(&dir, &["show", "--name-only", "--format=", "HEAD"])
+                .trim(),
+            "b.txt"
+        );
+        assert_eq!(
+            crate::handlers::test_support::git(
+                &dir,
+                &["show", "--name-only", "--format=", "HEAD~1"]
+            )
+            .trim(),
+            "a.txt"
+        );
+        // The working tree is unchanged.
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "second\n"
+        );
+        assert_eq!(std::fs::read_to_string(dir.join("b.txt")).unwrap(), "b\n");
+    }
 }

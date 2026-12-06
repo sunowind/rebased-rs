@@ -5,7 +5,7 @@ use serde_json::Value;
 use tauri::AppHandle;
 
 use crate::errors::{invalid, parse_params, to_json, unknown_method};
-use crate::handlers::{normalize_revision, require_root};
+use crate::handlers::{checked_repo_path, normalize_revision, require_root};
 use crate::rpc::RpcError;
 use crate::windows::{self, DiffWindowRequest};
 use crate::AppState;
@@ -23,10 +23,11 @@ pub async fn dispatch(
             if p.path.trim().is_empty() {
                 return Err(invalid("diff.getDiff requires a path"));
             }
+            let (root, _) = checked_repo_path(state, &p.repo_root, &p.path)?;
             let result = state
                 .log
                 .get_diff(
-                    &p.repo_root,
+                    &root,
                     &p.path,
                     &normalize_revision(&p.before),
                     &normalize_revision(&p.after),
@@ -37,8 +38,9 @@ pub async fn dispatch(
         }
         "open" => {
             let p: GetDiffParams = parse_params(params, "diff.open")?;
+            let (root, _) = checked_repo_path(state, &p.repo_root, &p.path)?;
             let mut request = DiffWindowRequest::diff(
-                &p.repo_root,
+                &root,
                 &p.path,
                 &normalize_revision(&p.before),
                 &normalize_revision(&p.after),
@@ -52,6 +54,7 @@ pub async fn dispatch(
             // active one, windows keyed by the same parameters.
             let p: OpenAtParams = parse_params(params, "diff.openAt")?;
             let repo_root = require_root(state, p.root)?;
+            let (repo_root, _) = checked_repo_path(state, &repo_root, &p.path)?;
             let before = normalize_revision(p.before.as_deref().unwrap_or("HEAD"));
             let after = normalize_revision(p.after.as_deref().unwrap_or("WORKTREE"));
             windows::open_diff_window(

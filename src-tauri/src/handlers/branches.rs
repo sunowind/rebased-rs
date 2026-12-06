@@ -162,10 +162,16 @@ fn parse_address(params: &Value) -> Result<RefAddress, RpcError> {
 }
 
 fn full_ref_name(address: &RefAddress) -> String {
-    match address.ref_type {
-        BranchRefKind::Tag => format!("refs/tags/{}", address.name),
-        BranchRefKind::Remote => format!("refs/remotes/{}", address.name),
-        BranchRefKind::Local => format!("refs/heads/{}", address.name),
+    full_ref_name_of(&address.name, address.ref_type)
+}
+
+/// Full git ref name of a ref: a tag is `refs/tags/…`, a remote branch is
+/// `refs/remotes/…` (never `refs/heads/…`), a local branch is `refs/heads/…`.
+pub(crate) fn full_ref_name_of(name: &str, kind: BranchRefKind) -> String {
+    match kind {
+        BranchRefKind::Tag => format!("refs/tags/{name}"),
+        BranchRefKind::Remote => format!("refs/remotes/{name}"),
+        BranchRefKind::Local => format!("refs/heads/{name}"),
     }
 }
 
@@ -203,11 +209,28 @@ async fn fetch(app: &AppHandle, state: &AppState) -> Result<Value, RpcError> {
 async fn run_top(app: &AppHandle, state: &AppState, params: &Value) -> Result<Value, RpcError> {
     let action = str_field(params, "action")
         .ok_or_else(|| invalid("branches.runTop requires an action"))?;
+    // The shell passes the repository of the popup; the active repository is
+    // only the fallback (multi-repository workbenches).
     let root = crate::handlers::require_root(state, str_field(params, "root"))?;
+    let root = crate::handlers::require_open_repo(state, &root)?;
     let action_id = action.rsplit('.').next().unwrap_or(action.as_str());
     if action.starts_with("ideagittool.branch.") || action.starts_with("ideagittool.tag.") {
         // runTop only carries the global commands; ref actions go to runRef.
         return Err(invalid(format!("{action} is a ref action, use runRef")));
+    }
+    // Worktree commands keep their `worktree.` namespace; a bare `open` /
+    // `create` (prefix stripped by a caller) is routed the same way.
+    match worktree_command(&action) {
+        Some(true) => return open_worktree_path(state, &root, params).await,
+        Some(false) => {
+            let from = str_field(params, "branch")
+                .or_else(|| str_field(params, "name"))
+                .or_else(|| str_field(params, "ref"));
+            open_new_worktree_dialog(app, state, &root, from.as_deref().unwrap_or("")).await?;
+            let _ = emit_state(app, state).await;
+            return Ok(Value::Null);
+        }
+        None => {}
     }
     match action_id {
         "updateProject" => {
@@ -290,17 +313,9 @@ async fn run_top(app: &AppHandle, state: &AppState, params: &Value) -> Result<Va
             open_new_branch_dialog(app, state, &root, "", None).await?;
             Ok(Value::Null)
         }
-        other @ ("checkoutTagOrRevision" | "newWorktree") => {
-            Err(crate::errors::unsupported(format!(
-                "branches.runTop {other}: the dialog flow is not wired yet"
-            )))
-        }
-        "openWorktree" => {
-            let path = str_field(params, "path")
-                .ok_or_else(|| invalid("worktree.open requires a path"))?;
-            crate::handlers::open_external(&path)?;
-            Ok(Value::Null)
-        }
+        other @ "checkoutTagOrRevision" => Err(crate::errors::unsupported(format!(
+            "branches.runTop {other}: the dialog flow is not wired yet"
+        ))),
         other => Err(invalid(format!("unknown top action {other:?}"))),
     }
 }
@@ -396,6 +411,194 @@ pub async fn open_new_branch_dialog(
     Ok(outcome.and_then(|v| str_field(&v, "name")))
 }
 
+// ---------------------------------------------------------------- worktrees
+
+/// Worktree commands of `runTop` / `runRef` (`Some(true)` = open,
+/// `Some(false)` = create). The `worktree.` prefix is never dropped blindly:
+/// bare `open` / `create` are still routed explicitly so no other command is
+/// swallowed.
+pub(crate) fn worktree_command(action: &str) -> Option<bool> {
+    match action {
+        "worktree.open" | "open" | "openWorktree" => Some(true),
+        "worktree.create" | "create" | "newWorktree" => Some(false),
+        _ => None,
+    }
+}
+
+/// `worktree.open`: opens a directory reported by `git worktree list` (a
+/// branch checked out elsewhere), never an arbitrary path.
+pub async fn open_worktree_path(
+    state: &AppState,
+    root: &str,
+    params: &Value,
+) -> Result<Value, RpcError> {
+    let requested = str_field(params, "path");
+    let branch = str_field(params, "branch").or_else(|| str_field(params, "name"));
+    let worktrees =
+        rebased_core::ops::worktrees::list_worktrees(&state.executor, std::path::Path::new(root))
+            .await;
+    let found = match (&requested, &branch) {
+        (Some(path), _) => worktrees
+            .iter()
+            .find(|w| rebased_core::ops::worktrees::same_path(&w.path, path)),
+        (None, Some(branch)) => worktrees
+            .iter()
+            .find(|w| w.branch.as_deref() == Some(branch.as_str())),
+        (None, None) => None,
+    }
+    .ok_or_else(|| {
+        crate::errors::not_found(match (&requested, &branch) {
+            (Some(path), _) => format!("no worktree at {path}"),
+            (None, Some(branch)) => {
+                format!("branch {branch} is not checked out in another worktree")
+            }
+            (None, None) => "worktree.open requires a path or a branch".to_string(),
+        })
+    })?;
+    crate::handlers::open_trusted_path(&found.path)?;
+    Ok(Value::Null)
+}
+
+/// Native folder picker of the New Worktree dialog (`browse`).
+async fn pick_folder(app: &AppHandle, current: Option<String>) -> Result<Value, RpcError> {
+    let dialog_app = app.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        use tauri_plugin_dialog::DialogExt;
+        let dialog = dialog_app.dialog().file();
+        let dialog = match current {
+            Some(directory) => dialog.set_directory(directory),
+            None => dialog,
+        };
+        dialog.blocking_pick_folder()
+    })
+    .await
+    .map_err(|e| RpcError::new("unknown", format!("folder picker task failed: {e}")))?;
+    let Some(folder) = picked else {
+        return Ok(Value::Null);
+    };
+    let path = folder
+        .into_path()
+        .map_err(|e| invalid(format!("chosen folder is not accessible: {e}")))?;
+    Ok(Value::String(path.to_string_lossy().into_owned()))
+}
+
+/// Failure message of a non-successful worktree creation.
+fn outcome_error(outcome: &engine::OperationOutcome) -> RpcError {
+    let value = crate::handlers::ops::outcome_json(outcome);
+    let message = value["message"]
+        .as_str()
+        .or_else(|| value["output"].as_str())
+        .unwrap_or("the worktree could not be created")
+        .to_string();
+    invalid(message)
+}
+
+/// `ops.newWorktree` dialog (`web/src/dialog/dialogs/ops/worktree.tsx`):
+/// source branch, optional new branch, project name and location.
+pub async fn open_new_worktree_dialog(
+    app: &AppHandle,
+    state: &AppState,
+    root: &str,
+    from: &str,
+) -> Result<Option<String>, RpcError> {
+    let repo = state
+        .repos
+        .get(root)
+        .ok_or_else(|| crate::errors::not_found(format!("repository is not open: {root}")))?;
+    let info = repo.info();
+    let (refs, tags): (Vec<Value>, Vec<String>) =
+        repo.refs()
+            .iter()
+            .fold((Vec::new(), Vec::new()), |(mut refs, mut tags), r| {
+                match r.ref_type {
+                    rebased_types::RefType::Local => {
+                        refs.push(json!({ "name": r.name, "type": "local" }))
+                    }
+                    rebased_types::RefType::Remote => {
+                        refs.push(json!({ "name": r.name, "type": "remote" }))
+                    }
+                    rebased_types::RefType::Tag => tags.push(r.name.clone()),
+                    _ => {}
+                }
+                (refs, tags)
+            });
+    let parent = std::path::Path::new(root)
+        .parent()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let props = json!({
+        "repos": [{
+            "root": root,
+            "name": repo.name(),
+            "current": info.branch,
+            "refs": refs,
+            "tags": tags,
+        }],
+        "root": root,
+        "ref": from,
+        "parent": parent,
+    });
+    let app_handle = app.clone();
+    let root_owned = root.to_string();
+    let methods: DialogMethods = Arc::new(move |_id, method, payload| {
+        let app = app_handle.clone();
+        let root = root_owned.clone();
+        Box::pin(async move {
+            match method.as_str() {
+                "browse" => {
+                    let current = str_field(&payload, "current");
+                    Ok(DialogStep::Reply(pick_folder(&app, current).await?))
+                }
+                "submit" => {
+                    let state = app.state::<AppState>();
+                    let repo_root = str_field(&payload, "root").unwrap_or(root);
+                    let repo_root = crate::handlers::require_open_repo(&state, &repo_root)?;
+                    let reference = str_field(&payload, "ref")
+                        .ok_or_else(|| invalid("Select a branch to check out"))?;
+                    let name = str_field(&payload, "name")
+                        .ok_or_else(|| invalid("Specify a project name"))?;
+                    let parent = match str_field(&payload, "parent") {
+                        Some(parent) => parent,
+                        None => std::path::Path::new(&repo_root)
+                            .parent()
+                            .map(|p| p.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                    };
+                    if parent.trim().is_empty() {
+                        return Err(invalid("Select a location for the worktree"));
+                    }
+                    let path = std::path::Path::new(&parent).join(&name);
+                    let request = rebased_core::ops::worktrees::CreateWorktreeRequest {
+                        path: path.to_string_lossy().into_owned(),
+                        reference,
+                        new_branch: str_field(&payload, "newBranch"),
+                        force: false,
+                    };
+                    let outcome = rebased_core::ops::worktrees::create_worktree(
+                        &state.executor,
+                        std::path::Path::new(&repo_root),
+                        &request,
+                        &engine::RunOptions::default(),
+                    )
+                    .await?;
+                    if !matches!(outcome, engine::OperationOutcome::Success { .. }) {
+                        return Err(outcome_error(&outcome));
+                    }
+                    if let Some(repo) = state.repos.get(&repo_root) {
+                        let _ = repo.refresh().await;
+                    }
+                    // "Create & Open Worktree".
+                    crate::handlers::open_trusted_path(&request.path)?;
+                    Ok(DialogStep::Resolve(json!({ "path": request.path })))
+                }
+                _ => Ok(DialogStep::KeepOpen),
+            }
+        })
+    });
+    let outcome = show_dialog(app, &state.dialogs, "ops.newWorktree", props, Some(methods)).await?;
+    Ok(outcome.and_then(|value| str_field(&value, "path")))
+}
+
 async fn run_ref(app: &AppHandle, state: &AppState, params: &Value) -> Result<Value, RpcError> {
     let address = parse_address(params)?;
     let action = str_field(params, "action")
@@ -465,6 +668,42 @@ mod tests {
             ref_type: BranchRefKind::Tag,
         };
         assert_eq!(full_ref_name(&tag), "refs/tags/v1.0");
+        // The favorite toggle of the log menus uses the same mapping: a
+        // remote branch is never pinned as `refs/heads/…`.
+        assert_eq!(
+            full_ref_name_of("origin/main", BranchRefKind::Remote),
+            "refs/remotes/origin/main"
+        );
+        assert_eq!(
+            full_ref_name_of("v1.0", BranchRefKind::Tag),
+            "refs/tags/v1.0"
+        );
+        assert_eq!(
+            full_ref_name_of("feature", BranchRefKind::Local),
+            "refs/heads/feature"
+        );
+    }
+
+    /// Worktree commands keep their namespace; unrelated branch commands are
+    /// not swallowed by a stitched `open` / `create` suffix.
+    #[test]
+    fn worktree_commands_keep_their_prefix() {
+        assert_eq!(worktree_command("worktree.open"), Some(true));
+        assert_eq!(worktree_command("open"), Some(true));
+        assert_eq!(worktree_command("openWorktree"), Some(true));
+        assert_eq!(worktree_command("worktree.create"), Some(false));
+        assert_eq!(worktree_command("create"), Some(false));
+        assert_eq!(worktree_command("newWorktree"), Some(false));
+        for action in [
+            "checkout",
+            "compare",
+            "showDiffWithWorkingTree",
+            "ideagittool.branch.checkout",
+            "ideagittool.createBranch",
+            "reopen",
+        ] {
+            assert_eq!(worktree_command(action), None, "action {action}");
+        }
     }
 
     #[test]

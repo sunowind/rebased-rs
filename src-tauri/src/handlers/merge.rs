@@ -12,9 +12,12 @@ use rebased_types::{MergeFinish, MergeSettings};
 use serde_json::Value;
 use tauri::AppHandle;
 
+use rebased_core::exec::ExecOptions;
+
 use crate::errors::{invalid, parse_value, str_field, to_json, unknown_method};
+use crate::events;
 use crate::rpc::RpcError;
-use crate::windows::{self, DiffWindowRequest};
+use crate::windows::{self, DiffWindowRequest, MergeWindowEntry, MAIN_WINDOW};
 use crate::AppState;
 
 /// Dispatches `merge:<winId>`.
@@ -40,20 +43,21 @@ pub async fn dispatch(
         "progress" => {
             let finish: MergeFinish = parse_value(params, "merge.progress")?;
             if finish.result != MergeResult::Cancel || finish.content_modified {
-                state
-                    .conflicts
-                    .save_file_progress(&entry.session_id, &entry.file_path, finish)
-                    .await?;
+                let followup =
+                    after_merge_event(state, &entry, finish, MergeEvent::Progress).await?;
+                emit_rows(app, &followup);
             }
             Ok(Value::Null)
         }
         // Handshake step 3+4: persist, then destroy the window.
         "flushAndClose" => {
             let finish: MergeFinish = parse_value(params, "merge.flushAndClose")?;
-            state
-                .conflicts
-                .save_file_progress(&entry.session_id, &entry.file_path, finish)
-                .await?;
+            let followup = after_merge_event(state, &entry, finish, MergeEvent::Finish).await?;
+            emit_rows(app, &followup);
+            if followup.session_ended {
+                // The staged file changed the Commit tool window.
+                let _ = crate::handlers::commit::broadcast_state(app, state).await;
+            }
             windows::destroy_merge_window(app, state, win_id);
             Ok(Value::Null)
         }
@@ -79,6 +83,115 @@ pub async fn dispatch(
             "merge.compareClipboard: comparing the selection with the clipboard needs a text diff window",
         )),
         other => Err(unknown_method(&format!("merge:{win_id}"), other)),
+    }
+}
+
+// ---------------------------------------------------------------- follow-up
+
+/// Which merge-window call produced an event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MergeEvent {
+    /// `progress`: a debounced checkpoint, the window stays open.
+    Progress,
+    /// `flushAndClose`: the window is about to be destroyed.
+    Finish,
+}
+
+/// What the host still has to do after a merge event (Tauri-free so the
+/// follow-up can be unit-tested).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MergeFollowup {
+    /// `(dialogId, rows payload)` of a `commit.conflicts` dialog that must
+    /// receive a fresh `rows` event.
+    pub rows: Option<(String, Value)>,
+    /// A standalone `commit.mergeConflict` session was staged and ended.
+    pub session_ended: bool,
+}
+
+/// Applies one checkpoint / finish of a merge window and runs the follow-up
+/// of the owning Conflicts dialog or single-file session:
+///
+/// - the progress is persisted through `ConflictsService::save_file_progress`;
+/// - a standalone `commit.mergeConflict` window stages its file (unless the
+///   result was `CANCEL`) and ends its session, so nothing leaks;
+/// - a window opened from the Conflicts dialog produces the refreshed `rows`
+///   payload for `dialog:<dialogId>` (resolved state / `Accept and Finish`).
+pub async fn after_merge_event(
+    state: &AppState,
+    entry: &MergeWindowEntry,
+    finish: MergeFinish,
+    event: MergeEvent,
+) -> Result<MergeFollowup, RpcError> {
+    let cancelled = finish.result == MergeResult::Cancel;
+    state
+        .conflicts
+        .save_file_progress(&entry.session_id, &entry.file_path, finish)
+        .await?;
+
+    let mut session_ended = false;
+    if entry.standalone_single_file && event == MergeEvent::Finish {
+        if !cancelled {
+            stage_conflicted_file(state, &entry.root, &entry.file_path).await?;
+        }
+        state.conflicts.end_session(&entry.session_id);
+        session_ended = true;
+    }
+
+    let rows = match &entry.conflicts_dialog_id {
+        Some(dialog_id) => {
+            let snapshot = state.conflicts.session_snapshot(&entry.session_id).await?;
+            Some((
+                dialog_id.clone(),
+                crate::handlers::dialog::snapshot_payload(state, &snapshot),
+            ))
+        }
+        None => None,
+    };
+    Ok(MergeFollowup {
+        rows,
+        session_ended,
+    })
+}
+
+/// `git add -- <path>` of one merged file (the checked path is repository
+/// relative and validated).
+pub async fn stage_conflicted_file(
+    state: &AppState,
+    root: &str,
+    rel_path: &str,
+) -> Result<(), RpcError> {
+    crate::handlers::validate_repo_relative_path(root, rel_path)?;
+    let out = state
+        .executor
+        .run_with(
+            Some(std::path::Path::new(root)),
+            &["add", "--", rel_path],
+            ExecOptions {
+                quiet: true,
+                allow_failure: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+    if out.exit_code != 0 {
+        return Err(invalid(format!(
+            "git add -- {rel_path} failed: {}",
+            out.stderr
+        )));
+    }
+    Ok(())
+}
+
+/// Emits the refreshed `rows` payload to the owning Conflicts dialog.
+fn emit_rows(app: &AppHandle, followup: &MergeFollowup) {
+    if let Some((dialog_id, payload)) = &followup.rows {
+        events::emit_to_window(
+            app,
+            MAIN_WINDOW,
+            &format!("dialog:{dialog_id}"),
+            "rows",
+            payload.clone(),
+        );
     }
 }
 
@@ -112,7 +225,36 @@ pub fn compare_revisions(mode: &str, reversed: bool) -> Result<(String, String),
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::handlers::test_support;
+    use crate::test_state;
     use serde_json::json;
+
+    fn finish(result: &str) -> MergeFinish {
+        serde_json::from_value(json!({
+            "result": result,
+            "lines": [],
+            "states": [],
+            "contentModified": false,
+        }))
+        .unwrap()
+    }
+
+    fn entry(
+        session_id: &str,
+        root: &str,
+        path: &str,
+        dialog: Option<&str>,
+        standalone: bool,
+    ) -> MergeWindowEntry {
+        MergeWindowEntry {
+            session_id: session_id.to_string(),
+            root: root.to_string(),
+            file_path: path.to_string(),
+            conflicts_dialog_id: dialog.map(str::to_string),
+            standalone_single_file: standalone,
+            state: windows::MergeWindowState::new(),
+        }
+    }
 
     #[test]
     fn compare_modes_map_onto_the_conflict_stages() {
@@ -152,5 +294,173 @@ mod tests {
         assert_eq!(finish.result, MergeResult::Resolved);
         assert_eq!(finish.lines.len(), 2);
         assert!(finish.content_modified);
+    }
+
+    /// A `MergeFinish` whose result lines and states mark every change as
+    /// accepted on both sides (the merge window's "apply both" state).
+    async fn resolved_finish(state: &crate::AppState, session_id: &str, path: &str) -> MergeFinish {
+        let init = state.conflicts.open_file_merge(session_id, path).await.unwrap();
+        let progress = init.progress.expect("iterative merge progress");
+        let states = progress
+            .states
+            .into_iter()
+            .map(|mut state| {
+                state.resolved_left = true;
+                state.resolved_right = true;
+                state
+            })
+            .collect();
+        MergeFinish {
+            result: MergeResult::Resolved,
+            lines: progress.lines,
+            states,
+            content_modified: false,
+        }
+    }
+
+    /// A merge window opened from the Conflicts dialog refreshes its `rows`
+    /// payload after every checkpoint, so the resolved state and the
+    /// `Accept and Finish` button follow the merge window.
+    #[tokio::test]
+    async fn dialog_windows_refresh_the_conflicts_rows() {
+        let dir = test_support::init_conflicted_repo("merge-rows");
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let state = test_state();
+        crate::handlers::app::open_repo(&state, &root).await.unwrap();
+        let repo = state.repos.get(&root).unwrap();
+        let session = state.conflicts.start_session(&repo, None).await.unwrap();
+        let entry = entry(&session.session_id, &root, "a.txt", Some("dlg-42"), false);
+
+        // A checkpoint (progress) neither ends the session nor stages it.
+        let progress = after_merge_event(
+            &state,
+            &entry,
+            resolved_finish(&state, &session.session_id, "a.txt").await,
+            MergeEvent::Progress,
+        )
+        .await
+        .unwrap();
+        assert!(!progress.session_ended);
+        assert!(state
+            .conflicts
+            .session_snapshot(&session.session_id)
+            .await
+            .is_ok());
+
+        let (dialog_id, payload) = progress.rows.expect("rows payload for the dialog");
+        assert_eq!(dialog_id, "dlg-42");
+        assert_eq!(payload["rows"][0]["path"], "a.txt");
+        assert_eq!(payload["rows"][0]["resolved"], true);
+        assert_eq!(payload["canFinish"], true);
+
+        // The finish event keeps the same session for the dialog flow and
+        // also produces the refreshed rows.
+        let finished = after_merge_event(
+            &state,
+            &entry,
+            resolved_finish(&state, &session.session_id, "a.txt").await,
+            MergeEvent::Finish,
+        )
+        .await
+        .unwrap();
+        assert!(!finished.session_ended);
+        assert!(finished.rows.is_some());
+        assert!(state
+            .conflicts
+            .session_snapshot(&session.session_id)
+            .await
+            .is_ok());
+    }
+
+    /// A `commit.mergeConflict` window stages its file, ends its own session
+    /// and reports no dialog rows.
+    #[tokio::test]
+    async fn standalone_windows_stage_the_file_and_end_the_session() {
+        let dir = test_support::init_conflicted_repo("merge-single");
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let state = test_state();
+        crate::handlers::app::open_repo(&state, &root).await.unwrap();
+        let repo = state.repos.get(&root).unwrap();
+        let session = state.conflicts.start_session(&repo, None).await.unwrap();
+        let entry = entry(&session.session_id, &root, "a.txt", None, true);
+
+        let followup = after_merge_event(
+            &state,
+            &entry,
+            finish("LEFT"),
+            MergeEvent::Finish,
+        )
+        .await
+        .unwrap();
+        assert!(followup.session_ended);
+        assert!(followup.rows.is_none());
+        // The session is gone and the file is staged (no unmerged path left).
+        assert!(state
+            .conflicts
+            .session_snapshot(&session.session_id)
+            .await
+            .is_err());
+        let status = test_support::git(&dir, &["status", "--porcelain"]);
+        assert!(!status.contains("UU"), "{status}");
+        assert!(
+            status.lines().any(|line| line == "M  a.txt"),
+            "the resolved file is staged: {status}"
+        );
+    }
+
+    /// Cancelling a standalone window ends the session without staging.
+    #[tokio::test]
+    async fn standalone_cancel_only_ends_the_session() {
+        let dir = test_support::init_conflicted_repo("merge-cancel");
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let state = test_state();
+        crate::handlers::app::open_repo(&state, &root).await.unwrap();
+        let repo = state.repos.get(&root).unwrap();
+        let session = state.conflicts.start_session(&repo, None).await.unwrap();
+        let entry = entry(&session.session_id, &root, "a.txt", None, true);
+        let followup = after_merge_event(
+            &state,
+            &entry,
+            finish("CANCEL"),
+            MergeEvent::Finish,
+        )
+        .await
+        .unwrap();
+        assert!(followup.session_ended);
+        assert!(state
+            .conflicts
+            .session_snapshot(&session.session_id)
+            .await
+            .is_err());
+        let status = test_support::git(&dir, &["status", "--porcelain"]);
+        assert!(status.contains("UU a.txt"), "{status}");
+    }
+
+    /// Destroying a standalone window recycles its Conflicts session.
+    #[tokio::test]
+    async fn destroyed_standalone_window_drops_its_session() {
+        let dir = test_support::init_conflicted_repo("merge-destroyed");
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let state = test_state();
+        crate::handlers::app::open_repo(&state, &root).await.unwrap();
+        let repo = state.repos.get(&root).unwrap();
+        let session = state.conflicts.start_session(&repo, None).await.unwrap();
+        let win_id = windows::merge_window_id(&session.session_id, "a.txt");
+        state.merge_windows.lock().unwrap().insert(
+            &win_id,
+            &session.session_id,
+            &root,
+            "a.txt",
+            None,
+            true,
+        );
+        let removed = windows::on_merge_window_destroyed(&state, &win_id).expect("entry");
+        assert!(removed.standalone_single_file);
+        assert!(state.merge_windows.lock().unwrap().is_empty());
+        assert!(state
+            .conflicts
+            .session_snapshot(&session.session_id)
+            .await
+            .is_err());
     }
 }

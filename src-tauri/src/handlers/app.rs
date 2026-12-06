@@ -35,6 +35,12 @@ pub async fn dispatch(
             broadcast_repos(app, state);
             Ok(Value::Null)
         }
+        "setActiveRepo" => {
+            let p: SetActiveRepoParams = parse_params(params, "app.setActiveRepo")?;
+            let root = set_active_repo(state, &p.root)?;
+            broadcast_repos(app, state);
+            Ok(json!({ "root": root }))
+        }
         "pickAndOpenRepo" => {
             let picked = pick_and_open_repo(app, state).await?;
             if !picked.is_null() {
@@ -109,6 +115,22 @@ pub async fn open_repo(state: &AppState, path: &str) -> Result<Value, RpcError> 
     state.store.add_open_repo(&root)?;
     state.set_active_root(Some(root));
     Ok(summary)
+}
+
+/// `app.setActiveRepo { root }`: makes an already opened repository the
+/// active one (multi-repository workbenches). Any other path is rejected.
+pub fn set_active_repo(state: &AppState, root: &str) -> Result<String, RpcError> {
+    let root = root.trim();
+    if root.is_empty() {
+        return Err(invalid("app.setActiveRepo requires a non-empty root"));
+    }
+    let repo = state
+        .repos
+        .get(root)
+        .ok_or_else(|| invalid(format!("repository is not open: {root}")))?;
+    let root = repo.root().to_string_lossy().into_owned();
+    state.set_active_root(Some(root.clone()));
+    Ok(root)
 }
 
 /// Closes the repository: stops its watcher, removes it from the store and
@@ -242,6 +264,13 @@ struct CloseRepoParams {
     root: String,
 }
 
+/// `app.setActiveRepo { root }`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetActiveRepoParams {
+    root: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -270,6 +299,29 @@ mod tests {
         let mut merged = current.clone();
         apply_settings_patch(&mut merged, &json!({ "gitPath": null }));
         assert_eq!(merged["gitPath"], Value::Null);
+    }
+
+    /// `app.setActiveRepo` switches the active repository without touching
+    /// the others, and rejects paths that are not open.
+    #[tokio::test]
+    async fn set_active_repo_requires_an_open_repository() {
+        let state = crate::test_state();
+        assert!(state.active_root().is_none());
+        let error = set_active_repo(&state, "/tmp/not-open").unwrap_err();
+        assert_eq!(error.code, "invalid");
+
+        let first = crate::handlers::test_support::init_repo("active-first");
+        let second = crate::handlers::test_support::init_repo("active-second");
+        let first_root = first.canonicalize().unwrap().to_string_lossy().into_owned();
+        let second_root = second.canonicalize().unwrap().to_string_lossy().into_owned();
+        open_repo(&state, &first_root).await.unwrap();
+        open_repo(&state, &second_root).await.unwrap();
+        assert_eq!(state.active_root().as_deref(), Some(second_root.as_str()));
+
+        assert_eq!(set_active_repo(&state, &first_root).unwrap(), first_root);
+        assert_eq!(state.active_root().as_deref(), Some(first_root.as_str()));
+        // Both repositories stay open.
+        assert_eq!(state.repos.repositories().len(), 2);
     }
 
     #[test]

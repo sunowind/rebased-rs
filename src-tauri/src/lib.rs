@@ -368,15 +368,14 @@ fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
         }
         tauri::WindowEvent::Destroyed => {
             let label = window.label().to_string();
-            if let Some(win_id) = windows::merge_win_id_of_label(&label) {
-                let app = window.app_handle();
-                let state = app.state::<AppState>();
-                state
-                    .merge_windows
-                    .lock()
-                    .expect("merge windows")
-                    .remove(win_id);
-            }
+            let Some(win_id) = windows::merge_win_id_of_label(&label) else {
+                return;
+            };
+            let app = window.app_handle();
+            let state = app.state::<AppState>();
+            // Forget the window; a standalone `commit.mergeConflict` window
+            // also drops its own Conflicts session so none can leak.
+            windows::on_merge_window_destroyed(&state, win_id);
         }
         _ => {}
     }

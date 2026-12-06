@@ -43,6 +43,21 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
     format!("{stdout}{stderr}")
 }
 
+/// Runs `git` in `dir` and returns stdout+stderr, without asserting the exit
+/// status (for commands that are expected to fail, e.g. a conflicting merge).
+pub fn git_may_fail(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap_or_else(|e| panic!("cannot run git {args:?}: {e}"));
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
 /// Creates a repository with `user.name` / `user.email` configured and one
 /// initial commit containing `a.txt`.
 pub fn init_repo(tag: &str) -> PathBuf {
@@ -77,4 +92,18 @@ pub fn assert_clean(dir: &Path) {
         !status.lines().any(|l| l.starts_with("UU") || l.starts_with("AA")),
         "unexpected conflicts:\n{status}"
     );
+}
+
+/// A repository stopped on a text conflict in `a.txt` (`main` vs `feature`).
+pub fn init_conflicted_repo(tag: &str) -> PathBuf {
+    let dir = init_repo(tag);
+    git(&dir, &["checkout", "-q", "-b", "feature"]);
+    write(&dir, "a.txt", "feature side\n");
+    commit_all(&dir, "feature change");
+    git(&dir, &["checkout", "-q", "main"]);
+    write(&dir, "a.txt", "main side\n");
+    commit_all(&dir, "main change");
+    let out = git_may_fail(&dir, &["merge", "feature"]);
+    assert!(out.contains("CONFLICT"), "merge did not conflict:\n{out}");
+    dir
 }

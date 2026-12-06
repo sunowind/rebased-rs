@@ -83,6 +83,12 @@ pub struct MergeWindowEntry {
     pub root: String,
     /// Repository-relative path of the merged file.
     pub file_path: String,
+    /// The `commit.conflicts` dialog this window was opened from, when any:
+    /// its `rows` event is refreshed after every saved checkpoint.
+    pub conflicts_dialog_id: Option<String>,
+    /// The window was opened from `commit.mergeConflict` (one file, no
+    /// Conflicts dialog behind it), so finishing it ends its own session.
+    pub standalone_single_file: bool,
     pub state: MergeWindowState,
 }
 
@@ -104,6 +110,8 @@ impl MergeWindowRegistry {
         session_id: &str,
         root: &str,
         file_path: &str,
+        conflicts_dialog_id: Option<&str>,
+        standalone_single_file: bool,
     ) -> bool {
         let state = self
             .entries
@@ -117,6 +125,8 @@ impl MergeWindowRegistry {
                 session_id: session_id.to_string(),
                 root: root.to_string(),
                 file_path: file_path.to_string(),
+                conflicts_dialog_id: conflicts_dialog_id.map(str::to_string),
+                standalone_single_file,
                 state: MergeWindowState { destroying: false, ..state },
             },
         );
@@ -314,18 +324,29 @@ pub fn merge_window_id(session_id: &str, file_path: &str) -> String {
 /// Opens (or focuses) the standalone merge window of one conflicted file.
 /// The `ConflictsService` session and the file path are recorded in the
 /// registry so `merge:<winId>` can resolve `getInit` / `flushAndClose`.
+/// `conflicts_dialog_id` links the window to the dialog it was opened from;
+/// `standalone_single_file` marks a `commit.mergeConflict` window.
 pub fn open_merge_window(
     app: &AppHandle,
     state: &crate::AppState,
     conflicts_session_id: &str,
     root: &str,
     file_path: &str,
+    conflicts_dialog_id: Option<&str>,
+    standalone_single_file: bool,
 ) -> Result<String, RpcError> {
     let win_id = merge_window_id(conflicts_session_id, file_path);
     let label = merge_window_label(&win_id);
     {
         let mut registry = state.merge_windows.lock().expect("merge windows");
-        registry.insert(&win_id, conflicts_session_id, root, file_path);
+        registry.insert(
+            &win_id,
+            conflicts_session_id,
+            root,
+            file_path,
+            conflicts_dialog_id,
+            standalone_single_file,
+        );
     }
     if let Some(existing) = app.get_webview_window(&label) {
         let _ = existing.show();
@@ -387,6 +408,24 @@ pub fn destroy_merge_window(app: &AppHandle, state: &crate::AppState, win_id: &s
         .lock()
         .expect("merge windows")
         .remove(win_id);
+}
+
+/// `WindowEvent::Destroyed` of a merge window: forgets the window and drops
+/// the `ConflictsService` session of a standalone single-file window so it
+/// cannot leak when the user closes it without finishing.
+pub fn on_merge_window_destroyed(
+    state: &crate::AppState,
+    win_id: &str,
+) -> Option<MergeWindowEntry> {
+    let entry = state
+        .merge_windows
+        .lock()
+        .expect("merge windows")
+        .remove(win_id)?;
+    if entry.standalone_single_file {
+        state.conflicts.end_session(&entry.session_id);
+    }
+    Some(entry)
 }
 
 /// The merge window at `window_label`, when the label is a merge window.
@@ -530,7 +569,7 @@ mod tests {
     #[test]
     fn merge_window_close_handshake_state_machine() {
         let mut registry = MergeWindowRegistry::new();
-        assert!(registry.insert("w1", "session-1", "/repo", "a.rs"));
+        assert!(registry.insert("w1", "session-1", "/repo", "a.rs", None, false));
         assert_eq!(registry.len(), 1);
         assert_eq!(
             registry.get("w1"),
@@ -538,6 +577,8 @@ mod tests {
                 session_id: "session-1".into(),
                 root: "/repo".into(),
                 file_path: "a.rs".into(),
+                conflicts_dialog_id: None,
+                standalone_single_file: false,
                 state: MergeWindowState::new(),
             })
         );
@@ -563,13 +604,31 @@ mod tests {
     #[test]
     fn reinserting_a_window_clears_the_destroy_flag() {
         let mut registry = MergeWindowRegistry::new();
-        registry.insert("w1", "s1", "/repo", "a.rs");
+        registry.insert("w1", "s1", "/repo", "a.rs", Some("dlg-1"), false);
         registry.begin_destroy("w1");
-        assert!(!registry.insert("w1", "s2", "/repo2", "b.rs"));
+        assert!(!registry.insert("w1", "s2", "/repo2", "b.rs", None, true));
         // A reopened window is tracked again with the new session/path.
         let entry = registry.get("w1").unwrap();
         assert_eq!(entry.session_id, "s2");
+        assert_eq!(entry.conflicts_dialog_id, None);
+        assert!(entry.standalone_single_file);
         assert!(!entry.state.destroying);
         assert!(registry.on_close_requested("w1"));
+    }
+
+    /// The dialog link and the standalone flag are recorded per window, so
+    /// `flushAndClose` can refresh the right dialog and recycle the session.
+    #[test]
+    fn merge_windows_remember_their_conflicts_dialog() {
+        let mut registry = MergeWindowRegistry::new();
+        registry.insert("w1", "s1", "/repo", "a.rs", Some("dlg-7"), false);
+        registry.insert("w2", "s1", "/repo", "b.rs", None, true);
+        assert_eq!(
+            registry.get("w1").unwrap().conflicts_dialog_id.as_deref(),
+            Some("dlg-7")
+        );
+        assert!(!registry.get("w1").unwrap().standalone_single_file);
+        assert!(registry.get("w2").unwrap().standalone_single_file);
+        assert!(registry.get("w2").unwrap().conflicts_dialog_id.is_none());
     }
 }

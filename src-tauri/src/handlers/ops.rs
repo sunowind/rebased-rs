@@ -276,19 +276,62 @@ async fn merge(app: &AppHandle, state: &AppState, params: Value) -> Result<Value
     Ok(outcome_json(&outcome))
 }
 
+/// Flags of the Rebase dialog. The dialog submits `options: string[]`
+/// (`--root`, `--update-refs`, `--rebase-merges`, `--interactive`), direct
+/// RPC calls use the boolean fields. `root` is **always** the repository
+/// path: the `--root` flag is read from `rebaseRoot` / the `"root"` option
+/// and never from the `root` key.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RebaseFlags {
+    pub root: bool,
+    pub update_refs: bool,
+    pub rebase_merges: bool,
+    pub interactive: bool,
+    pub autosquash: bool,
+}
+
+impl RebaseFlags {
+    pub fn from_params(params: &Value) -> RebaseFlags {
+        let options: Vec<&str> = params
+            .get("options")
+            .and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        let has = |name: &str| options.contains(&name);
+        RebaseFlags {
+            root: bool_field(params, "rebaseRoot") || has("root"),
+            update_refs: bool_field(params, "updateRefs") || has("update-refs"),
+            rebase_merges: bool_field(params, "rebaseMerges") || has("rebase-merges"),
+            interactive: bool_field(params, "interactive") || has("interactive"),
+            autosquash: bool_field(params, "autosquash") || has("autosquash"),
+        }
+    }
+}
+
 async fn rebase(app: &AppHandle, state: &AppState, params: Value) -> Result<Value, RpcError> {
     let (root, _repo) = require_repo(state, str_field(&params, "root"))?;
-    let upstream = str_field(&params, "upstream")
-        .or_else(|| str_field(&params, "onto"))
-        .ok_or_else(|| invalid("ops.rebase requires an upstream revision"))?;
+    let flags = RebaseFlags::from_params(&params);
+    if flags.interactive {
+        // The dialog edits the todo list of `upstream..HEAD` first.
+        let base = str_field(&params, "upstream").or_else(|| str_field(&params, "onto"));
+        crate::handlers::log::open_interactive_rebase_dialog(app, state, &root, base.as_deref())
+            .await?;
+        return Ok(Value::Null);
+    }
+    let upstream = match str_field(&params, "upstream").or_else(|| str_field(&params, "onto")) {
+        Some(upstream) => upstream,
+        // `git rebase --root` takes no upstream argument at all.
+        None if flags.root => "HEAD".to_string(),
+        None => return Err(invalid("ops.rebase requires an upstream revision")),
+    };
     let options = history::RebaseBranchOptions {
         onto: str_field(&params, "onto"),
         switch_branch: str_field(&params, "branch"),
         interactive: false,
-        update_refs: bool_field(&params, "updateRefs"),
-        rebase_merges: bool_field(&params, "rebaseMerges"),
-        autosquash: bool_field(&params, "autosquash"),
-        root: bool_field(&params, "root"),
+        update_refs: flags.update_refs,
+        rebase_merges: flags.rebase_merges,
+        autosquash: flags.autosquash,
+        root: flags.root,
         entries: Vec::new(),
         sequence_editor: None,
     };
@@ -703,6 +746,27 @@ mod tests {
             })["status"],
             "stopped"
         );
+    }
+
+    /// `--root` comes from `rebaseRoot` / the dialog's `"root"` option; the
+    /// `root` key stays the repository path and is never read as a boolean.
+    #[test]
+    fn rebase_root_flag_never_reads_the_repository_path() {
+        let direct = json!({ "root": "/repo", "rebaseRoot": true });
+        assert!(RebaseFlags::from_params(&direct).root);
+        let dialog = json!({ "root": "/repo", "upstream": "", "options": ["root"] });
+        assert!(RebaseFlags::from_params(&dialog).root);
+        let plain = json!({ "root": "/repo", "upstream": "main" });
+        assert!(!RebaseFlags::from_params(&plain).root);
+        // A string `root` can never be coerced into `--root`.
+        assert!(!RebaseFlags::from_params(&json!({ "root": "true" })).root);
+        // The other dialog options are honoured as well.
+        let flags = RebaseFlags::from_params(&json!({
+            "root": "/repo",
+            "options": ["interactive", "update-refs", "rebase-merges"],
+        }));
+        assert!(flags.interactive && flags.update_refs && flags.rebase_merges);
+        assert!(!flags.root);
     }
 
     #[test]

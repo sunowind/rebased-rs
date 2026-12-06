@@ -238,7 +238,18 @@ pub fn conflicts_methods(app: &AppHandle, session_id: &str) -> DialogMethods {
                         .await?
                         .root;
                     for path in paths(&params) {
-                        windows::open_merge_window(&app, &state, &session_id, &root, &path)?;
+                        // The window is linked to this dialog: every saved
+                        // checkpoint refreshes its `rows` (resolved state and
+                        // the `Accept and Finish` button).
+                        windows::open_merge_window(
+                            &app,
+                            &state,
+                            &session_id,
+                            &root,
+                            &path,
+                            Some(&dialog_id),
+                            false,
+                        )?;
                     }
                     Ok(DialogStep::KeepOpen)
                 }
