@@ -1,0 +1,261 @@
+// Commit dialogs (web/src/dialog/dialogs/commit): Rollback Changes (include list, "delete local
+// copies of added files", empty-selection guard), Shelve Changes (message + include list) and the
+// iterative Conflicts dialog (unresolved / resolved groups, inline Accept Yours / Theirs, Resolve
+// Manually, Accept and Finish, Resolve All Simple Conflicts) rendered through the registry.
+
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
+import type { FunctionComponent } from 'preact';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Change } from '../../types/generated';
+import { rpcTransport } from '../../test/rpcMock';
+import { installDomShims } from '../../test/dom';
+import type { DialogProps } from '../registry';
+import { getDialog } from '../registry';
+import { changeKey } from '../changesTree';
+import '../dialogs/commit';
+
+vi.mock('../../lib/rpc', async () => (await import('../../test/rpcMock')).rpcModule());
+
+installDomShims();
+
+const change = (path: string, extra: Partial<Change> = {}): Change => ({ root: '/repo', path, status: 'M', ...extra });
+
+function open<P>(kind: string, props: P, submit: DialogProps<P>['submit'] = vi.fn(async () => undefined)) {
+  const Dialog = getDialog(kind) as FunctionComponent<DialogProps<P>>;
+  if (!Dialog) throw new Error(`dialog "${kind}" is not registered`);
+  const cancel = vi.fn();
+  render(<Dialog props={props} submit={submit} cancel={cancel} dialogRpc={rpcTransport.scoped('dialog:d1')} />);
+  return { submit, cancel };
+}
+
+const button = (name: string) => screen.getByRole('button', { name }) as HTMLButtonElement;
+
+const treeItem = (label: string) => {
+  const item = screen.getAllByRole('treeitem').find(el => el.textContent?.includes(label));
+  if (!item) throw new Error(`no tree row for "${label}"`);
+  return item;
+};
+
+const checkbox = (label: string) => treeItem(label).querySelector<HTMLInputElement>('input.tree-check')!;
+
+beforeEach(() => {
+  rpcTransport.reset();
+  // The interactive Conflicts dialog talks to its host instance over `dialog:<id>`.
+  rpcTransport.replies({ open: undefined, accept: undefined, acceptAndFinish: undefined, close: undefined, revert: undefined, resolveAutomatically: undefined });
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+describe('commit.rollback', () => {
+  const first = change('src/app.ts');
+  const added = change('src/new.ts', { status: 'A' });
+  const props = { files: [first, added], selected: [changeKey(first), changeKey(added)], groupByDirectory: false };
+
+  it('lists the changes with their include checkboxes', () => {
+    open('commit.rollback', props);
+    expect(screen.getByText('2 of 2 files selected')).toBeTruthy();
+    expect(checkbox('app.ts').checked).toBe(true);
+    expect(button('Rollback').disabled).toBe(false);
+  });
+
+  it('submits the included keys', async () => {
+    const { submit } = open('commit.rollback', props);
+    fireEvent.click(button('Rollback'));
+    await waitFor(() => expect(submit).toHaveBeenCalledWith({ keys: [changeKey(first), changeKey(added)], deleteAdded: false }));
+  });
+
+  it('refuses an empty include list', async () => {
+    const { submit } = open('commit.rollback', { ...props, selected: [] });
+    expect(screen.getByText('0 of 2 files selected')).toBeTruthy();
+    expect(button('Rollback').disabled).toBe(true);
+    // A disabled button does not react to a real click.
+    button('Rollback').click();
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it('only offers "delete local copies" for an included added file', async () => {
+    const { submit } = open('commit.rollback', { ...props, selected: [changeKey(first)] });
+    const deleteAdded = screen.getByRole('checkbox', { name: 'Delete local copies of added files' }) as HTMLInputElement;
+    expect(deleteAdded.disabled).toBe(true);
+
+    fireEvent.click(checkbox('new.ts'));
+    await waitFor(() => expect(deleteAdded.disabled).toBe(false));
+    fireEvent.click(deleteAdded);
+    fireEvent.click(button('Rollback'));
+    await waitFor(() => expect(submit).toHaveBeenCalledWith({ keys: [changeKey(first), changeKey(added)], deleteAdded: true }));
+  });
+
+  it('shows the host error inline', async () => {
+    open('commit.rollback', props, vi.fn(async () => 'could not revert src/app.ts'));
+    fireEvent.click(button('Rollback'));
+    await waitFor(() => expect(screen.getByText('could not revert src/app.ts')).toBeTruthy());
+  });
+});
+
+describe('commit.shelve', () => {
+  const first = change('src/app.ts');
+  const props = { files: [first], selected: [changeKey(first)], name: 'Login fix', groupByDirectory: false };
+
+  it('submits the include list and the edited shelf name', async () => {
+    const { submit } = open('commit.shelve', props);
+    const name = document.querySelector<HTMLTextAreaElement>('textarea.text-area')!;
+    expect(name.value).toBe('Login fix');
+    fireEvent.input(name, { target: { value: 'Login fix (v2)' } });
+    fireEvent.click(button('Shelve Changes'));
+    await waitFor(() => expect(submit).toHaveBeenCalledWith({ keys: [changeKey(first)], name: 'Login fix (v2)' }));
+  });
+
+  it('cannot shelve without included changes', async () => {
+    open('commit.shelve', { ...props, selected: [] });
+    expect(button('Shelve Changes').disabled).toBe(true);
+    fireEvent.click(checkbox('app.ts'));
+    await waitFor(() => expect(button('Shelve Changes').disabled).toBe(false));
+  });
+});
+
+describe('commit.stash', () => {
+  const props = { repos: [{ root: '/repo', name: 'rebased', branch: 'main' }], root: '/repo' };
+
+  it('submits the root, message and the two checkboxes', async () => {
+    const { submit } = open('commit.stash', props);
+    expect(screen.getByText('main')).toBeTruthy();
+    expect((document.querySelector('select.combo') as HTMLSelectElement).disabled).toBe(true);
+
+    fireEvent.input(screen.getByPlaceholderText('Enter stash message here'), { target: { value: 'wip' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Keep index' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Include untracked' }));
+    fireEvent.click(button('Create Stash'));
+
+    await waitFor(() => expect(submit).toHaveBeenCalledWith({ root: '/repo', message: 'wip', keepIndex: true, includeUntracked: true }));
+  });
+
+  it('lets the user pick the repository of a multi-root project', async () => {
+    const { submit } = open('commit.stash', {
+      repos: [
+        { root: '/a', name: 'alpha', branch: 'main' },
+        { root: '/b', name: 'beta', branch: 'dev' },
+      ],
+      root: '/a',
+    });
+    const select = document.querySelector('select.combo') as HTMLSelectElement;
+    expect(select.disabled).toBe(false);
+    fireEvent.change(select, { target: { value: '/b' } });
+    await waitFor(() => expect(screen.getByText('dev')).toBeTruthy());
+    fireEvent.click(button('Create Stash'));
+    await waitFor(() => expect(submit).toHaveBeenCalledWith({ root: '/b', message: '', keepIndex: false, includeUntracked: false }));
+  });
+});
+
+describe('commit.conflicts', () => {
+  const row = (key: string, path: string, extra: Partial<Record<string, unknown>> = {}) => ({
+    key,
+    root: '/repo',
+    repoName: 'rebased',
+    path,
+    kind: 'content',
+    yours: 'Yours',
+    theirs: 'Theirs',
+    resolved: false,
+    mergeable: true,
+    reviewed: false,
+    ...extra,
+  });
+
+  const payload = (extra: Partial<Record<string, unknown>> = {}) => ({
+    rows: [row('a', 'src/app.ts', { badge: { resolved: 1, total: 3 } }), row('b', 'src/login.ts'), row('c', 'src/other.ts', { resolved: true })],
+    text: '3 conflicts detected',
+    yours: 'Yours',
+    theirs: 'Theirs',
+    showResolvedGroup: true,
+    status: '1 of 3 files resolved',
+    allResolvedAndReviewed: false,
+    canFinish: false,
+    canResolveAutomatically: true,
+    busy: false,
+    ...extra,
+  });
+
+  it('renders the description, the unresolved / resolved groups and the badges', () => {
+    open('commit.conflicts', payload());
+    expect(screen.getByText('3 conflicts detected')).toBeTruthy();
+    expect(screen.getByText('Unresolved')).toBeTruthy();
+    expect(screen.getByText('Resolved')).toBeTruthy();
+    expect(screen.getByText('2 files')).toBeTruthy();
+    expect(screen.getByText('1/3')).toBeTruthy();
+    expect(screen.getByText('1 of 3 files resolved')).toBeTruthy();
+    expect(button('Accept and Finish').disabled).toBe(true);
+  });
+
+  it('accepts Yours / Theirs for the selected row', async () => {
+    open('commit.conflicts', payload());
+    // The first unresolved file is selected and shows the inline Accept buttons.
+    const accepts = screen.getAllByRole('button', { name: 'Accept' });
+    expect(accepts).toHaveLength(2);
+    await act(async () => { fireEvent.click(accepts[0]); });
+    expect(rpcTransport.paramsOf('accept')).toEqual({ keys: ['a'], yours: true });
+    await act(async () => { fireEvent.click(accepts[1]); });
+    expect(rpcTransport.paramsOf('accept')).toEqual({ keys: ['a'], yours: false });
+  });
+
+  it('resolves the selected files manually and closes the dialog', async () => {
+    const { cancel } = open('commit.conflicts', payload());
+    await act(async () => { fireEvent.click(button('Resolve Manually')); });
+    expect(rpcTransport.paramsOf('open')).toEqual({ keys: ['a'] });
+    // The title bar also has a Close button: use the one of the button row.
+    const south = document.querySelector('.dialog-south') as HTMLElement;
+    await act(async () => { fireEvent.click(within(south).getByRole('button', { name: 'Close' })); });
+    expect(rpcTransport.callsOf('close')).toHaveLength(1);
+    // The host closes the dialog through its event.
+    expect(cancel).not.toHaveBeenCalled();
+  });
+
+  it('resolves all simple conflicts when the host offers it', async () => {
+    open('commit.conflicts', payload());
+    await act(async () => { fireEvent.click(button('Resolve All Simple Conflicts')); });
+    expect(rpcTransport.callsOf('resolveAutomatically')).toHaveLength(1);
+  });
+
+  it('disables Resolve All Simple Conflicts without simple conflicts and finishes only when allowed', async () => {
+    const { submit } = open('commit.conflicts', payload({ canResolveAutomatically: false, canFinish: true, allResolvedAndReviewed: true }));
+    expect(button('Resolve All Simple Conflicts').disabled).toBe(true);
+    expect(screen.getByText('All conflicts have been resolved')).toBeTruthy();
+    // Fully resolved: the dialog offers only Close / Accept and Finish.
+    expect(screen.queryByRole('button', { name: 'Resolve Manually' })).toBeNull();
+    await act(async () => { fireEvent.click(button('Accept and Finish')); });
+    expect(rpcTransport.callsOf('acceptAndFinish')).toHaveLength(1);
+    // Enter on the frame triggers the same action.
+    await act(async () => { fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Enter' }); });
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it('updates the rows when the host pushes a new state and keeps the selection', async () => {
+    open('commit.conflicts', payload());
+    await act(async () => {
+      rpcTransport.emit('dialog:d1', 'rows', payload({ rows: [row('a', 'src/app.ts', { resolved: true })], status: 'resolved' }));
+    });
+    await waitFor(() => expect(screen.getByText('resolved')).toBeTruthy());
+    expect(screen.queryByText('src/login.ts')).toBeNull();
+    expect(document.querySelector('.conflicts-file')?.classList.contains('selected')).toBe(true);
+  });
+
+  it('offers Revert Conflict Resolution for a partly merged file', async () => {
+    open('commit.conflicts', payload({ rows: [row('a', 'src/app.ts', { badge: { resolved: 1, total: 3 } })] }));
+    const table = document.querySelector('.conflicts-table tbody')!;
+    fireEvent.contextMenu(table, { clientX: 10, clientY: 10 });
+    const item = screen.getByRole('menuitem', { name: 'Revert Conflict Resolution' });
+    expect(item.getAttribute('aria-disabled')).toBeNull();
+    await act(async () => { fireEvent.click(item); });
+    expect(rpcTransport.paramsOf('revert')).toEqual({ keys: ['a'] });
+  });
+
+  it('groups the conflicts by directory from the view options', async () => {
+    open('commit.conflicts', payload());
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'View Options' })); });
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'Group by directory' })); });
+    // The folder row groups the files; the rows show the base name only.
+    await waitFor(() => expect(document.querySelector('.conflicts-table')?.textContent).toContain('src'));
+    expect(document.querySelector('.conflicts-table')?.textContent).not.toContain('src/app.ts');
+  });
+});

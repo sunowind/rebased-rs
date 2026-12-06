@@ -1,0 +1,361 @@
+// Filter bar of a log tab (web/src/log/filterBar.tsx): the debounced text filter with Regex / Match
+// Case toggles, the Branch / User / Date / Paths filter chips with their popover pickers (Plan 01
+// replaced the host prompts with anchored popovers), the active-chip text and its clear button, and
+// the history-mode toolbar.
+
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { LogFilters, LogInit, LogUiSettings, RowsResult } from '../../types/generated';
+import { rpcTransport } from '../../test/rpcMock';
+import { installDomShims } from '../../test/dom';
+import { closePopup } from '../../lib/menu';
+import { FilterBar } from '../filterBar';
+import { createLogStore, LogStoreContext, type LogStore, type LogStoreCallbacks } from '../store';
+
+vi.mock('../../lib/rpc', async () => (await import('../../test/rpcMock')).rpcModule());
+
+installDomShims();
+
+const hash = (i: number) => `${i.toString(16).padStart(4, '0')}${'f'.repeat(36)}`;
+
+const settings: LogUiSettings = {
+  showBranches: true,
+  columns: { author: true, date: true, hash: true, signature: false },
+  columnWidths: { author: 120, date: 120, hash: 90, signature: 40 },
+  compactRefs: true,
+  showTagNames: true,
+  showLongEdges: true,
+  preferCommitDate: false,
+  refsOnLeft: false,
+  showDetails: false,
+  showRootNames: false,
+  highlightMyCommits: true,
+  highlightMergeCommits: true,
+  highlightCurrentBranch: true,
+  changesGroupByDirectory: true,
+  changesGroupByRepository: true,
+  showOnlyAffectedChanges: false,
+  showDiffPreview: false,
+  diffPreviewLocation: 'bottom',
+  diffUnified: false,
+  diffCollapseUnchanged: true,
+  diffPreviewSize: 200,
+  branchesGroupByDirectory: true,
+  branchesGroupByRepository: true,
+  branchesShowTags: true,
+  branchesSingleClickFilter: false,
+  branchesSingleClickNavigate: false,
+  showMyBranches: false,
+  rightWidth: 400,
+  branchesWidth: 260,
+};
+
+const filters = (patch: Partial<LogFilters> = {}): LogFilters => ({
+  branches: [],
+  users: [],
+  paths: [],
+  text: '',
+  regex: false,
+  matchCase: false,
+  ...patch,
+});
+
+const init = (patch: Partial<LogInit> = {}): LogInit => ({
+  tabId: 't1',
+  mode: 'log',
+  title: 'Log',
+  repos: [{ root: '/repo', name: 'rebased', head: { branch: 'main', detached: false, operation: '' }, color: 1 }],
+  multi: false,
+  root: '/repo',
+  refs: [
+    { fullName: 'refs/heads/main', name: 'main', type: 'local', hash: hash(0), current: true },
+    { fullName: 'refs/heads/feature/x', name: 'feature/x', type: 'local', hash: hash(1) },
+    { fullName: 'refs/remotes/origin/main', name: 'origin/main', type: 'remote', hash: hash(0), remote: 'origin' },
+  ],
+  head: { branch: 'main', hash: hash(0), detached: false, operation: 'none' },
+  filters: filters(),
+  options: { sort: 'date', firstParent: false },
+  settings,
+  me: { name: 'Jane Doe', email: 'jane@example.com' },
+  ...patch,
+});
+
+let store: LogStore | undefined;
+
+const create = (patch: Partial<LogInit> = {}, cb: LogStoreCallbacks = {}) => {
+  store = createLogStore('t1', init(patch), cb);
+  return store;
+};
+
+const renderBar = (s: LogStore, onGoTo = vi.fn()) => render(
+  <LogStoreContext.Provider value={s}>
+    <FilterBar onGoTo={onGoTo} />
+  </LogStoreContext.Provider>,
+);
+
+const searchInput = () => screen.getByPlaceholderText('Text or hash') as HTMLInputElement;
+/** The active (value) state of a filter chip row. */
+const activeChip = (el: Element | null) => el?.closest('.filter-chip')?.classList.contains('active');
+const chip = (name: string) => screen.getByRole('button', { name });
+
+/** The applied filters of the last `setFilters` call. */
+const applied = () => rpcTransport.paramsOf('setFilters').filters as LogFilters;
+
+beforeEach(() => {
+  rpcTransport.reset();
+  rpcTransport.reply('rows', () => ({ start: 0, rows: [], total: 0, done: true, gen: 1 } satisfies RowsResult));
+  rpcTransport.reply('setFilters', { total: 0, done: true, title: 'Filtered', gen: 2 });
+  rpcTransport.reply('authors', ['Jane Doe <jane@example.com>', 'John Roe <john@example.com>']);
+  rpcTransport.reply('pickPaths', ['src/log']);
+});
+
+afterEach(() => {
+  closePopup();
+  cleanup();
+  store?.stop();
+  store = undefined;
+});
+
+describe('FilterBar: text filter', () => {
+  it('applies the text filter on Enter', async () => {
+    const s = create();
+    renderBar(s);
+    fireEvent.input(searchInput(), { target: { value: 'login' } });
+    fireEvent.keyDown(searchInput(), { key: 'Enter' });
+    await waitFor(() => expect(rpcTransport.callsOf('setFilters')).toHaveLength(1));
+    expect(applied()).toEqual(filters({ text: 'login' }));
+    expect(s.filters.text).toBe('login');
+  });
+
+  it('clears the text filter with the inline clear button', async () => {
+    const s = create({ filters: filters({ text: 'login' }) });
+    renderBar(s);
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+    await waitFor(() => expect(rpcTransport.callsOf('setFilters')).toHaveLength(1));
+    expect(applied()).toEqual(filters({ text: '' }));
+  });
+
+  it('toggles Regex and Match Case through the inline buttons', async () => {
+    const s = create();
+    renderBar(s);
+    fireEvent.click(screen.getByRole('button', { name: 'Regex' }));
+    await waitFor(() => expect(rpcTransport.callsOf('setFilters')).toHaveLength(1));
+    expect(applied().regex).toBe(true);
+    expect(screen.getByRole('button', { name: 'Regex' }).getAttribute('aria-pressed')).toBe('true');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Match Case' }));
+    await waitFor(() => expect(rpcTransport.callsOf('setFilters')).toHaveLength(2));
+    expect(applied()).toMatchObject({ regex: true, matchCase: true });
+  });
+
+  it('Escape clears an applied query and moves the focus to the table otherwise', async () => {
+    const s = create({ filters: filters({ text: 'login' }) });
+    renderBar(s);
+    // The table lives under the tab container that focusLogTable() looks up.
+    const tab = document.createElement('div');
+    tab.id = 'log-tab-t1';
+    const table = document.createElement('div');
+    table.className = 'log-table';
+    tab.appendChild(table);
+    document.body.appendChild(tab);
+    const focus = vi.spyOn(table, 'focus');
+
+    fireEvent.keyDown(searchInput(), { key: 'Escape' });
+    await waitFor(() => expect(rpcTransport.callsOf('setFilters')).toHaveLength(1));
+    expect(applied().text).toBe('');
+    expect(focus).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(searchInput(), { key: 'Escape' });
+    expect(focus).toHaveBeenCalled();
+    tab.remove();
+  });
+});
+
+describe('FilterBar: branch chip', () => {
+  it('lists the local / remote refs and applies the picked branch from the popover', async () => {
+    const s = create();
+    renderBar(s);
+    await act(async () => { fireEvent.click(chip('Branch')); });
+
+    const menu = screen.getByRole('menu');
+    expect(within(menu).getByRole('menuitem', { name: 'HEAD' })).toBeTruthy();
+    expect(within(menu).getByRole('menuitem', { name: 'Local' })).toBeTruthy();
+
+    await act(async () => { fireEvent.click(within(menu).getByRole('menuitem', { name: 'Select…' })); });
+    const list = screen.getByRole('listbox', { name: 'Filter by Branch' });
+    const option = within(list).getByRole('option', { name: /feature\/x/ });
+    await act(async () => { fireEvent.click(option); });
+    expect(option.getAttribute('aria-selected')).toBe('true');
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'OK' })); });
+    await waitFor(() => expect(rpcTransport.callsOf('setFilters')).toHaveLength(1));
+    expect(applied().branches).toEqual(['feature/x']);
+    // The menu is closed and the chip shows the active value with a clear button.
+    expect(screen.queryByRole('menu')).toBeNull();
+    await waitFor(() => expect(activeChip(screen.getByText('feature/x', { exact: false })), 'chip value').toBeTruthy());
+    expect(document.querySelector('.filter-chip.active')?.textContent).toContain('feature/x');
+  });
+
+  it('filters the branch list by the search box of the popover', async () => {
+    const s = create();
+    renderBar(s);
+    await act(async () => { fireEvent.click(chip('Branch')); });
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'Select…' })); });
+
+    fireEvent.input(within(screen.getByRole('listbox', { name: 'Filter by Branch' }).parentElement as HTMLElement).getByPlaceholderText('Text or hash'), {
+      target: { value: 'origin' },
+    });
+    const list = screen.getByRole('listbox', { name: 'Filter by Branch' });
+    expect(within(list).getAllByRole('option')).toHaveLength(1);
+    expect(within(list).getByRole('option', { name: /origin\/main/ })).toBeTruthy();
+  });
+
+  it('picks HEAD straight from the menu', async () => {
+    const s = create();
+    renderBar(s);
+    await act(async () => { fireEvent.click(chip('Branch')); });
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'HEAD' })); });
+    await waitFor(() => expect(applied().branches).toEqual(['HEAD']));
+  });
+
+  it('clears the branch filter from the chip', async () => {
+    const s = create({ filters: filters({ branches: ['main'] }) });
+    const { container } = renderBar(s);
+    const active = container.querySelector('.filter-chip.active')!;
+    await act(async () => { fireEvent.click(within(active as HTMLElement).getByRole('button', { name: 'Clear' })); });
+    await waitFor(() => expect(applied().branches).toEqual([]));
+  });
+});
+
+describe('FilterBar: user chip', () => {
+  it('lists the authors of the log and applies the picked user', async () => {
+    const s = create();
+    renderBar(s);
+    await act(async () => { fireEvent.click(chip('User')); });
+    await waitFor(() => expect(screen.getByRole('menuitem', { name: /John Roe/ })).toBeTruthy());
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: /John Roe/ })); });
+    await waitFor(() => expect(applied().users).toEqual(['John Roe']));
+  });
+
+  it('accepts a comma separated list in the popover', async () => {
+    const s = create();
+    renderBar(s);
+    await act(async () => { fireEvent.click(chip('User')); });
+    await waitFor(() => expect(screen.getByRole('menuitem', { name: 'Select…' })).toBeTruthy());
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'Select…' })); });
+
+    const input = screen.getByPlaceholderText('me, Jane Doe');
+    fireEvent.input(input, { target: { value: ' Jane , John,  ' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'OK' })); });
+    await waitFor(() => expect(applied().users).toEqual(['Jane', 'John']));
+  });
+});
+
+describe('FilterBar: date chip', () => {
+  it('applies a relative range from the menu', async () => {
+    const s = create();
+    renderBar(s);
+    const before = Math.floor(Date.now() / 1000);
+    await act(async () => { fireEvent.click(chip('Date')); });
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'Last 7 days' })); });
+    await waitFor(() => expect(rpcTransport.callsOf('setFilters')).toHaveLength(1));
+    const since = applied().since!;
+    expect(Math.abs(since - (before - 7 * 86400))).toBeLessThan(5);
+    expect(applied().until).toBeUndefined();
+  });
+
+  it('applies a since / until range and rejects an inverted one', async () => {
+    const s = create();
+    renderBar(s);
+    await act(async () => { fireEvent.click(chip('Date')); });
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'Select…' })); });
+
+    const [since, until] = screen.getAllByDisplayValue('') as HTMLInputElement[];
+    fireEvent.input(since, { target: { value: '2024-05-02' } });
+    fireEvent.input(until, { target: { value: '2024-05-01' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'OK' })); });
+    expect(screen.getByText('The start date is after the end date')).toBeTruthy();
+    expect(rpcTransport.callsOf('setFilters')).toHaveLength(0);
+
+    fireEvent.input(until, { target: { value: '2024-05-03' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'OK' })); });
+    await waitFor(() => expect(rpcTransport.callsOf('setFilters')).toHaveLength(1));
+    const expectedSince = Math.floor(new Date(2024, 4, 2).getTime() / 1000);
+    const expectedUntil = Math.floor(new Date(2024, 4, 3, 23, 59, 59).getTime() / 1000);
+    expect(applied()).toMatchObject({ since: expectedSince, until: expectedUntil });
+  });
+
+  it('clears the range from the chip', async () => {
+    const s = create({ filters: filters({ since: 1_700_000_000, until: 1_700_100_000 }) });
+    const { container } = renderBar(s);
+    const active = container.querySelector('.filter-chip.active')!;
+    await act(async () => { fireEvent.click(within(active as HTMLElement).getByRole('button', { name: 'Clear' })); });
+    await waitFor(() => expect(applied()).toMatchObject({ since: undefined, until: undefined }));
+  });
+});
+
+describe('FilterBar: paths chip', () => {
+  it('applies the paths picked on the host and shows them on the chip', async () => {
+    const s = create();
+    renderBar(s);
+    await act(async () => { fireEvent.click(chip('Paths')); });
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'Select…' })); });
+    await waitFor(() => expect(applied().paths).toEqual(['src/log']));
+    await waitFor(() => expect(document.querySelector('.filter-chip.active')?.textContent).toContain('src/log'));
+  });
+
+  it('shows a path as its short name and the roots of a multi-root log by repository name', () => {
+    const s = create({
+      multi: true,
+      repos: [
+        { root: '/repo', name: 'rebased', head: { branch: 'main', detached: false, operation: '' }, color: 1 },
+        { root: '/other', name: 'other', head: { branch: 'main', detached: false, operation: '' }, color: 2 },
+      ],
+      filters: filters({ paths: ['/repo/src/log/filterBar.tsx'], roots: ['/other'] }),
+    });
+    renderBar(s);
+    const active = document.querySelector('.filter-chip.active');
+    expect(active?.textContent).toContain('other');
+    expect(active?.textContent).toContain('filterBar.tsx');
+  });
+});
+
+describe('FilterBar: history mode', () => {
+  it('hides the commit filters and shows the history actions', () => {
+    const s = create({ mode: 'history' });
+    renderBar(s);
+    expect(screen.queryByRole('button', { name: 'User' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Date' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Paths' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Branch' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Show in VCS Log' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Cherry-Pick' })).toBeNull();
+  });
+});
+
+describe('FilterBar: toolbar actions', () => {
+  it('opens a new log tab through the shell callback', async () => {
+    const onNewTab = vi.fn();
+    const s = create({}, { onNewTab });
+    renderBar(s);
+    fireEvent.click(screen.getByRole('button', { name: 'Open New Git Log Tab' }));
+    expect(onNewTab).toHaveBeenCalledWith(s.filters);
+  });
+
+  it('falls back to the host `newTab` action and forwards Go To', async () => {
+    const onGoTo = vi.fn();
+    const s = create();
+    renderBar(s, onGoTo);
+    fireEvent.click(screen.getByRole('button', { name: 'Open New Git Log Tab' }));
+    expect(rpcTransport.paramsOf('action')).toMatchObject({ command: 'newTab' });
+    fireEvent.click(screen.getByRole('button', { name: 'Go To Hash/Branch/Tag' }));
+    expect(onGoTo).toHaveBeenCalled();
+  });
+
+  it('refreshes the log from the toolbar', () => {
+    const s = create();
+    renderBar(s);
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(rpcTransport.callsOf('refresh')).toHaveLength(1);
+  });
+});

@@ -1,0 +1,138 @@
+// Settings dialog of the shell (web/src/shell/SettingsModal.tsx): the fields seeded from the current
+// settings (or the defaults), the partial `AppSettings` payload of Save, the custom editor / terminal
+// command rows, the console line limit validation, and the failure / Cancel paths.
+
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/preact';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { AppSettings } from '../../types/generated';
+import { SettingsModal } from '../SettingsModal';
+
+const appSettings = (patch: Partial<AppSettings> = {}): AppSettings => ({
+  gitPath: null,
+  themeMode: 'auto',
+  consoleLineLimit: 1000,
+  externalEditor: 'auto',
+  customEditorCommand: null,
+  externalTerminal: 'auto',
+  customTerminalCommand: null,
+  ...patch,
+});
+
+const renderModal = (settings: AppSettings | null = appSettings(), onSave = vi.fn(async (_partial: Partial<AppSettings>) => true)) => {
+  const close = vi.fn();
+  render(<SettingsModal settings={settings} onSave={onSave} close={close} />);
+  return { onSave, close };
+};
+
+const gitPath = () => screen.getByLabelText('Git executable path') as HTMLInputElement;
+const lineLimit = () => screen.getByLabelText('Console line limit') as HTMLInputElement;
+const saveButton = () => screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement;
+
+afterEach(() => {
+  cleanup();
+});
+
+describe('SettingsModal', () => {
+  it('seeds the fields from the current settings', () => {
+    renderModal(appSettings({ gitPath: '/usr/local/bin/git', themeMode: 'dark', consoleLineLimit: 5000 }));
+    expect(gitPath().value).toBe('/usr/local/bin/git');
+    expect(lineLimit().value).toBe('5000');
+    expect((screen.getByRole('radio', { name: 'Dark' }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole('radio', { name: 'Auto (follow system)' }) as HTMLInputElement).checked).toBe(false);
+  });
+
+  it('falls back to the defaults when no settings are loaded yet', () => {
+    renderModal(null);
+    expect(gitPath().value).toBe('');
+    expect(gitPath().placeholder).toBe('Auto-detected');
+    expect(lineLimit().value).toBe('1000');
+    expect((screen.getByRole('radio', { name: 'Auto (follow system)' }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('saves the edited settings as a partial payload and closes on success', async () => {
+    const { onSave, close } = renderModal();
+    fireEvent.input(gitPath(), { target: { value: ' /opt/homebrew/bin/git ' } });
+    fireEvent.click(screen.getByRole('radio', { name: 'Light' }));
+    fireEvent.input(lineLimit(), { target: { value: '250' } });
+    fireEvent.change(screen.getByLabelText('External editor'), { target: { value: 'zed' } });
+    fireEvent.change(screen.getByLabelText('External terminal'), { target: { value: 'ghostty' } });
+
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith({
+      gitPath: '/opt/homebrew/bin/git',
+      themeMode: 'light',
+      consoleLineLimit: 250,
+      externalEditor: 'zed',
+      customEditorCommand: null,
+      externalTerminal: 'ghostty',
+      customTerminalCommand: null,
+    }));
+    await waitFor(() => expect(close).toHaveBeenCalled());
+  });
+
+  it('clears the git path and the custom commands when the fields are emptied', async () => {
+    const { onSave } = renderModal(appSettings({ gitPath: '/git', externalEditor: 'custom', customEditorCommand: 'code', externalTerminal: 'custom', customTerminalCommand: 'ghostty' }));
+    const command = screen.getByLabelText('Command', { selector: '#settings-editor-command' });
+    fireEvent.input(command, { target: { value: '   ' } });
+    fireEvent.input(gitPath(), { target: { value: '   ' } });
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    expect(onSave.mock.calls[0][0]).toMatchObject({ gitPath: null, customEditorCommand: null, externalTerminal: 'custom', customTerminalCommand: 'ghostty' });
+  });
+
+  it('reveals the custom command rows only for the Custom choices', () => {
+    renderModal();
+    expect(screen.queryByLabelText('Command')).toBeNull();
+    fireEvent.change(screen.getByLabelText('External editor'), { target: { value: 'custom' } });
+    expect(document.querySelector('#settings-editor-command')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('External terminal'), { target: { value: 'custom' } });
+    expect(document.querySelector('#settings-terminal-command')).toBeTruthy();
+    // The editor command field is prefilled from the settings when present.
+    fireEvent.input(document.querySelector<HTMLInputElement>('#settings-editor-command')!, { target: { value: 'code --goto {path}:{line}' } });
+    fireEvent.change(screen.getByLabelText('External editor'), { target: { value: 'vscode' } });
+    expect(document.querySelector('#settings-editor-command')).toBeNull();
+  });
+
+  it('refuses a non-positive console line limit', async () => {
+    const { onSave } = renderModal();
+    fireEvent.input(lineLimit(), { target: { value: '0' } });
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Console line limit must be a positive integer'));
+    expect(saveButton().disabled).toBe(true);
+    expect(lineLimit().getAttribute('aria-invalid')).toBe('true');
+
+    fireEvent.click(saveButton());
+    expect(onSave).not.toHaveBeenCalled();
+
+    fireEvent.input(lineLimit(), { target: { value: '12' } });
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+    expect(saveButton().disabled).toBe(false);
+  });
+
+  it('treats a non-numeric line limit as invalid', async () => {
+    renderModal();
+    fireEvent.input(lineLimit(), { target: { value: '1.5' } });
+    await waitFor(() => expect(saveButton().disabled).toBe(true));
+  });
+
+  it('stays open and re-enables Save when the host refuses the update', async () => {
+    const onSave = vi.fn(async () => false);
+    const { close } = renderModal(appSettings(), onSave);
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    await waitFor(() => expect(saveButton().disabled).toBe(false));
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it('saves on Enter outside of the buttons and cancels with Close', async () => {
+    const { onSave, close } = renderModal();
+    fireEvent.keyDown(document.querySelector('.settings-modal')!, { key: 'Enter' });
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    // A successful save closes the dialog; Esc is left to the modal host.
+    await waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(close).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(close).toHaveBeenCalledTimes(3);
+  });
+});

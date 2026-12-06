@@ -130,3 +130,113 @@ describe('DiffViewer mode switch', () => {
     expect(document.querySelector('.diff-body')?.classList.contains('hidden')).toBe(false);
   });
 });
+
+// ---------------------------------------------------------------------------
+// File navigation, layout and hunk navigation of the shared viewer (Wave 4). The embedded log /
+// commit preview drives Previous / Next File; the standalone window drives F7 through the diff.
+// ---------------------------------------------------------------------------
+
+const twoBlocks: FileDiffResult = {
+  path: 'a.ts',
+  binary: false,
+  hunks: [
+    { oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: [{ t: '-', s: 'old one' }, { t: '+', s: 'new one' }] },
+    { oldStart: 3, oldLines: 1, newStart: 3, newLines: 1, lines: [{ t: '-', s: 'old two' }, { t: '+', s: 'new two' }] },
+  ],
+  oldTotal: 3,
+  newTotal: 3,
+};
+
+describe('DiffViewer file navigation', () => {
+  it('renders Previous / Next File with the boundary states and routes the clicks', async () => {
+    const onPrevFile = vi.fn();
+    const onNextFile = vi.fn();
+    render(<DiffViewer path="a.ts" fetchDiff={() => Promise.resolve(twoBlocks)} repoRoot="/repo" onPrevFile={onPrevFile} onNextFile={onNextFile} canPrevFile={false} canNextFile />);
+    await waitFor(() => expect(document.querySelector('.diff-row')).not.toBeNull());
+
+    const prev = screen.getByRole('button', { name: 'Previous File' });
+    const next = screen.getByRole('button', { name: 'Next File' });
+    expect(prev.hasAttribute('disabled')).toBe(true);
+    expect(next.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(next);
+    expect(onNextFile).toHaveBeenCalledTimes(1);
+    expect(onPrevFile).not.toHaveBeenCalled();
+  });
+
+  it('hides the file navigation when no handler is given', async () => {
+    render(<DiffViewer path="a.ts" fetchDiff={() => Promise.resolve(twoBlocks)} repoRoot="/repo" />);
+    await waitFor(() => expect(document.querySelector('.diff-row')).not.toBeNull());
+    expect(screen.queryByRole('button', { name: 'Next File' })).toBeNull();
+  });
+
+  it('renders both code columns of a modified row side by side', async () => {
+    render(<DiffViewer path="a.ts" fetchDiff={() => Promise.resolve(twoBlocks)} repoRoot="/repo" />);
+    await waitFor(() => expect(document.querySelector('.diff-row')).not.toBeNull());
+    // Side-by-side is the default layout: removed on the left, added on the right.
+    expect(document.querySelector('.diff-body')?.classList.contains('side')).toBe(true);
+    const modified = document.querySelectorAll('.diff-row.modified')[0];
+    expect(modified.querySelector('.code.left')?.textContent).toBe('old one');
+    expect(modified.querySelector('.code.right')?.textContent).toBe('new one');
+    // Every row carries both line-number columns.
+    expect(modified.querySelectorAll('.ln')).toHaveLength(2);
+  });
+
+  it('switches to the unified layout from the viewer menu', async () => {
+    render(<DiffViewer path="a.ts" fetchDiff={() => Promise.resolve(twoBlocks)} repoRoot="/repo" />);
+    await waitFor(() => expect(document.querySelector('.diff-row')).not.toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: 'Viewer' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Unified viewer' }));
+    await waitFor(() => expect(document.querySelector('.diff-body')?.classList.contains('unified')).toBe(true));
+    const signs = [...document.querySelectorAll('.diff-row .sign')].map(s => s.textContent);
+    // The unchanged line between the two blocks is a collapsed gap row, not a code row.
+    expect(signs).toEqual(['-', '+', '-', '+']);
+    expect(document.querySelector('.diff-gap')).not.toBeNull();
+  });
+
+  it('navigates between the difference blocks and reports their count', async () => {
+    render(<DiffViewer path="a.ts" fetchDiff={() => Promise.resolve(twoBlocks)} repoRoot="/repo" />);
+    await waitFor(() => expect(screen.getByText('2 differences')).toBeTruthy());
+    const prevDiff = screen.getByRole('button', { name: 'Previous Difference' }) as HTMLButtonElement;
+    const nextDiff = screen.getByRole('button', { name: 'Next Difference' }) as HTMLButtonElement;
+    expect(prevDiff.disabled).toBe(true);
+    expect(nextDiff.disabled).toBe(false);
+
+    fireEvent.click(nextDiff);
+    await waitFor(() => expect(document.querySelector('.diff-row.current')?.getAttribute('data-block')).toBe('0'));
+    // No block before the first one, but the second Next is still available.
+    expect((screen.getByRole('button', { name: 'Previous Difference' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Next Difference' }));
+    await waitFor(() => expect(document.querySelector('.diff-row.current')?.getAttribute('data-block')).toBe('1'));
+    expect((screen.getByRole('button', { name: 'Next Difference' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Previous Difference' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('expands a collapsed unchanged fragment with the full context', async () => {
+    const fetch = vi.fn((context: number) =>
+      Promise.resolve<FileDiffResult>(
+        context > 100
+          ? { ...twoBlocks, hunks: [{ oldStart: 1, oldLines: 3, newStart: 1, newLines: 3, lines: [{ t: '-', s: 'old one' }, { t: '+', s: 'new one' }, { t: ' ', s: 'filler' }] }], oldTotal: 3, newTotal: 3 }
+          : { ...twoBlocks, hunks: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: [{ t: '-', s: 'old one' }, { t: '+', s: 'new one' }] }], oldTotal: 40, newTotal: 40 },
+      ),
+    );
+    render(<DiffViewer path="a.ts" fetchDiff={fetch} repoRoot="/repo" />);
+    await waitFor(() => expect(document.querySelector('.diff-gap')).not.toBeNull());
+    expect(fetch.mock.calls[0][0]).toBe(3);
+    fireEvent.click(document.querySelector<HTMLElement>('.diff-gap')!);
+    await waitFor(() => expect(fetch.mock.calls.some(c => c[0] > 1000)).toBe(true));
+  });
+
+  it('shows the diff error instead of the rows when the host refuses', async () => {
+    render(<DiffViewer path="a.ts" fetchDiff={() => Promise.reject(new Error('git diff failed'))} repoRoot="/repo" />);
+    await waitFor(() => expect(screen.getByText('Cannot show diff')).toBeTruthy());
+    expect(document.querySelector('.diff-error')?.textContent).toBe('git diff failed');
+  });
+
+  it('renders the binary and too-large placeholders', async () => {
+    const { unmount } = render(<DiffViewer path="a.bin" fetchDiff={() => Promise.resolve({ ...twoBlocks, binary: true })} repoRoot="/repo" />);
+    await waitFor(() => expect(screen.getByText('Binary files differ')).toBeTruthy());
+    unmount();
+    render(<DiffViewer path="big.ts" fetchDiff={() => Promise.resolve({ ...twoBlocks, tooLarge: true })} repoRoot="/repo" />);
+    await waitFor(() => expect(screen.getByText('File is too large to show the difference.')).toBeTruthy());
+  });
+});

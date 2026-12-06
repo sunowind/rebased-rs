@@ -1,0 +1,419 @@
+// Right panel of the log tab (web/src/log/changes.tsx): the Changed Files tree of the selected
+// commit, the selection that drives the embedded diff preview, Previous / Next File across the
+// changed files, double click / Ctrl+D opening the diff with the whole file list, F4 opening the
+// built-in viewer, and the "Show changes to parents" / "Show changes for all paths" empty states.
+
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/preact';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Change, DetailsResult, FileDiffResult, LogInit, LogUiSettings, RowsResult, RowData } from '../../types/generated';
+import { rpcTransport } from '../../test/rpcMock';
+import { installDomShims } from '../../test/dom';
+import { DiffPreview, RightPanel } from '../changes';
+import { createLogStore, LogStoreContext, type LogStore, type LogStoreCallbacks } from '../store';
+
+vi.mock('../../lib/rpc', async () => (await import('../../test/rpcMock')).rpcModule());
+
+installDomShims();
+
+const hash = (i: number) => `${i.toString(16).padStart(4, '0')}${'f'.repeat(36)}`;
+
+const row = (i: number, extra: Partial<RowData> = {}): RowData => ({
+  h: hash(i),
+  p: i > 0 ? [hash(i - 1)] : [],
+  s: `commit ${i}`,
+  an: 'Jane Doe',
+  ae: 'jane@example.com',
+  at: 1_700_000_000,
+  cn: 'Jane Doe',
+  ct: 1_700_000_000,
+  refs: [],
+  g: { lane: 0, color: 0, edges: [], width: 1 },
+  b: true,
+  ...extra,
+});
+
+const settings = (patch: Partial<LogUiSettings> = {}): LogUiSettings => ({
+  showBranches: true,
+  columns: { author: true, date: true, hash: true, signature: false },
+  columnWidths: { author: 120, date: 120, hash: 90, signature: 40 },
+  compactRefs: true,
+  showTagNames: true,
+  showLongEdges: true,
+  preferCommitDate: false,
+  refsOnLeft: false,
+  showDetails: false,
+  showRootNames: false,
+  highlightMyCommits: true,
+  highlightMergeCommits: true,
+  highlightCurrentBranch: true,
+  changesGroupByDirectory: true,
+  changesGroupByRepository: true,
+  showOnlyAffectedChanges: false,
+  showDiffPreview: false,
+  diffPreviewLocation: 'bottom',
+  diffUnified: false,
+  diffCollapseUnchanged: true,
+  diffPreviewSize: 200,
+  branchesGroupByDirectory: true,
+  branchesGroupByRepository: true,
+  branchesShowTags: true,
+  branchesSingleClickFilter: false,
+  branchesSingleClickNavigate: false,
+  showMyBranches: false,
+  rightWidth: 400,
+  branchesWidth: 260,
+  ...patch,
+});
+
+const init = (patch: Partial<LogInit> = {}): LogInit => ({
+  tabId: 't1',
+  mode: 'log',
+  title: 'Log',
+  repos: [{ root: '/repo', name: 'rebased', head: { branch: 'main', detached: false, operation: '' }, color: 1 }],
+  multi: false,
+  root: '/repo',
+  refs: [],
+  head: { branch: 'main', hash: hash(0), detached: false, operation: 'none' },
+  filters: { branches: [], users: [], paths: [], text: '', regex: false, matchCase: false },
+  options: { sort: 'date', firstParent: false },
+  settings: settings(),
+  me: { name: 'Jane Doe', email: 'jane@example.com' },
+  ...patch,
+});
+
+const change = (path: string, extra: Partial<Change> = {}): Change => ({ root: '/repo', path, status: 'M', ...extra });
+
+const details = (changes: Change[], extra: Partial<DetailsResult> = {}): DetailsResult => ({
+  details: [
+    {
+      hash: hash(1),
+      parents: [hash(0)],
+      subject: 'Fix the login flow',
+      authorName: 'Jane Doe',
+      authorEmail: 'jane@example.com',
+      authorDate: 1_700_000_100,
+      committerName: 'Jane Doe',
+      committerEmail: 'jane@example.com',
+      commitDate: 1_700_000_100,
+      refs: [],
+      root: '/repo',
+      body: 'Fix the login flow\n\nDetails in the body.',
+    },
+  ],
+  changes,
+  left: 'left-tree',
+  right: 'right-tree',
+  ...extra,
+});
+
+const diff: FileDiffResult = {
+  path: 'a.ts',
+  binary: false,
+  hunks: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: [{ t: '-', s: 'old' }, { t: '+', s: 'new' }] }],
+  oldTotal: 1,
+  newTotal: 1,
+};
+
+const treeItem = (label: string) => {
+  const item = screen.getAllByRole('treeitem').find(el => el.textContent?.includes(label));
+  if (!item) throw new Error(`no tree row for "${label}"`);
+  return item;
+};
+
+const renderPanel = (store: LogStore, props: { onOpenFile?: () => void } = {}) =>
+  render(
+    <LogStoreContext.Provider value={store}>
+      <RightPanel onOpenFile={props.onOpenFile} />
+    </LogStoreContext.Provider>,
+  );
+
+const renderPreview = (store: LogStore) =>
+  render(
+    <LogStoreContext.Provider value={store}>
+      <DiffPreview />
+    </LogStoreContext.Provider>,
+  );
+
+let store: LogStore | undefined;
+
+const create = (patch: Partial<LogInit> = {}, cb: LogStoreCallbacks = {}) => {
+  store = createLogStore('t1', init(patch), cb);
+  return store;
+};
+
+beforeEach(() => {
+  rpcTransport.reset();
+  rpcTransport.reply('rows', () => ({ start: 0, rows: [row(0), row(1)], total: 2, done: true, gen: 1 } satisfies RowsResult));
+  rpcTransport.reply('fileDiff', diff);
+  rpcTransport.reply('containingBranches', []);
+  let n = 0;
+  URL.createObjectURL = vi.fn(() => `blob:mock-${++n}`) as unknown as typeof URL.createObjectURL;
+  URL.revokeObjectURL = vi.fn() as unknown as typeof URL.revokeObjectURL;
+});
+
+afterEach(() => {
+  cleanup();
+  store?.stop();
+  store = undefined;
+});
+
+describe('RightPanel / ChangesTree', () => {
+  it('hints that no commit is selected when the tab has no selection', async () => {
+    const s = create();
+    await s.start();
+    s.selection = new Set();
+    s.details = null;
+    renderPanel(s);
+    expect(screen.getByText('No commits selected')).toBeTruthy();
+  });
+
+  it('hints that a commit is loading its details until the host answers', async () => {
+    const s = create();
+    await s.start();
+    s.selection = new Set([hash(1)]);
+    s.details = null;
+    s.detailsLoading = true;
+    const { container } = renderPanel(s);
+    expect(container.querySelector('.changes-empty')?.textContent).toBe('');
+  });
+
+  it('lists the changed files with their status and count', async () => {
+    const s = create();
+    await s.start();
+    s.selection = new Set([hash(1)]);
+    s.details = details([change('a.ts'), change('src/b.tsx', { status: 'A' }), change('src/deep/c.css', { status: 'D' })]);
+    renderPanel(s);
+
+    expect(screen.getByText('3 files')).toBeTruthy();
+    expect(treeItem('a.ts').textContent).toContain('a.ts');
+    expect(treeItem('src').textContent).toContain('src');
+    expect(treeItem('b.tsx').className).toContain('tree-row');
+  });
+
+  it('hides the files that do not affect the filtered paths when the setting is on', async () => {
+    const s = create({ filters: { branches: [], users: [], paths: ['src'], text: '', regex: false, matchCase: false } });
+    await s.start();
+    s.settings = settings({ showOnlyAffectedChanges: true });
+    s.selection = new Set([hash(1)]);
+    s.details = details([change('a.ts'), change('src/b.tsx')]);
+    renderPanel(s);
+    expect(screen.queryByText('a.ts')).toBeNull();
+    expect(treeItem('b.tsx').textContent).toContain('b.tsx');
+  });
+
+  it('selecting a file drives the embedded diff preview and the follow-diff host action', async () => {
+    const s = create();
+    await s.start();
+    s.selection = new Set([hash(1)]);
+    s.details = details([change('a.ts'), change('b.ts')]);
+    renderPanel(s);
+
+    fireEvent.mouseDown(treeItem('a.ts'));
+
+    expect(s.previewChange?.path).toBe('a.ts');
+    expect(rpcTransport.paramsOf('action')).toEqual({
+      command: 'change',
+      args: { id: 'followDiff', changes: [expect.objectContaining({ path: 'a.ts' })], left: 'left-tree', right: 'right-tree', hashes: [hash(1)] },
+    });
+  });
+
+  it('offers "Show changes to parents" for a merge commit without conflicts', async () => {
+    const s = create();
+    rpcTransport.reply('rows', () => ({ start: 0, rows: [row(1, { p: [hash(0), hash(2)] })], total: 1, done: true, gen: 1 }));
+    await s.start();
+    s.selection = new Set([hash(1)]);
+    s.details = details([]);
+    renderPanel(s);
+
+    expect(screen.getByText('No merged conflicts.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Show changes to parents' }));
+    expect(s.showChangesToParents).toBe(true);
+    expect(rpcTransport.paramsOf('details')).toEqual({ hashes: [hash(1)], toParents: true });
+  });
+
+  it('offers to show all paths when the path filter hides every change', async () => {
+    const s = create({ filters: { branches: [], users: [], paths: ['docs'], text: '', regex: false, matchCase: false } });
+    await s.start();
+    s.settings = settings({ showOnlyAffectedChanges: true });
+    s.selection = new Set([hash(1)]);
+    s.details = details([change('a.ts')]);
+    renderPanel(s);
+
+    expect(screen.getByText('No changes that affect selected paths.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Show changes for all paths' }));
+    expect(s.settings.showOnlyAffectedChanges).toBe(false);
+    expect(rpcTransport.paramsOf('setSettings')).toEqual({ patch: { showOnlyAffectedChanges: false } });
+  });
+
+  it('renders a plain "No changes" for a commit without changes', async () => {
+    const s = create();
+    await s.start();
+    s.selection = new Set([hash(1)]);
+    s.details = details([]);
+    renderPanel(s);
+    expect(screen.getByText('No changes')).toBeTruthy();
+  });
+
+  it('opens the diff of the whole file list on Ctrl+D', async () => {
+    const onOpenDiff = vi.fn();
+    const s = create({}, { onOpenDiff });
+    await s.start();
+    s.selection = new Set([hash(1)]);
+    s.details = details([change('a.ts'), change('b.ts')]);
+    renderPanel(s);
+
+    fireEvent.mouseDown(treeItem('a.ts'));
+    fireEvent.keyDown(screen.getByRole('tree'), { key: 'd', ctrlKey: true });
+
+    expect(onOpenDiff).toHaveBeenCalledTimes(1);
+    const [first, left, right, files] = onOpenDiff.mock.calls[0];
+    expect(first.path).toBe('a.ts');
+    expect([left, right]).toEqual(['left-tree', 'right-tree']);
+    expect(files.map((c: Change) => c.path)).toEqual(['a.ts', 'b.ts']);
+  });
+
+  it('opens the diff on a double click, passing the whole changed-file list', async () => {
+    const onOpenDiff = vi.fn();
+    const s = create({}, { onOpenDiff });
+    await s.start();
+    s.selection = new Set([hash(1)]);
+    s.details = details([change('a.ts'), change('b.ts')]);
+    renderPanel(s);
+
+    fireEvent.dblClick(treeItem('b.ts'));
+
+    const [first, , , files] = onOpenDiff.mock.calls[0];
+    expect(first.path).toBe('b.ts');
+    expect(files.map((c: Change) => c.path)).toEqual(['a.ts', 'b.ts']);
+  });
+
+  it('opens the selected source file in the built-in viewer on F4', async () => {
+    const onOpenFile = vi.fn();
+    const s = create();
+    await s.start();
+    s.selection = new Set([hash(1)]);
+    s.details = details([change('a.ts', { status: 'D' }), change('src/b.tsx')]);
+    renderPanel(s, { onOpenFile });
+
+    fireEvent.mouseDown(treeItem('b.tsx'));
+    fireEvent.keyDown(screen.getByRole('tree'), { key: 'F4' });
+
+    // Deleted files have nothing to show: the first remaining file is used.
+    expect(onOpenFile).toHaveBeenCalledWith('/repo', 'src/b.tsx');
+  });
+
+  it('disables the toolbar diff action without changes and expands / collapses the tree', async () => {
+    const s = create();
+    await s.start();
+    s.selection = new Set([hash(1)]);
+    s.details = details([change('a.ts'), change('src/b.tsx')]);
+    renderPanel(s);
+
+    const showDiff = screen.getByRole('button', { name: 'Show Diff' });
+    expect(showDiff.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse All' }));
+    // Collapsing the group hides its files, not the group row itself.
+    expect(screen.queryByText('b.tsx')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Expand All' }));
+    await waitFor(() => expect(screen.getByText('src')).toBeTruthy());
+  });
+});
+
+describe('DiffPreview', () => {
+  it('shows the first changed file of the commit and switches with Next / Previous File', async () => {
+    const s = create();
+    await s.start();
+    s.selection = new Set([hash(1)]);
+    s.details = details([change('a.ts'), change('src/b.tsx')]);
+    const { container } = renderPreview(s);
+
+    // The first file is previewed without a selection in the tree.
+    await waitFor(() => expect(container.querySelector('.diff-row')).not.toBeNull());
+    expect(screen.getByText('a.ts')).toBeTruthy();
+    const prev = screen.getByRole('button', { name: 'Previous File' });
+    const next = screen.getByRole('button', { name: 'Next File' });
+    expect(prev.hasAttribute('disabled')).toBe(true);
+    expect(next.hasAttribute('disabled')).toBe(false);
+
+    fireEvent.click(next);
+    await waitFor(() => expect(s.previewChange?.path).toBe('src/b.tsx'));
+    await waitFor(() => expect(container.querySelector('.diff-title')?.textContent).toContain('src/b.tsx'));
+    expect(screen.getByRole('button', { name: 'Next File' }).hasAttribute('disabled')).toBe(true);
+    expect(screen.getByRole('button', { name: 'Previous File' }).hasAttribute('disabled')).toBe(false);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Previous File' }));
+    await waitFor(() => expect(s.previewChange?.path).toBe('a.ts'));
+  });
+
+  it('sends the file diff request with the commit revisions of the row repository', async () => {
+    const s = create();
+    await s.start();
+    s.selection = new Set([hash(1)]);
+    s.details = details([change('a.ts')], { revs: {} });
+    renderPreview(s);
+    await waitFor(() => expect(rpcTransport.callsOf('fileDiff').length).toBeGreaterThan(0));
+    expect(rpcTransport.paramsOf('fileDiff')).toEqual({ root: '/repo', path: 'a.ts', oldPath: undefined, left: 'left-tree', right: 'right-tree', context: 3 });
+  });
+
+  it('says "No file selected" when the commit has no changes', () => {
+    const s = create();
+    s.details = details([]);
+    const { container } = renderPreview(s);
+    expect(container.textContent).toContain('No file selected');
+  });
+
+  it('opens the diff in a standalone window from the preview toolbar', async () => {
+    const s = create();
+    await s.start();
+    s.selection = new Set([hash(1)]);
+    s.details = details([change('a.ts')]);
+    renderPreview(s);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Open in New Window' })).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: 'Open in New Window' }));
+    expect(rpcTransport.paramsOf('openDiff')).toEqual({ root: '/repo', path: 'a.ts', oldPath: undefined, left: 'left-tree', right: 'right-tree' });
+  });
+});
+
+describe('RightPanel details', () => {
+  it('renders the commit message, hash, author and the containing branches', async () => {
+    rpcTransport.reply('containingBranches', ['main', 'feature/x']);
+    const s = create({ settings: settings({ showDetails: true }) });
+    await s.start();
+    s.selection = new Set([hash(1)]);
+    s.details = details([change('a.ts')]);
+    const { container } = renderPanel(s);
+
+    expect(screen.getByText('Fix the login flow')).toBeTruthy();
+    expect(screen.getByText('Details in the body.')).toBeTruthy();
+    expect(container.querySelector('.hash')?.textContent).toBe(hash(1).slice(0, 8));
+    await waitFor(() => expect(container.querySelector('.branch-list')?.textContent).toContain('main, feature/x'));
+    expect(rpcTransport.paramsOf('containingBranches')).toEqual({ hash: hash(1), root: '/repo' });
+  });
+
+  it('renders a body link as a clickable URL and copies the hash from the details', async () => {
+    const s = create({ settings: settings({ showDetails: true }) });
+    await s.start();
+    s.selection = new Set([hash(1)]);
+    s.details = details([change('a.ts')]);
+    s.details.details[0].body = 'Fix the login flow\n\nSee https://example.com/pr/1 for the review';
+    const { container } = renderPanel(s);
+
+    const link = container.querySelector('.body a');
+    expect(link?.textContent).toBe('https://example.com/pr/1');
+    fireEvent.click(link!);
+    expect(rpcTransport.paramsOf('action')).toMatchObject({ command: 'openUrl', args: { url: 'https://example.com/pr/1' } });
+
+    fireEvent.click(container.querySelector<HTMLElement>('.hash')!);
+    expect(rpcTransport.paramsOf('action')).toMatchObject({ command: 'copy', args: { text: hash(1) } });
+  });
+
+  it('says a commit is not in any branch', async () => {
+    rpcTransport.reply('containingBranches', []);
+    const s = create({ settings: settings({ showDetails: true }) });
+    await s.start();
+    s.selection = new Set([hash(1)]);
+    s.details = details([change('a.ts')]);
+    renderPanel(s);
+    await waitFor(() => expect(screen.getByText('Not in any branch')).toBeTruthy());
+  });
+});

@@ -1,0 +1,302 @@
+// Commit tab of the Commit sidebar (web/src/commit/commitTab.tsx + commitPanel.tsx): the changes
+// tree with its tri-state checkboxes and the `setIncluded` round trip, the conflict / ongoing
+// operation banners, the Show Diff Preview / Edit Source hand-offs to the shell, and the commit
+// message panel (amend target, host-side validation of an empty message, clearing after success).
+
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Change, CommitViewSettings, CommitViewState } from '../../types/generated';
+import { rpcTransport } from '../../test/rpcMock';
+import { installDomShims } from '../../test/dom';
+import { CommitTab } from '../commitTab';
+import { changeKey } from '../changesTree';
+
+vi.mock('../../lib/rpc', async () => (await import('../../test/rpcMock')).rpcModule());
+
+installDomShims();
+
+const hash = (i: number) => `${i.toString(16).padStart(4, '0')}${'f'.repeat(36)}`;
+
+const change = (path: string, extra: Partial<Change> = {}): Change => ({ root: '/repo', path, status: 'M', ...extra });
+
+const viewSettings = (patch: Partial<CommitViewSettings> = {}): CommitViewSettings => ({
+  groupByDirectory: false,
+  groupByRepository: false,
+  showIgnored: true,
+  doubleClick: 'diff',
+  showDiffPreview: false,
+  showRecycledShelves: true,
+  ...patch,
+});
+
+const repoInfo = { root: '/repo', name: 'rebased', branch: 'main', headHash: hash(0), operation: 'none' as const };
+
+const commitState = (patch: Partial<CommitViewState> = {}): CommitViewState => {
+  const tracked = change('src/app.ts');
+  return {
+    repos: [repoInfo],
+    changelists: [{ id: 'default', name: 'Default Changelist', isDefault: true, files: [changeKey(tracked)], changes: [tracked] }],
+    unversioned: [],
+    ignored: [],
+    conflicts: [],
+    included: [],
+    settings: viewSettings(),
+    options: { author: '', signOff: false, extraMoveCommit: false },
+    shelves: [],
+    stashes: [],
+    messageHistory: [],
+    loading: false,
+    ...patch,
+  };
+};
+
+const treeItem = (label: string) => {
+  const item = screen.getAllByRole('treeitem').find(el => el.textContent?.includes(label));
+  if (!item) throw new Error(`no tree row for "${label}"`);
+  return item;
+};
+
+const checkbox = (label: string) => treeItem(label).querySelector<HTMLInputElement>('input.tree-check')!;
+
+const renderTab = (state: CommitViewState, props: Partial<Parameters<typeof CommitTab>[0]> = {}) =>
+  render(<CommitTab rpc={rpcTransport.scoped('commit')} state={state} {...props} />);
+
+beforeEach(() => {
+  rpcTransport.reset();
+  rpcTransport.reply('identity', { name: 'Jane Doe', email: 'jane@example.com', signingEnabled: false });
+  rpcTransport.reply('commit', { ok: true });
+  rpcTransport.reply('amendMessage', 'Previous commit subject');
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+describe('CommitTab: changes tree', () => {
+  it('renders the changelist with its file and the empty state below when there is nothing else', () => {
+    renderTab(commitState());
+    expect(treeItem('Default Changelist').textContent).toContain('1 file');
+    expect(treeItem('app.ts').textContent).toContain('app.ts');
+  });
+
+  it('renders the unversioned, ignored and conflict groups', () => {
+    renderTab(
+      commitState({
+        unversioned: [change('new.txt', { status: '?' })],
+        ignored: [change('build/out.o', { status: '!' })],
+        conflicts: [change('src/conflict.ts', { status: 'U' })],
+      }),
+    );
+    expect(treeItem('Unversioned Files').textContent).toContain('1 file');
+    expect(treeItem('Ignored Files').textContent).toContain('1 file');
+    expect(treeItem('Merge Conflicts').textContent).toContain('1 file');
+    expect(within(treeItem('Merge Conflicts')).getByRole('button', { name: 'Resolve' })).toBeTruthy();
+  });
+
+  it('checks a file through the tri-state checkbox and sends setIncluded', async () => {
+    const state = commitState();
+    renderTab(state);
+    await act(async () => { fireEvent.click(checkbox('app.ts')); });
+    expect(rpcTransport.paramsOf('setIncluded')).toEqual({ keys: [changeKey(state.changelists[0].changes[0])], value: true });
+  });
+
+  it('shows a mixed parent checkbox for a partially included changelist and checks the whole list', async () => {
+    const first = change('a.ts');
+    const second = change('b.ts');
+    const state = commitState({
+      changelists: [{ id: 'default', name: 'Default Changelist', isDefault: true, files: [changeKey(first), changeKey(second)], changes: [first, second] }],
+      included: [changeKey(first)],
+    });
+    renderTab(state);
+    await waitFor(() => expect(checkbox('Default Changelist').getAttribute('aria-checked')).toBe('mixed'));
+    expect(checkbox('a.ts').checked).toBe(true);
+    expect(checkbox('b.ts').checked).toBe(false);
+
+    await act(async () => { fireEvent.click(checkbox('Default Changelist')); });
+    expect(rpcTransport.paramsOf('setIncluded').value).toBe(true);
+    expect(rpcTransport.paramsOf('setIncluded').keys).toEqual([changeKey(first), changeKey(second)]);
+  });
+
+  it('expands and collapses the tree from the toolbar', async () => {
+    renderTab(commitState());
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Collapse All' })); });
+    await waitFor(() => expect(screen.queryByText('app.ts')).toBeNull());
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Expand All' })); });
+    await waitFor(() => expect(screen.getByText('app.ts')).toBeTruthy());
+  });
+
+  it('opens the selected change as a diff preview in the shell (Show Diff)', async () => {
+    const onPreviewDiff = vi.fn();
+    const state = commitState();
+    renderTab(state, { onPreviewDiff });
+
+    fireEvent.mouseDown(treeItem('app.ts'));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Show Diff' })); });
+
+    expect(onPreviewDiff).toHaveBeenCalledTimes(1);
+    expect(onPreviewDiff.mock.calls[0][0]).toMatchObject({ path: 'src/app.ts' });
+  });
+
+  it('falls back to the host showDiff RPC for several selected files', async () => {
+    const state = commitState({
+      changelists: [
+        {
+          id: 'default',
+          name: 'Default Changelist',
+          isDefault: true,
+          files: [changeKey(change('a.ts')), changeKey(change('b.ts'))],
+          changes: [change('a.ts'), change('b.ts')],
+        },
+      ],
+    });
+    const onPreviewDiff = vi.fn();
+    renderTab(state, { onPreviewDiff });
+
+    fireEvent.mouseDown(treeItem('Default Changelist'));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Show Diff' })); });
+
+    expect(onPreviewDiff).not.toHaveBeenCalled();
+    expect(rpcTransport.paramsOf('showDiff')).toEqual({ keys: [changeKey(change('a.ts')), changeKey(change('b.ts'))] });
+  });
+
+  it('opens a file in the built-in viewer on F4 instead of the host openSource', async () => {
+    const onOpenFile = vi.fn();
+    renderTab(commitState(), { onOpenFile });
+
+    fireEvent.mouseDown(treeItem('app.ts'));
+    fireEvent.keyDown(screen.getByRole('tree'), { key: 'F4' });
+
+    expect(onOpenFile).toHaveBeenCalledWith('/repo', 'src/app.ts');
+    expect(rpcTransport.callsOf('openSource')).toHaveLength(0);
+  });
+
+  it('previews the selected file when Show Diff Preview is on', async () => {
+    vi.useFakeTimers();
+    try {
+      const onPreviewDiff = vi.fn();
+      const tracked = change('src/app.ts');
+      renderTab(commitState({ settings: viewSettings({ showDiffPreview: true }) }), { onPreviewDiff });
+      await act(async () => {
+        fireEvent.mouseDown(treeItem('app.ts'));
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(200);
+      });
+      expect(onPreviewDiff).toHaveBeenCalledWith(expect.objectContaining({ path: tracked.path }), expect.any(Array));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows the ongoing operation banner with continue / skip / abort links', async () => {
+    renderTab(
+      commitState({
+        repos: [{ ...repoInfo, operation: 'rebase', rebaseHeadName: 'feature/x', operationTarget: 'main' }],
+      }),
+    );
+    expect(screen.getByText('Rebasing feature/x onto main')).toBeTruthy();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Continue Rebase' })); });
+    expect(rpcTransport.paramsOf('operation')).toEqual({ action: 'continue', root: '/repo' });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Skip Commit' })); });
+    expect(rpcTransport.paramsOf('operation')).toEqual({ action: 'skip', root: '/repo' });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Abort Rebase' })); });
+    expect(rpcTransport.paramsOf('operation')).toEqual({ action: 'abort', root: '/repo' });
+  });
+
+  it('warns that merge conflicts block the commit and offers to resolve them', async () => {
+    renderTab(commitState({ conflicts: [change('src/conflict.ts', { status: 'U' })] }));
+    expect(screen.getByText('Cannot proceed due to merge conflicts')).toBeTruthy();
+    await act(async () => { fireEvent.click(screen.getAllByRole('button', { name: 'Resolve…' })[0]); });
+    expect(rpcTransport.callsOf('resolveConflicts')).toHaveLength(1);
+  });
+});
+
+describe('CommitPanel', () => {
+  const messageBox = () => screen.getByLabelText('Commit Message') as HTMLTextAreaElement;
+  const commitButton = () => screen.getByRole('button', { name: 'Commit' }) as HTMLButtonElement;
+
+  it('commits the typed message with the included keys and clears it on success', async () => {
+    const state = commitState({ included: [changeKey(change('src/app.ts'))] });
+    renderTab(state);
+    await act(async () => { fireEvent.input(messageBox(), { target: { value: 'Fix the login flow' } }); });
+    await act(async () => { fireEvent.click(commitButton()); });
+    await waitFor(() => expect(rpcTransport.callsOf('commit')).toHaveLength(1));
+    expect(rpcTransport.paramsOf('commit')).toEqual({
+      message: 'Fix the login flow',
+      amend: false,
+      amendHash: undefined,
+      push: false,
+      noVerify: false,
+      keys: [changeKey(change('src/app.ts'))],
+    });
+    await waitFor(() => expect(messageBox().value).toBe(''));
+  });
+
+  it('keeps the message and shows the host error when the commit is refused (empty message)', async () => {
+    rpcTransport.reply('commit', { ok: false, error: 'Commit message is empty' });
+    renderTab(commitState());
+    await act(async () => { fireEvent.click(commitButton()); });
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Commit message is empty'));
+    expect(rpcTransport.paramsOf('commit').message).toBe('');
+  });
+
+  it('offers a --no-verify retry when a Git hook rejected the commit', async () => {
+    rpcTransport.reply('commit', ({ noVerify }: Record<string, unknown>) => (noVerify ? { ok: true } : { ok: false, error: 'pre-commit hook failed', hookFailed: true }));
+    renderTab(commitState());
+    await act(async () => { fireEvent.input(messageBox(), { target: { value: 'Try again' } }); });
+    await act(async () => { fireEvent.click(commitButton()); });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Skip Hooks & Retry (--no-verify)' })).toBeTruthy());
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Skip Hooks & Retry (--no-verify)' })); });
+    await waitFor(() => expect(rpcTransport.callsOf('commit')).toHaveLength(2));
+    expect(rpcTransport.last('commit')?.params.noVerify).toBe(true);
+    await waitFor(() => expect(messageBox().value).toBe(''));
+  });
+
+  it('commits and pushes from the second button', async () => {
+    renderTab(commitState());
+    await act(async () => { fireEvent.input(messageBox(), { target: { value: 'Push me' } }); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Commit and Push…' })); });
+    await waitFor(() => expect(rpcTransport.callsOf('commit')).toHaveLength(1));
+    expect(rpcTransport.paramsOf('commit').push).toBe(true);
+  });
+
+  it('switches to Amend and restores the draft when unchecked', async () => {
+    renderTab(commitState());
+    await act(async () => { fireEvent.input(messageBox(), { target: { value: 'Draft message' } }); });
+    const amend = screen.getByRole('checkbox', { name: 'Amend' }) as HTMLInputElement;
+    await act(async () => { fireEvent.click(amend); });
+    await waitFor(() => expect(messageBox().value).toBe('Previous commit subject'));
+    expect(screen.getByRole('button', { name: 'Amend Commit' })).toBeTruthy();
+    await act(async () => { fireEvent.click(amend); });
+    await waitFor(() => expect(messageBox().value).toBe('Draft message'));
+  });
+
+  it('shows the configured Git identity and the signing state', async () => {
+    rpcTransport.reply('identity', { name: 'Jane Doe', email: 'jane@example.com', signingEnabled: true, gpgFormat: 'ssh', signingKey: 'AAAAB3NZA' });
+    renderTab(commitState());
+    await waitFor(() => expect(screen.getByText('Jane Doe <jane@example.com>')).toBeTruthy());
+    expect(screen.getByText('Signed')).toBeTruthy();
+  });
+
+  it('warns when no Git identity is configured', async () => {
+    rpcTransport.reply('identity', { name: '', email: '', signingEnabled: false });
+    renderTab(commitState());
+    await waitFor(() => expect(screen.getByText('Git identity not configured')).toBeTruthy());
+    expect(screen.getByText('Unsigned')).toBeTruthy();
+  });
+
+  it('commits on Cmd+Enter from the message editor', async () => {
+    renderTab(commitState());
+    await act(async () => { fireEvent.input(messageBox(), { target: { value: 'Keyboard' } }); });
+    await act(async () => { fireEvent.keyDown(messageBox(), { key: 'Enter', metaKey: true }); });
+    await waitFor(() => expect(rpcTransport.callsOf('commit')).toHaveLength(1));
+    expect(rpcTransport.paramsOf('commit').message).toBe('Keyboard');
+  });
+
+  it('offers the commit message history', async () => {
+    renderTab(commitState({ messageHistory: ['First message', 'Second message\nwith body'] }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Commit Message History' })); });
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: /First message/ })); });
+    await waitFor(() => expect(messageBox().value).toBe('First message'));
+  });
+});
