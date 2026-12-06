@@ -10,7 +10,20 @@ import { t } from '../lib/l10n';
 import { anchorBelow, MenuEntry, showMenu } from '../lib/menu';
 import { graphOptionsMenu, runCommitAction, viewOptionsMenu } from './menus';
 import { focusLogTable } from './table';
-import { useLogStore, type LogStore } from './store';
+import { useLogStoreSlice, type LogStore } from './store';
+
+/** Branches / authors rendered into one filter menu; huge ref lists would freeze the popup DOM. */
+const MENU_LIMIT = 200;
+
+/** Keeps the first MENU_LIMIT items and reports how many were left out. */
+function limit<T>(items: T[]): { items: T[]; hidden: number } {
+  return items.length > MENU_LIMIT ? { items: items.slice(0, MENU_LIMIT), hidden: items.length - MENU_LIMIT } : { items, hidden: 0 };
+}
+
+/** "... and N more items" footer of a truncated menu. */
+function moreEntry(hidden: number): MenuEntry {
+  return { label: t('{0} more…', hidden), disabled: true };
+}
 
 function recent(store: LogStore, key: string): string[][] {
   return store.rpc.persisted<string[][]>(`recent:${key}`, []);
@@ -30,21 +43,36 @@ function setFilter(store: LogStore, patch: Partial<LogFilters>) {
 function FilterChip({ name, value, onOpen, onClear, tip }: { name: string; value?: string; onOpen: (el: HTMLElement) => void; onClear: () => void; tip: string }) {
   const ref = useRef<HTMLSpanElement>(null);
   return (
-    <span class={`filter-chip ${value ? 'active' : ''}`} ref={ref} data-tip={tip} onClick={() => onOpen(ref.current!)}>
+    <span
+      class={`filter-chip ${value ? 'active' : ''}`}
+      ref={ref}
+      data-tip={tip}
+      role="button"
+      tabIndex={0}
+      aria-haspopup="menu"
+      onClick={() => onOpen(ref.current!)}
+      onKeyDown={e => {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        e.preventDefault();
+        onOpen(ref.current!);
+      }}
+    >
       {value ? (
         <>
           <span>{name}:&nbsp;</span>
           <span class="value">{value}</span>
-          <span
+          <button
+            type="button"
             class="clear"
             data-tip={t('Clear')}
+            aria-label={t('Clear')}
             onClick={e => {
               e.stopPropagation();
               onClear();
             }}
           >
             <Icon name="general/closeSmall" />
-          </span>
+          </button>
         </>
       ) : (
         <>
@@ -57,7 +85,7 @@ function FilterChip({ name, value, onOpen, onClear, tip }: { name: string; value
 }
 
 function SearchField() {
-  const s = useLogStore();
+  const s = useLogStoreSlice(['filters']);
   const [text, setText] = useState(s.filters.text);
   const timer = useRef<number | undefined>(undefined);
   useEffect(() => setText(s.filters.text), [s.filters.text]);
@@ -86,7 +114,11 @@ function SearchField() {
               setText('');
               apply('');
             } else focusLogTable(s);
-          } else if (e.key === 'ArrowDown') focusLogTable(s);
+          } else if (e.key === 'ArrowDown') {
+            // Move the focus to the table instead of letting the input scroll / move its caret.
+            e.preventDefault();
+            focusLogTable(s);
+          }
         }}
       />
       {text && (
@@ -132,11 +164,21 @@ function branchMenu(store: LogStore): MenuEntry[] {
     for (const r of rec) entries.push({ label: r.join(', '), action: pick(r) });
   }
   entries.push({ separator: true });
-  entries.push({ label: t('Local'), children: locals.map(r => ({ label: r.name, icon: r.favorite ? 'nodes/star' : undefined, action: pick([r.name]) })) });
+  const localLimit = limit(locals);
+  entries.push({
+    label: t('Local'),
+    children: [...localLimit.items.map(r => ({ label: r.name, icon: r.favorite ? 'nodes/star' : undefined, action: pick([r.name]) })), ...(localLimit.hidden ? [moreEntry(localLimit.hidden)] : [])],
+  });
   const byRemote = new Map<string, string[]>();
   for (const r of remotes) byRemote.set(r.remote ?? '', [...(byRemote.get(r.remote ?? '') ?? []), r.name]);
-  for (const [remote, names] of byRemote) entries.push({ label: remote, children: names.map(n => ({ label: n, action: pick([n]) })) });
-  if (tags.length) entries.push({ label: t('Tags'), children: tags.map(r => ({ label: r.name, icon: 'nodes/tag', action: pick([r.name]) })) });
+  for (const [remote, names] of byRemote) {
+    const lim = limit(names);
+    entries.push({ label: remote, children: lim.hidden ? [...lim.items.map(n => ({ label: n, action: pick([n]) })), moreEntry(lim.hidden)] : lim.items.map(n => ({ label: n, action: pick([n]) })) });
+  }
+  if (tags.length) {
+    const lim = limit(tags);
+    entries.push({ label: t('Tags'), children: lim.hidden ? [...lim.items.map(r => ({ label: r.name, icon: 'nodes/tag', action: pick([r.name]) })), moreEntry(lim.hidden)] : lim.items.map(r => ({ label: r.name, icon: 'nodes/tag', action: pick([r.name]) })) });
+  }
   return entries;
 }
 
@@ -163,10 +205,12 @@ async function userMenu(store: LogStore): Promise<MenuEntry[]> {
     for (const r of rec) entries.push({ label: r.join(', '), action: pick(r) });
   }
   entries.push({ separator: true });
-  for (const a of authors) {
+  const lim = limit(authors);
+  for (const a of lim.items) {
     const name = a.replace(/\s*<.*>$/, '');
     entries.push({ label: name, hint: /<(.*)>/.exec(a)?.[1], action: pick([name]) });
   }
+  if (lim.hidden) entries.push(moreEntry(lim.hidden));
   return entries;
 }
 
@@ -249,7 +293,7 @@ function dateText(f: LogFilters) {
 
 /** Left part of the log toolbar: text filter, filter components, graph options and new tab. */
 export function FilterBar({ onGoTo }: { onGoTo: () => void }) {
-  const s = useLogStore();
+  const s = useLogStoreSlice(['filters', 'selection', 'rows']);
   const f = s.filters;
   const graphRef = useRef<HTMLSpanElement>(null);
   const history = s.init.mode === 'history';
@@ -288,7 +332,7 @@ export function FilterBar({ onGoTo }: { onGoTo: () => void }) {
         </>
       ) : (
         <>
-          <ActionButton icon="general/refresh" tip={t('Refresh')} shortcut="Ctrl+F5" onClick={() => s.refresh()} />
+          <ActionButton icon="general/refresh" tip={t('Refresh')} shortcut="F5" onClick={() => s.refresh()} />
           <ActionButton icon="dvcs/cherryPick" tip={t('Cherry-Pick')} disabled={!selectedNotInHead || s.head.operation !== 'none'} onClick={() => runCommitAction(s, 'cherryPick')} />
           <ActionButton icon="general/show" tip={t('View Options')} menu={() => viewOptionsMenu(s)} />
           <ActionButton icon="general/search" tip={t('Go To Hash/Branch/Tag')} shortcut="Ctrl+F" onClick={onGoTo} />

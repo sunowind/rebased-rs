@@ -5,7 +5,7 @@
 // `log:<tabId>` (createScopedRpc, web/src/lib/rpc.ts).
 
 import { createContext } from 'preact';
-import { useContext, useEffect, useState } from 'preact/hooks';
+import { useContext, useEffect, useRef, useState } from 'preact/hooks';
 import type {
   Change,
   ContextInfo,
@@ -26,6 +26,11 @@ import type {
 import { createScopedRpc, type ScopedRpc } from '../lib/rpc';
 
 const CHUNK = 200;
+/** Chunk RPCs in flight at once; Cmd+A / large Shift+Click must not flood the bridge. */
+const CHUNK_BATCH = 4;
+
+/** State slices of a log tab; components subscribe to the slices they render (see useLogStoreSlice). */
+export type LogStoreSlice = 'rows' | 'selection' | 'details' | 'settings' | 'filters' | 'signatures' | 'refs' | 'loading';
 
 /** Optional shell callbacks; when absent the store falls back to scoped RPC actions. */
 export interface LogStoreCallbacks {
@@ -67,7 +72,6 @@ export class LogStore {
   /** Bumped when the row cache is cleared, so stale fetches are dropped. */
   generation = 0;
   rows = new Map<number, RowData>();
-  selection = new Set<string>();
   lead = -1;
   anchor = -1;
   details: DetailsResult | null = null;
@@ -75,11 +79,23 @@ export class LogStore {
   showChangesToParents = false;
   /** Index to scroll to (consumed by the table). */
   scrollTo: number | undefined;
+  /**
+   * True as soon as one loaded row is outside the current branch (incremental in ensureRows); the table uses
+   * it to decide whether highlighting the current branch is useful, without scanning all rows.
+   */
+  anyOutsideHead = false;
+  /** Widest graph row seen in the cached rows (stable graph column width while scrolling). */
+  maxLanes = 1;
   /** Expand All / Collapse All of the changed-files tree, scoped to this tab. */
   readonly treeListeners = new Set<(cmd: 'expand' | 'collapse') => void>();
 
   private pending = new Set<number>();
   private listeners = new Set<() => void>();
+  private sliceListeners = new Map<LogStoreSlice, Set<() => void>>();
+  /** Hash -> row index, updated with the row cache so indexOfHash / rootOf stay O(1). */
+  private hashToIndex = new Map<string, number>();
+  private selectedRowsCache: RowData[] | null = null;
+  private _selection = new Set<string>();
   private unsubs: (() => void)[] = [];
   private sigPending = new Set<string>();
   private detailsTimer: number | undefined;
@@ -103,8 +119,31 @@ export class LogStore {
     return () => this.listeners.delete(l);
   }
 
-  emit() {
+  /** Subscribes to the given state slices only (no re-render on unrelated emits). */
+  subscribeSlice(slices: readonly LogStoreSlice[], l: () => void): () => void {
+    const sets = slices.map(slice => {
+      let set = this.sliceListeners.get(slice);
+      if (!set) this.sliceListeners.set(slice, (set = new Set()));
+      set.add(l);
+      return set;
+    });
+    return () => sets.forEach(set => set.delete(l));
+  }
+
+  /** Notifies the global listeners and the given slices (all slices when `slices` is omitted). */
+  emit(slices?: readonly LogStoreSlice[]) {
     this.listeners.forEach(l => l());
+    if (slices) for (const slice of slices) this.sliceListeners.get(slice)?.forEach(l => l());
+    else this.sliceListeners.forEach(set => set.forEach(l => l()));
+  }
+
+  get selection(): Set<string> {
+    return this._selection;
+  }
+
+  set selection(value: Set<string>) {
+    this._selection = value;
+    this.selectedRowsCache = null;
   }
 
   get root() {
@@ -139,25 +178,26 @@ export class LogStore {
       }),
       this.rpc.on<LogUiSettings>('settings', s => {
         this.settings = s;
-        this.emit();
+        this.emit(['settings']);
       }),
       this.rpc.on<{ loading: boolean }>('loading', d => {
         this.loading = d.loading;
-        this.emit();
+        this.emit(['loading']);
       }),
       this.rpc.on<Record<string, SignatureInfo>>('signature', d => {
         for (const [h, info] of Object.entries(d)) this.signatures.set(h, info);
-        this.emit();
+        this.emit(['signatures']);
       }),
       this.rpc.on<{ options: LogOptions; total: number; done: boolean; gen: number }>('optionsChanged', d => {
         this.options = d.options;
         this.resetRows(d.total, d.done, d.gen);
-        this.emit();
+        this.emit(['settings', 'rows']);
       }),
       this.rpc.on<{ filters: LogFilters }>('filtersReset', d => {
         this.filters = d.filters;
         this.resetRows(0, false);
         void this.ensureRows(0, CHUNK);
+        this.emit(['filters', 'rows']);
       }),
     );
     await this.ensureRows(0, CHUNK);
@@ -186,52 +226,73 @@ export class LogStore {
     this.generation++;
     this.modelGen = modelGen;
     this.rows = new Map();
+    this.hashToIndex.clear();
+    this.selectedRowsCache = null;
+    this.anyOutsideHead = false;
+    this.maxLanes = 1;
     this.pending.clear();
     this.total = total;
     this.done = done;
     this.error = undefined;
   }
 
+  /** Row index of a hash, O(1) over the row cache. */
   indexOfHash(hash: string): number {
-    for (const [i, r] of this.rows) if (r.h === hash) return i;
-    return -1;
+    const i = this.hashToIndex.get(hash);
+    return i !== undefined && this.rows.has(i) ? i : -1;
   }
 
-  /** Loads rows [start, end) that are not cached yet. */
+  /** Loads rows [start, end) that are not cached yet, in batches of a few chunk RPCs. */
   async ensureRows(start: number, end: number) {
     const gen = this.generation;
     const first = Math.floor(Math.max(0, start) / CHUNK);
     const last = Math.floor(Math.max(0, end - 1) / CHUNK);
-    const tasks: Promise<void>[] = [];
+    const chunks: number[] = [];
     for (let c = first; c <= last; c++) {
       if (this.pending.has(c) || this.rows.has(c * CHUNK)) continue;
       if (this.done && c * CHUNK >= this.total) continue;
-      this.pending.add(c);
-      tasks.push(
-        this.rpc
-          .call<RowsResult>('rows', { start: c * CHUNK, count: CHUNK })
-          .then(res => {
-            if (gen !== this.generation) return;
-            // Rows of another host model generation (a refresh happened meanwhile) must not be mixed in.
-            if (this.modelGen === undefined) this.modelGen = res.gen;
-            else if (res.gen !== this.modelGen) return;
-            res.rows.forEach((r, i) => this.rows.set(res.start + i, r));
-            this.total = res.total;
-            this.done = res.done;
-            this.error = res.error;
-          })
-          .catch(e => {
-            if (gen === this.generation) this.error = e instanceof Error ? e.message : String(e);
-          })
-          .finally(() => {
-            if (gen === this.generation) this.pending.delete(c);
-          }),
-      );
+      chunks.push(c);
     }
-    if (tasks.length) {
-      await Promise.all(tasks);
-      if (gen === this.generation) this.emit();
+    // A Cmd+A or a large Shift+Click can request thousands of rows at once: keep at most CHUNK_BATCH RPCs in
+    // flight and go through the batches sequentially, so the bridge is not flooded and the first rows paint early.
+    for (let k = 0; k < chunks.length; k += CHUNK_BATCH) {
+      if (gen !== this.generation) return;
+      const batch = chunks.slice(k, k + CHUNK_BATCH).filter(c => !this.pending.has(c) && !this.rows.has(c * CHUNK));
+      if (!batch.length) continue;
+      batch.forEach(c => this.pending.add(c));
+      await Promise.all(batch.map(c => this.fetchChunk(c, gen)));
+      if (gen !== this.generation) return;
+      this.emit(['rows']);
     }
+  }
+
+  /** Fetches one row chunk into the cache (`log:<tabId>` / `rows`). */
+  private fetchChunk(chunk: number, gen: number): Promise<void> {
+    return this.rpc
+      .call<RowsResult>('rows', { start: chunk * CHUNK, count: CHUNK })
+      .then(res => {
+        if (gen !== this.generation) return;
+        // Rows of another host model generation (a refresh happened meanwhile) must not be mixed in.
+        if (this.modelGen === undefined) this.modelGen = res.gen;
+        else if (res.gen !== this.modelGen) return;
+        res.rows.forEach((r, i) => {
+          const index = res.start + i;
+          this.rows.set(index, r);
+          this.hashToIndex.set(r.h, index);
+          if (!r.b) this.anyOutsideHead = true;
+          if (r.g.width > this.maxLanes) this.maxLanes = r.g.width;
+        });
+        this.selectedRowsCache = null;
+        this.total = res.total;
+        this.done = res.done;
+        this.error = res.error;
+      })
+      .catch(e => {
+        if (gen === this.generation) this.error = e instanceof Error ? e.message : String(e);
+      })
+      .finally(() => {
+        if (gen === this.generation) this.pending.delete(chunk);
+      });
   }
 
   // ---------------------------------------------------------------- Host methods
@@ -241,7 +302,7 @@ export class LogStore {
     this.filters = filters;
     this.loading = true;
     this.resetRows(0, false);
-    this.emit();
+    this.emit(['filters', 'rows', 'loading']);
     try {
       const res = await this.rpc.call<{ total: number; done: boolean; title: string; gen: number }>('setFilters', { filters });
       this.title = res.title;
@@ -250,6 +311,7 @@ export class LogStore {
       await this.ensureRows(0, CHUNK);
     } finally {
       this.loading = false;
+      this.emit(['loading']);
     }
     const keep = [...this.selection];
     this.reselect(keep);
@@ -260,13 +322,14 @@ export class LogStore {
     this.options = options;
     this.loading = true;
     this.resetRows(0, false);
-    this.emit();
+    this.emit(['settings', 'rows', 'loading']);
     try {
       const res = await this.rpc.call<{ total: number; done: boolean; gen: number }>('setOptions', { options });
       this.resetRows(res.total, res.done, res.gen);
       await this.ensureRows(0, CHUNK);
     } finally {
       this.loading = false;
+      this.emit(['loading']);
     }
     const keep = [...this.selection];
     this.reselect(keep);
@@ -285,13 +348,13 @@ export class LogStore {
       });
     }
     if ('columns' in patch && this.settings.columns.signature) void this.loadSignatures([...this.rows.values()].map(r => r.h));
-    this.emit();
+    this.emit(['settings']);
   }
 
   /** Asks the host to re-read the repository (`log:<tabId>` / `refresh`, answered by a `refresh` event). */
   refresh() {
     this.loading = true;
-    this.emit();
+    this.emit(['loading']);
     this.rpc.send('refresh');
   }
 
@@ -303,7 +366,7 @@ export class LogStore {
       this.lead = 0;
       this.selection = new Set([this.rows.get(0)!.h]);
     }
-    this.emit();
+    this.emit(['selection', 'details']);
     void this.loadDetails();
   }
 
@@ -334,7 +397,7 @@ export class LogStore {
     }
     this.lead = i;
     if (!opts.noScroll) this.scrollTo = i;
-    this.emit();
+    this.emit(['selection', 'rows']);
     this.scheduleDetails();
   }
 
@@ -349,11 +412,11 @@ export class LogStore {
     const gen = ++this.detailsGen;
     if (!hashes.length) {
       this.details = null;
-      this.emit();
+      this.emit(['details']);
       return;
     }
     this.detailsLoading = true;
-    this.emit();
+    this.emit(['details']);
     try {
       const d = await this.rpc.call<DetailsResult>('details', { hashes, toParents: this.showChangesToParents });
       if (gen !== this.detailsGen) return;
@@ -363,15 +426,23 @@ export class LogStore {
     } finally {
       if (gen === this.detailsGen) {
         this.detailsLoading = false;
-        this.emit();
+        this.emit(['details']);
       }
     }
   }
 
+  /** Rows of the selection in index order; cached, since the selection and the row cache rarely change. */
   selectedRows(): RowData[] {
-    const out: RowData[] = [];
-    for (const [, r] of [...this.rows].sort((a, b) => a[0] - b[0])) if (this.selection.has(r.h)) out.push(r);
-    return out;
+    if (this.selectedRowsCache) return this.selectedRowsCache;
+    const picked: { i: number; r: RowData }[] = [];
+    for (const h of this.selection) {
+      const i = this.hashToIndex.get(h);
+      if (i === undefined) continue;
+      const r = this.rows.get(i);
+      if (r) picked.push({ i, r });
+    }
+    picked.sort((a, b) => a.i - b.i);
+    return (this.selectedRowsCache = picked.map(p => p.r));
   }
 
   // ---------------------------------------------------------------- Lookups & data loads
@@ -381,10 +452,11 @@ export class LogStore {
     return r.r !== undefined ? this.repos[r.r] : undefined;
   }
 
-  /** Root used for actions on a commit. */
+  /** Root used for actions on a commit, O(1) over the row cache. */
   rootOf(hash: string): string {
-    for (const r of this.rows.values()) if (r.h === hash) return this.repoOf(r)?.root ?? this.root;
-    return this.root;
+    const i = this.hashToIndex.get(hash);
+    const r = i === undefined ? undefined : this.rows.get(i);
+    return r ? (this.repoOf(r)?.root ?? this.root) : this.root;
   }
 
   /** Loads GPG signatures of the given commits (`log:<tabId>` / `signatures`). */
@@ -399,25 +471,25 @@ export class LogStore {
       // The column keeps its "unknown" state; the host surfaces the error itself.
     } finally {
       missing.forEach(h => this.sigPending.delete(h));
-      this.emit();
+      this.emit(['signatures']);
     }
   }
 
   /** Commits of `branch` not cherry-picked into the current branch (`log:<tabId>` / `cherryPicked`). */
   async loadCherryPicked(branch: string) {
     this.cherryPick = { branch };
-    this.emit();
+    this.emit(['rows']);
     const res = await this.rpc.call<{ nonPicked: string[] }>('cherryPicked', { branch });
     if (this.cherryPick?.branch === branch) {
       this.cherryPick = { branch, nonPicked: new Set(res.nonPicked) };
-      this.emit();
+      this.emit(['rows']);
     }
   }
 
   /** Local branches with only my commits (`log:<tabId>` / `myBranches`). */
   async loadMyBranches() {
     this.myBranches = new Set(await this.rpc.call<string[]>('myBranches'));
-    this.emit();
+    this.emit(['refs']);
   }
 
   /** Context actions state of commits (`log:<tabId>` / `context`). */
@@ -512,4 +584,37 @@ export function useLogStore(): LogStore {
   const [, set] = useState(0);
   useEffect(() => store.subscribe(() => set(v => v + 1)), [store]);
   return store;
+}
+
+/** The store of the enclosing <LogTabView>; re-renders only when one of `slices` is emitted. */
+export function useLogStoreSlice(slices: readonly LogStoreSlice[]): LogStore {
+  const store = useContext(LogStoreContext);
+  if (!store) throw new Error('useLogStoreSlice: no <LogTabView> above this component');
+  const [, set] = useState(0);
+  const key = slices.join('|');
+  useEffect(() => store.subscribeSlice(slices, () => set(v => v + 1)), [store, key]);
+  return store;
+}
+
+/**
+ * GPG signature of one commit. Subscribes to the 'signatures' slice only and re-renders only when the
+ * signature of `hash` really changed, so the (many) signature cells ignore scrolling / selection emits.
+ */
+export function useLogSignature(hash: string): SignatureInfo | undefined {
+  const store = useContext(LogStoreContext);
+  if (!store) throw new Error('useLogSignature: no <LogTabView> above this component');
+  const [, bump] = useState(0);
+  const seen = useRef<SignatureInfo | undefined>(store.signatures.get(hash));
+  seen.current = store.signatures.get(hash);
+  useEffect(
+    () =>
+      store.subscribeSlice(['signatures'], () => {
+        const next = store.signatures.get(hash);
+        if (next === seen.current) return;
+        seen.current = next;
+        bump(v => v + 1);
+      }),
+    [store, hash],
+  );
+  return store.signatures.get(hash);
 }

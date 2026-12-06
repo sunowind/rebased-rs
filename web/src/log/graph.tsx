@@ -15,6 +15,7 @@ const ARROW = 3.5;
 let cache = new Map<number, string>();
 let sat = 0.6;
 let bri = 0.6;
+let ready = false;
 
 /**
  * Re-reads the graph saturation / brightness from the theme (base.css --graph-saturation /
@@ -25,6 +26,7 @@ export function updateGraphTheme() {
   sat = parseFloat(style.getPropertyValue('--graph-saturation')) || 0.6;
   bri = parseFloat(style.getPropertyValue('--graph-brightness')) || (theme.dark ? 0.6 : 0.7);
   cache = new Map();
+  ready = true;
 }
 
 /** Graph color for a color id (IntelliJ DefaultColorGenerator: pseudo-random hue per lane). */
@@ -93,6 +95,9 @@ function hsbToRgb(hue: number, saturation: number, brightness: number): [number,
 }
 
 export function laneColor(id: number): string {
+  // The first render happens before the mount effect: read the theme variables synchronously so a Light
+  // theme does not paint its lanes with the dark default colors first.
+  if (!ready) updateGraphTheme();
   let c = cache.get(id);
   if (!c) cache.set(id, (c = graphColor(id, sat, bri)));
   return c;
@@ -113,7 +118,7 @@ function arrowPath(e: GraphEdge): string {
 
 export function GraphCell({ row, width, head, onJump }: { row: GraphRow; width: number; head?: boolean; onJump?: (hash: string, toParent: boolean) => void }) {
   return (
-    <svg class="graph" width={width} height={ROW_H} viewBox={`0 0 ${width} ${ROW_H}`}>
+    <svg class="graph" width={width} height={ROW_H} viewBox={`0 0 ${width} ${ROW_H}`} aria-hidden="true">
       {row.edges.map((e, i) => {
         const color = laneColor(e.color);
         const line = (
@@ -123,8 +128,9 @@ export function GraphCell({ row, width, head, onJump }: { row: GraphRow; width: 
             x2={x(e.toLane)}
             y2={y(e.toY)}
             stroke={color}
-            stroke-width={1.6}
-            stroke-dasharray={e.dashed ? '2 2' : undefined}
+            stroke-width={2}
+            // Dashed long edges: dash and gap both longer than the round line caps, so the caps do not blob.
+            stroke-dasharray={e.dashed ? '3 3.5' : undefined}
             stroke-linecap="round"
           />
         );
@@ -142,12 +148,13 @@ export function GraphCell({ row, width, head, onJump }: { row: GraphRow; width: 
             <title>{e.arrow === 'down' ? t('Jump to Parent') : t('Jump to Child')}</title>
             <rect x={Math.min(x(e.fromLane), x(e.toLane)) - 5} y={0} width={Math.abs(x(e.toLane) - x(e.fromLane)) + 10} height={ROW_H} fill="transparent" />
             {line}
-            <path d={arrowPath(e)} stroke={color} stroke-width={1.6} fill="none" stroke-linecap="round" stroke-linejoin="round" />
+            <path d={arrowPath(e)} stroke={color} stroke-width={2} fill="none" stroke-linecap="round" stroke-linejoin="round" />
           </g>
         );
       })}
       <circle cx={x(row.lane)} cy={ROW_H / 2} r={head ? R + 0.8 : R} fill={laneColor(row.color)} />
-      {head && <circle cx={x(row.lane)} cy={ROW_H / 2} r={R - 1.4} fill="var(--bg)" />}
+      {/* Hollow HEAD circle: the inner fill follows the row background (hover / selection / current branch). */}
+      {head && <circle cx={x(row.lane)} cy={ROW_H / 2} r={R - 1.4} fill="var(--row-bg, var(--bg))" />}
     </svg>
   );
 }

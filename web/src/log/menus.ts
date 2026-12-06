@@ -17,6 +17,24 @@ export function runCommitAction(store: LogStore, id: string, arg?: string) {
 
 const short = (h: string) => h.slice(0, 8);
 
+/** Hosting provider of a commit URL, when it can be recognized; the menu text stays provider-neutral otherwise. */
+function webHostName(url: string): string | undefined {
+  if (/github/.test(url)) return 'GitHub';
+  if (/gitlab/.test(url)) return 'GitLab';
+  if (/bitbucket/.test(url)) return 'Bitbucket';
+  return undefined;
+}
+
+/** "Open on GitHub" for a recognized provider, "Open in Browser" for any other hosting. */
+function webEntry(url: string, store: LogStore): MenuEntry {
+  const host = webHostName(url);
+  return {
+    label: host ? t('Open on {0}', host) : t('Open in Browser'),
+    icon: host === 'GitHub' ? 'vcs/github' : 'toolwindows/web',
+    action: () => store.openUrl(url),
+  };
+}
+
 /** Vcs.Log.ContextMenu + Git.Log.ContextMenu. */
 export async function commitMenu(store: LogStore, anchor: Anchor) {
   const rows = store.selectedRows();
@@ -74,8 +92,7 @@ export async function commitMenu(store: LogStore, anchor: Anchor) {
     { label: t('Go to Parent Commit'), shortcut: '→', disabled: !one, action: () => void goToRelative(store, 'parent') },
   ];
   if (info.webUrl) {
-    const host = /github/.test(info.webUrl) ? 'GitHub' : /gitlab/.test(info.webUrl) ? 'GitLab' : /bitbucket/.test(info.webUrl) ? 'Bitbucket' : 'Browser';
-    entries.push({ separator: true }, { label: host === 'Browser' ? t('Open in Browser') : t('Open on {0}', host), icon: host === 'GitHub' ? 'vcs/github' : 'toolwindows/web', action: () => store.openUrl(info.webUrl!) });
+    entries.push({ separator: true }, webEntry(info.webUrl, store));
   }
   showMenu(store.init.mode === 'history' ? historyMenu(store, info, rows.length, a) : entries, anchor);
 }
@@ -102,7 +119,7 @@ function historyMenu(store: LogStore, info: ContextInfo, count: number, a: (id: 
     { separator: true },
     { label: t('New Tag…'), disabled: !one, action: a('newTag') },
   ];
-  if (info.webUrl) entries.push({ separator: true }, { label: t('Open on GitHub'), action: () => store.openUrl(info.webUrl!) });
+  if (info.webUrl) entries.push({ separator: true }, webEntry(info.webUrl, store));
   return entries;
 }
 
