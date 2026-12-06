@@ -12,6 +12,7 @@
     "core:event:default",
     "dialog:default",
     "clipboard-manager:default",
-    "opener:default"
+    "opener:default",
+    "pilot:default"
   ]
 }

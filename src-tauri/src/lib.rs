@@ -139,7 +139,7 @@ pub fn run() {
 }
 
 pub fn run_with_paths(initial_paths: Vec<PathBuf>) {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
             focus_main_window(app);
             if let Ok(cli::Startup::Gui { open_paths }) =
@@ -155,7 +155,12 @@ pub fn run_with_paths(initial_paths: Vec<PathBuf>) {
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_opener::init());
+
+    #[cfg(debug_assertions)]
+    let builder = builder.plugin(tauri_plugin_pilot::init());
+
+    builder
         .invoke_handler(tauri::generate_handler![rpc::rpc])
         .on_window_event(on_window_event)
         .on_menu_event(menu::on_menu_event)
