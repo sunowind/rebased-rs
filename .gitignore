@@ -13,6 +13,9 @@ node_modules/
 /web/.vite
 *.tsbuildinfo
 
+# pnpm local store (created by pnpm in repo root)
+/.pnpm-store
+
 # Tauri
 /src-tauri/target
 /src-tauri/gen/schemas
