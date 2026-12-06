@@ -1,10 +1,10 @@
 //! Test-only helpers: real temporary git repositories for the end-to-end
 //! smoke tests (created and driven from Rust; no shell scripts).
 //!
-//! Temp directories are unique per test and intentionally left behind under
-//! the OS temp dir — the process is a test binary and the files are small,
-//! while the `Drop`-based cleanup of parallel core tests lives in
-//! `rebased-core` and is not available here.
+//! Temp directories are unique per test. [`Cleanup`] removes them when the
+//! test ends (`Drop`), so the suites clean up after themselves without any
+//! shell command; tests that predate it simply leave their directories in the
+//! OS temp dir.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -25,6 +25,55 @@ pub fn temp_dir(tag: &str) -> PathBuf {
     ));
     std::fs::create_dir_all(&dir).expect("create temp dir");
     dir
+}
+
+/// Removes the temp directories of one test when it ends.
+///
+/// ```ignore
+/// let mut cleanup = Cleanup::new();
+/// let dir = cleanup.repo("my-test"); // or cleanup.add(path)
+/// ```
+///
+/// Declared first it drops last, i.e. after the `AppState` that holds the open
+/// repository, so no watcher ever runs against a removed directory.
+#[derive(Default)]
+pub struct Cleanup {
+    paths: Vec<PathBuf>,
+}
+
+impl Cleanup {
+    pub fn new() -> Cleanup {
+        Cleanup::default()
+    }
+
+    /// Registers `path` (and everything below it) for removal at the end of
+    /// the test.
+    pub fn add(&mut self, path: impl AsRef<Path>) -> PathBuf {
+        let path = path.as_ref().to_path_buf();
+        self.paths.push(path.clone());
+        path
+    }
+
+    /// [`init_repo`] with its directory registered for cleanup.
+    pub fn repo(&mut self, tag: &str) -> PathBuf {
+        let dir = init_repo(tag);
+        self.add(&dir)
+    }
+
+    /// [`temp_dir`] without creating it registered for cleanup (for a parent
+    /// directory that holds several repositories).
+    pub fn dir(&mut self, tag: &str) -> PathBuf {
+        let dir = temp_dir(tag);
+        self.add(&dir)
+    }
+}
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        for path in &self.paths {
+            let _ = std::fs::remove_dir_all(path);
+        }
+    }
 }
 
 /// Runs `git` in `dir` and returns stdout+stderr (panics on failure).

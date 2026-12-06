@@ -1596,6 +1596,8 @@ pub async fn open_rebase_dialog(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::handlers::test_support;
+    use crate::test_state;
 
     #[test]
     fn outcome_payloads_cover_every_variant() {
@@ -1695,5 +1697,493 @@ mod tests {
         assert!(validate_remote("--upload-pack=evil", "u").is_err());
         assert!(validate_remote("up stream", "u").is_err());
         assert!(validate_remote("a:b", "u").is_err());
+    }
+
+    /// The wire code of a rejected remote name / URL is always `invalid`, and
+    /// the URL may carry anything git accepts except control characters.
+    #[test]
+    fn remote_validation_reports_invalid_with_a_message() {
+        let error = validate_remote("", "u").unwrap_err();
+        assert_eq!(error.code, "invalid");
+        assert_eq!(error.message, "Remote name cannot be empty");
+        let error = validate_remote("origin", "\n").unwrap_err();
+        assert_eq!(error.message, "Remote URL cannot be empty");
+        for bad in ["a~b", "a^b", "a?b", "a*b", "a[b", "a\\b", "-x", "a\tb"] {
+            let error = validate_remote(bad, "https://example.com/r.git").unwrap_err();
+            assert_eq!(error.message, "Remote name contains illegal characters", "{bad:?}");
+        }
+        // URLs: local paths and scp-like syntaxes are fine, control bytes are not.
+        assert!(validate_remote("origin", "/tmp/bare.git").is_ok());
+        assert!(validate_remote("origin", "git@example.com:team/r.git").is_ok());
+        let error = validate_remote("origin", "https://example.com/r\n.git").unwrap_err();
+        assert_eq!(error.message, "Remote URL contains illegal characters");
+        assert!(validate_remote("origin", "--upload-pack=evil").is_err());
+    }
+
+    /// Only a failed operation rejects a dialog `submit`: conflicts are a
+    /// normal outcome that the Conflicts dialog handles.
+    #[test]
+    fn only_failed_outcomes_reject_a_submit() {
+        assert!(require_outcome_ok(&OperationOutcome::success()).is_ok());
+        assert!(require_outcome_ok(&OperationOutcome::Stopped {
+            output: "edit".into()
+        })
+        .is_ok());
+        assert!(require_outcome_ok(&OperationOutcome::Conflicts {
+            output: String::new(),
+            files: vec!["a.rs".into()],
+            saved_changes_kept: false,
+        })
+        .is_ok());
+
+        let error = require_outcome_ok(&OperationOutcome::Error {
+            output: "fatal: rejected".into(),
+            error: rebased_core::error::GitError {
+                repo_root: None,
+                args: vec!["push".into()],
+                exit_code: Some(1),
+                stdout: String::new(),
+                stderr: "fatal: rejected".into(),
+                message: String::new(),
+            },
+        })
+        .unwrap_err();
+        assert_eq!(error.code, "invalid");
+        // An empty git message falls back to the captured output.
+        assert_eq!(error.message, "fatal: rejected");
+
+        let error = require_outcome_ok(&OperationOutcome::LocalChanges {
+            output: String::new(),
+            files: vec!["a.rs".into()],
+            untracked: false,
+        })
+        .unwrap_err();
+        assert_eq!(error.message, "Local changes would be overwritten");
+    }
+
+    #[test]
+    fn outcome_messages_fall_back_to_the_git_output() {
+        assert_eq!(
+            outcome_error_message(&OperationOutcome::Conflicts {
+                output: "CONFLICT".into(),
+                files: Vec::new(),
+                saved_changes_kept: true,
+            }),
+            "The operation stopped with conflicts"
+        );
+        assert_eq!(
+            outcome_error_message(&OperationOutcome::Success {
+                output: "  nothing to do \n".into()
+            }),
+            "nothing to do"
+        );
+        assert_eq!(
+            outcome_error_message(&OperationOutcome::Error {
+                output: "stderr text".into(),
+                error: rebased_core::error::GitError {
+                    repo_root: None,
+                    args: Vec::new(),
+                    exit_code: None,
+                    stdout: String::new(),
+                    stderr: "stderr text".into(),
+                    message: "  ".into(),
+                },
+            }),
+            "stderr text"
+        );
+    }
+
+    /// `ops.rebase` refuses to run without an upstream (unless `--root`), and
+    /// an unopened repository is rejected before that.
+    #[tokio::test]
+    async fn rebase_params_are_validated_before_git_runs() {
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.repo("ops-rebase-params");
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let state = test_state();
+
+        let error = match require_repo(&state, Some(root.clone())) {
+            Ok(_) => panic!("an unopened repository must be rejected"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, "notFound");
+
+        state.repos.open(Path::new(&root)).await.unwrap();
+        let (resolved, _repo) = require_repo(&state, Some(root.clone())).unwrap();
+        assert_eq!(resolved, root);
+        // The dialog's `root` option adds `--root`; the `root` key never does.
+        assert!(RebaseFlags::from_params(&json!({ "root": root, "options": ["root"] })).root);
+        assert!(!RebaseFlags::from_params(&json!({ "root": root })).root);
+        test_support::assert_clean(&dir);
+    }
+
+    /// `ops.init`: a fresh repository is initialized and opened.
+    #[tokio::test]
+    async fn init_opens_the_initialized_repository() {
+        let state = test_state();
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.dir("ops-init").join("repo");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.to_string_lossy().into_owned();
+
+        let summary = init_repo(&state, json!({ "dir": path.clone() }))
+            .await
+            .unwrap();
+        // The root is reported canonicalized (`/var` → `/private/var`).
+        assert_eq!(summary["root"], root_of(&dir));
+        assert_eq!(summary["name"], repo_name(&dir));
+        // A fresh repository: no commits yet (HEAD is unborn).
+        assert_eq!(summary["headShort"], Value::Null);
+        assert!(!summary["activeBranch"].is_null());
+        assert_eq!(summary["hasTrackedChanges"], false);
+        assert_eq!(state.repos.repositories().len(), 1);
+        assert!(dir.join(".git").is_dir());
+
+        // A missing `dir` is an `invalid` request.
+        let error = init_repo(&state, json!({})).await.unwrap_err();
+        assert_eq!(error.code, "invalid");
+        assert_eq!(error.message, "ops.init requires a dir");
+    }
+
+    /// `ops.clone` from a local bare repository (fully offline).
+    #[tokio::test]
+    async fn clone_opens_the_cloned_repository() {
+        let mut cleanup = test_support::Cleanup::new();
+        let source = cleanup.repo("ops-clone-source");
+        test_support::write(&source, "b.txt", "second\n");
+        test_support::commit_all(&source, "second");
+        let base = cleanup.dir("ops-clone");
+        let bare = base.join("origin.git");
+        test_support::git(
+            &base,
+            &[
+                "clone",
+                "--bare",
+                source.to_string_lossy().as_ref(),
+                bare.to_string_lossy().as_ref(),
+            ],
+        );
+        let target = base.join("checkout");
+        let state = test_state();
+
+        let summary = clone_repo(
+            &state,
+            json!({
+                "url": bare.to_string_lossy(),
+                "dir": target.to_string_lossy(),
+            }),
+        )
+        .await
+        .unwrap();
+        let root = target.canonicalize().unwrap().to_string_lossy().into_owned();
+        assert_eq!(summary["root"], root);
+        assert_eq!(summary["activeBranch"], "main");
+        assert_eq!(
+            std::fs::read_to_string(target.join("b.txt")).unwrap(),
+            "second\n"
+        );
+        assert_eq!(state.store.list_open_repos().unwrap().len(), 1);
+
+        // A missing `url` / `dir` is rejected before git runs.
+        let error = clone_repo(&state, json!({ "dir": "/tmp/x" })).await.unwrap_err();
+        assert_eq!(error.message, "ops.clone requires a url");
+        let error = clone_repo(&state, json!({ "url": "u" })).await.unwrap_err();
+        assert_eq!(error.message, "ops.clone requires a dir");
+    }
+
+    /// `ops.worktrees` list / create / lock / remove / prune over a real
+    /// repository, plus the request validation of every op.
+    #[tokio::test]
+    async fn worktrees_ops_round_trip() {
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.repo("ops-worktrees");
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let state = test_state();
+        state.repos.open(Path::new(&root)).await.unwrap();
+
+        // list: the main worktree is reported.
+        let list = worktrees_op(&state, json!({ "root": root, "op": "list" }))
+            .await
+            .unwrap();
+        let entries = list.as_array().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["branch"], "main");
+
+        // create: a new worktree with its own branch.
+        let wt = cleanup.dir("ops-worktrees-target").join("wt");
+        let wt_path = wt.to_string_lossy().into_owned();
+        let created = worktrees_op(
+            &state,
+            json!({ "root": root, "op": "create", "path": wt_path, "branch": "wt-branch" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(created["status"], "success");
+        assert!(wt.is_dir());
+        let list = worktrees_op(&state, json!({ "root": root, "op": "list" }))
+            .await
+            .unwrap();
+        assert_eq!(list.as_array().unwrap().len(), 2);
+        assert!(list
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["branch"] == "wt-branch"));
+
+        // lock / unlock are visible in the list.
+        worktrees_op(
+            &state,
+            json!({ "root": root, "op": "lock", "path": wt_path, "reason": "hd" }),
+        )
+        .await
+        .unwrap();
+        let list = worktrees_op(&state, json!({ "root": root, "op": "list" }))
+            .await
+            .unwrap();
+        let locked = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["branch"] == "wt-branch")
+            .cloned()
+            .unwrap();
+        assert_eq!(locked["locked"], "hd");
+        worktrees_op(
+            &state,
+            json!({ "root": root, "op": "lock", "path": wt_path, "lock": false }),
+        )
+        .await
+        .unwrap();
+
+        // remove + prune.
+        let removed = worktrees_op(
+            &state,
+            json!({ "root": root, "op": "remove", "path": wt_path, "force": true }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(removed["status"], "success");
+        assert!(!wt.exists());
+        worktrees_op(&state, json!({ "root": root, "op": "prune" }))
+            .await
+            .unwrap();
+        let list = worktrees_op(&state, json!({ "root": root, "op": "list" }))
+            .await
+            .unwrap();
+        assert_eq!(list.as_array().unwrap().len(), 1);
+
+        // Request validation.
+        for (params, message) in [
+            (
+                json!({ "root": root, "op": "create" }),
+                "ops.worktrees.create requires a path",
+            ),
+            (
+                json!({ "root": root, "op": "remove" }),
+                "ops.worktrees.remove requires a path",
+            ),
+            (
+                json!({ "root": root, "op": "lock" }),
+                "ops.worktrees.lock requires a path",
+            ),
+        ] {
+            let error = worktrees_op(&state, params).await.unwrap_err();
+            assert_eq!(error.code, "invalid");
+            assert_eq!(error.message, message);
+        }
+        let error = worktrees_op(&state, json!({ "root": root, "op": "nope" }))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "invalid");
+        assert!(error.message.contains("unknown op"));
+        // A repository that is not open is refused up front.
+        let error = worktrees_op(&state, json!({ "root": "/tmp/rebased-not-open", "op": "list" }))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "notFound");
+        test_support::assert_clean(&dir);
+    }
+
+    /// `ops.reset` / `ops.notFullyMerged` lists: real summaries with the repo
+    /// name, unknown hashes dropped and option-like hashes refused.
+    #[tokio::test]
+    async fn commit_summaries_describe_the_selected_commits() {
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.repo("ops-summaries");
+        test_support::write(&dir, "b.txt", "second\n");
+        test_support::commit_all(&dir, "second commit");
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let state = test_state();
+        state.repos.open(Path::new(&root)).await.unwrap();
+        let hashes: Vec<String> = test_support::git(&dir, &["log", "--format=%H"])
+            .lines()
+            .map(str::to_string)
+            .collect();
+
+        let summaries = commit_summaries(&state, &root, &hashes[..1]).await.unwrap();
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0]["subject"], "second commit");
+        assert_eq!(summaries[0]["hash"], hashes[0].as_str());
+        assert_eq!(summaries[0]["repo"], repo_name(&dir));
+        assert!(summaries[0]["date"].as_i64().unwrap() > 0);
+
+        // Both commits at once keep the requested order.
+        let summaries = commit_summaries(&state, &root, &hashes).await.unwrap();
+        assert_eq!(summaries.len(), 2);
+        assert_eq!(summaries[1]["subject"], "initial");
+
+        // Nothing selected, nothing to describe.
+        assert!(commit_summaries(&state, &root, &[]).await.unwrap().is_empty());
+
+        // An option-like hash never reaches git.
+        let error = commit_summaries(&state, &root, &["--all".to_string()])
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "invalid");
+        assert!(error.message.contains("not a valid revision or name"));
+        test_support::assert_clean(&dir);
+    }
+
+    /// `ops.push` props: the remote list, the target branch and the commits
+    /// the remote is missing.
+    #[tokio::test]
+    async fn push_dialog_props_describe_the_pushable_commits() {
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.repo("ops-push-props");
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let bare = cleanup.dir("ops-push-remote").join("origin.git");
+        test_support::git(
+            &dir,
+            &[
+                "clone",
+                "--bare",
+                ".",
+                bare.to_string_lossy().as_ref(),
+            ],
+        );
+        test_support::git(&dir, &["remote", "add", "origin", bare.to_string_lossy().as_ref()]);
+        test_support::git(&dir, &["push", "-q", "-u", "origin", "main"]);
+        let state = test_state();
+        let repo = state.repos.open(Path::new(&root)).await.unwrap().unwrap();
+
+        let props = push_dialog_props(&state, &root, &repo.info()).await.unwrap();
+        let row = &props["repos"][0];
+        assert_eq!(row["remote"], "origin");
+        assert_eq!(row["source"], "main");
+        assert_eq!(row["target"], "main");
+        assert_eq!(row["remotes"], json!(["origin"]));
+        assert_eq!(row["hasUpstream"], true);
+        assert_eq!(row["problem"], Value::Null);
+        // Everything is already pushed: no commit to list, not a new branch.
+        assert_eq!(row["commits"], json!([]));
+        assert_eq!(row["isNew"], false);
+        assert_eq!(row["remoteBranches"]["origin"], json!(["main"]));
+        assert_eq!(props["forceAllowed"], true);
+
+        // A local commit is reported as pushable.
+        test_support::write(&dir, "b.txt", "second\n");
+        test_support::commit_all(&dir, "second commit");
+        let repo = state.repos.open(Path::new(&root)).await.unwrap().unwrap();
+        let props = push_dialog_props(&state, &root, &repo.info()).await.unwrap();
+        let commits = props["repos"][0]["commits"].as_array().unwrap();
+        assert_eq!(commits.len(), 1);
+        assert_eq!(commits[0]["subject"], "second commit");
+        test_support::assert_clean(&dir);
+    }
+
+    /// A repository without a remote explains the problem instead of opening
+    /// an unusable Push dialog.
+    #[tokio::test]
+    async fn push_dialog_props_explain_a_missing_remote() {
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.repo("ops-push-noremote");
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let state = test_state();
+        let repo = state.repos.open(Path::new(&root)).await.unwrap().unwrap();
+
+        let props = push_dialog_props(&state, &root, &repo.info()).await.unwrap();
+        let row = &props["repos"][0];
+        assert_eq!(row["problem"], "The repository has no remote");
+        assert_eq!(row["remote"], "");
+        assert_eq!(row["remotes"], json!([]));
+        assert_eq!(row["commits"], json!([]));
+        assert_eq!(props["forceAllowed"], true);
+        test_support::assert_clean(&dir);
+    }
+
+    /// `ops.remotes` rows and the remote branch names of one remote.
+    #[tokio::test]
+    async fn remote_rows_and_branch_names_follow_the_configuration() {
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.repo("ops-remotes");
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let bare = cleanup.dir("ops-remotes-bare").join("origin.git");
+        test_support::git(
+            &dir,
+            &["clone", "--bare", ".", bare.to_string_lossy().as_ref()],
+        );
+        test_support::git(&dir, &["remote", "add", "origin", bare.to_string_lossy().as_ref()]);
+        test_support::git(&dir, &["push", "-q", "origin", "main"]);
+        let state = test_state();
+        state.repos.open(Path::new(&root)).await.unwrap();
+
+        let rows = remote_rows(&state).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["name"], "origin");
+        assert_eq!(rows[0]["root"], root);
+        assert_eq!(rows[0]["repo"], repo_name(&dir));
+        assert_eq!(rows[0]["url"], bare.to_string_lossy().as_ref());
+
+        // Remote branches are reported without the remote prefix, without
+        // HEAD and only for a known remote.
+        assert_eq!(
+            remote_branch_names(&state, &root, "origin").await.unwrap(),
+            vec!["main"]
+        );
+        assert!(remote_branch_names(&state, &root, "nope").await.unwrap().is_empty());
+        assert!(remote_branch_names(&state, &root, "").await.unwrap().is_empty());
+        test_support::assert_clean(&dir);
+    }
+
+    /// Combo items of the merge / rebase dialogs: filtered by kind, sorted by
+    /// value and with the excluded ref removed.
+    #[tokio::test]
+    async fn branch_items_filter_sort_and_exclude_refs() {
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.repo("ops-branch-items");
+        test_support::git(&dir, &["branch", "feature"]);
+        test_support::git(&dir, &["branch", "alpha"]);
+        test_support::git(&dir, &["tag", "v1.0"]);
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let state = test_state();
+        let repo = state.repos.open(Path::new(&root)).await.unwrap().unwrap();
+
+        let locals = branch_items(&repo, &[rebased_types::RefType::Local], None);
+        let names: Vec<&str> = locals.iter().filter_map(|i| i["value"].as_str()).collect();
+        assert_eq!(names, vec!["alpha", "feature", "main"]);
+        assert!(locals.iter().all(|i| i["icon"] == "general/vcs"));
+
+        let tags = branch_items(&repo, &[rebased_types::RefType::Tag], None);
+        assert_eq!(tags.len(), 1);
+        assert_eq!(tags[0]["value"], "v1.0");
+        assert_eq!(tags[0]["icon"], "nodes/tag");
+
+        // The current branch is excluded from the "merge into current" list.
+        let without_main = branch_items(&repo, &[rebased_types::RefType::Local], Some("main"));
+        assert!(!without_main.iter().any(|i| i["value"] == "main"));
+        assert_eq!(without_main.len(), 2);
+        test_support::assert_clean(&dir);
+    }
+
+    /// Canonical path of a temp directory (the host reports `/private/var`).
+    fn root_of(dir: &Path) -> String {
+        dir.canonicalize().unwrap().to_string_lossy().into_owned()
+    }
+
+    /// Repository name of a temp directory (its last path segment).
+    fn repo_name(dir: &Path) -> String {
+        dir.file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default()
     }
 }

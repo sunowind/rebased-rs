@@ -90,6 +90,8 @@ impl From<BlameOptionsDto> for BlameOptions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::handlers::test_support;
+    use crate::test_state;
 
     #[test]
     fn blame_params_carry_the_optional_movement_flags() {
@@ -113,5 +115,145 @@ mod tests {
             serde_json::from_value(serde_json::json!({ "repoRoot": "/r", "path": "a" })).unwrap();
         let opts: BlameOptions = p.opts.unwrap_or_default().into();
         assert!(!opts.ignore_whitespace && !opts.detect_movements_across_files);
+    }
+
+    #[test]
+    fn params_accept_the_root_alias_and_an_absent_revision() {
+        let p: BlameParams =
+            serde_json::from_value(serde_json::json!({ "root": "/r", "path": "a.rs" }))
+                .unwrap();
+        assert_eq!(p.repo_root, "/r");
+        assert_eq!(p.revision, None);
+    }
+
+    /// `blame.*` param validation runs before any git command.
+    #[test]
+    fn check_requires_a_repository_and_a_path() {
+        let missing_root: BlameParams =
+            serde_json::from_value(serde_json::json!({ "repoRoot": "  ", "path": "a.rs" }))
+                .unwrap();
+        let error = check(&missing_root).unwrap_err();
+        assert_eq!(error.code, "invalid");
+        assert_eq!(error.message, "blame requires a repoRoot");
+
+        let missing_path: BlameParams =
+            serde_json::from_value(serde_json::json!({ "repoRoot": "/r", "path": "" }))
+                .unwrap();
+        let error = check(&missing_path).unwrap_err();
+        assert_eq!(error.code, "invalid");
+        assert_eq!(error.message, "blame requires a path");
+
+        let ok: BlameParams =
+            serde_json::from_value(serde_json::json!({ "repoRoot": "/r", "path": "a.rs" }))
+                .unwrap();
+        assert!(check(&ok).is_ok());
+    }
+
+    /// `blame.blameFile` / `blame.fileContent` on a real repository: the
+    /// optional revision picks the annotated / read snapshot.
+    #[tokio::test]
+    async fn blame_and_file_content_follow_the_requested_revision() {
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.repo("blame");
+        let first = test_support::git(&dir, &["rev-parse", "HEAD"])
+            .trim()
+            .to_string();
+        test_support::write(&dir, "a.txt", "hello\nsecond line\n");
+        test_support::commit_all(&dir, "extend a.txt");
+        let head = test_support::git(&dir, &["rev-parse", "HEAD"])
+            .trim()
+            .to_string();
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let state = test_state();
+        crate::handlers::app::open_repo(&state, &root).await.unwrap();
+
+        // The gate of `blame.fileContent` / `blame.blameFile`.
+        let (checked_root, absolute) = checked_repo_path(&state, &root, "a.txt").unwrap();
+        assert_eq!(checked_root, root);
+        assert_eq!(absolute, std::path::Path::new(&root).join("a.txt"));
+
+        // Working revision: the untouched first line still belongs to the
+        // first commit, the appended line to the second one.
+        let lines = state
+            .log
+            .blame_file(&root, "a.txt", None, BlameOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].line, 0);
+        assert_eq!(lines[0].hash, first);
+        assert_eq!(lines[0].summary, "initial");
+        assert_eq!(lines[1].hash, head);
+        assert_eq!(lines[1].summary, "extend a.txt");
+        assert_eq!(lines[0].filename, "a.txt");
+        assert_eq!(lines[0].author, "Test");
+
+        // An explicit revision blames that snapshot (one line, first commit).
+        let lines = state
+            .log
+            .blame_file(&root, "a.txt", Some(&first), BlameOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].hash, first);
+        assert_eq!(lines[0].summary, "initial");
+
+        // `blame.fileContent`: same revision switch, no blame metadata.
+        assert_eq!(
+            state.log.file_content(&root, "a.txt", None).await.unwrap(),
+            "hello\nsecond line\n"
+        );
+        assert_eq!(
+            state
+                .log
+                .file_content(&root, "a.txt", Some(&first))
+                .await
+                .unwrap(),
+            "hello\n"
+        );
+
+        // Unknown revision and unknown path are errors, not empty results.
+        assert!(
+            state
+                .log
+                .blame_file(&root, "a.txt", Some("no-such-rev"), BlameOptions::default())
+                .await
+                .is_err()
+        );
+        assert!(
+            state
+                .log
+                .blame_file(&root, "missing.txt", None, BlameOptions::default())
+                .await
+                .is_err()
+        );
+        test_support::assert_clean(&dir);
+    }
+
+    /// Paths of `blame.*` requests may not escape the repository nor reach the
+    /// git metadata directory.
+    #[tokio::test]
+    async fn blame_paths_reject_escapes_and_git_metadata() {
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.repo("blame-paths");
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let state = test_state();
+        crate::handlers::app::open_repo(&state, &root).await.unwrap();
+
+        for bad in [
+            "../outside.txt",
+            "/etc/passwd",
+            ".git/config",
+            ".GIT/HEAD",
+            "./a.txt/../.git/config",
+            "a\0b",
+        ] {
+            let error = checked_repo_path(&state, &root, bad).unwrap_err();
+            assert_eq!(error.code, "invalid", "path {bad:?}");
+        }
+        // A repository that is not open is rejected as notFound.
+        let error = checked_repo_path(&state, "/tmp/rebased-not-open", "a.txt").unwrap_err();
+        assert_eq!(error.code, "notFound");
+        test_support::assert_clean(&dir);
     }
 }

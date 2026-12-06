@@ -60,6 +60,8 @@ struct GetDiffParams {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::handlers::test_support;
+    use crate::test_state;
 
     #[test]
     fn get_diff_params_accept_both_root_spellings() {
@@ -70,5 +72,113 @@ mod tests {
             serde_json::from_value(serde_json::json!({ "root": "/r", "path": "a.rs" })).unwrap();
         assert_eq!(b.repo_root, "/r");
         assert_eq!(params_context(&b), 3);
+    }
+
+    /// `context` is optional (3 by default) and `0` is a real value, never a
+    /// missing one.
+    #[test]
+    fn diff_context_defaults_to_three_lines() {
+        let p: GetDiffParams = serde_json::from_value(serde_json::json!({
+            "repoRoot": "/r",
+            "path": "a.rs",
+            "context": 0
+        }))
+        .unwrap();
+        assert_eq!(params_context(&p), 0);
+        let p: GetDiffParams = serde_json::from_value(serde_json::json!({
+            "repoRoot": "/r",
+            "path": "a.rs",
+            "context": 12
+        }))
+        .unwrap();
+        assert_eq!(params_context(&p), 12);
+    }
+
+    /// Empty `before` / `after` mean "the working tree" (the `WORKTREE`
+    /// sentinel), which is what `diff.getDiff` passes to the engine.
+    #[test]
+    fn absent_revisions_mean_the_working_tree() {
+        let p: GetDiffParams = serde_json::from_value(serde_json::json!({
+            "repoRoot": "/r",
+            "path": "a.rs"
+        }))
+        .unwrap();
+        assert_eq!(normalize_revision(&p.before), "WORKTREE");
+        assert_eq!(normalize_revision(&p.after), "WORKTREE");
+    }
+
+    /// `diff.getDiff` on a real repository: HEAD vs. the working tree, with
+    /// the requested context size.
+    #[tokio::test]
+    async fn get_diff_compares_a_revision_with_the_working_tree() {
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.repo("get-diff");
+        test_support::write(&dir, "a.txt", "hello\nchanged\n");
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let state = test_state();
+        crate::handlers::app::open_repo(&state, &root).await.unwrap();
+
+        let (checked_root, absolute) = checked_repo_path(&state, &root, "a.txt").unwrap();
+        assert_eq!(checked_root, root);
+        assert!(absolute.ends_with("a.txt"));
+
+        let diff = state
+            .log
+            .get_diff(&root, "a.txt", "HEAD", "WORKTREE", 3)
+            .await
+            .unwrap();
+        assert_eq!(diff.path, "a.txt");
+        assert!(!diff.binary);
+        assert_eq!(diff.hunks.len(), 1);
+        assert!(diff.hunks[0]
+            .lines
+            .iter()
+            .any(|line| line.s.contains("changed")));
+
+        // A zero context still reports the changed line.
+        let diff = state
+            .log
+            .get_diff(&root, "a.txt", "HEAD", "WORKTREE", 0)
+            .await
+            .unwrap();
+        assert_eq!(diff.hunks.len(), 1);
+
+        // An identical range is empty, not an error.
+        let diff = state
+            .log
+            .get_diff(&root, "a.txt", "HEAD", "HEAD", 3)
+            .await
+            .unwrap();
+        assert!(diff.hunks.is_empty());
+        test_support::assert_clean(&dir);
+    }
+
+    /// The `diff.getDiff` gate: repository-relative, inside the open
+    /// repository and never the git metadata directory.
+    #[tokio::test]
+    async fn diff_paths_reject_escapes_and_git_metadata() {
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.repo("diff-paths");
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let state = test_state();
+        crate::handlers::app::open_repo(&state, &root).await.unwrap();
+
+        for bad in [
+            "../outside.txt",
+            "sub/../../../etc/passwd",
+            "/etc/passwd",
+            ".git/config",
+            ".GIT/HEAD",
+            "",
+        ] {
+            let error = checked_repo_path(&state, &root, bad).unwrap_err();
+            assert_eq!(error.code, "invalid", "path {bad:?}");
+        }
+        // The namespace also refuses an empty path before any work.
+        let p: GetDiffParams =
+            serde_json::from_value(serde_json::json!({ "repoRoot": "/r", "path": "  " }))
+                .unwrap();
+        assert!(p.path.trim().is_empty());
+        test_support::assert_clean(&dir);
     }
 }

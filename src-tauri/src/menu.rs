@@ -14,6 +14,10 @@
 //! `menu:branches`).
 //! The Edit menu uses the predefined native items so webview inputs get
 //! working Cmd+Z/X/C/V/A.
+//!
+//! The item table ([`MENU_ITEMS`]) and the click routing table
+//! ([`MENU_ROUTES`]) are plain data so the ids, labels, accelerators and the
+//! `on_menu_event` branches are testable without a native `AppHandle`.
 
 use serde_json::Value;
 use tauri::menu::{AboutMetadataBuilder, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
@@ -23,6 +27,127 @@ use crate::events;
 use crate::handlers;
 use crate::windows::MAIN_WINDOW;
 use crate::AppState;
+
+/// One [`MenuItem`] of the menu bar (`MenuItem::with_id`, the predefined
+/// native items of the Edit / Window menus are not part of the table).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct MenuItemSpec {
+    pub id: &'static str,
+    pub label: &'static str,
+    /// Tauri accelerator notation (`CmdOrCtrl+Shift+P`, the literal `Ctrl+V`
+    /// branching chord).
+    pub accelerator: Option<&'static str>,
+}
+
+/// Every id-carrying menu item: the single source of the ids, labels and
+/// accelerators of the menu bar.
+pub(crate) const MENU_ITEMS: &[MenuItemSpec] = &[
+    MenuItemSpec {
+        id: "settings",
+        label: "Settings…",
+        accelerator: Some("CmdOrCtrl+,"),
+    },
+    MenuItemSpec {
+        id: "openRepo",
+        label: "Open Repository…",
+        accelerator: Some("CmdOrCtrl+O"),
+    },
+    MenuItemSpec {
+        id: "closeTab",
+        label: "Close Tab",
+        accelerator: Some("CmdOrCtrl+W"),
+    },
+    MenuItemSpec {
+        id: "commandPalette",
+        label: "Command Palette…",
+        accelerator: Some("CmdOrCtrl+Shift+P"),
+    },
+    MenuItemSpec {
+        id: "toggleConsole",
+        label: "Toggle Git Console",
+        accelerator: None,
+    },
+    MenuItemSpec {
+        id: "reload",
+        label: "Reload",
+        accelerator: Some("CmdOrCtrl+R"),
+    },
+    MenuItemSpec {
+        id: "gitUpdateProject",
+        label: "Update Project…",
+        accelerator: Some("CmdOrCtrl+T"),
+    },
+    MenuItemSpec {
+        id: "gitCommit",
+        label: "Commit…",
+        accelerator: Some("CmdOrCtrl+K"),
+    },
+    MenuItemSpec {
+        id: "gitPush",
+        label: "Push…",
+        accelerator: Some("CmdOrCtrl+Shift+K"),
+    },
+    MenuItemSpec {
+        id: "gitFetch",
+        label: "Fetch",
+        accelerator: None,
+    },
+    MenuItemSpec {
+        id: "gitPull",
+        label: "Pull…",
+        accelerator: None,
+    },
+    MenuItemSpec {
+        id: "gitMerge",
+        label: "Merge…",
+        accelerator: None,
+    },
+    MenuItemSpec {
+        id: "gitRebase",
+        label: "Rebase…",
+        accelerator: None,
+    },
+    MenuItemSpec {
+        id: "gitCheckoutRevision",
+        label: "Checkout Tag or Revision…",
+        accelerator: None,
+    },
+    MenuItemSpec {
+        id: "gitResetHead",
+        label: "Reset HEAD…",
+        accelerator: None,
+    },
+    MenuItemSpec {
+        id: "gitManageRemotes",
+        label: "Manage Remotes…",
+        accelerator: None,
+    },
+    // ⌃V (Ctrl+V) is the IntelliJ branches chord; ⌘V stays paste.
+    MenuItemSpec {
+        id: "gitBranches",
+        label: "Branches…",
+        accelerator: Some("Ctrl+V"),
+    },
+    MenuItemSpec {
+        id: "gitResolveConflicts",
+        label: "Resolve Conflicts…",
+        accelerator: None,
+    },
+    MenuItemSpec {
+        id: "gitInteractiveRebase",
+        label: "Interactive Rebase…",
+        accelerator: None,
+    },
+];
+
+/// Builds one menu item from [`MENU_ITEMS`]; the id must be declared there.
+fn menu_item(app: &AppHandle, id: &str) -> tauri::Result<MenuItem<tauri::Wry>> {
+    let spec = MENU_ITEMS
+        .iter()
+        .find(|spec| spec.id == id)
+        .unwrap_or_else(|| panic!("menu item {id:?} is missing from MENU_ITEMS"));
+    MenuItem::with_id(app, spec.id, spec.label, true, spec.accelerator)
+}
 
 /// Builds the standard macOS menu bar: App / File / Edit / View / Git / Window.
 /// The first submenu becomes the macOS application menu.
@@ -38,7 +163,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
                 .build(),
         ),
     )?;
-    let settings = MenuItem::with_id(app, "settings", "Settings…", true, Some("CmdOrCtrl+,"))?;
+    let settings = menu_item(app, "settings")?;
     let services = PredefinedMenuItem::services(app, None)?;
     let hide = PredefinedMenuItem::hide(app, None)?;
     let quit = PredefinedMenuItem::quit(app, None)?;
@@ -60,14 +185,8 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     )?;
 
     // ---- File ----
-    let open_repo = MenuItem::with_id(
-        app,
-        "openRepo",
-        "Open Repository…",
-        true,
-        Some("CmdOrCtrl+O"),
-    )?;
-    let close_tab = MenuItem::with_id(app, "closeTab", "Close Tab", true, Some("CmdOrCtrl+W"))?;
+    let open_repo = menu_item(app, "openRepo")?;
+    let close_tab = menu_item(app, "closeTab")?;
     let file_menu = Submenu::with_items(app, "File", true, &[&open_repo, &close_tab])?;
 
     // ---- Edit (predefined items wire the webview's native shortcuts) ----
@@ -96,16 +215,9 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     // No accelerator on Toggle Git Console on purpose: Cmd+Shift+C stays a
     // webview shortcut handled by the shell (a menu key equivalent would be
     // swallowed by NSMenu before reaching WKWebView).
-    let command_palette = MenuItem::with_id(
-        app,
-        "commandPalette",
-        "Command Palette…",
-        true,
-        Some("CmdOrCtrl+Shift+P"),
-    )?;
-    let toggle_console =
-        MenuItem::with_id(app, "toggleConsole", "Toggle Git Console", true, None::<&str>)?;
-    let reload = MenuItem::with_id(app, "reload", "Reload", true, Some("CmdOrCtrl+R"))?;
+    let command_palette = menu_item(app, "commandPalette")?;
+    let toggle_console = menu_item(app, "toggleConsole")?;
+    let reload = menu_item(app, "reload")?;
     let view_menu = Submenu::with_items(
         app,
         "View",
@@ -119,51 +231,19 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     )?;
 
     // ---- Git ----
-    let update_project = MenuItem::with_id(
-        app,
-        "gitUpdateProject",
-        "Update Project…",
-        true,
-        Some("CmdOrCtrl+T"),
-    )?;
-    let commit = MenuItem::with_id(app, "gitCommit", "Commit…", true, Some("CmdOrCtrl+K"))?;
-    let push = MenuItem::with_id(
-        app,
-        "gitPush",
-        "Push…",
-        true,
-        Some("CmdOrCtrl+Shift+K"),
-    )?;
-    let fetch = MenuItem::with_id(app, "gitFetch", "Fetch", true, None::<&str>)?;
-    let pull = MenuItem::with_id(app, "gitPull", "Pull…", true, None::<&str>)?;
-    let merge = MenuItem::with_id(app, "gitMerge", "Merge…", true, None::<&str>)?;
-    let rebase = MenuItem::with_id(app, "gitRebase", "Rebase…", true, None::<&str>)?;
-    let checkout_revision = MenuItem::with_id(
-        app,
-        "gitCheckoutRevision",
-        "Checkout Tag or Revision…",
-        true,
-        None::<&str>,
-    )?;
-    let reset_head = MenuItem::with_id(app, "gitResetHead", "Reset HEAD…", true, None::<&str>)?;
-    let manage_remotes =
-        MenuItem::with_id(app, "gitManageRemotes", "Manage Remotes…", true, None::<&str>)?;
-    // ⌃V (Ctrl+V) is the IntelliJ branches chord; ⌘V stays paste.
-    let branches = MenuItem::with_id(app, "gitBranches", "Branches…", true, Some("Ctrl+V"))?;
-    let resolve_conflicts = MenuItem::with_id(
-        app,
-        "gitResolveConflicts",
-        "Resolve Conflicts…",
-        true,
-        None::<&str>,
-    )?;
-    let interactive_rebase = MenuItem::with_id(
-        app,
-        "gitInteractiveRebase",
-        "Interactive Rebase…",
-        true,
-        None::<&str>,
-    )?;
+    let update_project = menu_item(app, "gitUpdateProject")?;
+    let commit = menu_item(app, "gitCommit")?;
+    let push = menu_item(app, "gitPush")?;
+    let fetch = menu_item(app, "gitFetch")?;
+    let pull = menu_item(app, "gitPull")?;
+    let merge = menu_item(app, "gitMerge")?;
+    let rebase = menu_item(app, "gitRebase")?;
+    let checkout_revision = menu_item(app, "gitCheckoutRevision")?;
+    let reset_head = menu_item(app, "gitResetHead")?;
+    let manage_remotes = menu_item(app, "gitManageRemotes")?;
+    let branches = menu_item(app, "gitBranches")?;
+    let resolve_conflicts = menu_item(app, "gitResolveConflicts")?;
+    let interactive_rebase = menu_item(app, "gitInteractiveRebase")?;
     let git_menu = Submenu::with_items(
         app,
         "Git",
@@ -217,33 +297,102 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     )
 }
 
+/// What a native menu click does (see [`on_menu_event`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MenuRoute {
+    /// `File > Open Repository…`: the `app.pickAndOpenRepo` flow.
+    OpenRepository,
+    /// Reloads the main webview.
+    Reload,
+    /// `Git > Fetch`: every open repository.
+    Fetch,
+    /// Opens one of the host-driven `ops.*` dialogs.
+    Dialog(GitDialog),
+    /// `Git > Resolve Conflicts`.
+    ResolveConflicts,
+    /// `Git > Interactive Rebase`.
+    InteractiveRebase,
+    /// Forwards a `menu:*` event to the main window.
+    Emit(&'static str),
+    /// Re-dispatches a shell shortcut into the main webview.
+    Shortcut {
+        key: &'static str,
+        shift: bool,
+        ctrl: bool,
+    },
+}
+
+/// The click routing table: every id of [`MENU_ITEMS`] has exactly one entry.
+pub(crate) const MENU_ROUTES: &[(&str, MenuRoute)] = &[
+    ("openRepo", MenuRoute::OpenRepository),
+    ("settings", MenuRoute::Emit("menu:openSettings")),
+    ("commandPalette", MenuRoute::Emit("menu:openCommandPalette")),
+    ("toggleConsole", MenuRoute::Emit("menu:toggleConsole")),
+    ("closeTab", MenuRoute::Emit("menu:closeTab")),
+    ("reload", MenuRoute::Reload),
+    // Git menu: the shell owns the Commit panel / Push dialog / Branches popup
+    // and already implements their shortcuts; the menu re-dispatches the same
+    // key event so both paths share one implementation.
+    (
+        "gitCommit",
+        MenuRoute::Shortcut {
+            key: "k",
+            shift: false,
+            ctrl: false,
+        },
+    ),
+    (
+        "gitPush",
+        MenuRoute::Shortcut {
+            key: "k",
+            shift: true,
+            ctrl: false,
+        },
+    ),
+    (
+        "gitBranches",
+        MenuRoute::Shortcut {
+            key: "v",
+            shift: false,
+            ctrl: true,
+        },
+    ),
+    ("gitFetch", MenuRoute::Fetch),
+    ("gitUpdateProject", MenuRoute::Dialog(GitDialog::Update)),
+    ("gitPull", MenuRoute::Dialog(GitDialog::Pull)),
+    ("gitMerge", MenuRoute::Dialog(GitDialog::Merge)),
+    ("gitRebase", MenuRoute::Dialog(GitDialog::Rebase)),
+    (
+        "gitCheckoutRevision",
+        MenuRoute::Dialog(GitDialog::CheckoutRevision),
+    ),
+    ("gitResetHead", MenuRoute::Dialog(GitDialog::ResetHead)),
+    ("gitManageRemotes", MenuRoute::Dialog(GitDialog::Remotes)),
+    ("gitResolveConflicts", MenuRoute::ResolveConflicts),
+    ("gitInteractiveRebase", MenuRoute::InteractiveRebase),
+];
+
+/// Route of a menu id (`None`: a predefined native item or an unknown id).
+pub(crate) fn menu_route(id: &str) -> Option<MenuRoute> {
+    MENU_ROUTES
+        .iter()
+        .find(|(candidate, _)| *candidate == id)
+        .map(|(_, route)| *route)
+}
+
 /// Dispatches native menu clicks: host actions run directly, the rest is
 /// forwarded to the main window as `menu:*` events over `rpc:evt`.
 pub fn on_menu_event(app: &AppHandle, event: MenuEvent) {
-    match event.id().as_ref() {
-        "openRepo" => spawn_open_repository(app),
-        "settings" => emit_menu(app, "menu:openSettings"),
-        "commandPalette" => emit_menu(app, "menu:openCommandPalette"),
-        "toggleConsole" => emit_menu(app, "menu:toggleConsole"),
-        "closeTab" => emit_menu(app, "menu:closeTab"),
-        "reload" => reload_main(app),
-        // Git menu: the shell owns the Commit panel / Push dialog / Branches
-        // popup and already implements their shortcuts; the menu re-dispatches
-        // the same key event so both paths share one implementation.
-        "gitCommit" => forward_shortcut(app, "k", false, false),
-        "gitPush" => forward_shortcut(app, "k", true, false),
-        "gitBranches" => forward_shortcut(app, "v", false, true),
-        "gitFetch" => spawn_fetch(app),
-        "gitUpdateProject" => spawn_git_dialog(app, GitDialog::Update),
-        "gitPull" => spawn_git_dialog(app, GitDialog::Pull),
-        "gitMerge" => spawn_git_dialog(app, GitDialog::Merge),
-        "gitRebase" => spawn_git_dialog(app, GitDialog::Rebase),
-        "gitCheckoutRevision" => spawn_git_dialog(app, GitDialog::CheckoutRevision),
-        "gitResetHead" => spawn_git_dialog(app, GitDialog::ResetHead),
-        "gitManageRemotes" => spawn_git_dialog(app, GitDialog::Remotes),
-        "gitResolveConflicts" => spawn_resolve_conflicts(app),
-        "gitInteractiveRebase" => spawn_interactive_rebase(app),
-        _ => {}
+    match menu_route(event.id().as_ref()) {
+        Some(MenuRoute::OpenRepository) => spawn_open_repository(app),
+        Some(MenuRoute::Emit(name)) => emit_menu(app, name),
+        Some(MenuRoute::Reload) => reload_main(app),
+        Some(MenuRoute::Shortcut { key, shift, ctrl }) => forward_shortcut(app, key, shift, ctrl),
+        Some(MenuRoute::Fetch) => spawn_fetch(app),
+        Some(MenuRoute::Dialog(dialog)) => spawn_git_dialog(app, dialog),
+        Some(MenuRoute::ResolveConflicts) => spawn_resolve_conflicts(app),
+        Some(MenuRoute::InteractiveRebase) => spawn_interactive_rebase(app),
+        None => {}
     }
 }
 
@@ -266,8 +415,8 @@ fn spawn_open_repository(app: &AppHandle) {
 }
 
 /// Git menu entries that open one of the host-driven `ops.*` dialogs.
-#[derive(Clone, Copy)]
-enum GitDialog {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GitDialog {
     Update,
     Pull,
     Merge,
@@ -278,7 +427,7 @@ enum GitDialog {
 }
 
 impl GitDialog {
-    fn title(self) -> &'static str {
+    pub(crate) fn title(self) -> &'static str {
         match self {
             GitDialog::Update => "Update Project",
             GitDialog::Pull => "Pull",
@@ -408,6 +557,178 @@ fn reload_main(app: &AppHandle) {
     if let Some(main) = app.get_webview_window(MAIN_WINDOW) {
         if let Err(e) = main.eval("window.location.reload()") {
             eprintln!("menu: failed to reload the main window: {e}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    fn spec(id: &str) -> &'static MenuItemSpec {
+        MENU_ITEMS
+            .iter()
+            .find(|spec| spec.id == id)
+            .unwrap_or_else(|| panic!("missing menu item {id}"))
+    }
+
+    #[test]
+    fn menu_ids_and_labels_are_unique() {
+        let mut ids = HashSet::new();
+        for item in MENU_ITEMS {
+            assert!(ids.insert(item.id), "duplicate menu id {}", item.id);
+            assert!(!item.label.trim().is_empty(), "empty label {}", item.id);
+        }
+        // No two shortcuts fight over the same chord.
+        let mut accelerators = HashSet::new();
+        for item in MENU_ITEMS {
+            if let Some(accelerator) = item.accelerator {
+                assert!(
+                    accelerators.insert(accelerator),
+                    "duplicate accelerator {accelerator} ({})",
+                    item.id
+                );
+            }
+        }
+    }
+
+    /// Every id-carrying item has a click branch, and the routing table never
+    /// references an item that the menu bar does not create.
+    #[test]
+    fn every_menu_id_routes_and_every_route_exists() {
+        for item in MENU_ITEMS {
+            assert!(
+                menu_route(item.id).is_some(),
+                "menu item {} has no on_menu_event branch",
+                item.id
+            );
+        }
+        let declared: HashSet<&str> = MENU_ITEMS.iter().map(|item| item.id).collect();
+        let mut routed = HashSet::new();
+        for (id, _) in MENU_ROUTES {
+            assert!(routed.insert(*id), "duplicate route for {id}");
+            assert!(
+                declared.contains(id),
+                "route {id} is not declared in MENU_ITEMS"
+            );
+        }
+        assert_eq!(routed.len(), MENU_ITEMS.len());
+    }
+
+    /// Predefined native items (Edit / Window) and unknown ids never route.
+    #[test]
+    fn unknown_and_predefined_ids_do_not_route() {
+        for id in ["", "undo", "copy", "nope", "gitCommit2", "Settings"] {
+            assert_eq!(menu_route(id), None, "id {id:?}");
+        }
+    }
+
+    /// The frozen accelerators of `ops/mainMenu.ts` (⌘, ⌘O ⌘W ⌘⇧P ⌘R ⌘T ⌘K
+    /// ⌘⇧K, and the literal ⌃V branches chord).
+    #[test]
+    fn accelerators_keep_the_frozen_shortcuts() {
+        for (id, accelerator) in [
+            ("settings", Some("CmdOrCtrl+,")),
+            ("openRepo", Some("CmdOrCtrl+O")),
+            ("closeTab", Some("CmdOrCtrl+W")),
+            ("commandPalette", Some("CmdOrCtrl+Shift+P")),
+            ("reload", Some("CmdOrCtrl+R")),
+            ("gitUpdateProject", Some("CmdOrCtrl+T")),
+            ("gitCommit", Some("CmdOrCtrl+K")),
+            ("gitPush", Some("CmdOrCtrl+Shift+K")),
+            ("gitBranches", Some("Ctrl+V")),
+        ] {
+            assert_eq!(spec(id).accelerator, accelerator, "item {id}");
+        }
+        // Toggle Git Console has no accelerator on purpose (⌘⇧C stays a
+        // webview shortcut) and the Git menu dialogs need no chord.
+        for id in [
+            "toggleConsole",
+            "gitFetch",
+            "gitPull",
+            "gitMerge",
+            "gitRebase",
+            "gitCheckoutRevision",
+            "gitResetHead",
+            "gitManageRemotes",
+            "gitResolveConflicts",
+            "gitInteractiveRebase",
+        ] {
+            assert_eq!(spec(id).accelerator, None, "item {id}");
+        }
+    }
+
+    #[test]
+    fn menu_routes_map_onto_the_host_actions() {
+        assert_eq!(menu_route("openRepo"), Some(MenuRoute::OpenRepository));
+        assert_eq!(menu_route("reload"), Some(MenuRoute::Reload));
+        assert_eq!(menu_route("gitFetch"), Some(MenuRoute::Fetch));
+        assert_eq!(
+            menu_route("gitResolveConflicts"),
+            Some(MenuRoute::ResolveConflicts)
+        );
+        assert_eq!(
+            menu_route("gitInteractiveRebase"),
+            Some(MenuRoute::InteractiveRebase)
+        );
+        for (id, name) in [
+            ("settings", "menu:openSettings"),
+            ("commandPalette", "menu:openCommandPalette"),
+            ("toggleConsole", "menu:toggleConsole"),
+            ("closeTab", "menu:closeTab"),
+        ] {
+            assert_eq!(menu_route(id), Some(MenuRoute::Emit(name)), "item {id}");
+        }
+    }
+
+    /// The Git menu re-dispatches the shell's own shortcuts instead of
+    /// duplicating their logic in the host.
+    #[test]
+    fn git_menu_forwards_the_shell_shortcuts() {
+        assert_eq!(
+            menu_route("gitCommit"),
+            Some(MenuRoute::Shortcut {
+                key: "k",
+                shift: false,
+                ctrl: false
+            })
+        );
+        assert_eq!(
+            menu_route("gitPush"),
+            Some(MenuRoute::Shortcut {
+                key: "k",
+                shift: true,
+                ctrl: false
+            })
+        );
+        assert_eq!(
+            menu_route("gitBranches"),
+            Some(MenuRoute::Shortcut {
+                key: "v",
+                shift: false,
+                ctrl: true
+            })
+        );
+    }
+
+    #[test]
+    fn git_menu_dialogs_and_titles_stay_stable() {
+        for (id, dialog, title) in [
+            ("gitUpdateProject", GitDialog::Update, "Update Project"),
+            ("gitPull", GitDialog::Pull, "Pull"),
+            ("gitMerge", GitDialog::Merge, "Merge"),
+            ("gitRebase", GitDialog::Rebase, "Rebase"),
+            (
+                "gitCheckoutRevision",
+                GitDialog::CheckoutRevision,
+                "Checkout Tag or Revision",
+            ),
+            ("gitResetHead", GitDialog::ResetHead, "Reset HEAD"),
+            ("gitManageRemotes", GitDialog::Remotes, "Manage Remotes"),
+        ] {
+            assert_eq!(menu_route(id), Some(MenuRoute::Dialog(dialog)));
+            assert_eq!(dialog.title(), title);
         }
     }
 }

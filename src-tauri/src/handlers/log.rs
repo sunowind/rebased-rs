@@ -889,11 +889,7 @@ pub(crate) async fn branch_action(
     let id = str_field(args, "id").ok_or_else(|| invalid("log.action branch requires id"))?;
     let name = str_field(args, "name")
         .ok_or_else(|| invalid("log.action branch requires a name"))?;
-    let kind = match str_field(args, "type").as_deref() {
-        Some("tag") => rebased_types::branches::BranchRefKind::Tag,
-        Some("remote") => rebased_types::branches::BranchRefKind::Remote,
-        _ => rebased_types::branches::BranchRefKind::Local,
-    };
+    let kind = ref_kind_of(args);
     let root = args_root(state, args)?;
     let root = require_open_repo(state, &root)?;
     let exec = &state.executor;
@@ -904,7 +900,7 @@ pub(crate) async fn branch_action(
     if let Some(open) = crate::handlers::branches::worktree_command(&id) {
         return worktree_action(app, state, &root, &name, args, open).await;
     }
-    let action_id = id.rsplit('.').next().unwrap_or(id.as_str());
+    let action_id = command_id(&id);
     match action_id {
         "checkout" => {
             let outcome = rebased_core::ops::branches::checkout_ref(
@@ -1291,6 +1287,22 @@ fn selected_commit(args: &Value) -> Result<String, RpcError> {
         .first()
         .cloned()
         .ok_or_else(|| invalid("log.action requires the commit hash"))
+}
+
+/// Ref kind of a `log.action branch` / `branches.runRef` argument: anything
+/// that is neither `tag` nor `remote` is a local branch (frozen default).
+fn ref_kind_of(args: &Value) -> rebased_types::branches::BranchRefKind {
+    match str_field(args, "type").as_deref() {
+        Some("tag") => rebased_types::branches::BranchRefKind::Tag,
+        Some("remote") => rebased_types::branches::BranchRefKind::Remote,
+        _ => rebased_types::branches::BranchRefKind::Local,
+    }
+}
+
+/// Last segment of a vendor command id (`ideagittool.branch.checkout` →
+/// `checkout`): the Branches popup and the log menus send both spellings.
+pub(crate) fn command_id(id: &str) -> &str {
+    id.rsplit('.').next().unwrap_or(id)
 }
 
 /// Repository-relative paths of the selected changes (all validated).
@@ -1684,7 +1696,9 @@ fn default_rebase_options() -> history::RebaseBranchOptions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::handlers::test_support;
     use crate::test_state;
+    use rebased_types::branches::BranchRefKind;
 
     #[test]
     fn open_tab_requests_map_the_frozen_modes() {
@@ -2063,5 +2077,228 @@ mod tests {
             "second\n"
         );
         assert_eq!(std::fs::read_to_string(dir.join("b.txt")).unwrap(), "b\n");
+    }
+
+    /// The Branches popup and the log menus send either the vendor id or the
+    /// bare command; both end up in the same match arms.
+    #[test]
+    fn command_ids_lose_their_vendor_prefix() {
+        for (id, expected) in [
+            ("ideagittool.branch.checkout", "checkout"),
+            ("ideagittool.tag.push", "push"),
+            ("ideagittool.createBranch", "createBranch"),
+            ("checkout", "checkout"),
+            ("a.b.c", "c"),
+            ("", ""),
+        ] {
+            assert_eq!(command_id(id), expected, "id {id:?}");
+        }
+    }
+
+    /// `log.action branch` / `branches.runRef`: unknown or absent kinds are
+    /// local branches, never tags.
+    #[test]
+    fn ref_kinds_default_to_local_branches() {
+        assert_eq!(ref_kind_of(&json!({ "type": "tag" })), BranchRefKind::Tag);
+        assert_eq!(
+            ref_kind_of(&json!({ "type": "remote" })),
+            BranchRefKind::Remote
+        );
+        assert_eq!(
+            ref_kind_of(&json!({ "type": "local" })),
+            BranchRefKind::Local
+        );
+        assert_eq!(ref_kind_of(&json!({})), BranchRefKind::Local);
+        assert_eq!(
+            ref_kind_of(&json!({ "type": "nonsense" })),
+            BranchRefKind::Local
+        );
+    }
+
+    /// Revisions are passed to git as arguments: option-like or multi-token
+    /// values are refused before the command runs.
+    #[test]
+    fn revisions_cannot_look_like_git_options() {
+        for good in ["HEAD", "HEAD~2", "v1.0", "abc123", " origin/main "] {
+            assert!(validate_revision_arg(good).is_ok(), "revision {good:?}");
+        }
+        for bad in ["", "   ", "-x", "--exec=touch /tmp/x", "HEAD HEAD", "HEAD\t-x"] {
+            let error = validate_revision_arg(bad).unwrap_err();
+            assert_eq!(error.code, "invalid", "revision {bad:?}");
+        }
+        // Surrounding whitespace is trimmed, the revision itself is not
+        // split: a value git would read as two arguments never passes.
+        assert!(validate_revision_arg(" HEAD ").is_ok());
+    }
+
+    /// `log.openTab` normalizes the frozen modes and rejects malformed
+    /// filters / options instead of silently ignoring them.
+    #[test]
+    fn open_tab_requests_map_modes_and_reject_malformed_payloads() {
+        let state = test_state();
+        for (mode, expected) in [
+            ("log", LogMode::Log),
+            ("history", LogMode::History),
+            ("fileHistory", LogMode::History),
+            ("compare", LogMode::Compare),
+            ("compareRefs", LogMode::Compare),
+            ("unknown", LogMode::Log),
+        ] {
+            let req = open_tab_request(&state, &json!({ "mode": mode, "repoRoot": "/r" }))
+                .unwrap();
+            assert!(req.mode == expected, "mode {mode:?}");
+        }
+
+        // Two roots imply a multi-repository tab unless `multi` is explicit.
+        let req = open_tab_request(&state, &json!({ "repoRoots": ["/a", "/b"] })).unwrap();
+        assert!(req.multi);
+        let req = open_tab_request(&state, &json!({ "repoRoots": ["/a", "/b"], "multi": false }))
+            .unwrap();
+        assert!(!req.multi);
+        let req = open_tab_request(&state, &json!({ "repoRoot": "/a" })).unwrap();
+        assert!(!req.multi);
+        assert_eq!(req.repo_roots, vec!["/a".to_string()]);
+
+        // Two refs without an explicit `compare` object compare each other.
+        let req = open_tab_request(
+            &state,
+            &json!({ "mode": "compareRefs", "repoRoot": "/r", "refs": ["v1.0", "HEAD"] }),
+        )
+        .unwrap();
+        let compare = req.compare.expect("compare range");
+        assert_eq!(compare.ref_name, "v1.0");
+        assert_eq!(compare.with, "HEAD");
+
+        // `paths` seed the path filter when no full `filters` object is given.
+        let req = open_tab_request(
+            &state,
+            &json!({ "repoRoot": "/r", "paths": ["src/a.rs"], "select": "abc" }),
+        )
+        .unwrap();
+        assert_eq!(req.filters.paths, vec!["src/a.rs".to_string()]);
+        assert_eq!(req.select.as_deref(), Some("abc"));
+
+        // Malformed filters / options / compare objects are `invalid`.
+        for bad in [
+            json!({ "repoRoot": "/r", "filters": { "paths": "a" } }),
+            json!({ "repoRoot": "/r", "options": { "sort": [1] } }),
+            json!({ "repoRoot": "/r", "compare": { "refName": 1 } }),
+        ] {
+            let error = match open_tab_request(&state, &bad) {
+                Ok(_) => panic!("params {bad} must be rejected"),
+                Err(error) => error,
+            };
+            assert_eq!(error.code, "invalid", "params {bad}");
+        }
+    }
+
+    /// `log:<tabId>` on a real repository: rows, details, file diffs and the
+    /// host error codes of an unknown tab / method.
+    #[tokio::test]
+    async fn log_tab_serves_rows_details_and_diffs() {
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.repo("log-tab");
+        test_support::write(&dir, "b.txt", "second\n");
+        test_support::commit_all(&dir, "second");
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let state = test_state();
+        crate::handlers::app::open_repo(&state, &root).await.unwrap();
+
+        let init = open_tab(
+            &state,
+            json!({ "mode": "log", "repoRoots": [root.clone()], "multi": false }),
+        )
+        .await
+        .unwrap();
+        let tab_id = init["tabId"].as_str().expect("tab id").to_string();
+        assert_eq!(init["root"], root);
+
+        let rows = tab_call(&state, &tab_id, "rows", json!({ "start": 0, "count": 10 }))
+            .await
+            .unwrap();
+        let list = rows["rows"].as_array().expect("rows").clone();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0]["s"], "second");
+        assert_eq!(list[1]["s"], "initial");
+        let head = list[0]["h"].as_str().unwrap().to_string();
+
+        // `details` of the selected commit.
+        let details = tab_call(
+            &state,
+            &tab_id,
+            "details",
+            json!({ "hashes": [head.clone()] }),
+        )
+        .await
+        .unwrap();
+        assert!(!details.is_null());
+
+        // `fileDiff` of the same commit against its parent.
+        let diff = tab_call(
+            &state,
+            &tab_id,
+            "fileDiff",
+            json!({ "root": root, "path": "b.txt", "left": "HEAD^", "right": "HEAD" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(diff["path"], "b.txt");
+        assert!(!diff["hunks"].as_array().unwrap().is_empty());
+
+        // `showInLog` reuses the existing tab when the commit is loaded.
+        let shown = crate::handlers::log::show_in_log(&state, &root, &head)
+            .await
+            .unwrap();
+        assert_eq!(shown["tabId"], tab_id);
+        assert_eq!(shown["selected"], true);
+
+        // Unknown tab / instance method keep the frozen error codes.
+        let error = tab_call(&state, "nope", "rows", json!({ "start": 0, "count": 1 }))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "notFound");
+        let error = tab_call(&state, &tab_id, "nope", json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "invalid");
+        assert!(error.message.contains("no such instance method"));
+
+        // Malformed params of a known method stay `invalid` as well.
+        let error = tab_call(&state, &tab_id, "rows", json!({ "start": "x" }))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "invalid");
+        test_support::assert_clean(&dir);
+    }
+
+    /// A compare tab carries the range in its title, so the shell shows
+    /// which two refs are compared.
+    #[tokio::test]
+    async fn compare_tabs_report_the_compared_range() {
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.repo("log-compare");
+        test_support::write(&dir, "b.txt", "second\n");
+        test_support::commit_all(&dir, "second");
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let state = test_state();
+        crate::handlers::app::open_repo(&state, &root).await.unwrap();
+
+        let init = open_tab(
+            &state,
+            json!({ "mode": "compareRefs", "repoRoot": root, "refs": ["HEAD^", "HEAD"] }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(init["title"], "HEAD^ vs HEAD");
+        let tab_id = init["tabId"].as_str().expect("tab id").to_string();
+        let rows = tab_call(&state, &tab_id, "rows", json!({ "start": 0, "count": 10 }))
+            .await
+            .unwrap();
+        let list = rows["rows"].as_array().expect("rows").clone();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0]["s"], "second");
+        // The engine keeps the whole history of the tab's repository.
+        assert_eq!(rows["total"], 2);
+        test_support::assert_clean(&dir);
     }
 }

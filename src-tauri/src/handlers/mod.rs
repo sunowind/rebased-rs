@@ -148,15 +148,17 @@ fn normalize_lexical(path: &Path) -> PathBuf {
     normalized
 }
 
-/// [`require_open_repo`] + [`validate_repo_relative_path`] in one step: the
-/// canonical root and the checked absolute path of a request.
+/// [`require_open_repo`] + [`validate_repo_content_path`] in one step: the
+/// canonical root and the checked absolute path of a request. The content
+/// guard is the one `repo.*` uses, so `blame.*` / `diff.*` cannot read the git
+/// metadata directory either (`.git/config`, `.GIT/HEAD`, symlinks into it).
 pub(crate) fn checked_repo_path(
     state: &AppState,
     root: &str,
     path: &str,
 ) -> Result<(String, PathBuf), RpcError> {
     let root = require_open_repo(state, root)?;
-    let absolute = validate_repo_relative_path(&root, path)?;
+    let absolute = validate_repo_content_path(&root, path)?;
     Ok((root, absolute))
 }
 

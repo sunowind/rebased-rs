@@ -18,9 +18,14 @@ use tauri::{AppHandle, Emitter};
 /// The single backend -> frontend event channel (docs/CONTRACTS.md §2.4).
 pub const RPC_EVENT_CHANNEL: &str = "rpc:evt";
 
+/// The frozen envelope of [`RPC_EVENT_CHANNEL`] (docs/CONTRACTS.md §3).
+fn envelope(scope: &str, name: &str, data: Value) -> Value {
+    json!({ "scope": scope, "name": name, "data": data })
+}
+
 /// Broadcasts `{ scope, name, data }` to every open window.
 pub fn emit_event(app: &AppHandle, scope: &str, name: &str, data: Value) {
-    let payload = json!({ "scope": scope, "name": name, "data": data });
+    let payload = envelope(scope, name, data);
     if let Err(e) = app.emit(RPC_EVENT_CHANNEL, &payload) {
         eprintln!("rpc: failed to emit {scope}/{name}: {e}");
     }
@@ -29,10 +34,20 @@ pub fn emit_event(app: &AppHandle, scope: &str, name: &str, data: Value) {
 /// Emits `{ scope, name, data }` only to the window with `label`
 /// (instance scopes such as `log:<tabId>` / `merge:<sessionId>`).
 pub fn emit_to_window(app: &AppHandle, label: &str, scope: &str, name: &str, data: Value) {
-    let payload = json!({ "scope": scope, "name": name, "data": data });
+    let payload = envelope(scope, name, data);
     if let Err(e) = app.emit_to(label, RPC_EVENT_CHANNEL, &payload) {
         eprintln!("rpc: failed to emit {scope}/{name} to window {label}: {e}");
     }
+}
+
+/// Payload of an `app` / `toast` event.
+fn toast_payload(id: String, title: &str, message: String) -> Value {
+    json!({
+        "id": id,
+        "level": "error",
+        "title": title,
+        "message": message,
+    })
 }
 
 /// Emits an error toast (`app` / `toast`, docs/CONTRACTS.md §3) so host-side
@@ -45,11 +60,42 @@ pub fn emit_error_toast(app: &AppHandle, title: &str, message: String) {
             .map(|d| d.as_nanos())
             .unwrap_or(0)
     );
-    let toast = json!({
-        "id": id,
-        "level": "error",
-        "title": title,
-        "message": message,
-    });
-    emit_event(app, "app", "toast", toast);
+    emit_event(app, "app", "toast", toast_payload(id, title, message));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_event_channel_is_frozen() {
+        assert_eq!(RPC_EVENT_CHANNEL, "rpc:evt");
+    }
+
+    /// Both emitters assemble the same envelope; only the routing differs.
+    #[test]
+    fn envelopes_carry_scope_name_and_data() {
+        assert_eq!(
+            envelope("log:tab1", "rows", json!({ "start": 0 })),
+            json!({ "scope": "log:tab1", "name": "rows", "data": { "start": 0 } })
+        );
+        assert_eq!(
+            envelope("app", "toast", Value::Null),
+            json!({ "scope": "app", "name": "toast", "data": null })
+        );
+    }
+
+    #[test]
+    fn error_toasts_use_the_frozen_shape() {
+        let toast = toast_payload("toast-1".into(), "Push", "rejected".into());
+        assert_eq!(
+            toast,
+            json!({
+                "id": "toast-1",
+                "level": "error",
+                "title": "Push",
+                "message": "rejected",
+            })
+        );
+    }
 }

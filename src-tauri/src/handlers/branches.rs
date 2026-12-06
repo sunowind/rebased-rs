@@ -212,7 +212,7 @@ async fn run_top(app: &AppHandle, state: &AppState, params: &Value) -> Result<Va
     // only the fallback (multi-repository workbenches).
     let root = crate::handlers::require_root(state, str_field(params, "root"))?;
     let root = crate::handlers::require_open_repo(state, &root)?;
-    let action_id = action.rsplit('.').next().unwrap_or(action.as_str());
+    let action_id = log::command_id(&action);
     if action.starts_with("ideagittool.branch.") || action.starts_with("ideagittool.tag.") {
         // runTop only carries the global commands; ref actions go to runRef.
         return Err(invalid(format!("{action} is a ref action, use runRef")));
@@ -665,7 +665,16 @@ async fn run_ref(app: &AppHandle, state: &AppState, params: &Value) -> Result<Va
         Some(root) => root.clone(),
         None => crate::handlers::require_root(state, None)?,
     };
-    let args = json!({
+    let args = ref_action_args(&address, &action, &root, params);
+    let value = log::branch_action(app, state, &args).await?;
+    let _ = emit_state(app, state).await;
+    Ok(value)
+}
+
+/// `branches.runRef` → [`log::branch_action`] args: the Branches popup and the
+/// log ref menus share one routing table, with the ref kind as a wire string.
+fn ref_action_args(address: &RefAddress, action: &str, root: &str, params: &Value) -> Value {
+    json!({
         "id": action,
         "name": address.name,
         "type": match address.ref_type {
@@ -677,16 +686,17 @@ async fn run_ref(app: &AppHandle, state: &AppState, params: &Value) -> Result<Va
         "currentBranch": str_field(params, "currentBranch"),
         "path": str_field(params, "path"),
         "arg": str_field(params, "arg"),
-    });
-    let value = log::branch_action(app, state, &args).await?;
-    let _ = emit_state(app, state).await;
-    Ok(value)
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::handlers::test_support;
     use crate::test_state;
+    use rebased_core::env::ShellEnv;
+    use rebased_core::store::Store;
+    use std::path::Path;
 
     #[test]
     fn settings_defaults_match_intellij() {
@@ -777,5 +787,283 @@ mod tests {
     #[test]
     fn address_requires_a_name() {
         assert!(parse_address(&json!({})).is_err());
+        // A blank name is not a ref either.
+        assert!(parse_address(&json!({ "name": "   " })).is_err());
+        let error = parse_address(&json!({})).unwrap_err();
+        assert_eq!(error.code, "invalid");
+        assert_eq!(error.message, "a ref name is required");
+    }
+
+    #[test]
+    fn addresses_round_trip_the_frozen_ref_kinds() {
+        let local = parse_address(&json!({ "name": "main", "type": "local" })).unwrap();
+        assert_eq!(local.ref_type, BranchRefKind::Local);
+        assert_eq!(local.root, None);
+        let remote =
+            parse_address(&json!({ "name": "origin/main", "type": "remote", "root": "/r" }))
+                .unwrap();
+        assert_eq!(remote.ref_type, BranchRefKind::Remote);
+        assert_eq!(remote.root.as_deref(), Some("/r"));
+        let tag = parse_address(&json!({ "name": "v1.0", "type": "tag" })).unwrap();
+        assert_eq!(tag.ref_type, BranchRefKind::Tag);
+        // An unknown kind is rejected instead of silently becoming a branch.
+        assert!(parse_address(&json!({ "name": "main", "type": "weird" })).is_err());
+    }
+
+    /// `branches.setSetting` keys: every key of the persisted model is
+    /// reachable, unknown keys are rejected.
+    #[test]
+    fn every_setting_key_is_addressable() {
+        let mut settings = default_settings();
+        for key in [
+            "searchActions",
+            "groupByDirectory",
+            "groupByRepository",
+            "syncControl",
+            "showRecent",
+            "showTags",
+        ] {
+            // Flip away from the default so a no-op would be visible.
+            let before = serde_json::to_value(&settings).unwrap()[key].as_bool().unwrap_or(false);
+            let flipped = !before;
+            apply_setting(&mut settings, key, flipped).unwrap();
+            assert_eq!(
+                serde_json::to_value(&settings).unwrap()[key],
+                serde_json::Value::Bool(flipped),
+                "key {key}"
+            );
+        }
+        let error = apply_setting(&mut settings, "nope", true).unwrap_err();
+        assert_eq!(error.code, "invalid");
+        assert!(error.message.contains("unknown branches setting"));
+    }
+
+    /// Corrupt persisted settings fall back to the frozen defaults instead of
+    /// failing the whole Branches tab.
+    #[test]
+    fn unreadable_settings_fall_back_to_the_defaults() {
+        let state = test_state();
+        state.store.set_kv(SETTINGS_KEY, json!("garbage")).unwrap();
+        assert_eq!(load_settings(&state), default_settings());
+        // A partial object is not a `BranchesSettings` either.
+        state.store.set_kv(SETTINGS_KEY, json!({ "showTags": 1 })).unwrap();
+        assert_eq!(load_settings(&state), default_settings());
+        // A complete object wins.
+        let mut saved = default_settings();
+        saved.group_by_directory = true;
+        save_settings(&state, &saved).unwrap();
+        assert_eq!(load_settings(&state), saved);
+    }
+
+    /// `branches.runRef` args: the ref kind travels as a wire string and the
+    /// optional action arguments stay absent when the caller omits them.
+    #[test]
+    fn run_ref_args_carry_the_ref_kind_and_the_action() {
+        let address = RefAddress {
+            root: Some("/r".into()),
+            name: "feature".into(),
+            ref_type: BranchRefKind::Local,
+        };
+        let args = ref_action_args(&address, "checkout", "/r", &json!({}));
+        assert_eq!(args["id"], "checkout");
+        assert_eq!(args["name"], "feature");
+        assert_eq!(args["type"], "local");
+        assert_eq!(args["root"], "/r");
+        assert_eq!(args["currentBranch"], Value::Null);
+        assert_eq!(args["path"], Value::Null);
+        assert_eq!(args["arg"], Value::Null);
+
+        let args = ref_action_args(
+            &address,
+            "rename",
+            "/r",
+            &json!({ "arg": " renamed ", "path": "a.txt", "currentBranch": "main" }),
+        );
+        assert_eq!(args["arg"], "renamed");
+        assert_eq!(args["path"], "a.txt");
+        assert_eq!(args["currentBranch"], "main");
+
+        for (kind, wire) in [
+            (BranchRefKind::Local, "local"),
+            (BranchRefKind::Remote, "remote"),
+            (BranchRefKind::Tag, "tag"),
+        ] {
+            let address = RefAddress {
+                root: None,
+                name: "x".into(),
+                ref_type: kind,
+            };
+            assert_eq!(ref_action_args(&address, "chart", "/r", &json!({}))["type"], wire);
+        }
+    }
+
+    /// `branches.ready` over a real repository: the row, the current branch
+    /// and the settings flow through `build_state`.
+    #[tokio::test]
+    async fn build_state_reports_the_open_repositories() {
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.repo("branches-state");
+        test_support::git(&dir, &["branch", "feature"]);
+        test_support::git(&dir, &["tag", "v1.0"]);
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let state = test_state();
+
+        // No repository open: no rows, no operations, the defaults intact.
+        let empty = build_state(&state).await.unwrap();
+        assert!(empty.repos.is_empty());
+        assert!(empty.common.is_empty());
+        assert!(!empty.sync);
+        // The top actions are repository independent (Update, Commit, Push…).
+        assert!(empty
+            .top
+            .iter()
+            .any(|a| a.action.as_deref() == Some("ideagittool.commit")));
+        assert_eq!(empty.settings, default_settings());
+
+        state.repos.open(Path::new(&root)).await.unwrap();
+        let model = build_state(&state).await.unwrap();
+        assert_eq!(model.repos.len(), 1);
+        let row = &model.repos[0];
+        assert_eq!(row.root, root);
+        assert_eq!(row.branch.as_deref(), Some("main"));
+        assert!(row
+            .refs
+            .iter()
+            .any(|r| r.name == "feature" && r.ref_type == BranchRefKind::Local));
+        assert!(row
+            .refs
+            .iter()
+            .any(|r| r.name == "v1.0" && r.ref_type == BranchRefKind::Tag));
+        // `main` is a default favorite, so the popup pins it.
+        let main = row.refs.iter().find(|r| r.name == "main").unwrap();
+        assert!(main.current.unwrap_or(false));
+        assert!(main.favorite.unwrap_or(false));
+        assert_eq!(main.full_name, "refs/heads/main");
+        // A single repository never activates synchronous control.
+        assert!(!model.sync);
+        assert!(model.common.is_empty());
+        assert!(!model.fetching);
+        test_support::assert_clean(&dir);
+    }
+
+    /// Favorites are persisted under `favorites:<root>`: a second `AppState`
+    /// sharing the store (the next app launch) sees the toggled ref.
+    #[tokio::test]
+    async fn favorites_are_persisted_through_the_store() {
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.repo("branches-favorites");
+        test_support::git(&dir, &["branch", "feature"]);
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let state = test_state();
+        state.repos.open(Path::new(&root)).await.unwrap();
+
+        state
+            .repos
+            .toggle_favorite(&root, "refs/heads/main")
+            .await
+            .unwrap();
+        state
+            .repos
+            .toggle_favorite(&root, "refs/heads/feature")
+            .await
+            .unwrap();
+        let model = build_state(&state).await.unwrap();
+        let favorite_of = |model: &rebased_types::BranchesState, name: &str| {
+            model.repos[0]
+                .refs
+                .iter()
+                .find(|r| r.name == name)
+                .and_then(|r| r.favorite)
+                .unwrap_or(false)
+        };
+        assert!(!favorite_of(&model, "main"));
+        assert!(favorite_of(&model, "feature"));
+
+        // A fresh state over the same store reloads the list from the KV.
+        let reopened = state_sharing_store(Arc::clone(&state.store));
+        reopened.repos.open(Path::new(&root)).await.unwrap();
+        let model = build_state(&reopened).await.unwrap();
+        assert!(!favorite_of(&model, "main"));
+        assert!(favorite_of(&model, "feature"));
+        test_support::assert_clean(&dir);
+    }
+
+    /// `worktree.open` only opens directories that `git worktree list`
+    /// reports; nothing else is ever passed to the opener.
+    #[tokio::test]
+    async fn worktree_open_requires_a_reported_worktree() {
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.repo("branches-worktree");
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let state = test_state();
+        state.repos.open(Path::new(&root)).await.unwrap();
+
+        // Neither a path nor a branch: the caller is told what is missing.
+        let error = open_worktree_path(&state, &root, &json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "notFound");
+        assert_eq!(
+            error.message,
+            "worktree.open requires a path or a branch"
+        );
+
+        // A path that `git worktree list` does not report is refused.
+        let error = open_worktree_path(&state, &root, &json!({ "path": "/tmp/elsewhere" }))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "notFound");
+        assert_eq!(error.message, "no worktree at /tmp/elsewhere");
+
+        // A branch that no worktree reports is not a worktree to open.
+        let error = open_worktree_path(&state, &root, &json!({ "branch": "no-such-branch" }))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "notFound");
+        assert!(error.message.contains("not checked out in another worktree"));
+        test_support::assert_clean(&dir);
+    }
+
+    /// A non-successful worktree creation maps onto the `invalid` wire code
+    /// with the git message.
+    #[test]
+    fn worktree_creation_failures_become_invalid_errors() {
+        let error = outcome_error(&engine::OperationOutcome::Error {
+            output: String::new(),
+            error: rebased_core::error::GitError {
+                repo_root: None,
+                args: vec!["worktree".into(), "add".into()],
+                exit_code: Some(128),
+                stdout: String::new(),
+                stderr: "fatal: already exists".into(),
+                message: "already exists".into(),
+            },
+        });
+        assert_eq!(error.code, "invalid");
+        assert_eq!(error.message, "already exists");
+
+        let error = outcome_error(&engine::OperationOutcome::Success {
+            output: "done".into(),
+        });
+        assert_eq!(error.code, "invalid");
+        assert_eq!(error.message, "done");
+    }
+
+    /// A second `AppState` over an existing store (the next app launch).
+    fn state_sharing_store(store: Arc<Store>) -> AppState {
+        let shell_env = ShellEnv {
+            path: std::ffi::OsString::from("/usr/bin:/bin"),
+            ssh_auth_sock: None,
+            gnupg_home: None,
+        };
+        let shelf_dir = test_support::temp_dir("shelves-shared");
+        AppState::new(
+            shelf_dir.clone(),
+            store,
+            shell_env,
+            shelf_dir,
+            "rebased-tauri-test-workspace",
+        )
+        .expect("shared test state")
     }
 }
