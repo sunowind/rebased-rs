@@ -178,10 +178,12 @@ pub enum ExternalEditor {
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub enum ExternalTerminal {
-    /// Auto-detect: Ghostty › iTerm2 › Terminal.
+    /// Auto-detect: Herdr › Ghostty › iTerm2 › Terminal.
     #[default]
     #[serde(rename = "auto")]
     Auto,
+    #[serde(rename = "herdr")]
+    Herdr,
     #[serde(rename = "ghostty")]
     Ghostty,
     #[serde(rename = "iterm2")]

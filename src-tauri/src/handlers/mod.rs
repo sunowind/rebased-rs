@@ -516,15 +516,47 @@ fn is_executable_file(path: &Path) -> bool {
 }
 
 /// True when one of the standard macOS application folders holds `bundle`.
+/// `~/Applications` is included because per-user installs (`Herdr.app`,
+/// `Ghostty.app` dragged into the user's folder) are common.
 pub(crate) fn mac_app_exists(bundle: &str) -> bool {
-    [
+    let mut folders: Vec<PathBuf> = [
         "/Applications",
         "/System/Applications",
         "/System/Applications/Utilities",
         "/Applications/Utilities",
     ]
     .iter()
-    .any(|dir| Path::new(dir).join(bundle).exists())
+    .map(PathBuf::from)
+    .collect();
+    if let Some(home) = std::env::var_os("HOME") {
+        folders.push(Path::new(&home).join("Applications"));
+    }
+    folders.iter().any(|dir| dir.join(bundle).exists())
+}
+
+/// The `herdr-app` command of Herdr, in probe order:
+/// `PATH`, `~/.local/bin`, `~/Applications/Herdr.app`, `/Applications/Herdr.app`.
+///
+/// A macOS `.app` started from Finder (or by a launch agent) inherits a `PATH`
+/// without `~/.local/bin`, so the install locations are checked explicitly; the
+/// bundle's own executable is the same CLI.
+pub(crate) fn resolve_herdr_cli() -> Option<String> {
+    if cli_available("herdr-app") {
+        return Some("herdr-app".to_string());
+    }
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = Path::new(&home);
+        candidates.push(home.join(".local/bin/herdr-app"));
+        candidates.push(home.join("Applications/Herdr.app/Contents/MacOS/Herdr"));
+    }
+    candidates.push(PathBuf::from(
+        "/Applications/Herdr.app/Contents/MacOS/Herdr",
+    ));
+    candidates
+        .into_iter()
+        .find(|path| is_executable_file(path))
+        .map(|path| path.to_string_lossy().into_owned())
 }
 
 /// The canonical root of an already opened repository **or** of one of its

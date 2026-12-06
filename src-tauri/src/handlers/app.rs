@@ -266,12 +266,15 @@ fn validate_settings_patch(patch: &Value) -> Result<(), RpcError> {
         }
     }
     if let Some(terminal) = obj.get("externalTerminal") {
-        let valid = terminal
-            .as_str()
-            .is_some_and(|t| matches!(t, "auto" | "ghostty" | "iterm2" | "terminal" | "custom"));
+        let valid = terminal.as_str().is_some_and(|t| {
+            matches!(
+                t,
+                "auto" | "herdr" | "ghostty" | "iterm2" | "terminal" | "custom"
+            )
+        });
         if !valid {
             return Err(invalid(
-                "app.updateSettings externalTerminal must be \"auto\" | \"ghostty\" | \"iterm2\" | \"terminal\" | \"custom\"",
+                "app.updateSettings externalTerminal must be \"auto\" | \"herdr\" | \"ghostty\" | \"iterm2\" | \"terminal\" | \"custom\"",
             ));
         }
     }
@@ -384,11 +387,22 @@ async fn open_in_terminal(state: &AppState, params: Option<Value>) -> Result<Val
     let target = resolve_open_target(state, p.root, p.path).await?;
     let dir = working_directory(&target.absolute);
     let settings = state.store.get_settings()?;
+    let avail = TerminalAvailability::detect();
+    // Herdr: reuse the Space of the same folder instead of stacking a second
+    // one; when `herdr-app ls` is unavailable fall back to a new Space.
+    if resolve_terminal(settings.external_terminal, &avail) == Some(ExternalTerminal::Herdr)
+        && avail.herdr_cli
+    {
+        let bin = crate::handlers::resolve_herdr_cli().unwrap_or_else(|| "herdr-app".to_string());
+        let existing = herdr_space_id_for_dir(&bin, &dir).await;
+        spawn_launch(&herdr_launch_for_dir(&bin, &dir, existing.as_deref()))?;
+        return Ok(Value::Null);
+    }
     let launch = terminal_launch(
         settings.external_terminal,
         settings.custom_terminal_command.as_deref(),
         &dir,
-        &TerminalAvailability::detect(),
+        &avail,
     )?;
     spawn_launch(&launch)?;
     Ok(Value::Null)
@@ -495,6 +509,7 @@ impl EditorAvailability {
 /// Which terminals the host can actually launch.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TerminalAvailability {
+    pub herdr_cli: bool,
     pub ghostty_cli: bool,
     pub ghostty_app: bool,
     pub iterm_app: bool,
@@ -504,6 +519,7 @@ pub(crate) struct TerminalAvailability {
 impl TerminalAvailability {
     pub(crate) fn detect() -> TerminalAvailability {
         TerminalAvailability {
+            herdr_cli: crate::handlers::resolve_herdr_cli().is_some(),
             ghostty_cli: cli_available("ghostty"),
             ghostty_app: mac_app_exists("Ghostty.app"),
             iterm_app: mac_app_exists("iTerm.app"),
@@ -594,6 +610,106 @@ pub(crate) fn editor_launch(
     }
 }
 
+/// The terminal that is actually launched: `Auto` picks the first available
+/// one, `None` means the system opener. An explicitly chosen terminal is kept
+/// as is so that `terminal_launch` can report it as unsupported.
+fn resolve_terminal(
+    terminal: ExternalTerminal,
+    avail: &TerminalAvailability,
+) -> Option<ExternalTerminal> {
+    match terminal {
+        // Auto: Herdr › Ghostty › iTerm2 › Terminal.
+        ExternalTerminal::Auto => {
+            if avail.herdr_cli {
+                Some(ExternalTerminal::Herdr)
+            } else if avail.ghostty_app || avail.ghostty_cli {
+                Some(ExternalTerminal::Ghostty)
+            } else if avail.iterm_app {
+                Some(ExternalTerminal::Iterm2)
+            } else if avail.terminal_app {
+                Some(ExternalTerminal::Terminal)
+            } else {
+                None
+            }
+        }
+        other => Some(other),
+    }
+}
+
+/// `herdr-app do space.new --folder <dir>`: a new Space for `dir`. A Herdr
+/// Space is a folder, so a matching one is reused by [`herdr_launch_for_dir`].
+pub(crate) fn herdr_launch_for_dir(
+    herdr_bin: &str,
+    dir: &Path,
+    existing_space_id: Option<&str>,
+) -> Launch {
+    match existing_space_id {
+        Some(id) => Launch::new(herdr_bin).args(["do", "space.select", "--id", id]),
+        None => Launch::new(herdr_bin)
+            .args(["do", "space.new", "--folder"])
+            .arg(dir.to_string_lossy().into_owned()),
+    }
+}
+
+/// The id of the local Herdr Space whose folder is `target_dir`, from the JSON
+/// of `herdr-app ls`:
+/// `{ "spaces": [{ "id": "sp…", "folder": "/abs/path", "machine": null, … }] }`.
+/// Remote spaces (`machine` set) never match.
+pub(crate) fn find_matching_herdr_space_id(ls_json: &str, target_dir: &Path) -> Option<String> {
+    let value: Value = serde_json::from_str(ls_json).ok()?;
+    let spaces = value.get("spaces")?.as_array()?;
+    spaces.iter().find_map(|space| {
+        let remote = space
+            .get("machine")
+            .and_then(Value::as_str)
+            .is_some_and(|machine| !machine.trim().is_empty());
+        if remote {
+            return None;
+        }
+        let folder = space.get("folder")?.as_str()?;
+        if !same_directory(Path::new(folder), target_dir) {
+            return None;
+        }
+        let id = space.get("id")?.as_str()?.trim();
+        (!id.is_empty()).then(|| id.to_string())
+    })
+}
+
+/// Canonical comparison, falling back to a trailing-slash-free string compare
+/// when either side cannot be canonicalized (the folder may be gone).
+fn same_directory(left: &Path, right: &Path) -> bool {
+    if let (Ok(left), Ok(right)) = (left.canonicalize(), right.canonicalize()) {
+        return left == right;
+    }
+    normalized_dir(left) == normalized_dir(right)
+}
+
+fn normalized_dir(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    let trimmed = text.trim_end_matches('/');
+    if trimmed.is_empty() {
+        "/".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Best-effort `herdr-app ls`: a missing, slow (1.5 s) or failing command never
+/// blocks opening the terminal, it only means "create a new Space".
+async fn herdr_space_id_for_dir(herdr_bin: &str, dir: &Path) -> Option<String> {
+    let output = tokio::time::timeout(
+        std::time::Duration::from_millis(1500),
+        tokio::process::Command::new(herdr_bin).arg("ls").output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    find_matching_herdr_space_id(&String::from_utf8_lossy(&output.stdout), dir)
+}
+
 /// The launch of `terminal` for `dir` (pure: availability is passed in).
 pub(crate) fn terminal_launch(
     terminal: ExternalTerminal,
@@ -601,22 +717,11 @@ pub(crate) fn terminal_launch(
     dir: &Path,
     avail: &TerminalAvailability,
 ) -> Result<Launch, RpcError> {
-    let dir = dir.to_string_lossy().into_owned();
-    let resolved = match terminal {
-        // Auto: Ghostty › iTerm2 › Terminal › system opener.
-        ExternalTerminal::Auto => {
-            if avail.ghostty_app || avail.ghostty_cli {
-                ExternalTerminal::Ghostty
-            } else if avail.iterm_app {
-                ExternalTerminal::Iterm2
-            } else if avail.terminal_app {
-                ExternalTerminal::Terminal
-            } else {
-                return Ok(system_open(&dir));
-            }
-        }
-        other => other,
+    let resolved = match resolve_terminal(terminal, avail) {
+        Some(resolved) => resolved,
+        None => return Ok(system_open(&dir.to_string_lossy())),
     };
+    let dir = dir.to_string_lossy().into_owned();
     match resolved {
         ExternalTerminal::Custom => {
             let template = custom
@@ -624,6 +729,17 @@ pub(crate) fn terminal_launch(
                 .filter(|c| !c.is_empty())
                 .ok_or_else(|| invalid("no custom terminal command is configured"))?;
             parse_custom_command(template, &dir, None)
+        }
+        ExternalTerminal::Herdr => {
+            if avail.herdr_cli {
+                // Space reuse is resolved by `open_in_terminal` (it needs the
+                // `herdr-app ls` output); a bare launch opens a new Space.
+                Ok(herdr_launch_for_dir("herdr-app", Path::new(&dir), None))
+            } else {
+                Err(crate::errors::unsupported(
+                    "Herdr was not found (install Herdr.app or the `herdr-app` command)",
+                ))
+            }
         }
         ExternalTerminal::Ghostty => {
             if avail.ghostty_app {
@@ -1158,10 +1274,15 @@ mod tests {
         assert!(validate_settings_patch(&json!({
             "externalEditor": "custom",
             "customEditorCommand": "code --goto {path}:{line}",
-            "externalTerminal": "ghostty",
+            "externalTerminal": "herdr",
             "customTerminalCommand": null,
         }))
         .is_ok());
+        assert!(validate_settings_patch(&json!({ "externalTerminal": "ghostty" })).is_ok());
+        assert_eq!(
+            serde_json::to_value(ExternalTerminal::Herdr).unwrap(),
+            json!("herdr")
+        );
         for bad in [
             json!({ "externalEditor": "sublime" }),
             json!({ "externalEditor": 3 }),
@@ -1469,7 +1590,7 @@ mod tests {
             "invalid"
         );
 
-        // Terminals: Ghostty > iTerm2 > Terminal > opener.
+        // Terminals: Herdr > Ghostty > iTerm2 > Terminal > opener.
         let dir = Path::new("/tmp/proj");
         let t_none = TerminalAvailability::default();
         assert_eq!(
@@ -1483,6 +1604,23 @@ mod tests {
         };
         let launch = terminal_launch(ExternalTerminal::Auto, None, dir, &ghostty).unwrap();
         assert_eq!(launch.args, ["-a", "Ghostty", "--", "/tmp/proj"]);
+        // Herdr wins over every other terminal when it is installed.
+        let with_herdr = TerminalAvailability {
+            herdr_cli: true,
+            ..ghostty
+        };
+        assert_eq!(
+            resolve_terminal(ExternalTerminal::Auto, &with_herdr),
+            Some(ExternalTerminal::Herdr)
+        );
+        let launch = terminal_launch(ExternalTerminal::Auto, None, dir, &with_herdr).unwrap();
+        assert_eq!(launch.program, "herdr-app");
+        assert_eq!(launch.args, ["do", "space.new", "--folder", "/tmp/proj"]);
+        // Without Herdr the previous order is unchanged.
+        assert_eq!(
+            resolve_terminal(ExternalTerminal::Auto, &ghostty),
+            Some(ExternalTerminal::Ghostty)
+        );
         let launch = terminal_launch(ExternalTerminal::Iterm2, None, dir, &ghostty).unwrap();
         assert_eq!(launch.args, ["-a", "iTerm", "--", "/tmp/proj"]);
         let cli_only = TerminalAvailability {
@@ -1515,6 +1653,130 @@ mod tests {
                 existing.to_string_lossy().into_owned()
             ]
         );
+    }
+
+    /// An explicit Herdr choice is reported when it is not installed, and opens
+    /// a new Space for the directory when it is.
+    #[test]
+    fn herdr_is_only_launched_when_installed() {
+        let dir = Path::new("/tmp/proj");
+        assert_eq!(
+            terminal_launch(
+                ExternalTerminal::Herdr,
+                None,
+                dir,
+                &TerminalAvailability::default()
+            )
+            .unwrap_err()
+            .code,
+            "unsupported"
+        );
+        // The message names both ways of installing Herdr.
+        let error = terminal_launch(
+            ExternalTerminal::Herdr,
+            None,
+            dir,
+            &TerminalAvailability::default(),
+        )
+        .unwrap_err();
+        assert!(error.message.contains("herdr-app"), "{}", error.message);
+
+        let available = TerminalAvailability {
+            herdr_cli: true,
+            ..TerminalAvailability::default()
+        };
+        assert_eq!(
+            terminal_launch(ExternalTerminal::Herdr, None, dir, &available).unwrap(),
+            herdr_launch_for_dir("herdr-app", dir, None)
+        );
+    }
+
+    #[test]
+    fn herdr_launch_selects_an_existing_space_or_creates_one() {
+        let dir = Path::new("/tmp/proj");
+        let fresh = herdr_launch_for_dir("herdr-app", dir, None);
+        assert_eq!(fresh.program, "herdr-app");
+        assert_eq!(fresh.args, ["do", "space.new", "--folder", "/tmp/proj"]);
+
+        let reused = herdr_launch_for_dir("herdr-app", dir, Some("spabc"));
+        assert_eq!(reused.program, "herdr-app");
+        assert_eq!(reused.args, ["do", "space.select", "--id", "spabc"]);
+        // An absolute program path is kept as is.
+        assert_eq!(
+            herdr_launch_for_dir("/usr/local/bin/herdr-app", dir, Some("spabc")).program,
+            "/usr/local/bin/herdr-app"
+        );
+    }
+
+    #[test]
+    fn herdr_spaces_are_matched_by_folder_locally_only() {
+        let dir = crate::handlers::test_support::temp_dir("herdr-space");
+        let other = crate::handlers::test_support::temp_dir("herdr-other");
+        let target = dir.canonicalize().unwrap();
+        let json_with = |folder: String, machine: Value| {
+            json!({
+                "spaces": [
+                    { "id": "srem", "name": "vps", "folder": folder, "machine": "vps", "active": false },
+                    { "id": "slocal", "name": "local", "folder": folder, "machine": machine, "active": true },
+                ]
+            })
+            .to_string()
+        };
+        let folder = target.to_string_lossy().into_owned();
+
+        // A local Space of the same folder matches, the remote one never does.
+        assert_eq!(
+            find_matching_herdr_space_id(&json_with(folder.clone(), Value::Null), &target)
+                .as_deref(),
+            Some("slocal")
+        );
+        // A missing `machine` key means local too.
+        let no_machine = json!({
+            "spaces": [{ "id": "s1", "folder": folder }]
+        })
+        .to_string();
+        assert_eq!(
+            find_matching_herdr_space_id(&no_machine, &target).as_deref(),
+            Some("s1")
+        );
+        // Trailing slashes are irrelevant.
+        let slashed = json!({
+            "spaces": [{ "id": "s2", "folder": format!("{folder}//"), "machine": null }]
+        })
+        .to_string();
+        assert_eq!(
+            find_matching_herdr_space_id(&slashed, &target).as_deref(),
+            Some("s2")
+        );
+
+        // Another folder, a remote-only match and broken JSON all miss.
+        assert_eq!(
+            find_matching_herdr_space_id(
+                &json!({
+                    "spaces": [{ "id": "s3", "folder": other.to_string_lossy(), "machine": null }]
+                })
+                .to_string(),
+                &target
+            ),
+            None
+        );
+        assert_eq!(
+            find_matching_herdr_space_id(&json_with(folder, json!("vps")), &target),
+            None
+        );
+        for broken in ["", "not json", "{", "[]", "{\"spaces\": 3}"] {
+            assert_eq!(
+                find_matching_herdr_space_id(broken, &target),
+                None,
+                "{broken:?}"
+            );
+        }
+        // An empty id is not a match.
+        let empty_id = json!({
+            "spaces": [{ "id": "  ", "folder": target.to_string_lossy(), "machine": null }]
+        })
+        .to_string();
+        assert_eq!(find_matching_herdr_space_id(&empty_id, &target), None);
     }
 
     #[tokio::test]

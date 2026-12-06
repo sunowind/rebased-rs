@@ -27,7 +27,8 @@ const EDITORS: { value: ExternalEditor; label: string }[] = [
 ];
 
 const TERMINALS: { value: ExternalTerminal; label: string }[] = [
-  { value: 'auto', label: t('Auto (Ghostty / iTerm2 / Terminal)') },
+  { value: 'auto', label: t('Auto (Herdr / Ghostty / iTerm2 / Terminal)') },
+  { value: 'herdr', label: t('Herdr') },
   { value: 'ghostty', label: t('Ghostty') },
   { value: 'iterm2', label: t('iTerm2') },
   { value: 'terminal', label: t('Terminal') },

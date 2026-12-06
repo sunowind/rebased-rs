@@ -1070,7 +1070,7 @@ export type ExternalEditor = "auto" | "vscode" | "zed" | "cursor" | "custom";
 /**
  * External terminal used by `app.openInTerminal` (Settings ▸ External terminal).
  */
-export type ExternalTerminal = "auto" | "ghostty" | "iterm2" | "terminal" | "custom";
+export type ExternalTerminal = "auto" | "herdr" | "ghostty" | "iterm2" | "terminal" | "custom";
 
 /**
  * Application settings (see docs/CONTRACTS.md §4; known keys frozen in v1).
