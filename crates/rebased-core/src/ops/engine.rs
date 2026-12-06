@@ -1,0 +1,1178 @@
+//! Conflict-aware git operation engine (port of the reference
+//! `src/features/ops/engine.ts`, minus the UI-dependent parts).
+//!
+//! Everything here is headless: operations that may stop with conflicts
+//! return a structured [`OperationOutcome`] instead of showing a dialog,
+//! and the "Smart Checkout / Smart Merge" flow saves and restores local
+//! changes through the [`ChangesSaver`] abstraction (stash-based by
+//! default, shelve via the host-provided [`update::ShelfBackend`]).
+
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+
+use rebased_types::ops::ConflictContext;
+use rebased_types::merge::TitlePart;
+use rebased_types::{OngoingOperation, Ref, RefType};
+use tokio::sync::watch;
+
+use crate::error::{CoreError, GitError};
+use crate::exec::{ExecOptions, GitExecutor, GitOutput};
+use crate::repo::parse_for_each_ref;
+
+/// A boxed future (async-trait emulation without extra dependencies).
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Environment for non-interactive git: never open an editor.
+pub fn non_interactive_env() -> HashMap<String, String> {
+    HashMap::from([
+        ("GIT_EDITOR".to_string(), ":".to_string()),
+        ("GIT_MERGE_AUTOEDIT".to_string(), "no".to_string()),
+        ("GIT_SEQUENCE_EDITOR".to_string(), ":".to_string()),
+    ])
+}
+
+/// Extra options of one conflict-aware git invocation.
+#[derive(Default, Clone)]
+pub struct RunOptions {
+    /// Extra environment overrides applied last (usually merged over
+    /// [`non_interactive_env`]).
+    pub env: HashMap<String, String>,
+    /// Cancellation token; when it flips the child is killed.
+    pub cancel: Option<watch::Receiver<bool>>,
+}
+
+/// Result of an operation that may stop with conflicts (port of
+/// `OperationOutcome`).
+#[derive(Debug, Clone)]
+pub enum OperationOutcome {
+    Success { output: String },
+    /// The operation stopped with conflicts in `files`.
+    Conflicts {
+        output: String,
+        files: Vec<String>,
+        /// The operation stopped mid-way, so the changes saved by a smart
+        /// operation were not restored (kept in the stash / shelf).
+        saved_changes_kept: bool,
+    },
+    /// Local changes (or untracked files) would be overwritten.
+    LocalChanges {
+        output: String,
+        files: Vec<String>,
+        untracked: bool,
+    },
+    /// A rebase stopped at an `edit` entry.
+    Stopped { output: String },
+    Error { output: String, error: GitError },
+}
+
+impl OperationOutcome {
+    pub fn success() -> OperationOutcome {
+        OperationOutcome::Success { output: String::new() }
+    }
+
+    pub fn is_success(&self) -> bool {
+        matches!(self, OperationOutcome::Success { .. })
+    }
+
+    pub fn output(&self) -> &str {
+        match self {
+            OperationOutcome::Success { output }
+            | OperationOutcome::Conflicts { output, .. }
+            | OperationOutcome::LocalChanges { output, .. }
+            | OperationOutcome::Stopped { output }
+            | OperationOutcome::Error { output, .. } => output,
+        }
+    }
+}
+
+/// Quiet `allow_failure` exec options.
+fn allow_opts(opts: &RunOptions) -> ExecOptions {
+    ExecOptions {
+        allow_failure: true,
+        quiet: false,
+        env: opts.env.clone(),
+        cancel: opts.cancel.clone(),
+        ..ExecOptions::default()
+    }
+}
+
+fn quiet_allow_opts() -> ExecOptions {
+    ExecOptions {
+        allow_failure: true,
+        quiet: true,
+        ..ExecOptions::default()
+    }
+}
+
+async fn run_args(
+    exec: &GitExecutor,
+    root: &Path,
+    args: &[&str],
+    opts: &RunOptions,
+) -> Result<GitOutput, CoreError> {
+    exec.run_with(Some(root), args, allow_opts(opts)).await
+}
+
+/// Detects an in-progress merge / rebase / cherry-pick / revert / bisect /
+/// am from the marker files of the git dir (same rules as
+/// `Repository::detect_operation`).
+pub async fn detect_operation(exec: &GitExecutor, root: &Path) -> OngoingOperation {
+    let git_dir = match exec
+        .run_with(
+            Some(root),
+            &["rev-parse", "--absolute-git-dir"],
+            quiet_allow_opts(),
+        )
+        .await
+    {
+        Ok(out) if out.exit_code == 0 => PathBuf::from(out.stdout_utf8().trim()),
+        _ => return OngoingOperation::None,
+    };
+    let has = |rel: &str| git_dir.join(rel).exists();
+    if has("rebase-merge") || has("rebase-apply/rebasing") {
+        OngoingOperation::Rebase
+    } else if has("rebase-apply/applying") {
+        OngoingOperation::Am
+    } else if has("MERGE_HEAD") {
+        OngoingOperation::Merge
+    } else if has("CHERRY_PICK_HEAD") {
+        OngoingOperation::CherryPick
+    } else if has("REVERT_HEAD") {
+        OngoingOperation::Revert
+    } else if has("BISECT_LOG") {
+        OngoingOperation::Bisect
+    } else {
+        OngoingOperation::None
+    }
+}
+
+/// Conflicted (unmerged) files of the repository.
+pub async fn conflicted_files(exec: &GitExecutor, root: &Path) -> Vec<String> {
+    let out = exec
+        .run_with(
+            Some(root),
+            &["diff", "--name-only", "--diff-filter=U", "-z"],
+            quiet_allow_opts(),
+        )
+        .await;
+    match out {
+        Ok(o) if o.exit_code == 0 => o
+            .stdout_utf8()
+            .split('\0')
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Parses the "Your local changes to the following files would be
+/// overwritten by …" / "The following untracked working tree files would be
+/// overwritten/removed by …" lists of a git error (hand-rolled port of the
+/// reference regex).
+pub fn parse_overwritten_files(stderr: &str) -> Option<(Vec<String>, bool)> {
+    const TRACKED: &str = "Your local changes to the following files would be overwritten by ";
+    const UNTRACKED_OVERWRITTEN: &str =
+        "The following untracked working tree files would be overwritten by ";
+    const UNTRACKED_REMOVED: &str =
+        "The following untracked working tree files would be removed by ";
+    for (prefix, untracked) in [
+        (TRACKED, false),
+        (UNTRACKED_OVERWRITTEN, true),
+        (UNTRACKED_REMOVED, true),
+    ] {
+        if let Some(start) = stderr.find(prefix) {
+            let after = &stderr[start + prefix.len()..];
+            // Skip the reason up to the colon that ends the sentence.
+            if let Some(colon) = after.find(':') {
+                if !after[..colon].contains('\n') {
+                    let mut files = Vec::new();
+                    let mut started = false;
+                    for line in after[colon + 1..].split('\n') {
+                        match line.strip_prefix('\t') {
+                            Some(file) => {
+                                started = true;
+                                files.push(file.trim().to_string());
+                            }
+                            None if started || !line.is_empty() => break,
+                            None => {}
+                        }
+                    }
+                    if !files.is_empty() {
+                        return Some((files, untracked));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn contains_any_ci(haystack: &str, needles: &[&str]) -> bool {
+    let lower = haystack.to_lowercase();
+    needles.iter().any(|n| lower.contains(n))
+}
+
+/// Runs an operation that may stop with conflicts (merge, rebase,
+/// cherry-pick, revert, pull, stash pop) and classifies the result.
+pub async fn run_conflict_aware(
+    exec: &GitExecutor,
+    root: &Path,
+    args: &[&str],
+    opts: &RunOptions,
+) -> Result<OperationOutcome, CoreError> {
+    let mut env = non_interactive_env();
+    env.extend(opts.env.clone());
+    let run_opts = RunOptions { env, ..RunOptions::default() };
+    let r = run_args(exec, root, args, &run_opts).await?;
+    let output = format!("{}\n{}", r.stdout_utf8(), r.stderr);
+    let output = output.trim().to_string();
+    if r.exit_code == 0 {
+        if (args.first() == Some(&"rebase") || args.first() == Some(&"pull"))
+            && detect_operation(exec, root).await == OngoingOperation::Rebase
+        {
+            return Ok(OperationOutcome::Stopped { output });
+        }
+        return Ok(OperationOutcome::Success { output });
+    }
+    if let Some((files, untracked)) = parse_overwritten_files(&r.stderr) {
+        return Ok(OperationOutcome::LocalChanges {
+            output,
+            files,
+            untracked,
+        });
+    }
+    let files = conflicted_files(exec, root).await;
+    if !files.is_empty()
+        || contains_any_ci(
+            &output,
+            &["CONFLICT", "Merge conflict", "could not apply", "after resolving the conflicts"],
+        )
+    {
+        return Ok(OperationOutcome::Conflicts {
+            output,
+            files,
+            saved_changes_kept: false,
+        });
+    }
+    if detect_operation(exec, root).await == OngoingOperation::Rebase && output.contains("Stopped at")
+    {
+        return Ok(OperationOutcome::Stopped { output });
+    }
+    let message = {
+        let stderr = r.stderr.trim();
+        let stdout = r.stdout_utf8();
+        let stdout = stdout.trim();
+        if !stderr.is_empty() {
+            stderr.to_string()
+        } else if !stdout.is_empty() {
+            stdout.to_string()
+        } else {
+            format!("git {} failed", args.first().copied().unwrap_or(""))
+        }
+    };
+    Ok(OperationOutcome::Error {
+        output,
+        error: GitError {
+            repo_root: Some(root.to_string_lossy().into_owned()),
+            args: args.iter().map(|s| s.to_string()).collect(),
+            exit_code: Some(r.exit_code),
+            stdout: r.stdout_utf8(),
+            stderr: r.stderr,
+            message,
+        },
+    })
+}
+
+// ------------------------------------------------------------------ refs helpers
+
+/// The `for-each-ref` format of the reference repository walk.
+const REF_FORMAT: &str = "%(refname)%00%(objectname)%00%(*objectname)%00%(upstream:short)\
+%00%(upstream:track,nobracket)%00%(committerdate:unix)%00%(HEAD)%00%(creatordate:unix)";
+
+/// All branches / remote branches / tags of the repository, parsed like
+/// `Repository::load_refs` (favorites marked).
+pub async fn list_refs(
+    exec: &GitExecutor,
+    root: &Path,
+    favorites: &HashSet<String>,
+) -> Result<Vec<Ref>, CoreError> {
+    let out = exec
+        .run_with(
+            Some(root),
+            &[
+                "for-each-ref",
+                &format!("--format={REF_FORMAT}"),
+                "refs/heads",
+                "refs/remotes",
+                "refs/tags",
+            ],
+            quiet_allow_opts(),
+        )
+        .await?;
+    Ok(parse_for_each_ref(favorites, &out.stdout_utf8()))
+}
+
+/// Full hash of `rev`, or `None` when it does not resolve to a commit.
+pub async fn rev_parse(exec: &GitExecutor, root: &Path, rev: &str) -> Option<String> {
+    let spec = format!("{rev}^{{commit}}");
+    let out = exec
+        .run_with(
+            Some(root),
+            &["rev-parse", "--verify", "-q", &spec],
+            quiet_allow_opts(),
+        )
+        .await
+        .ok()?;
+    if out.exit_code == 0 {
+        Some(out.stdout_utf8().trim().to_string())
+    } else {
+        None
+    }
+}
+
+/// Commit count of a `git rev-list --count` range (0 on failure).
+pub async fn count_commits(exec: &GitExecutor, root: &Path, range: &str) -> u32 {
+    let out = exec
+        .run_with(Some(root), &["rev-list", "--count", range], quiet_allow_opts())
+        .await;
+    match out {
+        Ok(o) if o.exit_code == 0 => o.stdout_utf8().trim().parse().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+/// True when `a` is an ancestor of `b`.
+pub async fn is_ancestor(exec: &GitExecutor, root: &Path, a: &str, b: &str) -> bool {
+    let out = exec
+        .run_with(
+            Some(root),
+            &["merge-base", "--is-ancestor", a, b],
+            quiet_allow_opts(),
+        )
+        .await;
+        matches!(out, Ok(o) if o.exit_code == 0)
+}
+
+/// Current branch short name, `None` in detached HEAD.
+pub async fn current_branch(exec: &GitExecutor, root: &Path) -> Option<String> {
+    let out = exec
+        .run_with(
+            Some(root),
+            &["symbolic-ref", "-q", "--short", "HEAD"],
+            quiet_allow_opts(),
+        )
+        .await
+        .ok()?;
+    if out.exit_code == 0 {
+        let b = out.stdout_utf8().trim().to_string();
+        (!b.is_empty()).then_some(b)
+    } else {
+        None
+    }
+}
+
+/// One `git config` value of the repository.
+pub async fn get_config(exec: &GitExecutor, root: &Path, key: &str) -> Option<String> {
+    let out = exec
+        .run_with(Some(root), &["config", "--get", key], quiet_allow_opts())
+        .await
+        .ok()?;
+    if out.exit_code == 0 {
+        Some(out.stdout_utf8().trim().to_string())
+    } else {
+        None
+    }
+}
+
+// ------------------------------------------------------------------ name validation
+
+/// git check-ref-format rules, port of `isValidBranchName`.
+pub fn is_valid_branch_name(name: &str) -> Option<String> {
+    if name.trim().is_empty() {
+        return Some("Specify name for the new branch".into());
+    }
+    if name == "HEAD" {
+        return Some("HEAD is a reserved keyword".into());
+    }
+    let bad_char = |c: char| {
+        matches!(c, '\0'..=' ' | '~' | '^' | ':' | '?' | '*' | '[' | '\\')
+            || (c as u32) == 0x7f
+    };
+    if name.starts_with('/')
+        || name.starts_with('-')
+        || name.contains("..")
+        || name.contains("//")
+        || name.contains("@{")
+        || name.ends_with('/')
+        || name.ends_with(".lock")
+        || name.ends_with('.')
+        || name == "@"
+        || name.split('/').any(|c| c.starts_with('.'))
+        || name.chars().any(bad_char)
+    {
+        return Some(format!("Branch name {name} is not valid"));
+    }
+    None
+}
+
+/// Validates a new branch name against the existing refs, like
+/// GitNewBranchDialog (port of `validateNewBranch`).
+pub fn validate_new_branch(refs: &[Ref], name: &str, overwrite: bool) -> Result<(), String> {
+    if let Some(err) = is_valid_branch_name(name) {
+        return Err(err);
+    }
+    let locals: Vec<&Ref> = refs.iter().filter(|r| r.ref_type == RefType::Local).collect();
+    if !overwrite && locals.iter().any(|r| r.name == name) {
+        return Err(format!("Branch name {name} already exists"));
+    }
+    if refs
+        .iter()
+        .any(|r| r.ref_type == RefType::Remote && r.name == name)
+    {
+        return Err(format!(
+            "Branch name {name} conflicts with remote branch with the same name"
+        ));
+    }
+    let dir_prefix = format!("{name}/");
+    if locals.iter().any(|r| r.name.starts_with(&dir_prefix)) {
+        return Err(format!(
+            "Branch name {name} conflicts with local branch directory with the same name"
+        ));
+    }
+    let local_prefix: Vec<&Ref> = locals
+        .iter()
+        .copied()
+        .filter(|r| name.starts_with(&format!("{}/", r.name)))
+        .collect();
+    if !local_prefix.is_empty() {
+        return Err(format!(
+            "Branch name {name} conflicts with local branch with the same name"
+        ));
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------------ checkout
+
+/// Options of a `git checkout` (port of the reference `checkout` options).
+#[derive(Default, Clone)]
+pub struct CheckoutSpec {
+    pub force: bool,
+    pub new_branch: Option<String>,
+    pub overwrite: bool,
+    /// `None`: git's default; `Some(false)`: `--no-track`.
+    pub track: Option<bool>,
+    pub ignore_other_worktrees: bool,
+}
+
+/// `git checkout` with conflict classification.
+pub async fn checkout(
+    exec: &GitExecutor,
+    root: &Path,
+    ref_name: &str,
+    spec: &CheckoutSpec,
+    opts: &RunOptions,
+) -> Result<OperationOutcome, CoreError> {
+    let mut args: Vec<String> = vec!["checkout".into()];
+    if spec.force {
+        args.push("--force".into());
+    }
+    if spec.ignore_other_worktrees {
+        args.push("--ignore-other-worktrees".into());
+    }
+    if let Some(branch) = &spec.new_branch {
+        args.push(if spec.overwrite { "-B".into() } else { "-b".into() });
+        args.push(branch.clone());
+    }
+    if spec.track == Some(false) {
+        args.push("--no-track".into());
+    }
+    args.push(ref_name.to_string());
+    args.push("--".into());
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    run_conflict_aware(exec, root, &arg_refs, opts).await
+}
+
+// ------------------------------------------------------------------ preserving local changes
+
+/// Does the work tree have tracked changes (or untracked ones when asked)?
+pub async fn has_local_changes(
+    exec: &GitExecutor,
+    root: &Path,
+    include_untracked: bool,
+) -> bool {
+    let mode = if include_untracked { "normal" } else { "no" };
+    let spec = format!("--untracked-files={mode}");
+    let out = exec
+        .run_with(
+            Some(root),
+            &["status", "--porcelain", &spec],
+            quiet_allow_opts(),
+        )
+        .await;
+    match out {
+        Ok(o) => !o.stdout_utf8().trim().is_empty(),
+        Err(_) => true,
+    }
+}
+
+/// How a [`ChangesSaver`] persists the changes ("stash" or "shelve").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaverMethod {
+    Stash,
+    Shelve,
+}
+
+impl SaverMethod {
+    pub fn name(self) -> &'static str {
+        match self {
+            SaverMethod::Stash => "stash",
+            SaverMethod::Shelve => "shelve",
+        }
+    }
+}
+
+/// Saves and restores local changes around an operation, like IntelliJ's
+/// GitPreservingProcess with the "Clean working tree using Stash / Shelve"
+/// setting. `save` returns `false` when there was nothing to save.
+pub trait ChangesSaver: Send {
+    fn method(&self) -> SaverMethod;
+    fn save<'a>(
+        &'a mut self,
+        exec: &'a GitExecutor,
+        root: &'a Path,
+        reason: &'a str,
+    ) -> BoxFuture<'a, Result<bool, CoreError>>;
+    /// Restores the saved changes; `Conflicts` leaves them partly applied
+    /// (the stash / shelf entry is kept).
+    fn restore<'a>(
+        &'a mut self,
+        exec: &'a GitExecutor,
+        root: &'a Path,
+    ) -> BoxFuture<'a, Result<OperationOutcome, CoreError>>;
+}
+
+/// Stash-based saver (`git stash push` / `stash pop --index`).
+pub struct StashSaver {
+    include_untracked: bool,
+    hash: Option<String>,
+}
+
+impl StashSaver {
+    pub fn new(include_untracked: bool) -> StashSaver {
+        StashSaver {
+            include_untracked,
+            hash: None,
+        }
+    }
+}
+
+impl ChangesSaver for StashSaver {
+    fn method(&self) -> SaverMethod {
+        SaverMethod::Stash
+    }
+
+    fn save<'a>(
+        &'a mut self,
+        exec: &'a GitExecutor,
+        root: &'a Path,
+        reason: &'a str,
+    ) -> BoxFuture<'a, Result<bool, CoreError>> {
+        Box::pin(async move {
+            let msg = format!("Uncommitted changes before {reason}");
+            let mut args: Vec<String> = vec!["stash".into(), "push".into()];
+            if self.include_untracked {
+                args.push("--include-untracked".into());
+            }
+            args.push("-m".into());
+            args.push(msg);
+            let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            let r = run_args(exec, root, &arg_refs, &RunOptions::default()).await?;
+            if r.exit_code != 0 {
+                return Err(CoreError::Git(GitError {
+                    repo_root: Some(root.to_string_lossy().into_owned()),
+                    args,
+                    exit_code: Some(r.exit_code),
+                    stdout: r.stdout_utf8(),
+                    stderr: r.stderr.clone(),
+                    message: if r.stderr.trim().is_empty() {
+                        "Could not stash local changes".to_string()
+                    } else {
+                        r.stderr.trim().to_string()
+                    },
+                }));
+            }
+            if (r.stdout_utf8() + &r.stderr).contains("No local changes to save") {
+                return Ok(false);
+            }
+            self.hash = rev_parse(exec, root, "refs/stash").await;
+            Ok(true)
+        })
+    }
+
+    fn restore<'a>(
+        &'a mut self,
+        exec: &'a GitExecutor,
+        root: &'a Path,
+    ) -> BoxFuture<'a, Result<OperationOutcome, CoreError>> {
+        Box::pin(async move {
+            // Find our entry: other stashes could have been created meanwhile.
+            let mut reference = "stash@{0}".to_string();
+            if let Some(hash) = self.hash.clone() {
+                let out = exec
+                    .run_with(
+                        Some(root),
+                        &["stash", "list", "--format=%gd %H"],
+                        quiet_allow_opts(),
+                    )
+                    .await;
+                if let Ok(o) = out {
+                    if let Some(line) = o
+                        .stdout_utf8()
+                        .lines()
+                        .find(|l| l.ends_with(hash.as_str()))
+                    {
+                        if let Some((name, _)) = line.split_once(' ') {
+                            reference = name.to_string();
+                        }
+                    }
+                }
+            }
+            let pop = run_conflict_aware(
+                exec,
+                root,
+                &["stash", "pop", "--index", &reference],
+                &RunOptions::default(),
+            )
+            .await?;
+            // --index fails when the index cannot be restored: retry without it.
+            if matches!(pop, OperationOutcome::Error { .. }) {
+                return run_conflict_aware(
+                    exec,
+                    root,
+                    &["stash", "pop", &reference],
+                    &RunOptions::default(),
+                )
+                .await;
+            }
+            Ok(pop)
+        })
+    }
+}
+
+/// How to proceed when an operation is blocked by local changes (the host
+/// shows the "Smart Checkout / Force / Don't" dialog; the pure backend takes
+/// the decision as a parameter).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SmartPolicy {
+    /// Return the [`OperationOutcome::LocalChanges`] result.
+    Fail,
+    /// Re-run the operation with `--force`.
+    Force,
+    /// Smart operation: save the changes, run, restore (default).
+    Smart,
+}
+
+/// Runs an operation that git may refuse because of local changes, applying
+/// the policy (port of `withSmartOperation`): the first attempt always runs
+/// without `--force`; `run(force)` is invoked once more on `Force`.
+pub async fn with_smart_operation<F, Fut>(
+    exec: &GitExecutor,
+    root: &Path,
+    policy: SmartPolicy,
+    mut run: F,
+    saver: &mut dyn ChangesSaver,
+) -> Result<OperationOutcome, CoreError>
+where
+    F: FnMut(bool) -> Fut,
+    Fut: Future<Output = Result<OperationOutcome, CoreError>>,
+{
+    let first = run(false).await?;
+    if !matches!(first, OperationOutcome::LocalChanges { .. }) {
+        return Ok(first);
+    }
+    match policy {
+        SmartPolicy::Fail => Ok(first),
+        SmartPolicy::Force => run(true).await,
+        SmartPolicy::Smart => {
+            smart_operation(exec, root, || run(false), saver).await
+        }
+    }
+}
+
+/// Smart operation: save local changes, run the operation, restore them
+/// (port of `smartOperation`). When the operation stops with conflicts in
+/// the middle (a rebase in progress), the changes stay saved and the result
+/// carries `saved_changes_kept = true`.
+pub async fn smart_operation<F, Fut>(
+    exec: &GitExecutor,
+    root: &Path,
+    mut op: F,
+    saver: &mut dyn ChangesSaver,
+) -> Result<OperationOutcome, CoreError>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<OperationOutcome, CoreError>>,
+{
+    let saved = match saver.save(exec, root, "checkout").await {
+        Ok(saved) => saved,
+        Err(CoreError::Git(err)) => {
+            return Ok(OperationOutcome::Error {
+                output: err.stderr.clone(),
+                error: err,
+            });
+        }
+        Err(e) => return Err(e),
+    };
+    let mut result = op().await?;
+    if !saved {
+        return Ok(result);
+    }
+    if matches!(
+        result,
+        OperationOutcome::Error { .. } | OperationOutcome::LocalChanges { .. }
+    ) {
+        let _ = saver.restore(exec, root).await;
+        return Ok(result);
+    }
+    // Git cannot apply the saved changes in the middle of a merge, rebase,
+    // cherry-pick or revert: they stay saved, like GitPreservingProcess.
+    if matches!(result, OperationOutcome::Conflicts { .. })
+        && detect_operation(exec, root).await != OngoingOperation::None
+    {
+        if let OperationOutcome::Conflicts { saved_changes_kept, .. } = &mut result {
+            *saved_changes_kept = true;
+        }
+        return Ok(result);
+    }
+    let restored = saver.restore(exec, root).await?;
+    if !restored.is_success() {
+        return Ok(restored);
+    }
+    Ok(result)
+}
+
+// ------------------------------------------------------------------ conflict contexts
+
+/// Stage blob references of one conflicted file (`git ls-files -u`):
+/// `(ours = stage 2, theirs = stage 3)`.
+async fn conflict_stages(
+    exec: &GitExecutor,
+    root: &Path,
+    path: &str,
+) -> Result<(Option<String>, Option<String>), CoreError> {
+    let out = exec
+        .run_with(Some(root), &["ls-files", "-u", "-z", "--", path], quiet_allow_opts())
+        .await?;
+    let mut ours = None;
+    let mut theirs = None;
+    for entry in out.stdout_utf8().split('\0') {
+        if entry.is_empty() {
+            continue;
+        }
+        // "mode SP sha SP stage TAB path"
+        let Some((head, _path)) = entry.split_once('\t') else {
+            continue;
+        };
+        let mut tokens = head.split_whitespace();
+        let _mode = tokens.next();
+        let sha = tokens.next().map(str::to_string);
+        let stage = tokens.next().unwrap_or_default();
+        match stage {
+            "2" => ours = sha,
+            "3" => theirs = sha,
+            _ => {}
+        }
+    }
+    Ok((ours, theirs))
+}
+
+/// Builds the [`ConflictContext`] rows of the given conflicted files with
+/// the passed pane titles (already swapped during a rebase by the caller).
+pub async fn conflict_contexts(
+    exec: &GitExecutor,
+    root: &Path,
+    files: &[String],
+    left_title: Vec<TitlePart>,
+    right_title: Vec<TitlePart>,
+) -> Result<Vec<ConflictContext>, CoreError> {
+    let mut out = Vec::new();
+    for path in files {
+        let (ours, theirs) = conflict_stages(exec, root, path).await?;
+        out.push(ConflictContext {
+            root: root.to_string_lossy().into_owned(),
+            path: path.clone(),
+            left_title: left_title.clone(),
+            right_title: right_title.clone(),
+            ours,
+            theirs,
+        });
+    }
+    Ok(out)
+}
+
+/// Pane titles of the Conflicts dialog for local changes restored with
+/// conflicts (GitConflictResolver with `setReverse(true)`): the saved
+/// changes are "Yours", the result of the operation is "Theirs".
+pub fn restore_conflict_titles(
+    method: SaverMethod,
+    operation: &str,
+    destination: &str,
+) -> (Vec<TitlePart>, Vec<TitlePart>) {
+    let left = vec![TitlePart {
+        text: if method == SaverMethod::Shelve {
+            "Uncommitted changes from the shelf".to_string()
+        } else {
+            "Uncommitted changes from the stash".to_string()
+        },
+        bold: None,
+    }];
+    let right = vec![
+        TitlePart {
+            text: "Changes from ".to_string(),
+            bold: None,
+        },
+        TitlePart {
+            text: destination.to_string(),
+            bold: Some(true),
+        },
+    ];
+    let _ = operation;
+    (left, right)
+}
+
+// ------------------------------------------------------------------ ongoing operations
+
+/// Abort the operation in progress (merge / rebase / cherry-pick / revert /
+/// am / bisect). `None` is in progress → [`CoreError::Invalid`].
+pub async fn abort_operation(exec: &GitExecutor, root: &Path) -> Result<(), CoreError> {
+    let op = detect_operation(exec, root).await;
+    match op {
+        OngoingOperation::None => Err(CoreError::Invalid(
+            "There is no operation in progress".into(),
+        )),
+        OngoingOperation::Bisect => {
+            exec.run_with(Some(root), &["bisect", "reset"], allow_opts(&RunOptions::default()))
+                .await?;
+            Ok(())
+        }
+        other => {
+            let name = operation_word(other);
+            exec.run_with(Some(root), &[name, "--abort"], allow_opts(&RunOptions::default()))
+                .await?;
+            Ok(())
+        }
+    }
+}
+
+/// Continue the operation in progress (commit the merge, `rebase
+/// --continue`, …). When unstaged changes block it, they are staged with
+/// `git add -u` and the command retried, like the reference.
+pub async fn continue_operation(
+    exec: &GitExecutor,
+    root: &Path,
+) -> Result<OperationOutcome, CoreError> {
+    let op = detect_operation(exec, root).await;
+    if op == OngoingOperation::None {
+        return Err(CoreError::Invalid(
+            "There is no operation in progress".into(),
+        ));
+    }
+    let args: Vec<&str> = match op {
+        OngoingOperation::Merge => vec!["commit", "--no-edit"],
+        OngoingOperation::Am => vec!["am", "--continue"],
+        OngoingOperation::Rebase => vec!["rebase", "--continue"],
+        OngoingOperation::CherryPick => vec!["cherry-pick", "--continue"],
+        OngoingOperation::Revert => vec!["revert", "--continue"],
+        _ => return Err(CoreError::Invalid("There is no operation in progress".into())),
+    };
+    let mut outcome = run_conflict_aware(exec, root, &args, &RunOptions::default()).await?;
+    if let OperationOutcome::Error { ref output, .. } = outcome {
+        let lower = output.to_lowercase();
+        if lower.contains("unstaged changes")
+            || lower.contains("you must edit all merge conflicts")
+            || lower.contains("needs merge")
+            || lower.contains("changes not staged")
+        {
+            exec.run(Some(root), &["add", "-u"]).await?;
+            outcome = run_conflict_aware(exec, root, &args, &RunOptions::default()).await?;
+        }
+    }
+    Ok(outcome)
+}
+
+/// Skip the current commit of the rebase / cherry-pick / revert in
+/// progress.
+pub async fn skip_commit(
+    exec: &GitExecutor,
+    root: &Path,
+) -> Result<OperationOutcome, CoreError> {
+    let op = detect_operation(exec, root).await;
+    match op {
+        OngoingOperation::Rebase
+        | OngoingOperation::CherryPick
+        | OngoingOperation::Revert => {}
+        _ => {
+            return Err(CoreError::Invalid(
+                "There is no rebase in progress".into(),
+            ))
+        }
+    }
+    let name = operation_word(op);
+    run_conflict_aware(exec, root, &[name, "--skip"], &RunOptions::default()).await
+}
+
+/// CLI word of an operation.
+pub fn operation_word(op: OngoingOperation) -> &'static str {
+    match op {
+        OngoingOperation::None => "none",
+        OngoingOperation::Merge => "merge",
+        OngoingOperation::Rebase => "rebase",
+        OngoingOperation::CherryPick => "cherry-pick",
+        OngoingOperation::Revert => "revert",
+        OngoingOperation::Bisect => "bisect",
+        OngoingOperation::Am => "am",
+    }
+}
+
+/// Commits of `branch` (max `limit`) not contained in `base` — the
+/// "Branch Was Not Fully Merged" list of the delete-branch flow.
+pub async fn commits_not_merged(
+    exec: &GitExecutor,
+    root: &Path,
+    base: &str,
+    branch: &str,
+    limit: u32,
+) -> Result<Vec<UnmergedCommit>, CoreError> {
+    let range = format!("{base}..{branch}");
+    let out = exec
+        .run_with(
+            Some(root),
+            &[
+                "log",
+                "--format=%H%x00%an%x00%at%x00%s",
+                &range,
+                "-n",
+                &limit.to_string(),
+            ],
+            quiet_allow_opts(),
+        )
+        .await?;
+    let mut commits = Vec::new();
+    for rec in out.stdout_utf8().split('\n') {
+        if rec.is_empty() {
+            continue;
+        }
+        let f: Vec<&str> = rec.split('\0').collect();
+        if f.len() < 4 {
+            continue;
+        }
+        commits.push(UnmergedCommit {
+            hash: f[0].to_string(),
+            author: f[1].to_string(),
+            date: f[2].parse().unwrap_or(0),
+            subject: f[3].to_string(),
+        });
+    }
+    Ok(commits)
+}
+
+/// One commit of the "not fully merged" list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnmergedCommit {
+    pub hash: String,
+    pub author: String,
+    pub date: i64,
+    pub subject: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ops::test_support::*;
+
+    #[test]
+    fn parses_overwritten_files_lists() {
+        let (files, untracked) = parse_overwritten_files(
+            "error: Your local changes to the following files would be overwritten by checkout:\n\ta.txt\n\tb/c.txt\nPlease commit\n",
+        )
+        .unwrap();
+        assert_eq!(files, vec!["a.txt", "b/c.txt"]);
+        assert!(!untracked);
+        let (files, untracked) = parse_overwritten_files(
+            "error: The following untracked working tree files would be removed by merge:\n\tnew.txt\n",
+        )
+        .unwrap();
+        assert_eq!(files, vec!["new.txt"]);
+        assert!(untracked);
+        assert!(parse_overwritten_files("fatal: unrelated error").is_none());
+    }
+
+    #[test]
+    fn validates_branch_names() {
+        assert_eq!(
+            is_valid_branch_name("HEAD"),
+            Some("HEAD is a reserved keyword".to_string())
+        );
+        assert_eq!(
+            is_valid_branch_name("  "),
+            Some("Specify name for the new branch".to_string())
+        );
+        assert!(is_valid_branch_name("a..b").is_some());
+        assert!(is_valid_branch_name("a@{b}").is_some());
+        assert!(is_valid_branch_name("a/").is_some());
+        assert!(is_valid_branch_name("a.lock").is_some());
+        assert!(is_valid_branch_name("-dash").is_some());
+        assert!(is_valid_branch_name("ok/name-v1.0").is_none());
+        let refs = vec![Ref {
+            full_name: "refs/heads/master".into(),
+            name: "master".into(),
+            ref_type: RefType::Local,
+            hash: "h".into(),
+            upstream: None,
+            upstream_gone: None,
+            ahead: None,
+            behind: None,
+            remote: None,
+            current: None,
+            date: None,
+            favorite: None,
+            root: None,
+        }];
+        assert!(validate_new_branch(&refs, "master", false).is_err());
+        assert!(validate_new_branch(&refs, "master", true).is_ok());
+    }
+
+    #[tokio::test]
+    async fn checkout_with_local_changes_and_smart_checkout() {
+        let (dir, exec) = make_repo("smart", &["a"]).await;
+        sh(&exec, dir.path(), &["checkout", "-qb", "other"]).await;
+        std::fs::write(dir.path().join("a.txt"), "other\n").unwrap();
+        commit_all(&exec, dir.path(), "other").await;
+        sh(&exec, dir.path(), &["checkout", "-q", "master"]).await;
+        std::fs::write(dir.path().join("a.txt"), "local\n").unwrap();
+
+        // Plain checkout is refused with the structured file list.
+        let r = checkout(
+            &exec,
+            dir.path(),
+            "other",
+            &CheckoutSpec::default(),
+            &RunOptions::default(),
+        )
+        .await
+        .unwrap();
+        match &r {
+            OperationOutcome::LocalChanges { files, untracked, .. } => {
+                assert_eq!(files, &vec!["a.txt".to_string()]);
+                assert!(!untracked);
+            }
+            other => panic!("expected LocalChanges, got {other:?}"),
+        }
+
+        // Force checkout overwrites the local change.
+        let f = checkout(
+            &exec,
+            dir.path(),
+            "other",
+            &CheckoutSpec {
+                force: true,
+                ..Default::default()
+            },
+            &RunOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert!(f.is_success(), "{}", f.output());
+        sh(&exec, dir.path(), &["checkout", "-q", "master"]).await;
+        std::fs::write(dir.path().join("a.txt"), "local\n").unwrap();
+
+        // Smart checkout stashes, checks out, and popping the stash
+        // conflicts with the branch content: a Conflicts outcome carrying
+        // ConflictContext rows, and the stash entry is kept.
+        let mut saver = StashSaver::new(true);
+        let run_opts = RunOptions::default();
+        let root = dir.path().to_path_buf();
+        let exec_ref = &exec;
+        let s = with_smart_operation(
+            exec_ref,
+            &root,
+            SmartPolicy::Smart,
+            |force| {
+                let run_opts = run_opts.clone();
+                let root = root.clone();
+                async move {
+                    let spec = CheckoutSpec {
+                        force,
+                        ..Default::default()
+                    };
+                    checkout(exec_ref, &root, "other", &spec, &run_opts).await
+                }
+            },
+            &mut saver,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(s, OperationOutcome::Conflicts { .. }), "{:?}", s.output());
+        let files = conflicted_files(&exec, dir.path()).await;
+        assert_eq!(files, vec!["a.txt".to_string()]);
+        let contexts = conflict_contexts(
+            &exec,
+            dir.path(),
+            &files,
+            vec![TitlePart {
+                text: "Uncommitted changes from the stash".into(),
+                bold: None,
+            }],
+            vec![TitlePart {
+                text: "Changes from other".into(),
+                bold: Some(true),
+            }],
+        )
+        .await
+        .unwrap();
+        assert_eq!(contexts.len(), 1);
+        assert_eq!(contexts[0].path, "a.txt");
+        assert!(contexts[0].ours.is_some(), "stage-2 blob present");
+        assert!(contexts[0].theirs.is_some(), "stage-3 blob present");
+        assert!(contexts[0].left_title[0].text.contains("stash"));
+        // The stash entry is kept when it could not be applied cleanly.
+        assert!(
+            sh(&exec, dir.path(), &["stash", "list"]).await.contains("Uncommitted changes before checkout"),
+            "stash kept"
+        );
+    }
+
+    #[tokio::test]
+    async fn stash_saver_round_trip_and_ongoing_operations() {
+        let (dir, exec) = make_repo("saver", &["a", "b"]).await;
+        std::fs::write(dir.path().join("a.txt"), "dirty\n").unwrap();
+        let mut saver = StashSaver::new(false);
+        assert!(saver.save(&exec, dir.path(), "test").await.unwrap());
+        assert!(
+            sh(&exec, dir.path(), &["stash", "list"]).await.contains("Uncommitted changes before test")
+        );
+        assert!(!has_local_changes(&exec, dir.path(), false).await);
+        saver.restore(&exec, dir.path()).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            "dirty\n"
+        );
+        assert_eq!(sh(&exec, dir.path(), &["stash", "list"]).await, "");
+
+        // The restored modification is a local change again; reverting it,
+        // there is nothing left to save.
+        assert!(has_local_changes(&exec, dir.path(), false).await);
+        sh(&exec, dir.path(), &["checkout", "--", "."]).await;
+        let mut saver = StashSaver::new(false);
+        assert!(!saver.save(&exec, dir.path(), "noop").await.unwrap());
+
+        // No operation in progress: abort / continue / skip fail.
+        assert!(abort_operation(&exec, dir.path()).await.is_err());
+        assert!(continue_operation(&exec, dir.path()).await.is_err());
+        assert!(skip_commit(&exec, dir.path()).await.is_err());
+    }
+}

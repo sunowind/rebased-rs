@@ -1,0 +1,415 @@
+//! Git worktrees (port of the reference `src/features/ops/worktrees.ts` +
+//! the worktree parts of `engine.ts`): `git worktree list --porcelain`
+//! parsing and the list / create / delete / prune / lock actions.
+
+use std::path::{Path, PathBuf};
+
+use crate::error::CoreError;
+use crate::exec::{ExecOptions, GitExecutor};
+use crate::ops::engine::{list_refs, run_conflict_aware, RunOptions, OperationOutcome};
+use rebased_types::ops::WorktreeInfo;
+use rebased_types::{RefType, Ref};
+
+/// One worktree entry (mirrors the reference `Worktree`; converts to the
+/// frozen [`WorktreeInfo`] DTO with [`Worktree::info`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Worktree {
+    pub path: String,
+    pub head: Option<String>,
+    /// Short branch name, `None` when detached.
+    pub branch: Option<String>,
+    pub bare: bool,
+    pub detached: bool,
+    pub locked: bool,
+    pub lock_reason: Option<String>,
+    pub prunable: bool,
+    pub prunable_reason: Option<String>,
+    /// The first entry of `git worktree list` is the main worktree.
+    pub main: bool,
+}
+
+impl Worktree {
+    pub fn info(&self) -> WorktreeInfo {
+        WorktreeInfo {
+            path: self.path.clone(),
+            head: self.head.clone(),
+            branch: self.branch.clone(),
+            bare: self.bare,
+            detached: self.detached,
+            locked: self.lock_reason.clone(),
+            prunable: self.prunable_reason.clone(),
+        }
+    }
+}
+
+/// Parses `git worktree list --porcelain` (port of `parseWorktreeList`).
+pub fn parse_worktree_list(out: &str) -> Vec<Worktree> {
+    let mut list: Vec<Worktree> = Vec::new();
+    for block in out.split("\n\n") {
+        let lines: Vec<&str> = block.split('\n').filter(|l| !l.is_empty()).collect();
+        if lines.is_empty() || !lines[0].starts_with("worktree ") {
+            continue;
+        }
+        let mut w = Worktree {
+            path: lines[0][9..].to_string(),
+            head: None,
+            branch: None,
+            bare: false,
+            detached: false,
+            locked: false,
+            lock_reason: None,
+            prunable: false,
+            prunable_reason: None,
+            main: list.is_empty(),
+        };
+        for line in &lines[1..] {
+            if let Some(head) = line.strip_prefix("HEAD ") {
+                w.head = Some(head.to_string());
+            } else if let Some(branch) = line.strip_prefix("branch ") {
+                w.branch = Some(
+                    branch
+                        .strip_prefix("refs/heads/")
+                        .unwrap_or(branch)
+                        .to_string(),
+                );
+            } else if *line == "bare" {
+                w.bare = true;
+            } else if *line == "detached" {
+                w.detached = true;
+            } else if *line == "locked" || line.starts_with("locked ") {
+                w.locked = true;
+                w.lock_reason = line.get(7..).filter(|r| !r.is_empty()).map(str::to_string);
+            } else if *line == "prunable" || line.starts_with("prunable ") {
+                w.prunable = true;
+                w.prunable_reason = line.get(9..).filter(|r| !r.is_empty()).map(str::to_string);
+            }
+        }
+        list.push(w);
+    }
+    list
+}
+
+/// Lists the worktrees of the repository (empty on failure, like the
+/// reference).
+pub async fn list_worktrees(exec: &GitExecutor, root: &Path) -> Vec<Worktree> {
+    let out = exec
+        .run_with(
+            Some(root),
+            &["worktree", "list", "--porcelain"],
+            ExecOptions {
+                quiet: true,
+                allow_failure: true,
+                ..Default::default()
+            },
+        )
+        .await;
+    match out {
+        Ok(o) if o.exit_code == 0 => parse_worktree_list(&o.stdout_utf8()),
+        _ => Vec::new(),
+    }
+}
+
+/// Path comparison used for worktrees (resolved, forward slashes, no
+/// trailing slash; case-insensitive on macOS / Windows).
+pub fn same_path(a: &str, b: &str) -> bool {
+    let norm = |p: &str| {
+        let resolved = Path::new(p).canonicalize().unwrap_or_else(|_| PathBuf::from(p));
+        let s = resolved.to_string_lossy().replace('\\', "/");
+        s.trim_end_matches('/').to_lowercase()
+    };
+    norm(a) == norm(b)
+}
+
+/// The worktree other than this repository's own where `branch` is checked
+/// out.
+pub async fn worktree_of_branch(
+    exec: &GitExecutor,
+    root: &Path,
+    branch: &str,
+) -> Option<Worktree> {
+    let root_str = root.to_string_lossy().into_owned();
+    list_worktrees(exec, root)
+        .await
+        .into_iter()
+        .find(|w| w.branch.as_deref() == Some(branch) && !same_path(&w.path, &root_str))
+}
+
+/// Outcome of the "branch checked out in another worktree" check: the host
+/// shows the Worktree Conflict dialog for [`WorktreeConflict::Conflict`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorktreeConflict {
+    /// No other worktree holds the branch.
+    None,
+    /// The branch is checked out at this path: proceed with
+    /// `--ignore-other-worktrees`, open it, or cancel.
+    Conflict { path: String },
+}
+
+/// Before checking out `branch`: is it checked out in another worktree?
+pub async fn check_worktree_conflict(
+    exec: &GitExecutor,
+    root: &Path,
+    branch: &str,
+) -> Result<WorktreeConflict, CoreError> {
+    Ok(match worktree_of_branch(exec, root, branch).await {
+        Some(wt) => WorktreeConflict::Conflict { path: wt.path },
+        None => WorktreeConflict::None,
+    })
+}
+
+/// Request of [`create_worktree`].
+#[derive(Debug, Clone, Default)]
+pub struct CreateWorktreeRequest {
+    /// Absolute path of the new worktree.
+    pub path: String,
+    /// Branch (local or remote), tag or commit to check out; the start
+    /// point when `new_branch` is set.
+    pub reference: String,
+    pub new_branch: Option<String>,
+    /// Allow a branch that is checked out in another worktree (`--force`).
+    pub force: bool,
+}
+
+/// `git worktree add`. A remote branch gets a local tracking branch with
+/// the remote-stripped name, like IntelliJ's default local branch name.
+pub async fn create_worktree(
+    exec: &GitExecutor,
+    root: &Path,
+    request: &CreateWorktreeRequest,
+    opts: &RunOptions,
+) -> Result<OperationOutcome, CoreError> {
+    let mut args: Vec<String> = vec!["worktree".into(), "add".into()];
+    if request.force {
+        args.push("--force".into());
+    }
+    if let Some(branch) = &request.new_branch {
+        args.push("-b".into());
+        args.push(branch.clone());
+    } else {
+        // A remote ref whose local branch does not exist yet gets a
+        // tracking branch named like the remote branch.
+        let refs = list_refs(exec, root, &Default::default()).await?;
+        let remote_ref = refs.iter().find(|r: &&Ref| {
+            r.ref_type == RefType::Remote && r.name == request.reference
+        });
+        let local_exists = refs
+            .iter()
+            .any(|r| r.ref_type == RefType::Local && r.name == request.reference);
+        if let (Some(remote_ref), false) = (remote_ref, local_exists) {
+            if let Some(remote) = &remote_ref.remote {
+                let local = request.reference[remote.len() + 1..].to_string();
+                args.push("--track".into());
+                args.push("-b".into());
+                args.push(local);
+            }
+        }
+    }
+    args.push(request.path.clone());
+    args.push(request.reference.clone());
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    run_conflict_aware(exec, root, &arg_refs, opts).await
+}
+
+/// `git worktree remove` (`--force` deletes local changes).
+pub async fn remove_worktree(
+    exec: &GitExecutor,
+    root: &Path,
+    wt_path: &str,
+    force: bool,
+    opts: &RunOptions,
+) -> Result<OperationOutcome, CoreError> {
+    let mut args: Vec<String> = vec!["worktree".into(), "remove".into()];
+    if force {
+        args.push("--force".into());
+    }
+    args.push(wt_path.to_string());
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    run_conflict_aware(exec, root, &arg_refs, opts).await
+}
+
+/// `git worktree prune` — removes the records of missing worktrees.
+pub async fn prune_worktrees(exec: &GitExecutor, root: &Path) -> Result<(), CoreError> {
+    exec.run_with(
+        Some(root),
+        &["worktree", "prune"],
+        ExecOptions {
+            allow_failure: true,
+            ..Default::default()
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+/// `git worktree lock` / `unlock` (an optional lock reason is recorded).
+pub async fn set_worktree_lock(
+    exec: &GitExecutor,
+    root: &Path,
+    wt_path: &str,
+    lock: bool,
+    reason: Option<&str>,
+) -> Result<(), CoreError> {
+    let mut args: Vec<String> = vec!["worktree".into()];
+    if lock {
+        args.push("lock".into());
+        if let Some(reason) = reason {
+            args.push("--reason".into());
+            args.push(reason.to_string());
+        }
+    } else {
+        args.push("unlock".into());
+    }
+    args.push(wt_path.to_string());
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    exec.run(Some(root), &arg_refs).await?;
+    Ok(())
+}
+
+/// The prunable worktrees (missing directories), for the prune dialog.
+pub async fn prunable_worktrees(exec: &GitExecutor, root: &Path) -> Vec<Worktree> {
+    list_worktrees(exec, root)
+        .await
+        .into_iter()
+        .filter(|w| w.prunable)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ops::test_support::*;
+
+    #[test]
+    fn parses_porcelain_blocks() {
+        let parsed = parse_worktree_list(
+            "worktree /r\nHEAD 1111\nbranch refs/heads/master\n\nworktree /r-wt\nHEAD 2222\nbranch refs/heads/feature\nlocked busy\n\nworktree /gone\nHEAD 3333\ndetached\nprunable gitdir file points to non-existent location\n\n",
+        );
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(
+            parsed
+                .iter()
+                .map(|w| (
+                    w.main,
+                    w.branch.clone(),
+                    w.locked,
+                    w.lock_reason.clone(),
+                    w.detached,
+                    w.prunable
+                ))
+                .collect::<Vec<_>>(),
+            vec![
+                (true, Some("master".into()), false, None, false, false),
+                (false, Some("feature".into()), true, Some("busy".into()), false, false),
+                (false, None, false, None, true, true),
+            ]
+        );
+        assert_eq!(parsed[2].prunable_reason.as_deref(), Some("gitdir file points to non-existent location"));
+        // The DTO conversion keeps the optional reason fields.
+        let info = parsed[1].info();
+        assert_eq!(info.locked.as_deref(), Some("busy"));
+        assert_eq!(info.branch.as_deref(), Some("feature"));
+        assert_eq!(info.head.as_deref(), Some("2222"));
+    }
+
+    #[tokio::test]
+    async fn create_find_lock_prune_and_remove_worktrees() {
+        let (dir, exec) = make_repo("wt", &["a"]).await;
+        exec.run(Some(dir.path()), &["branch", "feature"]).await.unwrap();
+        let target = TempDir::new("wt-feature");
+        let target_path = target.path().join("wt-feature");
+        let created = create_worktree(
+            &exec,
+            dir.path(),
+            &CreateWorktreeRequest {
+                path: target_path.to_string_lossy().into_owned(),
+                reference: "feature".into(),
+                ..Default::default()
+            },
+            &RunOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert!(created.is_success(), "{}", created.output());
+        let found = worktree_of_branch(&exec, dir.path(), "feature").await.unwrap();
+        assert!(same_path(&found.path, &target_path.to_string_lossy()), "{}", found.path);
+
+        // A branch checked out elsewhere is a worktree conflict; creating
+        // the same worktree again without --force fails.
+        assert!(matches!(
+            check_worktree_conflict(&exec, dir.path(), "feature").await.unwrap(),
+            WorktreeConflict::Conflict { .. }
+        ));
+        let dup = create_worktree(
+            &exec,
+            dir.path(),
+            &CreateWorktreeRequest {
+                path: target_path.with_extension("dup").to_string_lossy().into_owned(),
+                reference: "feature".into(),
+                ..Default::default()
+            },
+            &RunOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert!(!dup.is_success(), "branch checked out in another worktree");
+
+        // Lock (with reason) and unlock.
+        set_worktree_lock(&exec, dir.path(), &found.path, true, Some("busy"))
+            .await
+            .unwrap();
+        let locked = list_worktrees(&exec, dir.path())
+            .await
+            .into_iter()
+            .find(|w| same_path(&w.path, &found.path))
+            .unwrap();
+        assert!(locked.locked);
+        assert_eq!(locked.lock_reason.as_deref(), Some("busy"));
+        set_worktree_lock(&exec, dir.path(), &found.path, false, None)
+            .await
+            .unwrap();
+        let unlocked = list_worktrees(&exec, dir.path())
+            .await
+            .into_iter()
+            .find(|w| same_path(&w.path, &found.path))
+            .unwrap();
+        assert!(!unlocked.locked);
+
+        // A new branch in another worktree.
+        let second = TempDir::new("wt-new");
+        let second_path = second.path().join("wt-new");
+        let c2 = create_worktree(
+            &exec,
+            dir.path(),
+            &CreateWorktreeRequest {
+                path: second_path.to_string_lossy().into_owned(),
+                reference: "master".into(),
+                new_branch: Some("topic".into()),
+                ..Default::default()
+            },
+            &RunOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert!(c2.is_success(), "{}", c2.output());
+        assert_eq!(list_worktrees(&exec, dir.path()).await.len(), 3);
+
+        // Untracked files block removal; --force goes through.
+        std::fs::write(target_path.join("dirty.txt"), "x").unwrap();
+        let r1 = remove_worktree(&exec, dir.path(), &found.path, false, &RunOptions::default())
+            .await
+            .unwrap();
+        assert!(!r1.is_success(), "untracked files block removal");
+        let r2 = remove_worktree(&exec, dir.path(), &found.path, true, &RunOptions::default())
+            .await
+            .unwrap();
+        assert!(r2.is_success(), "{}", r2.output());
+        assert_eq!(list_worktrees(&exec, dir.path()).await.len(), 2);
+
+        // Pruning removes the records of missing worktrees.
+        let _ = std::fs::remove_dir_all(&second_path);
+        assert_eq!(prunable_worktrees(&exec, dir.path()).await.len(), 1);
+        prune_worktrees(&exec, dir.path()).await.unwrap();
+        assert_eq!(prunable_worktrees(&exec, dir.path()).await.len(), 0);
+        assert_eq!(list_worktrees(&exec, dir.path()).await.len(), 1);
+    }
+}
