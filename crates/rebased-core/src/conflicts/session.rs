@@ -1907,4 +1907,449 @@ mod tests {
         assert!(worktree.contains("<<<<<<<"));
         assert_eq!(git_out(&dir2, &["log", "-1", "--format=%s"]), "main work");
     }
+
+    // ------------------------------------------------------------ stage extraction
+
+    /// An add/add conflict: both branches created `n.txt`, so the index has
+    /// no stage 1 (base) entry.
+    fn add_add_repo(dir: &Path) {
+        git(dir, &["init", "-q", "-b", "main", "."]);
+        git(dir, &["config", "user.email", "test@example.com"]);
+        git(dir, &["config", "user.name", "Test"]);
+        fs::write(dir.join("a.txt"), b"base\n").unwrap();
+        commit_all(dir, "base");
+        git(dir, &["checkout", "-b", "feature"]);
+        fs::write(dir.join("n.txt"), b"from feature\n").unwrap();
+        commit_all(dir, "feature adds n");
+        git(dir, &["checkout", "main"]);
+        fs::write(dir.join("n.txt"), b"from main\n").unwrap();
+        commit_all(dir, "main adds n");
+        git_conflict(dir, &["merge", "-m", "merge feature", "feature"]);
+    }
+
+    /// A merge whose only conflict is word-level (auto-resolvable).
+    fn auto_resolvable_repo(dir: &Path) {
+        git(dir, &["init", "-q", "-b", "main", "."]);
+        git(dir, &["config", "user.email", "test@example.com"]);
+        git(dir, &["config", "user.name", "Test"]);
+        fs::write(dir.join("size.txt"), b"size = 10 x 20\n").unwrap();
+        commit_all(dir, "base");
+        git(dir, &["checkout", "-b", "feature"]);
+        fs::write(dir.join("size.txt"), b"size = 10 x 40\n").unwrap();
+        commit_all(dir, "feature");
+        git(dir, &["checkout", "main"]);
+        fs::write(dir.join("size.txt"), b"size = 30 x 20\n").unwrap();
+        commit_all(dir, "main");
+        git_conflict(dir, &["merge", "-m", "merge feature", "feature"]);
+    }
+
+    #[tokio::test]
+    async fn add_add_conflict_has_an_empty_base_and_merges_both_sides() {
+        let dir = TempDir::new("add-add");
+        add_add_repo(&dir);
+        let exec = test_executor();
+        let repo = open_repo(&exec, &dir);
+        let svc = service(&exec);
+
+        let snapshot = svc.start_session(&repo, None).await.unwrap();
+        let row = only_row(&snapshot);
+        assert_eq!(row.path, "n.txt");
+        assert_eq!(row.kind, ConflictKind::Text);
+        assert_eq!(row.badge, Some((0, 1)));
+        assert!(row.mergeable);
+
+        // Stage 1 does not exist: the base pane is empty, both sides are
+        // read from :2 / :3.
+        assert_eq!(git_out(&dir, &["ls-files", "-u", "--", "n.txt"]).lines().count(), 2);
+        let init = svc
+            .open_file_merge(&snapshot.session_id, "n.txt")
+            .await
+            .unwrap();
+        assert_eq!(init.base, "");
+        assert_eq!(init.left, "from main\n");
+        assert_eq!(init.right, "from feature\n");
+        let progress = init.progress.unwrap();
+        // The empty base is a single empty line: the whole file is one
+        // unresolved change.
+        assert_eq!(progress.lines, vec![String::new()]);
+        assert_states_resolved(&progress.states, &[(false, false)]);
+
+        svc.accept_side_quick(&snapshot.session_id, &["n.txt"], Side::Right)
+            .await
+            .unwrap();
+        assert_eq!(read_file_bytes(&dir, "n.txt"), b"from feature\n");
+        let snapshot = svc.session_snapshot(&snapshot.session_id).await.unwrap();
+        assert!(only_row(&snapshot).resolved && snapshot.can_finish);
+        let outcome = svc.accept_and_finish(&snapshot.session_id).await.unwrap();
+        assert_eq!(outcome.resolved_files, vec!["n.txt".to_string()]);
+        assert_eq!(outcome.remaining_conflicts, 0);
+        assert!(outcome.completed_operation);
+        assert_eq!(git_out(&dir, &["log", "-1", "--format=%s"]), "merge feature");
+    }
+
+    #[tokio::test]
+    async fn delete_modify_conflict_accepts_the_deleting_side() {
+        let dir = TempDir::new("del-accept");
+        binary_deleted_repo(&dir);
+        let exec = test_executor();
+        let repo = open_repo(&exec, &dir);
+        let svc = service(&exec);
+
+        let snapshot = svc.start_session(&repo, None).await.unwrap();
+        // del.txt was deleted by "feature" (theirs): accepting theirs
+        // removes the file through git (`rm`), not the merge window.
+        svc.accept_side_quick(&snapshot.session_id, &["del.txt"], Side::Right)
+            .await
+            .unwrap();
+        assert!(!dir.join("del.txt").exists());
+        assert_eq!(git_out(&dir, &["ls-files", "-u", "--", "del.txt"]), "");
+        // The file left the dialog; the other conflicts stay open.
+        let snapshot = svc.session_snapshot(&snapshot.session_id).await.unwrap();
+        assert_eq!(snapshot.rows.len(), 2);
+        assert!(!snapshot.rows.iter().any(|r| r.path == "del.txt"));
+        assert!(!snapshot.can_finish);
+    }
+
+    // ------------------------------------------------------------ resolve all / live rows
+
+    #[tokio::test]
+    async fn resolve_all_simple_reports_nothing_resolved_for_hard_conflicts() {
+        let dir = TempDir::new("hard-only");
+        merge_two_conflicts_repo(&dir);
+        let exec = test_executor();
+        let repo = open_repo(&exec, &dir);
+        let svc = service(&exec);
+
+        let snapshot = svc.start_session(&repo, None).await.unwrap();
+        assert!(snapshot.can_resolve_automatically);
+        let summary = svc.resolve_all_simple(&snapshot.session_id).await.unwrap();
+        assert_eq!(summary.resolved, 0);
+        assert_eq!(summary.remaining_conflicts, 2);
+        assert_eq!(summary.remaining_files, 1);
+        assert_eq!(summary.status, "No conflicts were resolved automatically");
+        // The work tree still holds the conflict markers.
+        let worktree = String::from_utf8_lossy(&read_file_bytes(&dir, "f.txt")).into_owned();
+        assert!(worktree.contains("<<<<<<<"));
+
+        let snapshot = svc.session_snapshot(&snapshot.session_id).await.unwrap();
+        assert!(snapshot.show_resolved_group);
+        assert_eq!(snapshot.status, "No conflicts were resolved automatically");
+        // Pressing the action once disables it for non-resolvable files.
+        assert!(!snapshot.can_resolve_automatically);
+        assert!(!snapshot.can_finish);
+    }
+
+    #[tokio::test]
+    async fn resolve_all_simple_resolves_word_level_conflicts_and_finishes() {
+        let dir = TempDir::new("auto-all");
+        auto_resolvable_repo(&dir);
+        let exec = test_executor();
+        let repo = open_repo(&exec, &dir);
+        let svc = service(&exec);
+
+        let snapshot = svc.start_session(&repo, None).await.unwrap();
+        assert_eq!(only_row(&snapshot).badge, Some((0, 1)));
+        let summary = svc.resolve_all_simple(&snapshot.session_id).await.unwrap();
+        assert_eq!(summary.resolved, 1);
+        assert_eq!(summary.remaining_conflicts, 0);
+        assert_eq!(summary.remaining_files, 0);
+        assert_eq!(summary.status, "All conflicts were resolved automatically");
+        assert_eq!(read_file_bytes(&dir, "size.txt"), b"size = 30 x 40\n");
+
+        let snapshot = svc.session_snapshot(&snapshot.session_id).await.unwrap();
+        let row = only_row(&snapshot);
+        assert!(row.resolved);
+        assert_eq!(row.badge, Some((1, 1)));
+        assert!(snapshot.can_finish);
+        let outcome = svc.accept_and_finish(&snapshot.session_id).await.unwrap();
+        assert_eq!(outcome.resolved_files, vec!["size.txt".to_string()]);
+        assert_eq!(outcome.remaining_conflicts, 0);
+        assert!(outcome.completed_operation);
+        assert_eq!(git_out(&dir, &["log", "-1", "--format=%s"]), "merge feature");
+        assert_eq!(git_out(&dir, &["status", "--porcelain"]), "");
+    }
+
+    #[tokio::test]
+    async fn rows_follow_the_live_status_and_resolved_paths_are_ignored() {
+        let dir = TempDir::new("live-rows");
+        binary_deleted_repo(&dir);
+        let exec = test_executor();
+        let repo = open_repo(&exec, &dir);
+        let svc = service(&exec);
+
+        let snapshot = svc.start_session(&repo, None).await.unwrap();
+        assert_eq!(snapshot.rows.len(), 3);
+        // Resolve t.txt through git, outside the dialog.
+        fs::write(dir.join("t.txt"), b"resolved outside\n").unwrap();
+        git(&dir, &["add", "t.txt"]);
+
+        let snapshot = svc.session_snapshot(&snapshot.session_id).await.unwrap();
+        assert_eq!(snapshot.rows.len(), 2);
+        assert!(!snapshot.rows.iter().any(|r| r.path == "t.txt"));
+
+        // Actions on a path that is no longer conflicted are no-ops.
+        svc.accept_side_quick(&snapshot.session_id, &["t.txt"], Side::Left)
+            .await
+            .unwrap();
+        assert_eq!(read_file_bytes(&dir, "t.txt"), b"resolved outside\n");
+        svc.revert_resolution(&snapshot.session_id, &["t.txt"])
+            .await
+            .unwrap();
+        assert_eq!(read_file_bytes(&dir, "t.txt"), b"resolved outside\n");
+    }
+
+    #[tokio::test]
+    async fn revert_resolution_ignores_binary_files_and_unknown_paths() {
+        let dir = TempDir::new("revert-binary");
+        binary_deleted_repo(&dir);
+        let exec = test_executor();
+        let repo = open_repo(&exec, &dir);
+        let svc = service(&exec);
+
+        let snapshot = svc.start_session(&repo, None).await.unwrap();
+        let before = read_file_bytes(&dir, "bin.dat");
+        // bin.dat has no merge model and "nope.txt" is not in the session:
+        // both are skipped without an error and without touching the tree.
+        svc.revert_resolution(&snapshot.session_id, &["bin.dat", "nope.txt"])
+            .await
+            .unwrap();
+        assert_eq!(read_file_bytes(&dir, "bin.dat"), before);
+        let snapshot = svc.session_snapshot(&snapshot.session_id).await.unwrap();
+        assert_eq!(snapshot.rows.len(), 3);
+        assert!(snapshot.status.is_empty(), "no status was produced");
+    }
+
+    #[tokio::test]
+    async fn save_file_progress_rejects_unknown_and_non_mergeable_paths() {
+        let dir = TempDir::new("save-reject");
+        binary_deleted_repo(&dir);
+        let exec = test_executor();
+        let repo = open_repo(&exec, &dir);
+        let svc = service(&exec);
+
+        let snapshot = svc.start_session(&repo, None).await.unwrap();
+        let finish = MergeFinish {
+            result: MergeResult::Resolved,
+            lines: vec![],
+            states: vec![],
+            content_modified: false,
+        };
+        let err = svc
+            .save_file_progress(&snapshot.session_id, "nope.txt", finish.clone())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("not part of session"), "{err}");
+        let err = svc
+            .save_file_progress(&snapshot.session_id, "bin.dat", finish)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("cannot be merged"), "{err}");
+        // The binary file was not rewritten.
+        assert_eq!(read_file_bytes(&dir, "bin.dat"), b"\x00\x01BIN-main\x04");
+    }
+
+    #[tokio::test]
+    async fn save_file_progress_without_changes_keeps_the_worktree_conflict() {
+        let dir = TempDir::new("cancel-unchanged");
+        merge_two_conflicts_repo(&dir);
+        let exec = test_executor();
+        let repo = open_repo(&exec, &dir);
+        let svc = service(&exec);
+
+        let snapshot = svc.start_session(&repo, None).await.unwrap();
+        let init = svc
+            .open_file_merge(&snapshot.session_id, "f.txt")
+            .await
+            .unwrap();
+        let progress = init.progress.unwrap();
+        // Cancelling without changes does not touch the work tree file.
+        svc.save_file_progress(
+            &snapshot.session_id,
+            "f.txt",
+            MergeFinish {
+                result: MergeResult::Cancel,
+                lines: progress.lines.clone(),
+                states: progress.states.clone(),
+                content_modified: false,
+            },
+        )
+        .await
+        .unwrap();
+        let worktree = String::from_utf8_lossy(&read_file_bytes(&dir, "f.txt")).into_owned();
+        assert!(worktree.contains("<<<<<<<"));
+        let snapshot = svc.session_snapshot(&snapshot.session_id).await.unwrap();
+        assert!(only_row(&snapshot).reviewed, "the window was opened");
+
+        // Nothing was saved, so finishing restores nothing and the merge
+        // stays open.
+        let outcome = svc.accept_and_finish(&snapshot.session_id).await.unwrap();
+        assert!(outcome.resolved_files.is_empty());
+        assert!(outcome.restored_files.is_empty());
+        assert_eq!(outcome.remaining_conflicts, 1);
+        assert!(!outcome.completed_operation);
+    }
+
+    #[tokio::test]
+    async fn revert_after_accepting_a_side_rebuilds_the_conflict() {
+        let dir = TempDir::new("revert-accept");
+        merge_two_conflicts_repo(&dir);
+        let exec = test_executor();
+        let repo = open_repo(&exec, &dir);
+        let svc = service(&exec);
+
+        let snapshot = svc.start_session(&repo, None).await.unwrap();
+        svc.accept_side_quick(&snapshot.session_id, &["f.txt"], Side::Left)
+            .await
+            .unwrap();
+        assert_eq!(read_file_bytes(&dir, "f.txt"), b"l1\nM2\nl3\nM4\nl5\n");
+        let snapshot = svc.session_snapshot(&snapshot.session_id).await.unwrap();
+        assert!(only_row(&snapshot).resolved);
+        assert!(snapshot.can_finish);
+
+        // Reverting a saved model result restores the conflicted file with
+        // `git checkout -m` and drops the model.
+        svc.revert_resolution(&snapshot.session_id, &["f.txt"])
+            .await
+            .unwrap();
+        let worktree = String::from_utf8_lossy(&read_file_bytes(&dir, "f.txt")).into_owned();
+        assert!(worktree.contains("<<<<<<<") && worktree.contains(">>>>>>>"));
+        let snapshot = svc.session_snapshot(&snapshot.session_id).await.unwrap();
+        let row = only_row(&snapshot);
+        // No merge model until the file is opened again.
+        assert_eq!(row.badge, None);
+        assert!(!row.resolved && !row.reviewed);
+        assert!(!snapshot.can_finish);
+
+        // The model is rebuilt from the stages on the next open.
+        let init = svc
+            .open_file_merge(&snapshot.session_id, "f.txt")
+            .await
+            .unwrap();
+        let progress = init.progress.unwrap();
+        assert_eq!(progress.lines[1], "l2");
+        assert_eq!(progress.lines[3], "l4");
+        assert_states_resolved(&progress.states, &[(false, false), (false, false)]);
+        let snapshot = svc.session_snapshot(&snapshot.session_id).await.unwrap();
+        assert_eq!(only_row(&snapshot).badge, Some((0, 2)));
+    }
+
+    // ------------------------------------------------------------ path validation
+
+    #[tokio::test]
+    async fn session_actions_reject_paths_outside_the_session() {
+        let dir = TempDir::new("path-guard");
+        merge_two_conflicts_repo(&dir);
+        let exec = test_executor();
+        let repo = open_repo(&exec, &dir);
+        let svc = service(&exec);
+
+        let snapshot = svc.start_session(&repo, None).await.unwrap();
+        let status_before = git_out(&dir, &["status", "--porcelain"]);
+        let config_before = fs::read(dir.join(".git").join("config")).unwrap();
+        let escaped = dir
+            .parent()
+            .unwrap()
+            .join(format!("{}-escaped.txt", dir.file_name().unwrap().to_string_lossy()));
+        let escaped_str = escaped.to_string_lossy().into_owned();
+
+        let attempts = [
+            "../escaped.txt",
+            "sub/../../escaped.txt",
+            &escaped_str.clone(),
+            "/etc/passwd",
+            ".git/config",
+            ".GIT/CONFIG",
+        ];
+        for path in attempts {
+            let err = svc
+                .open_file_merge(&snapshot.session_id, path)
+                .await
+                .unwrap_err();
+            assert!(
+                err.to_string().contains("not part of session"),
+                "{path}: {err}"
+            );
+            let err = svc
+                .save_file_progress(
+                    &snapshot.session_id,
+                    path,
+                    MergeFinish {
+                        result: MergeResult::Resolved,
+                        lines: vec!["pwned".to_string()],
+                        states: vec![],
+                        content_modified: true,
+                    },
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                err.to_string().contains("not part of session"),
+                "{path}: {err}"
+            );
+        }
+
+        // Accept / revert with the same spellings are no-ops.
+        svc.accept_side_quick(
+            &snapshot.session_id,
+            &["../escaped.txt", ".git/config", ".GIT/CONFIG"],
+            Side::Left,
+        )
+        .await
+        .unwrap();
+        svc.revert_resolution(&snapshot.session_id, &["../escaped.txt"])
+            .await
+            .unwrap();
+        let outcome = svc.accept_and_finish(&snapshot.session_id).await.unwrap();
+        assert!(outcome.resolved_files.is_empty());
+        assert_eq!(outcome.remaining_conflicts, 1);
+
+        // Nothing outside the session was written.
+        assert!(!escaped.exists());
+        assert_eq!(fs::read(dir.join(".git").join("config")).unwrap(), config_before);
+        assert_eq!(git_out(&dir, &["status", "--porcelain"]), status_before);
+        assert!(
+            String::from_utf8_lossy(&read_file_bytes(&dir, "f.txt")).contains("<<<<<<<"),
+            "the conflicting file was not overwritten"
+        );
+    }
+
+    #[test]
+    fn nul_list_terminates_every_path() {
+        assert_eq!(nul_list(&[]), Vec::<u8>::new());
+        assert_eq!(
+            nul_list(&["a.txt".to_string(), "b/c d.txt".to_string()]),
+            b"a.txt\0b/c d.txt\0".to_vec()
+        );
+    }
+
+    #[tokio::test]
+    async fn ending_a_session_drops_it_and_unknown_ids_are_not_found() {
+        let dir = TempDir::new("end-session");
+        merge_two_conflicts_repo(&dir);
+        let exec = test_executor();
+        let repo = open_repo(&exec, &dir);
+        let svc = service(&exec);
+
+        let snapshot = svc.start_session(&repo, None).await.unwrap();
+        assert!(!svc.end_session("conflicts-nope"));
+        assert!(svc.end_session(&snapshot.session_id));
+        assert!(!svc.end_session(&snapshot.session_id));
+        assert!(matches!(
+            svc.session_snapshot(&snapshot.session_id).await,
+            Err(CoreError::NotFound(_))
+        ));
+        assert!(matches!(
+            svc.accept_and_finish(&snapshot.session_id).await,
+            Err(CoreError::NotFound(_))
+        ));
+        assert!(matches!(
+            svc.open_file_merge(&snapshot.session_id, "f.txt").await,
+            Err(CoreError::NotFound(_))
+        ));
+        // A second session is independent of the dropped one.
+        let second = svc.start_session(&repo, None).await.unwrap();
+        assert_ne!(second.session_id, snapshot.session_id);
+        assert_eq!(second.rows.len(), 1);
+        assert!(svc.end_session(&second.session_id));
+    }
 }

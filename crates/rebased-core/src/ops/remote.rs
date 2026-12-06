@@ -971,4 +971,312 @@ mod tests {
         assert_eq!(refs[0].to, "refs/heads/master");
         assert_eq!(refs[0].summary, "[rejected] (fetch first)");
     }
+
+    #[tokio::test]
+    async fn pull_ff_only_refuses_a_diverged_branch_and_changes_nothing() {
+        let (_bare, a, b, exec) = remote_setup("ffonly").await;
+        commit_file(&exec, b.path(), "x", "from b").await;
+        sh(&exec, b.path(), &["push", "-q"]).await;
+        commit_file(&exec, a.path(), "y", "from a").await;
+        let head = sh(&exec, a.path(), &["rev-parse", "HEAD"]).await;
+
+        let r = pull(
+            &exec,
+            a.path(),
+            "origin",
+            "master",
+            &PullOptions {
+                ff_only: true,
+                ..Default::default()
+            },
+            &RunOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert!(!r.outcome.is_success(), "{}", r.outcome.output());
+        assert_eq!(r.commits, 0);
+        assert_eq!(r.files, 0);
+        // The branch is untouched and no merge was started.
+        assert_eq!(sh(&exec, a.path(), &["rev-parse", "HEAD"]).await, head);
+        assert_eq!(subjects(&exec, a.path()).await, vec!["from a", "base"]);
+        assert!(!sh(&exec, a.path(), &["status", "--porcelain"]).await.contains("UU"));
+    }
+
+    #[tokio::test]
+    async fn pull_rebase_replays_the_local_commits() {
+        let (_bare, a, b, exec) = remote_setup("pull-rebase").await;
+        commit_file(&exec, b.path(), "x", "from b").await;
+        sh(&exec, b.path(), &["push", "-q"]).await;
+        commit_file(&exec, a.path(), "y", "from a").await;
+
+        let r = pull(
+            &exec,
+            a.path(),
+            "origin",
+            "master",
+            &PullOptions {
+                rebase: true,
+                ..Default::default()
+            },
+            &RunOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert!(r.outcome.is_success(), "{}", r.outcome.output());
+        // Incoming: the fetched commit plus the replayed local one; the
+        // replayed commit itself changed no file relative to the new base.
+        assert_eq!(r.commits, 2);
+        assert_eq!(r.files, 1);
+        // Linear history: the local commit sits on top of the remote one.
+        assert_eq!(
+            subjects(&exec, a.path()).await,
+            vec!["from a", "from b", "base"]
+        );
+        assert_eq!(
+            sh(&exec, a.path(), &["rev-list", "--merges", "--count", "HEAD"]).await,
+            "0"
+        );
+    }
+
+    #[tokio::test]
+    async fn pull_reports_the_conflicted_files() {
+        let (_bare, a, b, exec) = remote_setup("pull-conflict").await;
+        std::fs::write(b.path().join("base.txt"), "remote\n").unwrap();
+        sh(&exec, b.path(), &["commit", "-qam", "remote change"]).await;
+        sh(&exec, b.path(), &["push", "-q"]).await;
+        std::fs::write(a.path().join("base.txt"), "local\n").unwrap();
+        sh(&exec, a.path(), &["commit", "-qam", "local change"]).await;
+
+        let r = pull(
+            &exec,
+            a.path(),
+            "origin",
+            "master",
+            &PullOptions::default(),
+            &RunOptions::default(),
+        )
+        .await
+        .unwrap();
+        match &r.outcome {
+            OperationOutcome::Conflicts { files, .. } => {
+                assert_eq!(files, &vec!["base.txt".to_string()])
+            }
+            other => panic!("expected Conflicts, got {other:?}"),
+        }
+        assert_eq!(r.commits, 0);
+        assert!(sh(&exec, a.path(), &["status", "--porcelain"]).await.contains("UU base.txt"));
+    }
+
+    #[tokio::test]
+    async fn push_with_set_upstream_configures_the_tracking_branch() {
+        let (_bare, a, _b, exec) = remote_setup("upstream-push").await;
+        sh(&exec, a.path(), &["checkout", "-qb", "topic"]).await;
+        commit_file(&exec, a.path(), "t", "topic work").await;
+        let out = push(
+            &exec,
+            a.path(),
+            &PushSpec {
+                remote: "origin".into(),
+                source: "topic".into(),
+                target: "topic".into(),
+                set_upstream: true,
+                ..Default::default()
+            },
+            &RunOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert!(out.is_ok(), "{}", out.output);
+        assert_eq!(out.refs[0].flag, "*", "a new remote branch");
+        assert_eq!(
+            sh(&exec, a.path(), &["rev-parse", "--abbrev-ref", "topic@{upstream}"]).await,
+            "origin/topic"
+        );
+    }
+
+    #[tokio::test]
+    async fn push_force_overwrites_the_remote_history() {
+        let (bare, a, b, exec) = remote_setup("plain-force").await;
+        sh(&exec, b.path(), &["commit", "-q", "--amend", "-m", "rewritten"]).await;
+        sh(&exec, b.path(), &["push", "-q", "--force"]).await;
+        commit_file(&exec, a.path(), "y", "from a").await;
+
+        let out = push(
+            &exec,
+            a.path(),
+            &PushSpec {
+                remote: "origin".into(),
+                source: "master".into(),
+                target: "master".into(),
+                force: Some(PushForce::Force),
+                ..Default::default()
+            },
+            &RunOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert!(out.is_ok(), "{}", out.output);
+        assert!(out.refs.iter().any(|r| r.flag == "+"), "forced update flag");
+        assert_eq!(
+            sh(&exec, bare.path(), &["rev-parse", "master"]).await,
+            sh(&exec, a.path(), &["rev-parse", "master"]).await
+        );
+        assert_eq!(
+            subjects(&exec, bare.path()).await,
+            vec!["from a", "base"]
+        );
+    }
+
+    #[tokio::test]
+    async fn fetch_of_a_missing_remote_is_reported_as_data() {
+        let (_bare, a, _b, exec) = remote_setup("fetch-missing").await;
+        let r = fetch(
+            &exec,
+            a.path(),
+            &FetchRemote::One("no-such-remote".into()),
+            false,
+            &RunOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert!(!r.ok);
+        assert!(r.error.is_some(), "structured error carried");
+        assert!(r.output.contains("no-such-remote"), "{}", r.output);
+        // A successful fetch keeps `error` empty.
+        let ok = fetch(
+            &exec,
+            a.path(),
+            &FetchRemote::One("origin".into()),
+            false,
+            &RunOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert!(ok.ok);
+        assert!(ok.error.is_none());
+    }
+
+    #[tokio::test]
+    async fn fetch_prune_drops_the_deleted_remote_branch() {
+        let (bare, a, _b, exec) = remote_setup("prune").await;
+        sh(&exec, a.path(), &["checkout", "-qb", "feature"]).await;
+        sh(&exec, a.path(), &["push", "-q", "-u", "origin", "feature"]).await;
+        sh(&exec, a.path(), &["checkout", "-q", "master"]).await;
+        assert!(
+            sh(&exec, a.path(), &["branch", "-r"]).await.contains("origin/feature"),
+            "remote branch fetched"
+        );
+        sh(&exec, bare.path(), &["branch", "-D", "feature"]).await;
+        // A plain fetch keeps the stale remote-tracking ref, --prune drops it
+        // (pinned locally: the machine's global config may enable
+        // fetch.prune, which would make the two fetches equivalent).
+        sh(&exec, a.path(), &["config", "fetch.prune", "false"]).await;
+        fetch(
+            &exec,
+            a.path(),
+            &FetchRemote::One("origin".into()),
+            false,
+            &RunOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert!(sh(&exec, a.path(), &["branch", "-r"]).await.contains("origin/feature"));
+        let pruned = fetch(
+            &exec,
+            a.path(),
+            &FetchRemote::One("origin".into()),
+            true,
+            &RunOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert!(pruned.ok, "{}", pruned.output);
+        assert!(!sh(&exec, a.path(), &["branch", "-r"]).await.contains("origin/feature"));
+    }
+
+    #[tokio::test]
+    async fn push_plan_marks_a_branch_without_a_remote_counterpart() {
+        let (_bare, a, _b, exec) = remote_setup("new-branch-plan").await;
+        sh(&exec, a.path(), &["checkout", "-qb", "topic"]).await;
+        commit_file(&exec, a.path(), "t", "topic work").await;
+        let plan = build_push_plan(&exec, a.path(), None, None).await.unwrap();
+        assert_eq!(plan.plan.branch, "topic");
+        assert_eq!(plan.remote, "origin");
+        assert_eq!(plan.target, "topic");
+        assert!(plan.is_new, "the remote branch does not exist yet");
+        assert!(!plan.has_upstream);
+        assert!(!plan.plan.force, "a new branch never needs a force push");
+        assert_eq!(plan.plan.ahead, 0);
+        assert_eq!(plan.commits.len(), 1);
+        assert_eq!(plan.commits[0].subject, "topic work");
+        assert_eq!(plan.remotes, vec!["origin".to_string()]);
+        assert_eq!(
+            plan.remote_branches.get("origin"),
+            Some(&vec!["master".to_string()])
+        );
+    }
+
+    #[tokio::test]
+    async fn push_up_to_a_commit_pushes_only_the_prefix_of_the_branch() {
+        let (bare, a, _b, exec) = remote_setup("up-to").await;
+        commit_file(&exec, a.path(), "one", "one").await;
+        commit_file(&exec, a.path(), "two", "two").await;
+        let up_to = sh(&exec, a.path(), &["rev-parse", "HEAD~1"]).await;
+
+        let out = push(
+            &exec,
+            a.path(),
+            &PushSpec {
+                remote: "origin".into(),
+                source: up_to.clone(),
+                target: "master".into(),
+                ..Default::default()
+            },
+            &RunOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert!(out.is_ok(), "{}", out.output);
+        assert_eq!(sh(&exec, bare.path(), &["rev-parse", "master"]).await, up_to);
+        // The local branch still has the commit that was not pushed.
+        assert_eq!(
+            subjects(&exec, a.path()).await,
+            vec!["two", "one", "base"]
+        );
+    }
+
+    #[tokio::test]
+    async fn push_all_tags_sends_the_tags() {
+        let (bare, a, _b, exec) = remote_setup("tags").await;
+        sh(&exec, a.path(), &["tag", "-a", "v1", "-m", "release"]).await;
+        let out = push(
+            &exec,
+            a.path(),
+            &PushSpec {
+                remote: "origin".into(),
+                source: "master".into(),
+                target: "master".into(),
+                tags: Some(PushTags::All),
+                ..Default::default()
+            },
+            &RunOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert!(out.is_ok(), "{}", out.output);
+        assert_eq!(sh(&exec, bare.path(), &["tag", "--list"]).await, "v1");
+    }
+
+    #[tokio::test]
+    async fn init_repo_creates_an_empty_repository_without_remotes() {
+        let dir = TempDir::new("init");
+        let exec = test_executor();
+        crate::ops::remote::init_repo(&exec, dir.path()).await.unwrap();
+        assert!(dir.path().join(".git").is_dir());
+        assert!(list_remotes(&exec, dir.path()).await.unwrap().is_empty());
+        assert_eq!(
+            sh(&exec, dir.path(), &["rev-parse", "--is-inside-work-tree"]).await,
+            "true"
+        );
+    }
 }

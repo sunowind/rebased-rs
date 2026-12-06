@@ -1036,4 +1036,371 @@ mod tests {
             .unwrap();
         assert_eq!(method, UpdateMethod::Rebase);
     }
+
+    /// A repository without a remote or tracked branch.
+    async fn standalone_repo(tag: &str) -> (TempDir, GitExecutor) {
+        let dir = TempDir::new(tag);
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        commit_file(&exec, dir.path(), "solo", "solo").await;
+        (dir, exec)
+    }
+
+    #[tokio::test]
+    async fn update_repository_skips_a_detached_head_and_a_branch_without_upstream() {
+        let (_bare, a, _b, exec) = remote_setup("skip-update").await;
+        let (solo, _) = standalone_repo("skip-solo").await;
+        match update_repository(&exec, solo.path(), UpdateMethod::Merge, None)
+            .await
+            .unwrap()
+            .outcome
+        {
+            UpdateOutcome::Skipped { reason } => assert_eq!(reason, "no tracked branch"),
+            other => panic!("expected skip, got {other:?}"),
+        }
+        sh(&exec, a.path(), &["checkout", "-q", "--detach", "HEAD"]).await;
+        match update_repository(&exec, a.path(), UpdateMethod::Merge, None)
+            .await
+            .unwrap()
+            .outcome
+        {
+            UpdateOutcome::Skipped { reason } => assert_eq!(reason, "detached HEAD"),
+            other => panic!("expected skip, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn update_repository_is_a_noop_when_there_is_nothing_to_fetch() {
+        let (_bare, a, _b, exec) = remote_setup("noop-update").await;
+        let head = sh(&exec, a.path(), &["rev-parse", "HEAD"]).await;
+        let up = update_repository(&exec, a.path(), UpdateMethod::Merge, None)
+            .await
+            .unwrap();
+        assert!(up.outcome.is_success(), "{}", up.outcome.output());
+        assert_eq!(up.commits, 0);
+        assert_eq!(up.files, 0);
+        assert_eq!(up.before.as_deref(), Some(head.as_str()));
+        assert_eq!(up.after.as_deref(), Some(head.as_str()));
+        assert!(up.restore.is_none());
+        assert!(!up.saved_changes_kept);
+        assert!(up.force_pushed.is_none());
+        assert_eq!(subjects(&exec, a.path()).await, vec!["base"]);
+    }
+
+    #[tokio::test]
+    async fn update_repository_keeps_the_saved_changes_when_the_merge_conflicts() {
+        let (_bare, a, b, exec) = remote_setup("update-conflict").await;
+        std::fs::write(b.path().join("base.txt"), "remote\n").unwrap();
+        sh(&exec, b.path(), &["commit", "-qam", "remote change"]).await;
+        sh(&exec, b.path(), &["push", "-q"]).await;
+        // A committed conflicting change plus an uncommitted one, so the
+        // saver has something to keep.
+        std::fs::write(a.path().join("base.txt"), "local\n").unwrap();
+        sh(&exec, a.path(), &["commit", "-qam", "local change"]).await;
+        std::fs::write(a.path().join("base.txt"), "local\ndirty\n").unwrap();
+
+        let mut saver = StashSaver::new(false);
+        let up = update_repository(&exec, a.path(), UpdateMethod::Merge, Some(&mut saver))
+            .await
+            .unwrap();
+        match &up.outcome {
+            UpdateOutcome::Operation(OperationOutcome::Conflicts { files, .. }) => {
+                assert_eq!(files, &vec!["base.txt".to_string()])
+            }
+            other => panic!("expected a conflict outcome, got {other:?}"),
+        }
+        // IntelliJ keeps the changes saved while the merge is open.
+        assert!(up.saved_changes_kept);
+        assert!(up.files == 0, "a conflicted merge counts no changed files");
+        assert!(up.restore.is_none());
+        assert!(up.commits >= 1);
+        assert!(
+            sh(&exec, a.path(), &["stash", "list"])
+                .await
+                .contains("Uncommitted changes before update")
+        );
+        assert_eq!(engine::detect_operation(&exec, a.path()).await, OngoingOperation::Merge);
+        // Aborting the merge leaves the branch as it was.
+        engine::abort_operation(&exec, a.path()).await.unwrap();
+        assert_eq!(subjects(&exec, a.path()).await, vec!["local change", "base"]);
+        assert_eq!(
+            std::fs::read_to_string(a.path().join("base.txt")).unwrap(),
+            "local\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn update_repository_rebase_replays_the_local_commit() {
+        let (_bare, a, b, exec) = remote_setup("update-rebase").await;
+        commit_file(&exec, b.path(), "x", "from b").await;
+        sh(&exec, b.path(), &["push", "-q"]).await;
+        commit_file(&exec, a.path(), "y", "from a").await;
+
+        let up = update_repository(&exec, a.path(), UpdateMethod::Rebase, None)
+            .await
+            .unwrap();
+        assert!(up.outcome.is_success(), "{}", up.outcome.output());
+        assert_eq!(subjects(&exec, a.path()).await, vec!["from a", "from b", "base"]);
+        assert_eq!(
+            sh(&exec, a.path(), &["rev-list", "--merges", "--count", "HEAD"]).await,
+            "0",
+            "a rebase creates no merge commit"
+        );
+        assert_eq!(up.files, 1);
+        assert_eq!(
+            sh(&exec, a.path(), &["status", "--porcelain"]).await,
+            "",
+            "the autostash leaves nothing behind"
+        );
+    }
+
+    #[tokio::test]
+    async fn update_repository_reports_a_failing_fetch() {
+        let (_bare, a, _b, exec) = remote_setup("fetch-fail").await;
+        exec.run(
+            Some(a.path()),
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                &a.path().join("no-such-remote").to_string_lossy(),
+            ],
+        )
+        .await
+        .unwrap();
+        let up = update_repository(&exec, a.path(), UpdateMethod::Merge, None)
+            .await
+            .unwrap();
+        match &up.outcome {
+            UpdateOutcome::Operation(OperationOutcome::Error { error, .. }) => {
+                assert!(!error.message.is_empty())
+            }
+            other => panic!("expected a fetch error, got {other:?}"),
+        }
+        assert!(!up.outcome.is_success());
+        assert_eq!(up.commits, 0);
+        assert_eq!(subjects(&exec, a.path()).await, vec!["base"]);
+    }
+
+    #[tokio::test]
+    async fn update_project_with_the_stash_policy_restores_local_changes() {
+        let (_bare, a, b, exec) = remote_setup("stash-policy").await;
+        commit_file(&exec, b.path(), "x", "from b").await;
+        sh(&exec, b.path(), &["push", "-q"]).await;
+        std::fs::write(a.path().join("base.txt"), "base\ndirty\n").unwrap();
+
+        let results = update_project(
+            &exec,
+            &[a.path().to_path_buf()],
+            UpdateMethodChoice::Merge,
+            CleanWorkingTreePolicy::Stash,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].name, a.path().file_name().unwrap().to_string_lossy());
+        let result = &results[0].result;
+        assert!(result.outcome.is_success(), "{}", result.outcome.output());
+        assert_eq!(result.commits, 1);
+        assert!(!result.saved_changes_kept);
+        assert!(matches!(
+            result.restore,
+            Some(OperationOutcome::Success { .. })
+        ));
+        assert!(
+            std::fs::read_to_string(a.path().join("base.txt"))
+                .unwrap()
+                .contains("dirty"),
+            "the stashed change was restored"
+        );
+        assert_eq!(sh(&exec, a.path(), &["stash", "list"]).await, "");
+        assert!(sh(&exec, a.path(), &["status", "--porcelain"]).await.contains("M base.txt"));
+    }
+
+    #[tokio::test]
+    async fn update_project_skips_a_repository_with_an_unfinished_operation() {
+        let (dir, exec) = standalone_repo("update-unfinished").await;
+        std::fs::write(dir.path().join("solo.txt"), "base\n").unwrap();
+        commit_all(&exec, dir.path(), "base again").await;
+        sh(&exec, dir.path(), &["checkout", "-qb", "feat"]).await;
+        std::fs::write(dir.path().join("solo.txt"), "feat\n").unwrap();
+        commit_all(&exec, dir.path(), "feat").await;
+        sh(&exec, dir.path(), &["checkout", "-q", "master"]).await;
+        std::fs::write(dir.path().join("solo.txt"), "master\n").unwrap();
+        commit_all(&exec, dir.path(), "master").await;
+        let merged = engine::run_conflict_aware(
+            &exec,
+            dir.path(),
+            &["merge", "--no-edit", "feat"],
+            &RunOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(merged, OperationOutcome::Conflicts { .. }));
+
+        let results = update_project(
+            &exec,
+            &[dir.path().to_path_buf()],
+            UpdateMethodChoice::Merge,
+            CleanWorkingTreePolicy::AutoStash,
+            None,
+        )
+        .await
+        .unwrap();
+        match &results[0].result.outcome {
+            UpdateOutcome::Operation(OperationOutcome::Error { output, .. }) => assert!(
+                output.contains("unfinished operation"),
+                "{output}"
+            ),
+            other => panic!("expected an error outcome, got {other:?}"),
+        }
+        assert!(!results[0].result.outcome.is_success());
+        // The conflicts are untouched and the merge stays open.
+        assert_eq!(engine::detect_operation(&exec, dir.path()).await, OngoingOperation::Merge);
+    }
+
+    #[tokio::test]
+    async fn method_for_prefers_the_branch_config_over_pull_rebase() {
+        let (_bare, a, _b, exec) = remote_setup("branch-config").await;
+        exec.run(Some(a.path()), &["config", "pull.rebase", "true"])
+            .await
+            .unwrap();
+        assert_eq!(
+            method_for(&exec, a.path(), UpdateMethodChoice::BranchDefault)
+                .await
+                .unwrap(),
+            UpdateMethod::Rebase
+        );
+        exec.run(Some(a.path()), &["config", "branch.master.rebase", "false"])
+            .await
+            .unwrap();
+        assert_eq!(
+            method_for(&exec, a.path(), UpdateMethodChoice::BranchDefault)
+                .await
+                .unwrap(),
+            UpdateMethod::Merge
+        );
+        exec.run(Some(a.path()), &["config", "branch.master.rebase", "merges"])
+            .await
+            .unwrap();
+        assert_eq!(
+            method_for(&exec, a.path(), UpdateMethodChoice::BranchDefault)
+                .await
+                .unwrap(),
+            UpdateMethod::Rebase
+        );
+        // Explicit choices ignore the config; a detached HEAD cannot be
+        // resolved from the branch default.
+        assert_eq!(
+            method_for(&exec, a.path(), UpdateMethodChoice::Merge)
+                .await
+                .unwrap(),
+            UpdateMethod::Merge
+        );
+        sh(&exec, a.path(), &["checkout", "-q", "--detach", "HEAD"]).await;
+        let err = method_for(&exec, a.path(), UpdateMethodChoice::BranchDefault)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("detached HEAD"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn update_force_pushed_branch_does_nothing_without_a_tracked_remote() {
+        let (solo, exec) = standalone_repo("force-nothing").await;
+        let r = update_force_pushed_branch(&exec, solo.path(), UpdateMethod::Merge, None)
+            .await
+            .unwrap();
+        assert_eq!(r.status, ForcePushedStatus::Nothing);
+        assert!(r.backup.is_none() && r.update.is_none() && r.cherry_pick.is_none());
+
+        let (_bare, a, _b, _) = remote_setup("force-detached").await;
+        sh(&exec, a.path(), &["checkout", "-q", "--detach", "HEAD"]).await;
+        let r = update_force_pushed_branch(&exec, a.path(), UpdateMethod::Merge, None)
+            .await
+            .unwrap();
+        assert_eq!(r.status, ForcePushedStatus::Nothing);
+    }
+
+    #[tokio::test]
+    async fn update_force_pushed_branch_falls_back_to_a_regular_update_with_merge_commits() {
+        let (_bare, a, b, exec) = remote_setup("force-regular").await;
+        commit_file(&exec, b.path(), "one", "one").await;
+        sh(&exec, b.path(), &["push", "-q"]).await;
+        sh(&exec, b.path(), &["commit", "-q", "--amend", "-m", "rewritten"]).await;
+        sh(&exec, b.path(), &["push", "-q", "--force"]).await;
+        // A local merge commit among the local-only commits.
+        sh(&exec, a.path(), &["checkout", "-qb", "topic"]).await;
+        commit_file(&exec, a.path(), "t", "topic work").await;
+        sh(&exec, a.path(), &["checkout", "-q", "master"]).await;
+        sh(&exec, a.path(), &["merge", "-q", "--no-ff", "topic", "-m", "merge topic"]).await;
+
+        let r = update_force_pushed_branch(&exec, a.path(), UpdateMethod::Merge, None)
+            .await
+            .unwrap();
+        assert_eq!(r.status, ForcePushedStatus::Regular);
+        assert!(r.backup.is_none());
+        let update = r.update.expect("a regular update was performed");
+        assert!(update.outcome.is_success(), "{}", update.outcome.output());
+        // The regular merge kept the local commits.
+        assert!(subjects(&exec, a.path()).await.contains(&"topic work".to_string()));
+        assert!(subjects(&exec, a.path()).await.contains(&"merge topic".to_string()));
+    }
+
+    #[tokio::test]
+    async fn reset_to_remote_branch_skips_without_a_tracked_branch() {
+        let (solo, exec) = standalone_repo("reset-skip").await;
+        match reset_to_remote_branch(&exec, solo.path(), false)
+            .await
+            .unwrap()
+            .outcome
+        {
+            UpdateOutcome::Skipped { reason } => assert_eq!(reason, "no tracked branch"),
+            other => panic!("expected skip, got {other:?}"),
+        }
+        sh(&exec, solo.path(), &["checkout", "-q", "--detach", "HEAD"]).await;
+        match reset_to_remote_branch(&exec, solo.path(), false)
+            .await
+            .unwrap()
+            .outcome
+        {
+            UpdateOutcome::Skipped { reason } => assert_eq!(reason, "detached HEAD"),
+            other => panic!("expected skip, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn make_saver_selects_the_configured_policy() {
+        assert!(make_saver(CleanWorkingTreePolicy::AutoStash, None).is_none());
+        assert_eq!(
+            make_saver(CleanWorkingTreePolicy::Stash, None)
+                .unwrap()
+                .method(),
+            SaverMethod::Stash
+        );
+        // No shelf backend: the shelve policy falls back to the stash.
+        assert_eq!(
+            make_saver(CleanWorkingTreePolicy::Shelve, None)
+                .unwrap()
+                .method(),
+            SaverMethod::Stash
+        );
+        let shelf = std::sync::Arc::new(PatchShelf {
+            patch: std::sync::Mutex::new(String::new()),
+            calls: std::sync::Mutex::new(vec![]),
+        });
+        assert_eq!(
+            make_saver(CleanWorkingTreePolicy::Shelve, Some(shelf.clone()))
+                .unwrap()
+                .method(),
+            SaverMethod::Shelve
+        );
+        assert_eq!(
+            make_saver(CleanWorkingTreePolicy::Stash, Some(shelf))
+                .unwrap()
+                .method(),
+            SaverMethod::Stash,
+            "the explicit stash policy ignores the shelf"
+        );
+    }
 }

@@ -1175,4 +1175,426 @@ mod tests {
         assert!(continue_operation(&exec, dir.path()).await.is_err());
         assert!(skip_commit(&exec, dir.path()).await.is_err());
     }
+
+    // ---------------------------------------------------------- merge / rebase lifecycle
+
+    /// `master` and `feat` both rewrote `a.txt`: merging `feat` into
+    /// `master` conflicts on it.
+    async fn conflicting_branches(tag: &str) -> (TempDir, GitExecutor) {
+        let (dir, exec) = make_repo(tag, &["a"]).await;
+        sh(&exec, dir.path(), &["checkout", "-qb", "feat"]).await;
+        std::fs::write(dir.path().join("a.txt"), "feat\n").unwrap();
+        commit_all(&exec, dir.path(), "feat").await;
+        sh(&exec, dir.path(), &["checkout", "-q", "master"]).await;
+        std::fs::write(dir.path().join("a.txt"), "master\n").unwrap();
+        commit_all(&exec, dir.path(), "master").await;
+        (dir, exec)
+    }
+
+    async fn merge_feat(exec: &GitExecutor, root: &Path) -> OperationOutcome {
+        run_conflict_aware(
+            exec,
+            root,
+            &["merge", "--no-edit", "feat"],
+            &RunOptions::default(),
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn merge_conflict_is_detected_and_aborted_back_to_the_previous_state() {
+        let (dir, exec) = conflicting_branches("merge-abort").await;
+        let head = sh(&exec, dir.path(), &["rev-parse", "HEAD"]).await;
+
+        let outcome = merge_feat(&exec, dir.path()).await;
+        assert!(matches!(outcome, OperationOutcome::Conflicts { .. }), "{outcome:?}");
+        assert_eq!(detect_operation(&exec, dir.path()).await, OngoingOperation::Merge);
+        assert_eq!(conflicted_files(&exec, dir.path()).await, vec!["a.txt".to_string()]);
+        assert!(has_local_changes(&exec, dir.path(), false).await);
+
+        abort_operation(&exec, dir.path()).await.unwrap();
+        assert_eq!(detect_operation(&exec, dir.path()).await, OngoingOperation::None);
+        assert!(conflicted_files(&exec, dir.path()).await.is_empty());
+        assert_eq!(sh(&exec, dir.path(), &["rev-parse", "HEAD"]).await, head);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            "master\n"
+        );
+        assert!(!has_local_changes(&exec, dir.path(), true).await);
+    }
+
+    #[tokio::test]
+    async fn continue_operation_commits_a_resolved_merge() {
+        let (dir, exec) = conflicting_branches("merge-continue").await;
+        assert!(matches!(merge_feat(&exec, dir.path()).await, OperationOutcome::Conflicts { .. }));
+
+        std::fs::write(dir.path().join("a.txt"), "merged\n").unwrap();
+        sh(&exec, dir.path(), &["add", "a.txt"]).await;
+        let outcome = continue_operation(&exec, dir.path()).await.unwrap();
+        assert!(outcome.is_success(), "{}", outcome.output());
+        assert_eq!(detect_operation(&exec, dir.path()).await, OngoingOperation::None);
+        assert_eq!(conflicted_files(&exec, dir.path()).await, Vec::<String>::new());
+        // The merge commit carries both parents.
+        assert_eq!(sh(&exec, dir.path(), &["rev-list", "--parents", "-1", "HEAD"]).await.split(' ').count(), 3);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            "merged\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn continue_operation_stages_unstaged_changes_before_retrying() {
+        // A rebase --continue refuses to run while the resolution is not
+        // staged; the retry stages it with `git add -u`.
+        let (dir, exec) = conflicting_branches("rebase-continue").await;
+        sh(&exec, dir.path(), &["checkout", "-q", "feat"]).await;
+        let outcome = run_conflict_aware(
+            &exec,
+            dir.path(),
+            &["rebase", "master"],
+            &RunOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(outcome, OperationOutcome::Conflicts { .. }), "{outcome:?}");
+        assert_eq!(detect_operation(&exec, dir.path()).await, OngoingOperation::Rebase);
+
+        // Resolved and staged, but with a further unstaged edit: the first
+        // attempt refuses ("You have unstaged changes"), the retry stages it
+        // with `git add -u` and finishes the rebase.
+        std::fs::write(dir.path().join("a.txt"), "kept\n").unwrap();
+        sh(&exec, dir.path(), &["add", "a.txt"]).await;
+        std::fs::write(dir.path().join("a.txt"), "kept\nunstaged\n").unwrap();
+        let outcome = continue_operation(&exec, dir.path()).await.unwrap();
+        assert!(outcome.is_success(), "{}", outcome.output());
+        assert_eq!(detect_operation(&exec, dir.path()).await, OngoingOperation::None);
+        assert!(conflicted_files(&exec, dir.path()).await.is_empty());
+        assert_eq!(current_branch(&exec, dir.path()).await, Some("feat".into()));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            "kept\nunstaged\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn skip_commit_drops_the_conflicted_commit_of_a_rebase() {
+        let (dir, exec) = conflicting_branches("rebase-skip").await;
+        let master_tip = sh(&exec, dir.path(), &["rev-parse", "master"]).await;
+        sh(&exec, dir.path(), &["checkout", "-q", "feat"]).await;
+        let outcome = run_conflict_aware(
+            &exec,
+            dir.path(),
+            &["rebase", "master"],
+            &RunOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(outcome, OperationOutcome::Conflicts { .. }));
+
+        let skipped = skip_commit(&exec, dir.path()).await.unwrap();
+        assert!(skipped.is_success(), "{}", skipped.output());
+        assert_eq!(detect_operation(&exec, dir.path()).await, OngoingOperation::None);
+        // The only feature commit was skipped: feat is now master's tip.
+        assert_eq!(sh(&exec, dir.path(), &["rev-parse", "HEAD"]).await, master_tip);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            "master\n"
+        );
+
+        // A skipped commit is not recoverable through continue.
+        assert!(continue_operation(&exec, dir.path()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn abort_and_skip_reject_operations_that_cannot_be_skipped() {
+        let (dir, exec) = conflicting_branches("no-skip-merge").await;
+        assert!(matches!(merge_feat(&exec, dir.path()).await, OperationOutcome::Conflicts { .. }));
+        // A merge cannot be skipped (only aborted).
+        let err = skip_commit(&exec, dir.path()).await.unwrap_err();
+        assert!(err.to_string().contains("no rebase in progress"), "{err}");
+        // Aborting works and the rebase-only helpers are refused again.
+        abort_operation(&exec, dir.path()).await.unwrap();
+        assert!(skip_commit(&exec, dir.path()).await.is_err());
+        assert!(abort_operation(&exec, dir.path()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn detect_operation_reports_a_cherry_pick_and_abort_undoes_it() {
+        let (dir, exec) = conflicting_branches("cherry-pick").await;
+        let pick = sh(&exec, dir.path(), &["rev-parse", "feat"]).await;
+        let head = sh(&exec, dir.path(), &["rev-parse", "HEAD"]).await;
+        let outcome = run_conflict_aware(
+            &exec,
+            dir.path(),
+            &["cherry-pick", &pick],
+            &RunOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(outcome, OperationOutcome::Conflicts { .. }), "{outcome:?}");
+        assert_eq!(detect_operation(&exec, dir.path()).await, OngoingOperation::CherryPick);
+        assert_eq!(operation_word(OngoingOperation::CherryPick), "cherry-pick");
+
+        abort_operation(&exec, dir.path()).await.unwrap();
+        assert_eq!(detect_operation(&exec, dir.path()).await, OngoingOperation::None);
+        assert_eq!(sh(&exec, dir.path(), &["rev-parse", "HEAD"]).await, head);
+        assert!(!has_local_changes(&exec, dir.path(), true).await);
+    }
+
+    // ---------------------------------------------------------- smart operations
+
+    #[tokio::test]
+    async fn smart_operation_without_local_changes_creates_no_stash() {
+        let (dir, exec) = make_repo("smart-clean", &["a"]).await;
+        let mut saver = StashSaver::new(true);
+        assert_eq!(saver.method(), SaverMethod::Stash);
+        let root = dir.path().to_path_buf();
+        let exec_ref = &exec;
+        let outcome = smart_operation(
+            exec_ref,
+            &root,
+            || async {
+                checkout(
+                    exec_ref,
+                    &root,
+                    "master",
+                    &CheckoutSpec {
+                        new_branch: Some("topic".into()),
+                        ..Default::default()
+                    },
+                    &RunOptions::default(),
+                )
+                .await
+            },
+            &mut saver,
+        )
+        .await
+        .unwrap();
+        assert!(outcome.is_success(), "{}", outcome.output());
+        assert_eq!(current_branch(&exec, dir.path()).await, Some("topic".into()));
+        assert_eq!(sh(&exec, dir.path(), &["stash", "list"]).await, "");
+    }
+
+    #[tokio::test]
+    async fn smart_operation_restores_the_stash_when_the_operation_fails() {
+        let (dir, exec) = make_repo("smart-fail", &["a", "b"]).await;
+        std::fs::write(dir.path().join("a.txt"), "local\n").unwrap();
+        let mut saver = StashSaver::new(false);
+        let root = dir.path().to_path_buf();
+        let exec_ref = &exec;
+        // Checking out a ref that does not exist fails; the saved changes
+        // are restored and the error is reported.
+        let outcome = smart_operation(
+            exec_ref,
+            &root,
+            || async {
+                checkout(
+                    exec_ref,
+                    &root,
+                    "no/such/branch",
+                    &CheckoutSpec::default(),
+                    &RunOptions::default(),
+                )
+                .await
+            },
+            &mut saver,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(outcome, OperationOutcome::Error { .. }), "{outcome:?}");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            "local\n"
+        );
+        assert_eq!(sh(&exec, dir.path(), &["stash", "list"]).await, "");
+        assert_eq!(sh(&exec, dir.path(), &["status", "--porcelain"]).await, "M a.txt");
+    }
+
+    #[tokio::test]
+    async fn smart_operation_keeps_the_stash_when_a_merge_stops_with_conflicts() {
+        let (dir, exec) = conflicting_branches("smart-merge").await;
+        std::fs::write(dir.path().join("untracked.txt"), "u\n").unwrap();
+        let mut saver = StashSaver::new(true);
+        let root = dir.path().to_path_buf();
+        let exec_ref = &exec;
+        let outcome = smart_operation(
+            exec_ref,
+            &root,
+            || async { Ok(merge_feat(exec_ref, &root).await) },
+            &mut saver,
+        )
+        .await
+        .unwrap();
+        match &outcome {
+            OperationOutcome::Conflicts { files, saved_changes_kept, .. } => {
+                assert_eq!(files, &vec!["a.txt".to_string()]);
+                assert!(saved_changes_kept, "the stash is kept while the merge is open");
+            }
+            other => panic!("expected Conflicts, got {other:?}"),
+        }
+        // The saved untracked file stays in the stash, the merge is open.
+        assert!(!dir.path().join("untracked.txt").exists());
+        assert!(
+            sh(&exec, dir.path(), &["stash", "list"])
+                .await
+                .contains("Uncommitted changes before checkout")
+        );
+        assert_eq!(detect_operation(&exec, dir.path()).await, OngoingOperation::Merge);
+    }
+
+    #[tokio::test]
+    async fn with_smart_operation_applies_the_fail_and_force_policies() {
+        let (dir, exec) = make_repo("policy", &["a"]).await;
+        sh(&exec, dir.path(), &["checkout", "-qb", "other"]).await;
+        std::fs::write(dir.path().join("a.txt"), "other\n").unwrap();
+        commit_all(&exec, dir.path(), "other").await;
+        sh(&exec, dir.path(), &["checkout", "-q", "master"]).await;
+        std::fs::write(dir.path().join("a.txt"), "local\n").unwrap();
+
+        let run_opts = RunOptions::default();
+        let root = dir.path().to_path_buf();
+        let exec_ref = &exec;
+        let run = |force: bool| {
+            let run_opts = run_opts.clone();
+            let root = root.clone();
+            async move {
+                let spec = CheckoutSpec {
+                    force,
+                    ..Default::default()
+                };
+                checkout(exec_ref, &root, "other", &spec, &run_opts).await
+            }
+        };
+
+        // Fail: the local changes error is passed through untouched.
+        let mut saver = StashSaver::new(false);
+        let failed = with_smart_operation(exec_ref, &root, SmartPolicy::Fail, run, &mut saver)
+            .await
+            .unwrap();
+        assert!(matches!(failed, OperationOutcome::LocalChanges { .. }), "{failed:?}");
+        assert_eq!(std::fs::read_to_string(dir.path().join("a.txt")).unwrap(), "local\n");
+        assert_eq!(current_branch(&exec, dir.path()).await, Some("master".into()));
+
+        // Force: the same operation reruns with --force and overwrites.
+        let mut saver = StashSaver::new(false);
+        let forced =
+            with_smart_operation(exec_ref, &root, SmartPolicy::Force, run, &mut saver)
+                .await
+                .unwrap();
+        assert!(forced.is_success(), "{}", forced.output());
+        assert_eq!(current_branch(&exec, dir.path()).await, Some("other".into()));
+        assert_eq!(std::fs::read_to_string(dir.path().join("a.txt")).unwrap(), "other\n");
+    }
+
+    // ---------------------------------------------------------- conflict contexts / helpers
+
+    #[tokio::test]
+    async fn conflict_contexts_reports_the_missing_side_of_a_modify_delete() {
+        let (dir, exec) = make_repo("mod-del", &["a"]).await;
+        std::fs::write(dir.path().join("gone.txt"), "base\n").unwrap();
+        commit_all(&exec, dir.path(), "base file").await;
+        sh(&exec, dir.path(), &["checkout", "-qb", "feat"]).await;
+        sh(&exec, dir.path(), &["rm", "-q", "gone.txt"]).await;
+        commit_all(&exec, dir.path(), "delete it").await;
+        sh(&exec, dir.path(), &["checkout", "-q", "master"]).await;
+        std::fs::write(dir.path().join("gone.txt"), "changed\n").unwrap();
+        commit_all(&exec, dir.path(), "modify it").await;
+        assert!(matches!(merge_feat_like(&exec, dir.path()).await, OperationOutcome::Conflicts { .. }));
+
+        let files = conflicted_files(&exec, dir.path()).await;
+        assert_eq!(files, vec!["gone.txt".to_string()]);
+        let contexts = conflict_contexts(
+            &exec,
+            dir.path(),
+            &files,
+            vec![TitlePart {
+                text: "Yours".into(),
+                bold: None,
+            }],
+            vec![TitlePart {
+                text: "Theirs".into(),
+                bold: None,
+            }],
+        )
+        .await
+        .unwrap();
+        assert_eq!(contexts.len(), 1);
+        assert!(contexts[0].ours.is_some(), "our side is modified");
+        assert!(contexts[0].theirs.is_none(), "their side deleted the file");
+        assert_eq!(contexts[0].root, dir.path().to_string_lossy());
+    }
+
+    async fn merge_feat_like(exec: &GitExecutor, root: &Path) -> OperationOutcome {
+        run_conflict_aware(
+            exec,
+            root,
+            &["merge", "--no-edit", "feat"],
+            &RunOptions::default(),
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn rev_parse_count_commits_and_is_ancestor_helpers() {
+        let (dir, exec) = make_repo("refs-helpers", &["a", "b", "c"]).await;
+        let head = rev_parse(&exec, dir.path(), "HEAD").await.unwrap();
+        assert_eq!(head.len(), 40);
+        assert!(rev_parse(&exec, dir.path(), "no-such-ref").await.is_none());
+        assert_eq!(count_commits(&exec, dir.path(), "HEAD~2..HEAD").await, 2);
+        assert_eq!(count_commits(&exec, dir.path(), "nonsense..range").await, 0);
+        assert!(is_ancestor(&exec, dir.path(), "HEAD~2", "HEAD").await);
+        assert!(!is_ancestor(&exec, dir.path(), "HEAD", "HEAD~2").await);
+        assert_eq!(current_branch(&exec, dir.path()).await, Some("master".into()));
+        sh(&exec, dir.path(), &["checkout", "-q", "--detach", "HEAD~1"]).await;
+        assert_eq!(current_branch(&exec, dir.path()).await, None);
+        assert_eq!(get_config(&exec, dir.path(), "no.such.key").await, None);
+        assert_eq!(get_config(&exec, dir.path(), "user.email").await.as_deref(), Some("test@example.com"));
+    }
+
+    #[tokio::test]
+    async fn commits_not_merged_lists_the_branch_commits_up_to_the_limit() {
+        let (dir, exec) = make_repo("unmerged", &["a"]).await;
+        sh(&exec, dir.path(), &["checkout", "-qb", "feat"]).await;
+        commit_file(&exec, dir.path(), "b", "feat b").await;
+        commit_file(&exec, dir.path(), "c", "feat c").await;
+        sh(&exec, dir.path(), &["checkout", "-q", "master"]).await;
+
+        let all = commits_not_merged(&exec, dir.path(), "master", "feat", 10)
+            .await
+            .unwrap();
+        assert_eq!(all.len(), 2);
+        let texts: Vec<&str> = all.iter().map(|c| c.subject.as_str()).collect();
+        assert_eq!(texts, vec!["feat c", "feat b"]);
+        assert_eq!(all[0].author, "Test");
+        assert!(all[0].date > 0);
+        assert_eq!(all[0].hash.len(), 40);
+
+        let limited = commits_not_merged(&exec, dir.path(), "master", "feat", 1)
+            .await
+            .unwrap();
+        assert_eq!(limited.len(), 1);
+        assert_eq!(limited[0].subject, "feat c");
+        // A fully merged branch has no entries.
+        assert!(commits_not_merged(&exec, dir.path(), "master", "master", 10)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn restore_conflict_titles_follows_the_saver_method() {
+        let (stash_left, stash_right) = restore_conflict_titles(SaverMethod::Stash, "merge", "main");
+        assert_eq!(stash_left.len(), 1);
+        assert_eq!(stash_left[0].text, "Uncommitted changes from the stash");
+        assert_eq!(stash_right[0].text, "Changes from ");
+        assert_eq!(stash_right[1].text, "main");
+        assert_eq!(stash_right[1].bold, Some(true));
+
+        let (shelf_left, _) = restore_conflict_titles(SaverMethod::Shelve, "merge", "main");
+        assert_eq!(shelf_left[0].text, "Uncommitted changes from the shelf");
+        assert_eq!(SaverMethod::Stash.name(), "stash");
+        assert_eq!(SaverMethod::Shelve.name(), "shelve");
+    }
 }

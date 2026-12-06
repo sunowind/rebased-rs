@@ -412,4 +412,308 @@ mod tests {
         assert_eq!(prunable_worktrees(&exec, dir.path()).await.len(), 0);
         assert_eq!(list_worktrees(&exec, dir.path()).await.len(), 1);
     }
+
+    /// A repository with a bare `origin` and `master` pushed to it.
+    async fn repo_with_origin(tag: &str) -> (TempDir, TempDir, GitExecutor) {
+        let bare = TempDir::new(&format!("{tag}-bare"));
+        let dir = TempDir::new(&format!("{tag}-repo"));
+        let exec = test_executor();
+        exec.run(Some(bare.path()), &["init", "-q", "--bare", "-b", "master", "."])
+            .await
+            .unwrap();
+        init_repo(&exec, dir.path()).await;
+        commit_file(&exec, dir.path(), "base", "base").await;
+        exec.run(
+            Some(dir.path()),
+            &["remote", "add", "origin", &bare.path().to_string_lossy()],
+        )
+        .await
+        .unwrap();
+        sh(&exec, dir.path(), &["push", "-q", "-u", "origin", "master"]).await;
+        (bare, dir, exec)
+    }
+
+    /// Creates a worktree directory under a fresh temp dir.
+    fn new_worktree_path(tag: &str) -> (TempDir, String) {
+        let holder = TempDir::new(&format!("{tag}-holder"));
+        let path = holder.path().join(tag).to_string_lossy().into_owned();
+        (holder, path)
+    }
+
+    #[tokio::test]
+    async fn worktree_lifecycle_add_list_lock_unlock_remove_prune() {
+        let (_bare, dir, exec) = repo_with_origin("lifecycle").await;
+        sh(&exec, dir.path(), &["branch", "feature"]).await;
+        let head = sh(&exec, dir.path(), &["rev-parse", "feature"]).await;
+        let (_holder, wt_path) = new_worktree_path("feature");
+
+        // add → the list shows the main and the linked worktree.
+        let added = create_worktree(
+            &exec,
+            dir.path(),
+            &CreateWorktreeRequest {
+                path: wt_path.clone(),
+                reference: "feature".into(),
+                ..Default::default()
+            },
+            &RunOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert!(added.is_success(), "{}", added.output());
+        let list = list_worktrees(&exec, dir.path()).await;
+        assert_eq!(list.len(), 2);
+        assert!(list[0].main, "the repository itself is the main worktree");
+        assert!(same_path(&list[0].path, &dir.path().to_string_lossy()));
+        let linked = list
+            .iter()
+            .find(|w| !w.main)
+            .expect("one linked worktree");
+        assert!(same_path(&linked.path, &wt_path));
+        assert_eq!(linked.branch.as_deref(), Some("feature"));
+        assert_eq!(linked.head.as_deref(), Some(head.as_str()));
+        assert!(!linked.bare && !linked.detached && !linked.locked && !linked.prunable);
+        // The DTO mirror carries the same data.
+        let info = linked.info();
+        assert_eq!(info.path, linked.path);
+        assert_eq!(info.branch.as_deref(), Some("feature"));
+        assert!(info.locked.is_none() && info.prunable.is_none());
+        // The worktree has its own checkout of the branch content.
+        assert!(std::path::Path::new(&wt_path).join("base.txt").exists());
+
+        // lock → the reason is reported by the list.
+        set_worktree_lock(&exec, dir.path(), &wt_path, true, Some("in use"))
+            .await
+            .unwrap();
+        let locked = list_worktrees(&exec, dir.path())
+            .await
+            .into_iter()
+            .find(|w| !w.main)
+            .unwrap();
+        assert!(locked.locked);
+        assert_eq!(locked.lock_reason.as_deref(), Some("in use"));
+
+        // A locked worktree cannot be removed (even with one --force).
+        let locked_remove = remove_worktree(&exec, dir.path(), &wt_path, false, &RunOptions::default())
+            .await
+            .unwrap();
+        assert!(!locked_remove.is_success(), "locked worktrees are protected");
+        let forced_locked = remove_worktree(&exec, dir.path(), &wt_path, true, &RunOptions::default())
+            .await
+            .unwrap();
+        assert!(!forced_locked.is_success(), "a single --force is not enough");
+        assert_eq!(list_worktrees(&exec, dir.path()).await.len(), 2);
+
+        // unlock → remove succeeds and the branch is free again.
+        set_worktree_lock(&exec, dir.path(), &wt_path, false, None)
+            .await
+            .unwrap();
+        let unlocked = list_worktrees(&exec, dir.path())
+            .await
+            .into_iter()
+            .find(|w| !w.main)
+            .unwrap();
+        assert!(!unlocked.locked && unlocked.lock_reason.is_none());
+        let removed = remove_worktree(&exec, dir.path(), &wt_path, false, &RunOptions::default())
+            .await
+            .unwrap();
+        assert!(removed.is_success(), "{}", removed.output());
+        assert_eq!(list_worktrees(&exec, dir.path()).await.len(), 1);
+        assert_eq!(worktree_of_branch(&exec, dir.path(), "feature").await, None);
+
+        // A worktree whose directory vanished is prunable; prune drops it.
+        let (_holder2, gone) = new_worktree_path("gone");
+        let again = create_worktree(
+            &exec,
+            dir.path(),
+            &CreateWorktreeRequest {
+                path: gone.clone(),
+                reference: "feature".into(),
+                ..Default::default()
+            },
+            &RunOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert!(again.is_success(), "{}", again.output());
+        std::fs::remove_dir_all(&gone).unwrap();
+        let prunable = prunable_worktrees(&exec, dir.path()).await;
+        assert_eq!(prunable.len(), 1);
+        assert!(prunable[0].prunable_reason.is_some());
+        prune_worktrees(&exec, dir.path()).await.unwrap();
+        assert!(prunable_worktrees(&exec, dir.path()).await.is_empty());
+        assert_eq!(list_worktrees(&exec, dir.path()).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn create_worktree_from_a_remote_branch_creates_a_tracking_branch() {
+        let (_bare, dir, exec) = repo_with_origin("remote-branch").await;
+        commit_file(&exec, dir.path(), "x", "feature work").await;
+        sh(&exec, dir.path(), &["checkout", "-qb", "feature"]).await;
+        sh(&exec, dir.path(), &["push", "-q", "-u", "origin", "feature"]).await;
+        sh(&exec, dir.path(), &["checkout", "-q", "master"]).await;
+        sh(&exec, dir.path(), &["branch", "-qD", "feature"]).await;
+        assert_eq!(sh(&exec, dir.path(), &["branch", "--list", "feature"]).await, "");
+
+        let (_holder, wt_path) = new_worktree_path("tracking");
+        let created = create_worktree(
+            &exec,
+            dir.path(),
+            &CreateWorktreeRequest {
+                path: wt_path.clone(),
+                reference: "origin/feature".into(),
+                ..Default::default()
+            },
+            &RunOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert!(created.is_success(), "{}", created.output());
+        // A local tracking branch named like the remote branch was created.
+        assert!(!sh(&exec, dir.path(), &["branch", "--list", "feature"]).await.is_empty());
+        assert_eq!(
+            sh(&exec, dir.path(), &["rev-parse", "--abbrev-ref", "feature@{upstream}"]).await,
+            "origin/feature"
+        );
+        let linked = list_worktrees(&exec, dir.path())
+            .await
+            .into_iter()
+            .find(|w| !w.main)
+            .expect("linked worktree");
+        assert_eq!(linked.branch.as_deref(), Some("feature"));
+        assert_eq!(
+            linked.head.as_deref(),
+            Some(sh(&exec, dir.path(), &["rev-parse", "origin/feature"]).await.as_str())
+        );
+    }
+
+    #[tokio::test]
+    async fn create_worktree_rejects_an_unknown_reference() {
+        let (_bare, dir, exec) = repo_with_origin("bad-ref").await;
+        let (_holder, wt_path) = new_worktree_path("bad");
+        let outcome = create_worktree(
+            &exec,
+            dir.path(),
+            &CreateWorktreeRequest {
+                path: wt_path.clone(),
+                reference: "no/such/ref".into(),
+                ..Default::default()
+            },
+            &RunOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert!(!outcome.is_success());
+        assert!(!outcome.output().is_empty(), "git error text is reported");
+        assert_eq!(list_worktrees(&exec, dir.path()).await.len(), 1);
+        assert!(!std::path::Path::new(&wt_path).exists());
+    }
+
+    #[tokio::test]
+    async fn create_worktree_force_allows_a_branch_checked_out_elsewhere() {
+        let (_bare, dir, exec) = repo_with_origin("force-wt").await;
+        sh(&exec, dir.path(), &["branch", "feature"]).await;
+        let (_holder, first) = new_worktree_path("first");
+        let first_outcome = create_worktree(
+            &exec,
+            dir.path(),
+            &CreateWorktreeRequest {
+                path: first.clone(),
+                reference: "feature".into(),
+                ..Default::default()
+            },
+            &RunOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert!(first_outcome.is_success(), "{}", first_outcome.output());
+
+        let (_holder2, second) = new_worktree_path("second");
+        let blocked = create_worktree(
+            &exec,
+            dir.path(),
+            &CreateWorktreeRequest {
+                path: second.clone(),
+                reference: "feature".into(),
+                force: false,
+                ..Default::default()
+            },
+            &RunOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert!(!blocked.is_success(), "a branch is checked out once");
+        assert!(
+            blocked.output().to_lowercase().contains("already checked out")
+                || blocked.output().to_lowercase().contains("is already used"),
+            "{}",
+            blocked.output()
+        );
+
+        let forced = create_worktree(
+            &exec,
+            dir.path(),
+            &CreateWorktreeRequest {
+                path: second.clone(),
+                reference: "feature".into(),
+                force: true,
+                ..Default::default()
+            },
+            &RunOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert!(forced.is_success(), "{}", forced.output());
+        assert_eq!(list_worktrees(&exec, dir.path()).await.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn remove_worktree_rejects_the_main_tree_and_unknown_paths() {
+        let (_bare, dir, exec) = repo_with_origin("remove-edge").await;
+        let main_path = dir.path().to_string_lossy().into_owned();
+        let main_removal = remove_worktree(&exec, dir.path(), &main_path, true, &RunOptions::default())
+            .await
+            .unwrap();
+        assert!(!main_removal.is_success(), "the main worktree cannot be removed");
+        assert_eq!(list_worktrees(&exec, dir.path()).await.len(), 1);
+
+        let (_holder, missing) = new_worktree_path("missing");
+        let missing_removal = remove_worktree(&exec, dir.path(), &missing, false, &RunOptions::default())
+            .await
+            .unwrap();
+        assert!(!missing_removal.is_success(), "unknown path reported as failure");
+    }
+
+    #[tokio::test]
+    async fn worktree_of_branch_ignores_the_main_worktree() {
+        let (_bare, dir, exec) = repo_with_origin("main-branch").await;
+        // `master` is checked out in the main worktree only.
+        assert!(worktree_of_branch(&exec, dir.path(), "master").await.is_none());
+        assert_eq!(
+            check_worktree_conflict(&exec, dir.path(), "master").await.unwrap(),
+            WorktreeConflict::None
+        );
+        // An unknown branch has no worktree either.
+        assert!(worktree_of_branch(&exec, dir.path(), "nope").await.is_none());
+    }
+
+    #[test]
+    fn same_path_normalizes_case_and_trailing_slashes() {
+        assert!(same_path("/tmp/rebased-wt-probe/", "/tmp/rebased-wt-probe"));
+        assert!(same_path("/tmp/Rebased-WT", "/tmp/rebased-wt"));
+        assert!(!same_path("/tmp/rebased-wt-a", "/tmp/rebased-wt-b"));
+        assert!(!same_path("/tmp/rebased-a", "/tmp/rebased-a/nested"));
+    }
+
+    #[test]
+    fn parse_worktree_list_ignores_garbage() {
+        assert!(parse_worktree_list("").is_empty());
+        assert!(parse_worktree_list("not a worktree\nHEAD 1234\n").is_empty());
+        // Unknown lines inside a block are ignored, a bare worktree is kept.
+        let parsed = parse_worktree_list("worktree /r\nbare\nweird line\n");
+        assert_eq!(parsed.len(), 1);
+        assert!(parsed[0].bare);
+        assert!(parsed[0].main);
+        assert!(parsed[0].head.is_none() && parsed[0].branch.is_none());
+    }
 }
