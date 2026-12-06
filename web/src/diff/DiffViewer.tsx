@@ -261,8 +261,14 @@ export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot, o
   const previewKind = getPreviewKind(path);
   /** Rich media preview is offered for a previewable file of a known repository. */
   const canPreview = !!repoRoot && previewKind !== 'none';
-  /** The embedded editor only makes sense for a writable working-tree text diff. */
+  /** The embedded editor in the segmented switch is for writable working-tree previewable diffs. */
   const canEdit = canPreview && editable && !isBinaryImage(path);
+  /**
+   * Standalone diff windows have no shell tab strip (`onOpenFile` is omitted): offer an inline
+   * toggle into the embedded `<FileViewer />` for the working-tree file on disk instead of jumping
+   * out to an external editor.
+   */
+  const canInlineEdit = !!repoRoot && !onOpenFile && !isBinaryImage(path);
   const [mode, setMode] = useState<ViewerMode>('diff');
   /** The embedded editor mounts on its first use and then stays alive (see the render below). */
   const [editMounted, setEditMounted] = useState(false);
@@ -458,6 +464,14 @@ export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot, o
         {repoRoot && (
           <>
             {onOpenFile && <ActionButton icon="general/edit" tip={t('Edit Source')} shortcut="F4" onClick={() => onOpenFile(repoRoot, path)} />}
+            {!onOpenFile && canInlineEdit && !canEdit && (
+              <ActionButton
+                icon="general/edit"
+                tip={t('Edit Source')}
+                toggled={mode === 'edit'}
+                onClick={() => setMode(m => (m === 'edit' ? 'diff' : 'edit'))}
+              />
+            )}
             <ActionButton icon="nodes/folder" tip={t('Reveal in Finder')} onClick={() => revealInFinder({ root: repoRoot, path })} />
           </>
         )}
@@ -482,7 +496,7 @@ export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot, o
       )}
       {/* Mounted from the first `Edit` on and kept alive afterwards: an unsaved editor buffer must
           never be lost by switching back to the diff or the preview. */}
-      {canEdit && editMounted && (
+      {(canEdit || canInlineEdit) && editMounted && (
         <div class={`diff-embedded ${mode === 'edit' ? '' : 'hidden'}`}>
           <FileViewer root={repoRoot!} path={path} initialEdit embedded active={mode === 'edit'} onSaved={() => setDiffToken(n => n + 1)} />
         </div>

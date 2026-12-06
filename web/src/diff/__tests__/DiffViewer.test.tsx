@@ -118,4 +118,15 @@ describe('DiffViewer mode switch', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Edit Source' }));
     expect(onOpenFile).toHaveBeenCalledWith('/repo', 'src/main.ts');
   });
+
+  it('toggles the embedded editor in a standalone diff window (no onOpenFile)', async () => {
+    render(<DiffViewer path="src/main.ts" fetchDiff={fetchDiff} repoRoot="/repo" />);
+    await waitFor(() => expect(document.querySelector('.diff-body')).not.toBeNull());
+    const btn = screen.getByRole('button', { name: 'Edit Source' });
+    fireEvent.click(btn);
+    await waitFor(() => expect(document.querySelector('.cm-editor')).not.toBeNull());
+    expect(document.querySelector('.diff-body')?.classList.contains('hidden')).toBe(true);
+    fireEvent.click(btn);
+    expect(document.querySelector('.diff-body')?.classList.contains('hidden')).toBe(false);
+  });
 });
