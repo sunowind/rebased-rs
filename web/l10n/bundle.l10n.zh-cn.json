@@ -1270,6 +1270,8 @@
   "Synchronize Scrolling": "同步滚动",
   "{0}\nCtrl+click to resolve conflict": "{0}\nCtrl+点击以解决冲突",
   "Click to expand": "点击以展开",
+  "Click to expand ({0} lines)": "点击以展开（{0} 行）",
+  "Save current progress and close the merge window?": "保存当前进度并关闭合并窗口？",
   "Unprocessed Changes": "未处理的更改",
   "Save Current Result": "保存当前结果",
   "Back to Resolving": "返回解决",

@@ -162,6 +162,7 @@ pub fn run_with_paths(initial_paths: Vec<PathBuf>) {
         .setup(move |app| {
             let handle = app.handle().clone();
             let state = init_state(&handle)?;
+            windows::restore_main_window_bounds(&handle, &state.store);
             if let Ok(settings) = state.store.get_settings() {
                 if let Ok(val) = serde_json::to_value(&settings) {
                     windows::sync_all_windows_theme(&handle, &val);
@@ -426,8 +427,19 @@ fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
             }
             events::emit_event(app, "app", "theme", theme);
         }
+        tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Moved(_) => {
+            if window.label() == windows::MAIN_WINDOW {
+                let state = window.app_handle().state::<AppState>();
+                windows::save_main_window_bounds(window, &state.store);
+            }
+        }
         tauri::WindowEvent::CloseRequested { api, .. } => {
             let label = window.label().to_string();
+            if label == windows::MAIN_WINDOW {
+                let state = window.app_handle().state::<AppState>();
+                windows::save_main_window_bounds(window, &state.store);
+                return;
+            }
             let Some(win_id) = windows::merge_win_id_of_label(&label) else {
                 return;
             };

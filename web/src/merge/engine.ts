@@ -266,20 +266,30 @@ export class OperationsMarker extends GutterMarker {
     super();
   }
   override eq(other: GutterMarker) {
-    return other instanceof OperationsMarker && JSON.stringify(other.ops) === JSON.stringify(this.ops) && other.iconUrl === this.iconUrl;
+    if (!(other instanceof OperationsMarker) || other.iconUrl !== this.iconUrl || other.ops.length !== this.ops.length) return false;
+    for (let k = 0; k < this.ops.length; k++) {
+      const a = this.ops[k];
+      const b = other.ops[k];
+      if (a.i !== b.i || a.action !== b.action || a.side !== b.side || a.icon !== b.icon || a.tooltip !== b.tooltip) return false;
+    }
+    return true;
   }
   override toDOM() {
     const el = document.createElement('div');
     el.className = 'mg-ops';
     for (const op of this.ops) {
-      const b = document.createElement('span');
+      const b = document.createElement('button');
+      b.type = 'button';
       b.className = 'mg-op';
       b.dataset.i = String(op.i);
       b.dataset.action = op.action;
       b.dataset.side = op.side;
       b.dataset.tip = op.tooltip;
+      b.setAttribute('aria-label', op.tooltip);
       const img = document.createElement('img');
       img.src = this.iconUrl(op.icon);
+      img.alt = '';
+      img.setAttribute('aria-hidden', 'true');
       img.width = 14;
       img.height = 14;
       img.draggable = false;
@@ -320,10 +330,13 @@ class FoldWidget extends WidgetType {
     return other.group === this.group && other.count === this.count;
   }
   override toDOM() {
-    const el = document.createElement('div');
+    const el = document.createElement('button');
+    el.type = 'button';
     el.className = 'mg-fold';
     el.dataset.group = String(this.group);
-    el.dataset.tip = t('Click to expand');
+    const tip = t('Click to expand ({0} lines)', this.count);
+    el.dataset.tip = tip;
+    el.setAttribute('aria-label', tip);
     const line = document.createElement('span');
     line.className = 'mg-fold-line';
     el.appendChild(line);

@@ -20,14 +20,18 @@
 
 use std::collections::HashMap;
 
+use rebased_core::store::Store;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow};
+use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow};
 
 use crate::errors::not_found;
 use crate::rpc::RpcError;
 
 /// Label of the main workbench window (frozen in `tauri.conf.json`).
 pub const MAIN_WINDOW: &str = "main";
+/// KV key storing the main window's last physical bounds.
+pub const MAIN_WINDOW_BOUNDS_KEY: &str = "window.main.bounds";
 /// Label prefix of standalone merge windows (`merge-<winId>`).
 pub const MERGE_WINDOW_PREFIX: &str = "merge-";
 /// Label prefix of standalone diff windows (`diff-<windowId>`).
@@ -521,6 +525,105 @@ pub fn theme_data_for(mode: &str, system_dark: bool) -> Value {
     })
 }
 
+// ---------------------------------------------------------------- main window bounds
+
+/// Physical outer position and inner size of the main workbench window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowBounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Validates and clamps saved window bounds against available monitor rects
+/// `(x, y, width, height)` in physical pixels so the window never opens off-screen
+/// or smaller than the configured minimum size.
+pub fn clamp_bounds_to_monitors(
+    bounds: WindowBounds,
+    monitors: &[(i32, i32, u32, u32)],
+    min_width: u32,
+    min_height: u32,
+) -> Option<WindowBounds> {
+    if monitors.is_empty() || bounds.width == 0 || bounds.height == 0 {
+        return None;
+    }
+    let overlaps = |m: &(i32, i32, u32, u32)| -> bool {
+        let (mx, my, mw, mh) = *m;
+        let mr = mx.saturating_add(mw as i32);
+        let mb = my.saturating_add(mh as i32);
+        let br = bounds.x.saturating_add(bounds.width as i32);
+        let bb = bounds.y.saturating_add(bounds.height as i32);
+        let ox = mr.min(br) - mx.max(bounds.x);
+        let oy = mb.min(bb) - my.max(bounds.y);
+        ox >= 100 && oy >= 60 && bounds.y >= my
+    };
+    let target = monitors.iter().find(|m| overlaps(m)).unwrap_or(&monitors[0]);
+    let (mx, my, mw, mh) = *target;
+    let width = bounds.width.max(min_width).min(mw.max(min_width));
+    let height = bounds.height.max(min_height).min(mh.max(min_height));
+    let max_x = mx.saturating_add((mw.saturating_sub(width)) as i32);
+    let max_y = my.saturating_add((mh.saturating_sub(height)) as i32);
+    let x = bounds.x.clamp(mx, max_x.max(mx));
+    let y = bounds.y.clamp(my, max_y.max(my));
+    Some(WindowBounds { x, y, width, height })
+}
+
+/// Restores the main window's saved size and position when valid for the
+/// current display layout.
+pub fn restore_main_window_bounds(app: &AppHandle, store: &Store) {
+    let Some(window) = app.get_webview_window(MAIN_WINDOW) else {
+        return;
+    };
+    let Ok(Some(val)) = store.get_kv(MAIN_WINDOW_BOUNDS_KEY) else {
+        return;
+    };
+    let Ok(saved) = serde_json::from_value::<WindowBounds>(val) else {
+        return;
+    };
+    let Ok(monitors) = window.available_monitors() else {
+        return;
+    };
+    let rects: Vec<(i32, i32, u32, u32)> = monitors
+        .into_iter()
+        .map(|m| {
+            let p = m.position();
+            let s = m.size();
+            (p.x, p.y, s.width, s.height)
+        })
+        .collect();
+    if let Some(clamped) = clamp_bounds_to_monitors(saved, &rects, 1024, 680) {
+        let _ = window.set_size(PhysicalSize::new(clamped.width, clamped.height));
+        let _ = window.set_position(PhysicalPosition::new(clamped.x, clamped.y));
+    }
+}
+
+/// Persists the main window's current physical size and outer position (skipped
+/// while minimized, maximized, or fullscreen).
+pub fn save_main_window_bounds(window: &tauri::Window, store: &Store) {
+    if window.is_minimized().unwrap_or(false)
+        || window.is_maximized().unwrap_or(false)
+        || window.is_fullscreen().unwrap_or(false)
+    {
+        return;
+    }
+    let (Ok(pos), Ok(size)) = (window.outer_position(), window.inner_size()) else {
+        return;
+    };
+    if size.width < 400 || size.height < 300 {
+        return;
+    }
+    let bounds = WindowBounds {
+        x: pos.x,
+        y: pos.y,
+        width: size.width,
+        height: size.height,
+    };
+    if let Ok(val) = serde_json::to_value(bounds) {
+        let _ = store.set_kv(MAIN_WINDOW_BOUNDS_KEY, val);
+    }
+}
+
 // ---------------------------------------------------------------- helpers
 
 /// Percent-encodes one query component (RFC 3986 unreserved set kept).
@@ -573,6 +676,29 @@ mod tests {
             theme_data_for("dark", false),
             json!({ "themeClass": "ij-dark", "dark": true })
         );
+    }
+
+    #[test]
+    fn clamp_bounds_keeps_visible_window_and_rescues_offscreen_window() {
+        let monitors = vec![(0, 0, 2560, 1440)];
+        let ok = WindowBounds { x: 200, y: 120, width: 1280, height: 800 };
+        assert_eq!(clamp_bounds_to_monitors(ok, &monitors, 1024, 680), Some(ok));
+
+        // Off-screen (disconnected secondary display) clamps back onto primary monitor.
+        let offscreen = WindowBounds { x: 3200, y: 200, width: 1200, height: 800 };
+        assert_eq!(
+            clamp_bounds_to_monitors(offscreen, &monitors, 1024, 680),
+            Some(WindowBounds { x: 1360, y: 200, width: 1200, height: 800 })
+        );
+
+        // Undersized bounds are raised to minimum dimensions.
+        let tiny = WindowBounds { x: -50, y: -20, width: 640, height: 480 };
+        assert_eq!(
+            clamp_bounds_to_monitors(tiny, &monitors, 1024, 680),
+            Some(WindowBounds { x: 0, y: 0, width: 1024, height: 680 })
+        );
+
+        assert_eq!(clamp_bounds_to_monitors(ok, &[], 1024, 680), None);
     }
 
     #[test]

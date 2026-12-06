@@ -25,6 +25,10 @@ import type { AppState, CompareMode, MergeFinish, MergeInit, MergeResult, MergeS
 import { iterativeUnprocessedMessage, MergeController, Pane, statusText, unprocessedMessage } from './controller';
 import { initMergeWasm } from './wasmBridge';
 
+function titlePlainText(parts: TitlePart[]): string {
+  return parts.map(p => p.text).join('');
+}
+
 function Title({ parts }: { parts: TitlePart[] }) {
   return (
     <span class="mg-title-text">
@@ -52,30 +56,30 @@ function MergeApp({ init, rpc }: { init: MergeInit; rpc: ScopedRpc }) {
   const hosts = { left: useRef<HTMLDivElement>(null), result: useRef<HTMLDivElement>(null), right: useRef<HTMLDivElement>(null) };
   const d1 = useRef<SVGSVGElement>(null);
   const d2 = useRef<SVGSVGElement>(null);
+  const askRef = useRef<HTMLDivElement>(null);
+  const prevFocusRef = useRef<HTMLElement | null>(null);
   const wasDone = useRef(false);
   const finished = useRef(false);
 
   /** Local confirmation modal (DialogWrapper.MessengerProvider.ask of the reference). */
   const askConfirm = (a: Ask): Promise<boolean> =>
     new Promise<boolean>(resolve => {
+      prevFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setAsk({
         a,
         answer: v => {
           resolve(v);
           setAsk(undefined);
+          const prev = prevFocusRef.current;
+          prevFocusRef.current = null;
+          if (prev && prev.isConnected) requestAnimationFrame(() => prev.focus());
         },
       });
     });
 
-  // Initial theme from the host's app state; live updates arrive as `app` / `theme` events, which
-  // lib/rpc dispatches into applyTheme -> onThemeChange, so this is the only subscription needed.
-  useEffect(() => {
-    if (!inTauriShell) return;
-    void call<AppState>('getState')
-      .then(s => applyTheme(s.theme))
-      .catch(() => undefined);
-    return onThemeChange(dark => c.setDark(dark));
-  }, []);
+  // Live theme updates arrive as `app` / `theme` events, which lib/rpc dispatches into
+  // applyTheme -> onThemeChange; initial theme is applied in boot() before mount.
+  useEffect(() => onThemeChange(dark => c.setDark(dark)), [c]);
 
   // The window-close handshake (docs/CONTRACTS.md §6): flush the current result and let the host
   // persist it ("Save and Close" semantics) and destroy the window.
@@ -115,6 +119,7 @@ function MergeApp({ init, rpc }: { init: MergeInit; rpc: ScopedRpc }) {
     return () => {
       clearTimeout(progressTimer);
       off();
+      c.destroy();
     };
   }, []);
 
@@ -153,13 +158,21 @@ function MergeApp({ init, rpc }: { init: MergeInit; rpc: ScopedRpc }) {
         if (!ok) return;
       }
       c.acceptSide(result === 'LEFT' ? 'left' : 'right');
-    } else if (!init.iterative && c.contentModified) {
-      const ok = await askConfirm({
-        title: t('Cancel Merge'),
-        message: t('There are unsaved changes in the result file. Discard changes and cancel merge anyway?'),
-        yes: t('Discard Changes and Cancel Merge'),
-        no: t('Continue Merge'),
-      });
+    } else if (c.contentModified) {
+      const ok = init.iterative
+        ? await askConfirm({
+            title: t('Save and Close'),
+            message: t('Save current progress and close the merge window?'),
+            yes: t('Save and Close'),
+            no: t('Continue Merge'),
+            icon: 'question',
+          })
+        : await askConfirm({
+            title: t('Cancel Merge'),
+            message: t('There are unsaved changes in the result file. Discard changes and cancel merge anyway?'),
+            yes: t('Discard Changes and Cancel Merge'),
+            no: t('Continue Merge'),
+          });
       if (!ok) return;
     }
     finished.current = true;
@@ -267,9 +280,30 @@ function MergeApp({ init, rpc }: { init: MergeInit; rpc: ScopedRpc }) {
     paste: { label: t('Paste'), icon: 'general/paste', shortcut: 'Ctrl+V', action: () => void paste() },
   });
 
+  // Move focus into the confirmation dialog when opened (safe/cancel button first).
+  useEffect(() => {
+    if (!ask) return;
+    const dialog = askRef.current;
+    if (!dialog) return;
+    const firstBtn = dialog.querySelector<HTMLButtonElement>('button:not(:disabled)');
+    firstBtn?.focus();
+  }, [ask]);
+
+  // Keep latest handlers in refs so DOM event listeners stay bound cleanly without thrashing per keystroke.
+  const latestRef = useRef({ toggleCollapse, toggleSync, clipboardItems, finish, ask, balloon });
+  latestRef.current = { toggleCollapse, toggleSync, clipboardItems, finish, ask, balloon };
+
   // Gutter operations, folded fragments and the editor context menus.
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
+      const target = e.target as Element;
+      if (target.closest('.mg-op') || target.closest('.mg-fold')) {
+        // Prevent CodeMirror from moving caret/selection on gutter or fold button mousedown.
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+    const onClick = (e: MouseEvent) => {
       const target = e.target as Element;
       const op = target.closest('.mg-op') as HTMLElement | null;
       if (op) {
@@ -300,35 +334,49 @@ function MergeApp({ init, rpc }: { init: MergeInit; rpc: ScopedRpc }) {
       // Like IntelliJ, a right click outside the selection moves the caret first.
       const pos = v.posAtCoords({ x: e.clientX, y: e.clientY });
       if (pos !== null && !v.state.selection.ranges.some(r => pos >= r.from && pos <= r.to)) v.dispatch({ selection: { anchor: pos } });
+      const { clipboardItems: getClipboard, toggleCollapse: doCollapse, toggleSync: doSync } = latestRef.current;
       showMenu(
         c.contextMenu(pane, {
-          clipboard: clipboardItems(pane),
+          clipboard: getClipboard(pane),
           compareClipboard: () => rpc.send('compareClipboard', { text: c.selectionText(pane), fileName: init.fileName }),
-          toggleCollapse,
-          toggleSync,
+          toggleCollapse: doCollapse,
+          toggleSync: doSync,
         }),
         anchorAt(e),
       );
     };
     const root = document.querySelector('.mg-panes')!;
     root.addEventListener('mousedown', onDown as EventListener, true);
+    root.addEventListener('click', onClick as EventListener, true);
     root.addEventListener('contextmenu', onContext as EventListener);
     return () => {
       root.removeEventListener('mousedown', onDown as EventListener, true);
+      root.removeEventListener('click', onClick as EventListener, true);
       root.removeEventListener('contextmenu', onContext as EventListener);
     };
-  });
+  }, [c, init.fileName, rpc]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      // The confirmation modal takes every key (Escape = No, Enter = Yes).
-      if (ask) {
+      const { ask: currentAsk, balloon: currentBalloon, finish: doFinish } = latestRef.current;
+      // The confirmation modal traps Tab and cancels on Escape; native button activation handles Enter/Space safely.
+      if (currentAsk) {
         if (e.key === 'Escape') {
           e.preventDefault();
-          ask.answer(false);
-        } else if (e.key === 'Enter') {
-          e.preventDefault();
-          ask.answer(true);
+          currentAsk.answer(false);
+        } else if (e.key === 'Tab' && askRef.current) {
+          const focusable = Array.from(askRef.current.querySelectorAll<HTMLElement>('button:not(:disabled), [tabindex]:not([tabindex="-1"])'));
+          if (focusable.length) {
+            const first = focusable[0];
+            const last = focusable[focusable.length - 1];
+            if (e.shiftKey && document.activeElement === first) {
+              e.preventDefault();
+              last.focus();
+            } else if (!e.shiftKey && document.activeElement === last) {
+              e.preventDefault();
+              first.focus();
+            }
+          }
         }
         return;
       }
@@ -338,15 +386,16 @@ function MergeApp({ init, rpc }: { init: MergeInit; rpc: ScopedRpc }) {
         c.navigate(e.shiftKey ? -1 : 1);
       } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
         e.preventDefault();
-        void finish('RESOLVED');
+        void doFinish('RESOLVED');
       } else if (e.key === 'Escape') {
         e.preventDefault();
-        void finish('CANCEL');
+        if (currentBalloon) setBalloon(false);
+        else void doFinish('CANCEL');
       }
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  });
+  }, [c]);
 
   const ready = !!c.views;
   return (
@@ -359,15 +408,15 @@ function MergeApp({ init, rpc }: { init: MergeInit; rpc: ScopedRpc }) {
         {init.contextLines !== -1 && <ActionButton icon="general/collapseAll" tip={t('Collapse Unchanged Fragments')} toggled={settings.collapseUnchanged} onClick={toggleCollapse} />}
         <Separator />
         <span class="mg-toolbar-label">{t('Apply non-conflicting changes:')}</span>
-        <button class="mg-text-action" disabled={!ready || !c.hasNonConflicting('left')} data-tip={t('Apply Non-Conflicting Changes from the Left Side')} onClick={() => c.applyNonConflicting('left')}>
+        <button type="button" class="mg-text-action" disabled={!ready || !c.hasNonConflicting('left')} data-tip={t('Apply Non-Conflicting Changes from the Left Side')} onClick={() => c.applyNonConflicting('left')}>
           <Icon name="diff/applyNotConflictsLeft" />
           {t('Left')}
         </button>
-        <button class="mg-text-action" disabled={!ready || !c.hasNonConflicting('base')} data-tip={t('Apply All Non-Conflicting Changes')} onClick={() => c.applyNonConflicting('base')}>
+        <button type="button" class="mg-text-action" disabled={!ready || !c.hasNonConflicting('base')} data-tip={t('Apply All Non-Conflicting Changes')} onClick={() => c.applyNonConflicting('base')}>
           <Icon name="diff/applyNotConflicts" />
           {t('All')}
         </button>
-        <button class="mg-text-action" disabled={!ready || !c.hasNonConflicting('right')} data-tip={t('Apply Non-Conflicting Changes from the Right Side')} onClick={() => c.applyNonConflicting('right')}>
+        <button type="button" class="mg-text-action" disabled={!ready || !c.hasNonConflicting('right')} data-tip={t('Apply Non-Conflicting Changes from the Right Side')} onClick={() => c.applyNonConflicting('right')}>
           <Icon name="diff/applyNotConflictsRight" />
           {t('Right')}
         </button>
@@ -375,22 +424,22 @@ function MergeApp({ init, rpc }: { init: MergeInit; rpc: ScopedRpc }) {
         <ActionButton icon="diff/magicResolveToolbar" tip={t('Resolve Simple Conflicts')} disabled={!ready || !c.hasResolvable()} onClick={() => c.resolveSimpleConflicts()} />
         <ActionButton icon="diff/revert@14x14" tip={t('Revert Conflict Resolution')} disabled={!ready || !c.contentModified} onClick={() => void revert()} />
         <Spacer />
-        <span class={`mg-status ${done ? 'done' : ''}`}>
+        <span class={`mg-status ${done ? 'done' : s.conflicts > 0 ? 'has-conflicts' : ''}`} aria-live="polite">
           {done && <Icon name="general/greenCheckmark" />}
           {statusText(s)}
         </span>
         <ActionButton icon="general/settings" tip={t('Settings')} menu={settingsMenu} />
       </Toolbar>
       <div class="mg-titles">
-        <div class="mg-title">
+        <div class="mg-title" data-tip={titlePlainText(init.titles.left)}>
           <Title parts={init.titles.left} />
         </div>
         <div class="mg-title-gap" />
-        <div class="mg-title">
+        <div class="mg-title" data-tip={titlePlainText(init.titles.result)}>
           <Title parts={init.titles.result} />
         </div>
         <div class="mg-title-gap" />
-        <div class="mg-title">
+        <div class="mg-title" data-tip={titlePlainText(init.titles.right)}>
           <Title parts={init.titles.right} />
         </div>
       </div>
@@ -400,11 +449,11 @@ function MergeApp({ init, rpc }: { init: MergeInit; rpc: ScopedRpc }) {
             <Icon name="general/greenCheckmark" />
             <div>
               <div class="mg-balloon-title">{t('All changes have been processed')}</div>
-              <a class="link" onClick={() => void finish('RESOLVED')}>
+              <button type="button" class="link" onClick={() => void finish('RESOLVED')}>
                 {t('Apply Changes')}
-              </a>
+              </button>
             </div>
-            <button class="action-button" data-tip={t('Close')} onClick={() => setBalloon(false)}>
+            <button type="button" class="action-button" data-tip={t('Close')} aria-label={t('Close')} onClick={() => setBalloon(false)}>
               <Icon name="general/closeSmall" />
             </button>
           </div>
@@ -426,7 +475,7 @@ function MergeApp({ init, rpc }: { init: MergeInit; rpc: ScopedRpc }) {
         <Button onClick={() => void finish('RIGHT')}>{t('Accept Right')}</Button>
         <Spacer />
         <Button onClick={() => void finish('CANCEL')}>{init.iterative ? t('Save and Close') : t('Cancel')}</Button>
-        <Button primary onClick={() => void finish('RESOLVED')}>
+        <Button primary shortcut="Ctrl+Enter" onClick={() => void finish('RESOLVED')}>
           {t('Apply Changes')}
         </Button>
       </div>
@@ -437,12 +486,12 @@ function MergeApp({ init, rpc }: { init: MergeInit; rpc: ScopedRpc }) {
             if (e.target === e.currentTarget) ask.answer(false);
           }}
         >
-          <div class="mg-ask" role="dialog" aria-modal="true">
-            <div class="mg-ask-title">
+          <div ref={askRef} class="mg-ask" role="dialog" aria-modal="true" aria-labelledby="mg-ask-title" aria-describedby="mg-ask-message">
+            <div id="mg-ask-title" class="mg-ask-title">
               <Icon name={ask.a.icon === 'question' ? 'general/questionDialog' : 'general/warningDialog'} />
               <span>{ask.a.title}</span>
             </div>
-            <div class="mg-ask-message">{ask.a.message}</div>
+            <div id="mg-ask-message" class="mg-ask-message">{ask.a.message}</div>
             <div class="mg-ask-buttons">
               <Button onClick={() => ask.answer(false)}>{ask.a.no}</Button>
               <Button primary onClick={() => ask.answer(true)}>
@@ -458,23 +507,31 @@ function MergeApp({ init, rpc }: { init: MergeInit; rpc: ScopedRpc }) {
 
 // ---------------------------------------------------------------- boot
 
-/** Boots the window: WASM module + `getInit` in parallel, then the three-pane editor. */
+/** Boots the window: WASM module + `getInit` + host theme in parallel, then the three-pane editor. */
 async function boot(): Promise<void> {
   const root = document.getElementById('app')!;
   if (!inTauriShell) {
     render(<div class="mg-empty">{t('Browser preview: the desktop backend is not connected. Run the Rebased desktop app for full functionality.')}</div>, root);
     return;
   }
+  const appStatePromise = call<AppState>('getState')
+    .then(s => {
+      applyTheme(s.theme);
+      return s;
+    })
+    .catch(() => undefined);
   const sessionId = new URLSearchParams(window.location.search).get('session');
   if (!sessionId) {
+    await appStatePromise;
     render(<div class="mg-empty">{t('Missing URL parameters: {0}', 'session')}</div>, root);
     return;
   }
   const rpc = createScopedRpc(`merge:${sessionId}`);
   try {
-    const [, init] = await Promise.all([initMergeWasm(), rpc.call<MergeInit>('getInit')]);
+    const [, init] = await Promise.all([initMergeWasm(), rpc.call<MergeInit>('getInit'), appStatePromise]);
     render(<MergeApp init={init} rpc={rpc} />, root);
   } catch (e) {
+    await appStatePromise;
     render(<div class="mg-empty">{t('Error')}: {e instanceof Error ? e.message : String(e)}</div>, root);
   }
 }

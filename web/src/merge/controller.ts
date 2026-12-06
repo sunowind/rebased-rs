@@ -73,8 +73,16 @@ export class MergeController {
   views!: Record<Pane, EditorView>;
   private readonly syntax = new Compartment();
   private readonly lang = new Compartment();
-  private syncing = false;
+  private readonly iconUrlDark = (icon: string) => iconUrl(icon, true);
+  private readonly iconUrlLight = (icon: string) => iconUrl(icon, false);
+  private readonly syncIgnore = new Set<Pane>();
+  private syncFrame = 0;
   private frame = 0;
+  private initFrame = 0;
+  private goToFrame = 0;
+  private leftScrollFrame = 0;
+  private destroyed = false;
+  private readonly pathPool: Record<Side, SVGPathElement[]> = { left: [], right: [] };
   private readonly listeners = new Set<() => void>();
   /** Folding groups the user expanded. */
   private expandedGroups = new Set<number>();
@@ -166,19 +174,58 @@ export class MergeController {
       this.views[p].scrollDOM.addEventListener('scroll', () => this.onScroll(p));
     }
     if (!this.resizeObserver) {
-      this.resizeObserver = new ResizeObserver(() => this.schedule());
+      this.resizeObserver = new ResizeObserver(() => {
+        this.schedule();
+        this.scheduleResetLeftScroll();
+      });
       this.resizeObserver.observe(hosts.result.parentElement!.parentElement!);
     }
     if (this.settings.autoApply && !progress) this.applyNonConflicting('base', false);
     this.refresh();
     void this.loadLanguage();
     this.emit();
-    requestAnimationFrame(() => {
-      // The left editor scrolls in a right-to-left container (its gutter is next to the divider): show the text start.
-      const l = this.views.left.scrollDOM;
-      l.scrollLeft = -(l.scrollWidth - l.clientWidth);
+    this.initFrame = requestAnimationFrame(() => {
+      this.initFrame = 0;
+      if (this.destroyed || !this.views) return;
+      this.resetLeftScroll();
       this.goTo(this.firstUnresolved(), false);
     });
+  }
+
+  private resetLeftScroll() {
+    if (!this.views) return;
+    const l = this.views.left.scrollDOM;
+    l.scrollLeft = -(l.scrollWidth - l.clientWidth);
+  }
+
+  private scheduleResetLeftScroll() {
+    if (this.leftScrollFrame) cancelAnimationFrame(this.leftScrollFrame);
+    this.leftScrollFrame = requestAnimationFrame(() => {
+      this.leftScrollFrame = 0;
+      if (!this.destroyed) this.resetLeftScroll();
+    });
+  }
+
+  destroy() {
+    this.destroyed = true;
+    if (this.frame) cancelAnimationFrame(this.frame);
+    if (this.syncFrame) cancelAnimationFrame(this.syncFrame);
+    if (this.initFrame) cancelAnimationFrame(this.initFrame);
+    if (this.goToFrame) cancelAnimationFrame(this.goToFrame);
+    if (this.leftScrollFrame) cancelAnimationFrame(this.leftScrollFrame);
+    this.frame = 0;
+    this.syncFrame = 0;
+    this.initFrame = 0;
+    this.goToFrame = 0;
+    this.leftScrollFrame = 0;
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = undefined;
+    if (this.views) {
+      for (const v of Object.values(this.views)) v.destroy();
+    }
+    this.pathPool.left.length = 0;
+    this.pathPool.right.length = 0;
+    this.listeners.clear();
   }
 
   private async loadLanguage() {
@@ -186,7 +233,9 @@ export class MergeController {
     if (!desc) return;
     try {
       const support = await desc.load();
+      if (this.destroyed || !this.views) return;
       for (const v of Object.values(this.views)) v.dispatch({ effects: this.lang.reconfigure(support) });
+      this.scheduleResetLeftScroll();
     } catch {
       // Plain text.
     }
@@ -496,7 +545,11 @@ export class MergeController {
     const pos = v.state.doc.line(Math.min(v.state.doc.lines, st.start + 1)).from;
     v.dispatch({ selection: { anchor: pos }, effects: EditorView.scrollIntoView(pos, { y: 'center' }) });
     if (focus) v.focus();
-    requestAnimationFrame(() => this.syncFrom('result'));
+    if (this.goToFrame) cancelAnimationFrame(this.goToFrame);
+    this.goToFrame = requestAnimationFrame(() => {
+      this.goToFrame = 0;
+      if (!this.destroyed) this.syncFrom('result');
+    });
   }
 
   private mergeKeymap(pane: Pane) {
@@ -559,7 +612,7 @@ export class MergeController {
       }
     }
     const h = this.settings.highlight;
-    const url = (icon: string) => iconUrl(icon, this.dark);
+    const url = this.dark ? this.iconUrlDark : this.iconUrlLight;
     const folds = this.computeFolds();
     for (const p of ['left', 'result', 'right'] as Pane[]) {
       const v = this.views[p];
@@ -585,11 +638,13 @@ export class MergeController {
     this.settings = { ...this.settings, collapseUnchanged: collapse };
     this.expandedGroups.clear();
     this.refresh();
+    this.scheduleResetLeftScroll();
   }
 
   expandFold(group: number) {
     this.expandedGroups.add(group);
     this.refresh();
+    this.scheduleResetLeftScroll();
   }
 
   /** FoldingModelSupport: unchanged fragments longer than twice the context are collapsed in all three editors. */
@@ -621,7 +676,11 @@ export class MergeController {
   // ---------------------------------------------------------------- scrolling (SyncScrollSupport)
 
   private onScroll(p: Pane) {
-    if (!this.syncing && this.settings.syncScroll) this.syncFrom(p);
+    if (this.syncIgnore.has(p)) {
+      this.syncIgnore.delete(p);
+    } else if (this.settings.syncScroll) {
+      this.syncFrom(p);
+    }
     this.schedule();
   }
 
@@ -657,37 +716,63 @@ export class MergeController {
   syncFrom(master: Pane) {
     if (!this.views) return;
     const m = this.views[master];
-    const mid = m.scrollDOM.scrollTop + m.scrollDOM.clientHeight / 2;
+    const mScroller = m.scrollDOM;
+    const mMax = Math.max(0, mScroller.scrollHeight - mScroller.clientHeight);
+    const atTop = mScroller.scrollTop <= 0;
+    const atBottom = mMax > 0 && mScroller.scrollTop >= mMax - 1;
+    const mid = mScroller.scrollTop + mScroller.clientHeight / 2;
     const block = m.lineBlockAtHeight(mid);
-    const line = m.state.doc.lineAt(block.from).number - 1 + (mid - block.top) / Math.max(1, block.height);
-    this.syncing = true;
+    const startLine = m.state.doc.lineAt(block.from).number - 1;
+    const endLine = m.state.doc.lineAt(block.to).number;
+    const span = Math.max(1, endLine - startLine);
+    const line = startLine + ((mid - block.top) / Math.max(1, block.height)) * span;
     for (const p of ['left', 'result', 'right'] as Pane[]) {
       if (p === master) continue;
       const v = this.views[p];
-      const target = this.mapLine(line, master, p);
-      const n = Math.max(0, Math.min(v.state.doc.lines - 1, Math.floor(target)));
-      const b = v.lineBlockAt(v.state.doc.line(n + 1).from);
-      const y = b.top + (b.height > 30 ? 0 : (target - n) * b.height);
-      v.scrollDOM.scrollTop = y - v.scrollDOM.clientHeight / 2;
+      const scroller = v.scrollDOM;
+      const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+      let nextTop: number;
+      if (atTop) {
+        nextTop = 0;
+      } else if (atBottom) {
+        nextTop = maxTop;
+      } else {
+        const target = this.mapLine(line, master, p);
+        const n = Math.max(0, Math.min(v.state.doc.lines - 1, Math.floor(target)));
+        const b = v.lineBlockAt(v.state.doc.line(n + 1).from);
+        const bStart = v.state.doc.lineAt(b.from).number - 1;
+        const bEnd = v.state.doc.lineAt(b.to).number;
+        const bSpan = Math.max(1, bEnd - bStart);
+        const frac = Math.max(0, Math.min(1, (target - bStart) / bSpan));
+        const y = b.top + frac * b.height;
+        nextTop = Math.max(0, Math.min(maxTop, y - scroller.clientHeight / 2));
+      }
+      if (Math.abs(scroller.scrollTop - nextTop) >= 0.5) {
+        this.syncIgnore.add(p);
+        scroller.scrollTop = nextTop;
+      }
     }
-    requestAnimationFrame(() => (this.syncing = false));
+    if (this.syncFrame) cancelAnimationFrame(this.syncFrame);
+    this.syncFrame = requestAnimationFrame(() => {
+      this.syncFrame = 0;
+      this.syncIgnore.clear();
+    });
   }
 
   // ---------------------------------------------------------------- dividers (DiffDividerDrawUtil)
 
   schedule() {
-    if (this.frame) return;
+    if (this.frame || this.destroyed) return;
     this.frame = requestAnimationFrame(() => {
       this.frame = 0;
-      this.paint();
+      if (!this.destroyed) this.paint();
     });
   }
 
   /** y of the top of 0-based line `n` in pane coordinates (n may be the line count: bottom of the text). */
-  private lineY(p: Pane, n: number): number {
+  private lineY(p: Pane, n: number, offset: number): number {
     const v = this.views[p];
     const doc = v.state.doc;
-    const offset = v.documentTop - this.hosts[p].getBoundingClientRect().top;
     if (n >= doc.lines) return v.lineBlockAt(doc.line(doc.lines).from).bottom + offset;
     return v.lineBlockAt(doc.line(n + 1).from).top + offset;
   }
@@ -695,23 +780,45 @@ export class MergeController {
   private paint() {
     if (!this.views) return;
     const states = this.states;
-    const parts: Record<Side, SVGPathElement[]> = { left: [], right: [] };
+    const offsets: Record<Pane, number> = {
+      left: this.views.left.documentTop - this.hosts.left.getBoundingClientRect().top,
+      result: this.views.result.documentTop - this.hosts.result.getBoundingClientRect().top,
+      right: this.views.right.documentTop - this.hosts.right.getBoundingClientRect().top,
+    };
+    const specs: Record<Side, { cls: string; d: string }[]> = { left: [], right: [] };
     const h = this.hosts.result.clientHeight;
     const visible = (y0: number, y1: number) => y1 >= -20 && y0 <= h + 20;
     for (const c of this.changes) {
       const st = states[c.index];
-      const ry0 = this.lineY('result', st.start);
-      const ry1 = st.end === st.start ? ry0 : this.lineY('result', st.end);
+      const ry0 = this.lineY('result', st.start, offsets.result);
+      const ry1 = st.end === st.start ? ry0 : this.lineY('result', st.end, offsets.result);
       for (const side of ['left', 'right'] as Side[]) {
         if (!isChange(c, side)) continue;
-        const sy0 = this.lineY(side, c[side][0]);
-        const sy1 = c[side][1] === c[side][0] ? sy0 : this.lineY(side, c[side][1]);
+        const sy0 = this.lineY(side, c[side][0], offsets[side]);
+        const sy1 = c[side][1] === c[side][0] ? sy0 : this.lineY(side, c[side][1], offsets[side]);
         if (!visible(Math.min(sy0, ry0), Math.max(sy1, ry1))) continue;
-        parts[side].push(...connector(side, sy0, sy1, ry0, ry1, c.kind, isSideResolved(st, side)));
+        specs[side].push(...connectorSpecs(side, sy0, sy1, ry0, ry1, c.kind, isSideResolved(st, side)));
       }
     }
-    this.dividers[0].replaceChildren(...parts.left);
-    this.dividers[1].replaceChildren(...parts.right);
+    this.syncDividerPaths('left', this.dividers[0], specs.left);
+    this.syncDividerPaths('right', this.dividers[1], specs.right);
+  }
+
+  private syncDividerPaths(side: Side, svg: SVGSVGElement, items: { cls: string; d: string }[]) {
+    const pool = this.pathPool[side];
+    for (let k = 0; k < items.length; k++) {
+      let el = pool[k];
+      if (!el) {
+        el = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        pool.push(el);
+        svg.appendChild(el);
+      }
+      if (el.getAttribute('class') !== items[k].cls) el.setAttribute('class', items[k].cls);
+      if (el.getAttribute('d') !== items[k].d) el.setAttribute('d', items[k].d);
+    }
+    while (pool.length > items.length) {
+      pool.pop()!.remove();
+    }
   }
 }
 
@@ -744,27 +851,32 @@ function buildOperations(doc: Text, items: { line: number; ops: Operation[] }[],
 const W = 30;
 
 /**
- * IntelliJ's curved divider polygon between a side range and the result range: filled while unresolved,
- * a dotted outline once resolved (DiffDividerDrawUtil.ResolvablePainter).
+ * IntelliJ's curved divider polygon between a side range and the result range: filled while unresolved
+ * (with 1px border strokes), a dotted outline once resolved (DiffDividerDrawUtil.ResolvablePainter).
  */
-function connector(side: Side, sy0: number, sy1: number, ry0: number, ry1: number, kind: string, resolved: boolean): SVGPathElement[] {
+function connectorSpecs(side: Side, sy0: number, sy1: number, ry0: number, ry1: number, kind: string, resolved: boolean): { cls: string; d: string }[] {
   // Left divider: side on x=0, result on x=W. Right divider: result on x=0, side on x=W.
   const [x0, y00, y01, x1, y10, y11] = side === 'left' ? [0, sy0, sy1, W, ry0, ry1] : [0, ry0, ry1, W, sy0, sy1];
   const mx = (x0 + x1) / 2;
+  const clampTop = (y: number) => (Math.abs(y) < 0.5 ? 0.5 : y);
+  const topStroke = `M${x0},${clampTop(y00)} C${mx},${clampTop(y00)} ${mx},${clampTop(y10)} ${x1},${clampTop(y10)}`;
   const top = `M${x0},${y00} C${mx},${y00} ${mx},${y10} ${x1},${y10}`;
   const empty = y00 === y01 && y10 === y11;
   const cls = `mg-${kind}${resolved ? ' mg-resolved' : ''}`;
-  const mkPath = (klass: string, d: string): SVGPathElement => {
-    const el = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    el.setAttribute('class', klass);
-    el.setAttribute('d', d);
-    return el;
-  };
-  if (empty) return [mkPath(`mg-conn-line ${cls}`, top)];
+  if (empty) return [{ cls: `mg-conn-line ${cls}`, d: topStroke }];
   const bottom = `M${x1},${y11} C${mx},${y11} ${mx},${y01} ${x0},${y01}`;
-  if (resolved) return [mkPath(`mg-conn-line ${cls}`, top), mkPath(`mg-conn-line ${cls}`, bottom)];
+  if (resolved) {
+    return [
+      { cls: `mg-conn-line ${cls}`, d: topStroke },
+      { cls: `mg-conn-line ${cls}`, d: bottom },
+    ];
+  }
   const d = `${top} L${x1},${y11} C${mx},${y11} ${mx},${y01} ${x0},${y01} Z`;
-  return [mkPath(`mg-conn ${cls}`, d)];
+  return [
+    { cls: `mg-conn ${cls}`, d },
+    { cls: `mg-conn-border mg-${kind}`, d: topStroke },
+    { cls: `mg-conn-border mg-${kind}`, d: bottom },
+  ];
 }
 
 // ---------------------------------------------------------------- status texts (DiffBundle, vendor shared/mergeModel)
@@ -782,7 +894,7 @@ export function unprocessedMessage(s: { changes: number; conflicts: number }): s
   const ch = changes === 0 ? '' : changes === 1 ? t('one change') : t('{0} changes', changes);
   const co = conflicts === 0 ? '' : conflicts === 1 ? t('one conflict') : t('{0} conflicts', conflicts);
   const what = ch && co ? t('{0} and {1}', ch, co) : ch || co;
-  return (changes || conflicts) === 1
+  return changes + conflicts === 1
     ? t('There is {0} left unprocessed.\nSave changes and mark the conflict resolved anyway?', what)
     : t('There are {0} left unprocessed.\nSave changes and mark the conflict resolved anyway?', what);
 }
@@ -792,7 +904,7 @@ export function iterativeUnprocessedMessage(conflicts: number, changes: number):
   const co = conflicts === 0 ? '' : conflicts === 1 ? t('1 unresolved conflict') : t('{0} unresolved conflicts', conflicts);
   const ch = changes === 0 ? '' : changes === 1 ? t('1 unprocessed change') : t('{0} unprocessed changes', changes);
   const what = co && ch ? t('{0} and {1}', co, ch) : co || ch;
-  return (conflicts === 0 ? changes <= 1 : changes === 0)
+  return conflicts + changes === 1
     ? t('{0} still remains. The file will be saved exactly as shown in the Result pane.', what)
     : t('{0} still remain. The file will be saved exactly as shown in the Result pane.', what);
 }

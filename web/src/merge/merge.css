@@ -3,27 +3,29 @@
    theme variables — the diff / merge change colors are the DIFF_* colors of the Darcula / Default
    editor color schemes, everything else uses the base.css variables. */
 
+:root.ij-dark,
 body.ij-dark {
   --mg-editor-bg: #1e1f22;
-  --mg-line-number: #4b5059;
+  --mg-line-number: #7b808c;
   --mg-modified: #385570;
   --mg-modified-inner: #43698d;
   --mg-inserted: #294436;
   --mg-inserted-inner: #447152;
   --mg-deleted: #484a4a;
   --mg-deleted-inner: #656e76;
-  --mg-conflict: #45302b;
-  --mg-conflict-inner: #8f5247;
+  --mg-conflict: #522e2a;
+  --mg-conflict-inner: #8f4339;
   --mg-modified-border: #43698d;
   --mg-inserted-border: #447152;
   --mg-deleted-border: #656e76;
-  --mg-conflict-border: #8f5247;
+  --mg-conflict-border: #a8564b;
   --mg-divider-bg: #2b2d30;
   --mg-fold-bg: #2b2d30;
   --mg-fold-line: #4b5059;
   --mg-balloon-bg: #253627;
   --mg-balloon-border: #375239;
 }
+:root.ij-light,
 body.ij-light {
   --mg-editor-bg: #ffffff;
   --mg-line-number: #aeb3c2;
@@ -61,6 +63,11 @@ body.ij-light {
 }
 .mg-toolbar {
   border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.mg-toolbar::-webkit-scrollbar {
+  display: none;
 }
 .mg-toolbar-label {
   color: var(--fg-secondary);
@@ -88,6 +95,10 @@ body.ij-light {
 .mg-text-action:disabled {
   opacity: 0.45;
 }
+.mg-text-action:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: -1px;
+}
 .mg-status {
   display: inline-flex;
   align-items: center;
@@ -96,6 +107,11 @@ body.ij-light {
   margin-right: 8px;
   white-space: nowrap;
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.mg-status.has-conflicts {
+  color: var(--status-conflict);
+  font-weight: 600;
 }
 .mg-status.done {
   color: var(--fg-success);
@@ -148,11 +164,16 @@ body.ij-light {
 .mg-host .cm-editor {
   height: 100%;
 }
+.mg-host .cm-lineNumbers .cm-gutterElement {
+  color: var(--mg-line-number);
+}
 .mg-divider {
   width: 30px;
   flex: none;
   height: 100%;
-  background: var(--mg-editor-bg);
+  background: var(--mg-divider-bg);
+  border-left: 1px solid var(--border);
+  border-right: 1px solid var(--border);
 }
 
 /* Gutter operations (DiffGutterOperation): icons between the line numbers and the text. */
@@ -170,7 +191,11 @@ body.ij-light {
 .mg-op {
   width: 16px;
   height: 16px;
+  padding: 0;
+  border: none;
   border-radius: 3px;
+  background: transparent;
+  color: inherit;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -178,6 +203,10 @@ body.ij-light {
 }
 .mg-op:hover {
   background: var(--bg-action-hover);
+}
+.mg-op:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: -1px;
 }
 .mg-op img {
   pointer-events: none;
@@ -203,19 +232,22 @@ body.ij-light {
 }
 
 /* Change blocks (DiffDrawUtil.LineHighlighterBuilder). */
-.cm-line.mg-modified { --mg-c: var(--mg-modified); background: var(--mg-modified); }
-.cm-line.mg-inserted { --mg-c: var(--mg-inserted); background: var(--mg-inserted); }
-.cm-line.mg-deleted { --mg-c: var(--mg-deleted); background: var(--mg-deleted); }
-.cm-line.mg-conflict { --mg-c: var(--mg-conflict); background: var(--mg-conflict); }
+.cm-line.mg-modified { --mg-c: var(--mg-modified); --mg-b: var(--mg-modified-border); background: var(--mg-modified); }
+.cm-line.mg-inserted { --mg-c: var(--mg-inserted); --mg-b: var(--mg-inserted-border); background: var(--mg-inserted); }
+.cm-line.mg-deleted { --mg-c: var(--mg-deleted); --mg-b: var(--mg-deleted-border); background: var(--mg-deleted); }
+.cm-line.mg-conflict { --mg-c: var(--mg-conflict); --mg-b: var(--mg-conflict-border); background: var(--mg-conflict); }
+.cm-line.mg-line.mg-first:not(.mg-resolved) { box-shadow: inset 0 1px 0 var(--mg-b); }
+.cm-line.mg-line.mg-last:not(.mg-resolved) { box-shadow: inset 0 -1px 0 var(--mg-b); }
+.cm-line.mg-line.mg-first.mg-last:not(.mg-resolved) { box-shadow: inset 0 1px 0 var(--mg-b), inset 0 -1px 0 var(--mg-b); }
 /* With word highlighting the lines use the "ignored" color: 40% of the diff color over the editor background. */
 .cm-line.mg-ignored.mg-modified { background: color-mix(in srgb, var(--mg-modified) 40%, var(--mg-editor-bg)); }
 .cm-line.mg-ignored.mg-inserted { background: color-mix(in srgb, var(--mg-inserted) 40%, var(--mg-editor-bg)); }
 .cm-line.mg-ignored.mg-deleted { background: color-mix(in srgb, var(--mg-deleted) 40%, var(--mg-editor-bg)); }
 .cm-line.mg-ignored.mg-conflict { background: color-mix(in srgb, var(--mg-conflict) 40%, var(--mg-editor-bg)); }
-.mg-inner-modified { background: var(--mg-modified); }
-.mg-inner-inserted { background: var(--mg-inserted); }
-.mg-inner-deleted { background: var(--mg-deleted); }
-.mg-inner-conflict { background: var(--mg-conflict); }
+.mg-inner-modified { background: var(--mg-modified-inner); }
+.mg-inner-inserted { background: var(--mg-inserted-inner); }
+.mg-inner-deleted { background: var(--mg-deleted-inner); }
+.mg-inner-conflict { background: var(--mg-conflict-inner); }
 /* Resolved: no background, a bold dotted frame at the top and the bottom of the range. */
 .cm-line.mg-resolved,
 .cm-line.mg-sep-top,
@@ -241,7 +273,11 @@ body.ij-light {
 
 /* Collapsed unchanged fragment (FoldingModelSupport / DiffLineSeparatorRenderer). */
 .mg-fold {
+  width: 100%;
   height: 12px;
+  padding: 0;
+  border: none;
+  font: inherit;
   display: flex;
   align-items: center;
   cursor: pointer;
@@ -255,7 +291,11 @@ body.ij-light {
     linear-gradient(45deg, transparent 33%, var(--mg-fold-line) 33% 50%, transparent 50% 83%, var(--mg-fold-line) 83%) 0 0 / 8px 6px repeat-x;
 }
 .mg-fold:hover {
-  filter: brightness(1.2);
+  background: var(--bg-action-hover);
+}
+.mg-fold:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: -2px;
 }
 
 /* Divider connectors (DiffDividerDrawUtil). */
@@ -263,6 +303,11 @@ body.ij-light {
 .mg-conn.mg-inserted { fill: var(--mg-inserted); }
 .mg-conn.mg-deleted { fill: var(--mg-deleted); }
 .mg-conn.mg-conflict { fill: var(--mg-conflict); }
+.mg-conn-border { fill: none; stroke-width: 1; }
+.mg-conn-border.mg-modified { stroke: var(--mg-modified-border); }
+.mg-conn-border.mg-inserted { stroke: var(--mg-inserted-border); }
+.mg-conn-border.mg-deleted { stroke: var(--mg-deleted-border); }
+.mg-conn-border.mg-conflict { stroke: var(--mg-conflict-border); }
 .mg-conn-line { fill: none; stroke-width: 2; }
 .mg-conn-line.mg-resolved { stroke-dasharray: 2 2; }
 .mg-conn-line.mg-modified { stroke: var(--mg-modified); }
@@ -290,6 +335,13 @@ body.ij-light {
   font-weight: 600;
   margin-bottom: 4px;
 }
+.mg-balloon .link {
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
+}
 
 .mg-south {
   display: flex;
@@ -307,15 +359,18 @@ body.ij-light {
 .mg-ask-overlay {
   position: fixed;
   inset: 0;
-  z-index: 100;
+  z-index: var(--z-modal);
   display: flex;
   align-items: center;
   justify-content: center;
   background: rgb(0 0 0 / 25%);
 }
 .mg-ask {
-  min-width: 380px;
-  max-width: 560px;
+  min-width: min(380px, calc(100vw - 32px));
+  max-width: min(560px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  display: flex;
+  flex-direction: column;
   padding: 14px 16px;
   border-radius: 8px;
   background: var(--bg-popup);
@@ -333,6 +388,7 @@ body.ij-light {
   white-space: pre-wrap;
   color: var(--fg);
   margin-bottom: 12px;
+  overflow: auto;
   user-select: text;
 }
 .mg-ask-buttons {

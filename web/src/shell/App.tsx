@@ -163,12 +163,16 @@ export function App() {
   const [consoleHeight, setConsoleHeight] = useState<number>(() => persisted('shell.consoleHeight', 220));
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => persisted('shell.sidebarWidth', 260));
   const [sidebarVisible, setSidebarVisible] = useState<boolean>(() => persisted('shell.sidebarVisible', true));
-  const [sideView, setSideView] = useState<'commit' | 'worktrees'>('commit');
+  const [sideView, setSideView] = useState<'commit' | 'worktrees'>(() => {
+    const saved = persisted<string>('shell.sideView', 'commit');
+    return saved === 'worktrees' ? 'worktrees' : 'commit';
+  });
   const [focusMessageToken, setFocusMessageToken] = useState(0);
   const [modals, setModals] = useState<ModalEntry[]>([]);
   const [branchesAnchor, setBranchesAnchor] = useState<DOMRect | null>(null);
   const [tabs, setTabs] = useState<ShellTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
+  const savedTabIdRef = useRef<string | null>(persisted<string | null>('shell.activeTabId', null));
 
   // Latest values for the handlers (state updates are async; shortcuts / events need the current one).
   const consoleHeightRef = useRef(consoleHeight);
@@ -557,10 +561,25 @@ export function App() {
     setTabs(ts => (ts.every(x => roots.has(x.root)) ? ts : ts.filter(x => roots.has(x.root))));
   }, [repos]);
 
-  // Keep the tab strip pointed at an existing tab.
+  // Persist left sidebar view and active workspace tab across reloads.
+  useEffect(() => {
+    persist('shell.sideView', sideView);
+  }, [sideView]);
+
+  useEffect(() => {
+    if (activeTabId) persist('shell.activeTabId', activeTabId);
+  }, [activeTabId]);
+
+  // Keep the tab strip pointed at an existing tab (restoring the last persisted tab when available).
   useEffect(() => {
     if (!tabs.length) {
       if (activeTabId !== null) setActiveTabId(null);
+      return;
+    }
+    if (savedTabIdRef.current && tabs.some(x => x.id === savedTabIdRef.current)) {
+      const target = savedTabIdRef.current;
+      savedTabIdRef.current = null;
+      if (activeTabId !== target) setActiveTabId(target);
       return;
     }
     if (activeTabId === null || !tabs.some(x => x.id === activeTabId)) setActiveTabId(tabs[tabs.length - 1].id);
