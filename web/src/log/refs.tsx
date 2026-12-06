@@ -63,6 +63,11 @@ export function refLabels(refs: string[], o: RefLabelOptions): RefLabel[] {
 /** Mask of the branch label pill (dvcs/branchLabel); its color comes from --ref-*. */
 export const REF_MASK = () => `url("${iconUrl('dvcs/branchLabel', false)}")`;
 
+/** `<head>` / current branch labels first, so a narrow row clips the tail instead of HEAD. */
+export function sortRefLabels(labels: RefLabel[]): RefLabel[] {
+  return [...labels].sort((a, b) => (a.kinds.includes('head') ? 0 : 1) - (b.kinds.includes('head') ? 0 : 1));
+}
+
 export function RefIcon({ kinds }: { kinds: RefKind[] }) {
   if (kinds.length > 1) {
     const color = (k: RefKind) => `var(--ref-${k})`;
@@ -73,10 +78,12 @@ export function RefIcon({ kinds }: { kinds: RefKind[] }) {
 
 export function RefLabels({ labels, left }: { labels: RefLabel[]; left?: boolean }) {
   if (!labels.length) return null;
+  const sorted = sortRefLabels(labels);
   return (
     <span class={`refs ${left ? 'left' : ''}`}>
-      {labels.map(l => (
-        <span class="ref-label" data-tip={l.tip} key={l.tip}>
+      {sorted.map(l => (
+        // The ref type is part of the key: a branch and a tag of the same name are distinct labels.
+        <span class="ref-label" data-tip={l.tip} key={`${l.kinds.join('+')}:${l.tip}`}>
           <RefIcon kinds={l.kinds} />
           {l.text && <span>{l.text}</span>}
         </span>

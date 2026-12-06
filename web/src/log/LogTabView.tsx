@@ -15,7 +15,7 @@ import { DiffPreview, RightPanel } from './changes';
 import { FilterBar } from './filterBar';
 import { updateGraphTheme } from './graph';
 import { REF_MASK } from './refs';
-import { createLogStore, LogStoreContext, useLogStore } from './store';
+import { createLogStore, LogStoreContext, useLogStoreSlice } from './store';
 import { focusLogTable, LogTable } from './table';
 import './log.css';
 
@@ -32,7 +32,7 @@ export interface LogTabViewProps {
 
 /** "Go To Hash/Branch/Tag" popup (Ctrl+F). */
 function GoTo({ onClose }: { onClose: () => void }) {
-  const s = useLogStore();
+  const s = useLogStoreSlice(['refs']);
   const [value, setValue] = useState('');
   const [error, setError] = useState(false);
   const input = useRef<HTMLInputElement>(null);
@@ -45,14 +45,19 @@ function GoTo({ onClose }: { onClose: () => void }) {
     if (i >= 0) {
       await s.selectIndex(i);
       onClose();
+      focusLogTable(s);
       return;
     }
     const r = await s.findCommit(q);
     if (r) {
       await s.selectIndex(r.index, { hash: r.hash });
       onClose();
+      focusLogTable(s);
     } else setError(true);
   };
+  // The datalist only renders the refs matching the typed text (capped), not every ref of a huge repository.
+  const query = value.trim().toLowerCase();
+  const matches = (query ? s.refs.filter(r => r.name.toLowerCase().includes(query) || r.hash.startsWith(query)) : s.refs).slice(0, 200);
   return (
     <div class="go-to">
       <input
@@ -75,7 +80,7 @@ function GoTo({ onClose }: { onClose: () => void }) {
         onBlur={() => setTimeout(onClose, 150)}
       />
       <datalist id={`go-to-refs-${s.init.tabId}`}>
-        {s.refs.map(r => (
+        {matches.map(r => (
           <option key={r.fullName} value={r.name} />
         ))}
       </datalist>
@@ -97,7 +102,7 @@ function operationText(op: string, branch: string | undefined, repo: string | un
 }
 
 function CompareBanner() {
-  const s = useLogStore();
+  const s = useLogStoreSlice(['refs']);
   const c = s.init.compare;
   if (!c) return null;
   return (
@@ -107,18 +112,18 @@ function CompareBanner() {
         {commitsNotIn(c.ref, c.with)}
       </span>
       <span class="spacer" />
-      <span class="link" onClick={() => s.sendCommand('ideagittool.compareRefs', { root: s.root, ref: c.with, with: c.ref })}>
+      <button type="button" class="link" onClick={() => s.sendCommand('ideagittool.compareRefs', { root: s.root, ref: c.with, with: c.ref })}>
         {t('Swap Branches')}
-      </span>
-      <span class="link" onClick={() => s.sendCommand('ideagittool.compareRefs.files', { root: s.root, ref: c.ref, with: c.with })}>
+      </button>
+      <button type="button" class="link" onClick={() => s.sendCommand('ideagittool.compareRefs.files', { root: s.root, ref: c.ref, with: c.with })}>
         {t('Show Files Diff')}
-      </span>
+      </button>
     </div>
   );
 }
 
 function OperationBanner() {
-  const s = useLogStore();
+  const s = useLogStoreSlice(['refs']);
   if (s.init.mode !== 'log') return null;
   // In a multi-root log every repository with an ongoing operation gets a banner.
   const repos = s.init.multi ? s.repos.filter(r => r.head.operation !== 'none') : s.head.operation !== 'none' ? [{ root: s.root, name: '', head: s.head }] : [];
@@ -136,17 +141,17 @@ function OperationBanner() {
             <span class="spacer" />
             {op !== 'bisect' && (
               <>
-                <span class="link" onClick={() => s.sendCommand('ideagittool.continueOperation', { root: r.root })}>
+                <button type="button" class="link" onClick={() => s.sendCommand('ideagittool.continueOperation', { root: r.root })}>
                   {t('Continue')}
-                </span>
+                </button>
                 {op === 'rebase' && (
-                  <span class="link" onClick={() => s.sendCommand('ideagittool.skipCommit', { root: r.root })}>
+                  <button type="button" class="link" onClick={() => s.sendCommand('ideagittool.skipCommit', { root: r.root })}>
                     {t('Skip')}
-                  </span>
+                  </button>
                 )}
-                <span class="link" onClick={() => s.sendCommand('ideagittool.abortOperation', { root: r.root })}>
+                <button type="button" class="link" onClick={() => s.sendCommand('ideagittool.abortOperation', { root: r.root })}>
                   {t('Abort')}
-                </span>
+                </button>
               </>
             )}
           </div>
@@ -158,35 +163,51 @@ function OperationBanner() {
 
 /** Tab content; needs the LogStoreContext provider above it. */
 function LogTabBody() {
-  const s = useLogStore();
+  const s = useLogStoreSlice(['settings', 'refs']);
   const [goTo, setGoTo] = useState(false);
   const settings = s.settings;
   const history = s.init.mode === 'history';
   const showBranches = settings.showBranches && !history;
+  const tabId = s.init.tabId;
 
   useEffect(() => {
+    /** Text fields and editors own their keys (typing must never be swallowed by the tab). */
+    const isEditable = (target: EventTarget | null) => {
+      const el = target as HTMLElement | null;
+      if (!el) return false;
+      const tag = el.tagName;
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
+    };
     const onKey = (e: KeyboardEvent) => {
-      // Several log tabs can be mounted at once: only the focused tab reacts.
-      const el = document.getElementById(`log-tab-${s.init.tabId}`);
-      if (!el || !el.contains(e.target as Node)) return;
+      // Several log tabs can be mounted at once. The focused tab always reacts; when the focus is elsewhere
+      // (the shell, a toolbar button) the visible tab still handles its shortcuts, unless a modal dialog is
+      // open or another text field has the focus.
+      const el = document.getElementById(`log-tab-${tabId}`);
+      if (!el) return;
+      if (!el.contains(e.target as Node)) {
+        if (document.querySelector('.modal-backdrop') || isEditable(e.target) || el.getClientRects().length === 0) return;
+      }
       const ctrl = e.ctrlKey || e.metaKey;
-      if (ctrl && e.key.toLowerCase() === 'f') {
+      if (ctrl && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         setGoTo(true);
-      } else if (ctrl && e.key.toLowerCase() === 'l') {
+      } else if (ctrl && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'l') {
         e.preventDefault();
-        document.getElementById(`log-tab-${s.init.tabId}`)?.querySelector<HTMLElement>('.text-filter-input')?.focus();
-      } else if (e.altKey && shortcutKey(e) === 'g') {
+        el.querySelector<HTMLElement>('.text-filter-input')?.focus();
+      } else if (ctrl && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'r') {
+        e.preventDefault();
+        s.refresh();
+      } else if (e.altKey && !ctrl && !e.shiftKey && shortcutKey(e) === 'g') {
         e.preventDefault();
         s.newTab();
-      } else if (e.key === 'F5') {
+      } else if (e.key === 'F5' && !ctrl && !e.altKey && !e.shiftKey) {
         e.preventDefault();
         s.refresh();
       }
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, []);
+  }, [tabId]);
 
   const center = (
     <div class="center">
@@ -196,7 +217,7 @@ function LogTabBody() {
       <div style={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
         {goTo && <GoTo onClose={() => setGoTo(false)} />}
         {settings.showDiffPreview && settings.diffPreviewLocation === 'bottom' ? (
-          <Split vertical persistKey="diffBottom" initial={settings.diffPreviewSize} second min={80}>
+          <Split vertical persistKey="diffPreviewSize" initial={settings.diffPreviewSize} second min={80}>
             <LogTable />
             <DiffPreview />
           </Split>
@@ -208,7 +229,7 @@ function LogTabBody() {
   );
 
   const withRight = (
-    <Split persistKey="right" initial={settings.rightWidth} second min={160}>
+    <Split persistKey="rightWidth" initial={settings.rightWidth} second min={160}>
       {center}
       <RightPanel />
     </Split>
@@ -216,7 +237,7 @@ function LogTabBody() {
   // Diff Preview Location: Right puts the preview next to the changes browser.
   const main =
     settings.showDiffPreview && settings.diffPreviewLocation === 'right' ? (
-      <Split persistKey="diffRight" initial={Math.max(320, settings.diffPreviewSize)} second min={200}>
+      <Split persistKey="diffPreviewRightWidth" initial={Math.max(320, settings.diffPreviewSize)} second min={200}>
         {withRight}
         <DiffPreview />
       </Split>
@@ -237,7 +258,7 @@ function LogTabBody() {
         </div>
       )}
       {showBranches ? (
-        <Split persistKey="branches" initial={settings.branchesWidth} min={140}>
+        <Split persistKey="branchesWidth" initial={settings.branchesWidth} min={140}>
           <BranchesPanel onHide={() => s.updateSettings({ showBranches: false })} />
           {main}
         </Split>

@@ -68,6 +68,7 @@
   padding: 0 6px 0 8px;
   flex: none;
   min-width: 0;
+  border-bottom: 1px solid var(--border);
 }
 .filter-bar .filters {
   display: flex;
@@ -81,8 +82,10 @@
   display: flex;
   align-items: center;
   height: 28px;
-  width: 210px;
-  flex: none;
+  /* Shrinks before the filter chips on narrow viewports, but never grows into a wide empty bar. */
+  flex: 1 1 160px;
+  max-width: 220px;
+  min-width: 90px;
   border: 1px solid var(--border-control);
   border-radius: 4px;
   background: var(--bg-input);
@@ -130,11 +133,15 @@
   align-items: center;
   gap: 2px;
   padding: 0 6px;
+  border: none;
+  background: transparent;
+  font: inherit;
   border-radius: 4px;
   white-space: nowrap;
   color: var(--fg-info);
   flex: none;
   max-width: 220px;
+  cursor: pointer;
 }
 .filter-chip:hover {
   background: var(--bg-action-hover);
@@ -150,6 +157,10 @@
 }
 .filter-chip .clear {
   display: inline-flex;
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: inherit;
   border-radius: 3px;
 }
 .filter-chip .clear:hover {
@@ -164,6 +175,37 @@
   flex-direction: column;
   position: relative;
 }
+/* Column headers stay put above the virtualized rows (IntelliJ log table). Sticky inside the scroll container,
+ * so the header shares the content box (scrollbar gutter included) and cannot drift from the row cells. */
+.log-header {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  margin: 0 6px;
+  font-size: 12px;
+  color: var(--fg-secondary);
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+  user-select: none;
+}
+.log-header .cell {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.log-header .cell.root-head {
+  width: 6px;
+  flex: none;
+  margin-right: 4px;
+}
+.log-header .cell.root-head.named {
+  width: 96px;
+}
+.log-header .cell.signature {
+  justify-content: flex-start;
+}
 .log-table {
   flex: 1;
   overflow: auto;
@@ -172,6 +214,7 @@
 }
 .log-row {
   position: absolute;
+  top: 0;
   left: 0;
   right: 0;
   height: 26px;
@@ -180,19 +223,28 @@
   white-space: nowrap;
   border-radius: 4px;
   margin: 0 6px;
+  /* The HEAD commit circle punches its inner hole with the current row background. */
+  --row-bg: var(--bg);
+}
+.log-row.placeholder {
+  background: none;
 }
 .log-row.current-branch {
   background: var(--bg-current-branch);
+  --row-bg: var(--bg-current-branch);
 }
 .log-row:hover {
   background: var(--bg-row-hover);
+  --row-bg: var(--bg-row-hover);
 }
 .log-row.selected {
   background: var(--bg-selection-inactive);
+  --row-bg: var(--bg-selection-inactive);
 }
 .log-table:focus .log-row.selected,
 .log-table:focus-within .log-row.selected {
   background: var(--bg-selection);
+  --row-bg: var(--bg-selection);
 }
 .log-row.dim .subject-text,
 .log-row.dim .cell {
@@ -200,6 +252,14 @@
 }
 .log-row.bold .subject-text {
   font-weight: 600;
+}
+/* Interactive text buttons of the log tab (status links, banners) keep the .link look. */
+button.link {
+  border: none;
+  background: none;
+  padding: 0;
+  font: inherit;
+  text-align: left;
 }
 .cell {
   overflow: hidden;
@@ -223,16 +283,21 @@
 }
 .graph {
   flex: none;
-  overflow: visible;
+  /* Multi-lane graphs stay inside their column instead of overlapping the commit subject. */
+  overflow: hidden;
 }
 .refs {
   display: flex;
   gap: 8px;
-  flex: 0 1 auto;
+  /* References keep their natural width (up to a share of the row) and the subject text gives way first: the
+   * HEAD / current branch pill at the start of the row is never squeezed out, a long ref list is clipped at
+   * its tail instead. */
+  flex: 0 0 auto;
   min-width: 0;
+  max-width: 60%;
   overflow: hidden;
+  justify-content: flex-start;
   margin-left: 8px;
-  justify-content: flex-end;
 }
 .refs.left {
   margin-left: 0;
@@ -246,12 +311,14 @@
   color: var(--fg-info);
   white-space: nowrap;
   min-width: 0;
+  flex: none;
 }
 .ref-label > span {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.ref-icon {
+/* Above base.css `.ref-label .ref-icon` (10px): the ref pill is 14px like the IntelliJ branch label. */
+.refs .ref-label .ref-icon {
   width: 14px;
   height: 14px;
   flex: none;
@@ -276,6 +343,11 @@
 .cell.author {
   color: var(--fg);
 }
+.cell.date,
+.cell.hash,
+.ab-counts {
+  font-variant-numeric: tabular-nums;
+}
 .cell.hash {
   font-family: 'JetBrains Mono', 'SF Mono', Menlo, monospace;
   font-size: 12px;
@@ -287,10 +359,10 @@
 .col-resizer {
   position: absolute;
   top: 0;
-  bottom: 0;
+  height: 100%;
   width: 6px;
   cursor: col-resize;
-  z-index: 2;
+  z-index: 4;
 }
 .col-resizer:hover {
   background: var(--focus);
@@ -313,7 +385,8 @@
   top: 0;
   left: 0;
   right: 0;
-  z-index: 3;
+  /* Above the sticky column header. */
+  z-index: 6;
 }
 @keyframes loadbar {
   from {
@@ -321,6 +394,21 @@
   }
   to {
     background-position: -100% 0;
+  }
+}
+/* Focus rings for the log toolbar / row controls (mouse clicks stay outline-free). */
+.filter-chip:focus-visible,
+.inline-toggle:focus-visible,
+.log-row:focus-visible,
+button.link:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
+  border-radius: 4px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .loading-bar {
+    animation: none;
+    background: var(--accent);
   }
 }
 
@@ -372,6 +460,12 @@
 }
 .details .branch-list {
   word-break: break-word;
+}
+/* References of the Details panel wrap instead of being clipped. */
+.details .refs {
+  flex-wrap: wrap;
+  max-width: 100%;
+  overflow: visible;
 }
 .details .sig {
   display: inline-flex;
@@ -446,6 +540,7 @@
   z-index: 5;
   display: flex;
   gap: 4px;
+  max-width: calc(100% - 24px);
   background: var(--bg-popup);
   border: 1px solid var(--border-popup);
   border-radius: 6px;
@@ -454,6 +549,8 @@
 }
 .go-to .text-field {
   width: 280px;
+  max-width: 100%;
+  min-width: 0;
 }
 
 /* Root color strip of the multi-root log (VcsLogColorManager), with names when "Root Names" is on. Consecutive

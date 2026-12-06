@@ -12,7 +12,7 @@ import { t } from '../lib/l10n';
 import { anchorAt, MenuEntry } from '../lib/menu';
 import { changeAction, changesMenu, layoutMenu } from './menus';
 import { refLabels, RefLabels } from './refs';
-import { useLogStore } from './store';
+import { useLogStoreSlice } from './store';
 import { formatDate } from './table';
 
 const onDate = (ts: number) => formatDate(ts);
@@ -33,7 +33,7 @@ function fileNode(c: Change, flat: boolean): CNode {
 }
 
 function ChangesTree() {
-  const s = useLogStore();
+  const s = useLogStoreSlice(['details', 'settings', 'filters', 'selection', 'rows']);
   const d = s.details;
   const grouped = s.settings.changesGroupByDirectory;
   const [selection, setSelection] = useState<Set<string>>(new Set());
@@ -166,7 +166,7 @@ function ChangesTree() {
         // The diff preview follows the selected file.
         if (lead?.data?.change && s.previewChange !== lead.data.change) {
           s.previewChange = lead.data.change;
-          s.emit();
+          s.emit(['details']);
           if (sel.size === 1) changeAction(s, 'followDiff', [lead.data.change]);
         }
       }}
@@ -201,7 +201,7 @@ function ChangesTree() {
 
 /** Commit details (CommitDetailsPanel): message, hash/author/date, references, containing branches. */
 function Details() {
-  const s = useLogStore();
+  const s = useLogStoreSlice(['details', 'selection']);
   const d = s.details;
   if (!d || !d.details.length) return <div class="details" />;
   const shown = d.details;
@@ -232,7 +232,7 @@ function linkify(store: { openUrl: (url: string) => void }, text: string) {
 }
 
 function CommitInfo({ c, single }: { c: CommitDetails; single: boolean }) {
-  const s = useLogStore();
+  const s = useLogStoreSlice(['settings', 'refs']);
   const [branches, setBranches] = useState<string[] | undefined>();
   const [showAll, setShowAll] = useState(false);
   useEffect(() => {
@@ -305,7 +305,7 @@ function CommitInfo({ c, single }: { c: CommitDetails; single: boolean }) {
  * <DiffViewer /> (web/src/diff). The diff itself comes from `log:<tabId>` / `fileDiff`.
  */
 export function DiffPreview() {
-  const s = useLogStore();
+  const s = useLogStoreSlice(['details']);
   const d = s.details;
   const change = s.previewChange ?? d?.changes[0];
   const revs = change && d ? (d.revs?.[change.root ?? s.root] ?? { left: d.left, right: d.right }) : undefined;
@@ -321,7 +321,7 @@ export function DiffPreview() {
 
 /** Right panel of the log tab: the changed files tree above, optional details below. */
 export function RightPanel() {
-  const s = useLogStore();
+  const s = useLogStoreSlice(['details', 'settings', 'filters']);
   const groupMenu = (): MenuEntry[] => [
     {
       label: t('Group By'),
@@ -354,7 +354,7 @@ export function RightPanel() {
   );
   if (!s.settings.showDetails) return tree;
   return (
-    <Split vertical persistKey="details" initial={s.rpc.persisted('detailsHeight', 240)} second min={60}>
+    <Split vertical persistKey="detailsHeight" initial={s.rpc.persisted('detailsHeight', 240)} second min={60}>
       {tree}
       <Details />
     </Split>

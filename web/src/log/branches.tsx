@@ -11,7 +11,7 @@ import { t } from '../lib/l10n';
 import { anchorAt, MenuEntry, showMenu } from '../lib/menu';
 import { MergedRef, refActions, refRoots, sendBranchAction } from './menus';
 import { compareRefNames, RefIcon } from './refs';
-import { useLogStore } from './store';
+import { useLogStoreSlice } from './store';
 
 type Node = TreeNode<{ ref?: MergedRef; group?: string; remote?: string; root?: string }>;
 
@@ -76,7 +76,7 @@ function expand(refs: MergedRef[]): Ref[] {
 
 /** Branches pane of the Git log (BranchesDashboardTreeComponent). */
 export function BranchesPanel({ onHide }: { onHide: () => void }) {
-  const s = useLogStore();
+  const s = useLogStoreSlice(['refs', 'settings', 'filters']);
   const [search, setSearch] = useState('');
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(s.rpc.persisted<string[]>('branchesExpanded', ['local', 'remote', 'head'])));
   const [selection, setSelection] = useState<Set<string>>(new Set());
