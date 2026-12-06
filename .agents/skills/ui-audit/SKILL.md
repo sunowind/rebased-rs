@@ -40,22 +40,17 @@ Inspect `web/src/**`, `web/*.html`, `src-tauri/tauri.conf.json`, and `src-tauri/
 4. **Motion & native config**: Check transition durations/easings, `prefers-reduced-motion`, `overscroll-behavior`, and multi-window theme/background initialization.
 5. **Security & l10n baseline**: Verify zero `innerHTML`/`dangerouslySetInnerHTML`/`eval`, literal `t('...')` usage, and `node scripts/l10n-check.mjs`.
 
-### Phase 2: Rendered Visual & Layout Inspection
-Prefer a live Tauri dev window via `tauri-pilot` (`.agents/skills/tauri-pilot/SKILL.md`) when available; otherwise serve the built frontend (`pnpm --dir web build && pnpm --dir web exec vite preview --port 4173`) and inspect via `playwright-cli` (`--browser=webkit` preferred to match macOS `WKWebView`, fallback `chromium`).
-- **Zero-setup sandbox (no host, no injection)**: the app ships a built-in `?mock=1` mode (`web/src/dev/mockTauri.ts`) that installs a full `window.__TAURI_INTERNALS__` stub — repositories, commit sidebar, ~64-commit log with graph lanes / ref pills / GPG badges, details panel, worktrees, file diffs — so every window renders populated data in a plain browser:
-  - `http://localhost:4173/?mock=1` — main workbench (light/dark follow the system).
-  - `http://localhost:4173/?mock=1&theme=dark` (or `&theme=light`) — force the theme for a side-by-side pass.
-  - `http://localhost:4173/?mock=1&stress=1` — very long branch names, deep paths, long commit subjects (worst-case density).
-  - `http://localhost:4173/diff.html?mock=1` — standalone multi-hunk diff viewer; add `&mode=blame` for the blame window.
-  - `http://localhost:4173/merge.html?mock=1` — live 3-pane 3-way merge with auto-resolvable and conflicting chunks.
-  - The same URLs work under `tauri dev` (`tauri://localhost/?mock=1`) but are unused there: the real runtime wins and the mock never installs.
-- Test **both `1280x800` (default) and `1024x680` (minimum)** across **Light and Dark** themes.
-- Run DOM geometry checks via `eval`:
-  - Horizontal overflow (`scrollWidth > clientWidth`) on `documentElement` and key containers.
-  - Truncated/crushed buttons (`width < 24` or clipped text) and clipped popups/menus.
-  - Computed contrast sanity checks on primary/secondary text and ref pills.
-  - Zero uncaught `pageerror` or unexpected `console.error`.
-- Capture screenshots into a temporary directory and inspect them visually for alignment, hierarchy, spacing rhythm, icon crispness, and visual noise. Close all sessions (`close-all`) and clean up temp artifacts when done.
+### Phase 2: Rendered Visual & Layout Inspection (`tauri-pilot`, Default)
+Inspect a live Tauri dev window via `tauri-pilot` (`.agents/skills/tauri-pilot/SKILL.md`) by default:
+- Run `tauri-pilot ping` and `tauri-pilot windows` to verify connectivity and inspect open windows (`main`, `diff-*`, `merge-*`; target secondary windows via `--window <label>`).
+- If no running Tauri dev instance is available, do **not** spin up Chromium/Playwright—report in Phase 4 `Verification Scope` that live `tauri-pilot` inspection was skipped (or ask the user to start `pnpm tauri dev`).
+- Where possible, inspect **both `1280x800` (default) and `1024x680` (minimum)** across **Light and Dark** themes.
+- Run interactive & DOM geometry checks:
+  - `tauri-pilot snapshot -i` for interactive controls, roles, and labels.
+  - `tauri-pilot eval -` for horizontal overflow (`scrollWidth > clientWidth` on `documentElement` and key containers), crushed/truncated buttons (`width < 24` or clipped text), clipped popups/menus, and computed contrast sanity checks on primary/secondary text and ref pills.
+  - `tauri-pilot logs --level error` to confirm zero uncaught runtime/console errors.
+- Capture screenshots with `tauri-pilot screenshot /tmp/ui-audit-*.png`, inspect them visually for alignment, hierarchy, spacing rhythm, icon crispness, and visual noise, and clean up temp files when done.
+- Note: the frontend also includes `?mock=1` (`web/src/dev/mockTauri.ts`, e.g. `?mock=1&stress=1` for worst-case long branch/path/subject stress) when populated stress data is needed without a real repo.
 
 ### Phase 3: Worst-Case & Interaction Stress Evaluation
 Evaluate (via mock data or code trace) how the UI holds up under stress:

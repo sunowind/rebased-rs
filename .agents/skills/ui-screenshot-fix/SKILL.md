@@ -43,7 +43,7 @@ Choose the verification tier based on what changed:
    pnpm --dir web typecheck
    ```
 2. If the user is running `pnpm tauri dev`, Vite HMR applies immediately — tell the user explicitly: **「仅改动前端，HMR 已热更新生效，可直接看当前窗口验证」**.
-3. If `tauri-pilot` is connected to the running dev window, run a quick DOM overflow check (`eval` checking `scrollWidth <= clientWidth` on touched containers) or capture a `screenshot` to self-verify before replying.
+3. **Default live verification via `tauri-pilot`** (`.agents/skills/tauri-pilot/SKILL.md`): run `tauri-pilot ping` against the running dev window, verify zero overflow (`tauri-pilot eval -` checking `scrollWidth <= clientWidth` on touched containers), check `tauri-pilot logs --level error`, and capture `tauri-pilot screenshot /tmp/ui-fix.png` to visually self-verify before replying.
 
 ### Tier B — Touched `src-tauri/**` (`capabilities/`, `tauri.conf.json`, `windows.rs`)
 1. Run:

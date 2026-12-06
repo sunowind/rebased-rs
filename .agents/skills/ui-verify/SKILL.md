@@ -1,13 +1,13 @@
 ---
 name: ui-verify
-description: Verify Rebased-rs UI changes across build gates, headless browser snapshots/DOM checks, and macOS WKWebView visual inspection. Use after editing anything in web/src/**, src-tauri/tauri.conf.json, or src-tauri/src/windows.rs, or when the user asks to verify or review UI changes. Do not use for pure Rust backend logic changes with no UI impact.
+description: Verify Rebased-rs UI changes across build gates, desktop UI baseline checks, and macOS WKWebView inspection via tauri-pilot. Use after editing anything in web/src/**, src-tauri/tauri.conf.json, or src-tauri/src/windows.rs, or when the user asks to verify or review UI changes. Do not use for pure Rust backend logic changes with no UI impact.
 license: Apache-2.0
 allowed-tools: Read, Grep, Glob, Bash
 ---
 
 # Rebased-rs UI Verify
 
-Project-specific verification loop combining build gates, DOM/screenshot checks (`playwright-cli`), desktop UI baseline checks, and real macOS window checks (`tauri-pilot` or `screencapture`). For rapid screenshot-driven bugfixes during active iteration, use `ui-screenshot-fix` first and run this skill as the full pre-commit / post-feature gate.
+Project-specific verification loop combining build gates, desktop UI baseline checks, and live macOS `WKWebView` inspection via `tauri-pilot` (`.agents/skills/tauri-pilot/SKILL.md`, with `/usr/sbin/screencapture` as native fallback). For rapid screenshot-driven bugfixes during active iteration, use `ui-screenshot-fix` first and run this skill as the full pre-commit / post-feature gate.
 
 ## 1. Static & Security Gates (Always Run First)
 
@@ -28,18 +28,22 @@ cargo test -p rebased-rs
 
 Security baseline: verify zero `innerHTML`, `outerHTML`, `dangerouslySetInnerHTML`, `document.write`, `eval`, or `new Function` in `web/src/**`, and never hand-edit `web/src/types/generated.ts`.
 
-## 2. Headless DOM & Screenshot Check (`playwright-cli`)
+## 2. Live `WKWebView` DOM & Screenshot Check (`tauri-pilot`, Default)
 
-Read `.agents/skills/playwright-cli/SKILL.md` for CLI syntax (`npx @playwright/cli` if not installed globally). Use `--browser=webkit` (closest to macOS `WKWebView`) or `chrome` against `pnpm --dir web exec vite preview --port 4173`.
+Read `.agents/skills/tauri-pilot/SKILL.md` for CLI syntax. Default to `tauri-pilot` against a running Tauri dev/debug app (`pnpm tauri dev`, or `pnpm --dir web dev` + `cargo run -p rebased-rs`):
 
-Important project facts:
-- Three HTML entries exist: `/` (`index.html`), `/diff.html`, and `/merge.html` (needs `?session=<id>` or mock).
-- Outside Tauri, `web/src/lib/rpc.ts` checks `'__TAURI_INTERNALS__' in window`; without a mock, RPC calls reject with `BrowserPreviewError` and render the welcome/fallback shell. Inject a minimal `window.__TAURI_INTERNALS__` stub via `run-code` / `addInitScript` when exercising populated views (`LogTabView`, `CommitSidebar`, modals, `DiffViewer`).
-
-Required checks across **both `1024x680` (minimum window) and `1280x800`**, and **Light + Dark** (`set-color-scheme light` / `dark`):
-1. `snapshot` + DOM geometry check via `eval`: zero horizontal overflow (`document.documentElement.scrollWidth <= document.documentElement.clientWidth`), no clipped popups/menus/dialogs (`BranchesPopup`, `ModalHost`, context menus).
-2. `console` error check: zero uncaught `pageerror` or unexpected `console.error`.
-3. `screenshot`: capture before/after PNGs into a temporary directory and **read the images directly** to inspect alignment, spacing, contrast, and text truncation. Close sessions (`close-all`) when done.
+1. **Connect & enumerate windows**:
+   - Run `tauri-pilot ping` and `tauri-pilot windows` to inspect `main` plus any open `diff-*` / `merge-*` windows (use `--window <label>` to target secondary windows).
+   - If no running Tauri instance is reachable, note that live `tauri-pilot` checks were not run and ask the user to start `pnpm tauri dev` (or fall back to `/usr/sbin/screencapture` only for static visual confirmation if a window is open).
+2. **Interactive & DOM geometry checks**:
+   - `tauri-pilot snapshot -i` to verify interactive elements, roles, and accessible labels.
+   - `tauri-pilot eval - <<'EOF'` to verify zero horizontal overflow (`document.documentElement.scrollWidth <= document.documentElement.clientWidth`), no crushed buttons (`width < 24` when visible), and no clipped popups/menus/dialogs (`BranchesPopup`, `ModalHost`, context menus).
+3. **Runtime error check**:
+   - `tauri-pilot logs --level error` to verify zero uncaught JS/console errors after exercising touched flows.
+4. **Visual screenshot check**:
+   - `tauri-pilot screenshot /tmp/ui-verify-main.png` (and per-window / Light & Dark / narrow `1024x680` vs default `1280x800` when layout changed), then **read the PNG directly** to inspect alignment, spacing, contrast, and text truncation. Clean up temp screenshots when done.
+5. **macOS native chrome & multi-window checks**:
+   - Confirm left ~76px traffic-light clearance in `TopToolbar`, draggable empty `data-tauri-drag-region` titlebar areas, 3-pane `Merge` divider alignment, and `Esc` / `Cmd+Enter` / `Cmd+F` keyboard flows.
 
 ## 3. Desktop UI & Accessibility Baseline
 
@@ -48,11 +52,6 @@ On touched `web/src/**` files, verify Rebased-rs desktop standards (keep high-de
 - **Keyboard & Focus**: Interactive controls use semantic elements (`<button>` / proper ARIA roles), visible `:focus-visible` rings, and working `Esc` / `Cmd+Enter` / arrow navigation without focus traps leaking.
 - **Responsive Clamping & Motion**: No clipped icons/buttons at `1024x680`, splitters stay clamped within viewport bounds, and animations respect `prefers-reduced-motion: reduce`.
 
-## 4. Real macOS `WKWebView` Check
+## 4. Verification Reporting
 
-Browser engines cannot verify macOS native chrome. For changes touching titlebar/toolbar, scrollbars, fonts, system theme sync, or multi-window behavior (`main`, `diff-*`, `merge-*`):
-- Run live dev (`pnpm --dir web dev` + `cargo run -p rebased-rs`) or standalone static (`pnpm --dir web build && cargo run -p rebased-rs --features tauri/custom-protocol`), or open `Rebased.app` via `rebased .`.
-- Inspect via `tauri-pilot` (`.agents/skills/tauri-pilot/SKILL.md`, requires debug-only `tauri-plugin-pilot` + `tauri-pilot-cli`) or ask the user for a screenshot / run `/usr/sbin/screencapture` if screen-recording permission is granted.
-- Confirm: left ~76px traffic-light clearance in `TopToolbar`, draggable empty titlebar regions, 3-pane `Merge` divider alignment, and `Esc` / `Cmd+Enter` / `Cmd+F` keyboard flows.
-
-Report verified checks, exact commands/viewports tested, and any unverified native aspects clearly.
+Report verified static gates, exact `tauri-pilot` commands/windows/themes inspected, and any unverified native or window states clearly (e.g., if `pnpm tauri dev` was not running).
