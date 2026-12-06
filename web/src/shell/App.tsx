@@ -581,8 +581,14 @@ export function App() {
 
   /** `branches` scope top actions: Update Project / Push (Fetch has its own method). */
   const runTopAction = useCallback((action: 'updateProject' | 'push') => {
-    if (!activeRootRef.current) return;
-    send('runTop', { action }, 'branches');
+    const root = activeRootRef.current;
+    if (!root) return;
+    send('runTop', { action, root }, 'branches');
+  }, []);
+
+  const selectRepo = useCallback((root: string) => {
+    setActiveRoot(root);
+    send('setActiveRepo', { root });
   }, []);
 
   const fetchBranches = useCallback(() => {
@@ -740,7 +746,7 @@ export function App() {
         branchesOpen={branchesAnchor !== null}
         branchPillRef={branchPillRef}
         onPickRepo={() => void pickAndOpenRepo()}
-        onSelectRepo={setActiveRoot}
+        onSelectRepo={selectRepo}
         onCloseRepo={closeRepo}
         onToggleBranches={toggleBranches}
         onFetch={fetchBranches}

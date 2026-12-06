@@ -85,7 +85,10 @@ function MergeApp({ init, rpc }: { init: MergeInit; rpc: ScopedRpc }) {
         if (finished.current) return;
         finished.current = true;
         const finish: MergeFinish = { result: 'CANCEL', lines: c.resultLines(), states: c.states, contentModified: c.contentModified };
-        void rpc.call('flushAndClose', finish).catch(() => undefined);
+        void rpc.call('flushAndClose', finish).catch(e => {
+          finished.current = false;
+          console.error('flushAndClose failed', e);
+        });
       }),
     [rpc],
   );
@@ -160,8 +163,11 @@ function MergeApp({ init, rpc }: { init: MergeInit; rpc: ScopedRpc }) {
       if (!ok) return;
     }
     finished.current = true;
-    // The host destroys the window after a successful flush; a rejection keeps the window open.
-    await rpc.call('flushAndClose', payload()).catch(e => console.error('flushAndClose failed', e));
+    // The host destroys the window after a successful flush; on failure unlock so the user can retry or cancel.
+    await rpc.call('flushAndClose', payload()).catch(e => {
+      finished.current = false;
+      console.error('flushAndClose failed', e);
+    });
   };
 
   const compare = (mode: CompareMode) => rpc.send('compare', { mode, result: c.views.result.state.doc.toString() });

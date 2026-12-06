@@ -45,6 +45,12 @@ pub struct RebaseEntry {
 /// [`RebaseEntry`] values: for `reword` the message is the new full message,
 /// for `squash` / `fixup` an optional combined group message, and for the
 /// other actions the message is the commit subject.
+///
+/// A `pick` keeps an explicit message: the web dialog squashes by leaving the
+/// group root a `pick` and storing the combined message on it, so dropping
+/// the message here would lose the user's merge title (the entry is still
+/// written as `pick`, the message is applied with the `exec amend` line of
+/// its group).
 pub fn entries_from_todo_items(items: &[rebased_types::ops::RebaseTodoItem]) -> Vec<RebaseEntry> {
     items
         .iter()
@@ -65,12 +71,41 @@ pub fn entries_from_todo_items(items: &[rebased_types::ops::RebaseTodoItem]) -> 
                 subject,
                 action: item.action,
                 message: match item.action {
-                    // For these actions the message doubles as the subject.
-                    RebaseTodoAction::Pick | RebaseTodoAction::Edit | RebaseTodoAction::Drop => None,
+                    // For these actions the message only doubles as the subject.
+                    RebaseTodoAction::Edit | RebaseTodoAction::Drop => None,
                     _ => message,
                 },
             }
         })
+        .collect()
+}
+
+/// Shortest accepted commit hash (an abbreviated SHA-1).
+const MIN_HASH_LEN: usize = 4;
+/// Longest accepted commit hash (a full SHA-1).
+const MAX_HASH_LEN: usize = 40;
+
+/// Checks that `hash` is a plain abbreviated / full git hash. The hash is
+/// interpolated into a `git-rebase-todo` line, so anything that could split
+/// or extend the line (newlines, spaces, `;`, quotes…) is refused.
+fn validate_hash(hash: &str) -> Result<(), CoreError> {
+    if (MIN_HASH_LEN..=MAX_HASH_LEN).contains(&hash.len())
+        && hash.chars().all(|c| c.is_ascii_hexdigit())
+    {
+        return Ok(());
+    }
+    Err(CoreError::Invalid(format!(
+        "invalid commit hash in the rebase todo: {hash:?}"
+    )))
+}
+
+/// Collapses `\r` / `\n` of a subject to spaces: a subject comes from a
+/// commit message, so it may contain newlines, and a raw newline would end
+/// the todo line and let a crafted message inject commands (`exec …`).
+fn sanitize_subject(subject: &str) -> String {
+    subject
+        .chars()
+        .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
         .collect()
 }
 
@@ -124,10 +159,13 @@ pub fn write_spec(dir: &Path, spec: &EditorSpec) -> Result<PathBuf, CoreError> {
 }
 
 /// POSIX single-quotes `s` for an `exec` line (git runs them with `sh`).
-/// Backslashes become forward slashes first, like the reference.
+/// Only on Windows are backslashes turned into forward slashes (the host
+/// shell there is not a POSIX `sh`); on POSIX paths a literal backslash is a
+/// valid file name character and is kept as is.
 pub fn shell_quote(s: &str) -> String {
-    let normalized = s.replace('\\', "/");
-    format!("'{}'", normalized.replace('\'', "'\\''"))
+    #[cfg(windows)]
+    let s = s.replace('\\', "/");
+    format!("'{}'", s.replace('\'', "'\\''"))
 }
 
 /// Writes one message file for an `exec git commit --amend -F` line.
@@ -160,12 +198,11 @@ pub fn build_todo(mut entries: Vec<RebaseEntry>, msg_dir: &Path) -> Result<Strin
     };
 
     for k in 0..entries.len() {
+        validate_hash(&entries[k].hash)?;
         let action = entries[k].action;
+        let subject = sanitize_subject(&entries[k].subject);
         if action == RebaseTodoAction::Drop {
-            lines.push(format!(
-                "drop {} {}",
-                entries[k].hash, entries[k].subject
-            ));
+            lines.push(format!("drop {} {}", entries[k].hash, subject));
             continue;
         }
         let git_action = match action {
@@ -173,10 +210,7 @@ pub fn build_todo(mut entries: Vec<RebaseEntry>, msg_dir: &Path) -> Result<Strin
             RebaseTodoAction::Squash => "fixup",
             other => todo_action_name(other),
         };
-        lines.push(format!(
-            "{} {} {}",
-            git_action, entries[k].hash, entries[k].subject
-        ));
+        lines.push(format!("{} {} {}", git_action, entries[k].hash, subject));
         // A message applies after the last fixup/squash of the group.
         let next = entries[k + 1..]
             .iter()
@@ -218,6 +252,7 @@ pub fn make_transform_map(
     let mut map = BTreeMap::new();
     let mut n = 0usize;
     for entry in entries {
+        validate_hash(&entry.hash)?;
         if entry.action == RebaseTodoAction::Pick && entry.message.is_none() {
             continue;
         }
@@ -315,10 +350,13 @@ mod tests {
     use super::*;
     use crate::ops::test_support::TempDir;
 
+    /// A todo entry. A short `hash` is repeated up to the 4-char minimum
+    /// (`a` → `aaaa`) so that it passes the hash validation.
     fn entry(hash: &str, action: RebaseTodoAction, message: Option<&str>) -> RebaseEntry {
+        let hash = hash.repeat(4);
         RebaseEntry {
-            hash: hash.into(),
-            subject: format!("{}{}", hash.to_uppercase(), ""),
+            hash: hash.clone(),
+            subject: hash.to_uppercase(),
             action,
             message: message.map(str::to_string),
         }
@@ -343,12 +381,91 @@ mod tests {
         // group (port of the reference ops-engine test).
         assert_eq!(
             &lines[..4],
-            &["pick a A", "pick b B", "fixup c C", "fixup d D"]
+            &[
+                "pick aaaa AAAA",
+                "pick bbbb BBBB",
+                "fixup cccc CCCC",
+                "fixup dddd DDDD"
+            ]
         );
         assert!(lines[4].starts_with("exec git commit --amend"));
         assert!(lines[4].contains("--allow-empty --no-verify -F "));
-        assert_eq!(lines[5], "drop e E");
+        assert_eq!(lines[5], "drop eeee EEEE");
         assert_eq!(lines.len(), 6);
+    }
+
+    #[test]
+    fn pick_with_a_message_applies_it_after_its_squash_group() {
+        // The web dialog squashes by leaving the group root a `pick` and
+        // storing the combined message on it: the message must be applied
+        // once, after the last fixup of the group.
+        let dir = TempDir::new("todo-pick-message");
+        let todo = build_todo(
+            vec![
+                entry("a", RebaseTodoAction::Pick, None),
+                entry("b", RebaseTodoAction::Pick, Some("merged title\n\nbody")),
+                entry("c", RebaseTodoAction::Squash, None),
+            ],
+            dir.path(),
+        )
+        .unwrap();
+        let lines: Vec<&str> = todo.trim().split('\n').collect();
+        assert_eq!(
+            lines[..3],
+            ["pick aaaa AAAA", "pick bbbb BBBB", "fixup cccc CCCC"]
+        );
+        assert_eq!(lines.len(), 4, "{todo:?}");
+        assert!(lines[3].starts_with("exec git commit --amend"));
+        let msg = std::fs::read_to_string(dir.path().join("msg-0.txt")).unwrap();
+        assert_eq!(msg, "merged title\n\nbody");
+    }
+
+    #[test]
+    fn todo_refuses_hashes_with_injected_commands() {
+        let dir = TempDir::new("todo-bad-hash");
+        for bad in [
+            "aaaa\nexec touch /tmp/pwn",
+            "aaaa exec touch /tmp/pwn",
+            "aaaa;exec touch /tmp/pwn",
+            "zzzz",
+            "abc",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "",
+        ] {
+            let mut e = entry("a", RebaseTodoAction::Pick, None);
+            e.hash = bad.to_string();
+            let err = build_todo(vec![e], dir.path()).unwrap_err();
+            assert!(matches!(err, CoreError::Invalid(_)), "{bad:?} → {err:?}");
+        }
+    }
+
+    #[test]
+    fn transform_map_refuses_hashes_with_injected_commands() {
+        let dir = TempDir::new("map-bad-hash");
+        let mut e = entry("aaaa", RebaseTodoAction::Reword, Some("new"));
+        e.hash = "aaaa\nexec touch /tmp/pwn".into();
+        let err = make_transform_map(&[e], dir.path()).unwrap_err();
+        assert!(matches!(err, CoreError::Invalid(_)), "{err:?}");
+    }
+
+    #[test]
+    fn subject_newlines_cannot_inject_todo_commands() {
+        let dir = TempDir::new("todo-subject");
+        let mut e = entry("a", RebaseTodoAction::Pick, None);
+        e.subject = "harmless\nexec touch /tmp/pwn".into();
+        let todo = build_todo(vec![e], dir.path()).unwrap();
+        let lines: Vec<&str> = todo.trim().split('\n').collect();
+        assert_eq!(lines, ["pick aaaa harmless exec touch /tmp/pwn"]);
+        assert!(!lines.iter().any(|l| l.starts_with("exec ")), "{todo:?}");
+    }
+
+    #[test]
+    fn shell_quote_keeps_posix_backslashes() {
+        assert_eq!(shell_quote("it's"), "'it'\\''s'");
+        #[cfg(not(windows))]
+        assert_eq!(shell_quote("/tmp/a\\b"), "'/tmp/a\\b'");
+        #[cfg(windows)]
+        assert_eq!(shell_quote("/tmp/a\\b"), "'/tmp/a/b'");
     }
 
     #[test]
@@ -431,8 +548,18 @@ mod tests {
         ];
         let entries = entries_from_todo_items(&items);
         assert_eq!(entries[0].subject, "first subject");
-        assert_eq!(entries[0].message, None);
+        // A `pick` keeps its explicit message: it is the squash group root's
+        // combined message in the web dialog.
+        assert_eq!(entries[0].message.as_deref(), Some("first subject"));
         assert_eq!(entries[1].subject, "new message");
         assert_eq!(entries[1].message.as_deref(), Some("new message\n\nbody"));
+        // A pick without a message stays message-less.
+        let entries = entries_from_todo_items(&[RebaseTodoItem {
+            action: RebaseTodoAction::Pick,
+            hash: Some("cccc".into()),
+            message: None,
+        }]);
+        assert_eq!(entries[0].message, None);
+        assert_eq!(entries[0].subject, "cccc");
     }
 }

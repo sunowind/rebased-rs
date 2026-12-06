@@ -36,6 +36,21 @@ pub struct StoredShelf {
     deleted: Option<bool>,
 }
 
+/// A shelf id names a file (`<id>.patch`) below the storage directory, so it
+/// must stay a single, plain path component: ASCII alphanumerics, `_` and
+/// `-` only. This refuses `/`, `\`, `..` and every other path-traversal
+/// character before an id reaches [`Shelf::patch_path`].
+fn validate_shelf_id(id: &str) -> Result<(), CoreError> {
+    if !id.is_empty()
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Ok(());
+    }
+    Err(CoreError::Invalid(format!("invalid shelf id: {id:?}")))
+}
+
 /// The shelf storage: `<dir>/{id}.patch` + `shelf.json`.
 pub struct Shelf {
     dir: PathBuf,
@@ -61,13 +76,21 @@ impl Shelf {
         Ok(())
     }
 
-    fn patch_path(&self, id: &str) -> PathBuf {
-        self.dir.join(format!("{id}.patch"))
+    /// `<dir>/<id>.patch`; the id must already be validated (see
+    /// [`validate_shelf_id`]) so that the path stays inside the shelf dir.
+    fn patch_path(&self, id: &str) -> Result<PathBuf, CoreError> {
+        validate_shelf_id(id)?;
+        Ok(self.dir.join(format!("{id}.patch")))
     }
 
-    /// The stored patch text of a shelf (empty when the file is gone).
+    /// The stored patch text of a shelf (empty when the file is gone or the
+    /// id is not a plain shelf id).
     pub fn read_patch(&self, id: &str) -> String {
-        std::fs::read_to_string(self.patch_path(id)).unwrap_or_default()
+        let path = match self.patch_path(id) {
+            Ok(path) => path,
+            Err(_) => return String::new(),
+        };
+        std::fs::read_to_string(path).unwrap_or_default()
     }
 
     /// The shelves, newest first, mapped onto the wire `ShelfInfo` DTOs.
@@ -103,8 +126,9 @@ impl Shelf {
             .collect()
     }
 
-    /// A shelf by id.
+    /// A shelf by id (`None` for an id that is not a plain shelf id).
     pub fn get(&self, id: &str) -> Option<&StoredShelf> {
+        validate_shelf_id(id).ok()?;
         self.items.iter().find(|s| s.id == id)
     }
 
@@ -134,7 +158,7 @@ impl Shelf {
             ));
         }
         let id = new_id("shelf");
-        std::fs::write(self.patch_path(&id), &result.patch)?;
+        std::fs::write(self.patch_path(&id)?, &result.patch)?;
         let item = StoredShelf {
             id: id.clone(),
             root: repo.root().to_string_lossy().into_owned(),
@@ -176,6 +200,7 @@ impl Shelf {
         paths: Option<&[String]>,
         remove_applied: bool,
     ) -> Result<bool, CoreError> {
+        validate_shelf_id(id)?;
         let Some(idx) = self.items.iter().position(|s| s.id == id) else {
             return Err(CoreError::NotFound(format!(
                 "Shelved changeList {id} not found"
@@ -202,7 +227,7 @@ impl Shelf {
                 // Applied files move to a new entry in Recently Deleted,
                 // the rest stays.
                 let applied_id = format!("{id}-a{}", unix_now_secs());
-                std::fs::write(self.patch_path(&applied_id), &patch)?;
+                std::fs::write(self.patch_path(&applied_id)?, &patch)?;
                 let (root, name, date) = {
                     let item = &self.items[idx];
                     (item.root.clone(), item.name.clone(), item.date)
@@ -232,7 +257,7 @@ impl Shelf {
                     })
                     .collect::<Vec<_>>()
                     .join("");
-                std::fs::write(self.patch_path(id), remaining_patch)?;
+                std::fs::write(self.patch_path(id)?, remaining_patch)?;
                 self.items[idx].files = remaining;
             }
         }
@@ -242,6 +267,7 @@ impl Shelf {
 
     /// Renames a shelved changelist.
     pub fn rename(&mut self, id: &str, name: &str) -> Result<(), CoreError> {
+        validate_shelf_id(id)?;
         if let Some(item) = self.items.iter_mut().find(|s| s.id == id) {
             item.name = name.to_string();
             self.save()?;
@@ -253,12 +279,15 @@ impl Shelf {
     /// shelf (or `permanently`) removes it for good.
     pub fn delete(&mut self, ids: &[String], permanently: bool) -> Result<(), CoreError> {
         for id in ids {
+            validate_shelf_id(id)?;
+        }
+        for id in ids {
             let Some(idx) = self.items.iter().position(|s| &s.id == id) else {
                 continue;
             };
             if self.items[idx].deleted == Some(true) || permanently {
                 self.items.remove(idx);
-                let _ = std::fs::remove_file(self.patch_path(id));
+                let _ = std::fs::remove_file(self.patch_path(id)?);
             } else {
                 self.items[idx].deleted = Some(true);
             }
@@ -269,6 +298,7 @@ impl Shelf {
     /// Removes files from a shelved changelist; an emptied shelf goes to
     /// Recently Deleted.
     pub fn delete_files(&mut self, id: &str, paths: &[String]) -> Result<(), CoreError> {
+        validate_shelf_id(id)?;
         let Some(idx) = self.items.iter().position(|s| s.id == id) else {
             return Ok(());
         };
@@ -295,12 +325,15 @@ impl Shelf {
             })
             .collect::<Vec<_>>()
             .join("");
-        std::fs::write(self.patch_path(id), patch)?;
+        std::fs::write(self.patch_path(id)?, patch)?;
         self.save()
     }
 
     /// Restores shelves from Recently Deleted.
     pub fn restore(&mut self, ids: &[String]) -> Result<(), CoreError> {
+        for id in ids {
+            validate_shelf_id(id)?;
+        }
         for id in ids {
             if let Some(item) = self.items.iter_mut().find(|s| s.id == id.as_str()) {
                 item.deleted = None;
@@ -343,7 +376,7 @@ impl Shelf {
     /// Imports a patch file into the shelf as a new shelved changelist.
     pub fn import_patch(&mut self, root: &str, name: &str, patch: &str) -> Result<(), CoreError> {
         let id = new_id("shelf");
-        std::fs::write(self.patch_path(&id), patch)?;
+        std::fs::write(self.patch_path(&id)?, patch)?;
         let mut files: Vec<PatchFile> = Vec::new();
         for (path, section) in split_patch(patch) {
             let status = if section.lines().any(|l| l.starts_with("new file mode")) {
@@ -704,5 +737,83 @@ mod tests {
             out(&exec, dir.path(), &["status", "--porcelain"]).await,
             "M keep.txt"
         );
+    }
+
+    #[test]
+    fn shelf_ids_cannot_escape_the_storage_dir() {
+        let storage = TempDir::new("shelf-ids");
+        let mut shelf = Shelf::new(storage.path().to_path_buf()).unwrap();
+        for bad in [
+            "../escape",
+            "a/b",
+            "..",
+            ".",
+            "",
+            "a\\b",
+            "/etc/passwd",
+            "shelf-1\nexec",
+        ] {
+            assert!(validate_shelf_id(bad).is_err(), "{bad:?} accepted");
+        }
+        // What `new_id("shelf")` produces is accepted.
+        assert!(validate_shelf_id("shelf-1a2b3c_4-5").is_ok());
+
+        // Every public id entry point refuses a traversing id.
+        let escape = "../escape".to_string();
+        assert!(shelf.read_patch(&escape).is_empty());
+        assert!(shelf.patch_for(&escape, None).is_empty());
+        assert!(shelf.get(&escape).is_none());
+        assert!(shelf.root_of(&escape).is_none());
+        assert!(matches!(
+            shelf.rename(&escape, "x").unwrap_err(),
+            CoreError::Invalid(_)
+        ));
+        assert!(matches!(
+            shelf.delete(&[escape.clone()], false).unwrap_err(),
+            CoreError::Invalid(_)
+        ));
+        assert!(matches!(
+            shelf.restore(&["a/b".into()]).unwrap_err(),
+            CoreError::Invalid(_)
+        ));
+        assert!(matches!(
+            shelf.delete_files(&escape, &[]).unwrap_err(),
+            CoreError::Invalid(_)
+        ));
+        // Nothing was written outside the storage dir.
+        assert!(!storage
+            .path()
+            .parent()
+            .unwrap()
+            .join("escape.patch")
+            .exists());
+        let written: Vec<String> = fs::read_dir(storage.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            written.iter().all(|name| !name.ends_with(".patch")),
+            "{written:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn unshelve_rejects_a_traversing_id() {
+        let dir = TempDir::new("shelf-bad-id");
+        let storage = TempDir::new("shelf-bad-id-storage");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+        commit_all(&exec, dir.path(), "init").await;
+        let repo = open_repo(&exec, dir.path());
+        repo.refresh().await.unwrap();
+        let mut shelf = Shelf::new(storage.path().to_path_buf()).unwrap();
+        for bad in ["../escape", "a/b"] {
+            let err = shelf
+                .unshelve(&exec, &repo, bad, None, true)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, CoreError::Invalid(_)), "{bad:?} → {err:?}");
+        }
     }
 }

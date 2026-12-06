@@ -1088,6 +1088,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pick_root_squash_group_keeps_the_edited_message() {
+        // The web dialog squashes by leaving the group root a `pick` and
+        // storing the combined message on it (`Pick` + `Squash` items). The
+        // edited message must reach the final commit unchanged.
+        let (dir, exec) = make_repo("squashmsg", &["a", "b", "c", "d"]).await;
+        let (opts, _editor_dir) = editor_opts("sqmsg");
+        let a = hash_of(&exec, dir.path(), "commit a").await;
+        let b = hash_of(&exec, dir.path(), "commit b").await;
+        let c = hash_of(&exec, dir.path(), "commit c").await;
+        let items = vec![
+            rebased_types::ops::RebaseTodoItem {
+                action: RebaseTodoAction::Pick,
+                hash: Some(b.clone()),
+                message: Some("merged title\n\nmerged body".into()),
+            },
+            rebased_types::ops::RebaseTodoItem {
+                action: RebaseTodoAction::Squash,
+                hash: Some(c.clone()),
+                message: None,
+            },
+            rebased_types::ops::RebaseTodoItem {
+                action: RebaseTodoAction::Pick,
+                hash: Some(hash_of(&exec, dir.path(), "commit d").await),
+                message: None,
+            },
+        ];
+        let entries = crate::ops::rebase_editor::entries_from_todo_items(&items);
+        let r = interactive_rebase(&exec, dir.path(), Some(&a), entries, &opts)
+            .await
+            .unwrap();
+        assert!(r.is_success(), "{}", r.output());
+        assert_eq!(
+            subjects(&exec, dir.path()).await,
+            vec!["commit d", "merged title", "commit a"]
+        );
+        // The whole message (title + body) survived, not just its subject.
+        let body = sh(&exec, dir.path(), &["log", "-1", "--format=%B", "HEAD~1"]).await;
+        assert_eq!(body, "merged title\n\nmerged body");
+        // The squashed content stays.
+        assert!(sh(&exec, dir.path(), &["ls-tree", "--name-only", "HEAD~1"])
+            .await
+            .contains("c.txt"));
+    }
+
+    #[tokio::test]
     async fn reword_and_drop_keep_merge_commits_with_rebase_merges() {
         let (dir, exec) = make_repo("merges", &["a", "b"]).await;
         sh(&exec, dir.path(), &["checkout", "-qb", "side"]).await;

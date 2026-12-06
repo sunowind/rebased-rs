@@ -2,7 +2,7 @@
 //! (Wave 2, P1-C), plus the `WORKTREE` sentinel handling of the standalone
 //! diff window contract (`diff.getDiff`).
 
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use rebased_types::{ChangeStatus, DiffHunk, DiffLine, DiffLineKind, FileDiffResult};
 
@@ -15,6 +15,38 @@ pub const WORKTREE: &str = "WORKTREE";
 
 /// Diffs with more lines than this are refused (`tooLarge`).
 const MAX_LINES: usize = 20000;
+
+/// Resolves a path of the working tree below `root`, refusing every way out
+/// of it: empty paths, absolute paths and `..` components are rejected
+/// outright, and an existing target must canonicalize inside the canonical
+/// root (so a symlink cannot redirect a read outside the repository).
+fn safe_worktree_path(root: &Path, rel_path: &str) -> Result<PathBuf, CoreError> {
+    let rel = Path::new(rel_path);
+    let plain = !rel_path.is_empty()
+        && !rel.is_absolute()
+        && !rel.components().any(|c| {
+            matches!(
+                c,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        });
+    if !plain {
+        return Err(CoreError::Invalid(format!(
+            "invalid work tree path: {rel_path:?}"
+        )));
+    }
+    let full = root.join(rel);
+    if full.exists() {
+        let real_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let real = full.canonicalize()?;
+        if !real.starts_with(&real_root) {
+            return Err(CoreError::Invalid(format!(
+                "path escapes the repository: {rel_path:?}"
+            )));
+        }
+    }
+    Ok(full)
+}
 
 /// Parses unified diff output (one file) into hunks. Returns whether the
 /// diff is binary.
@@ -85,13 +117,20 @@ fn parse_counts(s: &str) -> Option<(i32, i32)> {
 }
 
 /// Number of lines of `rev:path` (0 when missing). `WORKTREE` reads the
-/// file from the working tree.
-async fn line_count(exec: &GitExecutor, root: &Path, rev: &str, path: &str) -> u32 {
+/// file from the working tree (only below `root`).
+async fn line_count(
+    exec: &GitExecutor,
+    root: &Path,
+    rev: &str,
+    path: &str,
+) -> Result<u32, CoreError> {
     if rev == EMPTY_TREE {
-        return 0;
+        return Ok(0);
     }
     let bytes = if rev == WORKTREE {
-        tokio::fs::read(root.join(path)).await.unwrap_or_default()
+        tokio::fs::read(safe_worktree_path(root, path)?)
+            .await
+            .unwrap_or_default()
     } else {
         let spec = format!("{rev}:{path}");
         let out = exec
@@ -112,13 +151,13 @@ async fn line_count(exec: &GitExecutor, root: &Path, rev: &str, path: &str) -> u
         }
     };
     if bytes.is_empty() {
-        return 0;
+        return Ok(0);
     }
     let mut n = bytes.iter().filter(|&&b| b == b'\n').count() as u32;
     if *bytes.last().expect("non-empty") != b'\n' {
         n += 1;
     }
-    n
+    Ok(n)
 }
 
 /// Diff of one file between two revisions for the diff preview of the log.
@@ -139,6 +178,11 @@ pub async fn file_diff(
 ) -> Result<FileDiffResult, CoreError> {
     let left_rev = normalize_rev(left);
     let right_rev = normalize_rev(right);
+    // Only files below the repository root may be diffed / read.
+    safe_worktree_path(root, path)?;
+    if let Some(old) = old_path {
+        safe_worktree_path(root, old)?;
+    }
     // The worktree can only be the right side of a `git diff` invocation.
     let (diff_left, diff_right, mirrored) = if right_rev == WORKTREE {
         (left_rev.clone(), None, false)
@@ -181,12 +225,12 @@ pub async fn file_diff(
     let old_total = if status == Some(ChangeStatus::Added) {
         0
     } else {
-        line_count(exec, root, &left_rev, old_path.unwrap_or(path)).await
+        line_count(exec, root, &left_rev, old_path.unwrap_or(path)).await?
     };
     let new_total = if status == Some(ChangeStatus::Deleted) {
         0
     } else {
-        line_count(exec, root, &right_rev, path).await
+        line_count(exec, root, &right_rev, path).await?
     };
     if total > MAX_LINES {
         return Ok(FileDiffResult {
@@ -246,21 +290,25 @@ fn mirror_hunks(hunks: Vec<DiffHunk>) -> Vec<DiffHunk> {
 
 /// Full text of `path` at `revision`, for the blame window's code pane
 /// (`blame.fileContent`). `WORKTREE` / an empty revision reads the working
-/// tree file; the empty tree is the empty string. A missing object yields
-/// an empty string, like `Repository::show`.
+/// tree file (only below `root`); the empty tree is the empty string. A
+/// missing object yields an empty string, like `Repository::show`.
 pub async fn read_revision_text(
     exec: &GitExecutor,
     root: &Path,
     path: &str,
     revision: Option<&str>,
 ) -> Result<String, CoreError> {
+    let mut worktree_path: Option<PathBuf> = None;
     let rev = revision.unwrap_or("");
-    if rev.is_empty() || rev == REV_EMPTY {
-        let bytes = tokio::fs::read(root.join(path)).await.unwrap_or_default();
-        return Ok(String::from_utf8_lossy(&bytes).into_owned());
+    if rev.is_empty() || rev == REV_EMPTY || rev == WORKTREE {
+        worktree_path = Some(safe_worktree_path(root, path)?);
+    } else {
+        // A revision is read through git, but the path still has to be one
+        // of the repository (no `..`, no absolute path).
+        safe_worktree_path(root, path)?;
     }
-    if rev == WORKTREE {
-        let bytes = tokio::fs::read(root.join(path)).await.unwrap_or_default();
+    if let Some(full) = worktree_path {
+        let bytes = tokio::fs::read(full).await.unwrap_or_default();
         return Ok(String::from_utf8_lossy(&bytes).into_owned());
     }
     if rev == EMPTY_TREE {
@@ -604,6 +652,44 @@ mod tests {
         assert_eq!(
             read_revision_text(&exec, &dir, "missing.txt", Some(&right)).await.unwrap(),
             ""
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn worktree_reads_refuse_paths_outside_the_repository() {
+        let (dir, left, _right) = temp_repo("escape").await;
+        let exec = test_exec();
+        for bad in ["/etc/passwd", "../../escape", "..", "", "a/../../escape"] {
+            let err = read_revision_text(&exec, &dir, bad, Some(WORKTREE))
+                .await
+                .unwrap_err();
+            assert!(matches!(err, CoreError::Invalid(_)), "{bad:?} → {err:?}");
+            let err = read_revision_text(&exec, &dir, bad, None)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, CoreError::Invalid(_)), "{bad:?} → {err:?}");
+            let err = file_diff(&exec, &dir, bad, None, None, &left, WORKTREE, 3)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, CoreError::Invalid(_)), "{bad:?} → {err:?}");
+        }
+        // A symlink inside the repository must not redirect a worktree read
+        // outside of it, either.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("/etc/passwd", dir.join("link.txt")).unwrap();
+            let err = read_revision_text(&exec, &dir, "link.txt", Some(WORKTREE))
+                .await
+                .unwrap_err();
+            assert!(matches!(err, CoreError::Invalid(_)), "{err:?}");
+        }
+        // Normal repository paths still read.
+        assert_eq!(
+            read_revision_text(&exec, &dir, "a.txt", Some(WORKTREE))
+                .await
+                .unwrap(),
+            "one\ntwo\nTHREE\nfour\nfive\nsix\nSEVEN\neight\n"
         );
         let _ = fs::remove_dir_all(&dir);
     }

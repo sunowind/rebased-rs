@@ -695,7 +695,7 @@ export class MergeController {
   private paint() {
     if (!this.views) return;
     const states = this.states;
-    const parts: Record<Side, string[]> = { left: [], right: [] };
+    const parts: Record<Side, SVGPathElement[]> = { left: [], right: [] };
     const h = this.hosts.result.clientHeight;
     const visible = (y0: number, y1: number) => y1 >= -20 && y0 <= h + 20;
     for (const c of this.changes) {
@@ -707,11 +707,11 @@ export class MergeController {
         const sy0 = this.lineY(side, c[side][0]);
         const sy1 = c[side][1] === c[side][0] ? sy0 : this.lineY(side, c[side][1]);
         if (!visible(Math.min(sy0, ry0), Math.max(sy1, ry1))) continue;
-        parts[side].push(connector(side, sy0, sy1, ry0, ry1, c.kind, isSideResolved(st, side)));
+        parts[side].push(...connector(side, sy0, sy1, ry0, ry1, c.kind, isSideResolved(st, side)));
       }
     }
-    this.dividers[0].innerHTML = parts.left.join('');
-    this.dividers[1].innerHTML = parts.right.join('');
+    this.dividers[0].replaceChildren(...parts.left);
+    this.dividers[1].replaceChildren(...parts.right);
   }
 }
 
@@ -747,18 +747,24 @@ const W = 30;
  * IntelliJ's curved divider polygon between a side range and the result range: filled while unresolved,
  * a dotted outline once resolved (DiffDividerDrawUtil.ResolvablePainter).
  */
-function connector(side: Side, sy0: number, sy1: number, ry0: number, ry1: number, kind: string, resolved: boolean): string {
+function connector(side: Side, sy0: number, sy1: number, ry0: number, ry1: number, kind: string, resolved: boolean): SVGPathElement[] {
   // Left divider: side on x=0, result on x=W. Right divider: result on x=0, side on x=W.
   const [x0, y00, y01, x1, y10, y11] = side === 'left' ? [0, sy0, sy1, W, ry0, ry1] : [0, ry0, ry1, W, sy0, sy1];
   const mx = (x0 + x1) / 2;
   const top = `M${x0},${y00} C${mx},${y00} ${mx},${y10} ${x1},${y10}`;
   const empty = y00 === y01 && y10 === y11;
   const cls = `mg-${kind}${resolved ? ' mg-resolved' : ''}`;
-  if (empty) return `<path class="mg-conn-line ${cls}" d="${top}"/>`;
+  const mkPath = (klass: string, d: string): SVGPathElement => {
+    const el = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    el.setAttribute('class', klass);
+    el.setAttribute('d', d);
+    return el;
+  };
+  if (empty) return [mkPath(`mg-conn-line ${cls}`, top)];
   const bottom = `M${x1},${y11} C${mx},${y11} ${mx},${y01} ${x0},${y01}`;
-  if (resolved) return `<path class="mg-conn-line ${cls}" d="${top}"/><path class="mg-conn-line ${cls}" d="${bottom}"/>`;
+  if (resolved) return [mkPath(`mg-conn-line ${cls}`, top), mkPath(`mg-conn-line ${cls}`, bottom)];
   const d = `${top} L${x1},${y11} C${mx},${y11} ${mx},${y01} ${x0},${y01} Z`;
-  return `<path class="mg-conn ${cls}" d="${d}"/>`;
+  return [mkPath(`mg-conn ${cls}`, d)];
 }
 
 // ---------------------------------------------------------------- status texts (DiffBundle, vendor shared/mergeModel)
