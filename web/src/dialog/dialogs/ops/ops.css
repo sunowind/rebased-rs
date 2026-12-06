@@ -1,0 +1,342 @@
+/* Styles for the ops dialogs (push, merge, rebase, interactive rebase, ...), scoped under `.dialog`
+   so they never leak into other views. Fonts and colors use the IntelliJ New UI variables of
+   web/src/lib/base.css. */
+
+/* ComboField (widgets.tsx) */
+.dialog .combo-field {
+  display: flex;
+  align-items: center;
+  height: 28px;
+  border: 1px solid var(--border-control);
+  border-radius: 4px;
+  background: var(--bg-input);
+  flex: 1;
+  min-width: 0;
+}
+.dialog .combo-field:focus-within {
+  border-color: var(--focus);
+  box-shadow: 0 0 0 1px var(--focus);
+}
+.dialog .combo-field.error {
+  border-color: var(--fg-error);
+  box-shadow: 0 0 0 1px var(--fg-error);
+}
+.dialog .combo-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  padding: 0 8px;
+}
+.dialog .combo-arrow {
+  width: 24px;
+  height: 26px;
+  border: none;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+.dialog .combo-arrow:hover {
+  background: var(--bg-action-hover);
+  border-radius: 0 3px 3px 0;
+}
+.dialog .combo-input:focus,
+.dialog .combo-input:focus-visible {
+  outline: none !important;
+}
+
+/* Modify-options link and option chips (widgets.tsx). */
+.dialog .modify-options {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  white-space: nowrap;
+}
+.dialog .chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+.dialog .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 22px;
+  padding: 0 2px 0 8px;
+  border-radius: 4px;
+  background: var(--bg-tag);
+  color: var(--fg);
+  font-family: 'JetBrains Mono', 'SF Mono', Menlo, monospace;
+  font-size: 12px;
+}
+.dialog .chip-close {
+  display: inline-flex;
+  border-radius: 3px;
+}
+.dialog .chip-close:hover {
+  background: var(--bg-action-hover);
+}
+.dialog .field-hint {
+  color: var(--fg-secondary);
+  font-size: 12px;
+}
+.dialog .dialog-header-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+}
+.dialog .dialog-header-line .title {
+  font-weight: 600;
+}
+
+/* Push dialog */
+.dialog .push-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  background: var(--bg-editor);
+  overflow: hidden;
+}
+.dialog .push-left {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  outline: none;
+  padding: 4px 0;
+}
+.dialog .push-right {
+  width: 42%;
+  min-width: 200px;
+  border-left: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.dialog .push-row {
+  height: 24px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-right: 8px;
+  margin: 0 6px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+.dialog .push-row:hover {
+  background: var(--bg-row-hover);
+}
+.dialog .push-row.selected {
+  background: var(--bg-selection-inactive);
+}
+.dialog .push-left:focus .push-row.selected,
+.dialog .push-left:focus-within .push-row.selected {
+  background: var(--bg-selection);
+}
+.dialog .push-row .subject {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dialog .push-row .meta {
+  color: var(--fg-secondary);
+}
+.dialog .push-target {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.dialog .push-target .editable {
+  color: var(--fg-link);
+  cursor: pointer;
+  border-bottom: 1px dashed var(--fg-link);
+}
+.dialog .push-target input {
+  height: 20px;
+  border: 1px solid var(--focus);
+  border-radius: 3px;
+  background: var(--bg-input);
+  color: var(--fg);
+  font: inherit;
+  padding: 0 4px;
+  outline: none;
+  width: 160px;
+}
+.dialog .push-tag {
+  font-size: 11px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--bg-tag);
+  color: var(--fg-link);
+}
+.dialog .details-pane {
+  padding: 8px 10px;
+  border-top: 1px solid var(--border-subtle);
+  overflow: auto;
+  user-select: text;
+  white-space: pre-wrap;
+  max-height: 40%;
+}
+
+/* Interactive rebase */
+.dialog .irebase-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+  border-bottom: 1px solid var(--border-subtle);
+  min-height: 32px;
+}
+.dialog .irebase-table {
+  flex: 1;
+  overflow: auto;
+  outline: none;
+  min-height: 0;
+}
+.dialog .irebase-row {
+  height: 26px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px 0 4px;
+  white-space: nowrap;
+}
+.dialog .irebase-row:hover {
+  background: var(--bg-row-hover);
+}
+.dialog .irebase-row.selected {
+  background: var(--bg-selection-inactive);
+}
+.dialog .irebase-table:focus .irebase-row.selected {
+  background: var(--bg-selection);
+}
+.dialog .irebase-node {
+  width: 26px;
+  height: 26px;
+  position: relative;
+  flex: none;
+}
+.dialog .irebase-node::before {
+  content: '';
+  position: absolute;
+  left: 12px;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--fg-link);
+  opacity: 0.6;
+}
+.dialog .irebase-row:first-child .irebase-node::before {
+  top: 13px;
+}
+.dialog .irebase-row:last-child .irebase-node::before {
+  bottom: 13px;
+}
+.dialog .irebase-node .dot {
+  position: absolute;
+  left: 8px;
+  top: 9px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--fg-link);
+}
+.dialog .irebase-node.squash .dot,
+.dialog .irebase-node.fixup .dot {
+  left: 20px;
+  width: 8px;
+  height: 8px;
+  top: 10px;
+}
+.dialog .irebase-node .action-icon {
+  position: absolute;
+  left: 5px;
+  top: 5px;
+  background: var(--bg-editor);
+  border-radius: 50%;
+}
+.dialog .irebase-row .subject {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dialog .irebase-row.drop .subject {
+  text-decoration: line-through;
+  color: var(--fg-secondary);
+}
+.dialog .irebase-row.reword .subject {
+  font-style: italic;
+}
+.dialog .irebase-action {
+  width: 54px;
+  color: var(--fg-secondary);
+  font-size: 12px;
+}
+.dialog .irebase-row input.reword {
+  flex: 1;
+  height: 22px;
+  border: 1px solid var(--focus);
+  border-radius: 3px;
+  background: var(--bg-input);
+  color: var(--fg);
+  font: inherit;
+  padding: 0 4px;
+  outline: none;
+}
+.dialog .irebase-reword-area {
+  flex: 1;
+  min-height: 60px;
+  resize: none;
+}
+.dialog .toolbar-button-text {
+  height: 26px;
+  border: none;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  border-radius: 4px;
+  padding: 0 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.dialog .toolbar-button-text:hover:not(:disabled) {
+  background: var(--bg-action-hover);
+}
+.dialog .toolbar-button-text:disabled {
+  color: var(--fg-disabled);
+}
+
+/* Reset dialog */
+.dialog .reset-modes {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 12px;
+  align-items: start;
+  margin: 6px 0 2px;
+}
+.dialog .reset-modes .desc {
+  color: var(--fg-secondary);
+  padding-top: 4px;
+}
+
+/* Remotes dialog */
+.dialog .remote-table {
+  flex: 1;
+  min-height: 160px;
+  overflow: auto;
+}
+.dialog .file-list {
+  max-height: 200px;
+  overflow: auto;
+  padding: 4px 0;
+}
