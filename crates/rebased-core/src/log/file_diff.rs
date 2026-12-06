@@ -1,0 +1,610 @@
+//! File diff for the log's diff preview — port of `features/log/fileDiff.ts`
+//! (Wave 2, P1-C), plus the `WORKTREE` sentinel handling of the standalone
+//! diff window contract (`diff.getDiff`).
+
+use std::path::Path;
+
+use rebased_types::{ChangeStatus, DiffHunk, DiffLine, DiffLineKind, FileDiffResult};
+
+use crate::error::CoreError;
+use crate::exec::{ExecOptions, GitExecutor};
+use crate::log::details::{EMPTY_TREE, REV_EMPTY};
+
+/// The working tree as a revision sentinel (`right == "WORKTREE"`).
+pub const WORKTREE: &str = "WORKTREE";
+
+/// Diffs with more lines than this are refused (`tooLarge`).
+const MAX_LINES: usize = 20000;
+
+/// Parses unified diff output (one file) into hunks. Returns whether the
+/// diff is binary.
+pub fn parse_unified_diff(out: &str) -> (bool, Vec<DiffHunk>) {
+    let mut hunks: Vec<DiffHunk> = Vec::new();
+    let mut binary = false;
+    let mut cur: Option<DiffHunk> = None;
+    for line in out.split('\n') {
+        if let Some((os, ol, ns, nl)) = parse_hunk_header(line) {
+            if let Some(done) = cur.take() {
+                hunks.push(done);
+            }
+            cur = Some(DiffHunk {
+                old_start: os,
+                old_lines: ol,
+                new_start: ns,
+                new_lines: nl,
+                lines: Vec::new(),
+            });
+            continue;
+        }
+        let Some(c) = cur.as_mut() else {
+            if line.starts_with("Binary files ") || line == "GIT binary patch" {
+                binary = true;
+            }
+            continue;
+        };
+        // "\ No newline at end of file" and the trailing empty line are skipped.
+        match line.chars().next() {
+            Some(' ') => c.lines.push(DiffLine {
+                t: DiffLineKind::Context,
+                s: line[1..].to_string(),
+            }),
+            Some('-') => c.lines.push(DiffLine {
+                t: DiffLineKind::Removed,
+                s: line[1..].to_string(),
+            }),
+            Some('+') => c.lines.push(DiffLine {
+                t: DiffLineKind::Added,
+                s: line[1..].to_string(),
+            }),
+            _ => {}
+        }
+    }
+    if let Some(done) = cur.take() {
+        hunks.push(done);
+    }
+    (binary, hunks)
+}
+
+/// `@@ -3,7 +5,9 @@ context` → `(old_start, old_lines, new_start, new_lines)`;
+/// omitted counts mean 1.
+fn parse_hunk_header(line: &str) -> Option<(i32, i32, i32, i32)> {
+    let rest = line.strip_prefix("@@ -")?;
+    let plus = rest.find(" +")?;
+    let old = parse_counts(&rest[..plus])?;
+    let after = &rest[plus + 2..];
+    let new = parse_counts(after.split(" @@").next()?)?;
+    Some((old.0, old.1, new.0, new.1))
+}
+
+/// `"3,7"` → `(3, 7)`, `"3"` → `(3, 1)`.
+fn parse_counts(s: &str) -> Option<(i32, i32)> {
+    match s.split_once(',') {
+        Some((start, lines)) => Some((start.parse().ok()?, lines.parse().ok()?)),
+        None => Some((s.parse().ok()?, 1)),
+    }
+}
+
+/// Number of lines of `rev:path` (0 when missing). `WORKTREE` reads the
+/// file from the working tree.
+async fn line_count(exec: &GitExecutor, root: &Path, rev: &str, path: &str) -> u32 {
+    if rev == EMPTY_TREE {
+        return 0;
+    }
+    let bytes = if rev == WORKTREE {
+        tokio::fs::read(root.join(path)).await.unwrap_or_default()
+    } else {
+        let spec = format!("{rev}:{path}");
+        let out = exec
+            .run_with(
+                Some(root),
+                &["cat-file", "-p", &spec],
+                ExecOptions {
+                    quiet: true,
+                    allow_failure: true,
+                    binary: true,
+                    ..Default::default()
+                },
+            )
+            .await;
+        match out {
+            Ok(o) if o.exit_code == 0 => o.stdout,
+            _ => Vec::new(),
+        }
+    };
+    if bytes.is_empty() {
+        return 0;
+    }
+    let mut n = bytes.iter().filter(|&&b| b == b'\n').count() as u32;
+    if *bytes.last().expect("non-empty") != b'\n' {
+        n += 1;
+    }
+    n
+}
+
+/// Diff of one file between two revisions for the diff preview of the log.
+/// `context` is the number of unchanged lines around changes; a large value
+/// shows the whole file. `left` may be empty / `~empty` (empty tree);
+/// either side may be the `WORKTREE` sentinel. `status`, when known, skips
+/// counting the missing side (`A` has no old lines, `D` no new ones).
+#[allow(clippy::too_many_arguments)]
+pub async fn file_diff(
+    exec: &GitExecutor,
+    root: &Path,
+    path: &str,
+    old_path: Option<&str>,
+    status: Option<ChangeStatus>,
+    left: &str,
+    right: &str,
+    context: u32,
+) -> Result<FileDiffResult, CoreError> {
+    let left_rev = normalize_rev(left);
+    let right_rev = normalize_rev(right);
+    // The worktree can only be the right side of a `git diff` invocation.
+    let (diff_left, diff_right, mirrored) = if right_rev == WORKTREE {
+        (left_rev.clone(), None, false)
+    } else if left_rev == WORKTREE {
+        (right_rev.clone(), None, true)
+    } else {
+        (left_rev.clone(), Some(right_rev.clone()), false)
+    };
+    let paths: Vec<String> = match old_path {
+        Some(old) => vec![old.to_string(), path.to_string()],
+        None => vec![path.to_string()],
+    };
+    let mut args: Vec<String> = vec![
+        "diff".into(),
+        "--no-color".into(),
+        "--no-ext-diff".into(),
+        "-M".into(),
+        format!("-U{context}"),
+        diff_left,
+    ];
+    if let Some(r) = diff_right {
+        args.push(r);
+    }
+    args.push("--".into());
+    args.extend(paths);
+    let out = exec
+        .run_with(
+            Some(root),
+            &args.iter().map(String::as_str).collect::<Vec<_>>(),
+            ExecOptions {
+                quiet: true,
+                allow_failure: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+    let (binary, hunks) = parse_unified_diff(&out.stdout_utf8());
+    let hunks = if mirrored { mirror_hunks(hunks) } else { hunks };
+    let total: usize = hunks.iter().map(|h| h.lines.len()).sum();
+    let old_total = if status == Some(ChangeStatus::Added) {
+        0
+    } else {
+        line_count(exec, root, &left_rev, old_path.unwrap_or(path)).await
+    };
+    let new_total = if status == Some(ChangeStatus::Deleted) {
+        0
+    } else {
+        line_count(exec, root, &right_rev, path).await
+    };
+    if total > MAX_LINES {
+        return Ok(FileDiffResult {
+            path: path.to_string(),
+            old_path: old_path.map(String::from),
+            binary,
+            too_large: Some(true),
+            hunks: Vec::new(),
+            old_total,
+            new_total,
+        });
+    }
+    Ok(FileDiffResult {
+        path: path.to_string(),
+        old_path: old_path.map(String::from),
+        binary,
+        too_large: None,
+        hunks,
+        old_total,
+        new_total,
+    })
+}
+
+/// `""` / `~empty` (the wire's `REV_EMPTY`) → the empty tree hash.
+fn normalize_rev(rev: &str) -> String {
+    if rev.is_empty() || rev == REV_EMPTY {
+        EMPTY_TREE.to_string()
+    } else {
+        rev.to_string()
+    }
+}
+
+/// Flips a `worktree vs revision` diff so that the worktree is the old side.
+fn mirror_hunks(hunks: Vec<DiffHunk>) -> Vec<DiffHunk> {
+    hunks
+        .into_iter()
+        .map(|h| DiffHunk {
+            old_start: h.new_start,
+            old_lines: h.new_lines,
+            new_start: h.old_start,
+            new_lines: h.old_lines,
+            lines: h
+                .lines
+                .into_iter()
+                .map(|l| DiffLine {
+                    t: match l.t {
+                        DiffLineKind::Added => DiffLineKind::Removed,
+                        DiffLineKind::Removed => DiffLineKind::Added,
+                        DiffLineKind::Context => DiffLineKind::Context,
+                    },
+                    s: l.s,
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+/// Full text of `path` at `revision`, for the blame window's code pane
+/// (`blame.fileContent`). `WORKTREE` / an empty revision reads the working
+/// tree file; the empty tree is the empty string. A missing object yields
+/// an empty string, like `Repository::show`.
+pub async fn read_revision_text(
+    exec: &GitExecutor,
+    root: &Path,
+    path: &str,
+    revision: Option<&str>,
+) -> Result<String, CoreError> {
+    let rev = revision.unwrap_or("");
+    if rev.is_empty() || rev == REV_EMPTY {
+        let bytes = tokio::fs::read(root.join(path)).await.unwrap_or_default();
+        return Ok(String::from_utf8_lossy(&bytes).into_owned());
+    }
+    if rev == WORKTREE {
+        let bytes = tokio::fs::read(root.join(path)).await.unwrap_or_default();
+        return Ok(String::from_utf8_lossy(&bytes).into_owned());
+    }
+    if rev == EMPTY_TREE {
+        return Ok(String::new());
+    }
+    let spec = format!("{rev}:{path}");
+    let out = exec
+        .run_with(
+            Some(root),
+            &["cat-file", "-p", &spec],
+            ExecOptions {
+                quiet: true,
+                allow_failure: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsString;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use rebased_types::{AppSettings, ThemeMode};
+
+    fn test_exec() -> GitExecutor {
+        GitExecutor::new(
+            AppSettings {
+                git_path: None,
+                theme_mode: ThemeMode::Auto,
+                console_line_limit: crate::exec::DEFAULT_CONSOLE_LINE_LIMIT,
+            },
+            crate::env::ShellEnv {
+                path: OsString::from("/usr/bin:/bin:/usr/local/bin"),
+                ssh_auth_sock: None,
+                gnupg_home: None,
+            },
+        )
+    }
+
+    /// Unique temp dir (pid + nanos + process-local sequence — no extra
+    /// deps; the sequence keeps parallel tests from colliding on the same
+    /// nanosecond).
+    fn temp_dir(tag: &str) -> PathBuf {
+        static TEMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let seq = TEMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!(
+            "rebased-core-filediff-{tag}-{}-{nanos}-{seq}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("spawn git");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    /// Two revisions of `a.txt` with a known unified diff.
+    async fn temp_repo(tag: &str) -> (PathBuf, String, String) {
+        let dir = temp_dir(tag);
+        git(&dir, &["init", "."]);
+        git(&dir, &["config", "user.email", "test@example.com"]);
+        git(&dir, &["config", "user.name", "Test"]);
+        fs::write(dir.join("a.txt"), "one\ntwo\nthree\nfour\nfive\nsix\nseven\n").unwrap();
+        fs::write(dir.join("bin.dat"), [0u8, 159, 146, 150, 1, 2, 3]).unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-m", "base"]);
+        let left = git(&dir, &["rev-parse", "HEAD"]).trim().to_string();
+        fs::write(
+            dir.join("a.txt"),
+            "one\ntwo\nTHREE\nfour\nfive\nsix\nSEVEN\neight\n",
+        )
+        .unwrap();
+        fs::write(dir.join("bin.dat"), [10u8, 20, 30, 40, 255, 254, 253]).unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-m", "edit"]);
+        let right = git(&dir, &["rev-parse", "HEAD"]).trim().to_string();
+        (dir, left, right)
+    }
+
+    #[test]
+    fn parses_hunk_headers_and_line_kinds() {
+        let (binary, hunks) = parse_unified_diff(
+            "@@ -1,3 +1,4 @@\n line1\n-line2\n+line2 new\n+line2b\n@@ -9 +10 @@\n-line9\n",
+        );
+        assert!(!binary);
+        assert_eq!(hunks.len(), 2);
+        assert_eq!((hunks[0].old_start, hunks[0].old_lines), (1, 3));
+        assert_eq!((hunks[0].new_start, hunks[0].new_lines), (1, 4));
+        assert_eq!(hunks[0].lines.len(), 4);
+        assert_eq!(hunks[0].lines[1].t, DiffLineKind::Removed);
+        assert_eq!(hunks[0].lines[1].s, "line2");
+        assert_eq!(hunks[0].lines[2].t, DiffLineKind::Added);
+        // Omitted counts mean one line.
+        assert_eq!((hunks[1].old_start, hunks[1].old_lines), (9, 1));
+        assert_eq!(hunks[1].lines.len(), 1);
+        // "\\ No newline" lines are skipped.
+        let (_, hunks) = parse_unified_diff("@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+b\n");
+        assert_eq!(hunks[0].lines.len(), 2);
+    }
+
+    #[test]
+    fn detects_binary_diffs() {
+        let (binary, hunks) = parse_unified_diff("Binary files a/bin.dat and b/bin.dat differ\n");
+        assert!(binary);
+        assert!(hunks.is_empty());
+        let (binary, _) = parse_unified_diff("GIT binary patch\nliteral 10\n");
+        assert!(binary);
+    }
+
+    #[tokio::test]
+    async fn file_diff_of_a_normal_modification() {
+        let (dir, left, right) = temp_repo("normal").await;
+        let exec = test_exec();
+        let r = file_diff(&exec, &dir, "a.txt", None, None, &left, &right, 3)
+            .await
+            .unwrap();
+        assert!(!r.binary);
+        assert_eq!(r.hunks.len(), 1, "{:?}", r.hunks);
+        // Line 3 changed, line 7 changed and 8 added.
+        let added: Vec<&DiffLine> = r
+            .hunks
+            .iter()
+            .flat_map(|h| h.lines.iter())
+            .filter(|l| l.t == DiffLineKind::Added)
+            .collect();
+        assert!(added.iter().any(|l| l.s == "eight"));
+        assert_eq!(r.old_total, 7);
+        assert_eq!(r.new_total, 8);
+        assert_eq!(r.old_path, None);
+        assert_eq!(r.too_large, None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn file_diff_context_collapses_unchanged_fragments() {
+        let (dir, left, right) = temp_repo("context").await;
+        let exec = test_exec();
+        let collapsed = file_diff(&exec, &dir, "a.txt", None, None, &left, &right, 0)
+            .await
+            .unwrap();
+        let expanded = file_diff(&exec, &dir, "a.txt", None, None, &left, &right, 10000)
+            .await
+            .unwrap();
+        let count = |r: &FileDiffResult| r.hunks.iter().map(|h| h.lines.len()).sum::<usize>();
+        assert!(count(&collapsed) < count(&expanded));
+        // A huge context shows the whole file in one hunk: 7 old + 8 new
+        // lines with the 5 unchanged lines (two before the first change,
+        // three between them) counted once.
+        assert_eq!(count(&expanded), 7 + 8 - 5);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn file_diff_added_deleted_and_root() {
+        let dir = temp_dir("add-del");
+        let exec = test_exec();
+        git(&dir, &["init", "."]);
+        git(&dir, &["config", "user.email", "test@example.com"]);
+        git(&dir, &["config", "user.name", "Test"]);
+        fs::write(dir.join("a.txt"), "x\ny\n").unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-m", "base"]);
+        let base = git(&dir, &["rev-parse", "HEAD"]).trim().to_string();
+        fs::write(dir.join("b.txt"), "new\n").unwrap();
+        git(&dir, &["rm", "a.txt"]);
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-m", "add b, rm a"]);
+        let head = git(&dir, &["rev-parse", "HEAD"]).trim().to_string();
+
+        // Added file: everything is new, old side empty.
+        let r = file_diff(&exec, &dir, "b.txt", None, Some(ChangeStatus::Added), &base, &head, 3)
+            .await
+            .unwrap();
+        assert_eq!(r.old_total, 0);
+        assert_eq!(r.new_total, 1);
+        assert!(r.hunks[0].lines.iter().any(|l| l.t == DiffLineKind::Added));
+
+        // Deleted file: everything is old.
+        let r = file_diff(&exec, &dir, "a.txt", None, Some(ChangeStatus::Deleted), &base, &head, 3)
+            .await
+            .unwrap();
+        assert_eq!(r.old_total, 2);
+        assert_eq!(r.new_total, 0);
+
+        // Root commit against the empty tree (`~empty` / "" left).
+        let r1 = file_diff(&exec, &dir, "a.txt", None, None, REV_EMPTY, &base, 3)
+            .await
+            .unwrap();
+        let r2 = file_diff(&exec, &dir, "a.txt", None, None, "", &base, 3)
+            .await
+            .unwrap();
+        assert_eq!(r1.hunks, r2.hunks);
+        assert_eq!(r1.old_total, 0);
+        assert_eq!(r1.new_total, 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn file_diff_follows_renames() {
+        let dir = temp_dir("rename");
+        let exec = test_exec();
+        git(&dir, &["init", "."]);
+        git(&dir, &["config", "user.email", "test@example.com"]);
+        git(&dir, &["config", "user.name", "Test"]);
+        fs::write(dir.join("old.txt"), "content\n").unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-m", "base"]);
+        let base = git(&dir, &["rev-parse", "HEAD"]).trim().to_string();
+        git(&dir, &["mv", "old.txt", "new.txt"]);
+        fs::write(dir.join("new.txt"), "content\nmore\n").unwrap();
+        git(&dir, &["commit", "-am", "move"]);
+        let head = git(&dir, &["rev-parse", "HEAD"]).trim().to_string();
+        let r = file_diff(
+            &exec,
+            &dir,
+            "new.txt",
+            Some("old.txt"),
+            Some(ChangeStatus::Renamed),
+            &base,
+            &head,
+            3,
+        )
+        .await
+        .unwrap();
+        assert_eq!(r.old_path.as_deref(), Some("old.txt"));
+        assert_eq!(r.path, "new.txt");
+        assert_eq!(r.old_total, 1);
+        assert_eq!(r.new_total, 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn file_diff_against_the_worktree() {
+        let (dir, left, _right) = temp_repo("worktree").await;
+        let exec = test_exec();
+        fs::write(dir.join("a.txt"), "one\nCHANGED IN WORKTREE\nseven\n").unwrap();
+        // right = WORKTREE.
+        let r = file_diff(&exec, &dir, "a.txt", None, None, &left, WORKTREE, 3)
+            .await
+            .unwrap();
+        assert_eq!(r.new_total, 3);
+        assert!(r.hunks.iter().any(|h| h
+            .lines
+            .iter()
+            .any(|l| l.t == DiffLineKind::Added && l.s == "CHANGED IN WORKTREE")));
+        // left = WORKTREE mirrors the diff so the worktree is the old side.
+        let r = file_diff(&exec, &dir, "a.txt", None, None, WORKTREE, &left, 3)
+            .await
+            .unwrap();
+        assert_eq!(r.old_total, 3);
+        assert!(r.hunks.iter().any(|h| h
+            .lines
+            .iter()
+            .any(|l| l.t == DiffLineKind::Removed && l.s == "CHANGED IN WORKTREE")));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn file_diff_of_a_binary_file() {
+        let (dir, left, right) = temp_repo("binary").await;
+        let exec = test_exec();
+        let r = file_diff(&exec, &dir, "bin.dat", None, None, &left, &right, 3)
+            .await
+            .unwrap();
+        assert!(r.binary, "{:?}", r);
+        // No text hunks for a binary file.
+        assert!(r.hunks.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn file_diff_marks_large_diffs_as_too_large() {
+        let dir = temp_dir("large");
+        let exec = test_exec();
+        git(&dir, &["init", "."]);
+        git(&dir, &["config", "user.email", "test@example.com"]);
+        git(&dir, &["config", "user.name", "Test"]);
+        // Independent reference: 30000 modified lines > MAX_LINES (20000).
+        let base_content: String = (0..30000).map(|i| format!("{i}\n")).collect();
+        fs::write(dir.join("big.txt"), &base_content).unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-m", "base"]);
+        let left = git(&dir, &["rev-parse", "HEAD"]).trim().to_string();
+        let new_content: String = (0..30000).map(|i| format!("{i} changed\n")).collect();
+        fs::write(dir.join("big.txt"), &new_content).unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-m", "rewrite"]);
+        let right = git(&dir, &["rev-parse", "HEAD"]).trim().to_string();
+        let r = file_diff(&exec, &dir, "big.txt", None, None, &left, &right, 3)
+            .await
+            .unwrap();
+        assert_eq!(r.too_large, Some(true));
+        assert!(r.hunks.is_empty());
+        assert_eq!(r.old_total, 30000);
+        assert_eq!(r.new_total, 30000);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn read_revision_text_at_revisions_and_worktree() {
+        let (dir, left, right) = temp_repo("readtext").await;
+        let exec = test_exec();
+        assert_eq!(
+            read_revision_text(&exec, &dir, "a.txt", Some(&left)).await.unwrap(),
+            "one\ntwo\nthree\nfour\nfive\nsix\nseven\n"
+        );
+        assert_eq!(
+            read_revision_text(&exec, &dir, "a.txt", Some(&right)).await.unwrap(),
+            "one\ntwo\nTHREE\nfour\nfive\nsix\nSEVEN\neight\n"
+        );
+        // WORKTREE (and an empty revision) read the file from disk.
+        assert_eq!(
+            read_revision_text(&exec, &dir, "a.txt", Some(WORKTREE)).await.unwrap(),
+            "one\ntwo\nTHREE\nfour\nfive\nsix\nSEVEN\neight\n"
+        );
+        assert_eq!(read_revision_text(&exec, &dir, "a.txt", None).await.unwrap(),
+            "one\ntwo\nTHREE\nfour\nfive\nsix\nSEVEN\neight\n");
+        // Empty tree and missing objects are empty; blobs are served raw.
+        assert_eq!(read_revision_text(&exec, &dir, "a.txt", Some(EMPTY_TREE)).await.unwrap(), "");
+        assert_eq!(
+            read_revision_text(&exec, &dir, "missing.txt", Some(&right)).await.unwrap(),
+            ""
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
