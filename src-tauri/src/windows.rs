@@ -1,45 +1,400 @@
-//! Window management: main window / standalone merge window (with the close
-//! handshake) / standalone diff window — Wave 1, P0-C (merge handshake fully
-//! lands in Wave 5, P4-B).
+//! Window management: main window, standalone Diff / Blame windows and
+//! standalone Merge windows with the close handshake
+//! (docs/CONTRACTS.md §6, docs/PLAN.md §2.2 decision D).
 //!
-//! Frozen merge-window close-requested handshake (docs/PLAN.md §2.2 决策 D):
-//! 1. `CloseRequested` -> `api.prevent_close()`
-//! 2. host emits `merge:closeRequested { sessionId }` to that window
-//! 3. frontend invokes `rpc(merge:<sessionId>, 'flushAndClose', MergeFinish)`
-//! 4. host persists progress ("Save and Close") then `window.destroy()`
+//! Merge-window close handshake (four steps):
+//! 1. `CloseRequested` → host calls `api.prevent_close()` (tracked by
+//!    [`MergeWindowRegistry::on_close_requested`]);
+//! 2. host emits `merge:closeRequested { sessionId }` to that window;
+//! 3. the webview invokes `rpc("merge:<winId>", "flushAndClose", MergeFinish)`;
+//! 4. the host persists the progress through
+//!    `ConflictsService::save_file_progress` ("Save and Close"), marks the
+//!    window as being destroyed (`begin_destroy`) and calls
+//!    `WebviewWindow::destroy` — the tracked flag makes the resulting
+//!    `CloseRequested` pass through instead of being prevented again.
 //!
-//! Window labels are frozen (docs/CONTRACTS.md §5.3): the main window is
-//! `"main"`; merge / diff windows are labeled by prefix + instance id so the
-//! RPC router can map `merge:<sessionId>` events onto the right window.
-//!
-//! Settings / theme payloads are `serde_json` values because
-//! `rebased-types` is not a direct dependency of the shell crate; the wire
-//! shapes are frozen by docs/CONTRACTS.md §3/§4 and asserted by the tests.
+//! Window labels are frozen (docs/CONTRACTS.md §5.3): `main`,
+//! `merge-<winId>`, `diff-<windowId>`; the `merge:<winId>` RPC scope keys the
+//! registry, so the URL query `session=<winId>` of `merge.html` and the RPC
+//! scope are the same id.
+
+use std::collections::HashMap;
 
 use serde_json::{json, Value};
-use tauri::WebviewWindow;
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow};
+
+use crate::errors::not_found;
+use crate::rpc::RpcError;
 
 /// Label of the main workbench window (frozen in `tauri.conf.json`).
 pub const MAIN_WINDOW: &str = "main";
-/// Label prefix of standalone merge windows (`merge-<sessionId>`).
-/// Window creation lands in Wave 5 (P4-B); the label grammar is frozen now.
-#[allow(dead_code)]
+/// Label prefix of standalone merge windows (`merge-<winId>`).
 pub const MERGE_WINDOW_PREFIX: &str = "merge-";
 /// Label prefix of standalone diff windows (`diff-<windowId>`).
-#[allow(dead_code)]
 pub const DIFF_WINDOW_PREFIX: &str = "diff-";
 
-/// Label of the merge window hosting `session_id` (docs/CONTRACTS.md §2.3).
-#[allow(dead_code)]
-pub fn merge_window_label(session_id: &str) -> String {
-    format!("{MERGE_WINDOW_PREFIX}{session_id}")
+/// Label of the merge window with instance id `win_id`
+/// (docs/CONTRACTS.md §2.3: scope `merge:<winId>`).
+pub fn merge_window_label(win_id: &str) -> String {
+    format!("{MERGE_WINDOW_PREFIX}{win_id}")
 }
 
 /// Label of the standalone diff window with `window_id`.
-#[allow(dead_code)]
 pub fn diff_window_label(window_id: &str) -> String {
     format!("{DIFF_WINDOW_PREFIX}{window_id}")
 }
+
+/// Close-handshake state of one merge window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MergeWindowState {
+    /// The user asked to close the window; the webview was told to flush.
+    pub close_requested: bool,
+    /// The host is destroying the window; close requests pass through.
+    pub destroying: bool,
+}
+
+impl MergeWindowState {
+    pub fn new() -> MergeWindowState {
+        MergeWindowState::default()
+    }
+
+    /// Handles one `CloseRequested`; returns `true` when the close must be
+    /// prevented (the normal case, docs/CONTRACTS.md §6 step 1).
+    pub fn on_close_requested(&mut self) -> bool {
+        if self.destroying {
+            return false;
+        }
+        self.close_requested = true;
+        true
+    }
+
+    /// `flushAndClose` ran: the next close request is ours and must pass.
+    pub fn begin_destroy(&mut self) {
+        self.destroying = true;
+    }
+}
+
+/// One live merge window (`AppState.merge_windows`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeWindowEntry {
+    /// `ConflictsService` session the window belongs to.
+    pub session_id: String,
+    /// Absolute repository root of the merged file.
+    pub root: String,
+    /// Repository-relative path of the merged file.
+    pub file_path: String,
+    pub state: MergeWindowState,
+}
+
+/// Registry of the merge windows, keyed by the `merge:<winId>` instance id.
+#[derive(Default)]
+pub struct MergeWindowRegistry {
+    entries: HashMap<String, MergeWindowEntry>,
+}
+
+impl MergeWindowRegistry {
+    pub fn new() -> MergeWindowRegistry {
+        MergeWindowRegistry::default()
+    }
+
+    /// Registers (or refreshes) a window; returns `true` when it is new.
+    pub fn insert(
+        &mut self,
+        win_id: &str,
+        session_id: &str,
+        root: &str,
+        file_path: &str,
+    ) -> bool {
+        let state = self
+            .entries
+            .get(win_id)
+            .map(|e| e.state)
+            .unwrap_or_default();
+        let is_new = !self.entries.contains_key(win_id);
+        self.entries.insert(
+            win_id.to_string(),
+            MergeWindowEntry {
+                session_id: session_id.to_string(),
+                root: root.to_string(),
+                file_path: file_path.to_string(),
+                state: MergeWindowState { destroying: false, ..state },
+            },
+        );
+        is_new
+    }
+
+    pub fn get(&self, win_id: &str) -> Option<&MergeWindowEntry> {
+        self.entries.get(win_id)
+    }
+
+    /// Step 1+2 of the handshake: returns `true` when the close must be
+    /// prevented (unknown windows are not prevented — nothing to flush).
+    pub fn on_close_requested(&mut self, win_id: &str) -> bool {
+        match self.entries.get_mut(win_id) {
+            Some(entry) => entry.state.on_close_requested(),
+            None => false,
+        }
+    }
+
+    /// Step 4: mark the window as host-destroyed.
+    pub fn begin_destroy(&mut self, win_id: &str) -> bool {
+        match self.entries.get_mut(win_id) {
+            Some(entry) => {
+                entry.state.begin_destroy();
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn remove(&mut self, win_id: &str) -> Option<MergeWindowEntry> {
+        self.entries.remove(win_id)
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+// ---------------------------------------------------------------- diff / blame
+
+/// Parameters of a standalone diff / blame window (query string of
+/// `diff.html`, see `web/src/diff/main.tsx`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DiffWindowRequest {
+    /// `"diff"` or `"blame"`.
+    pub mode: String,
+    pub repo_root: String,
+    pub path: String,
+    pub old_path: Option<String>,
+    /// Left revision (`HEAD`, `:1`, `WORKTREE`, …).
+    pub before: Option<String>,
+    /// Right revision.
+    pub after: Option<String>,
+    /// Blame revision (omitted = working tree).
+    pub revision: Option<String>,
+    /// Stable window id; derived from the parameters when absent so opening
+    /// the same diff twice focuses the existing window.
+    pub window_id: Option<String>,
+}
+
+impl DiffWindowRequest {
+    pub fn diff(repo_root: &str, path: &str, before: &str, after: &str) -> DiffWindowRequest {
+        DiffWindowRequest {
+            mode: "diff".into(),
+            repo_root: repo_root.to_string(),
+            path: path.to_string(),
+            before: Some(before.to_string()),
+            after: Some(after.to_string()),
+            ..DiffWindowRequest::default()
+        }
+    }
+
+    pub fn blame(repo_root: &str, path: &str, revision: Option<&str>) -> DiffWindowRequest {
+        DiffWindowRequest {
+            mode: "blame".into(),
+            repo_root: repo_root.to_string(),
+            path: path.to_string(),
+            revision: revision.map(str::to_string),
+            ..DiffWindowRequest::default()
+        }
+    }
+
+    /// `?mode=diff&repoRoot=…&path=…&before=…&after=…` (percent-encoded).
+    pub fn query(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        let mut push = |key: &str, value: &str| {
+            parts.push(format!("{key}={}", encode_component(value)));
+        };
+        push("mode", if self.mode.is_empty() { "diff" } else { &self.mode });
+        push("repoRoot", &self.repo_root);
+        push("path", &self.path);
+        if let Some(old_path) = &self.old_path {
+            push("oldPath", old_path);
+        }
+        if let Some(before) = &self.before {
+            push("before", before);
+        }
+        if let Some(after) = &self.after {
+            push("after", after);
+        }
+        if let Some(revision) = &self.revision {
+            push("revision", revision);
+        }
+        parts.join("&")
+    }
+
+    /// Stable window id of this request.
+    pub fn stable_id(&self) -> String {
+        match &self.window_id {
+            Some(id) => id.clone(),
+            None => {
+                let key = format!(
+                    "{}|{}|{}|{}|{}|{}",
+                    self.mode,
+                    self.repo_root,
+                    self.path,
+                    self.before.as_deref().unwrap_or_default(),
+                    self.after.as_deref().unwrap_or_default(),
+                    self.revision.as_deref().unwrap_or_default(),
+                );
+                fnv1a_hex(&key)
+            }
+        }
+    }
+
+    pub fn title(&self) -> String {
+        let name = self
+            .path
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.path);
+        if self.mode == "blame" {
+            format!("Annotate: {name} — Rebased")
+        } else {
+            format!("{name} — Rebased")
+        }
+    }
+}
+
+/// Opens (or focuses) the standalone diff / blame window.
+pub fn open_diff_window(
+    app: &AppHandle,
+    request: &DiffWindowRequest,
+) -> Result<String, RpcError> {
+    let window_id = request.stable_id();
+    let label = diff_window_label(&window_id);
+    if let Some(existing) = app.get_webview_window(&label) {
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(label);
+    }
+    let url = format!("diff.html?{}", request.query());
+    let window = tauri::WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
+        .title(request.title())
+        .inner_size(940.0, 720.0)
+        .min_inner_size(600.0, 400.0)
+        .build()
+        .map_err(|e| {
+            RpcError::new(
+                "window.failed",
+                format!("cannot open the diff window: {e}"),
+            )
+        })?;
+    let _ = window.set_focus();
+    Ok(label)
+}
+
+// ---------------------------------------------------------------- merge
+
+/// Instance id of the merge window of `(session, path)`: label-safe
+/// (alphanumeric / `-` / `_` only).
+pub fn merge_window_id(session_id: &str, file_path: &str) -> String {
+    let mut base: String = session_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if base.len() > 48 {
+        base.truncate(48);
+    }
+    format!("{base}-{}", &fnv1a_hex(file_path)[..8])
+}
+
+/// Opens (or focuses) the standalone merge window of one conflicted file.
+/// The `ConflictsService` session and the file path are recorded in the
+/// registry so `merge:<winId>` can resolve `getInit` / `flushAndClose`.
+pub fn open_merge_window(
+    app: &AppHandle,
+    state: &crate::AppState,
+    conflicts_session_id: &str,
+    root: &str,
+    file_path: &str,
+) -> Result<String, RpcError> {
+    let win_id = merge_window_id(conflicts_session_id, file_path);
+    let label = merge_window_label(&win_id);
+    {
+        let mut registry = state.merge_windows.lock().expect("merge windows");
+        registry.insert(&win_id, conflicts_session_id, root, file_path);
+    }
+    if let Some(existing) = app.get_webview_window(&label) {
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(win_id);
+    }
+    let url = format!("merge.html?session={}", encode_component(&win_id));
+    let file_name = file_path.rsplit('/').next().unwrap_or(file_path);
+    let built = tauri::WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
+        .title(format!("Merge: {file_name} — Rebased"))
+        .inner_size(1200.0, 760.0)
+        .min_inner_size(900.0, 520.0)
+        .build();
+    match built {
+        Ok(window) => {
+            let _ = window.set_focus();
+            Ok(win_id)
+        }
+        Err(e) => {
+            state
+                .merge_windows
+                .lock()
+                .expect("merge windows")
+                .remove(&win_id);
+            Err(RpcError::new(
+                "window.failed",
+                format!("cannot open the merge window: {e}"),
+            ))
+        }
+    }
+}
+
+/// The registry entry of `win_id` (cloned so no lock is held across await).
+pub fn merge_entry(
+    state: &crate::AppState,
+    win_id: &str,
+) -> Result<MergeWindowEntry, RpcError> {
+    state
+        .merge_windows
+        .lock()
+        .expect("merge windows")
+        .get(win_id)
+        .cloned()
+        .ok_or_else(|| not_found(format!("no merge window: {win_id}")))
+}
+
+/// Destroys the merge window after `flushAndClose` (handshake step 4).
+pub fn destroy_merge_window(app: &AppHandle, state: &crate::AppState, win_id: &str) {
+    state
+        .merge_windows
+        .lock()
+        .expect("merge windows")
+        .begin_destroy(win_id);
+    if let Some(window) = app.get_webview_window(&merge_window_label(win_id)) {
+        let _ = window.destroy();
+    }
+    state
+        .merge_windows
+        .lock()
+        .expect("merge windows")
+        .remove(win_id);
+}
+
+/// The merge window at `window_label`, when the label is a merge window.
+pub fn merge_win_id_of_label(window_label: &str) -> Option<&str> {
+    window_label.strip_prefix(MERGE_WINDOW_PREFIX)
+}
+
+// ---------------------------------------------------------------- theme
 
 /// Resolves the effective theme of `window` under `settings.themeMode`
 /// (docs/CONTRACTS.md §4): `auto` follows the system theme reported by the
@@ -71,13 +426,38 @@ pub fn theme_data_for(mode: &str, system_dark: bool) -> Value {
     })
 }
 
+// ---------------------------------------------------------------- helpers
+
+/// Percent-encodes one query component (RFC 3986 unreserved set kept).
+pub fn encode_component(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*byte as char)
+            }
+            other => out.push_str(&format!("%{other:02X}")),
+        }
+    }
+    out
+}
+
+/// FNV-1a 64-bit hash as 16 hex chars (stable window ids).
+pub fn fnv1a_hex(value: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in value.as_bytes() {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn auto_mode_follows_the_system_theme() {
-        // docs/CONTRACTS.md §4: `themeMode: "auto"` follows the system.
         assert_eq!(
             theme_data_for("auto", true),
             json!({ "themeClass": "ij-dark", "dark": true })
@@ -102,12 +482,94 @@ mod tests {
 
     #[test]
     fn window_labels_follow_the_frozen_prefixes() {
-        // The frozen wire scope syntax (docs/CONTRACTS.md §2.3) keys merge
-        // sessions onto window labels: `merge:<sessionId>` -> `merge-<sessionId>`.
         assert_eq!(MAIN_WINDOW, "main");
         assert_eq!(merge_window_label("s1"), "merge-s1");
         assert_eq!(diff_window_label("w2"), "diff-w2");
         assert!(merge_window_label("s1").starts_with(MERGE_WINDOW_PREFIX));
         assert!(diff_window_label("w2").starts_with(DIFF_WINDOW_PREFIX));
+    }
+
+    #[test]
+    fn merge_query_round_trips_special_characters() {
+        let request = DiffWindowRequest::diff("/Users/me/a b", "docs/Café ü.md", "HEAD", "WORKTREE");
+        let query = request.query();
+        assert!(query.starts_with("mode=diff&repoRoot=%2FUsers%2Fme%2Fa%20b&path=docs%2FCaf%C3%A9%20%C3%BC.md"));
+        assert!(query.ends_with("&before=HEAD&after=WORKTREE"));
+        // Blame requests carry the revision instead of a before/after pair.
+        let blame = DiffWindowRequest::blame("/r", "a.rs", Some("HEAD~2"));
+        assert_eq!(blame.query(), "mode=blame&repoRoot=%2Fr&path=a.rs&revision=HEAD~2");
+    }
+
+    #[test]
+    fn diff_window_ids_are_stable_per_request() {
+        let a = DiffWindowRequest::diff("/r", "a.rs", "HEAD", "WORKTREE");
+        let b = DiffWindowRequest::diff("/r", "a.rs", "HEAD", "WORKTREE");
+        let c = DiffWindowRequest::diff("/r", "a.rs", "HEAD", ":0");
+        assert_eq!(a.stable_id(), b.stable_id());
+        assert_ne!(a.stable_id(), c.stable_id());
+        assert_eq!(a.stable_id().len(), 16);
+    }
+
+    #[test]
+    fn merge_window_ids_are_label_safe() {
+        let id = merge_window_id("conflicts-4242-123-0", "src/a b/ü.rs");
+        assert!(id.starts_with("conflicts-4242-123-0-"));
+        assert!(id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+        // Only the file path differentiates windows of one session.
+        assert_ne!(
+            merge_window_id("s", "a.rs"),
+            merge_window_id("s", "b.rs")
+        );
+        assert_eq!(merge_win_id_of_label(&merge_window_label(&id)), Some(id.as_str()));
+    }
+
+    /// The four-step close handshake as a state machine: prevent once, emit
+    /// once, then let the host-initiated destroy pass through.
+    #[test]
+    fn merge_window_close_handshake_state_machine() {
+        let mut registry = MergeWindowRegistry::new();
+        assert!(registry.insert("w1", "session-1", "/repo", "a.rs"));
+        assert_eq!(registry.len(), 1);
+        assert_eq!(
+            registry.get("w1"),
+            Some(&MergeWindowEntry {
+                session_id: "session-1".into(),
+                root: "/repo".into(),
+                file_path: "a.rs".into(),
+                state: MergeWindowState::new(),
+            })
+        );
+
+        // Step 1: the user's close request is prevented (host emits step 2).
+        assert!(registry.on_close_requested("w1"));
+        assert!(registry.get("w1").unwrap().state.close_requested);
+        // A repeated request stays prevented while the flush is in flight.
+        assert!(registry.on_close_requested("w1"));
+
+        // Step 3+4: flushAndClose marks the destroy, the close then passes.
+        assert!(registry.begin_destroy("w1"));
+        assert!(!registry.on_close_requested("w1"));
+        assert!(registry.get("w1").unwrap().state.destroying);
+
+        // Unknown windows (already destroyed) are not prevented again.
+        assert!(registry.remove("w1").is_some());
+        assert!(!registry.on_close_requested("w1"));
+        assert!(!registry.begin_destroy("w1"));
+        assert!(registry.is_empty());
+    }
+
+    #[test]
+    fn reinserting_a_window_clears_the_destroy_flag() {
+        let mut registry = MergeWindowRegistry::new();
+        registry.insert("w1", "s1", "/repo", "a.rs");
+        registry.begin_destroy("w1");
+        assert!(!registry.insert("w1", "s2", "/repo2", "b.rs"));
+        // A reopened window is tracked again with the new session/path.
+        let entry = registry.get("w1").unwrap();
+        assert_eq!(entry.session_id, "s2");
+        assert!(!entry.state.destroying);
+        assert!(registry.on_close_requested("w1"));
     }
 }

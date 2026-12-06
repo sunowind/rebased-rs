@@ -1,47 +1,137 @@
-//! Tauri 2 macOS shell for Rebased-rs.
+//! Tauri 2 macOS shell for Rebased-rs — full namespace assembly.
 //!
-//! Wave 1 (P0-C) owns the real implementation of every submodule declared
-//! here; Wave 0 freezes only the wire contract (docs/CONTRACTS.md) and the
-//! minimal compile-passing skeleton:
+//! [`AppState`] owns every backend service the webview can reach:
 //!
-//! - [`AppState`]: store + git executor + workbench caches, mounted into
-//!   Tauri so the single `rpc` command (and menu actions) can reach it;
-//! - startup: data dir -> `Store::open` -> `ShellEnv::resolve` (2s bound) ->
-//!   `GitExecutor::new(settings)`, then the previously open repositories are
-//!   restored in the background (stale paths are skipped, never blocking
-//!   startup) and live git console lines are forwarded as `app/console`;
-//! - theme: system `ThemeChanged` events resolve against
-//!   `AppSettings.themeMode` (`auto` follows, `light`/`dark` force) and
-//!   emit `app/theme` (docs/CONTRACTS.md §3);
-//! - `rebased-types` is not a direct dependency of this crate: DTOs cross
-//!   the wire as `serde_json` values with contract-frozen shapes.
+//! | field | service | RPC scope |
+//! |---|---|---|
+//! | `store` | SQLite persistence (`Store`) | `app` |
+//! | `executor` | git process + Git console | `app.console` |
+//! | `repos` | `RepositoryManager` (FSEvents watchers) | `app` / `branches` |
+//! | `log` | `LogService` (multi-tab log) | `log` / `log:<tabId>` |
+//! | `commit` | `CommitService` (commit / shelf / stash) | `commit` |
+//! | `conflicts` | `ConflictsService` (iterative conflicts) | `commit.conflicts` / `merge:<winId>` |
+//! | `dialogs` | [`DialogHost`] (floating dialogs) | `dialog:<dialogId>` |
+//!
+//! Startup order: data dir → `Store::open` → `ShellEnv::resolve` (2 s bound) →
+//! every service → previously open repositories restored in the background
+//! (stale paths skipped) → background bridges for the git console, repository
+//! changes and log-tab events.
+//!
+//! The single `#[tauri::command]` remains `rpc` ([`rpc::rpc`]); menu actions
+//! either call the same routing primitives directly (Fetch / Update Project /
+//! Resolve Conflicts) or forward `menu:*` events to the shell.
 
+pub mod cli;
+mod dialog_host;
+mod errors;
 mod events;
+mod handlers;
 mod menu;
 mod rpc;
 mod windows;
 
 use std::path::PathBuf;
-use std::sync::RwLock;
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
+use rebased_core::commit::service::CommitService;
+use rebased_core::conflicts::ConflictsService;
 use rebased_core::env::ShellEnv;
+use rebased_core::error::CoreError;
 use rebased_core::exec::GitExecutor;
+use rebased_core::log::LogService;
+use rebased_core::repo::RepositoryManager;
 use rebased_core::store::Store;
 use serde_json::Value;
 use tauri::Manager;
+use tokio::sync::broadcast::error::RecvError;
 
-/// Shared backend state mounted into Tauri (docs/PLAN.md P0-C): the
-/// persistence store, the git executor and the in-memory workbench caches
-/// kept in sync with it.
+use dialog_host::DialogHost;
+use windows::MergeWindowRegistry;
+
+/// Shared backend state mounted into Tauri.
 pub struct AppState {
-    pub store: Store,
-    pub executor: GitExecutor,
+    /// App data directory (`state.db`, `shelves/`).
+    pub data_dir: PathBuf,
+    pub store: Arc<Store>,
+    pub shell_env: ShellEnv,
+    pub executor: Arc<GitExecutor>,
+    pub repos: Arc<RepositoryManager>,
+    pub log: Arc<LogService>,
+    /// `CommitService` methods take `&mut self`; the async mutex keeps the
+    /// UI thread free and is never held across a dialog round-trip.
+    pub commit: tokio::sync::Mutex<CommitService>,
+    pub conflicts: Arc<ConflictsService>,
+    pub dialogs: Arc<DialogHost>,
     /// Root of the active repository, `None` until one is opened.
     pub active_repo: RwLock<Option<String>>,
-    /// Open repositories in workbench order, as serialized `RepoSummary`
-    /// objects (camelCase wire mirror of the store's `open_repos` table).
-    pub open_repos: RwLock<Vec<Value>>,
+    /// Live merge windows (`merge:<winId>` scope, close handshake state).
+    pub merge_windows: Mutex<MergeWindowRegistry>,
+}
+
+impl AppState {
+    /// Builds the whole service graph. Tests use this with an in-memory store
+    /// and a throwaway shelf directory.
+    pub fn new(
+        data_dir: PathBuf,
+        store: Arc<Store>,
+        shell_env: ShellEnv,
+        shelf_dir: PathBuf,
+        workspace: &str,
+    ) -> Result<AppState, CoreError> {
+        let settings = store.get_settings()?;
+        let executor = Arc::new(GitExecutor::new(settings.clone(), shell_env.clone()));
+        let repos = Arc::new(RepositoryManager::new(
+            (*executor).clone(),
+            Some(Arc::clone(&store)),
+        ));
+        let git_path = settings
+            .git_path
+            .clone()
+            .unwrap_or_else(|| "git".to_string());
+        let log = Arc::new(LogService::new(
+            (*executor).clone(),
+            Arc::clone(&repos),
+            Some(Arc::clone(&store)),
+            git_path,
+            shell_env.clone(),
+        ));
+        let commit = CommitService::new(
+            (*executor).clone(),
+            Arc::clone(&repos),
+            Arc::clone(&store),
+            shelf_dir,
+            workspace,
+        )?;
+        let conflicts = Arc::new(ConflictsService::new(
+            (*executor).clone(),
+            Some(Arc::clone(&store)),
+        ));
+        Ok(AppState {
+            data_dir,
+            store,
+            shell_env,
+            executor,
+            repos,
+            log,
+            commit: tokio::sync::Mutex::new(commit),
+            conflicts,
+            dialogs: Arc::new(DialogHost::new()),
+            active_repo: RwLock::new(None),
+            merge_windows: Mutex::new(MergeWindowRegistry::new()),
+        })
+    }
+
+    pub fn active_root(&self) -> Option<String> {
+        self.active_repo
+            .read()
+            .expect("active repo lock")
+            .clone()
+    }
+
+    pub fn set_active_root(&self, root: Option<String>) {
+        *self.active_repo.write().expect("active repo lock") = root;
+    }
 }
 
 pub fn run() {
@@ -54,7 +144,6 @@ pub fn run() {
         .on_menu_event(menu::on_menu_event)
         .setup(|app| {
             let handle = app.handle().clone();
-            // Persistence + executor come up before anything touches them.
             let state = init_state(&handle)?;
             app.manage(state);
             app.set_menu(menu::build(&handle)?)?;
@@ -65,27 +154,24 @@ pub fn run() {
         .expect("error while running Rebased-rs");
 }
 
-/// Boots the backend state: data dir -> `state.db` -> store (schema v1) ->
-/// login-shell environment (hard 2s bound) -> executor from the persisted
-/// `AppSettings` (`gitPath` / `consoleLineLimit`).
+/// Boots the backend state (data dir → store → login-shell env → services).
 fn init_state(app: &tauri::AppHandle) -> Result<AppState, Box<dyn std::error::Error>> {
     let data_dir = resolve_data_dir(app);
     std::fs::create_dir_all(&data_dir)?;
-    let store = Store::open(&data_dir.join("state.db"))?;
+    let store = Arc::new(Store::open(&data_dir.join("state.db"))?);
     let shell_env = ShellEnv::resolve(Duration::from_secs(2));
-    let settings = store.get_settings()?;
-    let executor = GitExecutor::new(settings, shell_env);
-    Ok(AppState {
+    let workspace = data_dir.to_string_lossy().into_owned();
+    let state = AppState::new(
+        data_dir.clone(),
         store,
-        executor,
-        active_repo: RwLock::new(None),
-        open_repos: RwLock::new(Vec::new()),
-    })
+        shell_env,
+        data_dir.join("shelves"),
+        &workspace,
+    )?;
+    Ok(state)
 }
 
-/// Data directory of the app (SQLite store location). Prefers Tauri's
-/// `app_data_dir()`; falls back to the manual macOS layout if it is
-/// unavailable so startup never hard-fails.
+/// Data directory of the app (SQLite store location).
 fn resolve_data_dir(app: &tauri::AppHandle) -> PathBuf {
     match app.path().app_data_dir() {
         Ok(dir) => dir,
@@ -101,11 +187,11 @@ fn resolve_data_dir(app: &tauri::AppHandle) -> PathBuf {
     }
 }
 
-/// Background workers started after the state is mounted:
-/// - restore the last-open repositories (stale paths skip gracefully);
-/// - forward live git console lines to the frontend.
+/// Background workers: repository restore, git console, repository changes
+/// and log-tab events.
 fn spawn_background(app: tauri::AppHandle) {
-    // Restore the previously open repositories and probe their summaries.
+    // 1. Restore the previously open repositories through the manager so
+    //    their FSEvents watchers come up.
     let restore_app = app.clone();
     tauri::async_runtime::spawn(async move {
         let state = restore_app.state::<AppState>();
@@ -116,52 +202,27 @@ fn spawn_background(app: tauri::AppHandle) {
                 return;
             }
         };
-        let mut summaries: Vec<Value> = Vec::new();
         for repo in roots {
-            match state
-                .executor
-                .probe_repo_summary(std::path::Path::new(&repo.root))
-                .await
-            {
-                // Stale / invalid paths are skipped, not fatal.
-                Ok(summary) => summaries.push(
-                    serde_json::to_value(&summary).unwrap_or(Value::Null),
-                ),
+            match state.repos.open(std::path::Path::new(&repo.root)).await {
+                Ok(Some(_)) => {}
+                Ok(None) => eprintln!("rebased: skipping non-repository {}", repo.root),
                 Err(e) => eprintln!("rebased: skipping repo {}: {e}", repo.root),
             }
         }
-        let merged = {
-            let mut repos = state.open_repos.write().expect("open repos lock");
-            let mut active = state.active_repo.write().expect("active repo lock");
-            // Preserve repositories opened by the user while startup probing was in flight.
-            for summary in summaries {
-                let root = summary["root"].as_str();
-                if let Some(r) = root {
-                    if !repos.iter().any(|existing| existing["root"].as_str() == Some(r)) {
-                        repos.push(summary);
-                    }
-                }
-            }
-            if active.is_none() {
-                *active = repos
+        if state.active_root().is_none() {
+            state.set_active_root(
+                state
+                    .repos
+                    .repo_summaries()
                     .first()
-                    .and_then(|s| s["root"].as_str())
-                    .map(str::to_string);
-            }
-            repos.clone()
-        };
-        if !merged.is_empty() {
-            events::emit_event(
-                &restore_app,
-                "app",
-                "repos",
-                serde_json::to_value(&merged).unwrap_or(Value::Null),
+                    .map(|s| s.root.clone()),
             );
         }
+        handlers::app::broadcast_repos(&restore_app, &state);
     });
 
-    // Forward live git console lines (`app` / `console`, docs/CONTRACTS.md §3).
-    let console_app = app;
+    // 2. Git console (docs/CONTRACTS.md §3 `app` / `console`).
+    let console_app = app.clone();
     tauri::async_runtime::spawn(async move {
         let mut rx = {
             let state = console_app.state::<AppState>();
@@ -175,76 +236,194 @@ fn spawn_background(app: tauri::AppHandle) {
                     "console",
                     serde_json::to_value(&line).unwrap_or(Value::Null),
                 ),
-                Err(e) => {
-                    // `tokio` is not a direct dependency of this crate, so the
-                    // broadcast error variants are told apart by their stable
-                    // Display text: lagged receivers keep going, a closed
-                    // channel (executor gone) ends the task.
-                    if e.to_string().contains("lagged") {
-                        eprintln!("rebased: console subscriber lagged: {e}");
-                        continue;
-                    }
-                    break;
+                Err(RecvError::Lagged(n)) => {
+                    eprintln!("rebased: console subscriber lagged ({n} lines dropped)");
+                }
+                Err(RecvError::Closed) => break,
+            }
+        }
+    });
+
+    // 3. Log tab events (`log:<tabId>` scopes + the console bridge).
+    let log_app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let mut rx = {
+            let state = log_app.state::<AppState>();
+            state.log.subscribe_events()
+        };
+        loop {
+            match rx.recv().await {
+                Ok(event) => handlers::log::forward_event(&log_app, event),
+                Err(RecvError::Lagged(n)) => {
+                    eprintln!("rebased: log subscriber lagged ({n} events dropped)");
+                }
+                Err(RecvError::Closed) => break,
+            }
+        }
+    });
+
+    // 4. Repository changes: debounce, then refresh every open log tab and
+    //    broadcast `app/repos`, `commit/state`, `branches/state`.
+    tauri::async_runtime::spawn(async move {
+        let repo_app = app;
+        let state = repo_app.state::<AppState>();
+        let mut rx = state.repos.subscribe_changes();
+        loop {
+            match rx.recv().await {
+                Ok(_) => {}
+                Err(RecvError::Lagged(n)) => {
+                    eprintln!("rebased: repo subscriber lagged ({n} events dropped)");
+                    continue;
+                }
+                Err(RecvError::Closed) => break,
+            }
+            // Coalesce the burst (one refresh per ~250 ms quiet window).
+            loop {
+                tokio::select! {
+                    next = rx.recv() => match next {
+                        Ok(_) => continue,
+                        Err(RecvError::Lagged(n)) => {
+                            eprintln!("rebased: repo subscriber lagged ({n} events dropped)");
+                            continue;
+                        }
+                        Err(RecvError::Closed) => return,
+                    },
+                    _ = tokio::time::sleep(Duration::from_millis(250)) => break,
                 }
             }
+            broadcast_workbench_state(&repo_app).await;
         }
     });
 }
 
-/// System theme changes re-resolve the effective theme against
-/// `AppSettings.themeMode` (`auto` follows, `light`/`dark` force) and
-/// broadcast `app` / `theme` (docs/CONTRACTS.md §3).
-fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
-    if let tauri::WindowEvent::ThemeChanged(_) = event {
-        let app = window.app_handle();
-        let state = app.state::<AppState>();
-        let Ok(settings) = state.store.get_settings() else {
-            return;
-        };
-        let settings = serde_json::to_value(&settings).unwrap_or(Value::Null);
-        let theme = match app.get_webview_window(windows::MAIN_WINDOW) {
-            Some(main) => windows::resolve_theme_data(&main, &settings),
-            None => windows::theme_data_for(settings["themeMode"].as_str().unwrap_or("auto"), true),
-        };
-        events::emit_event(app, "app", "theme", theme);
+/// Re-probes the managers and pushes the refreshed state to the webview.
+async fn broadcast_workbench_state(app: &tauri::AppHandle) {
+    let state = app.state::<AppState>();
+    handlers::app::broadcast_repos(app, &state);
+
+    // Active log tabs reload the first page.
+    for tab_id in state.log.tab_ids() {
+        if let Some(tab) = state.log.tab(&tab_id) {
+            if let Err(e) = tab.refresh().await {
+                eprintln!("rebased: log tab {tab_id} refresh failed: {e}");
+            }
+        }
     }
+
+    if let Ok(snapshot) = state.commit.lock().await.build_state().await {
+        if let Ok(value) = serde_json::to_value(&snapshot) {
+            events::emit_event(app, "commit", "state", value);
+        }
+    }
+
+    if let Ok(branches) = handlers::branches::build_state(&state).await {
+        if let Ok(value) = serde_json::to_value(&branches) {
+            events::emit_event(app, "branches", "state", value);
+        }
+    }
+}
+
+/// Window events: system theme changes (`app` / `theme`) and the merge-window
+/// close handshake (docs/CONTRACTS.md §6).
+fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
+    match event {
+        tauri::WindowEvent::ThemeChanged(_) => {
+            let app = window.app_handle();
+            let state = app.state::<AppState>();
+            let Ok(settings) = state.store.get_settings() else {
+                return;
+            };
+            let settings = serde_json::to_value(&settings).unwrap_or(Value::Null);
+            let theme = match app.get_webview_window(windows::MAIN_WINDOW) {
+                Some(main) => windows::resolve_theme_data(&main, &settings),
+                None => windows::theme_data_for(
+                    settings["themeMode"].as_str().unwrap_or("auto"),
+                    true,
+                ),
+            };
+            events::emit_event(app, "app", "theme", theme);
+        }
+        tauri::WindowEvent::CloseRequested { api, .. } => {
+            let label = window.label().to_string();
+            let Some(win_id) = windows::merge_win_id_of_label(&label) else {
+                return;
+            };
+            let app = window.app_handle();
+            let prevent = {
+                let state = app.state::<AppState>();
+                let mut registry = state.merge_windows.lock().expect("merge windows");
+                registry.on_close_requested(win_id)
+            };
+            if prevent {
+                api.prevent_close();
+                let scope = format!("merge:{win_id}");
+                events::emit_to_window(
+                    app,
+                    &label,
+                    &scope,
+                    "merge:closeRequested",
+                    serde_json::json!({ "sessionId": win_id }),
+                );
+            }
+        }
+        tauri::WindowEvent::Destroyed => {
+            let label = window.label().to_string();
+            if let Some(win_id) = windows::merge_win_id_of_label(&label) {
+                let app = window.app_handle();
+                let state = app.state::<AppState>();
+                state
+                    .merge_windows
+                    .lock()
+                    .expect("merge windows")
+                    .remove(win_id);
+            }
+        }
+        _ => {}
+    }
+}
+
+// ---------------------------------------------------------------- tests
+
+/// A test `AppState`: in-memory store, minimal shell env, throwaway shelf
+/// directory (created once per call, left in the OS temp dir).
+#[cfg(test)]
+pub fn test_state() -> AppState {
+    let store = Arc::new(Store::open_in_memory().expect("in-memory store"));
+    let shell_env = ShellEnv {
+        path: std::ffi::OsString::from("/usr/bin:/bin"),
+        ssh_auth_sock: None,
+        gnupg_home: None,
+    };
+    let shelf_dir = handlers::test_support::temp_dir("shelves");
+    AppState::new(
+        shelf_dir.clone(),
+        store,
+        shell_env,
+        shelf_dir,
+        "rebased-tauri-test-workspace",
+    )
+    .expect("test state")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
-    /// Wires the whole state exactly like [`init_state`] would (in-memory
-    /// store, no login shell): settings defaults flow through the frozen
-    /// Phase 0 contract and open-repo persistence round-trips.
+    /// The frozen Phase 0 defaults still flow through the store, and the
+    /// service graph comes up.
     #[test]
-    fn app_state_wires_store_and_executor() {
-        let store = Store::open_in_memory().unwrap();
-        let shell_env = ShellEnv {
-            path: "/usr/bin:/bin".into(),
-            ssh_auth_sock: None,
-            gnupg_home: None,
-        };
-        let settings = store.get_settings().unwrap();
-        let executor = GitExecutor::new(settings.clone(), shell_env);
-        let state = AppState {
-            store,
-            executor,
-            active_repo: RwLock::new(None),
-            open_repos: RwLock::new(Vec::new()),
-        };
-
-        // Frozen Phase 0 defaults on the wire (docs/CONTRACTS.md §4).
-        let settings_json = serde_json::to_value(&settings).unwrap();
+    fn app_state_wires_every_service() {
+        let state = test_state();
+        let settings = state.store.get_settings().unwrap();
         assert_eq!(
-            settings_json,
-            serde_json::json!({
-                "gitPath": serde_json::Value::Null,
+            serde_json::to_value(&settings).unwrap(),
+            json!({
+                "gitPath": Value::Null,
                 "themeMode": "auto",
                 "consoleLineLimit": 1000,
             })
         );
-
         // Open-repo bookkeeping round-trips through the store.
         state.store.add_open_repo("/tmp/demo").unwrap();
         let open = state.store.list_open_repos().unwrap();
@@ -252,9 +431,103 @@ mod tests {
         assert_eq!(open[0].root, "/tmp/demo");
         state.store.remove_open_repo("/tmp/demo").unwrap();
         assert!(state.store.list_open_repos().unwrap().is_empty());
-        // The recent list keeps the closed repo for the welcome view.
-        let recent = state.store.list_recent_repos().unwrap();
-        assert_eq!(recent.len(), 1);
-        assert_eq!(recent[0].root, "/tmp/demo");
+        assert_eq!(state.store.list_recent_repos().unwrap().len(), 1);
+        // Every service is reachable.
+        assert!(state.log.tab_ids().is_empty());
+        assert!(state.repos.repositories().is_empty());
+        assert_eq!(state.dialogs.open_count(), 0);
+        assert!(state.merge_windows.lock().unwrap().is_empty());
+        assert!(state.active_root().is_none());
+    }
+
+    /// End-to-end smoke test: real repository → `app.openRepo` →
+    /// `log.openTab` → `log:<tabId>` / `rows` → `commit.ready` →
+    /// `branches.ready`.
+    #[tokio::test]
+    async fn end_to_end_open_repo_log_commit_branches() {
+        let dir = handlers::test_support::init_repo("e2e");
+        handlers::test_support::write(&dir, "b.txt", "second\n");
+        handlers::test_support::commit_all(&dir, "second commit");
+        // A local change so the Commit tool window has something to show.
+        handlers::test_support::write(&dir, "a.txt", "hello world\n");
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+
+        let state = test_state();
+
+        // app.openRepo → the manager tracks the repository and the store
+        // remembers it.
+        let summary = handlers::app::open_repo(&state, &root).await.unwrap();
+        assert_eq!(summary["root"], root);
+        assert_eq!(summary["activeBranch"], "main");
+        assert_eq!(state.active_root().as_deref(), Some(root.as_str()));
+        assert_eq!(state.repos.repositories().len(), 1);
+        assert_eq!(state.store.list_open_repos().unwrap().len(), 1);
+
+        // log.openTab → LogInit with the two commits and the branch ref.
+        let init = handlers::log::open_tab(
+            &state,
+            json!({ "mode": "log", "repoRoots": [root], "multi": false }),
+        )
+        .await
+        .unwrap();
+        let tab_id = init["tabId"].as_str().expect("tab id").to_string();
+        assert_eq!(init["root"], root);
+        assert!(!init["title"].as_str().unwrap_or_default().is_empty());
+        assert!(init["refs"].as_array().unwrap().len() >= 1);
+
+        // log:<tabId> / rows → both commits, newest first.
+        let rows = handlers::log::tab_call(
+            &state,
+            &tab_id,
+            "rows",
+            json!({ "start": 0, "count": 20 }),
+        )
+        .await
+        .unwrap();
+        let list = rows["rows"].as_array().unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0]["s"], "second commit");
+        assert_eq!(list[1]["s"], "initial");
+        assert_eq!(rows["total"], 2);
+        assert_eq!(rows["done"], true);
+        // An unknown instance method surfaces as an `invalid` core error.
+        let err = handlers::log::tab_call(&state, &tab_id, "nope", Value::Null)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "invalid");
+
+        // commit.ready → repos / changelists / the modified file.
+        let ready = handlers::commit::ready_state(&state).await.unwrap();
+        assert_eq!(ready["state"]["repos"][0]["root"], root);
+        assert_eq!(ready["state"]["repos"][0]["branch"], "main");
+        let included = ready["state"]["changelists"][0]["files"]
+            .as_array()
+            .expect("changelist files");
+        assert!(
+            included
+                .iter()
+                .any(|k| k.as_str() == Some(&format!("{root}\u{0}a.txt"))),
+            "the modified file is part of the changelist: {included:?}"
+        );
+        assert_eq!(ready["draft"], "");
+
+        // branches.ready → one repo, main checked out.
+        let branches = handlers::branches::build_state(&state).await.unwrap();
+        assert_eq!(branches.repos.len(), 1);
+        assert_eq!(branches.repos[0].root, root);
+        assert_eq!(branches.repos[0].branch.as_deref(), Some("main"));
+        assert!(branches
+            .repos[0]
+            .refs
+            .iter()
+            .any(|r| r.name == "main" && r.current == Some(true)));
+
+        // app.closeRepo → manager and store forget the repository.
+        handlers::app::close_repo(&state, &root).unwrap();
+        assert!(state.repos.repositories().is_empty());
+        assert!(state.store.list_open_repos().unwrap().is_empty());
+        assert!(state.active_root().is_none());
+        assert!(state.store.list_recent_repos().unwrap().len() == 1);
+        handlers::test_support::assert_clean(&dir);
     }
 }

@@ -1,0 +1,1237 @@
+//! `log` namespace + `log:<tabId>` instance scope (Git Log multi-tab engine).
+//!
+//! - `log.openTab` creates a tab through [`LogService::open_tab`] and returns
+//!   its `LogInit`; `log.closeTab` disposes it.
+//! - `log:<tabId>` forwards the complete instance method table to
+//!   [`LogService::dispatch`] (rows / details / context / containingBranches /
+//!   signatures / cherryPicked / myBranches / authors / findCommit /
+//!   setFilters / setOptions / setSettings / refresh / fileDiff) and adds the
+//!   host-side methods `openDiff` / `openBlame` / `pickPaths` / `action`.
+//! - Backend events are forwarded by [`forward_event`] with the frozen
+//!   `{ scope, name, data }` envelope (docs/CONTRACTS.md §2.4).
+
+use std::path::Path;
+use std::sync::Arc;
+
+use rebased_core::log::filters::empty_filters;
+use rebased_core::log::model::default_options;
+use rebased_core::log::service::{LogTabEvent, OpenTabRequest};
+use rebased_core::ops::engine::{self, RunOptions, SmartPolicy, StashSaver};
+use rebased_core::ops::history;
+use rebased_core::ops::rebase_editor::RebaseEntry;
+use rebased_core::repo::relative_to_root;
+use rebased_types::ops::RebaseTodoItem;
+use rebased_types::{Change, LogCompare, LogFilters, LogMode, LogOptions};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tauri::{AppHandle, Manager};
+
+use crate::dialog_host::{show_dialog, DialogMethods, DialogStep};
+use crate::errors::{
+    invalid, not_found, parse_params, str_field, str_list_field, to_json, unknown_method,
+};
+use crate::events;
+use crate::handlers::dialog;
+use crate::handlers::ops::outcome_json;
+use crate::handlers::{
+    args_root, normalize_revision, open_external, require_root, write_clipboard,
+};
+use crate::rpc::RpcError;
+use crate::windows::{self, DiffWindowRequest, MAIN_WINDOW};
+use crate::AppState;
+
+// ---------------------------------------------------------------- namespace
+
+/// Dispatches the namespace-level `log.*` methods.
+pub async fn dispatch_namespace(
+    _app: &AppHandle,
+    state: &AppState,
+    method: &str,
+    params: Option<Value>,
+) -> Result<Value, RpcError> {
+    match method {
+        "openTab" => open_tab(state, params.unwrap_or(Value::Null)).await,
+        "closeTab" => {
+            let p: TabIdParams = parse_params(params, "log.closeTab")?;
+            state.log.close_tab(&p.tab_id).await;
+            Ok(Value::Null)
+        }
+        "getUiSettings" => to_json(&state.log.settings()),
+        "setUiSettings" => {
+            let patch = params.unwrap_or_else(|| json!({}));
+            let settings = state.log.set_settings(&patch)?;
+            to_json(&settings)
+        }
+        other => Err(unknown_method("log", other)),
+    }
+}
+
+/// `log.openTab` — creates the tab and loads its first page.
+pub async fn open_tab(state: &AppState, params: Value) -> Result<Value, RpcError> {
+    let request = open_tab_request(state, &params)?;
+    let init = state.log.open_tab(request).await?;
+    to_json(&init)
+}
+
+fn open_tab_request(state: &AppState, params: &Value) -> Result<OpenTabRequest, RpcError> {
+    let mut roots = str_list_field(params, "repoRoots");
+    if roots.is_empty() {
+        if let Some(root) = str_field(params, "repoRoot") {
+            roots = vec![root];
+        }
+    }
+    if roots.is_empty() {
+        roots = state.active_root().into_iter().collect();
+    }
+    if roots.is_empty() {
+        return Err(not_found("log.openTab: no repository is open"));
+    }
+    let mode = match str_field(params, "mode").as_deref() {
+        Some("history") | Some("fileHistory") => LogMode::History,
+        Some("compare") | Some("compareRefs") => LogMode::Compare,
+        _ => LogMode::Log,
+    };
+    let mut filters: LogFilters = match params.get("filters") {
+        Some(value) if !value.is_null() => serde_json::from_value(value.clone())
+            .map_err(|e| invalid(format!("invalid log filters: {e}")))?,
+        _ => empty_filters(),
+    };
+    let path_list = str_list_field(params, "paths");
+    if !path_list.is_empty() && filters.paths.is_empty() {
+        filters.paths = path_list;
+    }
+    let options: LogOptions = match params.get("options") {
+        Some(value) if !value.is_null() => serde_json::from_value(value.clone())
+            .map_err(|e| invalid(format!("invalid log options: {e}")))?,
+        _ => default_options(),
+    };
+    let refs = str_list_field(params, "refs");
+    let compare: Option<LogCompare> = match params.get("compare") {
+        Some(value) if !value.is_null() => Some(
+            serde_json::from_value(value.clone())
+                .map_err(|e| invalid(format!("invalid log compare: {e}")))?,
+        ),
+        _ => match refs.as_slice() {
+            [left, right, ..] => Some(LogCompare {
+                ref_name: left.clone(),
+                with: right.clone(),
+            }),
+            _ => None,
+        },
+    };
+    let multi = params
+        .get("multi")
+        .and_then(Value::as_bool)
+        .unwrap_or(roots.len() > 1);
+    Ok(OpenTabRequest {
+        mode,
+        repo_roots: roots,
+        multi,
+        filters,
+        options,
+        compare,
+        select: str_field(params, "select"),
+    })
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TabIdParams {
+    tab_id: String,
+}
+
+// ---------------------------------------------------------------- instance
+
+/// Dispatches `log:<tabId>`: host methods first, then the engine's table.
+pub async fn dispatch_tab(
+    app: &AppHandle,
+    state: &AppState,
+    tab_id: &str,
+    method: &str,
+    params: Option<Value>,
+) -> Result<Value, RpcError> {
+    let params = params.unwrap_or(Value::Null);
+    match method {
+        "openDiff" => {
+            let root = require_root(state, str_field(&params, "root"))?;
+            let path = str_field(&params, "path")
+                .ok_or_else(|| invalid("log.openDiff requires a path"))?;
+            let before = normalize_revision(&str_field(&params, "left").unwrap_or_default());
+            let after = normalize_revision(&str_field(&params, "right").unwrap_or_default());
+            let mut request = DiffWindowRequest::diff(&root, &path, &before, &after);
+            request.old_path = str_field(&params, "oldPath");
+            windows::open_diff_window(app, &request)?;
+            Ok(Value::Null)
+        }
+        "openBlame" => {
+            let root = require_root(state, str_field(&params, "root"))?;
+            let path = str_field(&params, "path")
+                .ok_or_else(|| invalid("log.openBlame requires a path"))?;
+            let revision = str_field(&params, "revision");
+            let request = DiffWindowRequest::blame(&root, &path, revision.as_deref());
+            windows::open_diff_window(app, &request)?;
+            Ok(Value::Null)
+        }
+        "pickPaths" => pick_paths(app, state, &params).await,
+        // docs/CONTRACTS.md §7 / shell "link commit into the log": selects an
+        // already loaded commit; `selected: false` means "not loaded yet".
+        "selectRow" => {
+            let hash = str_field(&params, "hash")
+                .ok_or_else(|| invalid("log.selectRow requires a hash"))?;
+            let tab = state
+                .log
+                .tab(tab_id)
+                .ok_or_else(|| not_found(format!("no log tab: {tab_id}")))?;
+            let selected = tab.select(&hash).await?;
+            Ok(json!({ "selected": selected }))
+        }
+        // No native multi-select branch / date / text prompt: the frozen
+        // contract maps "cancelled" to null (docs/CONTRACTS.md §7).
+        "pickBranches" | "pickDate" | "input" => Ok(Value::Null),
+        // Reserved by the contract; paging is driven by `rows`.
+        "loadMore" => Ok(Value::Null),
+        "action" => action(app, state, tab_id, params).await,
+        other => tab_call(state, tab_id, other, params).await,
+    }
+}
+
+/// The engine's instance method table (`LogService::dispatch`).
+pub async fn tab_call(
+    state: &AppState,
+    tab_id: &str,
+    method: &str,
+    params: Value,
+) -> Result<Value, RpcError> {
+    if state.log.tab(tab_id).is_none() {
+        return Err(not_found(format!("no log tab: {tab_id}")));
+    }
+    let params = if params.is_null() {
+        json!({})
+    } else {
+        params
+    };
+    state.log.dispatch(tab_id, method, params).await.map_err(Into::into)
+}
+
+/// `pickPaths`: native multi-file picker, returned repository-relative.
+async fn pick_paths(
+    app: &AppHandle,
+    state: &AppState,
+    params: &Value,
+) -> Result<Value, RpcError> {
+    let root = require_root(state, str_field(params, "root"))?;
+    let dialog_app = app.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        use tauri_plugin_dialog::DialogExt;
+        dialog_app.dialog().file().blocking_pick_files()
+    })
+    .await
+    .map_err(|e| RpcError::new("unknown", format!("file picker task failed: {e}")))?;
+    let Some(files) = picked else {
+        return Ok(Value::Null);
+    };
+    let mut out: Vec<String> = Vec::new();
+    for file in files {
+        let path = file
+            .into_path()
+            .map_err(|e| invalid(format!("selected file is not accessible: {e}")))?;
+        let rel = relative_to_root(Path::new(&root), &path)
+            .unwrap_or_else(|| path.to_string_lossy().into_owned());
+        out.push(rel);
+    }
+    Ok(json!(out))
+}
+
+// ---------------------------------------------------------------- events
+
+/// Forwards one [`LogTabEvent`] as a scoped `rpc:evt` payload.
+pub fn forward_event(app: &AppHandle, event: LogTabEvent) {
+    match event {
+        LogTabEvent::Console(line) => {
+            events::emit_event(app, "app", "console", to_value(&line));
+        }
+        LogTabEvent::Refresh { tab_id, event } => {
+            emit_tab(app, &tab_id, "refresh", to_value(&event));
+        }
+        LogTabEvent::SelectCommit {
+            tab_id,
+            hash,
+            index,
+            total,
+        } => emit_tab(
+            app,
+            &tab_id,
+            "selectCommit",
+            json!({ "hash": hash, "index": index, "total": total }),
+        ),
+        LogTabEvent::Settings { tab_id, settings } => {
+            emit_tab(app, &tab_id, "settings", to_value(&settings));
+        }
+        LogTabEvent::Loading { tab_id, loading } => {
+            emit_tab(app, &tab_id, "loading", json!({ "loading": loading }));
+        }
+        LogTabEvent::Signature { tab_id, signatures } => {
+            emit_tab(app, &tab_id, "signature", to_value(&signatures));
+        }
+        LogTabEvent::OptionsChanged {
+            tab_id,
+            options,
+            total,
+            done,
+            gen,
+        } => emit_tab(
+            app,
+            &tab_id,
+            "optionsChanged",
+            json!({ "options": to_value(&options), "total": total, "done": done, "gen": gen }),
+        ),
+        LogTabEvent::FiltersReset { tab_id, filters } => {
+            emit_tab(app, &tab_id, "filtersReset", json!({ "filters": to_value(&filters) }));
+        }
+    }
+}
+
+fn emit_tab(app: &AppHandle, tab_id: &str, name: &str, data: Value) {
+    events::emit_to_window(app, MAIN_WINDOW, &format!("log:{tab_id}"), name, data);
+}
+
+fn to_value<T: serde::Serialize>(value: &T) -> Value {
+    serde_json::to_value(value).unwrap_or(Value::Null)
+}
+
+// ---------------------------------------------------------------- actions
+
+/// `log:<tabId>` / `action { command, args }` — the host half of the log
+/// context menus (p1-log-web-summary.md §2.3). Every command maps onto the
+/// `commit` / `ops` / window / clipboard primitives.
+pub async fn action(
+    app: &AppHandle,
+    state: &AppState,
+    _tab_id: &str,
+    params: Value,
+) -> Result<Value, RpcError> {
+    let command = str_field(&params, "command")
+        .ok_or_else(|| invalid("log.action requires a command"))?;
+    let args = params.get("args").cloned().unwrap_or(Value::Null);
+    match command.as_str() {
+        "copy" => {
+            let text = str_field(&args, "text")
+                .or_else(|| {
+                    let hashes = str_list_field(&args, "hashes");
+                    (!hashes.is_empty()).then(|| hashes.join("\n"))
+                })
+                .unwrap_or_default();
+            write_clipboard(app, &text)?;
+            Ok(Value::Null)
+        }
+        "openUrl" => {
+            let url = str_field(&args, "url")
+                .ok_or_else(|| invalid("log.action openUrl requires a url"))?;
+            open_external(&url)?;
+            Ok(Value::Null)
+        }
+        "commit" => commit_action(app, state, &args).await,
+        "change" => change_action(app, state, &args).await,
+        "branch" => branch_action(app, state, &args).await,
+        "command" => host_command(app, state, &args).await,
+        "newTab" => Err(crate::errors::unsupported(
+            "log.action newTab: the shell opens tabs through log.openTab",
+        )),
+        other => Err(invalid(format!("log.action: unknown command {other:?}"))),
+    }
+}
+
+async fn commit_action(
+    app: &AppHandle,
+    state: &AppState,
+    args: &Value,
+) -> Result<Value, RpcError> {
+    let id = str_field(args, "id").ok_or_else(|| invalid("log.action commit requires id"))?;
+    let root = args_root(state, args)?;
+    let hashes = str_list_field(args, "hashes");
+    let exec = &state.executor;
+    match id.as_str() {
+        "copy" => {
+            let text = str_field(args, "arg").unwrap_or_else(|| hashes.join("\n"));
+            write_clipboard(app, &text)?;
+            Ok(Value::Null)
+        }
+        "createPatch" => {
+            let commit = state.commit.lock().await;
+            let patch = commit
+                .create_patch_from_commits(&root, &hashes, None, false)
+                .await?;
+            write_clipboard(app, &patch.patch)?;
+            Ok(Value::Null)
+        }
+        "cherryPick" => {
+            let mut saver = StashSaver::new(true);
+            let outcome = history::cherry_pick(
+                exec,
+                Path::new(&root),
+                &hashes,
+                SmartPolicy::Smart,
+                &mut saver,
+            )
+            .await?;
+            dialog::open_conflicts_if_any(app, state, &root).await?;
+            Ok(outcome_json(&outcome))
+        }
+        "checkoutBranch" => {
+            let branch = str_field(args, "arg")
+                .or_else(|| hashes.first().cloned())
+                .ok_or_else(|| invalid("log.action checkoutBranch requires a branch"))?;
+            let outcome = engine::checkout(
+                exec,
+                Path::new(&root),
+                &branch,
+                &engine::CheckoutSpec::default(),
+                &RunOptions::default(),
+            )
+            .await?;
+            dialog::open_conflicts_if_any(app, state, &root).await?;
+            Ok(outcome_json(&outcome))
+        }
+        "checkoutRevision" => {
+            let revision = hashes
+                .first()
+                .cloned()
+                .ok_or_else(|| invalid("log.action checkoutRevision requires a hash"))?;
+            let mut saver = StashSaver::new(true);
+            let outcome = history::checkout_revision(
+                exec,
+                Path::new(&root),
+                &revision,
+                SmartPolicy::Smart,
+                &mut saver,
+            )
+            .await?;
+            dialog::open_conflicts_if_any(app, state, &root).await?;
+            Ok(outcome_json(&outcome))
+        }
+        "showRepositoryAtRevision" | "compareWithLocal" => {
+            let revision = hashes
+                .first()
+                .cloned()
+                .ok_or_else(|| invalid("log.action requires a hash"))?;
+            let path = str_field(args, "path")
+                .ok_or_else(|| invalid("log.action requires a file path"))?;
+            windows::open_diff_window(
+                app,
+                &DiffWindowRequest::diff(&root, &path, &revision, "WORKTREE"),
+            )?;
+            Ok(Value::Null)
+        }
+        "compareVersions" => {
+            let (left, right) = match hashes.as_slice() {
+                [left, right, ..] => (left.clone(), right.clone()),
+                _ => return Err(invalid("log.action compareVersions requires two hashes")),
+            };
+            let path = str_field(args, "path")
+                .ok_or_else(|| invalid("log.action compareVersions requires a file path"))?;
+            windows::open_diff_window(app, &DiffWindowRequest::diff(&root, &path, &left, &right))?;
+            Ok(Value::Null)
+        }
+        "showDiff" | "historyDiff" => {
+            let hash = hashes
+                .first()
+                .cloned()
+                .ok_or_else(|| invalid("log.action showDiff requires a hash"))?;
+            let path = str_field(args, "path")
+                .ok_or_else(|| invalid("log.action showDiff requires a file path"))?;
+            windows::open_diff_window(
+                app,
+                &DiffWindowRequest::diff(&root, &path, &format!("{hash}^"), &hash),
+            )?;
+            Ok(Value::Null)
+        }
+        "reset" => {
+            let mode = match str_field(args, "arg").as_deref() {
+                Some("soft") => history::ResetMode::Soft,
+                Some("hard") => history::ResetMode::Hard,
+                Some("keep") => history::ResetMode::Keep,
+                _ => history::ResetMode::Mixed,
+            };
+            let target = hashes
+                .first()
+                .cloned()
+                .ok_or_else(|| invalid("log.action reset requires a hash"))?;
+            let outcome = history::reset_head(exec, Path::new(&root), mode, &target).await?;
+            dialog::open_conflicts_if_any(app, state, &root).await?;
+            Ok(outcome_json(&outcome))
+        }
+        "revert" => {
+            let mut saver = StashSaver::new(true);
+            let outcome = history::revert_commits(
+                exec,
+                Path::new(&root),
+                &hashes,
+                SmartPolicy::Smart,
+                &mut saver,
+            )
+            .await?;
+            dialog::open_conflicts_if_any(app, state, &root).await?;
+            Ok(outcome_json(&outcome))
+        }
+        "undo" => {
+            let hash = hashes
+                .first()
+                .cloned()
+                .ok_or_else(|| invalid("log.action undo requires a hash"))?;
+            let result = history::undo_commit(exec, Path::new(&root), &hash).await?;
+            Ok(json!({ "hash": result.hash, "message": result.message }))
+        }
+        "reword" => {
+            let hash = hashes
+                .first()
+                .cloned()
+                .ok_or_else(|| invalid("log.action reword requires a hash"))?;
+            let message = match str_field(args, "message").or_else(|| str_field(args, "arg")) {
+                Some(message) => message,
+                None => {
+                    let original = history::commit_messages(exec, Path::new(&root), &hashes)
+                        .await?
+                        .first()
+                        .map(|c| c.body.clone())
+                        .unwrap_or_default();
+                    match dialog::input_message(
+                        app,
+                        state,
+                        &format!("Edit commit message of {}", &hash[..hash.len().min(8)]),
+                        &original,
+                        "Reword",
+                    )
+                    .await?
+                    {
+                        Some(message) => message,
+                        None => return Ok(Value::Null),
+                    }
+                }
+            };
+            let outcome = history::reword_commit(
+                exec,
+                Path::new(&root),
+                &hash,
+                &message,
+                &history::InteractiveRebaseOptions::default(),
+            )
+            .await?;
+            dialog::open_conflicts_if_any(app, state, &root).await?;
+            Ok(outcome_json(&outcome))
+        }
+        "fixup" | "squashInto" => {
+            let hash = hashes
+                .first()
+                .cloned()
+                .ok_or_else(|| invalid("log.action fixup requires a hash"))?;
+            let squash = id == "squashInto";
+            let outcome = history::fixup_into(
+                exec,
+                Path::new(&root),
+                &hash,
+                squash,
+                &history::InteractiveRebaseOptions::default(),
+            )
+            .await?;
+            dialog::open_conflicts_if_any(app, state, &root).await?;
+            Ok(outcome_json(&outcome))
+        }
+        "squash" => {
+            let commits = history::commit_messages(exec, Path::new(&root), &hashes).await?;
+            let bodies: Vec<String> = commits.iter().map(|c| c.body.clone()).collect();
+            let message = history::pretty_squash(&bodies);
+            let outcome = history::squash_commits(
+                exec,
+                Path::new(&root),
+                &hashes,
+                &message,
+                &history::InteractiveRebaseOptions::default(),
+            )
+            .await?;
+            dialog::open_conflicts_if_any(app, state, &root).await?;
+            Ok(outcome_json(&outcome))
+        }
+        "drop" => {
+            let outcome = history::drop_commits(
+                exec,
+                Path::new(&root),
+                &hashes,
+                &history::InteractiveRebaseOptions::default(),
+            )
+            .await?;
+            dialog::open_conflicts_if_any(app, state, &root).await?;
+            Ok(outcome_json(&outcome))
+        }
+        "interactiveRebase" => {
+            let base = str_field(args, "arg");
+            open_interactive_rebase_dialog(app, state, &root, base.as_deref()).await?;
+            Ok(Value::Null)
+        }
+        "pushUpTo" | "addToRemote" => {
+            let repo = state
+                .repos
+                .get(&root)
+                .ok_or_else(|| not_found(format!("repository is not open: {root}")))?;
+            let branch = repo
+                .info()
+                .branch
+                .ok_or_else(|| invalid("log.action push: detached HEAD"))?;
+            let remotes =
+                rebased_core::ops::remote::list_remotes(exec, Path::new(&root)).await?;
+            let remote = rebased_core::ops::remote::default_remote(&remotes)
+                .ok_or_else(|| invalid("log.action push: no remote"))?;
+            let source = hashes.first().cloned().unwrap_or_else(|| branch.clone());
+            let spec = rebased_core::ops::remote::PushSpec {
+                remote,
+                source,
+                target: branch,
+                ..Default::default()
+            };
+            let outcome =
+                rebased_core::ops::remote::push(exec, Path::new(&root), &spec, &RunOptions::default())
+                    .await?;
+            Ok(json!({ "ok": outcome.is_ok(), "output": outcome.output }))
+        }
+        "newBranch" => {
+            let from = hashes.first().cloned();
+            match str_field(args, "arg") {
+                // A supplied name creates the branch directly.
+                Some(name) => {
+                    let options = rebased_core::ops::branches::CreateBranchOptions {
+                        name: &name,
+                        from: from.as_deref(),
+                        checkout: true,
+                        overwrite: false,
+                        track: false,
+                        smart_policy: SmartPolicy::Smart,
+                    };
+                    let outcome = rebased_core::ops::branches::create_branch(
+                        exec,
+                        Path::new(&root),
+                        &options,
+                        Some(&state.store),
+                    )
+                    .await?;
+                    Ok(outcome_json(&outcome))
+                }
+                // Otherwise the New Branch dialog collects the name.
+                None => {
+                    crate::handlers::branches::open_new_branch_dialog(
+                        app, state, &root, "", from,
+                    )
+                    .await?;
+                    Ok(Value::Null)
+                }
+            }
+        }
+        "newTag" => {
+            let name = str_field(args, "arg").unwrap_or_else(|| "new-tag".to_string());
+            let commit = hashes.first().map(String::as_str);
+            history::create_tag(exec, Path::new(&root), &name, None, commit, false).await?;
+            Ok(Value::Null)
+        }
+        "compareVersionsFiles" | "historyAnnotate" => {
+            let revision = hashes.first().cloned().unwrap_or_else(|| "HEAD".into());
+            let path = str_field(args, "path")
+                .ok_or_else(|| invalid("log.action requires a file path"))?;
+            windows::open_diff_window(
+                app,
+                &DiffWindowRequest::blame(&root, &path, Some(&revision)),
+            )?;
+            Ok(Value::Null)
+        }
+        other => Err(invalid(format!("log.action commit: unknown id {other:?}"))),
+    }
+}
+
+async fn change_action(
+    app: &AppHandle,
+    state: &AppState,
+    args: &Value,
+) -> Result<Value, RpcError> {
+    let id = str_field(args, "id").ok_or_else(|| invalid("log.action change requires id"))?;
+    let root = args_root(state, args)?;
+    let changes: Vec<Change> = args
+        .get("changes")
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|e| invalid(format!("invalid changes payload: {e}")))?
+        .unwrap_or_default();
+    let first = changes.first();
+    match id.as_str() {
+        "diff" => {
+            let change = first.ok_or_else(|| invalid("log.action diff requires a change"))?;
+            let before = normalize_revision(
+                &str_field(args, "left").unwrap_or_else(|| "HEAD".into()),
+            );
+            let after = normalize_revision(
+                &str_field(args, "right").unwrap_or_else(|| "WORKTREE".into()),
+            );
+            let mut request = DiffWindowRequest::diff(&root, &change.path, &before, &after);
+            request.old_path = change.old_path.clone();
+            windows::open_diff_window(app, &request)?;
+            Ok(Value::Null)
+        }
+        "compareWithLocal" | "compareBeforeWithLocal" => {
+            let change = first.ok_or_else(|| invalid("log.action requires a change"))?;
+            let before = if id == "compareBeforeWithLocal" {
+                "HEAD^".to_string()
+            } else {
+                str_list_field(args, "hashes")
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "HEAD".to_string())
+            };
+            windows::open_diff_window(
+                app,
+                &DiffWindowRequest::diff(&root, &change.path, &before, "WORKTREE"),
+            )?;
+            Ok(Value::Null)
+        }
+        "openRepositoryVersion" | "get" => {
+            let change = first.ok_or_else(|| invalid("log.action requires a change"))?;
+            let revision = str_list_field(args, "hashes")
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "HEAD".to_string());
+            windows::open_diff_window(
+                app,
+                &DiffWindowRequest::diff(&root, &change.path, &revision, "WORKTREE"),
+            )?;
+            Ok(Value::Null)
+        }
+        "editSource" => {
+            for change in &changes {
+                open_external(&crate::handlers::abs_path(&root, &change.path).to_string_lossy())?;
+            }
+            Ok(Value::Null)
+        }
+        "revertSelected" | "dropSelected" => {
+            let keys: Vec<String> = changes
+                .iter()
+                .map(rebased_core::commit::change_key_of)
+                .collect();
+            let mut commit = state.commit.lock().await;
+            commit.rollback(&keys, false).await?;
+            Ok(Value::Null)
+        }
+        "applySelected" => {
+            let keys: Vec<String> = changes
+                .iter()
+                .map(rebased_core::commit::change_key_of)
+                .collect();
+            let mut commit = state.commit.lock().await;
+            commit.add_to_vcs(&keys).await?;
+            Ok(Value::Null)
+        }
+        "createPatch" => {
+            let keys: Vec<String> = changes
+                .iter()
+                .map(rebased_core::commit::change_key_of)
+                .collect();
+            let mut commit = state.commit.lock().await;
+            let patch = commit.create_patch(&keys, false, None).await?;
+            write_clipboard(app, &patch)?;
+            Ok(Value::Null)
+        }
+        "copyPath" | "copyAbsolutePath" => {
+            let kind = str_field(args, "arg");
+            let lines: Vec<String> = changes
+                .iter()
+                .map(|c| {
+                    if id == "copyAbsolutePath" || kind.as_deref() == Some("absolute") {
+                        crate::handlers::abs_path(&root, &c.path)
+                            .to_string_lossy()
+                            .into_owned()
+                    } else {
+                        c.path.clone()
+                    }
+                })
+                .collect();
+            write_clipboard(app, &lines.join("\n"))?;
+            Ok(Value::Null)
+        }
+        "followDiff" | "historyUpToHere" => Ok(Value::Null),
+        other => Err(invalid(format!("log.action change: unknown id {other:?}"))),
+    }
+}
+
+pub(crate) async fn branch_action(
+    app: &AppHandle,
+    state: &AppState,
+    args: &Value,
+) -> Result<Value, RpcError> {
+    let id = str_field(args, "id").ok_or_else(|| invalid("log.action branch requires id"))?;
+    let name = str_field(args, "name")
+        .ok_or_else(|| invalid("log.action branch requires a name"))?;
+    let kind = match str_field(args, "type").as_deref() {
+        Some("tag") => rebased_types::branches::BranchRefKind::Tag,
+        Some("remote") => rebased_types::branches::BranchRefKind::Remote,
+        _ => rebased_types::branches::BranchRefKind::Local,
+    };
+    let root = args_root(state, args)?;
+    let exec = &state.executor;
+    let root_path = Path::new(&root);
+    let action_id = id.rsplit('.').next().unwrap_or(id.as_str());
+    match action_id {
+        "checkout" => {
+            let outcome = rebased_core::ops::branches::checkout_ref(
+                exec,
+                root_path,
+                &name,
+                kind,
+                &rebased_core::ops::branches::CheckoutRefOptions::default(),
+                Some(&state.store),
+            )
+            .await?;
+            dialog::open_conflicts_if_any(app, state, &root).await?;
+            Ok(json!({ "outcome": format!("{outcome:?}") }))
+        }
+        "delete" => {
+            let deleted = rebased_core::ops::branches::delete_branch(
+                exec, root_path, &name, kind, false,
+            )
+            .await?;
+            Ok(json!({ "outcome": format!("{deleted:?}") }))
+        }
+        "rename" => {
+            let new_name = str_field(args, "arg")
+                .ok_or_else(|| invalid("log.action rename requires the new name"))?;
+            rebased_core::ops::branches::rename_branch(exec, root_path, &name, &new_name).await?;
+            Ok(Value::Null)
+        }
+        "trackRemote" => {
+            let upstream = str_field(args, "arg");
+            rebased_core::ops::branches::track_remote(
+                exec,
+                root_path,
+                &name,
+                upstream.as_deref(),
+            )
+            .await?;
+            Ok(Value::Null)
+        }
+        "update" => {
+            let results = rebased_core::ops::update::update_project(
+                exec,
+                &[root_path.to_path_buf()],
+                rebased_core::ops::update::UpdateMethodChoice::BranchDefault,
+                rebased_core::ops::update::CleanWorkingTreePolicy::AutoStash,
+                None,
+            )
+            .await?;
+            dialog::open_conflicts_if_any(app, state, &root).await?;
+            Ok(json!({ "updated": results.len() }))
+        }
+        "mergeIntoCurrent" => {
+            let mut saver = StashSaver::new(true);
+            let outcome = history::merge_branch(
+                exec,
+                root_path,
+                &name,
+                &history::MergeBranchOptions::default(),
+                &mut saver,
+            )
+            .await?;
+            dialog::open_conflicts_if_any(app, state, &root).await?;
+            Ok(outcome_json(&outcome))
+        }
+        "rebaseCurrentOnto" => {
+            let mut saver = StashSaver::new(true);
+            let outcome = history::rebase_branch(
+                exec,
+                root_path,
+                &name,
+                &default_rebase_options(),
+                &mut saver,
+            )
+            .await?;
+            dialog::open_conflicts_if_any(app, state, &root).await?;
+            Ok(outcome_json(&outcome))
+        }
+        "checkoutAndRebase" => {
+            let mut saver = StashSaver::new(true);
+            let outcome = rebased_core::ops::branches::checkout_and_rebase(
+                exec,
+                root_path,
+                &name,
+                kind,
+                &mut saver,
+            )
+            .await?;
+            dialog::open_conflicts_if_any(app, state, &root).await?;
+            Ok(outcome_json(&outcome))
+        }
+        "checkoutAndUpdate" => {
+            let outcome = rebased_core::ops::branches::checkout_and_update(
+                exec,
+                root_path,
+                &name,
+                kind,
+                rebased_core::ops::update::UpdateMethodChoice::BranchDefault,
+                Some(&state.store),
+            )
+            .await?;
+            dialog::open_conflicts_if_any(app, state, &root).await?;
+            Ok(json!({ "outcome": format!("{outcome:?}") }))
+        }
+        "compare" | "showDiffWithWorkingTree" => {
+            let path = str_field(args, "path")
+                .ok_or_else(|| invalid(format!("log.action {action_id} requires a file path")))?;
+            let (before, after) = if action_id == "compare" {
+                (
+                    str_field(args, "currentBranch").unwrap_or_else(|| "HEAD".into()),
+                    name.clone(),
+                )
+            } else {
+                (name.clone(), "WORKTREE".to_string())
+            };
+            windows::open_diff_window(app, &DiffWindowRequest::diff(&root, &path, &before, &after))?;
+            Ok(Value::Null)
+        }
+        "toggleFavorite" => {
+            let full_name = if kind == rebased_types::branches::BranchRefKind::Tag {
+                format!("refs/tags/{name}")
+            } else {
+                format!("refs/heads/{name}")
+            };
+            state.repos.toggle_favorite(&root, &full_name).await?;
+            Ok(Value::Null)
+        }
+        "push" => {
+            let repo = state
+                .repos
+                .get(&root)
+                .ok_or_else(|| not_found(format!("repository is not open: {root}")))?;
+            let remotes =
+                rebased_core::ops::remote::list_remotes(exec, root_path).await?;
+            let remote = rebased_core::ops::remote::default_remote(&remotes)
+                .ok_or_else(|| invalid("log.action push: no remote"))?;
+            let spec = rebased_core::ops::remote::PushSpec {
+                remote,
+                source: name.clone(),
+                target: name.clone(),
+                ..Default::default()
+            };
+            let outcome =
+                rebased_core::ops::remote::push(exec, root_path, &spec, &RunOptions::default())
+                    .await?;
+            let _ = repo.refresh().await;
+            Ok(json!({ "ok": outcome.is_ok(), "output": outcome.output }))
+        }
+        "pullMerge" | "pullRebase" => {
+            if kind != rebased_types::branches::BranchRefKind::Remote {
+                return Err(invalid("log.action pull requires a remote branch"));
+            }
+            let (remote, branch) = name
+                .split_once('/')
+                .ok_or_else(|| invalid(format!("not a remote branch: {name}")))?;
+            let options = rebased_core::ops::remote::PullOptions {
+                rebase: action_id == "pullRebase",
+                ..Default::default()
+            };
+            let result = rebased_core::ops::remote::pull(
+                exec,
+                root_path,
+                remote,
+                branch,
+                &options,
+                &RunOptions::default(),
+            )
+            .await?;
+            dialog::open_conflicts_if_any(app, state, &root).await?;
+            Ok(json!({ "commits": result.commits, "files": result.files }))
+        }
+        "newBranchFrom" => {
+            let new_name = str_field(args, "arg").unwrap_or_else(|| "new-branch".to_string());
+            let options = rebased_core::ops::branches::CreateBranchOptions {
+                name: &new_name,
+                from: Some(&name),
+                checkout: true,
+                overwrite: false,
+                track: false,
+                smart_policy: SmartPolicy::Smart,
+            };
+            let outcome = rebased_core::ops::branches::create_branch(
+                exec,
+                root_path,
+                &options,
+                Some(&state.store),
+            )
+            .await?;
+            Ok(outcome_json(&outcome))
+        }
+        other => Err(invalid(format!("log.action branch: unknown id {other:?}"))),
+    }
+}
+
+async fn host_command(
+    app: &AppHandle,
+    state: &AppState,
+    args: &Value,
+) -> Result<Value, RpcError> {
+    let id = str_field(args, "id").ok_or_else(|| invalid("log.action command requires id"))?;
+    let root = args_root(state, args)?;
+    match id.as_str() {
+        "ideagittool.fetch" => {
+            rebased_core::ops::remote::fetch(
+                &state.executor,
+                Path::new(&root),
+                &rebased_core::ops::remote::FetchRemote::All,
+                false,
+                &RunOptions::default(),
+            )
+            .await?;
+            Ok(Value::Null)
+        }
+        "ideagittool.createBranch" => {
+            let p = args.get("args").cloned().unwrap_or(Value::Null);
+            let name = str_field(&p, "name")
+                .or_else(|| str_field(&p, "startPoint"))
+                .unwrap_or_else(|| "new-branch".to_string());
+            let from = str_field(&p, "startPoint");
+            let options = rebased_core::ops::branches::CreateBranchOptions {
+                name: &name,
+                from: from.as_deref(),
+                checkout: true,
+                overwrite: false,
+                track: false,
+                smart_policy: SmartPolicy::Smart,
+            };
+            let outcome = rebased_core::ops::branches::create_branch(
+                &state.executor,
+                Path::new(&root),
+                &options,
+                Some(&state.store),
+            )
+            .await?;
+            Ok(outcome_json(&outcome))
+        }
+        "ideagittool.continueOperation" => {
+            let outcome = engine::continue_operation(&state.executor, Path::new(&root)).await?;
+            dialog::open_conflicts_if_any(app, state, &root).await?;
+            Ok(outcome_json(&outcome))
+        }
+        "ideagittool.skipCommit" => {
+            let outcome = engine::skip_commit(&state.executor, Path::new(&root)).await?;
+            dialog::open_conflicts_if_any(app, state, &root).await?;
+            Ok(outcome_json(&outcome))
+        }
+        "ideagittool.abortOperation" => {
+            engine::abort_operation(&state.executor, Path::new(&root)).await?;
+            Ok(Value::Null)
+        }
+        "ideagittool.compareRefs" => {
+            let p = args.get("args").cloned().unwrap_or(Value::Null);
+            let path = str_field(&p, "path")
+                .ok_or_else(|| invalid("compareRefs requires a file path"))?;
+            let left = str_field(&p, "ref").unwrap_or_else(|| "HEAD".into());
+            let right = str_field(&p, "with").unwrap_or_else(|| "WORKTREE".into());
+            windows::open_diff_window(
+                app,
+                &DiffWindowRequest::diff(&root, &path, &left, &right),
+            )?;
+            Ok(Value::Null)
+        }
+        // UI-level commands (the shell owns those views).
+        other @ ("ideagittool.commit"
+        | "ideagittool.push"
+        | "ideagittool.updateProject"
+        | "ideagittool.remotes"
+        | "ideagittool.interactiveRebase"
+        | "ideagittool.checkoutTagOrRevision"
+        | "ideagittool.compareRefs.files") => Err(crate::errors::unsupported(format!(
+            "log.action {other}: host view is owned by the shell"
+        ))),
+        other => Err(invalid(format!("log.action command: unknown id {other:?}"))),
+    }
+}
+
+// ---------------------------------------------------------------- interactive rebase
+
+/// Interactive Rebase dialog: loads the commits of `base..HEAD`, opens the
+/// `ops.interactiveRebase` dialog and runs the rebase with the submitted
+/// todo entries.
+pub async fn open_interactive_rebase_dialog(
+    app: &AppHandle,
+    state: &AppState,
+    root: &str,
+    base: Option<&str>,
+) -> Result<(), RpcError> {
+    let commits = history::load_rebase_commits(&state.executor, Path::new(root), base).await?;
+    let props = json!({
+        "root": root,
+        "base": base,
+        "commits": commits.iter().map(|c| json!({
+            "hash": c.hash,
+            "parents": c.parents,
+            "author": c.author,
+            "date": c.date,
+            "subject": c.subject,
+            "body": c.body,
+        })).collect::<Vec<_>>(),
+    });
+    let dialog_app = app.clone();
+    let root_owned = root.to_string();
+    let base_owned = base.map(str::to_string);
+    let methods: DialogMethods = Arc::new(move |_dialog_id, method, params| {
+        let app = dialog_app.clone();
+        let root = root_owned.clone();
+        let base = base_owned.clone();
+        Box::pin(async move {
+            if method != "submit" {
+                return Ok(DialogStep::KeepOpen);
+            }
+            let items: Vec<RebaseTodoItem> = params
+                .get("entries")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|e| invalid(format!("invalid rebase entries: {e}")))?
+                .unwrap_or_default();
+            if items.is_empty() {
+                return Ok(DialogStep::KeepOpen);
+            }
+            let entries: Vec<RebaseEntry> =
+                rebased_core::ops::rebase_editor::entries_from_todo_items(&items);
+            let state = app.state::<AppState>();
+            let outcome = history::interactive_rebase(
+                &state.executor,
+                Path::new(&root),
+                base.as_deref(),
+                entries,
+                &history::InteractiveRebaseOptions::default(),
+            )
+            .await?;
+            if let Some(repo) = state.repos.get(&root) {
+                let _ = repo.refresh().await;
+            }
+            if !matches!(outcome, engine::OperationOutcome::Success { .. }) {
+                dialog::open_conflicts_if_any(&app, &state, &root).await?;
+            }
+            Ok(DialogStep::Resolve(outcome_json(&outcome)))
+        })
+    });
+    let _ = show_dialog(
+        app,
+        &state.dialogs,
+        "ops.interactiveRebase",
+        props,
+        Some(methods),
+    )
+    .await?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------- helpers
+
+/// A plain non-interactive rebase (`RebaseBranchOptions` has no `Default`
+/// impl: every flag is explicit).
+fn default_rebase_options() -> history::RebaseBranchOptions {
+    history::RebaseBranchOptions {
+        onto: None,
+        switch_branch: None,
+        interactive: false,
+        update_refs: false,
+        rebase_merges: false,
+        autosquash: false,
+        root: false,
+        entries: Vec::new(),
+        sequence_editor: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_state;
+
+    #[test]
+    fn open_tab_requests_map_the_frozen_modes() {
+        let state = test_state();
+        let p = json!({ "mode": "history", "repoRoots": ["/repo"], "paths": ["a.rs"] });
+        let req = open_tab_request(&state, &p).unwrap();
+        assert_eq!(req.mode, LogMode::History);
+        assert_eq!(req.repo_roots, vec!["/repo".to_string()]);
+        assert_eq!(req.filters.paths, vec!["a.rs".to_string()]);
+        assert!(!req.multi);
+
+        let p = json!({ "mode": "compareRefs", "repoRoot": "/repo", "refs": ["main", "origin/main"] });
+        let req = open_tab_request(&state, &p).unwrap();
+        assert_eq!(req.mode, LogMode::Compare);
+        assert_eq!(
+            req.compare,
+            Some(LogCompare {
+                ref_name: "main".into(),
+                with: "origin/main".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn open_tab_requires_a_repository() {
+        let state = test_state();
+        let err = open_tab_request(&state, &json!({})).err().unwrap();
+        assert_eq!(err.code, "notFound");
+    }
+
+    #[test]
+    fn worktree_sentinels_normalize() {
+        assert_eq!(normalize_revision("LOCAL"), "WORKTREE");
+        assert_eq!(normalize_revision(""), "WORKTREE");
+        assert_eq!(normalize_revision("HEAD~1"), "HEAD~1");
+    }
+
+    #[test]
+    fn change_keys_resolve_inside_a_view_state() {
+        use crate::handlers::split_change_key;
+        use rebased_types::ChangeStatus;
+        let change = Change {
+            root: "/r".into(),
+            path: "a.rs".into(),
+            old_path: None,
+            status: ChangeStatus::Modified,
+            index: None,
+            work_tree: None,
+            additions: None,
+            deletions: None,
+            binary: None,
+        };
+        let state = rebased_types::CommitViewState {
+            repos: Vec::new(),
+            changelists: Vec::new(),
+            unversioned: Vec::new(),
+            ignored: Vec::new(),
+            conflicts: Vec::new(),
+            included: Vec::new(),
+            settings: serde_json::from_value(json!({
+                "groupByDirectory": false,
+                "groupByRepository": true,
+                "showIgnored": false,
+                "doubleClick": "diff",
+                "showDiffPreview": false,
+                "showRecycledShelves": false,
+            }))
+            .unwrap(),
+            options: serde_json::from_value(json!({
+                "author": "", "signOff": false, "extraMoveCommit": false
+            }))
+            .unwrap(),
+            shelves: Vec::new(),
+            stashes: Vec::new(),
+            message_history: Vec::new(),
+            loading: false,
+        };
+        // Not part of the view state → no match.
+        assert!(
+            crate::handlers::changes_for_keys(&state, &[rebased_core::commit::change_key_of(&change)])
+                .is_empty()
+        );
+        assert_eq!(
+            split_change_key(&format!("/r\u{0}a.rs")),
+            Some(("/r".to_string(), "a.rs".to_string()))
+        );
+    }
+
+}

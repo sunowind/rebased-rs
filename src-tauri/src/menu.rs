@@ -1,28 +1,28 @@
-//! Native macOS menu bar + shortcuts (port of `ops/mainMenu.ts`) — Wave 1, P0-C.
+//! Native macOS menu bar + shortcuts (port of `ops/mainMenu.ts`).
 //!
-//! Frozen decisions (docs/PLAN.md §2.2 决策 D):
+//! Frozen decisions (docs/PLAN.md §2.2 decision D):
 //! - Overlay title bar: top toolbar reserves 76px on the left for traffic
 //!   lights; blank areas carry `data-tauri-drag-region`.
-//! - Menu action model is shared with the Branches Popup action search.
+//! - The menu action model is shared with the Branches popup action search;
+//!   the vendor command ids live in `rebased_core::ops::main_menu`.
 //!
-//! Menu items either trigger host actions directly (File > Open Repository
-//! runs the `pickAndOpenRepo` flow) or forward to the frontend over
-//! `rpc:evt` (`menu:openSettings`, `menu:toggleConsole`, `menu:closeTab`).
+//! Menu items either run host actions directly (Open Repository, Fetch,
+//! Update Project, Resolve Conflicts, Interactive Rebase) or forward to the
+//! shell over `rpc:evt` (`menu:openSettings`, `menu:toggleConsole`,
+//! `menu:closeTab`, `menu:commit`, `menu:push`, `menu:branches`).
 //! The Edit menu uses the predefined native items so webview inputs get
 //! working Cmd+Z/X/C/V/A.
 
 use serde_json::Value;
-use tauri::menu::{
-    AboutMetadataBuilder, Menu, MenuItem, PredefinedMenuItem, Submenu,
-};
+use tauri::menu::{AboutMetadataBuilder, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Manager};
-use tauri::menu::MenuEvent;
 
 use crate::events;
+use crate::handlers;
 use crate::windows::MAIN_WINDOW;
-use crate::{rpc, AppState};
+use crate::AppState;
 
-/// Builds the standard macOS menu bar: App / File / Edit / View / Window.
+/// Builds the standard macOS menu bar: App / File / Edit / View / Git / Window.
 /// The first submenu becomes the macOS application menu.
 pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     // ---- App menu ----
@@ -99,6 +99,56 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let reload = MenuItem::with_id(app, "reload", "Reload", true, Some("CmdOrCtrl+R"))?;
     let view_menu = Submenu::with_items(app, "View", true, &[&toggle_console, &reload])?;
 
+    // ---- Git ----
+    let update_project = MenuItem::with_id(
+        app,
+        "gitUpdateProject",
+        "Update Project",
+        true,
+        Some("CmdOrCtrl+T"),
+    )?;
+    let commit = MenuItem::with_id(app, "gitCommit", "Commit…", true, Some("CmdOrCtrl+K"))?;
+    let push = MenuItem::with_id(
+        app,
+        "gitPush",
+        "Push…",
+        true,
+        Some("CmdOrCtrl+Shift+K"),
+    )?;
+    let fetch = MenuItem::with_id(app, "gitFetch", "Fetch", true, None::<&str>)?;
+    // ⌃V (Ctrl+V) is the IntelliJ branches chord; ⌘V stays paste.
+    let branches = MenuItem::with_id(app, "gitBranches", "Branches…", true, Some("Ctrl+V"))?;
+    let resolve_conflicts = MenuItem::with_id(
+        app,
+        "gitResolveConflicts",
+        "Resolve Conflicts…",
+        true,
+        None::<&str>,
+    )?;
+    let interactive_rebase = MenuItem::with_id(
+        app,
+        "gitInteractiveRebase",
+        "Interactive Rebase…",
+        true,
+        None::<&str>,
+    )?;
+    let git_menu = Submenu::with_items(
+        app,
+        "Git",
+        true,
+        &[
+            &update_project,
+            &commit,
+            &push,
+            &fetch,
+            &PredefinedMenuItem::separator(app)?,
+            &branches,
+            &resolve_conflicts,
+            &PredefinedMenuItem::separator(app)?,
+            &interactive_rebase,
+        ],
+    )?;
+
     // ---- Window ----
     let minimize = PredefinedMenuItem::minimize(app, None)?;
     let zoom = PredefinedMenuItem::maximize(app, Some("Zoom"))?;
@@ -107,12 +157,24 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         app,
         "Window",
         true,
-        &[&minimize, &zoom, &PredefinedMenuItem::separator(app)?, &close_window],
+        &[
+            &minimize,
+            &zoom,
+            &PredefinedMenuItem::separator(app)?,
+            &close_window,
+        ],
     )?;
 
     Menu::with_items(
         app,
-        &[&app_menu, &file_menu, &edit_menu, &view_menu, &window_menu],
+        &[
+            &app_menu,
+            &file_menu,
+            &edit_menu,
+            &view_menu,
+            &git_menu,
+            &window_menu,
+        ],
     )
 }
 
@@ -121,39 +183,151 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 pub fn on_menu_event(app: &AppHandle, event: MenuEvent) {
     match event.id().as_ref() {
         "openRepo" => spawn_open_repository(app),
-        "settings" => events::emit_to_window(
-            app,
-            MAIN_WINDOW,
-            "app",
-            "menu:openSettings",
-            Value::Null,
-        ),
-        "toggleConsole" => events::emit_to_window(
-            app,
-            MAIN_WINDOW,
-            "app",
-            "menu:toggleConsole",
-            Value::Null,
-        ),
-        "closeTab" => {
-            events::emit_to_window(app, MAIN_WINDOW, "app", "menu:closeTab", Value::Null)
-        }
+        "settings" => emit_menu(app, "menu:openSettings"),
+        "toggleConsole" => emit_menu(app, "menu:toggleConsole"),
+        "closeTab" => emit_menu(app, "menu:closeTab"),
         "reload" => reload_main(app),
+        // Git menu: the shell owns the Commit panel / Push dialog / Branches
+        // popup and already implements their shortcuts; the menu re-dispatches
+        // the same key event so both paths share one implementation.
+        "gitCommit" => forward_shortcut(app, "k", false, false),
+        "gitPush" => forward_shortcut(app, "k", true, false),
+        "gitBranches" => forward_shortcut(app, "v", false, true),
+        "gitFetch" => spawn_fetch(app),
+        "gitUpdateProject" => spawn_update_project(app),
+        "gitResolveConflicts" => spawn_resolve_conflicts(app),
+        "gitInteractiveRebase" => spawn_interactive_rebase(app),
         _ => {}
     }
 }
 
-/// File > Open Repository… — runs the `app.pickAndOpenRepo` flow on the async
-/// runtime (the blocking folder dialog must not run on the main thread).
+fn emit_menu(app: &AppHandle, name: &str) {
+    events::emit_to_window(app, MAIN_WINDOW, "app", name, Value::Null);
+}
+
+/// File > Open Repository… — the `app.pickAndOpenRepo` flow (the blocking
+/// folder dialog must not run on the main thread).
 fn spawn_open_repository(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let state = app.state::<AppState>();
-        if let Err(e) = rpc::pick_and_open_repo(&app, state.inner()).await {
-            // Surface host-side failures as a toast instead of a dead click.
-            events::emit_error_toast(&app, "Open Repository", e.message);
+        match handlers::app::pick_and_open_repo(&app, state.inner()).await {
+            Ok(Value::Null) => {} // cancelled
+            Ok(_) => handlers::app::broadcast_repos(&app, &state),
+            Err(e) => events::emit_error_toast(&app, "Open Repository", e.message),
         }
     });
+}
+
+/// Git > Fetch — fetches every open repository.
+fn spawn_fetch(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        for repo in state.repos.repositories() {
+            if let Err(e) = rebased_core::ops::remote::fetch(
+                &state.executor,
+                repo.root(),
+                &rebased_core::ops::remote::FetchRemote::All,
+                false,
+                &rebased_core::ops::engine::RunOptions::default(),
+            )
+            .await
+            {
+                events::emit_error_toast(&app, "Fetch", e.to_string());
+            }
+        }
+        handlers::app::broadcast_repos(&app, &state);
+    });
+}
+
+/// Git > Update Project — `UpdateMethodChoice::BranchDefault` on the active
+/// repository, then the Conflicts dialog when conflicts appeared.
+fn spawn_update_project(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        let Some(root) = state.active_root() else {
+            events::emit_error_toast(&app, "Update Project", "No repository is open".into());
+            return;
+        };
+        match rebased_core::ops::update::update_project(
+            &state.executor,
+            &[std::path::PathBuf::from(&root)],
+            rebased_core::ops::update::UpdateMethodChoice::BranchDefault,
+            rebased_core::ops::update::CleanWorkingTreePolicy::AutoStash,
+            None,
+        )
+        .await
+        {
+            Ok(results) => {
+                for result in &results {
+                    if let Err(e) =
+                        handlers::dialog::open_conflicts_if_any(&app, &state, &result.root).await
+                    {
+                        events::emit_error_toast(&app, "Update Project", e.message);
+                    }
+                }
+            }
+            Err(e) => events::emit_error_toast(&app, "Update Project", e.to_string()),
+        }
+    });
+}
+
+/// Git > Resolve Conflicts — starts the iterative Conflicts dialog.
+fn spawn_resolve_conflicts(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        match handlers::dialog::start_conflicts_for_open_repos(&app, &state).await {
+            Ok(0) => events::emit_error_toast(
+                &app,
+                "Resolve Conflicts",
+                "There are no conflicts to resolve".into(),
+            ),
+            Ok(_) => {}
+            Err(e) => events::emit_error_toast(&app, "Resolve Conflicts", e.message),
+        }
+    });
+}
+
+/// Git > Interactive Rebase — loads the commits of HEAD and opens the dialog
+/// (the same flow as the log context menu).
+fn spawn_interactive_rebase(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        let Some(root) = state.active_root() else {
+            events::emit_error_toast(
+                &app,
+                "Interactive Rebase",
+                "No repository is open".into(),
+            );
+            return;
+        };
+        if let Err(e) = handlers::log::open_interactive_rebase_dialog(&app, &state, &root, None).await
+        {
+            events::emit_error_toast(&app, "Interactive Rebase", e.message);
+        }
+    });
+}
+
+/// Re-dispatches a shell shortcut (`CmdOrCtrl`/`Shift`/`Ctrl` + key) into the
+/// main webview: the Git menu accelerators and the shell's global key handler
+/// then run the exact same action instead of duplicating the UI logic in the
+/// host. `ctrl` is the literal Control key (the branches chord `⌃V`).
+fn forward_shortcut(app: &AppHandle, key: &str, shift: bool, ctrl: bool) {
+    let Some(main) = app.get_webview_window(MAIN_WINDOW) else {
+        return;
+    };
+    let meta = !ctrl && cfg!(target_os = "macos");
+    let ctrl_flag = ctrl || !cfg!(target_os = "macos");
+    let script = format!(
+        "window.dispatchEvent(new KeyboardEvent('keydown', {{ key: {key:?}, metaKey: {meta}, shiftKey: {shift}, ctrlKey: {ctrl_flag}, bubbles: true }}))"
+    );
+    if let Err(e) = main.eval(&script) {
+        eprintln!("menu: cannot forward the {key:?} shortcut: {e}");
+    }
 }
 
 /// View > Reload — reloads the main window's webview.

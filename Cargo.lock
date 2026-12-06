@@ -2979,6 +2979,7 @@ name = "rebased-rs"
 version = "0.1.0"
 dependencies = [
  "rebased-core",
+ "rebased-types",
  "serde",
  "serde_json",
  "tauri",
@@ -2986,6 +2987,7 @@ dependencies = [
  "tauri-plugin-clipboard-manager",
  "tauri-plugin-dialog",
  "tauri-plugin-opener",
+ "tokio",
 ]
 
 [[package]]
