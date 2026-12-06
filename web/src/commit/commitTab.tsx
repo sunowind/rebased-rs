@@ -5,7 +5,7 @@
 // VS Code `gitCommand` / `activeFileKey` bridges are removed (docs/PLAN.md §1.2) and Blame / File
 // History jump to the embedding shell through the optional callbacks instead.
 
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { ScopedRpc } from '../lib/rpc';
 import { ActionButton, Separator, Split, Toolbar, Tree, TreeNode } from '../lib/components';
 import { shortcutKey, isMac } from '../lib/keys';
@@ -13,7 +13,7 @@ import { anchorAt, MenuEntry, showMenu } from '../lib/menu';
 import { t } from '../lib/l10n';
 import type { Change, CommitRepoInfo, CommitViewState } from '../types/generated';
 import { allGroupKeys, countText, changeKey, filesOfNodes, groupFiles, makeCheckState, NodeData } from './changesTree';
-import { CommitPanel } from './commitPanel';
+import { CommitPanel, CommitPanelApi } from './commitPanel';
 import { diffPreviewKey } from './diffPreview';
 
 const keysOf = (changes: Change[]) => changes.map(changeKey);
@@ -55,7 +55,6 @@ const OPERATION_ACTIONS: Record<string, { continue: string; abort: string }> = {
 export interface CommitTabProps {
   rpc: ScopedRpc;
   state: CommitViewState;
-  visible: boolean;
   /** Shows a single file diff in the shell <DiffViewer />; falls back to the `showDiff` RPC when omitted. */
   onPreviewDiff?: (change: Change) => void;
   /** Opens the blame view of a file; hides the "Annotate with Git Blame" action when omitted. */
@@ -70,7 +69,7 @@ export interface CommitTabProps {
   onSelectCommit?: (root: string, hash: string) => void;
 }
 
-export function CommitTab({ rpc, state, visible, onPreviewDiff, onOpenBlame, onShowFileHistory, focusMessageToken, draft, onSelectCommit }: CommitTabProps) {
+export function CommitTab({ rpc, state, onPreviewDiff, onOpenBlame, onShowFileHistory, focusMessageToken, draft, onSelectCommit }: CommitTabProps) {
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(rpc.persisted<string[]>('expanded', [])));
   const [known, setKnown] = useState<Set<string>>(() => new Set(rpc.persisted<string[]>('knownGroups', [])));
   const [selection, setSelection] = useState<Set<string>>(new Set());
@@ -88,12 +87,14 @@ export function CommitTab({ rpc, state, visible, onPreviewDiff, onOpenBlame, onS
         key: 'conflicts',
         label: t('Merge Conflicts'),
         text: t('Merge Conflicts'),
+        // Narrow sidebars truncate the label; the tooltip keeps the full name reachable.
+        tip: t('Merge Conflicts'),
         hint: (
           <>
             {countText(state.conflicts.length)}
-            <span class="conflict-link" onClick={e => (e.stopPropagation(), rpc.send('resolveConflicts', {}))}>
+            <button type="button" class="conflict-link" onClick={e => (e.stopPropagation(), rpc.send('resolveConflicts', {}))}>
               {t('Resolve')}
-            </span>
+            </button>
           </>
         ),
         labelClass: 'st-U',
@@ -304,6 +305,11 @@ export function CommitTab({ rpc, state, visible, onPreviewDiff, onOpenBlame, onS
   };
 
   const [commitTrigger, setCommitTrigger] = useState(0);
+  // Set by <CommitPanel />: ⌘⏎ also commits while the changes tree has the focus, like in IntelliJ.
+  const commitApi = useRef<CommitPanelApi | undefined>(undefined);
+  const registerCommitApi = useCallback((api: CommitPanelApi) => {
+    commitApi.current = api;
+  }, []);
   const commitSelected = (files: Change[]) => {
     const keys = keysOf(files.filter(f => f.status !== 'U' && f.status !== '!'));
     setIncluded(new Set(keys));
@@ -316,6 +322,9 @@ export function CommitTab({ rpc, state, visible, onPreviewDiff, onOpenBlame, onS
     const ctrl = e.ctrlKey || e.metaKey;
     if (ctrl && e.key.toLowerCase() === 'd') return void showDiff(files), true;
     if (e.key === 'F4') return void openSource(files), true;
+    // ⌘⏎ reuses the commit panel's own command, so ⌘⏎ works with the tree focused too (IntelliJ commits from
+    // the tree). ⌘K keeps its old meaning here: focus the commit message editor.
+    if (ctrl && e.key === 'Enter' && !e.altKey) return void commitApi.current?.commit(false), true;
     // Ctrl+K: move to the commit message (there is no host-side keybinding inside the sidebar).
     if (ctrl && !e.altKey && !e.shiftKey && shortcutKey(e) === 'k') return void document.querySelector<HTMLElement>('.commit-panel .text-area')?.focus(), true;
     if (e.key === 'Enter') {
@@ -364,15 +373,18 @@ export function CommitTab({ rpc, state, visible, onPreviewDiff, onOpenBlame, onS
   };
 
   const ops = repos.filter(r => r.operation !== 'none');
+  // Nothing selected: the toolbar entries that need a change (rollback / shelve / diff) are disabled, like IntelliJ.
+  const selectedChanges = selectedFiles();
+  const selectedTracked = selectedChanges.filter(f => f.status !== '?' && f.status !== '!');
 
   return (
     <>
       <Toolbar class="changes-toolbar">
         <ActionButton icon="general/refresh" tip={t('Refresh')} onClick={() => rpc.send('refresh')} />
-        <ActionButton icon="vcs/revert" tip={t('Rollback…')} shortcut="Ctrl+Alt+Z" onClick={rollback} />
-        <ActionButton icon="vcs/diff" tip={t('Show Diff')} shortcut="Ctrl+D" disabled={!selectedFiles().length} onClick={() => showDiff()} />
+        <ActionButton icon="vcs/revert" tip={t('Rollback…')} shortcut="Ctrl+Alt+Z" disabled={!selectedTracked.length} onClick={rollback} />
+        <ActionButton icon="vcs/diff" tip={t('Show Diff')} shortcut="Ctrl+D" disabled={!selectedChanges.length} onClick={() => showDiff()} />
         <ActionButton icon="vcs/changelist" tip={t('Changelists')} menu={changelistMenu} />
-        <ActionButton icon="vcs/shelve" tip={t('Shelve Silently')} shortcut="Ctrl+Shift+H" onClick={() => rpc.send('shelveSilently', { keys: keysOf(selectedFiles()) })} />
+        <ActionButton icon="vcs/shelve" tip={t('Shelve Silently')} shortcut="Ctrl+Shift+H" disabled={!selectedChanges.length} onClick={() => rpc.send('shelveSilently', { keys: keysOf(selectedChanges) })} />
         <ActionButton icon="general/show" tip={t('View Options')} menu={viewOptions} />
         <Separator />
         <ActionButton
@@ -398,36 +410,36 @@ export function CommitTab({ rpc, state, visible, onPreviewDiff, onOpenBlame, onS
           <span>{operationText(r, multiRepo)}</span>
           <span class="spacer" />
           {state.conflicts.some(c => c.root === r.root) ? (
-            <span class="link" onClick={() => rpc.send('resolveConflicts', { root: r.root })}>
+            <button type="button" class="link" onClick={() => rpc.send('resolveConflicts', { root: r.root })}>
               {t('Resolve…')}
-            </span>
+            </button>
           ) : (
             r.operation !== 'bisect' && (
-              <span class="link" onClick={() => rpc.send('operation', { action: 'continue', root: r.root })}>
+              <button type="button" class="link" onClick={() => rpc.send('operation', { action: 'continue', root: r.root })}>
                 {OPERATION_ACTIONS[r.operation]?.continue}
-              </span>
+              </button>
             )
           )}
           {(r.operation === 'rebase' || r.operation === 'cherry-pick' || r.operation === 'revert') && (
-            <span class="link" onClick={() => rpc.send('operation', { action: 'skip', root: r.root })}>
+            <button type="button" class="link" onClick={() => rpc.send('operation', { action: 'skip', root: r.root })}>
               {t('Skip Commit')}
-            </span>
+            </button>
           )}
-          <span class="link" onClick={() => rpc.send('operation', { action: 'abort', root: r.root })}>
+          <button type="button" class="link" onClick={() => rpc.send('operation', { action: 'abort', root: r.root })}>
             {OPERATION_ACTIONS[r.operation]?.abort}
-          </span>
+          </button>
         </div>
       ))}
       {state.conflicts.length > 0 && ops.length === 0 && (
         <div class="banner warning">
           <span>{t('Cannot proceed due to merge conflicts')}</span>
           <span class="spacer" />
-          <span class="link" onClick={() => rpc.send('resolveConflicts', {})}>
+          <button type="button" class="link" onClick={() => rpc.send('resolveConflicts', {})}>
             {t('Resolve…')}
-          </span>
+          </button>
         </div>
       )}
-      <Split vertical persistKey="commit-panel" initial={290} second min={120}>
+      <Split vertical persistKey="commit-panel" initial={200} second min={120}>
         <Tree<NodeData>
           class="changes-tree"
           nodes={nodes}
@@ -464,7 +476,7 @@ export function CommitTab({ rpc, state, visible, onPreviewDiff, onOpenBlame, onS
             </>
           }
         />
-        <CommitPanel rpc={rpc} state={state} included={included} commitTrigger={commitTrigger} visible={visible} focusToken={focusMessageToken} draft={draft} onSelectCommit={onSelectCommit} />
+        <CommitPanel rpc={rpc} state={state} included={included} commitTrigger={commitTrigger} focusToken={focusMessageToken} draft={draft} onSelectCommit={onSelectCommit} onCommitApi={registerCommitApi} />
       </Split>
     </>
   );

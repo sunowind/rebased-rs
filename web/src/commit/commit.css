@@ -15,9 +15,9 @@
   flex-direction: column;
 }
 .tab-badge {
-  margin-left: 6px;
   font-size: 11px;
   line-height: 14px;
+  font-variant-numeric: tabular-nums;
   color: var(--fg-secondary);
   background: var(--bg-tag);
   border-radius: 7px;
@@ -27,15 +27,73 @@
 .tw-tab.selected .tab-badge {
   color: var(--fg);
 }
+/* Tabs are <button>s (keyboard + AT support); the base `.tw-tab` look is re-stated for the element. */
+.commit-sidebar .tw-tab {
+  appearance: none;
+  background: none;
+  border: none;
+  font: inherit;
+  color: var(--fg);
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  flex: none;
+}
+.commit-sidebar .tw-tab:hover {
+  background: var(--bg-action-hover);
+}
+.commit-sidebar .tw-tab.selected {
+  background: var(--bg-hover);
+  box-shadow: inset 0 0 0 1px var(--border-control);
+}
+.commit-sidebar .tw-tab:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+/* A 180px sidebar: the tab strip scrolls on its own, so the options button never scrolls out of reach. */
+.commit-sidebar .commit-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.commit-sidebar .commit-tabs::-webkit-scrollbar {
+  height: 0;
+}
+.commit-sidebar .tw-tabs > .action-button {
+  margin-left: auto;
+}
 .changes-toolbar {
   min-height: 32px;
   padding: 0 6px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.changes-toolbar::-webkit-scrollbar {
+  height: 0;
+}
+.changes-toolbar > * {
+  flex: none;
 }
 .changes-tree {
   padding-top: 2px;
 }
 .changes-tree .tree-row .hint {
   margin-left: 2px;
+  /* The hint (file counts, the "Resolve" link of conflicts) never shrinks: a sub-pixel shortfall would
+     make `text-overflow: ellipsis` drop the trailing link entirely. Long hints are capped instead, so the
+     label still shrinks first (below) and the row never grows wider than the panel. */
+  flex: 0 0 auto;
+  max-width: 60%;
 }
 .commit-panel {
   display: flex;
@@ -66,13 +124,30 @@
   white-space: nowrap;
   border-radius: 4px;
   padding: 0 2px;
+  /* A <button>, so the native chrome is reset here. */
+  appearance: none;
+  background: none;
+  border: none;
+  font: inherit;
+  text-align: left;
 }
-.amend-target:hover {
+.amend-target:hover:not(.disabled) {
   background: var(--bg-action-hover);
+}
+.amend-target.disabled,
+.amend-target:disabled {
+  color: var(--fg-disabled);
+  cursor: default;
+  background: none;
+}
+.amend-target:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
 }
 .amend-target .icon {
   width: 14px;
   height: 14px;
+  flex: none;
 }
 .message-box {
   flex: 1;
@@ -93,6 +168,9 @@
 .message-box textarea::placeholder {
   color: var(--fg-secondary);
 }
+.message-box textarea.error {
+  box-shadow: inset 0 0 0 1px var(--fg-error);
+}
 .message-error {
   color: var(--fg-error);
   font-size: 12px;
@@ -100,14 +178,20 @@
 .commit-buttons {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
-.commit-buttons .spacer {
-  flex: 1;
+/* The settings gear stays on the right without a dead 16px spacer that starved the labels. */
+.commit-buttons .action-button {
+  margin-left: auto;
+  flex: none;
 }
 .commit-buttons .btn {
   min-width: 0;
+  flex: 0 1 auto;
   overflow: hidden;
+  /* IntelliJ's commit panel buttons are compact: the default 14px padding does not fit "Commit" +
+     "Commit and Push…" + the gear in a 260px sidebar (and squeezes the labels into an ellipsis). */
+  padding: 0 7px;
 }
 /* Narrow panel: shrink the labels with an ellipsis instead of letting the text spill over the neighbouring button (#34). */
 .commit-buttons .btn-label {
@@ -153,13 +237,39 @@
 .operation-banner .link {
   margin-left: 4px;
 }
+/* Banner links are <button class="link">s: keep the link look, drop the native button chrome. */
+.banner > button.link,
+.operation-banner > button.link {
+  appearance: none;
+  background: none;
+  border: none;
+  font: inherit;
+  padding: 0;
+  color: var(--fg-link);
+}
+.banner > button.link:focus-visible,
+.operation-banner > button.link:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+  border-radius: 2px;
+}
 .conflict-link {
   color: var(--fg-link);
   margin-left: 6px;
   cursor: pointer;
+  appearance: none;
+  background: none;
+  border: none;
+  font: inherit;
+  padding: 0;
 }
 .conflict-link:hover {
   text-decoration: underline;
+}
+.conflict-link:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+  border-radius: 2px;
 }
 .stash-changes {
   flex: 1;
@@ -187,9 +297,15 @@
 .banner > span:first-child {
   min-width: 0;
 }
+.changes-tree .tree-row {
+  /* Never paint over the panel: an over-long hint is ellipsized inside the row instead of spilling out. */
+  overflow: hidden;
+}
 .changes-tree .tree-row .label {
-  flex-shrink: 0;
-  max-width: 80%;
+  /* Deeply nested files truncate first (shrink factor 100 against the hint's 1), so the right-hand hint
+     ("Resolve" on conflicts) keeps its room and never goes off-screen. */
+  flex: 1 100 auto;
+  min-width: 0;
 }
 
 /* ---------- Branches popup (IntelliJ's GitBranchesTreePopup) ---------- */
@@ -199,12 +315,12 @@
   flex: 1;
   min-height: 0;
 }
-/* The floating <BranchesPopup /> host sizes itself; these are sane defaults. */
-.branches-tab.popup {
-  width: 420px;
+/* The floating <BranchesPopup /> host sizes itself; this is the shared body sizing (loading + loaded). */
+.branches-tab.is-popup {
+  width: min(420px, calc(100vw - 16px));
 }
-.branches-tab.popup .branches-list {
-  max-height: 440px;
+.branches-tab.is-popup .branches-list {
+  max-height: min(440px, calc(100vh - 100px));
   min-height: 160px;
 }
 .branches-search {
@@ -249,8 +365,12 @@
   flex: 1;
   min-height: 0;
   overflow: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
   outline: none;
   padding-top: 6px;
+  /* Leaves room for the last row, so scrolling to a branch never clips it. */
+  padding-bottom: 6px;
 }
 .branches-row {
   position: absolute;
@@ -276,6 +396,13 @@
 .branches-list:focus .branches-row.selected,
 .branches-tab:focus-within .branches-row.selected {
   background: var(--bg-selection);
+}
+/* The current branch stays recognizable next to its favorites / ahead-behind markers. */
+.branches-row.branch.current .branches-label {
+  font-weight: 600;
+}
+.branches-row.branch.current:not(.selected) {
+  background: var(--bg-current-branch);
 }
 .branches-row.empty {
   color: var(--fg-secondary);
@@ -308,6 +435,22 @@
   align-items: center;
   justify-content: center;
 }
+/* The star / "›" affordances are <button>s, so the native chrome is reset and a focus ring added. */
+.branches-row button.branches-icon,
+.branches-row button.branches-more {
+  appearance: none;
+  background: none;
+  border: none;
+  padding: 0;
+  color: inherit;
+  cursor: pointer;
+  border-radius: 3px;
+}
+.branches-row button.branches-icon:focus-visible,
+.branches-row button.branches-more:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
 .branches-row.branch .branches-icon {
   margin-right: 4px;
 }
@@ -331,6 +474,8 @@
   margin-left: auto;
   color: var(--fg-secondary);
   padding-left: 16px;
+  flex: none;
+  font-variant-numeric: tabular-nums;
 }
 .branches-inout {
   display: inline-flex;
@@ -339,6 +484,8 @@
   color: var(--fg-info);
   font-size: 11px;
   margin-left: 4px;
+  flex: none;
+  font-variant-numeric: tabular-nums;
 }
 .branches-spacer {
   flex: 1;

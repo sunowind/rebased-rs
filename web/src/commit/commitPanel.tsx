@@ -27,20 +27,27 @@ export interface CommitPanelProps {
   included: Set<string>;
   /** Increments (from a "Commit File…" action) check exactly the given files and focus the editor. */
   commitTrigger: number;
-  visible: boolean;
   /** Increments focus the message editor (shell "Commit" action / Ctrl+K in the changes tree). */
   focusToken?: number;
   /** Draft message restored by <CommitSidebar> from the `ready` result (persisted in the backend store). */
   draft?: string;
   /** Notified when the user picks a commit to amend; lets the shell select it in the Log. */
   onSelectCommit?: (root: string, hash: string) => void;
+  /** Hands the Commit / Commit and Push action to the parent, so ⌘⏎ also works from the changes tree. */
+  onCommitApi?: (api: CommitPanelApi) => void;
+}
+
+/** Imperative surface of <CommitPanel /> for the surrounding tab. */
+export interface CommitPanelApi {
+  /** Runs Commit, or Commit and Push… when `push` is set (same guards as the buttons). */
+  commit: (push: boolean) => void;
 }
 
 /**
  * The commit message panel of the Commit tool window: Amend checkbox with the commit to amend,
  * commit message history, the message editor and the Commit / Commit and Push… buttons with options.
  */
-export function CommitPanel({ rpc, state, included, commitTrigger, visible, focusToken, draft, onSelectCommit }: CommitPanelProps) {
+export function CommitPanel({ rpc, state, included, commitTrigger, focusToken, draft, onSelectCommit, onCommitApi }: CommitPanelProps) {
   const [message, setMessage] = useState<string>(() => rpc.persisted<string | undefined>('message', undefined) ?? draft ?? '');
   const [amend, setAmend] = useState(false);
   const [amendTarget, setAmendTarget] = useState<AmendCandidate | undefined>();
@@ -63,12 +70,12 @@ export function CommitPanel({ rpc, state, included, commitTrigger, visible, focu
   useEffect(() => {
     if (commitTrigger) textRef.current?.focus();
   }, [commitTrigger]);
-  useEffect(() => {
-    if (visible) textRef.current?.focus({ preventScroll: true } as FocusOptions);
-  }, []);
+  // The editor is deliberately not focused on mount: the sidebar opens on the changes tree, and stealing the
+  // focus there makes the tree shortcuts (⌘⏎, ⌘D, …) look broken until the user clicks.
   useEffect(() => {
     if (focusToken) textRef.current?.focus();
   }, [focusToken]);
+  useEffect(() => () => clearTimeout(saveTimer.current), []);
 
   const toggleAmend = async (value: boolean, target?: AmendCandidate) => {
     if (value) {
@@ -104,12 +111,19 @@ export function CommitPanel({ rpc, state, included, commitTrigger, visible, focu
     }
   };
 
+  // Keep the latest handler in a ref: the parent gets a stable api and never calls a stale closure.
+  const commitRef = useRef<(push: boolean) => void>(() => undefined);
+  commitRef.current = push => void doCommit(push);
+  useEffect(() => {
+    onCommitApi?.({ commit: push => commitRef.current(push) });
+  }, [onCommitApi]);
+
   const showHistory = (anchor: Element) => {
     const history = state.messageHistory;
     const entries: MenuEntry[] = history.length
       ? history.map(m => ({ label: m.split('\n')[0], hint: m.includes('\n') ? '…' : undefined, action: () => updateMessage(m) }))
       : [{ label: t('No messages'), disabled: true }];
-    showMenu(entries, anchorBelow(anchor), { title: t('Commit Message History') });
+    showMenu(entries, anchorBelow(anchor), { title: t('Commit Message History'), class: 'history-popup' });
   };
 
   const chooseAmendTarget = async (anchor: Element) => {
@@ -127,7 +141,10 @@ export function CommitPanel({ rpc, state, included, commitTrigger, visible, focu
   };
 
   const showOptions = (anchor: Element) => {
-    showPopup(close => <OptionsPopup rpc={rpc} options={state.options} close={close} />, { ...anchorBelow(anchor, true), y: anchor.getBoundingClientRect().top - 4, flipHeight: 0 }, { class: 'options-container' });
+    // IntelliJ opens the options above the gear. The gear sits in the last row of the panel and, with the Git
+    // Console open, a popup hanging below would cover the button bar and the message editor.
+    const r = anchor.getBoundingClientRect();
+    showPopup(close => <OptionsPopup rpc={rpc} options={state.options} close={close} />, { x: r.right, y: r.bottom, alignRight: true, flipHeight: r.height }, { class: 'options-container' });
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
@@ -136,22 +153,26 @@ export function CommitPanel({ rpc, state, included, commitTrigger, visible, focu
     if (ctrl && e.key === 'Enter') {
       e.preventDefault();
       void doCommit(false);
-    } else if (ctrl && e.altKey && key === 'k') {
+    } else if (ctrl && key === 'k') {
+      // ⌘K commits, ⌘⇧K pushes : one branch per combo so a single press never does both. The shell listens on
+      // window for the same chords (focus commit / push), so the handled press must not bubble there.
       e.preventDefault();
-      void doCommit(true);
-    } else if (ctrl && key === 'm') {
-      e.preventDefault();
-      showHistory(textRef.current!);
+      e.stopPropagation();
+      if (e.altKey || e.shiftKey) void doCommit(true);
+      else void doCommit(false);
     } else if (ctrl && key === 'o') {
+      // ⌘O would otherwise reach the shell and open a repository.
       e.preventDefault();
+      e.stopPropagation();
       const gear = document.querySelector('.commit-buttons .action-button');
       if (gear) showOptions(gear);
     } else if (e.altKey && key === 'm') {
       e.preventDefault();
       void toggleAmend(!amend);
-    } else if (ctrl && key === 'k') {
+    } else if (e.altKey && key === 'h') {
+      // History is on ⌥H: ⌘M is Minimize on macOS and must not be swallowed by the editor.
       e.preventDefault();
-      void doCommit(false);
+      if (textRef.current) showHistory(textRef.current);
     }
   };
 
@@ -160,45 +181,52 @@ export function CommitPanel({ rpc, state, included, commitTrigger, visible, focu
   const commitAndPushLabel = amend ? t('Amend Commit and Push…') : t('Commit and Push…');
   const amendLabel = amendTarget ? amendTarget.subject : t('last commit');
   const emptyRepo = state.repos.length > 0 && state.repos.every(r => !r.headHash);
+  const amendDisabled = emptyRepo || merging;
 
   return (
     <div class="commit-panel" onKeyDown={onKeyDown}>
       <div class="amend-row">
-        <Checkbox checked={amend} disabled={emptyRepo || merging} onChange={v => void toggleAmend(v)} label={t('Amend')} tip={formatHint(t('Merge this commit with the previous one (Alt+M)'))} />
-        <span
-          class="amend-target"
+        <Checkbox checked={amend} disabled={amendDisabled} onChange={v => void toggleAmend(v)} label={t('Amend')} tip={formatHint(t('Merge this commit with the previous one (Alt+M)'))} />
+        <button
+          type="button"
+          class={`amend-target ${amendDisabled ? 'disabled' : ''}`}
           data-tip={t('Choose the commit to amend')}
-          onClick={e => !emptyRepo && void chooseAmendTarget(e.currentTarget as Element)}
-          style={emptyRepo ? { color: 'var(--fg-disabled)' } : undefined}
+          aria-label={t('Choose the commit to amend')}
+          disabled={amendDisabled}
+          onClick={e => void chooseAmendTarget(e.currentTarget as Element)}
         >
           {amendLabel}
           <Icon name="general/chevronDown" size={14} />
-        </span>
+        </button>
         <span style={{ width: '4px' }} />
-        <ActionButton icon="general/history" tip={t('Commit Message History')} shortcut="Ctrl+M" onClick={e => showHistory(e.currentTarget as Element)} />
+        <ActionButton icon="general/history" tip={t('Commit Message History')} shortcut="Alt+H" onClick={e => showHistory(e.currentTarget as Element)} />
       </div>
       <div class="message-box">
         <textarea
           ref={textRef}
-          class="text-area"
+          class={`text-area ${error ? 'error' : ''}`}
           placeholder={t('Commit Message')}
           aria-label={t('Commit Message')}
+          aria-invalid={error ? true : undefined}
           spellcheck={false}
           value={message}
           onInput={e => updateMessage((e.currentTarget as HTMLTextAreaElement).value)}
         />
       </div>
-      {error && <div class="message-error">{error}</div>}
+      {error && (
+        <div class="message-error" role="alert">
+          {error}
+        </div>
+      )}
       <div class="commit-buttons">
-        <Button onClick={() => doCommit(false)} disabled={busy} tip={commitLabel} shortcut="Ctrl+Enter">
+        <Button primary onClick={() => doCommit(false)} disabled={busy} tip={commitLabel} shortcut="Ctrl+Enter">
           <span class="btn-label">{commitLabel}</span>
         </Button>
-        <Button onClick={() => doCommit(true)} disabled={busy} tip={commitAndPushLabel} shortcut="Ctrl+Alt+K">
+        <Button onClick={() => doCommit(true)} disabled={busy} tip={commitAndPushLabel} shortcut="Ctrl+Shift+K">
           <span class="btn-label">{commitAndPushLabel}</span>
         </Button>
-        <span class="spacer" />
-        {busy && <span class="spinner" />}
-        <ActionButton icon="general/settings" tip={t('Show Commit Options')} shortcut="Ctrl+O" onClick={e => showOptions(e.currentTarget as Element)} />
+        {/* The gear doubles as the busy indicator: a separate spinner slot would squeeze the labels of a 260px panel. */}
+        <ActionButton icon="general/settings" tip={t('Show Commit Options')} shortcut="Ctrl+O" busy={busy} onClick={e => showOptions(e.currentTarget as Element)} />
       </div>
     </div>
   );
@@ -224,10 +252,13 @@ function OptionsPopup({ rpc, options, close }: { rpc: ScopedRpc; options: Commit
         <label for="commit-author">{t('Author:')}</label>
         <input
           id="commit-author"
+          name="commit-author"
           class="text-field"
           placeholder={defaultAuthor}
+          autocomplete="off"
+          spellcheck={false}
           value={o.author}
-          onChange={e => update({ author: (e.currentTarget as HTMLInputElement).value.trim() })}
+          onInput={e => update({ author: (e.currentTarget as HTMLInputElement).value })}
         />
       </div>
       <Checkbox checked={o.signOff} onChange={v => update({ signOff: v })} label={t('Sign-off commit')} tip={t('Adds the following line at the end of the commit message:\nSigned-off by: {0}', defaultAuthor)} />

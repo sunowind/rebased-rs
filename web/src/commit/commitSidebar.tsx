@@ -68,21 +68,23 @@ export function CommitSidebar(props: CommitSidebarProps) {
   return (
     <div class="commit-sidebar">
       <div class="tw-tabs">
-        <span class={`tw-tab ${current === 'commit' ? 'selected' : ''}`} onClick={() => show('commit')}>
-          {t('Commit')}
-          {commitCount > 0 && <span class="tab-badge">{commitCount}</span>}
-        </span>
-        <span class={`tw-tab ${current === 'shelf' ? 'selected' : ''}`} onClick={() => show('shelf')}>
-          {t('Shelf')}
-          {shelfCount > 0 && <span class="tab-badge">{shelfCount}</span>}
-        </span>
-        {hasStashes && (
-          <span class={`tw-tab ${current === 'stash' ? 'selected' : ''}`} onClick={() => show('stash')}>
-            {t('Stash')}
-            <span class="tab-badge">{state!.stashes.length}</span>
-          </span>
-        )}
-        <span style={{ flex: 1 }} />
+        {/* The tab strip scrolls on its own, so the options button stays reachable in a 180px sidebar. */}
+        <div class="commit-tabs">
+          <button type="button" aria-pressed={current === 'commit'} class={`tw-tab ${current === 'commit' ? 'selected' : ''}`} onClick={() => show('commit')}>
+            {t('Commit')}
+            {commitCount > 0 && <span class="tab-badge">{commitCount}</span>}
+          </button>
+          <button type="button" aria-pressed={current === 'shelf'} class={`tw-tab ${current === 'shelf' ? 'selected' : ''}`} onClick={() => show('shelf')}>
+            {t('Shelf')}
+            {shelfCount > 0 && <span class="tab-badge">{shelfCount}</span>}
+          </button>
+          {hasStashes && (
+            <button type="button" aria-pressed={current === 'stash'} class={`tw-tab ${current === 'stash' ? 'selected' : ''}`} onClick={() => show('stash')}>
+              {t('Stash')}
+              <span class="tab-badge">{state!.stashes.length}</span>
+            </button>
+          )}
+        </div>
         <ActionButton
           icon="general/moreVertical"
           tip={t('Options')}
@@ -115,7 +117,6 @@ export function CommitSidebar(props: CommitSidebarProps) {
             <CommitTab
               rpc={rpc}
               state={state}
-              visible={current === 'commit'}
               focusMessageToken={props.focusMessageToken}
               draft={draft}
               onPreviewDiff={props.onPreviewDiff}

@@ -14,7 +14,7 @@ import { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { ActionButton } from '../lib/components';
 import { Icon } from '../lib/icons';
-import { isMac } from '../lib/keys';
+import { isMac, formatShortcut } from '../lib/keys';
 import { t } from '../lib/l10n';
 import { Anchor, MenuEntry, showMenu } from '../lib/menu';
 import { createScopedRpc } from '../lib/rpc';
@@ -25,6 +25,8 @@ import './commit.css';
 const ROW = 24;
 const SEP = 9;
 const INDENT = 18;
+/** `.branches-list` padding-top; scroll offsets of the rows are shifted by it. */
+const PAD_TOP = 6;
 
 function rowHeight(r: BranchRow) {
   return r.kind === 'separator' ? SEP : ROW;
@@ -103,6 +105,8 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, popup =
     rpc.call<BranchesState>('ready').then(setState, () => undefined);
     return rpc.on<BranchesState>('state', setState);
   }, []);
+  // A pending single-click timer must not open a menu after the popup is gone.
+  useEffect(() => () => window.clearTimeout(clickTimer.current), []);
   // Focus the search field when the popup opens.
   useEffect(() => {
     if (!autoFocus) return;
@@ -129,12 +133,20 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, popup =
     return out;
   }, [rows]);
   const selectable = (r: BranchRow) => r.kind !== 'separator' && r.kind !== 'empty';
+  const firstSelectable = (fromEnd = false) => {
+    for (let i = 0; i < rows.length; i++) {
+      const j = fromEnd ? rows.length - 1 - i : i;
+      if (selectable(rows[j])) return j;
+    }
+    return -1;
+  };
 
-  // Searching selects the first branch (or action) that matches, like the popup.
+  // Searching selects the first branch (or action) that matches, like the popup; the "nothing found"
+  // placeholder row is never selected.
   useEffect(() => {
     if (!query) return;
-    const first = rows.find(r => r.kind === 'branch') ?? rows.find(selectable);
-    setSelected(first?.id);
+    const first = rows.find(r => r.kind === 'branch') ?? rows.find(r => selectable(r));
+    setSelected(first && selectable(first) ? first.id : undefined);
   }, [query, state]);
 
   const index = rows.findIndex(r => r.id === selected);
@@ -142,26 +154,27 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, popup =
   const scrollTo = (i: number) => {
     const el = listRef.current;
     if (!el || i < 0) return;
-    const top = offsets[i];
-    const bottom = offsets[i + 1];
-    if (top < el.scrollTop) el.scrollTop = top;
+    // Offsets are content-relative; the list has a padding-top, so compare in scroll coordinates.
+    const top = offsets[i] + PAD_TOP;
+    const bottom = offsets[i + 1] + PAD_TOP;
+    if (top < el.scrollTop) el.scrollTop = Math.max(0, top - PAD_TOP);
     else if (bottom > el.scrollTop + el.clientHeight) el.scrollTop = bottom - el.clientHeight;
   };
 
   const select = (i: number) => {
     const r = rows[i];
-    if (!r) return;
+    if (!r || !selectable(r)) return;
     setSelected(r.id);
     scrollTo(i);
   };
 
   const move = (dir: 1 | -1) => {
-    let i = index;
+    if (!rows.length) return;
+    let i = index < 0 ? (dir === 1 ? -1 : 0) : index;
     for (let n = 0; n < rows.length; n++) {
-      i = i < 0 ? (dir === 1 ? 0 : rows.length - 1) : (i + dir + rows.length) % rows.length;
-      if (selectable(rows[i])) break;
+      i = (i + dir + rows.length) % rows.length;
+      if (selectable(rows[i])) return select(i);
     }
-    select(i);
   };
 
   const setOpen = (id: string, open: boolean) => {
@@ -171,7 +184,10 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, popup =
   };
 
   const runAction = (item: ActionItem) => {
-    if (item.action) rpc.send('runTop', { action: item.action });
+    if (!item.action) return;
+    rpc.send('runTop', { action: item.action });
+    // Top-level actions (Update Project, Commit, Push, …) leave the popup, like in IntelliJ.
+    onCloseRequest?.();
   };
 
   const openRefMenu = async (r: Extract<BranchRow, { kind: 'branch' }>, anchor: Anchor) => {
@@ -189,7 +205,14 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, popup =
   const rowAnchor = (id: string): Anchor => {
     const el = listRef.current?.querySelector(`[data-id="${CSS.escape(id)}"]`);
     const rect = el?.getBoundingClientRect();
-    return rect ? { x: rect.right - 4, y: rect.top - 6, flipHeight: -rect.height } : { x: 40, y: 40 };
+    if (!rect) return { x: 40, y: 40 };
+    const y = rect.top - 6;
+    const flipHeight = -rect.height;
+    // Near the right window edge (where the popup lives) the submenu is flipped to the left of the popup body,
+    // so it does not cover the list it was opened from.
+    const host = listRef.current?.closest('.branches-tab')?.getBoundingClientRect();
+    if (host && window.innerWidth - rect.right < 240) return { x: host.left - 4, y, flipHeight, alignRight: true };
+    return { x: rect.right - 4, y, flipHeight };
   };
 
   const activate = (r: BranchRow) => {
@@ -208,6 +231,7 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, popup =
   const checkout = (r: Extract<BranchRow, { kind: 'branch' }>) => {
     if (r.ref.current) return;
     rpc.send('runRef', { ...address(r), action: 'checkout' });
+    onCloseRequest?.();
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
@@ -235,10 +259,20 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, popup =
       case 'PageDown':
       case 'PageUp': {
         e.preventDefault();
+        if (!rows.length) return;
+        const dir = e.key === 'PageDown' ? 1 : -1;
         const page = Math.max(1, Math.floor(height / ROW) - 1);
-        let i = Math.max(0, Math.min(rows.length - 1, index + (e.key === 'PageDown' ? page : -page)));
-        while (rows[i] && !selectable(rows[i])) i += e.key === 'PageDown' ? -1 : 1;
-        select(i);
+        const from = index < 0 ? 0 : index;
+        let i = Math.max(0, Math.min(rows.length - 1, from + dir * page));
+        while (i >= 0 && i < rows.length && !selectable(rows[i])) i += dir;
+        if (i >= 0 && i < rows.length) select(i);
+        return;
+      }
+      case 'Home':
+      case 'End': {
+        e.preventDefault();
+        const i = firstSelectable(e.key === 'End');
+        if (i >= 0) select(i);
         return;
       }
       case 'Enter':
@@ -276,15 +310,19 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, popup =
         return;
       }
       case 'Escape':
-        if (query) {
-          e.preventDefault();
-          setQuery('');
-        } else onCloseRequest?.();
+        // The popup host closes on Escape; clearing the search first must not bubble to it.
+        e.preventDefault();
+        e.stopPropagation();
+        if (query) setQuery('');
+        else onCloseRequest?.();
         return;
       default:
-        // Typing in the list goes to the search field (speed search).
+        // Typing in the list goes to the search field (speed search). The first character is added by hand:
+        // focus() alone would swallow it, because the key press happened before the field was focused.
         if (e.target !== searchRef.current && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          e.preventDefault();
           searchRef.current?.focus();
+          setQuery(query + e.key);
         }
     }
   };
@@ -295,7 +333,7 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, popup =
 
   if (!state) {
     return (
-      <div class="branches-tab">
+      <div class={`branches-tab${popup ? ' is-popup' : ''}`}>
         <div class="empty-text">{t('Loading…')}</div>
       </div>
     );
@@ -311,7 +349,7 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, popup =
       : t('Search for branches');
 
   return (
-    <div class={`branches-tab${popup ? ' popup' : ''}`} onKeyDown={onKeyDown}>
+    <div class={`branches-tab${popup ? ' is-popup' : ''}`} onKeyDown={onKeyDown}>
       <div class="branches-search">
         <Icon name="general/search" />
         <input
@@ -378,7 +416,7 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, popup =
                   <span class="branches-label">
                     <Highlighted text={r.item.label} match={r.match} />
                   </span>
-                  {r.item.shortcut && <span class="branches-shortcut">{r.item.shortcut}</span>}
+                  {r.item.shortcut && <span class="branches-shortcut">{formatShortcut(r.item.shortcut)}</span>}
                 </div>
               );
             }
@@ -420,18 +458,26 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, popup =
                 }}
               >
                 <span class="branches-chevron" />
-                <span
-                  class={`branches-icon ${canStar ? 'star-toggle' : ''}`}
-                  data-tip={canStar ? (ref.favorite ? t('Remove from Favorites') : t('Add to Favorites')) : undefined}
-                  onClick={e => {
-                    if (!canStar) return;
-                    e.stopPropagation();
-                    window.clearTimeout(clickTimer.current);
-                    rpc.send('toggleFavorite', address(r));
-                  }}
-                >
-                  <Icon name={showEmptyStar ? 'nodes/starEmpty' : refIcon(ref)} />
-                </span>
+                {canStar ? (
+                  <button
+                    type="button"
+                    class="branches-icon star-toggle"
+                    aria-label={ref.favorite ? t('Remove from Favorites') : t('Add to Favorites')}
+                    data-tip={ref.favorite ? t('Remove from Favorites') : t('Add to Favorites')}
+                    onClick={e => {
+                      e.stopPropagation();
+                      window.clearTimeout(clickTimer.current);
+                      rpc.send('toggleFavorite', address(r));
+                    }}
+                    onDblClick={e => e.stopPropagation()}
+                  >
+                    <Icon name={showEmptyStar ? 'nodes/starEmpty' : refIcon(ref)} />
+                  </button>
+                ) : (
+                  <span class="branches-icon">
+                    <Icon name={refIcon(ref)} />
+                  </span>
+                )}
                 <span class="branches-label" data-tip={ref.upstream ? `${ref.name} → ${ref.upstream}` : undefined}>
                   <Highlighted text={r.label} match={r.match} />
                 </span>
@@ -452,16 +498,19 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, popup =
                   </span>
                 ) : null}
                 <span class="branches-spacer" />
-                <span
+                <button
+                  type="button"
                   class="branches-more"
+                  aria-label={t('Actions')}
                   onClick={e => {
                     e.stopPropagation();
                     window.clearTimeout(clickTimer.current);
                     void openRefMenu(r, rowAnchor(r.id));
                   }}
+                  onDblClick={e => e.stopPropagation()}
                 >
                   <Icon name="general/chevronRight" />
-                </span>
+                </button>
               </div>
             );
           })}

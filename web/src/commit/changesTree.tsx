@@ -45,6 +45,28 @@ export interface FileNodeOptions {
   flat: boolean;
 }
 
+/** Human name of a change status, so visually similar status colors differ in the row tooltip. */
+export function statusName(status: Change['status']): string {
+  switch (status) {
+    case 'A':
+      return t('Added');
+    case 'D':
+      return t('Deleted');
+    case 'R':
+      return t('Renamed');
+    case 'C':
+      return t('Copied');
+    case 'U':
+      return t('Conflict');
+    case '?':
+      return t('Unversioned');
+    case '!':
+      return t('Ignored');
+    default:
+      return t('Modified');
+  }
+}
+
 export function fileNode(c: Change, o: FileNodeOptions): TreeNode<NodeData> {
   const name = c.path.slice(c.path.lastIndexOf('/') + 1);
   let hint: string | undefined;
@@ -62,7 +84,7 @@ export function fileNode(c: Change, o: FileNodeOptions): TreeNode<NodeData> {
     hint,
     checkable: o.checkable,
     data: { kind: 'file', change: c },
-    tip: `${c.path}`,
+    tip: `${statusName(c.status)} · ${c.path}`,
   };
 }
 
