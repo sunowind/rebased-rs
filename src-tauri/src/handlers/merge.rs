@@ -132,6 +132,9 @@ pub async fn after_merge_event(
     if entry.standalone_single_file && event == MergeEvent::Finish {
         if !cancelled {
             stage_conflicted_file(state, &entry.root, &entry.file_path).await?;
+            if let Some(repo) = state.repos.get(&entry.root) {
+                let _ = repo.refresh().await;
+            }
         }
         state.conflicts.end_session(&entry.session_id);
         session_ended = true;

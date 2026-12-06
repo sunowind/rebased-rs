@@ -1197,14 +1197,20 @@ async fn host_command(
         }
         "ideagittool.compareRefs" => {
             let p = args.get("args").cloned().unwrap_or(Value::Null);
-            let path = str_field(&p, "path")
-                .ok_or_else(|| invalid("compareRefs requires a file path"))?;
+            let target_root = str_field(&p, "root").unwrap_or(root);
             let left = str_field(&p, "ref").unwrap_or_else(|| "HEAD".into());
             let right = str_field(&p, "with").unwrap_or_else(|| "WORKTREE".into());
-            windows::open_diff_window(
-                app,
-                &DiffWindowRequest::diff(&root, &path, &left, &right),
-            )?;
+            if let Some(req) = resolve_compare_refs_request(
+                state,
+                &target_root,
+                str_field(&p, "path").as_deref(),
+                &left,
+                &right,
+            )
+            .await?
+            {
+                windows::open_diff_window(app, &req)?;
+            }
             Ok(Value::Null)
         }
         // UI-level commands (the shell owns those views).
@@ -1316,19 +1322,34 @@ pub async fn restore_paths_from(
 }
 
 /// First file changed between two revisions (`git diff --name-only -z`),
-/// used for repository-level comparisons.
+/// used for repository-level comparisons. Recognizes the `"WORKTREE"` sentinel
+/// on either side (matching `rebased_core::log::file_diff`).
 pub async fn first_changed_path(
     exec: &rebased_core::exec::GitExecutor,
     root: &str,
     before: &str,
     after: &str,
 ) -> Result<Option<String>, RpcError> {
-    validate_revision_arg(before)?;
-    validate_revision_arg(after)?;
+    let args: Vec<&str> = match (before == "WORKTREE", after == "WORKTREE") {
+        (true, true) => return Ok(None),
+        (false, true) => {
+            validate_revision_arg(before)?;
+            vec!["diff", "--name-only", "-z", before, "--"]
+        }
+        (true, false) => {
+            validate_revision_arg(after)?;
+            vec!["diff", "--name-only", "-z", after, "--"]
+        }
+        (false, false) => {
+            validate_revision_arg(before)?;
+            validate_revision_arg(after)?;
+            vec!["diff", "--name-only", "-z", before, after, "--"]
+        }
+    };
     let out = exec
         .run_with(
             Some(Path::new(root)),
-            &["diff", "--name-only", "-z", before, after, "--"],
+            &args,
             rebased_core::exec::ExecOptions {
                 quiet: true,
                 allow_failure: true,
@@ -1344,6 +1365,28 @@ pub async fn first_changed_path(
         .split('\0')
         .find(|path| !path.is_empty())
         .map(str::to_string))
+}
+
+/// Validates and builds the diff request for `ideagittool.compareRefs`.
+/// When `path` is omitted (e.g. Tag submenu "Compare with <branch>"), falls
+/// back to the first changed file of the range; returns `Ok(None)` when the
+/// two sides have no file differences.
+pub async fn resolve_compare_refs_request(
+    state: &AppState,
+    root: &str,
+    path: Option<&str>,
+    left: &str,
+    right: &str,
+) -> Result<Option<DiffWindowRequest>, RpcError> {
+    let root = require_open_repo(state, root)?;
+    let resolved_path = match path {
+        Some(path) => {
+            validate_repo_relative_path(&root, path)?;
+            Some(path.to_string())
+        }
+        None => first_changed_path(&state.executor, &root, left, right).await?,
+    };
+    Ok(resolved_path.map(|p| DiffWindowRequest::diff(&root, &p, left, right)))
 }
 
 /// `InMemoryError` → structured RPC error (conflicts keep their file list).
@@ -1473,6 +1516,7 @@ pub async fn open_interactive_rebase_dialog(
                 // commits (`commitChanges { root, hashes }`).
                 "commitChanges" => {
                     let root = str_field(&params, "root").unwrap_or(root);
+                    let root = crate::handlers::require_open_repo(&state, &root)?;
                     let hashes = str_list_field(&params, "hashes");
                     let changes = load_commit_changes(&state.executor, &root, &hashes).await?;
                     Ok(DialogStep::Reply(to_json(&changes)?))
@@ -1810,10 +1854,72 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(path.as_deref(), Some("c.txt"));
+        // WORKTREE sentinel on either side diffs against the working tree instead
+        // of passing literal "WORKTREE" to git.
+        crate::handlers::test_support::write(&dir, "a.txt", "modified in worktree\n");
+        let wt_after = first_changed_path(&state.executor, &root, "HEAD", "WORKTREE")
+            .await
+            .unwrap();
+        assert_eq!(wt_after.as_deref(), Some("a.txt"));
+        let wt_before = first_changed_path(&state.executor, &root, "WORKTREE", "HEAD")
+            .await
+            .unwrap();
+        assert_eq!(wt_before.as_deref(), Some("a.txt"));
+        assert_eq!(
+            first_changed_path(&state.executor, &root, "WORKTREE", "WORKTREE")
+                .await
+                .unwrap(),
+            None
+        );
         // An option-like revision is rejected before git runs.
         assert!(first_changed_path(&state.executor, &root, "-x", "HEAD")
             .await
             .is_err());
+        assert!(first_changed_path(&state.executor, &root, "-x", "WORKTREE")
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn compare_refs_resolves_without_path_and_checks_boundaries() {
+        let dir = crate::handlers::test_support::init_repo("compare-refs");
+        crate::handlers::test_support::git(&dir, &["tag", "v0"]);
+        crate::handlers::test_support::write(&dir, "b.txt", "b\n");
+        crate::handlers::test_support::commit_all(&dir, "add b");
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let state = test_state();
+
+        // Unopened repository is rejected.
+        assert!(
+            resolve_compare_refs_request(&state, &root, None, "v0", "HEAD")
+                .await
+                .is_err()
+        );
+
+        state.repos.open(Path::new(&root)).await.unwrap();
+
+        // Repository-level comparison (Tag submenu omits `path`) falls back to the first changed file.
+        let req = resolve_compare_refs_request(&state, &root, None, "v0", "HEAD")
+            .await
+            .unwrap()
+            .expect("expected a diff request for v0..HEAD");
+        assert_eq!(req.path, "b.txt");
+        assert_eq!(req.before.as_deref(), Some("v0"));
+        assert_eq!(req.after.as_deref(), Some("HEAD"));
+
+        // Identical revisions return None cleanly without error.
+        assert!(
+            resolve_compare_refs_request(&state, &root, None, "HEAD", "HEAD")
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // Path traversal is rejected even when explicitly provided.
+        let err = resolve_compare_refs_request(&state, &root, Some("../escape"), "v0", "HEAD")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "invalid");
     }
 
     /// `dropSelected` uses the in-memory commit editor: the commit loses the
