@@ -38,21 +38,19 @@
 
 ---
 
-## M3：超越 IDEA 的核心能力与差异化演进
+## M3：按需演进与长期体验打磨（当前已进入体验维护态）
 
-目标：补齐重度 Git 用户的核心缺口，并围绕多分支/多 AI Agent 并行开发建立差异化壁垒。
+> 现状：核心 Git 工作流与 M2 视觉升级、全局 Command Palette 已全部落地并满足主力日常使用。其余探索性功能暂缓立项，后续以「真实使用中的体验优化与性能/交互打磨」为主，以下条目仅在出现明确痛点时按需开启。
 
-- [ ] **Hunk / 行级部分提交与 Diff 轻度编辑**
-  - 支持在 Working Tree Diff 中按 Hunk 甚至按行勾选提交、单独 Rollback 单个 Hunk、移动 Hunk 到其他 Changelist。
-  - 支持在 Diff Preview 中直接轻度编辑工作区文件（如随手删调试日志）。
-- [ ] **可视化 Reflog（历史改写安全网）**
+- [x] **全局 Command Palette（`Cmd+Shift+P` / `Cmd+P`）**
+  - 键盘流模糊直达：切仓库、切分支、执行高频 Git Action 与视图/主题/语言切换。
+- [ ] **（暂缓）Worktree 一等公民化（多 Agent 协同工作台）**
+  - 将主仓与各 Worktree 归组展示，直观显示各自当前分支、脏文件数、Ahead/Behind，以及合并后一键清理 Worktree + 删除分支。
+- [ ] **（暂缓）面向 AI 的轻量 Diff Review 增强**
+  - 分支间整体 Diff 视角、文件「已审阅」勾选，以及选中片段一键复制带 `path:line` 的 Review 批注。
+- [ ] **（暂缓）Hunk / 行级部分提交与 Diff 轻度编辑**
+  - 按 Hunk/行勾选提交、单独 Rollback 单个 Hunk、Diff Preview 轻度编辑。
+- [ ] **（暂缓）可视化 Reflog（历史改写安全网）**
   - 图形化浏览 `git reflog` 轨迹、预览变更，一键 `Checkout` / `Reset` / `Create Branch Here`。
-- [ ] **Worktree 一等公民化（多 Agent 协同工作台）**
-  - 将主仓与各 Worktree 归组展示，直观显示各自当前分支、脏文件数、Ahead/Behind。
-  - 支持跨 Worktree 对比 Diff、通过 Shelf/Patch 搬运未提交改动，以及合并后一键清理 Worktree + 删除分支。
-- [ ] **全局 Command Palette（`Cmd+Shift+P`）**
-  - 键盘流模糊直达：切仓库、切分支、跳 Commit、打开文件历史、执行任意 Git Action。
-- [ ] **进阶 Git 与轻量 Forge 支持**
-  - 图形化 Git Bisect、Submodule/LFS 识别、图片 Diff（并排/滑块对比）。
-  - Workspace 多仓库编组保存与一键打开。
-  - 复用本机 `gh` / `glab` CLI 轻量展示 PR/MR 编号与 CI 状态灯。
+- [ ] **（暂缓）进阶 Git 与轻量 Forge 支持**
+  - 图形化 Git Bisect、Submodule/LFS 识别、图片 Diff、Workspace 编组、`gh`/`glab` 状态灯。
