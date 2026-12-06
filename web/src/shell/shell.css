@@ -19,8 +19,9 @@
   align-items: center;
   gap: 2px;
   padding: 0 4px;
-  background: var(--bg);
-  border-bottom: 1px solid var(--border);
+  background: var(--surface-sidebar);
+  /* Layer 1 → Layer 2 boundary: one soft hairline, never a doubled rule. */
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .titlebar-safe {
@@ -60,10 +61,11 @@
   gap: 2px;
   height: 24px;
   padding: 0 2px 0 8px;
-  border-radius: 4px;
+  border-radius: 5px;
   color: var(--fg);
   cursor: pointer;
   max-width: 200px;
+  transition: background-color 120ms ease;
 }
 
 .repo-tab:hover {
@@ -106,7 +108,7 @@
   gap: 4px;
   height: 24px;
   padding: 0 8px;
-  border-radius: 4px;
+  border-radius: 5px;
   border: 1px solid var(--border-control);
   background: var(--bg-input);
   color: var(--fg);
@@ -115,10 +117,12 @@
   font-variant-numeric: tabular-nums;
   max-width: 280px;
   flex: none;
+  transition: background-color 120ms ease, border-color 120ms ease;
 }
 
 .branch-pill:hover {
-  border-color: var(--focus);
+  border-color: color-mix(in srgb, var(--focus) 55%, var(--border-control));
+  background: var(--bg-hover);
 }
 
 .branch-pill .name {
@@ -167,7 +171,7 @@
   align-items: center;
   gap: 2px;
   padding: 0 4px 0 6px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .side-head .spacer {
@@ -177,7 +181,7 @@
 .side-switch {
   width: 24px;
   height: 24px;
-  border-radius: 4px;
+  border-radius: 5px;
   border: none;
   background: transparent;
   color: var(--fg-secondary);
@@ -185,6 +189,7 @@
   align-items: center;
   justify-content: center;
   padding: 0;
+  transition: background-color 120ms ease, color 120ms ease;
 }
 
 .side-switch:hover {
@@ -220,14 +225,14 @@
   align-items: center;
   gap: 4px;
   padding-top: 6px;
-  border-right: 1px solid var(--border);
-  background: var(--bg);
+  border-right: 1px solid var(--border-subtle);
+  background: var(--surface-sidebar);
 }
 
 .side-stripe-button {
   width: 24px;
   height: 24px;
-  border-radius: 4px;
+  border-radius: 5px;
   border: none;
   background: transparent;
   color: var(--fg-secondary);
@@ -235,6 +240,7 @@
   align-items: center;
   justify-content: center;
   padding: 0;
+  transition: background-color 120ms ease, color 120ms ease;
 }
 
 .side-stripe-button:hover {
@@ -245,9 +251,14 @@
 .shell-side-resizer {
   flex: none;
   width: 1px;
-  background: var(--border);
+  background: var(--border-subtle);
   cursor: col-resize;
   position: relative;
+  transition: background-color 120ms ease;
+}
+
+.shell-side-resizer:hover {
+  background: var(--border-control);
 }
 
 .shell-side-resizer::after,
@@ -273,7 +284,8 @@
   align-items: center;
   gap: 2px;
   padding: 0 4px;
-  border-bottom: 1px solid var(--border);
+  background: var(--surface-sidebar);
+  border-bottom: 1px solid var(--border-subtle);
   min-width: 0;
 }
 
@@ -303,8 +315,9 @@
   align-items: center;
   gap: 5px;
   padding: 0 4px 0 8px;
-  border-radius: 4px;
+  border-radius: 5px;
   color: var(--fg-secondary);
+  transition: background-color 120ms ease, color 120ms ease;
 }
 
 .tab:hover {
@@ -520,7 +533,7 @@
 .shell-console-resizer {
   flex: none;
   height: 1px;
-  background: var(--border);
+  background: var(--border-subtle);
   cursor: row-resize;
   position: relative;
 }
@@ -547,7 +560,7 @@
   align-items: center;
   gap: 2px;
   padding: 0 4px 0 10px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--border-subtle);
   color: var(--fg-secondary);
 }
 
@@ -663,6 +676,7 @@
   cursor: pointer;
   font: inherit;
   text-align: left;
+  transition: background-color 120ms ease, border-color 120ms ease;
 }
 
 .welcome-action:hover {
@@ -738,7 +752,8 @@
   position: fixed;
   inset: 0;
   z-index: var(--z-modal);
-  background: rgba(0, 0, 0, 0.35);
+  background: rgba(0, 0, 0, 0.28);
+  backdrop-filter: blur(3px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -747,8 +762,8 @@
 .modal-frame {
   position: relative;
   background: var(--bg-popup);
-  border: 1px solid var(--border-popup);
-  border-radius: 8px;
+  border: 1px solid var(--border-float);
+  border-radius: 10px;
   box-shadow: var(--shadow);
   min-width: 420px;
   max-width: calc(100vw - 60px);
@@ -803,7 +818,7 @@
   justify-content: flex-end;
   gap: 8px;
   padding: 10px 14px;
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--border-subtle);
 }
 
 .form-row {
@@ -863,8 +878,8 @@
   gap: 10px;
   padding: 10px 12px;
   background: var(--bg-popup);
-  border: 1px solid var(--border-popup);
-  border-radius: 8px;
+  border: 1px solid var(--border-float);
+  border-radius: 9px;
   box-shadow: var(--shadow);
   animation: toast-in 0.18s ease-out;
 }

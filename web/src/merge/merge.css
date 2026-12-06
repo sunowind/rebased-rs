@@ -5,7 +5,7 @@
 
 :root.ij-dark,
 body.ij-dark {
-  --mg-editor-bg: #1e1f22;
+  --mg-editor-bg: #1b1c1f;
   --mg-line-number: #7b808c;
   --mg-modified: #385570;
   --mg-modified-inner: #43698d;
@@ -19,8 +19,8 @@ body.ij-dark {
   --mg-inserted-border: #447152;
   --mg-deleted-border: #656e76;
   --mg-conflict-border: #a8564b;
-  --mg-divider-bg: #2b2d30;
-  --mg-fold-bg: #2b2d30;
+  --mg-divider-bg: #232528;
+  --mg-fold-bg: #232528;
   --mg-fold-line: #4b5059;
   --mg-balloon-bg: #253627;
   --mg-balloon-border: #375239;
@@ -41,7 +41,7 @@ body.ij-light {
   --mg-inserted-border: #aadeaa;
   --mg-deleted-border: #c8c8c8;
   --mg-conflict-border: #ffc8bd;
-  --mg-divider-bg: #f7f8fa;
+  --mg-divider-bg: #f3f4f6;
   --mg-fold-bg: #f0f1f2;
   --mg-fold-line: #c9ccd6;
   --mg-balloon-bg: #f2fcf3;
@@ -59,10 +59,10 @@ body.ij-light {
   display: flex;
   flex-direction: column;
   height: 100%;
-  background: var(--bg);
+  background: var(--surface-sidebar);
 }
 .mg-toolbar {
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--border-subtle);
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -82,12 +82,13 @@ body.ij-light {
   gap: 4px;
   padding: 0 6px;
   border: none;
-  border-radius: 4px;
+  border-radius: 5px;
   background: transparent;
   color: var(--fg);
   font: inherit;
   font-size: 12px;
   white-space: nowrap;
+  transition: background-color 120ms ease;
 }
 .mg-text-action:hover:not(:disabled) {
   background: var(--bg-action-hover);
@@ -96,7 +97,7 @@ body.ij-light {
   opacity: 0.45;
 }
 .mg-text-action:focus-visible {
-  outline: 2px solid var(--border-focus);
+  outline: 2px solid var(--focus);
   outline-offset: -1px;
 }
 .mg-status {
@@ -123,7 +124,7 @@ body.ij-light {
   flex: none;
   height: 30px;
   align-items: center;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--border-subtle);
 }
 .mg-title {
   flex: 1;
@@ -172,8 +173,8 @@ body.ij-light {
   flex: none;
   height: 100%;
   background: var(--mg-divider-bg);
-  border-left: 1px solid var(--border);
-  border-right: 1px solid var(--border);
+  border-left: 1px solid var(--border-subtle);
+  border-right: 1px solid var(--border-subtle);
 }
 
 /* Gutter operations (DiffGutterOperation): icons between the line numbers and the text. */
@@ -205,7 +206,7 @@ body.ij-light {
   background: var(--bg-action-hover);
 }
 .mg-op:focus-visible {
-  outline: 2px solid var(--border-focus);
+  outline: 2px solid var(--focus);
   outline-offset: -1px;
 }
 .mg-op img {
@@ -294,7 +295,7 @@ body.ij-light {
   background: var(--bg-action-hover);
 }
 .mg-fold:focus-visible {
-  outline: 2px solid var(--border-focus);
+  outline: 2px solid var(--focus);
   outline-offset: -2px;
 }
 
@@ -348,7 +349,7 @@ body.ij-light {
   align-items: center;
   gap: 8px;
   padding: 10px 12px;
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--border-subtle);
   flex: none;
 }
 .mg-south .spacer {
@@ -372,9 +373,9 @@ body.ij-light {
   display: flex;
   flex-direction: column;
   padding: 14px 16px;
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--bg-popup);
-  border: 1px solid var(--border-popup);
+  border: 1px solid var(--border-float);
   box-shadow: var(--shadow);
 }
 .mg-ask-title {

@@ -57,7 +57,10 @@ pub const LOG_SETTINGS_KV_KEY: &str = "log.ui";
 /// `DEFAULT_LOG_SETTINGS` of the reference `logProtocol.ts`.
 pub fn default_log_settings() -> LogUiSettings {
     LogUiSettings {
-        show_branches: true,
+        // The top toolbar already hosts the floating branches popup, so the built-in branches pane
+        // starts collapsed: the commit graph gets the full width (the left stripe re-opens it, and the
+        // choice is persisted with the rest of the log UI settings).
+        show_branches: false,
         columns: LogColumns {
             author: true,
             date: true,

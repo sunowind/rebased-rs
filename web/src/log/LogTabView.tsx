@@ -249,12 +249,24 @@ function LogTabBody() {
     <div class="log-root">
       {!history && !showBranches && (
         <div class="branches-stripe">
-          <span class="stripe-toggle" data-tip={t('Show Branches')} onClick={() => s.updateSettings({ showBranches: true })}>
+          <button
+            type="button"
+            class="stripe-toggle"
+            data-tip={t('Show Branches')}
+            aria-label={t('Show Branches')}
+            aria-expanded={false}
+            onClick={() => s.updateSettings({ showBranches: true })}
+          >
             <Icon name="general/chevronRight" />
-          </span>
-          <span class="stripe-label" onClick={() => s.updateSettings({ showBranches: true })}>
+          </button>
+          <button
+            type="button"
+            class="stripe-label"
+            data-tip={t('Show Branches')}
+            onClick={() => s.updateSettings({ showBranches: true })}
+          >
             {t('Branches')}
-          </span>
+          </button>
         </div>
       )}
       {showBranches ? (

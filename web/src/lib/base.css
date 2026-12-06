@@ -15,8 +15,15 @@
 
 :root.ij-dark,
 body.ij-dark {
-  --bg: #2b2d30;            /* Gray2: panels */
-  --bg-editor: #1e1f22;     /* Gray1: editor, frame */
+  /* Three surface layers: 1 = chrome (sidebar / toolbar / outer frame), 2 = canvas (log table,
+   * diff, editor), 3 = floating layer (popups, menus, modals, tooltips). Regions are divided by
+   * temperature and shadow instead of hard 1px lines, which is what keeps the dark UI from reading
+   * as a flat gray grid. */
+  --surface-sidebar: #232528;
+  --surface-canvas: #1b1c1f;
+  --surface-float: #2c2e33;
+  --bg: var(--surface-sidebar);          /* Layer 1 */
+  --bg-editor: var(--surface-canvas);    /* Layer 2 */
   --bg-input: #2b2d30;
   --bg-hover: #393b40;      /* Gray3 */
   --bg-row-hover: #35373b;
@@ -26,19 +33,21 @@ body.ij-dark {
   --bg-selection: #2e436e;  /* Blue2 */
   --bg-selection-inactive: #43454a; /* Gray4 */
   --bg-current-branch: #283044;
-  --bg-popup: #2b2d30;
-  --bg-tooltip: #393b40;
+  --bg-popup: var(--surface-float);      /* Layer 3 */
+  --bg-tooltip: #35373d;
   --bg-action-hover: #ffffff16;
   --bg-action-pressed: #ffffff26;
   --bg-tag: #393b40;
   --bg-banner-info: #25324d;
   --bg-banner-warning: #3d3223;
   --bg-banner-error: #402929;
-  --border: #1e1f22;
-  --border-subtle: #393b40;
-  --border-control: #4e5157; /* Gray5 */
-  --border-popup: #43454a;
-  --separator: #393b40;
+  /* Hairlines are low-alpha neutrals: stacked borders never double up into a hard grid. */
+  --border: rgba(255, 255, 255, 0.075);
+  --border-subtle: rgba(255, 255, 255, 0.05);
+  --border-control: rgba(255, 255, 255, 0.16);
+  --border-popup: rgba(255, 255, 255, 0.1);
+  --border-float: rgba(255, 255, 255, 0.09);
+  --separator: rgba(255, 255, 255, 0.065);
   --fg: #dfe1e5;            /* Gray12 */
   --fg-strong: #ffffff;
   --fg-secondary: #9da0a8;  /* WCAG AA >= 4.5:1 on #2b2d30 and #2e436e */
@@ -69,14 +78,18 @@ body.ij-dark {
   --graph-brightness: 0.6;
   --scrollbar: #ffffff26;
   --scrollbar-hover: #ffffff40;
-  --shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+  --shadow: 0 10px 30px rgba(0, 0, 0, 0.55), 0 1px 3px rgba(0, 0, 0, 0.3);
+  --focus-ring: 0 0 0 2px color-mix(in srgb, var(--focus) 28%, transparent);
   color-scheme: dark;
 }
 
 :root.ij-light,
 body.ij-light {
-  --bg: #f7f8fa;            /* Gray13 */
-  --bg-editor: #ffffff;
+  --surface-sidebar: #f3f4f6;
+  --surface-canvas: #ffffff;
+  --surface-float: #ffffff;
+  --bg: var(--surface-sidebar);          /* Layer 1 */
+  --bg-editor: var(--surface-canvas);    /* Layer 2 */
   --bg-input: #ffffff;
   --bg-hover: #dfe1e5;
   --bg-row-hover: #eef0f4;
@@ -86,7 +99,7 @@ body.ij-light {
   --bg-selection: #d4e2ff;  /* Blue11 */
   --bg-selection-inactive: #dfe1e5;
   --bg-current-branch: #e6f0ff;
-  --bg-popup: #ffffff;
+  --bg-popup: var(--surface-float);      /* Layer 3 */
   --bg-tooltip: #ffffff;
   --bg-action-hover: #dfe1e5;
   --bg-action-pressed: #c9ccd6;
@@ -94,11 +107,12 @@ body.ij-light {
   --bg-banner-info: #f5f8fe;
   --bg-banner-warning: #fffaeb;
   --bg-banner-error: #fff7f7;
-  --border: #d8dce3;
-  --border-subtle: #e2e5ec;
-  --border-control: #c9ccd6;
-  --border-popup: #cfd3dc;
-  --separator: #dfe2e8;
+  --border: rgba(15, 23, 42, 0.09);
+  --border-subtle: rgba(15, 23, 42, 0.06);
+  --border-control: rgba(15, 23, 42, 0.18);
+  --border-popup: rgba(15, 23, 42, 0.09);
+  --border-float: rgba(15, 23, 42, 0.09);
+  --separator: rgba(15, 23, 42, 0.07);
   --fg: #000000;
   --fg-strong: #000000;
   --fg-secondary: #5a5e6b;  /* WCAG AA >= 5.5:1 on #f7f8fa */
@@ -129,7 +143,8 @@ body.ij-light {
   --graph-brightness: 0.7;
   --scrollbar: #0000001f;
   --scrollbar-hover: #00000033;
-  --shadow: 0 4px 14px rgba(0, 0, 0, 0.15);
+  --shadow: 0 8px 28px rgba(15, 23, 42, 0.12), 0 1px 3px rgba(15, 23, 42, 0.06);
+  --focus-ring: 0 0 0 2px color-mix(in srgb, var(--focus) 28%, transparent);
   color-scheme: light;
 }
 
@@ -259,7 +274,7 @@ a:focus-visible,
 .action-button {
   width: 26px;
   height: 26px;
-  border-radius: 4px;
+  border-radius: 5px;
   border: none;
   background: transparent;
   display: inline-flex;
@@ -270,6 +285,7 @@ a:focus-visible,
   cursor: pointer;
   flex: none;
   position: relative;
+  transition: background-color 120ms ease, color 120ms ease;
 }
 .action-button:hover:not(:disabled) {
   background: var(--bg-action-hover);
@@ -299,12 +315,12 @@ a:focus-visible,
   transform: rotate(-45deg);
 }
 
-/* ---------- Buttons (Button: 28px height, 8px arc... IntelliJ uses arc 8 = radius 4) ---------- */
+/* ---------- Buttons (Button: 28px height, 6px arc — slightly softer than the 4px grid) ---------- */
 .btn {
   height: 28px;
   min-width: 72px;
   padding: 0 14px;
-  border-radius: 4px;
+  border-radius: 6px;
   border: 1px solid var(--border-control);
   background: var(--bg);
   color: var(--fg);
@@ -315,6 +331,7 @@ a:focus-visible,
   align-items: center;
   justify-content: center;
   gap: 6px;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 .btn:hover:not(:disabled) {
   background: var(--bg-btn-hover);
@@ -324,6 +341,7 @@ a:focus-visible,
   background: var(--accent);
   border-color: var(--accent);
   color: var(--accent-fg);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--accent) 35%, transparent);
 }
 .btn.primary:hover:not(:disabled) {
   background: var(--bg-btn-primary-hover);
@@ -383,7 +401,7 @@ textarea.text-area {
 textarea.text-area:focus,
 select.combo:focus {
   border-color: var(--focus);
-  box-shadow: 0 0 0 1px var(--focus);
+  box-shadow: var(--focus-ring);
 }
 .text-field.error,
 textarea.text-area.error {
@@ -392,7 +410,7 @@ textarea.text-area.error {
 .text-field.error:focus,
 textarea.text-area.error:focus {
   border-color: var(--fg-error);
-  box-shadow: 0 0 0 1px var(--fg-error);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--fg-error) 28%, transparent);
 }
 select.combo {
   padding: 0 4px;
@@ -495,6 +513,7 @@ select.combo {
   gap: 4px;
   border-radius: 4px;
   margin: 0 6px;
+  transition: background-color 120ms ease;
 }
 .tree-row:hover {
   background: var(--bg-row-hover);
@@ -572,6 +591,7 @@ select.combo {
   align-items: center;
   gap: 8px;
   white-space: nowrap;
+  transition: background-color 120ms ease;
 }
 .menu-item.active:not(.disabled) {
   background: var(--bg-selection);
@@ -754,14 +774,37 @@ select.combo {
   }
 }
 
-/* Ref labels (branch / tag chips in log and details) */
+/* Ref labels (branch / tag chips in log and details): a soft tinted pill over a hairline instead
+ * of a solid block, so refs read as annotations of the row rather than buttons. */
 .ref-label {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 3px;
+  padding: 0 5px 0 4px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--fg) 6%, transparent);
   color: var(--fg-info);
   white-space: nowrap;
   font-size: 12px;
+  line-height: 16px;
+}
+.ref-label:has(.ref-icon.head) {
+  background: color-mix(in srgb, var(--ref-head) 14%, transparent);
+  border-color: color-mix(in srgb, var(--ref-head) 26%, transparent);
+  color: var(--fg);
+}
+.ref-label:has(.ref-icon.local) {
+  background: color-mix(in srgb, var(--ref-local) 12%, transparent);
+  border-color: color-mix(in srgb, var(--ref-local) 24%, transparent);
+}
+.ref-label:has(.ref-icon.remote) {
+  background: color-mix(in srgb, var(--ref-remote) 14%, transparent);
+  border-color: color-mix(in srgb, var(--ref-remote) 26%, transparent);
+}
+.ref-label:has(.ref-icon.tag) {
+  background: color-mix(in srgb, var(--ref-tag) 14%, transparent);
+  border-color: color-mix(in srgb, var(--ref-tag) 24%, transparent);
 }
 .ref-label .ref-icon {
   width: 10px;

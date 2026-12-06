@@ -5,11 +5,13 @@
    `--diff-active-line` and the `--diff-*` status colors stay owned by base.css. */
 
 body.ij-dark {
-  --diff-inserted: #294436;
-  --diff-deleted-bg: #484a4a;
-  --diff-modified: #385570;
-  --diff-current-line: #2f3f5c;
-  --diff-inner: #4a6f96;
+  /* Change colors are a touch deeper than the raw IntelliJ blocks: at 75% over the Layer 2 canvas
+   * they stay clearly readable without the neon tint of a fully saturated fill. */
+  --diff-inserted: #26402f;
+  --diff-deleted-bg: #444646;
+  --diff-modified: #31496b;
+  --diff-current-line: #2b3a55;
+  --diff-inner: #44648a;
   /* Comments / docs must stay readable on the changed-line backgrounds (>= 4.5:1). */
   --diff-comment-on-change: #a8adb6;
   --blame-age-rgb: 87 150 92;
@@ -18,10 +20,10 @@ body.ij-dark {
 }
 
 body.ij-light {
-  --diff-inserted: #bee6be;
-  --diff-deleted-bg: #d6d6d6;
-  --diff-modified: #cad9fa;
-  --diff-current-line: #dbe6ff;
+  --diff-inserted: #c9ebc9;
+  --diff-deleted-bg: #dcdcdc;
+  --diff-modified: #cfdcf8;
+  --diff-current-line: #dfe8ff;
   --diff-inner: #a8c3f0;
   --diff-comment-on-change: #5f5f5f;
   --blame-age-rgb: 32 138 60;
@@ -52,8 +54,8 @@ body {
 }
 
 .diff-toolbar {
-  background: var(--bg);
-  border-bottom: 1px solid var(--border);
+  background: var(--surface-sidebar);
+  border-bottom: 1px solid var(--border-subtle);
   min-width: 0;
 }
 
@@ -242,7 +244,7 @@ body {
   /* Left-aligned: with horizontally scrolled long lines a centered label would sit far off-screen. */
   padding-left: 12px;
   color: var(--fg-secondary);
-  background: var(--bg);
+  background: var(--surface-sidebar);
   border-top: 1px solid var(--border-subtle);
   border-bottom: 1px solid var(--border-subtle);
   font-family: 'Inter', -apple-system, 'Segoe UI', sans-serif;
