@@ -57,7 +57,7 @@ export interface CommitTabProps {
   rpc: ScopedRpc;
   state: CommitViewState;
   /** Shows a single file diff in the shell <DiffViewer />; falls back to the `showDiff` RPC when omitted. */
-  onPreviewDiff?: (change: Change) => void;
+  onPreviewDiff?: (change: Change, files?: Change[]) => void;
   /** Opens the blame view of a file; hides the "Annotate with Git Blame" action when omitted. */
   onOpenBlame?: (root: string, path: string) => void;
   /** Opens the file history of a file; hides the "Show History" action when omitted. */
@@ -198,7 +198,7 @@ export function CommitTab({ rpc, state, onPreviewDiff, onOpenBlame, onShowFileHi
 
   const showDiff = (files = selectedFiles()) => {
     if (!files.length) return;
-    if (files.length === 1 && onPreviewDiff) return onPreviewDiff(files[0]);
+    if (files.length === 1 && onPreviewDiff) return onPreviewDiff(files[0], filesOfNodes(nodes));
     rpc.send('showDiff', { keys: keysOf(files) });
   };
   // Jump to Source (F4) / Edit Source prefer the built-in viewer; the host's openSource stays the
@@ -223,7 +223,7 @@ export function CommitTab({ rpc, state, onPreviewDiff, onOpenBlame, onShowFileHi
       previewed.current = previewKey;
       if (onPreviewDiff) {
         const n = selectedNodes()[0];
-        if (n?.data?.kind === 'file') onPreviewDiff(n.data.change);
+        if (n?.data?.kind === 'file') onPreviewDiff(n.data.change, filesOfNodes(nodes));
       } else rpc.send('previewDiff', { key: previewKey });
     }, 120);
     return () => clearTimeout(timer);

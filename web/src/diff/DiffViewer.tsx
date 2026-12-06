@@ -65,6 +65,11 @@ export interface DiffViewerProps {
    * (`Diff | Preview | Edit`). Commit snapshots are read-only and stay at `Diff | Preview`.
    */
   editable?: boolean;
+  /** Optional file-level navigation across sibling changed files (Previous / Next File). */
+  onPrevFile?: () => void;
+  onNextFile?: () => void;
+  canPrevFile?: boolean;
+  canNextFile?: boolean;
 }
 
 /** Toolbar surfaces of the viewer: the diff itself, the rich media preview, the embedded editor. */
@@ -256,7 +261,7 @@ function Unified({ rows, from, to, syntax, current, onExpand }: RowsProps) {
 }
 
 /** Side-by-side / unified diff viewer (SimpleDiffViewer / UnifiedDiffViewer). */
-export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot, onOpenFile, rev, editable = false }: DiffViewerProps) {
+export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot, onOpenFile, rev, editable = false, onPrevFile, onNextFile, canPrevFile, canNextFile }: DiffViewerProps) {
   const dark = useDark();
   const previewKind = getPreviewKind(path);
   /** Rich media preview is offered for a previewable file of a known repository. */
@@ -425,6 +430,12 @@ export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot, o
           <>
             <ActionButton icon="general/up" tip={t('Previous Difference')} shortcut="Shift+F7" disabled={!view?.blocks || current <= 0} onClick={() => go(-1)} />
             <ActionButton icon="general/down" tip={t('Next Difference')} shortcut="F7" disabled={!view?.blocks || current >= (view?.blocks ?? 0) - 1} onClick={() => go(1)} />
+            {(onPrevFile || onNextFile) && (
+              <>
+                <ActionButton icon="general/left" tip={t('Previous File')} disabled={!onPrevFile || !canPrevFile} onClick={onPrevFile} />
+                <ActionButton icon="general/right" tip={t('Next File')} disabled={!onNextFile || !canNextFile} onClick={onNextFile} />
+              </>
+            )}
             {onOpenWindow && <ActionButton icon="general/openNewTab" tip={t('Open in New Window')} onClick={onOpenWindow} />}
             <Separator />
             <ActionButton

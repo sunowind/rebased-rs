@@ -106,6 +106,8 @@ interface DiffShellTab extends BaseTab {
   before: string;
   /** Right revision (`''` for working-tree diffs). */
   after: string;
+  /** Sibling changed files for Previous / Next File navigation inside the diff toolbar. */
+  files?: Change[];
 }
 
 interface FileShellTab extends BaseTab {
@@ -448,16 +450,16 @@ export function App() {
   );
 
   /** Shows a single local change in the main area; the working-tree diff preview tab is reused. */
-  const previewDiff = useCallback((change: Change) => {
+  const previewDiff = useCallback((change: Change, files?: Change[]) => {
     const existing = tabsRef.current.find((x): x is DiffShellTab => x.kind === 'diff' && x.after === '');
     const id = existing?.id ?? newTabId('diff');
-    const tab: DiffShellTab = { id, kind: 'diff', root: change.root, title: basename(change.path), closable: true, change, before: 'HEAD', after: '' };
+    const tab: DiffShellTab = { id, kind: 'diff', root: change.root, title: basename(change.path), closable: true, change, before: 'HEAD', after: '', files };
     setTabs(ts => (existing ? ts.map(x => (x.id === id ? tab : x)) : [...ts, tab]));
     setActiveTabId(id);
   }, []);
 
   /** Opens (or re-activates) a `diff` tab for a commit / revision file diff in the main tab strip. */
-  const openDiffTab = useCallback((change: Change, before: string, after: string) => {
+  const openDiffTab = useCallback((change: Change, before: string, after: string, files?: Change[]) => {
     const existing = tabsRef.current.find(
       (x): x is DiffShellTab =>
         x.kind === 'diff' &&
@@ -468,13 +470,21 @@ export function App() {
         x.after === after,
     );
     if (existing) {
+      if (files) setTabs(ts => ts.map(x => (x.id === existing.id && x.kind === 'diff' ? { ...x, files } : x)));
       setActiveTabId(existing.id);
       return;
     }
     const id = newTabId('diff');
-    const tab: DiffShellTab = { id, kind: 'diff', root: change.root, title: basename(change.path), closable: true, change, before, after };
+    const tab: DiffShellTab = { id, kind: 'diff', root: change.root, title: basename(change.path), closable: true, change, before, after, files };
     setTabs(ts => [...ts, tab]);
     setActiveTabId(id);
+  }, []);
+
+  /** Switches a diff tab in place to another file from its `files` list (Previous / Next File). */
+  const switchDiffTabFile = useCallback((tabId: string, next: Change) => {
+    setTabs(ts =>
+      ts.map(x => (x.id === tabId && x.kind === 'diff' ? { ...x, root: next.root, title: basename(next.path), change: next } : x)),
+    );
   }, []);
 
   /**
@@ -1630,7 +1640,7 @@ export function App() {
                         onSaved={path => pushToast({ id: nextToastId(), level: 'success', title: t('Saved'), message: path, durationMs: 2000 })}
                       />
                     ) : tab.kind === 'diff' ? (
-                      <DiffTabView tab={tab} onOpenFile={openFileTab} />
+                      <DiffTabView tab={tab} onOpenFile={openFileTab} onSelectFile={next => switchDiffTabFile(tab.id, next)} />
                     ) : tab.kind === 'blame' ? (
                       tab.lines ? (
                         <BlameView
@@ -1657,7 +1667,14 @@ export function App() {
                         onNewTab={filters => void openLogTab({ kind: 'log', root: tab.root, filters })}
                         onOpenBlame={(root, path, revision) => void openBlameTab(root, path, revision)}
                         onOpenFile={openFileTab}
-                        onOpenDiff={(change, left, right) => openDiffTab({ ...change, root: change.root ?? tab.root }, left, right)}
+                        onOpenDiff={(change, left, right, files) =>
+                          openDiffTab(
+                            { ...change, root: change.root ?? tab.root },
+                            left,
+                            right,
+                            files?.map(c => ({ ...c, root: c.root ?? tab.root })),
+                          )
+                        }
                       />
                     ) : (
                       <TabNotice
@@ -1735,8 +1752,16 @@ function TabNotice({ icon, title, message, onRetry }: { icon: string; title: str
 }
 
 /** Diff tab: working-tree (`after === ''`) or historical commit diff in the shell's <DiffViewer/>. */
-function DiffTabView({ tab, onOpenFile }: { tab: DiffShellTab; onOpenFile?: (root: string, path: string, line?: number) => void }) {
-  const { change, before, after } = tab;
+function DiffTabView({
+  tab,
+  onOpenFile,
+  onSelectFile,
+}: {
+  tab: DiffShellTab;
+  onOpenFile?: (root: string, path: string, line?: number) => void;
+  onSelectFile?: (change: Change) => void;
+}) {
+  const { change, before, after, files } = tab;
   const fetchDiff = useCallback(
     (context: number) =>
       call<FileDiffResult>(
@@ -1748,7 +1773,23 @@ function DiffTabView({ tab, onOpenFile }: { tab: DiffShellTab; onOpenFile?: (roo
   );
   const editable = after === '';
   const rev = editable ? undefined : change.status === 'D' ? before : after;
-  return <DiffViewer path={change.path} oldPath={change.oldPath} fetchDiff={fetchDiff} repoRoot={change.root} onOpenFile={onOpenFile} rev={rev} editable={editable} />;
+  const fileIndex = files?.findIndex(c => c.path === change.path && c.root === change.root) ?? -1;
+  const hasFileNav = !!files && files.length > 0 && !!onSelectFile;
+  return (
+    <DiffViewer
+      path={change.path}
+      oldPath={change.oldPath}
+      fetchDiff={fetchDiff}
+      repoRoot={change.root}
+      onOpenFile={onOpenFile}
+      rev={rev}
+      editable={editable}
+      canPrevFile={hasFileNav && fileIndex > 0}
+      canNextFile={hasFileNav && fileIndex >= 0 && fileIndex < files.length - 1}
+      onPrevFile={hasFileNav ? () => files[fileIndex - 1] && onSelectFile(files[fileIndex - 1]) : undefined}
+      onNextFile={hasFileNav ? () => files[fileIndex + 1] && onSelectFile(files[fileIndex + 1]) : undefined}
+    />
+  );
 }
 
 /** "Unsaved changes in <file>" of a dirty `file` tab: Discard & Close, or keep editing. */

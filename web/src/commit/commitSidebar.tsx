@@ -23,7 +23,7 @@ export interface CommitSidebarProps {
   /** Increments focus the commit message editor (shell "Commit" action). */
   focusMessageToken?: number;
   /** Shows a single file diff in the shell's <DiffViewer />; falls back to the `showDiff` RPC when omitted. */
-  onPreviewDiff?: (change: Change) => void;
+  onPreviewDiff?: (change: Change, files?: Change[]) => void;
   /** Notified when the user picks a commit (amend target); lets the shell select it in the Log. */
   onSelectCommit?: (root: string, hash: string) => void;
   /** Opens the blame view of a file; hides the "Annotate with Git Blame" action when omitted. */

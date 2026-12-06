@@ -34,7 +34,7 @@ export interface LogTabViewProps {
    */
   onOpenFile?: (root: string, path: string, line?: number) => void;
   /** Opens a file diff in a shell `diff` tab; falls back to the standalone diff window when omitted. */
-  onOpenDiff?: (change: Change, left: string, right: string) => void;
+  onOpenDiff?: (change: Change, left: string, right: string, files?: Change[]) => void;
 }
 
 /** "Go To Hash/Branch/Tag" popup (Ctrl+F). */

@@ -475,7 +475,7 @@ button.link:focus-visible {
 }
 
 /* ---------- Right panel ---------- */
-.right {
+.log-right {
   display: flex;
   flex-direction: column;
   min-width: 0;

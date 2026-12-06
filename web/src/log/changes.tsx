@@ -178,7 +178,7 @@ function ChangesTree({ onOpenFile }: { onOpenFile?: OpenFile }) {
         if (!c) return;
         // Double click opens the diff in a shell tab (falling back to a standalone window).
         const revs = s.details ? (s.details.revs?.[c.root ?? ''] ?? { left: s.details.left, right: s.details.right }) : undefined;
-        if (revs) s.openDiff(c, revs.left, revs.right);
+        if (revs) s.openDiff(c, revs.left, revs.right, s.details?.changes);
         else changeAction(s, 'diff', [c]);
       }}
       onKeyDown={(e, sel) => {
@@ -187,7 +187,7 @@ function ChangesTree({ onOpenFile }: { onOpenFile?: OpenFile }) {
           if (ch.length === 1 && s.details) {
             const c = ch[0];
             const revs = s.details.revs?.[c.root ?? ''] ?? { left: s.details.left, right: s.details.right };
-            s.openDiff(c, revs.left, revs.right);
+            s.openDiff(c, revs.left, revs.right, s.details.changes);
           } else {
             changeAction(s, 'diff', ch);
           }
@@ -328,6 +328,14 @@ export function DiffPreview({ onOpenFile }: { onOpenFile?: OpenFile } = {}) {
   const right = revs?.right;
   const fetchDiff = useCallback((context: number) => s.fileDiff(change!, left!, right!, context), [root, path, oldPath, left, right]);
   if (!change || !revs) return <div class="changes-empty">{t('No file selected')}</div>;
+  const files = d?.changes ?? [];
+  const fileIndex = files.findIndex(c => c === change || (c.path === change.path && (c.root ?? s.root) === (change.root ?? s.root)));
+  const selectFile = (index: number) => {
+    const next = files[index];
+    if (!next) return;
+    s.previewChange = next;
+    s.emit(['details']);
+  };
   return (
     <DiffViewer
       path={change.path}
@@ -340,6 +348,10 @@ export function DiffPreview({ onOpenFile }: { onOpenFile?: OpenFile } = {}) {
       // there is no embedded editor for a historical revision.
       rev={change.status === 'D' ? revs.left : revs.right}
       editable={false}
+      canPrevFile={fileIndex > 0}
+      canNextFile={fileIndex >= 0 && fileIndex < files.length - 1}
+      onPrevFile={() => selectFile(fileIndex - 1)}
+      onNextFile={() => selectFile(fileIndex + 1)}
     />
   );
 }
@@ -361,7 +373,7 @@ export function RightPanel({ onOpenFile }: { onOpenFile?: OpenFile } = {}) {
   ];
   const allChanges = s.details?.changes ?? [];
   const tree = (
-    <div class="right" style={{ height: '100%' }}>
+    <div class="log-right" style={{ height: '100%' }}>
       <Toolbar>
         <ActionButton icon="vcs/diff" tip={t('Show Diff')} shortcut="Ctrl+D" disabled={!allChanges.length} onClick={() => changeAction(s, 'diff', allChanges)} />
         <ActionButton icon="vcs/revert" tip={t('Revert Selected Changes')} disabled={!allChanges.length} onClick={() => changeAction(s, 'revertSelected', allChanges)} />

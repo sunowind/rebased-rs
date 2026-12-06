@@ -193,6 +193,7 @@ body {
 }
 
 .diff-row .code {
+  display: block;
   white-space: pre;
   padding-left: 6px;
   tab-size: 4;

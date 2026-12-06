@@ -672,10 +672,26 @@ async fn commit_action(
             }
         }
         "newTag" => {
-            let name = str_field(args, "arg").unwrap_or_else(|| "new-tag".to_string());
-            let commit = hashes.first().map(String::as_str);
-            history::create_tag(exec, Path::new(&root), &name, None, commit, false).await?;
-            Ok(Value::Null)
+            let commit = hashes.first().cloned();
+            match str_field(args, "arg").filter(|s| !s.trim().is_empty()) {
+                Some(name) => {
+                    history::create_tag(
+                        exec,
+                        Path::new(&root),
+                        &name,
+                        None,
+                        commit.as_deref(),
+                        false,
+                    )
+                    .await?;
+                    Ok(Value::Null)
+                }
+                None => {
+                    crate::handlers::branches::open_new_tag_dialog(app, state, &root, commit)
+                        .await?;
+                    Ok(Value::Null)
+                }
+            }
         }
         "compareVersionsFiles" | "historyAnnotate" => {
             let revision = hashes.first().cloned().unwrap_or_else(|| "HEAD".into());

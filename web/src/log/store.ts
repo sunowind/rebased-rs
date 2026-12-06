@@ -39,7 +39,7 @@ export interface LogStoreCallbacks {
   /** Annotate / blame request; fallback `openBlame { root, path, revision }`. */
   onOpenBlame?: (root: string, path: string, revision: string) => void;
   /** Opens a file diff in the shell's main tab strip; fallback `openDiff` standalone window. */
-  onOpenDiff?: (change: Change, left: string, right: string) => void;
+  onOpenDiff?: (change: Change, left: string, right: string, files?: Change[]) => void;
 }
 
 /** State of one log tab. Components subscribe with useLogStore(). */
@@ -542,8 +542,8 @@ export class LogStore {
   }
 
   /** Opens this file's diff in the shell tab strip when available, otherwise a standalone window. */
-  openDiff(change: Change, left: string, right: string) {
-    if (this.cb.onOpenDiff) this.cb.onOpenDiff(change, left, right);
+  openDiff(change: Change, left: string, right: string, files?: Change[]) {
+    if (this.cb.onOpenDiff) this.cb.onOpenDiff(change, left, right, files);
     else this.openDiffWindow(change, left, right);
   }
 

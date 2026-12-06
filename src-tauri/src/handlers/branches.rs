@@ -411,6 +411,71 @@ pub async fn open_new_branch_dialog(
     Ok(outcome.and_then(|v| str_field(&v, "name")))
 }
 
+/// Opens the Tag creation dialog (`ops.tag`) targeting `commit` (or `HEAD` when `None`).
+pub async fn open_new_tag_dialog(
+    app: &AppHandle,
+    state: &AppState,
+    root: &str,
+    commit: Option<String>,
+) -> Result<Option<String>, RpcError> {
+    let repo = state
+        .repos
+        .get(root)
+        .ok_or_else(|| crate::errors::not_found(format!("repository is not open: {root}")))?;
+    let info = repo.info();
+    let tags: Vec<String> = repo
+        .refs()
+        .iter()
+        .filter(|r| r.ref_type == rebased_types::RefType::Tag)
+        .map(|r| r.name.clone())
+        .collect();
+    let props = json!({
+        "root": root,
+        "repoName": info.name,
+        "currentBranch": info.branch.unwrap_or_default(),
+        "commit": commit,
+        "tags": tags,
+    });
+    let app_handle = app.clone();
+    let root_owned = root.to_string();
+    let methods: DialogMethods = Arc::new(move |_id, method, payload| {
+        let app = app_handle.clone();
+        let root = root_owned.clone();
+        Box::pin(async move {
+            if method != "submit" {
+                return Ok(DialogStep::KeepOpen);
+            }
+            let name = str_field(&payload, "name")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| invalid("Specify tag name"))?;
+            let force = bool_field(&payload, "force");
+            let commit_target = str_field(&payload, "commit")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let message = str_field(&payload, "message")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let state = app.state::<AppState>();
+            rebased_core::ops::history::create_tag(
+                &state.executor,
+                std::path::Path::new(&root),
+                &name,
+                message.as_deref(),
+                commit_target.as_deref(),
+                force,
+            )
+            .await?;
+            if let Some(repo) = state.repos.get(&root) {
+                let _ = repo.refresh().await;
+            }
+            Ok(DialogStep::Resolve(json!({ "name": name })))
+        })
+    });
+    let outcome = show_dialog(app, &state.dialogs, "ops.tag", props, Some(methods)).await?;
+    Ok(outcome.and_then(|v| str_field(&v, "name")))
+}
+
 // ---------------------------------------------------------------- worktrees
 
 /// Worktree commands of `runTop` / `runRef` (`Some(true)` = open,

@@ -255,7 +255,7 @@ export async function changesMenu(store: LogStore, anchor: Anchor, changes: Chan
             ? () => {
                 const target = changes[0];
                 const revs = store.details!.revs?.[target.root ?? ''] ?? { left: store.details!.left, right: store.details!.right };
-                store.openDiff(target, revs.left, revs.right);
+                store.openDiff(target, revs.left, revs.right, store.details!.changes);
               }
             : c('diff'),
       },
