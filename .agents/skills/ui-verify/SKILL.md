@@ -26,7 +26,7 @@ cargo check --workspace --all-targets
 cargo test -p rebased-rs
 ```
 
-Security baseline: verify zero `innerHTML`, `outerHTML`, `dangerouslySetInnerHTML`, `document.write`, `eval`, or `new Function` in `web/src/**`, and never hand-edit `web/src/types/generated.ts`.
+Security & CSS baseline: verify zero `innerHTML`, `outerHTML`, `dangerouslySetInnerHTML`, `document.write`, `eval`, or `new Function` in `web/src/**`, never hand-edit `web/src/types/generated.ts`, and check touched CSS for bare unprefixed global class names (e.g. `.left`, `.right`, `.header`, `.title`) that could collide across modules.
 
 ## 2. Live `WKWebView` DOM & Screenshot Check (`tauri-pilot`, Default)
 
@@ -38,6 +38,7 @@ Read `.agents/skills/tauri-pilot/SKILL.md` for CLI syntax. Default to `tauri-pil
 2. **Interactive & DOM geometry checks**:
    - `tauri-pilot snapshot -i` to verify interactive elements, roles, and accessible labels.
    - `tauri-pilot eval - <<'EOF'` to verify zero horizontal overflow (`document.documentElement.scrollWidth <= document.documentElement.clientWidth`), no crushed buttons (`width < 24` when visible), and no clipped popups/menus/dialogs (`BranchesPopup`, `ModalHost`, context menus).
+   - Trigger touched buttons/actions end-to-end (e.g. modal open/submit/close, tab switch, popup menu) to confirm interactive wiring works rather than inspecting static DOM alone.
 3. **Runtime error check**:
    - `tauri-pilot logs --level error` to verify zero uncaught JS/console errors after exercising touched flows.
 4. **Visual screenshot check**:
