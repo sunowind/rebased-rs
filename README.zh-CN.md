@@ -39,6 +39,15 @@ rebased-rs/
 └── scripts/                 # WASM 构建、类型生成、本地化校验与 CLI 安装脚本
 ```
 
+## 下载与安装
+
+预编译的 macOS `.dmg` 安装包（支持 Apple Silicon 与 Intel）发布在 [GitHub Releases](https://github.com/sunowind/rebased-rs/releases)。
+
+> **macOS 首次打开提示**：当前发布包未进行 Apple 开发者公证，首次打开若提示“已损坏”或“无法验证开发者”，将 `Rebased.app` 拖入 `/Applications` 后在终端执行一次即可：
+> ```bash
+> xattr -cr /Applications/Rebased.app
+> ```
+
 ## 从源码构建
 
 ### 环境要求
