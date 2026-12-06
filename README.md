@@ -41,7 +41,7 @@ rebased-rs/
 
 ## Download & Install
 
-Prebuilt macOS `.dmg` packages (Apple Silicon & Intel) are published on [GitHub Releases](https://github.com/sunowind/rebased-rs/releases).
+Prebuilt macOS `.dmg` packages (Apple Silicon) are published on [GitHub Releases](https://github.com/sunowind/rebased-rs/releases).
 
 > **macOS Gatekeeper note**: Releases are currently unsigned (not Apple-notarized). If macOS warns that `Rebased.app` is damaged or cannot be verified on first launch, drag it to `/Applications` and run:
 > ```bash

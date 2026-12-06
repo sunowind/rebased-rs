@@ -16,16 +16,7 @@ permissions:
 
 jobs:
   build-macos:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: macos-latest
-            target: aarch64-apple-darwin
-          - platform: macos-latest
-            target: x86_64-apple-darwin
-
-    runs-on: ${{ matrix.platform }}
+    runs-on: macos-latest
 
     steps:
       - name: Checkout repository
@@ -48,7 +39,7 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: wasm32-unknown-unknown,${{ matrix.target }}
+          targets: wasm32-unknown-unknown,aarch64-apple-darwin
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2
@@ -80,8 +71,7 @@ jobs:
           releaseName: Rebased-rs v__VERSION__
           releaseBody: |
             ## Downloads
-            - **Apple Silicon (M1/M2/M3/M4)**: `aarch64` `.dmg`
-            - **Intel Mac**: `x64` `.dmg`
+            - **macOS (Apple Silicon / M-series)**: `aarch64` `.dmg`
 
             ## First Launch on macOS (Unsigned Build)
             Because this build is not Apple-notarized, macOS Gatekeeper may block it on first launch. After dragging `Rebased.app` to `/Applications`, run:
@@ -91,4 +81,4 @@ jobs:
             ```
           releaseDraft: true
           prerelease: false
-          args: --target ${{ matrix.target }} --bundles dmg
+          args: --target aarch64-apple-darwin --bundles dmg
