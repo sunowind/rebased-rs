@@ -109,4 +109,13 @@ describe('DiffViewer mode switch', () => {
     await waitFor(() => expect(document.querySelector('.cm-editor')).not.toBeNull());
     expect(document.querySelector('.file-viewer-cm')?.classList.contains('hidden')).toBe(false);
   });
+
+  it('routes the toolbar edit button only to the built-in viewer and omits Open in Editor', async () => {
+    const onOpenFile = vi.fn();
+    render(<DiffViewer path="src/main.ts" fetchDiff={fetchDiff} repoRoot="/repo" onOpenFile={onOpenFile} />);
+    await waitFor(() => expect(document.querySelector('.diff-body')).not.toBeNull());
+    expect(screen.queryByRole('button', { name: 'Open in Editor' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Source' }));
+    expect(onOpenFile).toHaveBeenCalledWith('/repo', 'src/main.ts');
+  });
 });

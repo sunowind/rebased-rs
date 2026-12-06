@@ -11,7 +11,7 @@ import type { DiffHunk, FileDiffResult } from '../types/generated';
 import { ActionButton, Segmented, Separator, Spacer, Toolbar } from '../lib/components';
 import { FileIcon } from '../lib/icons';
 import { t } from '../lib/l10n';
-import { openInEditor, revealInFinder } from '../lib/externalTools';
+import { revealInFinder } from '../lib/externalTools';
 import { persist, persisted } from '../lib/rpc';
 import { useDark } from '../lib/theme';
 import { FileViewer } from '../file/FileViewer';
@@ -45,13 +45,14 @@ export interface DiffViewerProps {
   /** Optional toolbar action: opens this diff in the standalone diff window. */
   onOpenWindow?: () => void;
   /**
-   * Absolute root of the opened repository. When set, the toolbar offers "Open in Editor" and
-   * "Reveal in Finder" for this file; the host validates the path against the opened repos.
+   * Absolute root of the opened repository. When set, the toolbar offers "Reveal in Finder" (and
+   * "Edit Source" when `onOpenFile` is provided); the host validates the path against the opened
+   * repos.
    */
   repoRoot?: string;
   /**
-   * Opens this file in the shell's built-in viewer (`file` tab). When set, the toolbar's edit
-   * button opens it there and the external editor stays one click away.
+   * Opens this file in the shell's built-in viewer (`file` tab). External editors remain available
+   * from context menus and binary / oversized fallbacks.
    */
   onOpenFile?: (root: string, path: string, line?: number) => void;
   /**
@@ -457,7 +458,6 @@ export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot, o
         {repoRoot && (
           <>
             {onOpenFile && <ActionButton icon="general/edit" tip={t('Edit Source')} shortcut="F4" onClick={() => onOpenFile(repoRoot, path)} />}
-            <ActionButton icon="general/edit" tip={t('Open in Editor')} onClick={() => openInEditor({ root: repoRoot, path })} />
             <ActionButton icon="nodes/folder" tip={t('Reveal in Finder')} onClick={() => revealInFinder({ root: repoRoot, path })} />
           </>
         )}
