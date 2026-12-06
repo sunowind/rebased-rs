@@ -32,3 +32,6 @@ node_modules/
 .idea/
 .vscode/
 !.vscode/extensions.json
+
+# Playwright CLI artifacts
+/.playwright-cli/
