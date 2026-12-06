@@ -1,15 +1,21 @@
 //! `app` namespace: application state, repository management, settings and
 //! the Git console (docs/CONTRACTS.md §4 — all 8 Phase 0 methods).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use rebased_core::exec::ExecOptions;
 use rebased_core::store::SETTINGS_KV_KEY;
+use rebased_types::{ExternalEditor, ExternalTerminal};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
-use crate::errors::{invalid, parse_params, to_json};
+use crate::errors::{invalid, not_found, parse_params, to_json};
 use crate::events;
+use crate::handlers::{
+    cli_available, mac_app_exists, require_open_repo_or_worktree, require_root, spawn_launch,
+    validate_open_path, validate_program, validate_repo_relative_path, Launch,
+};
 use crate::rpc::RpcError;
 use crate::windows;
 use crate::AppState;
@@ -58,6 +64,10 @@ pub async fn dispatch(
             let patch = params.ok_or_else(|| invalid("app.updateSettings requires params"))?;
             update_settings(app, state, patch)
         }
+        "openInEditor" => open_in_editor(state, params).await,
+        "revealInFinder" => reveal_in_finder(state, params).await,
+        "openInTerminal" => open_in_terminal(state, params).await,
+        "openRemoteInBrowser" => open_remote_in_browser(state, params).await,
         other => Err(crate::errors::unknown_method("app", other)),
     }
 }
@@ -157,10 +167,7 @@ pub fn close_repo(state: &AppState, root: &str) -> Result<(), RpcError> {
 
 /// `app.pickAndOpenRepo` — native folder picker; cancellation returns
 /// `null` (not an error, docs/CONTRACTS.md §4).
-pub async fn pick_and_open_repo(
-    app: &AppHandle,
-    state: &AppState,
-) -> Result<Value, RpcError> {
+pub async fn pick_and_open_repo(app: &AppHandle, state: &AppState) -> Result<Value, RpcError> {
     let dialog_app = app.clone();
     let picked = tauri::async_runtime::spawn_blocking(move || {
         use tauri_plugin_dialog::DialogExt;
@@ -180,11 +187,7 @@ pub async fn pick_and_open_repo(
 }
 
 /// `app.updateSettings` — partial patch merged onto the persisted settings.
-fn update_settings(
-    app: &AppHandle,
-    state: &AppState,
-    patch: Value,
-) -> Result<Value, RpcError> {
+fn update_settings(app: &AppHandle, state: &AppState, patch: Value) -> Result<Value, RpcError> {
     validate_settings_patch(&patch)?;
     let current = to_json(&state.store.get_settings()?)?;
     let mut merged = current.clone();
@@ -206,7 +209,15 @@ fn update_settings(
 /// `Partial<AppSettings>` semantics: present keys override, absent keys keep
 /// the current value.
 pub(crate) fn apply_settings_patch(merged: &mut Value, patch: &Value) {
-    for key in ["gitPath", "themeMode", "consoleLineLimit"] {
+    for key in [
+        "gitPath",
+        "themeMode",
+        "consoleLineLimit",
+        "externalEditor",
+        "customEditorCommand",
+        "externalTerminal",
+        "customTerminalCommand",
+    ] {
         if let Some(value) = patch.get(key) {
             merged[key] = value.clone();
         }
@@ -229,7 +240,9 @@ fn validate_settings_patch(patch: &Value) -> Result<(), RpcError> {
     }
     if let Some(git_path) = obj.get("gitPath") {
         if !git_path.is_null() && !git_path.is_string() {
-            return Err(invalid("app.updateSettings gitPath must be a string or null"));
+            return Err(invalid(
+                "app.updateSettings gitPath must be a string or null",
+            ));
         }
     }
     if let Some(limit) = obj.get("consoleLineLimit") {
@@ -242,7 +255,738 @@ fn validate_settings_patch(patch: &Value) -> Result<(), RpcError> {
             ));
         }
     }
+    if let Some(editor) = obj.get("externalEditor") {
+        let valid = editor
+            .as_str()
+            .is_some_and(|e| matches!(e, "auto" | "vscode" | "zed" | "cursor" | "custom"));
+        if !valid {
+            return Err(invalid(
+                "app.updateSettings externalEditor must be \"auto\" | \"vscode\" | \"zed\" | \"cursor\" | \"custom\"",
+            ));
+        }
+    }
+    if let Some(terminal) = obj.get("externalTerminal") {
+        let valid = terminal
+            .as_str()
+            .is_some_and(|t| matches!(t, "auto" | "ghostty" | "iterm2" | "terminal" | "custom"));
+        if !valid {
+            return Err(invalid(
+                "app.updateSettings externalTerminal must be \"auto\" | \"ghostty\" | \"iterm2\" | \"terminal\" | \"custom\"",
+            ));
+        }
+    }
+    for (key, context) in [
+        (
+            "customEditorCommand",
+            "app.updateSettings customEditorCommand",
+        ),
+        (
+            "customTerminalCommand",
+            "app.updateSettings customTerminalCommand",
+        ),
+    ] {
+        let Some(command) = obj.get(key) else {
+            continue;
+        };
+        if command.is_null() {
+            continue;
+        }
+        let Some(template) = command.as_str() else {
+            return Err(invalid(format!("{context} must be a string or null")));
+        };
+        if template.trim().is_empty() {
+            continue;
+        }
+        // A template must already be well formed: it is stored as is and
+        // only ever split into argv items by the host.
+        parse_custom_command(template, "/tmp/rebased-check", Some(1))?;
+    }
     Ok(())
+}
+
+// ------------------------------------------------------- external tool handlers
+
+/// One resolved external target: the (canonical) checked root, the absolute
+/// path to hand to the tool and the repository-relative path when one was
+/// requested (used for the remote web URL).
+#[derive(Debug)]
+struct OpenTarget {
+    root: String,
+    absolute: PathBuf,
+    relative: Option<String>,
+}
+
+async fn resolve_open_target(
+    state: &AppState,
+    root: Option<String>,
+    path: Option<String>,
+) -> Result<OpenTarget, RpcError> {
+    let root = require_root(state, root)?;
+    // Only an opened repository or one of its worktrees may be opened.
+    let base = require_open_repo_or_worktree(state, &root).await?;
+    match path.map(|p| p.trim().to_string()).filter(|p| !p.is_empty()) {
+        None => {
+            let absolute = validate_open_path(&base)?;
+            Ok(OpenTarget {
+                root: base,
+                absolute,
+                relative: None,
+            })
+        }
+        Some(relative) => {
+            let absolute = validate_repo_relative_path(&base, &relative)?;
+            Ok(OpenTarget {
+                root: base,
+                absolute,
+                relative: Some(relative),
+            })
+        }
+    }
+}
+
+fn validate_line(line: Option<u32>) -> Result<Option<u32>, RpcError> {
+    match line {
+        None => Ok(None),
+        Some(0) => Err(invalid("a line number is 1-based")),
+        Some(n) => Ok(Some(n)),
+    }
+}
+
+/// `app.openInEditor { root, path?, line? }`.
+async fn open_in_editor(state: &AppState, params: Option<Value>) -> Result<Value, RpcError> {
+    let p: OpenTargetParams = parse_params(params, "app.openInEditor")?;
+    let line = validate_line(p.line)?;
+    let target = resolve_open_target(state, p.root, p.path).await?;
+    let settings = state.store.get_settings()?;
+    let launch = editor_launch(
+        settings.external_editor,
+        settings.custom_editor_command.as_deref(),
+        &target.absolute,
+        line,
+        &EditorAvailability::detect(),
+    )?;
+    spawn_launch(&launch)?;
+    Ok(Value::Null)
+}
+
+/// `app.revealInFinder { root, path? }`.
+async fn reveal_in_finder(state: &AppState, params: Option<Value>) -> Result<Value, RpcError> {
+    let p: OpenTargetParams = parse_params(params, "app.revealInFinder")?;
+    let target = resolve_open_target(state, p.root, p.path).await?;
+    spawn_launch(&reveal_launch(&target.absolute, target.relative.is_some()))?;
+    Ok(Value::Null)
+}
+
+/// `app.openInTerminal { root, path? }`: the parent directory of a file, the
+/// directory itself otherwise.
+async fn open_in_terminal(state: &AppState, params: Option<Value>) -> Result<Value, RpcError> {
+    let p: OpenTargetParams = parse_params(params, "app.openInTerminal")?;
+    let target = resolve_open_target(state, p.root, p.path).await?;
+    let dir = working_directory(&target.absolute);
+    let settings = state.store.get_settings()?;
+    let launch = terminal_launch(
+        settings.external_terminal,
+        settings.custom_terminal_command.as_deref(),
+        &dir,
+        &TerminalAvailability::detect(),
+    )?;
+    spawn_launch(&launch)?;
+    Ok(Value::Null)
+}
+
+/// `app.openRemoteInBrowser { root, remote?, hash?, path?, line? }`.
+async fn open_remote_in_browser(
+    state: &AppState,
+    params: Option<Value>,
+) -> Result<Value, RpcError> {
+    let p: OpenRemoteParams = parse_params(params, "app.openRemoteInBrowser")?;
+    let line = validate_line(p.line)?;
+    let target = resolve_open_target(state, p.root, p.path).await?;
+    let remote_url = remote_url_of(state, &target.root, p.remote.as_deref()).await?;
+    let hash = p.hash.as_deref().map(str::trim).filter(|h| !h.is_empty());
+    let url = remote_web_url(&remote_url, hash, target.relative.as_deref(), line)?;
+    crate::handlers::open_http_url(&url)?;
+    Ok(Value::Null)
+}
+
+/// Directory of a terminal launch: the file's parent when `path` is a file.
+fn working_directory(path: &Path) -> PathBuf {
+    if path.is_dir() {
+        return path.to_path_buf();
+    }
+    if path.is_file() {
+        return path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| path.to_path_buf());
+    }
+    path.parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| path.to_path_buf())
+}
+
+fn system_open(target: &str) -> Launch {
+    #[cfg(target_os = "macos")]
+    {
+        Launch::new("open").arg("--").arg(target)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Launch::new("explorer").arg(target)
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        Launch::new("xdg-open").arg(target)
+    }
+}
+
+/// `open -a <app> -- <target>` (the `--` keeps a target from being parsed as
+/// an option of the application launcher).
+fn open_with_app(app: &str, target: &str) -> Launch {
+    #[cfg(target_os = "macos")]
+    {
+        Launch::new("open").args(["-a", app, "--"]).arg(target)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        system_open(target)
+    }
+}
+
+/// Finder reveal: `open -R -- <path>` selects the file, a bare `open --`
+/// opens the directory itself.
+fn reveal_launch(path: &Path, select: bool) -> Launch {
+    let target = path.to_string_lossy().into_owned();
+    #[cfg(target_os = "macos")]
+    {
+        if select {
+            return Launch::new("open").args(["-R", "--"]).arg(target);
+        }
+    }
+    let _ = select;
+    system_open(&target)
+}
+
+/// Which editor CLIs / app bundles the host can actually launch.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct EditorAvailability {
+    pub vscode_cli: bool,
+    pub vscode_app: bool,
+    pub zed_cli: bool,
+    pub zed_app: bool,
+    pub cursor_cli: bool,
+    pub cursor_app: bool,
+}
+
+impl EditorAvailability {
+    pub(crate) fn detect() -> EditorAvailability {
+        EditorAvailability {
+            vscode_cli: cli_available("code"),
+            vscode_app: mac_app_exists("Visual Studio Code.app"),
+            zed_cli: cli_available("zed"),
+            zed_app: mac_app_exists("Zed.app"),
+            cursor_cli: cli_available("cursor"),
+            cursor_app: mac_app_exists("Cursor.app"),
+        }
+    }
+}
+
+/// Which terminals the host can actually launch.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TerminalAvailability {
+    pub ghostty_cli: bool,
+    pub ghostty_app: bool,
+    pub iterm_app: bool,
+    pub terminal_app: bool,
+}
+
+impl TerminalAvailability {
+    pub(crate) fn detect() -> TerminalAvailability {
+        TerminalAvailability {
+            ghostty_cli: cli_available("ghostty"),
+            ghostty_app: mac_app_exists("Ghostty.app"),
+            iterm_app: mac_app_exists("iTerm.app"),
+            terminal_app: mac_app_exists("Terminal.app"),
+        }
+    }
+}
+
+/// The launch of `editor` for `target` (pure: availability is passed in).
+pub(crate) fn editor_launch(
+    editor: ExternalEditor,
+    custom: Option<&str>,
+    target: &Path,
+    line: Option<u32>,
+    avail: &EditorAvailability,
+) -> Result<Launch, RpcError> {
+    let path = target.to_string_lossy().into_owned();
+    let resolved = match editor {
+        // Auto: VS Code › Zed › Cursor › system opener.
+        ExternalEditor::Auto => {
+            if avail.vscode_cli || avail.vscode_app {
+                ExternalEditor::Vscode
+            } else if avail.zed_cli || avail.zed_app {
+                ExternalEditor::Zed
+            } else if avail.cursor_cli || avail.cursor_app {
+                ExternalEditor::Cursor
+            } else {
+                return Ok(system_open(&path));
+            }
+        }
+        other => other,
+    };
+    match resolved {
+        ExternalEditor::Custom => {
+            let template = custom
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
+                .ok_or_else(|| invalid("no custom editor command is configured"))?;
+            parse_custom_command(template, &path, line)
+        }
+        ExternalEditor::Vscode => {
+            if avail.vscode_cli {
+                Ok(match line {
+                    Some(n) => Launch::new("code")
+                        .args(["--goto"])
+                        .arg(format!("{path}:{n}")),
+                    None => Launch::new("code").arg(&path),
+                })
+            } else if avail.vscode_app {
+                Ok(open_with_app("Visual Studio Code", &path))
+            } else {
+                Err(crate::errors::unsupported(
+                    "VS Code was not found (install the `code` shell command or the app)",
+                ))
+            }
+        }
+        ExternalEditor::Zed => {
+            if avail.zed_cli {
+                Ok(match line {
+                    Some(n) => Launch::new("zed").arg(format!("{path}:{n}")),
+                    None => Launch::new("zed").arg(&path),
+                })
+            } else if avail.zed_app {
+                Ok(open_with_app("Zed", &path))
+            } else {
+                Err(crate::errors::unsupported(
+                    "Zed was not found (install the `zed` shell command or the app)",
+                ))
+            }
+        }
+        ExternalEditor::Cursor => {
+            if avail.cursor_cli {
+                Ok(match line {
+                    Some(n) => Launch::new("cursor")
+                        .args(["--goto"])
+                        .arg(format!("{path}:{n}")),
+                    None => Launch::new("cursor").arg(&path),
+                })
+            } else if avail.cursor_app {
+                Ok(open_with_app("Cursor", &path))
+            } else {
+                Err(crate::errors::unsupported(
+                    "Cursor was not found (install the `cursor` shell command or the app)",
+                ))
+            }
+        }
+        ExternalEditor::Auto => unreachable!("Auto is resolved above"),
+    }
+}
+
+/// The launch of `terminal` for `dir` (pure: availability is passed in).
+pub(crate) fn terminal_launch(
+    terminal: ExternalTerminal,
+    custom: Option<&str>,
+    dir: &Path,
+    avail: &TerminalAvailability,
+) -> Result<Launch, RpcError> {
+    let dir = dir.to_string_lossy().into_owned();
+    let resolved = match terminal {
+        // Auto: Ghostty › iTerm2 › Terminal › system opener.
+        ExternalTerminal::Auto => {
+            if avail.ghostty_app || avail.ghostty_cli {
+                ExternalTerminal::Ghostty
+            } else if avail.iterm_app {
+                ExternalTerminal::Iterm2
+            } else if avail.terminal_app {
+                ExternalTerminal::Terminal
+            } else {
+                return Ok(system_open(&dir));
+            }
+        }
+        other => other,
+    };
+    match resolved {
+        ExternalTerminal::Custom => {
+            let template = custom
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
+                .ok_or_else(|| invalid("no custom terminal command is configured"))?;
+            parse_custom_command(template, &dir, None)
+        }
+        ExternalTerminal::Ghostty => {
+            if avail.ghostty_app {
+                Ok(open_with_app("Ghostty", &dir))
+            } else if avail.ghostty_cli {
+                Ok(Launch::new("ghostty").arg(format!("--working-directory={dir}")))
+            } else {
+                Err(crate::errors::unsupported(
+                    "Ghostty was not found (install the app or the `ghostty` command)",
+                ))
+            }
+        }
+        ExternalTerminal::Iterm2 => {
+            if avail.iterm_app {
+                Ok(open_with_app("iTerm", &dir))
+            } else {
+                Err(crate::errors::unsupported("iTerm2 was not found"))
+            }
+        }
+        ExternalTerminal::Terminal => {
+            if avail.terminal_app {
+                Ok(open_with_app("Terminal", &dir))
+            } else {
+                Err(crate::errors::unsupported("Terminal.app was not found"))
+            }
+        }
+        ExternalTerminal::Auto => unreachable!("Auto is resolved above"),
+    }
+}
+
+/// Splits a command template into argv items, honoring single / double
+/// quotes. No shell is involved: every item stays one argv element.
+fn split_command_line(input: &str) -> Result<Vec<String>, RpcError> {
+    let mut parts: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    let mut has_text = false;
+    for ch in input.chars() {
+        match quote {
+            Some(q) if ch == q => {
+                quote = None;
+                has_text = true;
+            }
+            Some(_) => {
+                current.push(ch);
+                has_text = true;
+            }
+            None => {
+                if ch == '\'' || ch == '"' {
+                    quote = Some(ch);
+                    has_text = true;
+                } else if ch.is_whitespace() {
+                    if has_text {
+                        parts.push(std::mem::take(&mut current));
+                        has_text = false;
+                    }
+                } else {
+                    current.push(ch);
+                    has_text = true;
+                }
+            }
+        }
+    }
+    if quote.is_some() {
+        return Err(invalid("the custom command has an unterminated quote"));
+    }
+    if has_text {
+        parts.push(current);
+    }
+    Ok(parts)
+}
+
+/// Expands a custom command template into an argv launch.
+///
+/// - placeholders: `{path}` / `{dir}` (both the target) and `{line}` (the
+///   1-based line, `1` when unknown);
+/// - a template without any target placeholder gets the target appended as a
+///   last argument;
+/// - the result is never handed to a shell, and a rejected template can never
+///   inject extra arguments through the path / line value.
+pub(crate) fn parse_custom_command(
+    template: &str,
+    target: &str,
+    line: Option<u32>,
+) -> Result<Launch, RpcError> {
+    let template = template.trim();
+    if template.is_empty() {
+        return Err(invalid("the custom command is empty"));
+    }
+    if template.contains('\0') || template.chars().any(char::is_control) {
+        return Err(invalid(format!(
+            "the custom command contains forbidden characters: {template:?}"
+        )));
+    }
+    if target.contains('\0') || target.chars().any(char::is_control) {
+        return Err(invalid(format!(
+            "the path contains forbidden characters: {target:?}"
+        )));
+    }
+    let mut parts = split_command_line(template)?;
+    if parts.is_empty() {
+        return Err(invalid("the custom command has no program"));
+    }
+    // `{dir}` is the containing folder of a file, or the folder itself.
+    let dir = if Path::new(target).is_dir() {
+        PathBuf::from(target)
+    } else {
+        Path::new(target)
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from(target))
+    };
+    let dir = dir.to_string_lossy().into_owned();
+    let line = line.unwrap_or(1).to_string();
+    let mut has_target = false;
+    for part in parts.iter_mut() {
+        if part.contains("{path}") || part.contains("{dir}") {
+            has_target = true;
+        }
+        *part = part
+            .replace("{path}", target)
+            .replace("{dir}", &dir)
+            .replace("{line}", &line);
+    }
+    if !has_target {
+        // The program itself cannot be the target: keep the path as an argument.
+        parts.push(target.to_string());
+    }
+    let program = parts.remove(0);
+    validate_program(&program)?;
+    for arg in &parts {
+        if arg.contains('\0') || arg.chars().any(char::is_control) {
+            return Err(invalid(format!(
+                "an argument contains forbidden characters: {arg:?}"
+            )));
+        }
+    }
+    Ok(Launch {
+        program,
+        args: parts,
+    })
+}
+
+/// Hosting service of a remote host (`github.com`, `gitlab.example.com`, ...).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hosting {
+    GitHub,
+    GitLab,
+    Bitbucket,
+}
+
+fn hosting_of(host: &str) -> Hosting {
+    let host = host.to_ascii_lowercase();
+    if host.contains("bitbucket") {
+        Hosting::Bitbucket
+    } else if host.contains("gitlab") {
+        Hosting::GitLab
+    } else {
+        Hosting::GitHub
+    }
+}
+
+/// Parses a remote URL (`git@host:owner/repo.git`, `ssh://git@host[:port]/owner/repo.git`,
+/// `https://host/owner/repo.git`) into `(host, owner/repo)`.
+fn parse_remote_url(remote_url: &str) -> Result<(String, String), RpcError> {
+    let trimmed = remote_url.trim();
+    if trimmed.is_empty() {
+        return Err(invalid("the remote URL is empty"));
+    }
+    if trimmed.starts_with('-') || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(invalid(format!(
+            "the remote URL contains forbidden characters: {trimmed:?}"
+        )));
+    }
+    let strip = |path: &str| -> String {
+        let path = path.trim_end_matches('/');
+        let path = path.strip_suffix(".git").unwrap_or(path);
+        path.trim_start_matches('/').to_string()
+    };
+    let finish = |host: &str, repository: String| -> Result<(String, String), RpcError> {
+        let host = host.trim().to_string();
+        if host.is_empty() || host.starts_with('-') {
+            return Err(invalid(format!("the remote URL has no host: {trimmed}")));
+        }
+        if repository.is_empty() || !repository.contains('/') {
+            return Err(invalid(format!(
+                "the remote URL has no owner/repository path: {trimmed}"
+            )));
+        }
+        if repository
+            .split('/')
+            .any(|segment| segment.is_empty() || segment == ".." || segment == ".")
+        {
+            return Err(invalid(format!(
+                "the remote URL has an invalid path: {trimmed}"
+            )));
+        }
+        Ok((host, repository))
+    };
+    // scp-like `[user@]host:owner/repo`.
+    if !trimmed.contains("://") {
+        let (authority, rest) = trimmed
+            .split_once(':')
+            .ok_or_else(|| invalid(format!("unrecognized remote URL: {trimmed}")))?;
+        let host = authority.rsplit('@').next().unwrap_or(authority);
+        return finish(host, strip(rest));
+    }
+    let (scheme, rest) = trimmed.split_once("://").unwrap();
+    if !matches!(scheme, "ssh" | "http" | "https" | "git") {
+        return Err(invalid(format!("unsupported remote URL scheme {scheme:?}")));
+    }
+    // Drop `user@` (only when it precedes the path) and the `:port` suffix.
+    let rest = match rest.find('/') {
+        Some(slash) => {
+            let (authority, path) = rest.split_at(slash);
+            let authority = authority.rsplit('@').next().unwrap_or(authority);
+            format!("{authority}{path}")
+        }
+        None => rest.to_string(),
+    };
+    let (authority, path) = match rest.find('/') {
+        Some(slash) => (&rest[..slash], &rest[slash..]),
+        None => (rest.as_str(), ""),
+    };
+    let host = match authority.rsplit_once(':') {
+        // A port is not part of the web URL.
+        Some((host, port)) if port.chars().all(|c| c.is_ascii_digit()) => host,
+        _ => authority,
+    };
+    finish(host, strip(path))
+}
+
+/// Percent-encodes the characters that would break the web URL (spaces and
+/// the URL syntax itself); slashes of the repository path stay readable.
+fn encode_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for byte in path.bytes() {
+        let keep = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~' | b'/');
+        if keep {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// Web URL of a remote: repository, commit (`hash`) or file (`path` at
+/// `hash`, default `HEAD`, with an optional 1-based `line`).
+pub(crate) fn remote_web_url(
+    remote_url: &str,
+    hash: Option<&str>,
+    path: Option<&str>,
+    line: Option<u32>,
+) -> Result<String, RpcError> {
+    let (host, repository) = parse_remote_url(remote_url)?;
+    let base = format!("https://{host}/{repository}");
+    let hosting = hosting_of(&host);
+    let rev = hash.map(str::trim).filter(|h| !h.is_empty());
+    let file = path.map(str::trim).filter(|p| !p.is_empty());
+    match (rev, file) {
+        (None, None) => Ok(base),
+        (Some(hash), None) => Ok(match hosting {
+            Hosting::GitLab => format!("{base}/-/commit/{hash}"),
+            Hosting::Bitbucket => format!("{base}/commits/{hash}"),
+            Hosting::GitHub => format!("{base}/commit/{hash}"),
+        }),
+        (rev, Some(file)) => {
+            let rev = rev.unwrap_or("HEAD");
+            let file = encode_path(file.trim_start_matches('/'));
+            let anchor = match (hosting, line) {
+                (_, None) => String::new(),
+                (Hosting::Bitbucket, Some(n)) => format!("#lines-{n}"),
+                (_, Some(n)) => format!("#L{n}"),
+            };
+            Ok(match hosting {
+                Hosting::GitLab => format!("{base}/-/blob/{rev}/{file}{anchor}"),
+                Hosting::Bitbucket => format!("{base}/src/{rev}/{file}{anchor}"),
+                Hosting::GitHub => format!("{base}/blob/{rev}/{file}{anchor}"),
+            })
+        }
+    }
+}
+
+/// A remote name is passed to git as a single argv item; reject anything that
+/// could be read as an option or contains control characters.
+fn validate_remote_name(name: &str) -> Result<(), RpcError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(invalid("a remote name is required"));
+    }
+    if name.starts_with('-') || name.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(invalid(format!(
+            "the remote name contains forbidden characters: {name:?}"
+        )));
+    }
+    Ok(())
+}
+
+/// The URL of one remote (default: `origin`, else the first configured one).
+async fn remote_url_of(
+    state: &AppState,
+    root: &str,
+    remote: Option<&str>,
+) -> Result<String, RpcError> {
+    let root_path = Path::new(root);
+    let read = |name: String| {
+        let root_path = root_path.to_path_buf();
+        let executor = state.executor.clone();
+        async move {
+            executor
+                .run_with(
+                    Some(&root_path),
+                    &["remote", "get-url", name.as_str()],
+                    ExecOptions {
+                        quiet: true,
+                        allow_failure: true,
+                        ..Default::default()
+                    },
+                )
+                .await
+        }
+    };
+    let url_of = |name: &str, output: rebased_core::exec::GitOutput| {
+        let url = output.stdout_utf8().trim().to_string();
+        if output.exit_code != 0 || url.is_empty() {
+            return Err(invalid(format!("unknown remote: {name}")));
+        }
+        Ok(url)
+    };
+    if let Some(name) = remote.map(str::trim).filter(|n| !n.is_empty()) {
+        validate_remote_name(name)?;
+        let output = read(name.to_string()).await?;
+        return url_of(name, output);
+    }
+    // origin first, then the first configured remote.
+    if let Ok(output) = read("origin".to_string()).await {
+        if output.exit_code == 0 && !output.stdout_utf8().trim().is_empty() {
+            return Ok(output.stdout_utf8().trim().to_string());
+        }
+    }
+    let listed = state
+        .executor
+        .run_with(
+            Some(root_path),
+            &["remote"],
+            ExecOptions {
+                quiet: true,
+                allow_failure: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+    let first = listed
+        .stdout_utf8()
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .ok_or_else(|| not_found("the repository has no remote"))?
+        .to_string();
+    validate_remote_name(&first)?;
+    let output = read(first.clone()).await?;
+    url_of(&first, output)
 }
 
 /// Broadcasts `app` / `repos` (docs/CONTRACTS.md §3).
@@ -270,6 +1014,26 @@ struct CloseRepoParams {
 #[serde(rename_all = "camelCase")]
 struct SetActiveRepoParams {
     root: String,
+}
+
+/// `app.openInEditor` / `app.revealInFinder` / `app.openInTerminal` params.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenTargetParams {
+    root: Option<String>,
+    path: Option<String>,
+    line: Option<u32>,
+}
+
+/// `app.openRemoteInBrowser` params.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenRemoteParams {
+    root: Option<String>,
+    remote: Option<String>,
+    hash: Option<String>,
+    path: Option<String>,
+    line: Option<u32>,
 }
 
 #[cfg(test)]
@@ -314,7 +1078,11 @@ mod tests {
         let first = crate::handlers::test_support::init_repo("active-first");
         let second = crate::handlers::test_support::init_repo("active-second");
         let first_root = first.canonicalize().unwrap().to_string_lossy().into_owned();
-        let second_root = second.canonicalize().unwrap().to_string_lossy().into_owned();
+        let second_root = second
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
         open_repo(&state, &first_root).await.unwrap();
         open_repo(&state, &second_root).await.unwrap();
         assert_eq!(state.active_root().as_deref(), Some(second_root.as_str()));
@@ -337,5 +1105,409 @@ mod tests {
         assert!(validate_settings_patch(&json!({ "gitPath": 42 })).is_err());
         assert!(validate_settings_patch(&json!({ "consoleLineLimit": 0 })).is_err());
         assert!(validate_settings_patch(&json!({ "consoleLineLimit": -5 })).is_err());
+    }
+
+    #[test]
+    fn settings_patch_accepts_the_external_tool_keys() {
+        assert!(validate_settings_patch(&json!({
+            "externalEditor": "custom",
+            "customEditorCommand": "code --goto {path}:{line}",
+            "externalTerminal": "ghostty",
+            "customTerminalCommand": null,
+        }))
+        .is_ok());
+        for bad in [
+            json!({ "externalEditor": "sublime" }),
+            json!({ "externalEditor": 3 }),
+            json!({ "externalTerminal": "kitty" }),
+            json!({ "customEditorCommand": 5 }),
+            json!({ "customTerminalCommand": ["open"] }),
+            // An unterminated quote would be split unpredictably later.
+            json!({ "customEditorCommand": "code --goto \"{path}" }),
+            json!({ "customTerminalCommand": "ghostty\n--working-directory={dir}" }),
+        ] {
+            assert!(
+                validate_settings_patch(&bad).is_err(),
+                "patch {bad} must be rejected"
+            );
+        }
+        // A blank custom command is the "not configured" value.
+        assert!(validate_settings_patch(&json!({ "customEditorCommand": "  " })).is_ok());
+
+        // The merged settings JSON keeps every key of the patch.
+        let mut merged = json!({
+            "gitPath": null, "themeMode": "auto", "consoleLineLimit": 1000,
+            "externalEditor": "auto", "customEditorCommand": null,
+            "externalTerminal": "auto", "customTerminalCommand": null,
+        });
+        apply_settings_patch(
+            &mut merged,
+            &json!({ "externalEditor": "zed", "customTerminalCommand": "open -a iTerm {dir}" }),
+        );
+        assert_eq!(merged["externalEditor"], "zed");
+        assert_eq!(merged["customTerminalCommand"], "open -a iTerm {dir}");
+        assert_eq!(merged["externalTerminal"], "auto");
+    }
+
+    #[test]
+    fn custom_commands_become_argv_items_and_never_reach_a_shell() {
+        let launch =
+            parse_custom_command("code --goto {path}:{line}", "/tmp/a b.rs", Some(12)).unwrap();
+        assert_eq!(launch.program, "code");
+        assert_eq!(launch.args, ["--goto", "/tmp/a b.rs:12"]);
+
+        // `{line}` defaults to 1 and `{dir}` is the containing folder.
+        let launch =
+            parse_custom_command("editor {dir} +{line}", "/tmp/proj/src/a.rs", None).unwrap();
+        assert_eq!(launch.args, ["/tmp/proj/src", "+1"]);
+
+        // A directory target keeps itself as `{dir}`.
+        let dir = crate::handlers::test_support::temp_dir("custom-dir");
+        let launch = parse_custom_command("editor {dir}", &dir.to_string_lossy(), None).unwrap();
+        assert_eq!(launch.args, [dir.to_string_lossy().into_owned()]);
+
+        // Without a placeholder the target is appended as the last argument.
+        let launch =
+            parse_custom_command("open -a \"Visual Studio Code\"", "/tmp/x.rs", None).unwrap();
+        assert_eq!(launch.program, "open");
+        assert_eq!(launch.args, ["-a", "Visual Studio Code", "/tmp/x.rs"]);
+
+        // Shell metacharacters stay literal argv items: nothing is executed.
+        let launch = parse_custom_command("code; rm -rf / {path}", "/tmp/x", None).unwrap();
+        assert_eq!(launch.program, "code;");
+        assert_eq!(launch.args, ["rm", "-rf", "/", "/tmp/x"]);
+
+        // A quote inside the path cannot break out of its argv item.
+        let launch = parse_custom_command("editor {path}", "/tmp/a\"b", None).unwrap();
+        assert_eq!(launch.args, ["/tmp/a\"b"]);
+
+        for bad in [
+            "",
+            "   ",
+            "editor 'unterminated",
+            "editor \"unterminated",
+            "-a Calculator {path}",
+            "editor\n--goto {path}",
+        ] {
+            assert!(
+                parse_custom_command(bad, "/tmp/x", None).is_err(),
+                "template {bad:?} must be rejected"
+            );
+        }
+        // A path with control characters is refused before it reaches argv.
+        assert!(parse_custom_command("editor {path}", "/tmp/a\nb", None).is_err());
+        // A program with whitespace must be quoted (and is then still one item).
+        assert!(parse_custom_command("\"/My Tools/editor\" {path}", "/tmp/x", None).is_err());
+    }
+
+    #[test]
+    fn remote_urls_map_to_web_urls() {
+        assert_eq!(
+            remote_web_url("git@github.com:owner/repo.git", None, None, None).unwrap(),
+            "https://github.com/owner/repo"
+        );
+        assert_eq!(
+            remote_web_url(
+                "https://github.com/owner/repo.git",
+                Some("abc123"),
+                None,
+                None
+            )
+            .unwrap(),
+            "https://github.com/owner/repo/commit/abc123"
+        );
+        assert_eq!(
+            remote_web_url(
+                "ssh://git@gitlab.com:2222/group/sub/repo.git",
+                Some("abc123"),
+                None,
+                None
+            )
+            .unwrap(),
+            "https://gitlab.com/group/sub/repo/-/commit/abc123"
+        );
+        assert_eq!(
+            remote_web_url(
+                "https://user@bitbucket.org/team/repo.git",
+                Some("deadbeef"),
+                None,
+                None
+            )
+            .unwrap(),
+            "https://bitbucket.org/team/repo/commits/deadbeef"
+        );
+        // Files: commit + path + 1-based line, provider specific anchors.
+        assert_eq!(
+            remote_web_url(
+                "git@github.com:owner/repo.git",
+                Some("h1"),
+                Some("src/lib.rs"),
+                Some(7)
+            )
+            .unwrap(),
+            "https://github.com/owner/repo/blob/h1/src/lib.rs#L7"
+        );
+        assert_eq!(
+            remote_web_url(
+                "git@gitlab.com:owner/repo.git",
+                Some("h1"),
+                Some("src/lib.rs"),
+                Some(7)
+            )
+            .unwrap(),
+            "https://gitlab.com/owner/repo/-/blob/h1/src/lib.rs#L7"
+        );
+        assert_eq!(
+            remote_web_url(
+                "git@bitbucket.org:team/repo.git",
+                Some("h1"),
+                Some("src/a b.rs"),
+                Some(3)
+            )
+            .unwrap(),
+            "https://bitbucket.org/team/repo/src/h1/src/a%20b.rs#lines-3"
+        );
+        // No revision: HEAD, no line: no anchor.
+        assert_eq!(
+            remote_web_url("https://github.com/o/r", None, Some("a.rs"), None).unwrap(),
+            "https://github.com/o/r/blob/HEAD/a.rs"
+        );
+        for bad in [
+            "",
+            "/local/path",
+            "file:///tmp/repo",
+            "https://",
+            "git@github.com:owner",
+            "git@github.com:owner/repo\n--upload-pack=x",
+            "-u https://github.com/o/r",
+            "ssh://git@github.com/../etc",
+        ] {
+            assert!(
+                remote_web_url(bad, None, None, None).is_err(),
+                "remote URL {bad:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn editor_and_terminal_launches_follow_the_auto_detection_order() {
+        let target = Path::new("/tmp/proj/src/a.rs");
+        let none = EditorAvailability::default();
+        // Nothing installed: the system opener.
+        assert_eq!(
+            editor_launch(ExternalEditor::Auto, None, target, None, &none).unwrap(),
+            system_open("/tmp/proj/src/a.rs")
+        );
+        // VS Code > Zed > Cursor.
+        let cursor_only = EditorAvailability {
+            cursor_cli: true,
+            ..EditorAvailability::default()
+        };
+        assert_eq!(
+            editor_launch(ExternalEditor::Auto, None, target, None, &cursor_only)
+                .unwrap()
+                .program,
+            "cursor"
+        );
+        let zed_and_cursor = EditorAvailability {
+            zed_cli: true,
+            ..cursor_only
+        };
+        assert_eq!(
+            editor_launch(ExternalEditor::Auto, None, target, None, &zed_and_cursor)
+                .unwrap()
+                .program,
+            "zed"
+        );
+        let all = EditorAvailability {
+            vscode_cli: true,
+            ..zed_and_cursor
+        };
+        let launch = editor_launch(ExternalEditor::Auto, None, target, Some(42), &all).unwrap();
+        assert_eq!(launch.program, "code");
+        assert_eq!(launch.args, ["--goto", "/tmp/proj/src/a.rs:42"]);
+
+        // App bundles are the fallback of an explicit choice.
+        let app_only = EditorAvailability {
+            vscode_app: true,
+            ..EditorAvailability::default()
+        };
+        let launch =
+            editor_launch(ExternalEditor::Vscode, None, target, Some(9), &app_only).unwrap();
+        assert_eq!(
+            launch.args,
+            ["-a", "Visual Studio Code", "--", "/tmp/proj/src/a.rs"]
+        );
+        // An explicit editor that is not installed is reported, not guessed.
+        assert_eq!(
+            editor_launch(ExternalEditor::Vscode, None, target, None, &none)
+                .unwrap_err()
+                .code,
+            "unsupported"
+        );
+        assert_eq!(
+            editor_launch(ExternalEditor::Custom, None, target, None, &none)
+                .unwrap_err()
+                .code,
+            "invalid"
+        );
+
+        // Terminals: Ghostty > iTerm2 > Terminal > opener.
+        let dir = Path::new("/tmp/proj");
+        let t_none = TerminalAvailability::default();
+        assert_eq!(
+            terminal_launch(ExternalTerminal::Auto, None, dir, &t_none).unwrap(),
+            system_open("/tmp/proj")
+        );
+        let ghostty = TerminalAvailability {
+            ghostty_app: true,
+            iterm_app: true,
+            ..TerminalAvailability::default()
+        };
+        let launch = terminal_launch(ExternalTerminal::Auto, None, dir, &ghostty).unwrap();
+        assert_eq!(launch.args, ["-a", "Ghostty", "--", "/tmp/proj"]);
+        let launch = terminal_launch(ExternalTerminal::Iterm2, None, dir, &ghostty).unwrap();
+        assert_eq!(launch.args, ["-a", "iTerm", "--", "/tmp/proj"]);
+        let cli_only = TerminalAvailability {
+            ghostty_cli: true,
+            ..TerminalAvailability::default()
+        };
+        let launch = terminal_launch(ExternalTerminal::Auto, None, dir, &cli_only).unwrap();
+        assert_eq!(launch.program, "ghostty");
+        assert_eq!(launch.args, ["--working-directory=/tmp/proj"]);
+        assert_eq!(
+            terminal_launch(ExternalTerminal::Iterm2, None, dir, &cli_only)
+                .unwrap_err()
+                .code,
+            "unsupported"
+        );
+        // A custom terminal template receives the directory, not its parent.
+        let existing = crate::handlers::test_support::temp_dir("terminal-dir");
+        let launch = terminal_launch(
+            ExternalTerminal::Custom,
+            Some("open -a Ghostty {dir}"),
+            &existing,
+            &t_none,
+        )
+        .unwrap();
+        assert_eq!(
+            launch.args,
+            [
+                "-a".to_string(),
+                "Ghostty".to_string(),
+                existing.to_string_lossy().into_owned()
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn external_tools_only_open_the_opened_repository_or_its_worktrees() {
+        let state = crate::test_state();
+        let dir = crate::handlers::test_support::init_repo("open-in");
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        open_repo(&state, &root).await.unwrap();
+        crate::handlers::test_support::write(&dir, "src/lib.rs", "fn a() {}\n");
+
+        let target = resolve_open_target(&state, Some(root.clone()), Some("src/lib.rs".into()))
+            .await
+            .unwrap();
+        assert_eq!(target.absolute, Path::new(&root).join("src/lib.rs"));
+        assert_eq!(target.relative.as_deref(), Some("src/lib.rs"));
+
+        let worktree = crate::handlers::test_support::temp_dir("open-in-worktree");
+        let worktree_path = worktree.join("wt");
+        crate::handlers::test_support::git(
+            &dir,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                worktree_path.to_str().unwrap(),
+                "-b",
+                "wt-branch",
+            ],
+        );
+        let worktree_root = worktree_path
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        // A worktree of an opened repository is a valid root of its own.
+        let target = resolve_open_target(&state, Some(worktree_root.clone()), None)
+            .await
+            .unwrap();
+        assert_eq!(target.absolute, Path::new(&worktree_root));
+        assert!(target.relative.is_none());
+
+        // Escapes and unknown roots stay rejected.
+        for bad in [
+            "../../etc/passwd",
+            "/etc/passwd",
+            "src/../../../etc/passwd",
+            "a\0b",
+        ] {
+            let error = resolve_open_target(&state, Some(root.clone()), Some(bad.into()))
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "invalid", "path {bad:?}");
+        }
+        let error = resolve_open_target(&state, Some("/tmp/not-open".into()), None)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "notFound");
+
+        // The terminal opens the containing folder of a file.
+        assert_eq!(
+            working_directory(&Path::new(&root).join("src/lib.rs")),
+            Path::new(&root).join("src")
+        );
+        assert_eq!(
+            working_directory(&Path::new(&root).join("src")),
+            Path::new(&root).join("src")
+        );
+        crate::handlers::test_support::assert_clean(&dir);
+    }
+
+    #[tokio::test]
+    async fn remote_urls_come_from_the_origin_remote_first() {
+        let state = crate::test_state();
+        let dir = crate::handlers::test_support::init_repo("remote-url");
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        open_repo(&state, &root).await.unwrap();
+
+        // No remote configured yet.
+        let error = remote_url_of(&state, &root, None).await.unwrap_err();
+        assert_eq!(error.code, "notFound");
+
+        crate::handlers::test_support::git(
+            &dir,
+            &["remote", "add", "upstream", "git@gitlab.com:group/repo.git"],
+        );
+        crate::handlers::test_support::git(
+            &dir,
+            &["remote", "add", "origin", "git@github.com:owner/repo.git"],
+        );
+        assert_eq!(
+            remote_url_of(&state, &root, None).await.unwrap(),
+            "git@github.com:owner/repo.git"
+        );
+        assert_eq!(
+            remote_url_of(&state, &root, Some("upstream"))
+                .await
+                .unwrap(),
+            "git@gitlab.com:group/repo.git"
+        );
+        assert!(remote_url_of(&state, &root, Some("nope")).await.is_err());
+
+        // The full chain: remote URL + hash + path + line → web URL.
+        let url = remote_web_url(
+            &remote_url_of(&state, &root, None).await.unwrap(),
+            Some("h1"),
+            Some("src/lib.rs"),
+            Some(3),
+        )
+        .unwrap();
+        assert_eq!(url, "https://github.com/owner/repo/blob/h1/src/lib.rs#L3");
+        crate::handlers::test_support::assert_clean(&dir);
     }
 }

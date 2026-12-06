@@ -5,9 +5,34 @@ import { useState } from 'preact/hooks';
 import { Button, Radio } from '../lib/components';
 import { Icon } from '../lib/icons';
 import { t } from '../lib/l10n';
-import type { AppSettings, ThemeMode } from '../types/generated';
+import type { AppSettings, ExternalEditor, ExternalTerminal, ThemeMode } from '../types/generated';
 
-const DEFAULT_SETTINGS: AppSettings = { gitPath: null, themeMode: 'auto', consoleLineLimit: 1000 };
+const DEFAULT_SETTINGS: AppSettings = {
+  gitPath: null,
+  themeMode: 'auto',
+  consoleLineLimit: 1000,
+  externalEditor: 'auto',
+  customEditorCommand: null,
+  externalTerminal: 'auto',
+  customTerminalCommand: null,
+};
+
+/** Editor / terminal choices of the two external tool selects, in menu order. */
+const EDITORS: { value: ExternalEditor; label: string }[] = [
+  { value: 'auto', label: t('Auto (VS Code / Zed / Cursor)') },
+  { value: 'vscode', label: t('VS Code') },
+  { value: 'zed', label: t('Zed') },
+  { value: 'cursor', label: t('Cursor') },
+  { value: 'custom', label: t('Custom') },
+];
+
+const TERMINALS: { value: ExternalTerminal; label: string }[] = [
+  { value: 'auto', label: t('Auto (Ghostty / iTerm2 / Terminal)') },
+  { value: 'ghostty', label: t('Ghostty') },
+  { value: 'iterm2', label: t('iTerm2') },
+  { value: 'terminal', label: t('Terminal') },
+  { value: 'custom', label: t('Custom') },
+];
 
 export interface SettingsModalProps {
   settings: AppSettings | null;
@@ -21,6 +46,10 @@ export function SettingsModal({ settings, onSave, close }: SettingsModalProps) {
   const [gitPath, setGitPath] = useState(current.gitPath ?? '');
   const [themeMode, setThemeMode] = useState<ThemeMode>(current.themeMode);
   const [limit, setLimit] = useState(String(current.consoleLineLimit));
+  const [editor, setEditor] = useState<ExternalEditor>(current.externalEditor);
+  const [editorCommand, setEditorCommand] = useState(current.customEditorCommand ?? '');
+  const [terminal, setTerminal] = useState<ExternalTerminal>(current.externalTerminal);
+  const [terminalCommand, setTerminalCommand] = useState(current.customTerminalCommand ?? '');
   const [saving, setSaving] = useState(false);
 
   const parsed = Number.parseInt(limit, 10);
@@ -32,6 +61,10 @@ export function SettingsModal({ settings, onSave, close }: SettingsModalProps) {
       gitPath: gitPath.trim() === '' ? null : gitPath.trim(),
       themeMode,
       consoleLineLimit: parsed,
+      externalEditor: editor,
+      customEditorCommand: editorCommand.trim() === '' ? null : editorCommand.trim(),
+      externalTerminal: terminal,
+      customTerminalCommand: terminalCommand.trim() === '' ? null : terminalCommand.trim(),
     };
     setSaving(true);
     try {
@@ -98,6 +131,56 @@ export function SettingsModal({ settings, onSave, close }: SettingsModalProps) {
             </span>
           )}
         </div>
+        <div class="form-row">
+          <label for="settings-external-editor">{t('External editor')}</label>
+          <select
+            id="settings-external-editor"
+            class="text-field select-field"
+            value={editor}
+            onChange={e => setEditor((e.currentTarget as HTMLSelectElement).value as ExternalEditor)}
+          >
+            {EDITORS.map(o => (
+              <option value={o.value}>{o.label}</option>
+            ))}
+          </select>
+        </div>
+        {editor === 'custom' && (
+          <div class="form-row">
+            <label for="settings-editor-command">{t('Command')}</label>
+            <input
+              id="settings-editor-command"
+              class="text-field mono"
+              placeholder="code --goto {path}:{line}"
+              value={editorCommand}
+              onInput={e => setEditorCommand((e.currentTarget as HTMLInputElement).value)}
+            />
+          </div>
+        )}
+        <div class="form-row">
+          <label for="settings-external-terminal">{t('External terminal')}</label>
+          <select
+            id="settings-external-terminal"
+            class="text-field select-field"
+            value={terminal}
+            onChange={e => setTerminal((e.currentTarget as HTMLSelectElement).value as ExternalTerminal)}
+          >
+            {TERMINALS.map(o => (
+              <option value={o.value}>{o.label}</option>
+            ))}
+          </select>
+        </div>
+        {terminal === 'custom' && (
+          <div class="form-row">
+            <label for="settings-terminal-command">{t('Command')}</label>
+            <input
+              id="settings-terminal-command"
+              class="text-field mono"
+              placeholder="ghostty --working-directory={dir}"
+              value={terminalCommand}
+              onInput={e => setTerminalCommand((e.currentTarget as HTMLInputElement).value)}
+            />
+          </div>
+        )}
       </div>
       <div class="modal-footer">
         <Button onClick={close} disabled={saving}>

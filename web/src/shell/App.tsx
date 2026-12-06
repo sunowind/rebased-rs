@@ -1065,6 +1065,7 @@ export function App() {
                           path={tab.path}
                           lines={tab.lines}
                           content={tab.content ?? undefined}
+                          repoRoot={tab.root}
                           onSelectCommit={hash => selectCommit(tab.root, hash)}
                         />
                       ) : (
@@ -1152,5 +1153,5 @@ function DiffTabView({ tab }: { tab: DiffShellTab }) {
       ),
     [change.root, change.path, change.oldPath],
   );
-  return <DiffViewer path={change.path} oldPath={change.oldPath} fetchDiff={fetchDiff} />;
+  return <DiffViewer path={change.path} oldPath={change.oldPath} fetchDiff={fetchDiff} repoRoot={change.root} />;
 }

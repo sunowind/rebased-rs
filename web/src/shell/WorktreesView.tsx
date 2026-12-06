@@ -5,8 +5,10 @@
 
 import { useCallback, useEffect, useState } from 'preact/hooks';
 import { ActionButton, Toolbar } from '../lib/components';
+import { externalToolEntries, openInEditor, openInTerminal, revealInFinder } from '../lib/externalTools';
 import { Icon } from '../lib/icons';
 import { t } from '../lib/l10n';
+import { anchorAt, showMenu } from '../lib/menu';
 import { call } from '../lib/rpc';
 import type { WorktreeInfo } from '../types/generated';
 
@@ -48,7 +50,15 @@ export function WorktreesView({ root }: WorktreesViewProps) {
     body = (
       <div class="worktrees-list">
         {list.map(wt => (
-          <div class="worktrees-row" key={wt.path}>
+          <div
+            class="worktrees-row"
+            key={wt.path}
+            onContextMenu={e => {
+              e.preventDefault();
+              // A worktree is an opened-repository root of its own (the host accepts it).
+              showMenu(externalToolEntries({ root: wt.path, hash: wt.head ?? undefined }), anchorAt(e));
+            }}
+          >
             <Icon name="nodes/folder" size={14} />
             <div class="worktrees-text">
               <div class="worktrees-branch">
@@ -58,6 +68,11 @@ export function WorktreesView({ root }: WorktreesViewProps) {
             </div>
             {wt.locked && <span class="worktrees-badge">{wt.locked}</span>}
             {wt.prunable && <span class="worktrees-badge">{wt.prunable}</span>}
+            <span class="worktrees-actions">
+              <ActionButton icon="general/edit" tip={t('Open in Editor')} onClick={() => openInEditor({ root: wt.path })} />
+              <ActionButton icon="nodes/folder" tip={t('Reveal in Finder')} onClick={() => revealInFinder({ root: wt.path })} />
+              <ActionButton icon="toolwindows/run" tip={t('Open in Terminal')} onClick={() => openInTerminal({ root: wt.path })} />
+            </span>
           </div>
         ))}
       </div>

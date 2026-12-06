@@ -11,6 +11,7 @@ import type { DiffHunk, FileDiffResult } from '../types/generated';
 import { ActionButton, Separator, Spacer, Toolbar } from '../lib/components';
 import { FileIcon } from '../lib/icons';
 import { t } from '../lib/l10n';
+import { openInEditor, revealInFinder } from '../lib/externalTools';
 import { persist, persisted } from '../lib/rpc';
 import { useDark } from '../lib/theme';
 import { alignHunks, hunkSideLines, innerRangeCached, isGap, type Gap, type Item, type Kind, type SideRow } from './diffAlign';
@@ -40,6 +41,11 @@ export interface DiffViewerProps {
   fetchDiff: (context: number) => Promise<FileDiffResult>;
   /** Optional toolbar action: opens this diff in the standalone diff window. */
   onOpenWindow?: () => void;
+  /**
+   * Absolute root of the opened repository. When set, the toolbar offers "Open in Editor" and
+   * "Reveal in Finder" for this file; the host validates the path against the opened repos.
+   */
+  repoRoot?: string;
 }
 
 /** Per-line syntax segments of both sides, by absolute line number. */
@@ -228,7 +234,7 @@ function Unified({ rows, from, to, syntax, current, onExpand }: RowsProps) {
 }
 
 /** Side-by-side / unified diff viewer (SimpleDiffViewer / UnifiedDiffViewer). */
-export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow }: DiffViewerProps) {
+export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot }: DiffViewerProps) {
   const dark = useDark();
   const [diff, setDiff] = useState<FileDiffResult | undefined>();
   const [error, setError] = useState<string | undefined>();
@@ -357,6 +363,12 @@ export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow }: DiffViewe
         <ActionButton icon="general/up" tip={t('Previous Difference')} shortcut="Shift+F7" disabled={!view?.blocks || current <= 0} onClick={() => go(-1)} />
         <ActionButton icon="general/down" tip={t('Next Difference')} shortcut="F7" disabled={!view?.blocks || current >= (view?.blocks ?? 0) - 1} onClick={() => go(1)} />
         {onOpenWindow && <ActionButton icon="general/openNewTab" tip={t('Open in New Window')} onClick={onOpenWindow} />}
+        {repoRoot && (
+          <>
+            <ActionButton icon="general/edit" tip={t('Open in Editor')} onClick={() => openInEditor({ root: repoRoot, path })} />
+            <ActionButton icon="nodes/folder" tip={t('Reveal in Finder')} onClick={() => revealInFinder({ root: repoRoot, path })} />
+          </>
+        )}
         <Separator />
         <ActionButton
           icon={unified ? 'diff/unified' : 'diff/sideBySide'}

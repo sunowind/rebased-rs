@@ -31,10 +31,7 @@ use crate::rpc::RpcError;
 use crate::AppState;
 
 /// Repository root from the params, falling back to the active repository.
-pub(crate) fn require_root(
-    state: &AppState,
-    root: Option<String>,
-) -> Result<String, RpcError> {
+pub(crate) fn require_root(state: &AppState, root: Option<String>) -> Result<String, RpcError> {
     match root {
         Some(root) if !root.trim().is_empty() => Ok(root),
         _ => state
@@ -244,9 +241,7 @@ pub(crate) fn validate_open_path(path: &str) -> Result<PathBuf, RpcError> {
         return Err(invalid("a path is required"));
     }
     if trimmed.starts_with('-') {
-        return Err(invalid(format!(
-            "a path cannot start with '-': {trimmed}"
-        )));
+        return Err(invalid(format!("a path cannot start with '-': {trimmed}")));
     }
     if path.contains('\0') || path.chars().any(char::is_control) {
         return Err(invalid(format!(
@@ -303,6 +298,164 @@ pub(crate) fn open_target(target: &str) -> Result<(), RpcError> {
         .map_err(|e| RpcError::new("open.failed", format!("cannot open {target}: {e}")))
 }
 
+// ------------------------------------------------------- external tool launches
+
+/// One external process launch: a program plus one argv item per argument.
+/// Nothing is ever handed to a shell, so path / command values cannot be
+/// re-parsed as shell syntax.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Launch {
+    pub program: String,
+    pub args: Vec<String>,
+}
+
+impl Launch {
+    /// A launch whose program is fixed by the host (never user supplied).
+    pub(crate) fn new(program: impl Into<String>) -> Launch {
+        Launch {
+            program: program.into(),
+            args: Vec::new(),
+        }
+    }
+
+    pub(crate) fn arg(mut self, arg: impl Into<String>) -> Launch {
+        self.args.push(arg.into());
+        self
+    }
+
+    pub(crate) fn args<I, S>(mut self, args: I) -> Launch
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.args.extend(args.into_iter().map(Into::into));
+        self
+    }
+}
+
+/// A program name / path is only accepted when it cannot smuggle anything
+/// past the argv boundary: no whitespace, no control characters and no
+/// leading `-` (option injection).
+pub(crate) fn validate_program(program: &str) -> Result<(), RpcError> {
+    if program.is_empty() {
+        return Err(invalid("a program name is required"));
+    }
+    if program.starts_with('-') {
+        return Err(invalid(format!(
+            "a program cannot start with '-': {program:?}"
+        )));
+    }
+    if program.chars().any(char::is_whitespace) {
+        return Err(invalid(format!(
+            "a program cannot contain whitespace: {program:?}"
+        )));
+    }
+    if program.contains('\0') || program.chars().any(char::is_control) {
+        return Err(invalid(format!(
+            "the program contains forbidden characters: {program:?}"
+        )));
+    }
+    Ok(())
+}
+
+/// Spawns one [`Launch`] detached (stdin / stdout / stderr are closed) so an
+/// editor or terminal never blocks the backend.
+pub(crate) fn spawn_launch(launch: &Launch) -> Result<(), RpcError> {
+    validate_program(&launch.program)?;
+    for arg in &launch.args {
+        if arg.contains('\0') || arg.chars().any(char::is_control) {
+            return Err(invalid(format!(
+                "an argument contains forbidden characters: {arg:?}"
+            )));
+        }
+    }
+    std::process::Command::new(&launch.program)
+        .args(&launch.args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| {
+            RpcError::new(
+                "open.failed",
+                format!("cannot launch {}: {e}", launch.program),
+            )
+        })
+}
+
+/// True when `bin` resolves to an executable file on `PATH`.
+pub(crate) fn cli_available(bin: &str) -> bool {
+    let Some(path) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&path).any(|dir| is_executable_file(&dir.join(bin)))
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        match std::fs::metadata(path) {
+            Ok(meta) => meta.is_file() && meta.permissions().mode() & 0o111 != 0,
+            Err(_) => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
+}
+
+/// True when one of the standard macOS application folders holds `bundle`.
+pub(crate) fn mac_app_exists(bundle: &str) -> bool {
+    [
+        "/Applications",
+        "/System/Applications",
+        "/System/Applications/Utilities",
+        "/Applications/Utilities",
+    ]
+    .iter()
+    .any(|dir| Path::new(dir).join(bundle).exists())
+}
+
+/// The canonical root of an already opened repository **or** of one of its
+/// git worktrees; every other path is rejected (`notFound`).
+pub(crate) async fn require_open_repo_or_worktree(
+    state: &AppState,
+    root: &str,
+) -> Result<String, RpcError> {
+    let trimmed = root.trim();
+    if trimmed.is_empty() {
+        return Err(invalid("a repository root is required"));
+    }
+    if trimmed.contains('\0') || trimmed.chars().any(char::is_control) {
+        return Err(invalid(format!(
+            "the path contains forbidden characters: {trimmed:?}"
+        )));
+    }
+    // Exact open repository first: no git call for the common case.
+    if let Some(repo) = state.repos.get(trimmed) {
+        return Ok(repo.root().to_string_lossy().into_owned());
+    }
+    // Otherwise only a worktree of an opened repository is accepted.
+    let repos = state.repos.repositories();
+    for repo in repos.iter() {
+        let repo_root = repo.root().to_path_buf();
+        let worktrees =
+            rebased_core::ops::worktrees::list_worktrees(&state.executor, &repo_root).await;
+        if let Some(worktree) = worktrees
+            .iter()
+            .find(|w| rebased_core::ops::worktrees::same_path(&w.path, trimmed))
+        {
+            let path = Path::new(&worktree.path)
+                .canonicalize()
+                .unwrap_or_else(|_| PathBuf::from(&worktree.path));
+            return Ok(path.to_string_lossy().into_owned());
+        }
+    }
+    Err(not_found(format!("repository is not open: {trimmed}")))
+}
 
 /// Maps the frontend's worktree sentinels onto the core revision names
 /// (`LOCAL` / `local` / empty → `WORKTREE`).
@@ -317,9 +470,7 @@ pub(crate) fn normalize_revision(rev: &str) -> String {
 pub(crate) fn args_root(state: &AppState, args: &Value) -> Result<String, RpcError> {
     require_root(
         state,
-        args.get("root")
-            .and_then(Value::as_str)
-            .map(str::to_string),
+        args.get("root").and_then(Value::as_str).map(str::to_string),
     )
 }
 
@@ -407,7 +558,9 @@ mod tests {
         std::fs::write(dir.join("a.txt"), "hello\n").unwrap();
         let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
         let state = test_state();
-        crate::handlers::app::open_repo(&state, &root).await.unwrap();
+        crate::handlers::app::open_repo(&state, &root)
+            .await
+            .unwrap();
 
         let (checked_root, absolute) = checked_repo_path(&state, &root, "a.txt").unwrap();
         assert_eq!(checked_root, root);
@@ -431,7 +584,9 @@ mod tests {
 
         let dir = test_support::init_repo("open-repo-check");
         let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
-        crate::handlers::app::open_repo(&state, &root).await.unwrap();
+        crate::handlers::app::open_repo(&state, &root)
+            .await
+            .unwrap();
         assert_eq!(require_open_repo(&state, &root).unwrap(), root);
         test_support::assert_clean(&dir);
     }

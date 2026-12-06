@@ -316,7 +316,15 @@ export function DiffPreview() {
   const right = revs?.right;
   const fetchDiff = useCallback((context: number) => s.fileDiff(change!, left!, right!, context), [root, path, oldPath, left, right]);
   if (!change || !revs) return <div class="changes-empty">{t('No file selected')}</div>;
-  return <DiffViewer path={change.path} oldPath={change.oldPath} fetchDiff={fetchDiff} onOpenWindow={() => s.openDiff(change, revs.left, revs.right)} />;
+  return (
+    <DiffViewer
+      path={change.path}
+      oldPath={change.oldPath}
+      fetchDiff={fetchDiff}
+      repoRoot={change.root ?? s.root}
+      onOpenWindow={() => s.openDiff(change, revs.left, revs.right)}
+    />
+  );
 }
 
 /** Right panel of the log tab: the changed files tree above, optional details below. */

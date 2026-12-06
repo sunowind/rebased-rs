@@ -8,6 +8,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { ScopedRpc } from '../lib/rpc';
 import { ActionButton, Separator, Split, Toolbar, Tree, TreeNode } from '../lib/components';
+import { externalToolEntries } from '../lib/externalTools';
 import { shortcutKey, isMac } from '../lib/keys';
 import { anchorAt, MenuEntry, showMenu } from '../lib/menu';
 import { t } from '../lib/l10n';
@@ -244,6 +245,13 @@ export function CommitTab({ rpc, state, onPreviewDiff, onOpenBlame, onShowFileHi
       { label: t('Move to Another Changelist…'), shortcut: 'Alt+Shift+M', disabled: !tracked.length, action: () => rpc.send('moveToChangelist', { keys: keysOf(tracked) }) },
       { label: t('Show Diff'), icon: 'vcs/diff', shortcut: 'Ctrl+D', disabled: !files.length, action: () => showDiff(files) },
       { label: t('Jump to Source'), shortcut: 'F4', disabled: !files.some(f => f.status !== 'D'), action: () => openSource(files) },
+      // External tools of the selected change(s): the host validates the path against the open repos.
+      ...(files.length
+        ? [
+            { separator: true } as MenuEntry,
+            ...externalToolEntries({ root: files[0].root, path: single?.path }),
+          ]
+        : []),
       {
         label: t('Copy Path/Reference…'),
         disabled: !files.length,

@@ -56,7 +56,7 @@ function DiffWindow({ repoRoot, path, oldPath, before, after }: { repoRoot: stri
     (context: number) => call<FileDiffResult>('getDiff', { repoRoot, path, before, after, context }, 'diff'),
     [repoRoot, path, before, after],
   );
-  return <DiffViewer path={path} oldPath={oldPath} fetchDiff={fetchDiff} />;
+  return <DiffViewer path={path} oldPath={oldPath} fetchDiff={fetchDiff} repoRoot={repoRoot} />;
 }
 
 /** Blame window: `blame.blameFile` for the annotation, `blame.fileContent` for the code lines. */
@@ -81,7 +81,7 @@ function BlameWindow({ repoRoot, path, revision }: { repoRoot: string; path: str
 
   if (error) return <div class="diff-empty">{t('Cannot annotate {0}: {1}', path, error)}</div>;
   if (!lines) return <div class="diff-empty">{t('Loading…')}</div>;
-  return <BlameView path={path} lines={lines} content={content} />;
+  return <BlameView path={path} lines={lines} content={content} repoRoot={repoRoot} />;
 }
 
 function App() {

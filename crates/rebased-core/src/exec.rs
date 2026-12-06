@@ -555,6 +555,7 @@ mod tests {
                 git_path: None,
                 theme_mode: ThemeMode::Auto,
                 console_line_limit: DEFAULT_CONSOLE_LINE_LIMIT,
+                ..AppSettings::default()
             },
             shell_env,
         )
@@ -589,6 +590,7 @@ mod tests {
             git_path: None,
             theme_mode: ThemeMode::Auto,
             console_line_limit: DEFAULT_CONSOLE_LINE_LIMIT,
+            ..AppSettings::default()
         }
     }
 

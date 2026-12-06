@@ -190,15 +190,22 @@ fn repo_name_of(root: &str) -> String {
 
 fn default_settings() -> AppSettings {
     AppSettings {
-        git_path: None,
-        theme_mode: ThemeMode::Auto,
         console_line_limit: DEFAULT_CONSOLE_LINE_LIMIT,
+        ..AppSettings::default()
     }
 }
 
 /// Per-field tolerant parse: unknown/missing keys keep defaults so that a
 /// settings object persisted by a newer build does not break this build.
 fn settings_from_value(value: &serde_json::Value) -> AppSettings {
+    let command = |key: &str| {
+        value
+            .get(key)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+    };
     AppSettings {
         git_path: value
             .get("gitPath")
@@ -213,6 +220,18 @@ fn settings_from_value(value: &serde_json::Value) -> AppSettings {
             .and_then(|v| v.as_u64())
             .map(|n| n as u32)
             .unwrap_or(DEFAULT_CONSOLE_LINE_LIMIT),
+        // Settings persisted by older builds have none of the external tool
+        // keys: they fall back to the auto-detection defaults.
+        external_editor: value
+            .get("externalEditor")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default(),
+        custom_editor_command: command("customEditorCommand"),
+        external_terminal: value
+            .get("externalTerminal")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default(),
+        custom_terminal_command: command("customTerminalCommand"),
     }
 }
 
@@ -341,11 +360,20 @@ mod tests {
         assert!(defaults.git_path.is_none());
         assert!(matches!(defaults.theme_mode, ThemeMode::Auto));
         assert_eq!(defaults.console_line_limit, DEFAULT_CONSOLE_LINE_LIMIT);
+        assert_eq!(
+            defaults.external_editor,
+            rebased_types::ExternalEditor::Auto
+        );
+        assert_eq!(
+            defaults.external_terminal,
+            rebased_types::ExternalTerminal::Auto
+        );
 
         let custom = AppSettings {
             git_path: Some("/opt/homebrew/bin/git".into()),
             theme_mode: ThemeMode::Dark,
             console_line_limit: 250,
+            ..AppSettings::default()
         };
         store.save_settings(&custom).unwrap();
         assert_eq!(store.get_settings().unwrap(), custom);
@@ -362,6 +390,50 @@ mod tests {
         assert_eq!(merged.git_path, None);
         assert!(matches!(merged.theme_mode, ThemeMode::Auto));
         assert_eq!(merged.console_line_limit, 7);
+        assert_eq!(merged.external_editor, rebased_types::ExternalEditor::Auto);
+    }
+
+    #[test]
+    fn external_tool_settings_persist_and_old_json_upgrades() {
+        let store = Store::open_in_memory().unwrap();
+        let settings = AppSettings {
+            external_editor: rebased_types::ExternalEditor::Custom,
+            custom_editor_command: Some("code --goto {path}:{line}".into()),
+            external_terminal: rebased_types::ExternalTerminal::Ghostty,
+            custom_terminal_command: None,
+            ..AppSettings::default()
+        };
+        store.save_settings(&settings).unwrap();
+        assert_eq!(store.get_settings().unwrap(), settings);
+
+        // A v1 settings object (no external tool keys) still loads: the new
+        // fields fall back to the auto-detection defaults.
+        store
+            .set_kv(
+                SETTINGS_KV_KEY,
+                serde_json::json!({ "gitPath": null, "themeMode": "light", "consoleLineLimit": 1000 }),
+            )
+            .unwrap();
+        let loaded = store.get_settings().unwrap();
+        assert!(matches!(loaded.theme_mode, ThemeMode::Light));
+        assert_eq!(loaded.external_editor, rebased_types::ExternalEditor::Auto);
+        assert_eq!(
+            loaded.external_terminal,
+            rebased_types::ExternalTerminal::Auto
+        );
+        assert!(loaded.custom_editor_command.is_none());
+        assert!(loaded.custom_terminal_command.is_none());
+
+        // Blank custom commands are treated as absent.
+        store
+            .set_kv(
+                SETTINGS_KV_KEY,
+                serde_json::json!({ "customEditorCommand": "   ", "customTerminalCommand": null }),
+            )
+            .unwrap();
+        let loaded = store.get_settings().unwrap();
+        assert!(loaded.custom_editor_command.is_none());
+        assert!(loaded.custom_terminal_command.is_none());
     }
 
     #[test]
@@ -372,9 +444,9 @@ mod tests {
             store.add_open_repo("/tmp/keep").unwrap();
             store
                 .save_settings(&AppSettings {
-                    git_path: None,
                     theme_mode: ThemeMode::Light,
                     console_line_limit: 42,
+                    ..AppSettings::default()
                 })
                 .unwrap();
         }

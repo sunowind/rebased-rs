@@ -516,6 +516,10 @@ mod tests {
                 "gitPath": Value::Null,
                 "themeMode": "auto",
                 "consoleLineLimit": 1000,
+                "externalEditor": "auto",
+                "customEditorCommand": Value::Null,
+                "externalTerminal": "auto",
+                "customTerminalCommand": Value::Null,
             })
         );
         // Open-repo bookkeeping round-trips through the store.

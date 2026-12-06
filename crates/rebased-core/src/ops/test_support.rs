@@ -54,6 +54,7 @@ pub fn test_executor() -> GitExecutor {
             git_path: None,
             theme_mode: ThemeMode::Auto,
             console_line_limit: 1000,
+            ..AppSettings::default()
         },
         ShellEnv {
             path: path.into(),

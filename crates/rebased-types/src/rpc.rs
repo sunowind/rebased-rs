@@ -153,6 +153,46 @@ pub enum ThemeMode {
     Dark,
 }
 
+/// External editor used by `app.openInEditor` (Settings ▸ External editor).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum ExternalEditor {
+    /// Auto-detect: VS Code › Zed › Cursor, else the system `open`.
+    #[default]
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "vscode")]
+    Vscode,
+    #[serde(rename = "zed")]
+    Zed,
+    #[serde(rename = "cursor")]
+    Cursor,
+    /// `custom_editor_command` template (`{path}` / `{dir}` / `{line}`).
+    #[serde(rename = "custom")]
+    Custom,
+}
+
+/// External terminal used by `app.openInTerminal` (Settings ▸ External terminal).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum ExternalTerminal {
+    /// Auto-detect: Ghostty › iTerm2 › Terminal.
+    #[default]
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "ghostty")]
+    Ghostty,
+    #[serde(rename = "iterm2")]
+    Iterm2,
+    #[serde(rename = "terminal")]
+    Terminal,
+    /// `custom_terminal_command` template (`{path}` / `{dir}`).
+    #[serde(rename = "custom")]
+    Custom,
+}
+
 /// Application settings (see docs/CONTRACTS.md §4; known keys frozen in v1).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -162,6 +202,32 @@ pub struct AppSettings {
     pub git_path: Option<String>,
     pub theme_mode: ThemeMode,
     pub console_line_limit: u32,
+    /// External editor of "Open in Editor"; missing keys of older stores default to `auto`.
+    #[serde(default)]
+    pub external_editor: ExternalEditor,
+    /// Command template used when `external_editor` is `custom`.
+    #[serde(default)]
+    pub custom_editor_command: Option<String>,
+    /// External terminal of "Open in Terminal".
+    #[serde(default)]
+    pub external_terminal: ExternalTerminal,
+    /// Command template used when `external_terminal` is `custom`.
+    #[serde(default)]
+    pub custom_terminal_command: Option<String>,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        AppSettings {
+            git_path: None,
+            theme_mode: ThemeMode::Auto,
+            console_line_limit: 1000,
+            external_editor: ExternalEditor::Auto,
+            custom_editor_command: None,
+            external_terminal: ExternalTerminal::Auto,
+            custom_terminal_command: None,
+        }
+    }
 }
 
 /// Full application state, result of `app.getState`.

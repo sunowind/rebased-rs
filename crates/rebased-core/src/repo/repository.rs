@@ -740,6 +740,7 @@ mod tests {
                 git_path: None,
                 theme_mode: ThemeMode::Auto,
                 console_line_limit: 1000,
+                ..AppSettings::default()
             },
             ShellEnv {
                 path: OsString::from("/usr/bin:/bin"),

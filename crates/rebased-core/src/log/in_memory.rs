@@ -689,6 +689,7 @@ mod tests {
                 git_path: None,
                 theme_mode: ThemeMode::Auto,
                 console_line_limit: crate::exec::DEFAULT_CONSOLE_LINE_LIMIT,
+                ..AppSettings::default()
             },
             crate::env::ShellEnv {
                 path: OsString::from("/usr/bin:/bin:/usr/local/bin"),

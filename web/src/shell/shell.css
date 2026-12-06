@@ -495,6 +495,27 @@
   color: var(--fg-secondary);
 }
 
+/* Row-end external tool actions: revealed on hover / keyboard focus. */
+.worktrees-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity 0.08s ease-in;
+}
+
+.worktrees-row:hover .worktrees-actions,
+.worktrees-row:focus-within .worktrees-actions {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .worktrees-actions {
+    transition: none;
+  }
+}
+
 /* ---------- Git Console ---------- */
 .shell-console-resizer {
   flex: none;
@@ -817,6 +838,12 @@
   flex: none;
   color: var(--fg-error);
   font-size: 12px;
+}
+
+/* Native selects of the settings dialog, styled like the text fields. */
+.form-row .select-field {
+  flex: none;
+  min-width: 220px;
 }
 
 /* ---------- Toasts ---------- */

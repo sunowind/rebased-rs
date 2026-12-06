@@ -1390,5 +1390,21 @@
   "Commits are signed with {0}": "提交使用 {0} 签名",
   "Commits are signed with {0} (key …{1})": "提交使用 {0} 签名（密钥 …{1}）",
   "Skip Hooks & Retry (--no-verify)": "跳过钩子并重试（--no-verify）",
-  "Retry the commit without running Git hooks (--no-verify)": "不运行 Git 钩子直接重试提交（--no-verify）"
+  "Retry the commit without running Git hooks (--no-verify)": "不运行 Git 钩子直接重试提交（--no-verify）",
+  "Open in Editor at Line {0}": "在编辑器中打开第 {0} 行",
+  "Reveal in Finder": "在访达中显示",
+  "Open in Terminal": "在终端中打开",
+  "Open Remote in Browser": "在浏览器中打开远程仓库",
+  "External editor": "外部编辑器",
+  "External terminal": "外部终端",
+  "Command": "命令",
+  "Auto (VS Code / Zed / Cursor)": "自动（VS Code / Zed / Cursor）",
+  "VS Code": "VS Code",
+  "Zed": "Zed",
+  "Cursor": "Cursor",
+  "Custom": "自定义",
+  "Auto (Ghostty / iTerm2 / Terminal)": "自动（Ghostty / iTerm2 / 终端）",
+  "Ghostty": "Ghostty",
+  "iTerm2": "iTerm2",
+  "Terminal": "终端"
 }

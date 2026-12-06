@@ -3,8 +3,9 @@
 // Graph Options / Configure Layout groups. Every action is dispatched to the host over the
 // instance scope as `action { command, args }` (docs/CONTRACTS.md §7, P1-D summary RPC list).
 
-import type { ContextInfo, Change, Ref } from '../types/generated';
+import type { ContextInfo, Change, Ref, RowData } from '../types/generated';
 import { Anchor, MenuEntry, showMenu } from '../lib/menu';
+import { externalToolEntries } from '../lib/externalTools';
 import { t } from '../lib/l10n';
 import type { LogStore } from './store';
 import { goToRelative } from './table';
@@ -16,6 +17,12 @@ export function runCommitAction(store: LogStore, id: string, arg?: string) {
 }
 
 const short = (h: string) => h.slice(0, 8);
+
+/** Root of the repository a log row belongs to (multi-root logs index `init.repos`). */
+function repoRootOf(store: LogStore, row: RowData | undefined): string {
+  const repo = row?.r !== undefined ? store.init.repos[row.r] : undefined;
+  return repo?.root ?? store.root;
+}
 
 /** Hosting provider of a commit URL, when it can be recognized; the menu text stays provider-neutral otherwise. */
 function webHostName(url: string): string | undefined {
@@ -94,6 +101,11 @@ export async function commitMenu(store: LogStore, anchor: Anchor) {
   if (info.webUrl) {
     entries.push({ separator: true }, webEntry(info.webUrl, store));
   }
+  // Commit-level external tools: the repository root / the selected commit on its remote.
+  entries.push(
+    { separator: true },
+    ...externalToolEntries({ root: repoRootOf(store, rows[0]), hash: one ? hashes[0] : undefined }),
+  );
   showMenu(store.init.mode === 'history' ? historyMenu(store, info, rows.length, a) : entries, anchor);
 }
 
@@ -229,6 +241,8 @@ export async function changesMenu(store: LogStore, anchor: Anchor, changes: Chan
   const info = single ? await store.contextInfo(store.selectedRows().map(r => r.h)) : undefined;
   const editable = !!info && info.inHead && !info.hasMerges && info.operation === 'none' && !none;
   const all = changes.length >= (store.details?.changes.length ?? 0);
+  const first = changes[0];
+  const hash = store.selectedRows()[0]?.h;
   showMenu(
     [
       { label: t('Show Diff'), icon: 'vcs/diff', shortcut: 'Ctrl+D', disabled: none, action: c('diff') },
@@ -257,6 +271,16 @@ export async function changesMenu(store: LogStore, anchor: Anchor, changes: Chan
           void store.loadDetails();
         },
       },
+      // File-level external tools of the selected commit's file list (hash + path).
+      ...(first
+        ? [
+            { separator: true } as MenuEntry,
+            ...externalToolEntries(
+              { root: first.root ?? repoRootOf(store, store.selectedRows()[0]), path: changes.length === 1 ? first.path : undefined, hash },
+              { remote: !!hash },
+            ),
+          ]
+        : []),
     ],
     anchor,
   );

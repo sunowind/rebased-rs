@@ -23,12 +23,11 @@ pub mod rpc;
 // Re-export every DTO so that `rebased-core` and `src-tauri` can use one flat import.
 
 pub use branches::{
-    ActionItem, BranchRef, BranchRefKind, BranchesRepo, BranchesSettings, BranchesState,
-    RefAddress,
+    ActionItem, BranchRef, BranchRefKind, BranchesRepo, BranchesSettings, BranchesState, RefAddress,
 };
 pub use commit::{
-    ChangelistEntry, CommitIdentity, CommitOptionsState, CommitRepoInfo, CommitViewState,
-    CommitViewSettings, DoubleClickAction, ShelfFileInfo, ShelfInfo, StashInfo,
+    ChangelistEntry, CommitIdentity, CommitOptionsState, CommitRepoInfo, CommitViewSettings,
+    CommitViewState, DoubleClickAction, ShelfFileInfo, ShelfInfo, StashInfo,
 };
 pub use git::{
     Change, ChangeListInfo, ChangeStatus, Commit, CommitDetails, EdgeArrow, GraphEdge, GraphRow,
@@ -36,7 +35,7 @@ pub use git::{
 };
 pub use log::{
     BlameLine, ContextInfo, DetailsResult, DiffHunk, DiffLine, DiffLineKind, DiffPreviewLocation,
-    FileDiffResult, LogColumns, LogColumnWidths, LogCompare, LogFilters, LogInit, LogLineRange,
+    FileDiffResult, LogColumnWidths, LogColumns, LogCompare, LogFilters, LogInit, LogLineRange,
     LogMe, LogMode, LogOptions, LogRepo, LogSort, LogUiSettings, ParentChanges, RefreshEvent,
     RepoHead, RevRange, RowData, RowsResult, SignatureInfo,
 };
@@ -47,9 +46,9 @@ pub use merge::{
 };
 pub use ops::{ConflictContext, PushPlan, RebaseTodoAction, RebaseTodoItem, WorktreeInfo};
 pub use rpc::{
-    AppSettings, AppState, ConsoleLineEvent, ConsoleLineKind, ProgressEvent, RecentRepo,
-    RepoSummary, RpcError, RpcEvent, RpcRequest, RpcResponse, ThemeClass, ThemeData, ThemeMode,
-    Toast, ToastLevel,
+    AppSettings, AppState, ConsoleLineEvent, ConsoleLineKind, ExternalEditor, ExternalTerminal,
+    ProgressEvent, RecentRepo, RepoSummary, RpcError, RpcEvent, RpcRequest, RpcResponse,
+    ThemeClass, ThemeData, ThemeMode, Toast, ToastLevel,
 };
 
 #[cfg(test)]
@@ -193,6 +192,8 @@ mod export {
                     decl::<rpc::RepoSummary>(),
                     decl::<rpc::RecentRepo>(),
                     decl::<rpc::ThemeMode>(),
+                    decl::<rpc::ExternalEditor>(),
+                    decl::<rpc::ExternalTerminal>(),
                     decl::<rpc::AppSettings>(),
                     decl::<rpc::AppState>(),
                     decl::<rpc::RpcRequest>(),
@@ -288,7 +289,10 @@ mod tests {
             cancelled: None,
         };
         let value = serde_json::to_value(&plain).unwrap();
-        assert_eq!(value, json!({"code": "repo.notFound", "message": "no such repo"}));
+        assert_eq!(
+            value,
+            json!({"code": "repo.notFound", "message": "no such repo"})
+        );
         let back: RpcError = serde_json::from_value(value).unwrap();
         assert_eq!(back, plain);
     }
@@ -366,6 +370,7 @@ mod tests {
                 git_path: None,
                 theme_mode: ThemeMode::Auto,
                 console_line_limit: 1000,
+                ..AppSettings::default()
             },
         };
         let value = serde_json::to_value(&state).unwrap();
@@ -388,7 +393,15 @@ mod tests {
                 }],
                 "activeRepo": null,
                 "theme": {"themeClass": "ij-dark", "dark": true},
-                "settings": {"gitPath": null, "themeMode": "auto", "consoleLineLimit": 1000}
+                "settings": {
+                    "gitPath": null,
+                    "themeMode": "auto",
+                    "consoleLineLimit": 1000,
+                    "externalEditor": "auto",
+                    "customEditorCommand": null,
+                    "externalTerminal": "auto",
+                    "customTerminalCommand": null
+                }
             })
         );
         let back: AppState = serde_json::from_value(value).unwrap();
@@ -440,7 +453,10 @@ mod tests {
             binary: None,
         };
         let value = serde_json::to_value(&minimal).unwrap();
-        assert_eq!(value, json!({"root": "/repo", "path": "c.txt", "status": "?"}));
+        assert_eq!(
+            value,
+            json!({"root": "/repo", "path": "c.txt", "status": "?"})
+        );
         let back: Change = serde_json::from_value(value).unwrap();
         assert_eq!(back, minimal);
     }
@@ -540,5 +556,32 @@ mod tests {
         );
         let back: MergeFinish = serde_json::from_value(value).unwrap();
         assert_eq!(back, finish);
+    }
+
+    #[test]
+    fn old_settings_json_gains_the_external_tool_defaults() {
+        // A settings object persisted before the external editor / terminal keys
+        // existed must still deserialize (v1 forward compatibility).
+        let value = json!({ "gitPath": null, "themeMode": "dark", "consoleLineLimit": 42 });
+        let settings: AppSettings = serde_json::from_value(value).unwrap();
+        assert_eq!(settings.console_line_limit, 42);
+        assert!(matches!(settings.theme_mode, ThemeMode::Dark));
+        assert_eq!(settings.external_editor, ExternalEditor::Auto);
+        assert_eq!(settings.external_terminal, ExternalTerminal::Auto);
+        assert!(settings.custom_editor_command.is_none());
+        assert!(settings.custom_terminal_command.is_none());
+
+        // The wire names are frozen camelCase values.
+        let value = serde_json::to_value(AppSettings {
+            external_editor: ExternalEditor::Vscode,
+            custom_editor_command: Some("code --goto {path}:{line}".into()),
+            external_terminal: ExternalTerminal::Iterm2,
+            custom_terminal_command: Some("open -a iTerm {dir}".into()),
+            ..AppSettings::default()
+        })
+        .unwrap();
+        assert_eq!(value["externalEditor"], "vscode");
+        assert_eq!(value["externalTerminal"], "iterm2");
+        assert_eq!(value["customEditorCommand"], "code --goto {path}:{line}");
     }
 }

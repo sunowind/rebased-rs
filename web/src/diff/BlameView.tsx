@@ -12,6 +12,8 @@ import type { BlameLine } from '../types/generated';
 import { ActionButton, Spacer, Toolbar } from '../lib/components';
 import { FileIcon } from '../lib/icons';
 import { t } from '../lib/l10n';
+import { externalToolEntries } from '../lib/externalTools';
+import { anchorAt, showMenu } from '../lib/menu';
 import { persist, persisted } from '../lib/rpc';
 import { useDark } from '../lib/theme';
 import { highlightLines, loadLanguageParser, syncSyntaxVars, type SyntaxSegment } from './cmTheme';
@@ -31,6 +33,11 @@ export interface BlameViewProps {
   content?: string | null;
   /** Click on one line's annotation (the outer view links this hash to the log). */
   onSelectCommit?: (hash: string) => void;
+  /**
+   * Absolute root of the opened repository. When set, right-clicking a line offers
+   * "Open in Editor at Line N", "Reveal in Finder" and "Open Remote in Browser".
+   */
+  repoRoot?: string;
 }
 
 type ColorMode = 'order' | 'author' | 'hide';
@@ -60,7 +67,7 @@ function CodeText({ s, segs }: { s: string; segs?: SyntaxSegment[] }) {
   return <>{out}</>;
 }
 
-export function BlameView({ path, lines, content, onSelectCommit }: BlameViewProps) {
+export function BlameView({ path, lines, content, onSelectCommit, repoRoot }: BlameViewProps) {
   const dark = useDark();
   const [colors, setColors] = useState<ColorMode>(() => persisted<ColorMode>('diff.blameColors', 'order'));
   const [segs, setSegs] = useState<SyntaxSegment[][] | null>(null);
@@ -105,6 +112,18 @@ export function BlameView({ path, lines, content, onSelectCommit }: BlameViewPro
   const bucketOf = (l: BlameLine): number =>
     colors === 'author' ? ((authorIndex.get(l.author) ?? 0) * 3) % BUCKETS : (ageRank.get(l.authorTime) ?? BUCKETS - 1);
 
+  // Right-clicking a line opens the external tool entries with its 1-based line number; an
+  // uncommitted (all-zero hash) line has no remote counterpart.
+  const rowMenu = (e: MouseEvent, l: BlameLine) => {
+    if (!repoRoot) return;
+    e.preventDefault();
+    const zero = ZERO_HASH.test(l.hash);
+    showMenu(
+      externalToolEntries({ root: repoRoot, path, line: l.line + 1, hash: zero ? undefined : l.hash }, { remote: !zero }),
+      anchorAt(e),
+    );
+  };
+
   const { scrollTop, height } = useScrollMetrics(body);
   const [first, last] = uniformRange(lines.length, scrollTop, height);
   const padTop = first * ROW_H;
@@ -126,7 +145,7 @@ export function BlameView({ path, lines, content, onSelectCommit }: BlameViewPro
       const tip = zero ? undefined : `${l.summary} (${l.author}, ${l.hash.slice(0, 8)})`;
       const annotate = `annotate ${linked ? 'linked' : ''} ${colors !== 'hide' && !zero ? `age-${bucketOf(l)}` : ''}`;
       rows.push(
-        <div key={i} class={`blame-row ${zero ? 'uncommitted' : ''}`}>
+        <div key={i} class={`blame-row ${zero ? 'uncommitted' : ''}`} onContextMenu={e => rowMenu(e, l)}>
           {linked ? (
             <button type="button" class={annotate} data-tip={tip} onClick={() => onSelectCommit!(l.hash)}>
               {text || '\u00a0'}

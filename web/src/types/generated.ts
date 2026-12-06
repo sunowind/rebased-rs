@@ -1063,13 +1063,39 @@ lastOpenedAt: number, };
 export type ThemeMode = "auto" | "light" | "dark";
 
 /**
+ * External editor used by `app.openInEditor` (Settings ▸ External editor).
+ */
+export type ExternalEditor = "auto" | "vscode" | "zed" | "cursor" | "custom";
+
+/**
+ * External terminal used by `app.openInTerminal` (Settings ▸ External terminal).
+ */
+export type ExternalTerminal = "auto" | "ghostty" | "iterm2" | "terminal" | "custom";
+
+/**
  * Application settings (see docs/CONTRACTS.md §4; known keys frozen in v1).
  */
 export type AppSettings = { 
 /**
  * Manual git executable override; null = auto detect.
  */
-gitPath: string | null, themeMode: ThemeMode, consoleLineLimit: number, };
+gitPath: string | null, themeMode: ThemeMode, consoleLineLimit: number, 
+/**
+ * External editor of "Open in Editor"; missing keys of older stores default to `auto`.
+ */
+externalEditor: ExternalEditor, 
+/**
+ * Command template used when `external_editor` is `custom`.
+ */
+customEditorCommand: string | null, 
+/**
+ * External terminal of "Open in Terminal".
+ */
+externalTerminal: ExternalTerminal, 
+/**
+ * Command template used when `external_terminal` is `custom`.
+ */
+customTerminalCommand: string | null, };
 
 /**
  * Full application state, result of `app.getState`.
