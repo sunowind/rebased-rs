@@ -427,7 +427,7 @@ fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
             }
             events::emit_event(app, "app", "theme", theme);
         }
-        tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Moved(_) => {
+        tauri::WindowEvent::Focused(false) => {
             if window.label() == windows::MAIN_WINDOW {
                 let state = window.app_handle().state::<AppState>();
                 windows::save_main_window_bounds(window, &state.store);

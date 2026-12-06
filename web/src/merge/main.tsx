@@ -277,7 +277,7 @@ function MergeApp({ init, rpc }: { init: MergeInit; rpc: ScopedRpc }) {
   const clipboardItems = (pane: Pane) => ({
     cut: { label: t('Cut'), icon: 'general/cut', shortcut: 'Ctrl+X', action: cut },
     copy: { label: t('Copy'), icon: 'general/copy', shortcut: 'Ctrl+C', action: () => copy(pane) },
-    paste: { label: t('Paste'), icon: 'general/paste', shortcut: 'Ctrl+V', action: () => void paste() },
+    paste: { label: t('Paste'), icon: 'general/paste', shortcut: 'Cmd+V', action: () => void paste() },
   });
 
   // Move focus into the confirmation dialog when opened (safe/cancel button first).

@@ -107,11 +107,15 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, popup =
   }, []);
   // A pending single-click timer must not open a menu after the popup is gone.
   useEffect(() => () => window.clearTimeout(clickTimer.current), []);
-  // Focus the search field when the popup opens.
+  // Focus the search field once when the popup opens and its content is mounted.
+  const didAutoFocusRef = useRef(false);
   useEffect(() => {
-    if (!autoFocus) return;
-    searchRef.current?.focus();
-  }, [autoFocus]);
+    if (!autoFocus || state === undefined || didAutoFocusRef.current) return;
+    if (searchRef.current) {
+      didAutoFocusRef.current = true;
+      searchRef.current.focus();
+    }
+  }, [autoFocus, state === undefined]);
   useLayoutEffect(() => {
     const el = listRef.current;
     if (!el) return;

@@ -592,7 +592,10 @@ pub fn restore_main_window_bounds(app: &AppHandle, store: &Store) {
             (p.x, p.y, s.width, s.height)
         })
         .collect();
-    if let Some(clamped) = clamp_bounds_to_monitors(saved, &rects, 1024, 680) {
+    let scale = window.scale_factor().unwrap_or(1.0).max(1.0);
+    let min_w = (1024.0 * scale).round() as u32;
+    let min_h = (680.0 * scale).round() as u32;
+    if let Some(clamped) = clamp_bounds_to_monitors(saved, &rects, min_w, min_h) {
         let _ = window.set_size(PhysicalSize::new(clamped.width, clamped.height));
         let _ = window.set_position(PhysicalPosition::new(clamped.x, clamped.y));
     }

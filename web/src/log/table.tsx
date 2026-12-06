@@ -192,7 +192,7 @@ export function LogTable() {
     s.scrollTo = undefined;
     // Rows start below the sticky header inside the scroll container.
     const top = i * ROW_H + HEADER_H;
-    if (top < el.scrollTop) el.scrollTop = Math.max(0, top - ROW_H * 2);
+    if (top < el.scrollTop + HEADER_H) el.scrollTop = Math.max(0, top - HEADER_H - ROW_H);
     else if (top + ROW_H > el.scrollTop + el.clientHeight) el.scrollTop = top + ROW_H * 3 - el.clientHeight;
   });
 
@@ -225,12 +225,11 @@ export function LogTable() {
   // when every loaded commit is in the current branch the highlight would only hide the selection.
   const highlightBranch = settings.highlightCurrentBranch && !filteredToHead && s.init.mode === 'log' && s.anyOutsideHead;
 
-  const onScroll = (e: Event) => {
-    const top = (e.currentTarget as HTMLElement).scrollTop;
+  const onScroll = () => {
     if (frame.current) return;
     frame.current = requestAnimationFrame(() => {
       frame.current = 0;
-      setScrollTop(top);
+      if (ref.current) setScrollTop(ref.current.scrollTop);
     });
   };
 
