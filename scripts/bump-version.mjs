@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * Sync version across Cargo.toml, package.json, web/package.json, and src-tauri/tauri.conf.json.
+ * Sync version across Cargo.toml, Cargo.lock, package.json, web/package.json,
+ * src-tauri/tauri.conf.json, and scripts/rebased.
  *
  * Usage:
  *   node scripts/bump-version.mjs 0.2.1
@@ -8,6 +9,7 @@
  *   node scripts/bump-version.mjs patch | minor | major
  */
 
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -78,10 +80,31 @@ function updateWorkspaceCargoToml(relPath) {
   fs.writeFileSync(fullPath, updated, 'utf8');
 }
 
+function updateCliScript(relPath) {
+  const fullPath = path.join(root, relPath);
+  const content = fs.readFileSync(fullPath, 'utf8');
+  const updated = content.replace(
+    /(echo\s+"rebased\s+)([^"]+)(")/,
+    `$1${nextVersion}$3`,
+  );
+  if (updated === content && !content.includes(`echo "rebased ${nextVersion}"`)) {
+    throw new Error(`Failed to update version in ${relPath}`);
+  }
+  fs.writeFileSync(fullPath, updated, 'utf8');
+}
+
 updateWorkspaceCargoToml('Cargo.toml');
 updateJsonVersion('package.json');
 updateJsonVersion('web/package.json');
 updateJsonVersion('src-tauri/tauri.conf.json');
+updateCliScript('scripts/rebased');
+
+execFileSync('cargo', ['update', '-w', '--offline'], {
+  cwd: root,
+  stdio: 'inherit',
+});
 
 console.log(`Synced version: ${currentVersion} -> ${nextVersion}`);
-console.log('Updated: Cargo.toml, package.json, web/package.json, src-tauri/tauri.conf.json');
+console.log(
+  'Updated: Cargo.toml, Cargo.lock, package.json, web/package.json, src-tauri/tauri.conf.json, scripts/rebased',
+);
