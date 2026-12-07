@@ -23,15 +23,15 @@ use std::collections::HashMap;
 use rebased_core::store::Store;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow};
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindow};
 
 use crate::errors::not_found;
 use crate::rpc::RpcError;
 
 /// Label of the main workbench window (frozen in `tauri.conf.json`).
 pub const MAIN_WINDOW: &str = "main";
-/// KV key storing the main window's last physical bounds.
-pub const MAIN_WINDOW_BOUNDS_KEY: &str = "window.main.bounds";
+/// KV key storing the main window's last logical bounds.
+pub const MAIN_WINDOW_BOUNDS_KEY: &str = "window.main.logical_bounds";
 /// Label prefix of standalone merge windows (`merge-<winId>`).
 pub const MERGE_WINDOW_PREFIX: &str = "merge-";
 /// Label prefix of standalone diff windows (`diff-<windowId>`).
@@ -529,7 +529,7 @@ pub fn theme_data_for(mode: &str, system_dark: bool) -> Value {
 
 // ---------------------------------------------------------------- main window bounds
 
-/// Physical outer position and inner size of the main workbench window.
+/// Outer position and inner size of the main workbench window (logical pixels).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowBounds {
     pub x: i32,
@@ -539,7 +539,7 @@ pub struct WindowBounds {
 }
 
 /// Validates and clamps saved window bounds against available monitor rects
-/// `(x, y, width, height)` in physical pixels so the window never opens off-screen
+/// `(x, y, width, height)` so the window never opens off-screen
 /// or smaller than the configured minimum size.
 pub fn clamp_bounds_to_monitors(
     bounds: WindowBounds,
@@ -592,21 +592,24 @@ pub fn restore_main_window_bounds(app: &AppHandle, store: &Store) {
     let rects: Vec<(i32, i32, u32, u32)> = monitors
         .into_iter()
         .map(|m| {
-            let p = m.position();
-            let s = m.size();
-            (p.x, p.y, s.width, s.height)
+            let scale = m.scale_factor().max(1.0);
+            let p = m.position().to_logical::<f64>(scale);
+            let s = m.size().to_logical::<f64>(scale);
+            (
+                p.x.round() as i32,
+                p.y.round() as i32,
+                s.width.round().max(1.0) as u32,
+                s.height.round().max(1.0) as u32,
+            )
         })
         .collect();
-    let scale = window.scale_factor().unwrap_or(1.0).max(1.0);
-    let min_w = (1024.0 * scale).round() as u32;
-    let min_h = (680.0 * scale).round() as u32;
-    if let Some(clamped) = clamp_bounds_to_monitors(saved, &rects, min_w, min_h) {
-        let _ = window.set_size(PhysicalSize::new(clamped.width, clamped.height));
-        let _ = window.set_position(PhysicalPosition::new(clamped.x, clamped.y));
+    if let Some(clamped) = clamp_bounds_to_monitors(saved, &rects, 1024, 680) {
+        let _ = window.set_position(LogicalPosition::new(clamped.x as f64, clamped.y as f64));
+        let _ = window.set_size(LogicalSize::new(clamped.width as f64, clamped.height as f64));
     }
 }
 
-/// Persists the main window's current physical size and outer position (skipped
+/// Persists the main window's current logical size and outer position (skipped
 /// while minimized, maximized, or fullscreen).
 pub fn save_main_window_bounds(window: &tauri::Window, store: &Store) {
     if window.is_minimized().unwrap_or(false)
@@ -618,14 +621,19 @@ pub fn save_main_window_bounds(window: &tauri::Window, store: &Store) {
     let (Ok(pos), Ok(size)) = (window.outer_position(), window.inner_size()) else {
         return;
     };
-    if size.width < 400 || size.height < 300 {
+    let scale = window.scale_factor().unwrap_or(1.0).max(1.0);
+    let pos = pos.to_logical::<f64>(scale);
+    let size = size.to_logical::<f64>(scale);
+    let width = size.width.round().max(0.0) as u32;
+    let height = size.height.round().max(0.0) as u32;
+    if width < 400 || height < 300 {
         return;
     }
     let bounds = WindowBounds {
-        x: pos.x,
-        y: pos.y,
-        width: size.width,
-        height: size.height,
+        x: pos.x.round() as i32,
+        y: pos.y.round() as i32,
+        width,
+        height,
     };
     if let Ok(val) = serde_json::to_value(bounds) {
         let _ = store.set_kv(MAIN_WINDOW_BOUNDS_KEY, val);
