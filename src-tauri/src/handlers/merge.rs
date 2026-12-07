@@ -69,7 +69,8 @@ pub async fn dispatch(
         "compare" => {
             let mode = str_field(&params, "mode")
                 .ok_or_else(|| invalid("merge.compare requires a mode"))?;
-            let (before, after) = compare_revisions(&mode, is_reversed(state, &entry.root))?;
+            let reversed = is_reversed(state, &entry).await;
+            let (before, after) = compare_revisions(&mode, reversed)?;
             windows::open_diff_window(
                 app,
                 &DiffWindowRequest::diff(&entry.root, &entry.file_path, &before, &after),
@@ -199,13 +200,19 @@ fn emit_rows(app: &AppHandle, followup: &MergeFollowup) {
 }
 
 /// Whether "yours" is git's stage 3 (a rebase / a reversed restore).
-fn is_reversed(state: &AppState, root: &str) -> bool {
+///
+/// The owning Conflicts session is authoritative: it carries the reversal of
+/// a Stash / Shelf restore (`SessionContext::reverse`), where no rebase is in
+/// progress at all. Only when the session is gone (already ended) fall back
+/// to the repository's ongoing operation.
+async fn is_reversed(state: &AppState, entry: &MergeWindowEntry) -> bool {
+    if let Some(reversed) = state.conflicts.is_session_reversed(&entry.session_id).await {
+        return reversed;
+    }
     state
         .repos
-        .get(root)
-        .map(|repo| {
-            repo.detect_operation() == rebased_types::OngoingOperation::Rebase
-        })
+        .get(&entry.root)
+        .map(|repo| repo.detect_operation() == rebased_types::OngoingOperation::Rebase)
         .unwrap_or(false)
 }
 
@@ -283,6 +290,57 @@ mod tests {
             ("WORKTREE".into(), ":3".into())
         );
         assert!(compare_revisions("nope", false).is_err());
+    }
+
+    /// A Stash / Shelf restore reverses "yours" and "theirs" while no
+    /// ongoing operation is reported by the repository, so `merge.compare`
+    /// must take the direction from the owning Conflicts session.
+    #[tokio::test]
+    async fn stash_restore_compare_follows_the_session_reversal() {
+        let dir = test_support::init_repo("merge-stash-compare");
+        test_support::write(&dir, "a.txt", "a\nSTASH\nc\n");
+        test_support::git(&dir, &["stash", "push", "-m", "wip"]);
+        test_support::write(&dir, "a.txt", "a\nCOMMITTED\nc\n");
+        test_support::commit_all(&dir, "committed");
+        let out = test_support::git_may_fail(&dir, &["stash", "pop"]);
+        assert!(out.contains("CONFLICT"), "stash pop did not conflict:\n{out}");
+
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let state = test_state();
+        crate::handlers::app::open_repo(&state, &root).await.unwrap();
+        let repo = state.repos.get(&root).unwrap();
+        // No rebase / merge in progress: the repository alone would say the
+        // sides are not reversed.
+        assert_eq!(repo.detect_operation(), rebased_types::OngoingOperation::None);
+        let context = rebased_core::conflicts::SessionContext {
+            description: "Uncommitted changes from the stash".to_string(),
+            left_title: vec![rebased_types::merge::TitlePart {
+                text: "Uncommitted changes from the stash".to_string(),
+                bold: None,
+            }],
+            right_title: vec![rebased_types::merge::TitlePart {
+                text: "Uncommitted changes".to_string(),
+                bold: None,
+            }],
+            reverse: true,
+        };
+        let session = state
+            .conflicts
+            .start_session(&repo, Some(context))
+            .await
+            .unwrap();
+        let entry = entry(&session.session_id, &root, "a.txt", None, true);
+
+        assert!(is_reversed(&state, &entry).await);
+        // Yours (left) = stage 3 (the stashed change), theirs = stage 2.
+        assert_eq!(
+            compare_revisions("left-right", is_reversed(&state, &entry).await).unwrap(),
+            (":3".into(), ":2".into())
+        );
+
+        // Once the session is gone the repository's operation decides again.
+        state.conflicts.end_session(&session.session_id);
+        assert!(!is_reversed(&state, &entry).await);
     }
 
     #[test]

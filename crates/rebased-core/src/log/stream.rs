@@ -108,6 +108,8 @@ pub struct LogStream {
     stdout_eof: bool,
     finalized: bool,
     cancelled: bool,
+    /// Git console sink (startup `cmd` line, then `err` / `done` on exit).
+    console: Option<ConsoleSink>,
     /// Failure of the underlying `git log`, replayed on every `next`.
     error: Option<GitError>,
 }
@@ -228,6 +230,7 @@ impl LogStream {
             stdout_eof: false,
             finalized: false,
             cancelled: false,
+            console,
             error: None,
         })
     }
@@ -258,9 +261,13 @@ impl LogStream {
                 Some(handle) => handle.await.unwrap_or_default(),
                 None => String::new(),
             };
-            if let Some(child) = self.child.as_mut() {
+            // `take` so the console sink can borrow `self` while the child is
+            // awaited; the process has already exited (`kill_on_drop` stays
+            // armed on a drop of the `Child` handle either way).
+            if let Some(mut child) = self.child.take() {
                 let status = child.wait().await.map_err(CoreError::Io)?;
                 let code = status.code().unwrap_or(-1);
+                let root = self.root.to_string_lossy().into_owned();
                 if code != 0 && !self.cancelled {
                     let trimmed = stderr.trim();
                     let message = if trimmed.is_empty() {
@@ -268,13 +275,32 @@ impl LogStream {
                     } else {
                         trimmed.to_string()
                     };
+                    if !trimmed.is_empty() {
+                        self.emit_console(ConsoleLineEvent {
+                            kind: ConsoleLineKind::Err,
+                            text: trimmed.to_string(),
+                            repo_root: Some(root.clone()),
+                            exit_code: None,
+                            ts: now_ms(),
+                        });
+                    }
                     self.error = Some(GitError {
-                        repo_root: Some(self.root.to_string_lossy().into_owned()),
+                        repo_root: Some(root.clone()),
                         args: self.log_args.clone(),
                         exit_code: Some(code),
                         stdout: String::new(),
                         stderr,
                         message,
+                    });
+                }
+                // A disposed stream (killed on purpose) stays silent.
+                if !self.cancelled {
+                    self.emit_console(ConsoleLineEvent {
+                        kind: ConsoleLineKind::Done,
+                        text: String::new(),
+                        repo_root: Some(root),
+                        exit_code: Some(code),
+                        ts: now_ms(),
                     });
                 }
             }
@@ -300,6 +326,13 @@ impl LogStream {
         }
         // The reader threads end on their own once the pipes close.
         self.stderr_task = None;
+    }
+
+    /// Forwards one event to the Git console, if a sink was supplied.
+    fn emit_console(&self, event: ConsoleLineEvent) {
+        if let Some(sink) = &self.console {
+            sink(&event);
+        }
     }
 }
 
@@ -584,6 +617,128 @@ mod tests {
         drop(lines);
         // Drain so the test leaves no dangling child.
         let _ = s.next(1000).await;
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Console sink that records every event, plus the recording it writes to.
+    fn recording_sink() -> (ConsoleSink, Arc<Mutex<Vec<ConsoleLineEvent>>>) {
+        let lines: Arc<Mutex<Vec<ConsoleLineEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink_lines = lines.clone();
+        let sink: ConsoleSink = Arc::new(move |e: &ConsoleLineEvent| {
+            sink_lines.lock().unwrap().push(e.clone());
+        });
+        (sink, lines)
+    }
+
+    fn kinds(lines: &Arc<Mutex<Vec<ConsoleLineEvent>>>) -> Vec<ConsoleLineKind> {
+        lines.lock().unwrap().iter().map(|e| e.kind).collect()
+    }
+
+    #[tokio::test]
+    async fn successful_stream_emits_cmd_then_done_once() {
+        let dir = temp_repo("done-ok", 2);
+        let (sink, lines) = recording_sink();
+        let mut s = LogStream::new(
+            "git",
+            &shell_env(),
+            &dir,
+            &["HEAD".to_string()],
+            Some(sink),
+        )
+        .unwrap();
+        let (commits, done) = s.next(1000).await.unwrap();
+        assert!(done);
+        assert_eq!(commits.len(), 2);
+
+        assert_eq!(
+            kinds(&lines),
+            vec![ConsoleLineKind::Cmd, ConsoleLineKind::Done]
+        );
+        let events = lines.lock().unwrap().clone();
+        assert_eq!(events[1].exit_code, Some(0));
+        assert!(events[1].text.is_empty());
+        assert_eq!(
+            events[1].repo_root.as_deref(),
+            Some(dir.to_string_lossy().as_ref())
+        );
+        assert!(events[1].ts >= events[0].ts);
+
+        // Already finalized: further pages must not replay `done`.
+        let (rest, done) = s.next(10).await.unwrap();
+        assert!(rest.is_empty());
+        assert!(done);
+        assert_eq!(kinds(&lines).len(), 2);
+        s.dispose();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn failed_stream_emits_err_then_done_with_exit_code() {
+        // An empty repository: `git log HEAD` exits 128 with a stderr hint.
+        let dir = temp_dir("done-err");
+        git(&dir, &["init", "."]);
+        git(&dir, &["config", "user.email", "test@example.com"]);
+        git(&dir, &["config", "user.name", "Test"]);
+        let (sink, lines) = recording_sink();
+        let mut s = LogStream::new(
+            "git",
+            &shell_env(),
+            &dir,
+            &["HEAD".to_string()],
+            Some(sink),
+        )
+        .unwrap();
+        let err = s.next(10).await.unwrap_err();
+        match err {
+            CoreError::Git(e) => assert_eq!(e.exit_code, Some(128)),
+            other => panic!("expected CoreError::Git, got {other:?}"),
+        }
+
+        assert_eq!(
+            kinds(&lines),
+            vec![
+                ConsoleLineKind::Cmd,
+                ConsoleLineKind::Err,
+                ConsoleLineKind::Done,
+            ]
+        );
+        let events = lines.lock().unwrap().clone();
+        assert!(!events[1].text.trim().is_empty(), "err text: {:?}", events[1]);
+        assert_eq!(events[1].exit_code, None);
+        assert_eq!(events[2].exit_code, Some(128));
+        assert!(events[2].text.is_empty());
+        assert_eq!(
+            events[2].repo_root.as_deref(),
+            Some(dir.to_string_lossy().as_ref())
+        );
+
+        // The error is replayed on later pages without duplicating events.
+        assert!(s.next(10).await.is_err());
+        assert_eq!(kinds(&lines).len(), 3);
+        s.dispose();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn disposed_stream_emits_no_completion_events() {
+        let dir = temp_repo("done-dispose", 2);
+        let (sink, lines) = recording_sink();
+        let mut s = LogStream::new(
+            "git",
+            &shell_env(),
+            &dir,
+            &["HEAD".to_string()],
+            Some(sink),
+        )
+        .unwrap();
+        s.dispose();
+        let _ = s.next(10).await;
+        let _ = s.next(1000).await;
+        // A deliberately killed stream reports nothing: the cancellation is
+        // the caller's own doing, not a git failure.
+        assert_eq!(kinds(&lines), vec![ConsoleLineKind::Cmd]);
+        let _ = s.next(10).await;
+        assert_eq!(kinds(&lines), vec![ConsoleLineKind::Cmd]);
         let _ = fs::remove_dir_all(&dir);
     }
 }

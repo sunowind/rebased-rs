@@ -4,7 +4,7 @@
 //! generation counters, `inCurrentBranch` (HEAD reachability) and the
 //! `authors` / `myBranches` / `nonCherryPicked` queries of `logTab.ts`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use rebased_types::git::{Commit, RefType};
@@ -46,7 +46,7 @@ pub enum GraphMode {
 /// stable (ties keep the earlier repository's commit first).
 pub struct MergedStream {
     streams: Vec<LogStream>,
-    buffers: Vec<Vec<Commit>>,
+    buffers: Vec<VecDeque<Commit>>,
     finished: Vec<bool>,
 }
 
@@ -55,7 +55,7 @@ impl MergedStream {
         let n = streams.len();
         MergedStream {
             streams,
-            buffers: vec![Vec::new(); n],
+            buffers: vec![VecDeque::new(); n],
             finished: vec![false; n],
         }
     }
@@ -80,7 +80,9 @@ impl MergedStream {
             }
             let mut best: Option<usize> = None;
             for i in 0..self.buffers.len() {
-                let Some(c) = self.buffers[i].first() else { continue };
+                let Some(c) = self.buffers[i].front() else {
+                    continue;
+                };
                 let better = match best {
                     None => true,
                     Some(b) => c.commit_date > self.buffers[b][0].commit_date,
@@ -90,7 +92,11 @@ impl MergedStream {
                 }
             }
             let Some(b) = best else { break };
-            out.push(self.buffers[b].remove(0));
+            // `VecDeque::pop_front` is O(1) (the previous `Vec::remove(0)`
+            // shifted the whole buffer on every commit).
+            if let Some(c) = self.buffers[b].pop_front() {
+                out.push(c);
+            }
         }
         let done = self
             .buffers
@@ -134,9 +140,8 @@ impl CommitSource {
 pub struct LogModel {
     exec: GitExecutor,
     repos: Vec<Arc<Repository>>,
-    /// Resolved git executable and login-shell env for the streaming log
-    /// process (the `GitExecutor` does not expose them).
-    git_path: String,
+    /// Login-shell env for the streaming log process (`GitExecutor` injects
+    /// the same env for its own invocations).
     shell_env: ShellEnv,
     /// Startup command reporting of the streaming process (Git console).
     console: Option<ConsoleSink>,
@@ -160,22 +165,15 @@ pub struct LogModel {
 }
 
 impl LogModel {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         exec: GitExecutor,
         repos: Vec<Arc<Repository>>,
-        git_path: String,
         shell_env: ShellEnv,
         console: Option<ConsoleSink>,
     ) -> LogModel {
         LogModel {
             exec,
             repos,
-            git_path: if git_path.is_empty() {
-                "git".to_string()
-            } else {
-                git_path
-            },
             shell_env,
             console,
             rows: Vec::new(),
@@ -332,6 +330,10 @@ impl LogModel {
             .unwrap_or_default();
         let mut sources: Vec<LogStream> = Vec::new();
         let mut hash_hit: Option<Commit> = None;
+        // The executor is the single source of truth for the git executable:
+        // read it right before spawning, so a runtime `set_git_path` is picked
+        // up without recreating the model (no cached copy to go stale).
+        let git_path = self.exec.git_path();
         for repo in &self.repos {
             let info = repo.info();
             if info.empty {
@@ -368,7 +370,7 @@ impl LogModel {
                         let hash = out.stdout_utf8().trim().to_string();
                         let args = vec!["-1".to_string(), hash, "--".to_string()];
                         let mut s = LogStream::new(
-                            &self.git_path,
+                            &git_path,
                             &self.shell_env,
                             repo.root(),
                             &args,
@@ -381,7 +383,7 @@ impl LogModel {
                 }
             }
             sources.push(LogStream::new(
-                &self.git_path,
+                &git_path,
                 &self.shell_env,
                 repo.root(),
                 &log_args(&f, options),
@@ -946,7 +948,6 @@ mod tests {
         LogModel::new(
             exec.clone(),
             repos,
-            "git".to_string(),
             crate::env::ShellEnv {
                 path: OsString::from("/usr/bin:/bin:/usr/local/bin"),
                 ssh_auth_sock: None,
@@ -1021,6 +1022,86 @@ mod tests {
         assert_eq!(roots[1], b.canonicalize().unwrap().to_string_lossy());
         let _ = fs::remove_dir_all(&a);
         let _ = fs::remove_dir_all(&b);
+    }
+
+    #[tokio::test]
+    async fn merged_stream_pops_buffered_commits_in_date_order_one_by_one() {
+        // Same fixtures as the model-level merge test, but paged one commit at
+        // a time so every buffer refill / `pop_front` path is exercised.
+        let a = dated_repo(
+            "ms-a",
+            &[
+                ("2020-01-01T10:00:00", "a old"),
+                ("2020-01-03T10:00:00", "a new"),
+            ],
+        );
+        let b = dated_repo("ms-b", &[("2020-01-02T10:00:00", "b mid")]);
+        let env = crate::env::ShellEnv {
+            path: OsString::from("/usr/bin:/bin:/usr/local/bin"),
+            ssh_auth_sock: None,
+            gnupg_home: None,
+        };
+        let stream_a = LogStream::new("git", &env, &a, &["HEAD".to_string()], None).unwrap();
+        let stream_b = LogStream::new("git", &env, &b, &["HEAD".to_string()], None).unwrap();
+        let mut merged = MergedStream::new(vec![stream_a, stream_b]);
+        let mut subjects: Vec<String> = Vec::new();
+        loop {
+            let (commits, done) = merged.next(1).await.unwrap();
+            if commits.is_empty() {
+                assert!(done, "merged stream stalled without finishing");
+                break;
+            }
+            assert_eq!(commits.len(), 1);
+            subjects.extend(commits.into_iter().map(|c| c.subject));
+            if done {
+                break;
+            }
+        }
+        assert_eq!(subjects, vec!["a new", "b mid", "a old"]);
+        merged.dispose();
+        let _ = fs::remove_dir_all(&a);
+        let _ = fs::remove_dir_all(&b);
+    }
+
+    #[tokio::test]
+    async fn reset_reads_git_path_from_executor_at_spawn_time() {
+        let dir = temp_dir("gitpath");
+        init_main(&dir);
+        for i in 0..3 {
+            fs::write(dir.join(format!("g{i}.txt")), i.to_string()).unwrap();
+            git(&dir, &["add", "-A"]);
+            git(&dir, &["commit", "-q", "-m", &format!("commit {i}")]);
+        }
+        let exec = test_exec();
+        let repo = open_repo(&exec, &dir).await;
+        let mut m = model_for(&exec, vec![repo]);
+        reset_model(&mut m).await;
+        assert_eq!(m.rows().len(), 3);
+        assert_eq!(m.error(), None);
+
+        // Runtime change: the next stream must be spawned with the new path
+        // (a cached copy would keep using the old `git` and succeed here).
+        exec.set_git_path(Some("/nonexistent/rebased-git"));
+        let err = m
+            .reset(&initial_filters(), &default_options(), None)
+            .await
+            .unwrap_err();
+        match err {
+            CoreError::Git(e) => assert!(
+                e.message.contains("Cannot run git"),
+                "unexpected message: {}",
+                e.message
+            ),
+            other => panic!("expected CoreError::Git, got {other:?}"),
+        }
+        assert!(m.rows().is_empty());
+
+        // Switching back works without recreating the model.
+        exec.set_git_path(None);
+        reset_model(&mut m).await;
+        assert_eq!(m.rows().len(), 3);
+        assert_eq!(m.error(), None);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

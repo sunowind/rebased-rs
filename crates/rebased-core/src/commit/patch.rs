@@ -287,7 +287,8 @@ fn parse_diff_header_path(header: &str) -> String {
         .unwrap_or(header);
     if rest.ends_with('"') {
         if let Some(start) = rest.rfind(" \"b/") {
-            return unquote(&rest[start + 1..]).get(2..).unwrap_or("").to_string();
+            let decoded = unquote(&rest[start + 1..]);
+            return decoded.strip_prefix("b/").unwrap_or(&decoded).to_string();
         }
     }
     match rest.rfind(" b/") {
@@ -298,21 +299,30 @@ fn parse_diff_header_path(header: &str) -> String {
 
 /// Decodes a git-quoted path (`"…"` with C-style and octal escapes).
 fn unquote(s: &str) -> String {
+    String::from_utf8_lossy(&unquote_bytes(s)).into_owned()
+}
+
+/// [`unquote`] into raw bytes: git's `\NNN` escapes are **bytes** of the
+/// path (typically a whole UTF-8 sequence), so they must be collected before
+/// the string is decoded. Pushing them as `u8 as char` would turn every
+/// non-ASCII name into mojibake (`\303\244` → `Ã¤` instead of `ä`).
+fn unquote_bytes(s: &str) -> Vec<u8> {
     let Some(body) = s.strip_prefix('"').and_then(|b| b.strip_suffix('"')) else {
-        return s.to_string();
+        return s.as_bytes().to_vec();
     };
-    let mut out = String::new();
+    let mut out: Vec<u8> = Vec::with_capacity(body.len());
     let mut chars = body.chars();
     while let Some(c) = chars.next() {
         if c != '\\' {
-            out.push(c);
+            let mut buf = [0u8; 4];
+            out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
             continue;
         }
         match chars.next() {
-            Some('n') => out.push('\n'),
-            Some('t') => out.push('\t'),
-            Some('"') => out.push('"'),
-            Some('\\') => out.push('\\'),
+            Some('n') => out.push(b'\n'),
+            Some('t') => out.push(b'\t'),
+            Some('"') => out.push(b'"'),
+            Some('\\') => out.push(b'\\'),
             Some(o @ '0'..='7') => {
                 let mut oct = String::from(o);
                 while oct.len() < 3 {
@@ -321,13 +331,20 @@ fn unquote(s: &str) -> String {
                         _ => break,
                     }
                 }
-                if let Ok(byte) = u8::from_str_radix(&oct, 8) {
-                    // git quotes bytes; UTF-8 payloads survive as bytes.
-                    out.push(byte as char);
+                match u8::from_str_radix(&oct, 8) {
+                    Ok(byte) => out.push(byte),
+                    // Wider than a byte: not a git escape, keep it literal.
+                    Err(_) => {
+                        out.push(b'\\');
+                        out.extend_from_slice(oct.as_bytes());
+                    }
                 }
             }
-            Some(other) => out.push(other),
-            None => out.push('\\'),
+            Some(other) => {
+                let mut buf = [0u8; 4];
+                out.extend_from_slice(other.encode_utf8(&mut buf).as_bytes());
+            }
+            None => out.push(b'\\'),
         }
     }
     out
@@ -806,17 +823,49 @@ diff --git a/dir/with space.txt b/dir/with space.txt\nnew file mode 100644\n";
         assert_eq!(sections.len(), 2);
         assert_eq!(sections[0].0, "x.txt");
         assert_eq!(sections[1].0, "dir/with space.txt");
-        // Quoted path with an escaped octal byte.
+        // Quoted path with octal-escaped UTF-8 bytes (Latin-1 `ä`).
         let quoted = "diff --git \"a/\\303\\244.txt\" \"b/\\303\\244.txt\"\n";
-        // Bytes decode byte-wise, exactly like the reference's \u00XX
-        // JSON.parse fallback.
         let header = quoted.lines().next().unwrap();
-        assert_eq!(parse_diff_header_path(header), "\u{c3}\u{a4}.txt");
+        assert_eq!(parse_diff_header_path(header), "ä.txt");
+        // Multi-byte UTF-8 names (3- and 4-byte sequences) round-trip too.
+        let cjk = "diff --git \"a/\\344\\270\\255.txt\" \"b/\\344\\270\\255.txt\"\n";
+        assert_eq!(parse_diff_header_path(cjk.lines().next().unwrap()), "中.txt");
+        let emoji = "diff --git \"a/\\360\\237\\230\\200.png\" \"b/\\360\\237\\230\\200.png\"\n";
+        assert_eq!(
+            parse_diff_header_path(emoji.lines().next().unwrap()),
+            "😀.png"
+        );
         // No " b/" at all: kept as-is (tolerated).
         assert_eq!(
             parse_diff_header_path("diff --git a/single"),
             "a/single"
         );
+    }
+
+    #[test]
+    fn unquote_decodes_utf8_octal_escapes_and_c_escapes() {
+        // Plain text (no quotes) is returned unchanged.
+        assert_eq!(unquote("plain/path.txt"), "plain/path.txt");
+        assert_eq!(unquote("\"a/\\303\\244.txt\""), "a/ä.txt");
+        assert_eq!(unquote("\"a/\\344\\270\\255.txt\""), "a/中.txt");
+        assert_eq!(unquote("\"a/\\360\\237\\230\\200.png\""), "a/😀.png");
+        // C escapes keep their ASCII meaning.
+        assert_eq!(unquote("\"a\\tb\\nc\\\"d\\\\e.txt\""), "a\tb\nc\"d\\e.txt");
+        // Invalid UTF-8 survives lossily instead of panicking.
+        assert_eq!(unquote("\"a/\\377.txt\""), "a/\u{fffd}.txt");
+        // An out-of-range octal is not a valid byte: kept literally.
+        assert_eq!(unquote("\"a\\777.txt\""), "a\\777.txt");
+    }
+
+    #[test]
+    fn split_patch_keys_quoted_utf8_paths() {
+        let patch = "\
+diff --git \"a/\\344\\270\\255.txt\" \"b/\\344\\270\\255.txt\"\nnew file mode 100644\n--- /dev/null\n+++ \"b/\\344\\270\\255.txt\"\n@@ -0,0 +1 @@\n+x\n\
+diff --git \"a/emoji \\360\\237\\230\\200.txt\" \"b/emoji \\360\\237\\230\\200.txt\"\n";
+        let sections = split_patch(patch);
+        assert_eq!(sections.len(), 2);
+        assert_eq!(sections[0].0, "中.txt");
+        assert_eq!(sections[1].0, "emoji 😀.txt");
     }
 
     #[test]

@@ -558,7 +558,10 @@ pub fn clamp_bounds_to_monitors(
         let bb = bounds.y.saturating_add(bounds.height as i32);
         let ox = mr.min(br) - mx.max(bounds.x);
         let oy = mb.min(bb) - my.max(bounds.y);
-        ox >= 100 && oy >= 60 && bounds.y >= my
+        // The window top may sit slightly above the monitor top (a display
+        // placed above the primary one, a title bar dragged past the edge):
+        // the following clamp keeps it inside the chosen monitor anyway.
+        ox >= 100 && oy >= 60 && bounds.y >= my.saturating_sub(40)
     };
     let target = monitors.iter().find(|m| overlaps(m)).unwrap_or(&monitors[0]);
     let (mx, my, mw, mh) = *target;
@@ -704,6 +707,34 @@ mod tests {
         );
 
         assert_eq!(clamp_bounds_to_monitors(ok, &[], 1024, 680), None);
+    }
+
+    /// A display placed above the primary one must keep a window whose top
+    /// sits a little above the monitor top instead of snapping it back onto
+    /// the primary display.
+    #[test]
+    fn clamp_bounds_keeps_a_window_on_a_monitor_above_the_primary() {
+        // Primary 2560x1440 at (0,0), a 1920x1080 display above it.
+        let monitors = vec![(0, 0, 2560, 1440), (0, -1200, 1920, 1080)];
+        let upper = WindowBounds { x: 100, y: -1220, width: 1600, height: 900 };
+        assert_eq!(
+            clamp_bounds_to_monitors(upper, &monitors, 1024, 680),
+            Some(WindowBounds { x: 100, y: -1200, width: 1600, height: 900 })
+        );
+
+        // A window well inside the upper display is untouched.
+        let inside = WindowBounds { x: 40, y: -1100, width: 1280, height: 800 };
+        assert_eq!(
+            clamp_bounds_to_monitors(inside, &monitors, 1024, 680),
+            Some(inside)
+        );
+
+        // Far above every monitor it still falls back onto the primary one.
+        let gone = WindowBounds { x: 100, y: -4000, width: 1280, height: 800 };
+        assert_eq!(
+            clamp_bounds_to_monitors(gone, &monitors, 1024, 680),
+            Some(WindowBounds { x: 100, y: 0, width: 1280, height: 800 })
+        );
     }
 
     #[test]

@@ -7,7 +7,7 @@
 //! committed instead (a partial commit is impossible then).
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use rebased_types::{Change, ChangeStatus, OngoingOperation};
 use serde::Serialize;
@@ -508,15 +508,87 @@ pub async fn rollback_changes(
 }
 
 /// Deletes paths from disk (unversioned files; directories recursively).
+///
+/// `symlink_metadata` is used so a symlink is unlinked itself: following it
+/// would let a link to a directory outside the repository have its **target**
+/// wiped recursively. Paths that are not plain repository-relative segments
+/// (absolute, `..`-escaping, `.git/…`) are skipped instead of deleted.
 pub fn delete_paths(repo: &Repository, paths: &[String]) {
     for p in paths {
+        if validate_rel_path(p).is_err() {
+            continue;
+        }
         let abs = repo.abs_path(p);
-        if abs.is_dir() {
-            let _ = std::fs::remove_dir_all(&abs);
+        let Ok(meta) = std::fs::symlink_metadata(&abs) else {
+            continue;
+        };
+        let file_type = meta.file_type();
+        let _ = if file_type.is_dir() {
+            std::fs::remove_dir_all(&abs)
         } else {
-            let _ = std::fs::remove_file(&abs);
+            match std::fs::remove_file(&abs) {
+                // Windows directory link: `remove_file` refuses it, while
+                // `remove_dir` unlinks the link itself (never the target).
+                Err(_) if file_type.is_symlink() => std::fs::remove_dir(&abs),
+                other => other,
+            }
+        };
+    }
+}
+
+/// Rejects a repository-relative path that must never reach git or the
+/// filesystem: empty, absolute / drive-prefixed, lexically escaping (`..`),
+/// naming the git metadata directory (any case, so a case-insensitive
+/// filesystem cannot be tricked with `.GIT`) or containing NUL / control
+/// characters.
+pub(crate) fn validate_rel_path(path: &str) -> Result<(), CoreError> {
+    if path.is_empty() {
+        return Err(CoreError::Invalid(
+            "an empty repository path is not allowed".into(),
+        ));
+    }
+    if path.contains('\0') || path.chars().any(char::is_control) {
+        return Err(CoreError::Invalid(format!(
+            "the path contains forbidden characters: {path:?}"
+        )));
+    }
+    let rel = Path::new(path);
+    if rel.is_absolute() || path.starts_with('\\') {
+        return Err(CoreError::Invalid(format!(
+            "the path must be repository-relative: {path}"
+        )));
+    }
+    for component in rel.components() {
+        match component {
+            Component::Normal(seg) => {
+                if seg.eq_ignore_ascii_case(".git") {
+                    return Err(CoreError::Invalid(format!(
+                        "the git metadata directory is not accessible: {path}"
+                    )));
+                }
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(CoreError::Invalid(format!(
+                    "the path leaves the repository: {path}"
+                )));
+            }
         }
     }
+    Ok(())
+}
+
+/// [`validate_rel_path`] plus the pathspec guard: a leading `-` would be read
+/// as an option by git invocations that do not honour (or older versions that
+/// did not honour) the `--` separator.
+pub(crate) fn validate_pathspec(path: &str) -> Result<(), CoreError> {
+    validate_rel_path(path)?;
+    if path.starts_with('-') {
+        return Err(CoreError::Invalid(format!(
+            "the path must not look like a git option: {path}"
+        )));
+    }
+    Ok(())
 }
 
 /// Removes files from version control (`git rm --cached`); the files stay
@@ -528,6 +600,9 @@ pub async fn remove_from_vcs(
 ) -> Result<(), CoreError> {
     if paths.is_empty() {
         return Ok(());
+    }
+    for path in paths {
+        validate_pathspec(path)?;
     }
     let mut args: Vec<String> = vec![
         "rm".into(),
@@ -1417,5 +1492,97 @@ mod tests {
         fs::write(&custom, "#!/bin/sh\nexit 1\n").unwrap();
         fs::set_permissions(&custom, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(is_hook_failure(root, "git commit failed with exit code 1"));
+    }
+
+    /// Deleting a symlink unlinks the link itself: a link to a directory
+    /// outside the repository must never wipe its target recursively.
+    #[tokio::test]
+    async fn delete_paths_unlinks_symlinks_without_following_them() {
+        let exec = test_executor();
+        let parent = TempDir::new("del-symlink-parent");
+        let dir = parent.path().join("repo");
+        fs::create_dir_all(&dir).unwrap();
+        init_repo(&exec, &dir).await;
+
+        let outside = parent.path().join("outside");
+        fs::create_dir_all(outside.join("nested")).unwrap();
+        fs::write(outside.join("nested/keep.txt"), "keep\n").unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("link")).unwrap();
+        // A real directory is still removed recursively.
+        fs::create_dir_all(dir.join("real/nested")).unwrap();
+        fs::write(dir.join("real/nested/a.txt"), "a\n").unwrap();
+
+        let repo = open_repo(&exec, &dir);
+        delete_paths(&repo, &["link".to_string(), "real".to_string()]);
+
+        assert!(!dir.join("link").exists(), "the link itself is unlinked");
+        assert!(outside.join("nested/keep.txt").exists(), "target intact");
+        assert!(outside.is_dir(), "the target directory is untouched");
+        assert!(!dir.join("real").exists(), "a real directory is removed");
+    }
+
+    /// `delete_paths` never acts on a path that escapes the repository or
+    /// names its metadata directory.
+    #[tokio::test]
+    async fn delete_paths_skips_unsafe_paths() {
+        let exec = test_executor();
+        let parent = TempDir::new("del-unsafe-parent");
+        let dir = parent.path().join("repo");
+        fs::create_dir_all(&dir).unwrap();
+        init_repo(&exec, &dir).await;
+        fs::write(parent.path().join("outside.txt"), "outside\n").unwrap();
+        fs::write(dir.join("a.txt"), "a\n").unwrap();
+
+        let repo = open_repo(&exec, &dir);
+        delete_paths(
+            &repo,
+            &[
+                "../outside.txt".to_string(),
+                ".git/config".to_string(),
+                ".GIT/config".to_string(),
+                "/etc/hosts-does-not-matter".to_string(),
+            ],
+        );
+
+        assert!(parent.path().join("outside.txt").exists());
+        assert!(dir.join("a.txt").exists());
+        assert!(dir.join(".git/config").exists());
+    }
+
+    /// `remove_from_vcs` rejects escaping, metadata and option-like pathspecs
+    /// before git ever runs; a normal path still works.
+    #[tokio::test]
+    async fn remove_from_vcs_rejects_unsafe_paths() {
+        let dir = TempDir::new("rm-unsafe");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+        commit_all(&exec, dir.path(), "init").await;
+        let repo = open_repo(&exec, dir.path());
+
+        for bad in [
+            "",
+            "../a.txt",
+            ".git/config",
+            ".GIT/config",
+            "/tmp/a.txt",
+            "-rf",
+            "a\0.txt",
+            "a\u{1}b",
+        ] {
+            let err = remove_from_vcs(&exec, &repo, &[bad.to_string()])
+                .await
+                .expect_err(bad);
+            assert!(
+                matches!(err, CoreError::Invalid(_)),
+                "{bad:?} → {err:?}"
+            );
+        }
+
+        remove_from_vcs(&exec, &repo, &["a.txt".to_string()])
+            .await
+            .unwrap();
+        assert!(!out(&exec, dir.path(), &["ls-files", "a.txt"]).await.contains("a.txt"));
+        assert!(dir.path().join("a.txt").exists());
     }
 }

@@ -6,7 +6,7 @@
 //! submits the final choice and the operation runs **before** the dialog
 //! resolves (so a failure keeps the dialog open with the error strip).
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use rebased_core::commit::stash::{StashFile, StashPushOptions};
@@ -803,6 +803,11 @@ async fn create_patch(
                     if to_clipboard || path.is_none() {
                         write_clipboard(&app, &patch)?;
                     } else if let Some(path) = path {
+                        if is_git_metadata_path(&path) {
+                            return Err(invalid(format!(
+                                "refusing to write a patch into the git metadata directory: {path}"
+                            )));
+                        }
                         std::fs::write(&path, patch.as_bytes())
                             .map_err(|e| invalid(format!("cannot write {path}: {e}")))?;
                     }
@@ -1310,6 +1315,18 @@ async fn changelist_names(state: &AppState) -> Vec<String> {
 /// helper signatures.
 fn _type_anchors(_: &Change, _: &CommitViewState) {}
 
+/// Whether any component of `path` is a git metadata directory (`.git`,
+/// case-insensitively — a case-insensitive filesystem would otherwise let
+/// `.GIT/hooks/x.patch` land in the metadata directory). The export path is
+/// an arbitrary absolute path, so this is a component check, not a
+/// repository-relative validation.
+fn is_git_metadata_path(path: &str) -> bool {
+    Path::new(path).components().any(|component| match component {
+        Component::Normal(segment) => segment.eq_ignore_ascii_case(".git"),
+        _ => false,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1335,6 +1352,18 @@ mod tests {
         );
         assert!(settings.show_ignored);
         assert!(settings.group_by_directory);
+    }
+
+    #[test]
+    fn patch_export_paths_reject_git_metadata() {
+        assert!(is_git_metadata_path("/repo/.git/hooks/x.patch"));
+        assert!(is_git_metadata_path("/repo/.GIT/x.patch"));
+        assert!(is_git_metadata_path("repo/.Git/objects/x.patch"));
+        assert!(is_git_metadata_path(".git"));
+        // Ordinary names that merely share the prefix are allowed.
+        assert!(!is_git_metadata_path("/repo/.gitignore"));
+        assert!(!is_git_metadata_path("/repo/src/.gitkeep.diff"));
+        assert!(!is_git_metadata_path("/repo/src/change.patch"));
     }
 
     #[test]

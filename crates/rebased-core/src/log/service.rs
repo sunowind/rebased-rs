@@ -179,9 +179,6 @@ struct ServiceInner {
     exec: GitExecutor,
     repos: Arc<RepositoryManager>,
     store: Option<Arc<Store>>,
-    /// Git executable for the streaming log process (not exposed by
-    /// `GitExecutor`).
-    git_path: String,
     shell_env: ShellEnv,
     tabs: Mutex<HashMap<String, Arc<LogTab>>>,
     event_tx: broadcast::Sender<LogTabEvent>,
@@ -793,13 +790,16 @@ pub struct LogService {
 }
 
 impl LogService {
-    /// Creates the service. `git_path` / `shell_env` are needed for the
-    /// streaming `git log` process (the executor does not expose them).
+    /// Creates the service. `shell_env` is used for the streaming `git log`
+    /// process; the git executable is always read from `exec` (see
+    /// [`GitExecutor::git_path`]), so `_git_path` is kept only for call-site
+    /// compatibility — `exec` already carries that setting and is updated
+    /// live by `set_git_path`.
     pub fn new(
         exec: GitExecutor,
         repos: Arc<RepositoryManager>,
         store: Option<Arc<Store>>,
-        git_path: String,
+        _git_path: String,
         shell_env: ShellEnv,
     ) -> LogService {
         let (event_tx, _) = broadcast::channel(128);
@@ -809,11 +809,6 @@ impl LogService {
                 exec,
                 repos,
                 store,
-                git_path: if git_path.is_empty() {
-                    "git".to_string()
-                } else {
-                    git_path
-                },
                 shell_env,
                 tabs: Mutex::new(HashMap::new()),
                 event_tx,
@@ -875,7 +870,6 @@ impl LogService {
         let model = LogModel::new(
             self.shared.exec.clone(),
             repos.clone(),
-            self.shared.git_path.clone(),
             self.shared.shell_env.clone(),
             Some(console),
         );
@@ -1957,6 +1951,69 @@ mod tests {
         assert!(hashes.contains(&a_hash.as_str()) && hashes.contains(&b_hash.as_str()));
         let _ = fs::remove_dir_all(&a);
         let _ = fs::remove_dir_all(&b);
+    }
+
+    #[tokio::test]
+    async fn open_tab_uses_the_live_executor_git_path() {
+        // `ServiceInner` keeps no copy of the git executable: a tab opened
+        // after `set_git_path` must spawn the streaming log with the new one.
+        let exec = test_exec();
+        let store = Store::open_in_memory().expect("store");
+        let manager = Arc::new(RepositoryManager::new(exec.clone(), Some(Arc::new(store))));
+        let dir = temp_repo("livegitpath");
+        manager.open(&dir).await.expect("open repo");
+        let service = LogService::new(
+            exec.clone(),
+            manager,
+            None,
+            "git".to_string(),
+            crate::env::ShellEnv {
+                path: OsString::from("/usr/bin:/bin:/usr/local/bin"),
+                ssh_auth_sock: None,
+                gnupg_home: None,
+            },
+        );
+
+        let init = open(&service, &dir).await;
+        let rows = service
+            .dispatch(&init.tab_id, "rows", json!({ "start": 0, "count": 10 }))
+            .await
+            .expect("rows after a successful open");
+        assert!(rows["total"].as_u64().unwrap() > 0, "initial log is empty");
+        assert!(service.close_tab(&init.tab_id).await);
+
+        exec.set_git_path(Some("/nonexistent/rebased-git"));
+        let err = service
+            .open_tab(OpenTabRequest {
+                mode: LogMode::Log,
+                repo_roots: vec![dir.to_string_lossy().into_owned()],
+                multi: false,
+                filters: initial_filters(),
+                options: default_options(),
+                compare: None,
+                select: None,
+            })
+            .await
+            .unwrap_err();
+        match err {
+            CoreError::Git(e) => assert!(
+                e.message.contains("Cannot run git"),
+                "unexpected message: {}",
+                e.message
+            ),
+            other => panic!("expected CoreError::Git, got {other:?}"),
+        }
+
+        // Back to the real git: the same service opens tabs again.
+        exec.set_git_path(None);
+        let init = open(&service, &dir).await;
+        let rows = service
+            .dispatch(&init.tab_id, "rows", json!({ "start": 0, "count": 10 }))
+            .await
+            .expect("rows after restoring git");
+        assert!(rows["total"].as_u64().unwrap() > 0);
+        assert!(service.close_tab(&init.tab_id).await);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

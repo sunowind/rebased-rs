@@ -10,8 +10,10 @@
 //!   pushed live over a `broadcast` channel (`cmd` / `err` / `done` events).
 //!
 //! Process handling uses `std::process` inside `spawn_blocking` (reader
-//! threads per pipe + a 10ms poll loop) so no additional tokio IO features
-//! are required, and cancellation kills the child without hanging.
+//! threads per pipe) so no additional tokio IO features are required. Without
+//! a cancellation token the pipes are drained on scoped threads while the
+//! process is awaited with a blocking `wait()`; with a token the child is
+//! polled every 10ms so cancellation can kill it without hanging.
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
@@ -130,6 +132,19 @@ impl GitExecutor {
             .filter(|p| !p.is_empty())
             .map(String::from)
             .unwrap_or_else(|| "git".into());
+    }
+
+    /// Returns the git executable currently in effect (empty settings →
+    /// `"git"`). Long-lived consumers that spawn their own git processes
+    /// (`log::stream`) read the path right before every spawn so a runtime
+    /// `set_git_path` is picked up without recreating them.
+    pub fn git_path(&self) -> String {
+        self.inner
+            .settings
+            .read()
+            .expect("executor settings lock")
+            .git_path
+            .clone()
     }
 
     /// Updates the console history bound; existing history is trimmed to fit.
@@ -328,59 +343,104 @@ fn exec_blocking(
         }
     };
 
-    match opts.input.take() {
-        Some(data) => {
-            if let Some(mut stdin) = child.stdin.take() {
-                std::thread::spawn(move || {
-                    let _ = stdin.write_all(&data);
-                });
-            }
-        }
-        None => drop(child.stdin.take()), // close stdin immediately, like `child.stdin.end()`
-    }
+    let input = opts.input.take();
+    let stdin_pipe = child.stdin.take();
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
-    let out_thread = stdout_pipe.map(|mut pipe| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = pipe.read_to_end(&mut buf);
-            buf
-        })
-    });
-    let err_thread = stderr_pipe.map(|mut pipe| {
-        std::thread::spawn(move || {
-            let mut buf = String::new();
-            let _ = pipe.read_to_string(&mut buf);
-            buf
-        })
-    });
 
     let mut cancel = opts.cancel.take();
     let mut cancelled = false;
-    let status = loop {
-        if let Some(rx) = cancel.as_mut() {
-            if *rx.borrow_and_update() {
-                cancelled = true;
-                let _ = child.kill();
-            }
-        }
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => std::thread::sleep(CHILD_POLL_INTERVAL),
-            Err(e) => return Err(CoreError::Io(e)),
-        }
-    };
-    // On cancellation the child was SIGKILLed, but grandchildren (e.g. an
-    // editor spawned by git) may still hold the pipes open — joining the
-    // reader threads would block until they exit. Detach them instead and
-    // return promptly; they finish on their own once the pipes close.
-    let (stdout, stderr) = if cancelled {
-        (Vec::new(), String::new())
+    let (status, stdout, stderr) = if cancel.is_none() {
+        // Fast path (no cancellation token): drain stdin / stdout / stderr on
+        // scoped threads and block on `wait()`. Nothing polls, so a command
+        // is not delayed by `CHILD_POLL_INTERVAL` — and the scoped threads are
+        // always joined before returning, so no reader thread outlives the
+        // invocation.
+        std::thread::scope(|scope| {
+            scope.spawn(move || match stdin_pipe {
+                Some(mut stdin) => {
+                    if let Some(data) = input {
+                        let _ = stdin.write_all(&data);
+                    }
+                }
+                // Close stdin immediately, like `child.stdin.end()`.
+                None => {}
+            });
+            let out_thread = stdout_pipe.map(|mut pipe| {
+                scope.spawn(move || {
+                    let mut buf = Vec::new();
+                    let _ = pipe.read_to_end(&mut buf);
+                    buf
+                })
+            });
+            let err_thread = stderr_pipe.map(|mut pipe| {
+                scope.spawn(move || {
+                    let mut buf = String::new();
+                    let _ = pipe.read_to_string(&mut buf);
+                    buf
+                })
+            });
+            child.wait().map(|status| {
+                (
+                    status,
+                    out_thread.and_then(|t| t.join().ok()).unwrap_or_default(),
+                    err_thread.and_then(|t| t.join().ok()).unwrap_or_default(),
+                )
+            })
+        })?
     } else {
-        (
-            out_thread.and_then(|t| t.join().ok()).unwrap_or_default(),
-            err_thread.and_then(|t| t.join().ok()).unwrap_or_default(),
-        )
+        // Cancellable path: the child is polled so the token can kill it.
+        match input {
+            Some(data) => {
+                if let Some(mut stdin) = stdin_pipe {
+                    std::thread::spawn(move || {
+                        let _ = stdin.write_all(&data);
+                    });
+                }
+            }
+            None => drop(stdin_pipe), // close stdin immediately
+        }
+        let out_thread = stdout_pipe.map(|mut pipe| {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = pipe.read_to_end(&mut buf);
+                buf
+            })
+        });
+        let err_thread = stderr_pipe.map(|mut pipe| {
+            std::thread::spawn(move || {
+                let mut buf = String::new();
+                let _ = pipe.read_to_string(&mut buf);
+                buf
+            })
+        });
+
+        let status = loop {
+            if let Some(rx) = cancel.as_mut() {
+                if *rx.borrow_and_update() {
+                    cancelled = true;
+                    let _ = child.kill();
+                }
+            }
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) => std::thread::sleep(CHILD_POLL_INTERVAL),
+                Err(e) => return Err(CoreError::Io(e)),
+            }
+        };
+        // On cancellation the child was SIGKILLed, but grandchildren (e.g. an
+        // editor spawned by git) may still hold the pipes open — joining the
+        // reader threads would block until they exit. Detach them instead and
+        // return promptly; they finish on their own once the pipes close.
+        let (stdout, stderr) = if cancelled {
+            (Vec::new(), String::new())
+        } else {
+            (
+                out_thread.and_then(|t| t.join().ok()).unwrap_or_default(),
+                err_thread.and_then(|t| t.join().ok()).unwrap_or_default(),
+            )
+        };
+        (status, stdout, stderr)
     };
 
     if cancelled {
@@ -954,6 +1014,83 @@ mod tests {
         );
         exec.set_git_path(None);
         assert_eq!(exec.inner.settings.read().unwrap().git_path, "git");
+    }
+
+    #[test]
+    fn public_git_path_getter_follows_settings() {
+        let exec = test_executor();
+        // Default settings (`git_path: None`) fall back to `git`.
+        assert_eq!(exec.git_path(), "git");
+        exec.set_git_path(Some("/opt/homebrew/bin/git"));
+        assert_eq!(exec.git_path(), "/opt/homebrew/bin/git");
+        exec.set_git_path(Some(""));
+        assert_eq!(exec.git_path(), "git");
+        // Clones share the same settings cell.
+        let clone = exec.clone();
+        clone.set_git_path(Some("/usr/bin/git"));
+        assert_eq!(exec.git_path(), "/usr/bin/git");
+    }
+
+    #[tokio::test]
+    async fn large_stdin_is_written_while_stdout_is_drained() {
+        // 4 MiB is far beyond any pipe buffer: without a concurrent stdin
+        // writer (and stdout reader) this would deadlock instead of failing.
+        let input = vec![b'x'; 4 * 1024 * 1024];
+        let exec = test_executor();
+        let out = exec
+            .run_with(
+                None,
+                &["hash-object", "--stdin"],
+                ExecOptions {
+                    input: Some(input.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(out.exit_code, 0);
+        // Independent reference: the same bytes through a plain `git`.
+        let expected = {
+            let mut child = Command::new("git")
+                .args(["hash-object", "--stdin"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut stdin = child.stdin.take().unwrap();
+            let writer = std::thread::spawn(move || {
+                let _ = stdin.write_all(&input);
+            });
+            let out = child.wait_with_output().unwrap();
+            writer.join().unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        assert_eq!(out.stdout_utf8().trim(), expected);
+    }
+
+    #[tokio::test]
+    async fn fast_path_matches_polled_path_exit_codes() {
+        // Same command through both paths: no token (scoped threads + blocking
+        // `wait`) and an already-signalled token must agree on the happy path.
+        let exec = test_executor();
+        let (_tx, rx) = watch::channel(false);
+        let fast = exec.run(None, &["--version"]).await.unwrap();
+        let polled = exec
+            .run_with(
+                None,
+                &["--version"],
+                ExecOptions {
+                    cancel: Some(rx),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(fast.exit_code, 0);
+        assert_eq!(polled.exit_code, fast.exit_code);
+        assert_eq!(polled.stdout_utf8(), fast.stdout_utf8());
+        assert!(fast.stderr.is_empty());
+        assert_eq!(polled.stderr, fast.stderr);
     }
 
     #[test]

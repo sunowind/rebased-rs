@@ -422,6 +422,19 @@ impl ConflictsService {
         Ok(snapshot_of(&sess, &live))
     }
 
+    /// Whether "yours" is git's "theirs" (stage 3) in this session: a
+    /// rebase is in progress or the Stash / Shelf restore context says so.
+    ///
+    /// Returns `None` when the session is unknown (already ended), so the
+    /// caller can fall back to the repository's ongoing operation.
+    pub async fn is_session_reversed(&self, session_id: &str) -> Option<bool> {
+        self.sessions
+            .lock()
+            .expect("conflicts sessions")
+            .get(session_id)
+            .map(|sess| sess.reverse)
+    }
+
     /// Drops the session (the dialog was closed).
     pub fn end_session(&self, session_id: &str) -> bool {
         self.sessions
@@ -1506,6 +1519,12 @@ mod tests {
         assert!(snapshot.text.starts_with("Rebasing branch feature onto "));
         assert_eq!(snapshot.yours, "Yours (feature)");
         assert!(snapshot.theirs.starts_with("Theirs ("));
+        // The session reports the reversal (the merge window's `compare`
+        // relies on it instead of guessing from the ongoing operation).
+        assert_eq!(
+            svc.is_session_reversed(&snapshot.session_id).await,
+            Some(true)
+        );
         let row = only_row(&snapshot);
         assert_eq!(row.kind, ConflictKind::Text);
         assert!(row.mergeable);
@@ -1730,6 +1749,13 @@ mod tests {
         assert_eq!(snapshot.text, "Uncommitted changes from the stash");
         assert_eq!(snapshot.yours, "Yours");
         assert_eq!(snapshot.theirs, "Theirs");
+        // Stash / Shelf restores reverse the sides even though no rebase is
+        // in progress (`detect_operation()` stays `None`).
+        assert_eq!(repo.detect_operation(), OngoingOperation::None);
+        assert_eq!(
+            svc.is_session_reversed(&snapshot.session_id).await,
+            Some(true)
+        );
         let row = only_row(&snapshot);
         assert_eq!(row.kind, ConflictKind::Text);
 

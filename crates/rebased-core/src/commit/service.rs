@@ -497,6 +497,10 @@ impl CommitService {
             }
         }
         let run_hooks = opts.run_hooks;
+        // Repositories whose commit already landed: a later failure must not
+        // silently look like "nothing was committed" (the view would then
+        // show the committed files as still pending).
+        let mut succeeded: Vec<String> = Vec::new();
         for (root, list) in groups {
             let Some(repo) = self.manager.get(&root) else {
                 continue;
@@ -535,12 +539,32 @@ impl CommitService {
                 // Only a real hook run can produce a hook failure.
                 let hook_failed =
                     run_hooks && git_ops::is_hook_failure(Path::new(&root), &message);
+                if succeeded.is_empty() {
+                    return Ok(CommitOutcome {
+                        ok: false,
+                        error: Some(message),
+                        hook_failed,
+                    });
+                }
+                // Partial success: refresh so the status reflects the commits
+                // that landed, and say exactly what happened — the draft must
+                // not look like a clean "nothing was committed" retry.
+                let _ = self.refresh().await;
+                let done = succeeded.join(", ");
+                let failed_name = self
+                    .manager
+                    .get(&root)
+                    .map(|r| r.summary().name)
+                    .unwrap_or_else(|| root.clone());
                 return Ok(CommitOutcome {
                     ok: false,
-                    error: Some(message),
+                    error: Some(format!(
+                        "Committed {done}; {failed_name} failed: {message}"
+                    )),
                     hook_failed,
                 });
             }
+            succeeded.push(root);
         }
         self.remember_message(message)?;
         self.save_draft("")?;
@@ -689,6 +713,10 @@ impl CommitService {
         let mut order: Vec<String> = Vec::new();
         for key in keys {
             let (root, path) = split_key(key);
+            // Never hand an escaping / metadata path to `git rm` (a key can be
+            // crafted by the webview; `changes_for_keys` only filters, so the
+            // path itself is validated here too).
+            git_ops::validate_pathspec(&path)?;
             // Unversioned / ignored files have nothing to remove.
             if let Some(change) = self.changes_for_keys(std::slice::from_ref(key)).first() {
                 if matches!(change.status, ChangeStatus::Unversioned | ChangeStatus::Ignored) {
@@ -1735,5 +1763,115 @@ mod tests {
             out(&exec, dir.path(), &["log", "-1", "--format=%s"]).await,
             "hooked"
         );
+    }
+
+    /// Multi-repo commit: when the first repository commits and a later one
+    /// fails, the outcome names both and the state is refreshed (the view
+    /// must not show the landed commit as pending).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn partial_multi_repo_commit_reports_the_repositories_that_landed() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let parent = TempDir::new("svc-partial");
+        let repo_a = parent.path().join("alpha");
+        let repo_b = parent.path().join("beta");
+        let exec = test_executor();
+        for dir in [&repo_a, &repo_b] {
+            fs::create_dir_all(dir).unwrap();
+            init_repo(&exec, dir).await;
+            fs::write(dir.join("f.txt"), "one\n").unwrap();
+            commit_all(&exec, dir, "init").await;
+            fs::write(dir.join("f.txt"), "two\n").unwrap();
+        }
+        let hooks = repo_b.join(".git/hooks");
+        fs::create_dir_all(&hooks).unwrap();
+        let hook = hooks.join("pre-commit");
+        fs::write(&hook, "#!/bin/sh\necho 'policy failure' >&2\nexit 1\n").unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let shelf_dir = TempDir::new("svc-partial-shelf");
+        let manager = Arc::new(RepositoryManager::new(exec.clone(), None));
+        manager.open(&repo_a).await.unwrap().unwrap();
+        manager.open(&repo_b).await.unwrap().unwrap();
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let mut service = CommitService::new(
+            exec.clone(),
+            manager,
+            store,
+            shelf_dir.path().to_path_buf(),
+            "test",
+        )
+        .unwrap();
+
+        let root_a = repo_a.to_string_lossy().into_owned();
+        let root_b = repo_b.to_string_lossy().into_owned();
+        // The webview persists the message draft before running the commit.
+        service.save_draft("both").unwrap();
+        let keys = [change_key(&root_a, "f.txt"), change_key(&root_b, "f.txt")];
+        let outcome = service
+            .commit_with_options("both", false, None, &keys, false, false)
+            .await
+            .unwrap();
+
+        assert!(!outcome.ok);
+        assert!(outcome.hook_failed, "{outcome:?}");
+        let error = outcome.error.clone().unwrap_or_default();
+        assert!(error.contains(&root_a), "names the committed repo: {error}");
+        assert!(error.contains("beta"), "names the failing repo: {error}");
+        assert!(error.contains("policy failure"), "keeps git's message: {error}");
+
+        // alpha landed, beta did not.
+        assert_eq!(
+            out(&exec, &repo_a, &["log", "-1", "--format=%s"]).await,
+            "both"
+        );
+        assert_eq!(
+            out(&exec, &repo_b, &["rev-list", "--count", "HEAD"]).await,
+            "1"
+        );
+
+        // The refreshed state no longer lists alpha's committed change.
+        let state = service.build_state().await.unwrap();
+        let still_pending = state
+            .changelists
+            .iter()
+            .flat_map(|list| list.changes.iter())
+            .any(|c| c.root == root_a && c.path == "f.txt");
+        assert!(!still_pending, "the committed repo was refreshed");
+        // The draft is kept for a retry once the failing repo is fixed.
+        assert_eq!(service.draft().unwrap(), "both");
+    }
+
+    /// `remove_from_vcs` rejects keys whose path escapes the repository, names
+    /// the git metadata directory (any case) or looks like a git option.
+    #[tokio::test]
+    async fn remove_from_vcs_rejects_unsafe_keys() {
+        let dir = TempDir::new("svc-rm-unsafe");
+        let shelf_dir = TempDir::new("svc-rm-unsafe-shelf");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+        commit_all(&exec, dir.path(), "init").await;
+        let mut service = service_with_repo(&exec, dir.path(), shelf_dir.path()).await;
+        let root = dir.path().to_string_lossy().into_owned();
+
+        for path in ["../a.txt", ".git/config", ".GIT/config", "/abs.txt", "-rf"] {
+            let err = service
+                .remove_from_vcs(&[change_key(&root, path)])
+                .await
+                .expect_err(path);
+            assert!(matches!(err, CoreError::Invalid(_)), "{path:?} → {err:?}");
+        }
+        assert!(dir.path().join(".git/config").exists());
+
+        // A normal path still works.
+        service
+            .remove_from_vcs(&[change_key(&root, "a.txt")])
+            .await
+            .unwrap();
+        service.refresh().await.unwrap();
+        let state = service.build_state().await.unwrap();
+        assert!(state.unversioned.iter().any(|c| c.path == "a.txt"));
     }
 }
