@@ -16,6 +16,7 @@ use tauri::{AppHandle, Manager};
 use crate::dialog_host::{show_dialog, DialogMethods, DialogStep};
 use crate::errors::{bool_field, invalid, str_field, to_json, unknown_method};
 use crate::events;
+use crate::handlers::app::{typed_params, typed_result};
 use crate::handlers::dialog;
 use crate::handlers::log;
 use crate::rpc::RpcError;
@@ -101,8 +102,10 @@ pub async fn build_state(state: &AppState) -> Result<rebased_types::BranchesStat
 }
 
 async fn emit_state(app: &AppHandle, state: &AppState) -> Result<(), RpcError> {
-    let value = to_json(&build_state(state).await?)?;
+    let snapshot = build_state(state).await?;
+    let value = to_json(&snapshot)?;
     events::emit_event(app, "branches", "state", value);
+    let _ = tauri_specta::Event::emit(&BranchesStateEvent { state: snapshot }, app);
     Ok(())
 }
 
@@ -178,6 +181,7 @@ pub(crate) fn full_ref_name_of(name: &str, kind: BranchRefKind) -> String {
 
 async fn fetch(app: &AppHandle, state: &AppState) -> Result<Value, RpcError> {
     events::emit_event(app, "branches", "fetching", json!({ "fetching": true }));
+    let _ = tauri_specta::Event::emit(&BranchesFetchingEvent { fetching: true }, app);
     let mut failures: Vec<String> = Vec::new();
     for repo in state.repos.repositories() {
         let result = remote::fetch(
@@ -201,6 +205,7 @@ async fn fetch(app: &AppHandle, state: &AppState) -> Result<Value, RpcError> {
         }
     }
     events::emit_event(app, "branches", "fetching", json!({ "fetching": false }));
+    let _ = tauri_specta::Event::emit(&BranchesFetchingEvent { fetching: false }, app);
     let _ = emit_state(app, state).await;
     Ok(json!({ "failures": failures }))
 }
@@ -687,6 +692,197 @@ fn ref_action_args(address: &RefAddress, action: &str, root: &str, params: &Valu
         "path": str_field(params, "path"),
         "arg": str_field(params, "arg"),
     })
+}
+
+// =====================================================================
+// Stage 2A — strongly typed tauri-specta commands & events. `runTop` /
+// `runRef` keep a controlled `serde_json::Value` result because the underlying
+// operation outcome is genuinely polymorphic; every other command returns a
+// `rebased_types` DTO or a small typed result struct.
+// =====================================================================
+
+/// `branches` / `state` — the full Branches model after every change.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type, tauri_specta::Event)]
+#[serde(rename_all = "camelCase")]
+pub struct BranchesStateEvent {
+    pub state: rebased_types::BranchesState,
+}
+
+/// `branches` / `fetching` — whether a fetch is running.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type, tauri_specta::Event)]
+#[serde(rename_all = "camelCase")]
+pub struct BranchesFetchingEvent {
+    pub fetching: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BranchesFetchResult {
+    pub failures: Vec<String>,
+}
+
+/// The finite set of `branches.setSetting` keys (never a raw string).
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum BranchesSettingKey {
+    SearchActions,
+    GroupByDirectory,
+    GroupByRepository,
+    SyncControl,
+    ShowRecent,
+    ShowTags,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BranchesSetSettingParams {
+    pub key: BranchesSettingKey,
+    pub value: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BranchesRunTopParams {
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub name: Option<String>,
+    #[serde(rename = "ref", default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub reference: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BranchesRunRefParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub root: Option<String>,
+    pub name: String,
+    #[serde(rename = "type")]
+    pub ref_type: rebased_types::BranchRefKind,
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub current_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub arg: Option<String>,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn branches_ready(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<rebased_types::BranchesState, crate::rpc::RpcError> {
+    let value = dispatch(&app, state.inner(), "ready", None).await?;
+    typed_result(value, "branches.ready")
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn branches_fetch(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<BranchesFetchResult, crate::rpc::RpcError> {
+    let value = dispatch(&app, state.inner(), "fetch", None).await?;
+    typed_result(value, "branches.fetch")
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn branches_set_setting(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+    params: BranchesSetSettingParams,
+) -> Result<(), crate::rpc::RpcError> {
+    dispatch(
+        &app,
+        state.inner(),
+        "setSetting",
+        Some(typed_params(&params, "branches.setSetting")?),
+    )
+    .await?;
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn branches_toggle_favorite(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+    params: rebased_types::RefAddress,
+) -> Result<(), crate::rpc::RpcError> {
+    dispatch(
+        &app,
+        state.inner(),
+        "toggleFavorite",
+        Some(typed_params(&params, "branches.toggleFavorite")?),
+    )
+    .await?;
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn branches_run_top(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+    params: BranchesRunTopParams,
+) -> Result<serde_json::Value, crate::rpc::RpcError> {
+    dispatch(
+        &app,
+        state.inner(),
+        "runTop",
+        Some(typed_params(&params, "branches.runTop")?),
+    )
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn branches_ref_actions(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+    params: rebased_types::RefAddress,
+) -> Result<Vec<rebased_types::ActionItem>, crate::rpc::RpcError> {
+    let value = dispatch(
+        &app,
+        state.inner(),
+        "refActions",
+        Some(typed_params(&params, "branches.refActions")?),
+    )
+    .await?;
+    typed_result(value, "branches.refActions")
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn branches_run_ref(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+    params: BranchesRunRefParams,
+) -> Result<serde_json::Value, crate::rpc::RpcError> {
+    dispatch(
+        &app,
+        state.inner(),
+        "runRef",
+        Some(typed_params(&params, "branches.runRef")?),
+    )
+    .await
 }
 
 #[cfg(test)]

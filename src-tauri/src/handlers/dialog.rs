@@ -8,11 +8,11 @@ use rebased_types::merge::Side;
 use rebased_core::conflicts::{
     ConflictKind, ConflictRow, ConflictSessionSnapshot, SideStatus,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::AppHandle;
-use tauri::Manager;
+use tauri::{AppHandle, Manager, State};
 
-use crate::dialog_host::{self, DialogMethods, DialogStep};
+use crate::dialog_host::{self, emit_typed_to, DialogMethods, DialogStep};
 use crate::errors::{bool_field, invalid, not_found, str_field, str_list_field, unknown_method};
 use crate::events;
 use crate::handlers::{require_repo, split_change_key};
@@ -213,6 +213,14 @@ pub fn conflicts_methods(app: &AppHandle, session_id: &str) -> DialogMethods {
             let scope = format!("dialog:{dialog_id}");
             let emit_rows = |payload: &Value| {
                 events::emit_to_window(&app, MAIN_WINDOW, &scope, "rows", payload.clone());
+                emit_typed_to(
+                    &app,
+                    MAIN_WINDOW,
+                    &DialogRowsEvent {
+                        dialog_id: dialog_id.clone(),
+                        rows: payload.clone(),
+                    },
+                );
             };
             let paths = |params: &Value| -> Vec<String> {
                 str_list_field(params, "keys")
@@ -429,6 +437,395 @@ pub fn require_keys(params: &Value, context: &str) -> Result<Vec<String>, RpcErr
     Ok(keys)
 }
 
+// ---------------------------------------------------------------- Stage 2 typed commands & events
+
+/// Typed Stage-2 counterpart of the `dialog:<dialogId>` / `rows` event
+/// (Conflicts dialog rows, refreshed after every merge checkpoint). `rows` is
+/// the polymorphic snapshot payload, kept as a controlled `serde_json::Value`
+/// (Plan B).
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, tauri_specta::Event)]
+#[serde(rename_all = "camelCase")]
+pub struct DialogRowsEvent {
+    pub dialog_id: String,
+    pub rows: Value,
+}
+
+async fn call(
+    app: &AppHandle,
+    state: &AppState,
+    dialog_id: &str,
+    method: &str,
+    params: &impl Serialize,
+) -> Result<Value, RpcError> {
+    let value = serde_json::to_value(params)
+        .map_err(|e| RpcError::new("unknown", format!("params serialization failed: {e}")))?;
+    dispatch(app, state, dialog_id, method, Some(value)).await
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DialogConflictsPathsParams {
+    pub keys: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DialogConflictsAcceptParams {
+    pub keys: Vec<String>,
+    pub yours: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DialogStashRootParams {
+    pub root: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DialogStashDropParams {
+    pub root: String,
+    #[serde(rename = "ref")]
+    pub ref_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DialogStashViewParams {
+    pub root: String,
+    pub hash: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DialogUnstashSubmitParams {
+    pub root: String,
+    #[serde(rename = "ref")]
+    pub ref_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub pop: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub reinstate_index: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DialogCreatePatchBrowseFileParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DialogCreatePatchSubmitParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub keys: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub to_clipboard: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub base_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub reverse: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DialogRebaseCommitChangesParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub root: Option<String>,
+    pub hashes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DialogRebaseShowDiffParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub root: Option<String>,
+    pub change: rebased_types::Change,
+    pub hash: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DialogRebaseSubmitParams {
+    pub entries: Vec<rebased_types::RebaseTodoItem>,
+}
+
+/// Generic `dialog:<dialogId>` resolver — Esc / the window's close button.
+#[tauri::command]
+#[specta::specta]
+pub async fn dialog_cancel(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    dialog_id: String,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), &dialog_id, "cancel", &())
+        .await
+        .map(|_| ())
+}
+
+/// Generic `dialog:<dialogId>` close — runs the handler's cleanup, then
+/// cancels the outcome. `params` is a controlled `Value` (Plan B).
+#[tauri::command]
+#[specta::specta]
+pub async fn dialog_close(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    dialog_id: String,
+    params: Option<Value>,
+) -> Result<(), RpcError> {
+    dispatch(&app, state.inner(), &dialog_id, "close", params)
+        .await
+        .map(|_| ())
+}
+
+/// Generic `dialog:<dialogId>` submit. The payload stays a controlled
+/// `serde_json::Value` (Plan B: static vs. interactive dialogs differ).
+#[tauri::command]
+#[specta::specta]
+pub async fn dialog_submit(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    dialog_id: String,
+    payload: Value,
+) -> Result<Value, RpcError> {
+    dispatch(&app, state.inner(), &dialog_id, "submit", Some(payload)).await
+}
+
+/// Typed bridge to the per-dialog method router (custom dialog methods whose
+/// shape is not one of the dedicated commands below).
+#[tauri::command]
+#[specta::specta]
+pub async fn dialog_method(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    dialog_id: String,
+    method: String,
+    params: Option<Value>,
+) -> Result<Value, RpcError> {
+    dispatch(&app, state.inner(), &dialog_id, &method, params).await
+}
+
+// ---- `commit.conflicts` dialog ----
+
+#[tauri::command]
+#[specta::specta]
+pub async fn dialog_conflicts_rows(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    dialog_id: String,
+) -> Result<Value, RpcError> {
+    call(&app, state.inner(), &dialog_id, "rows", &()).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn dialog_conflicts_open(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    dialog_id: String,
+    params: DialogConflictsPathsParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), &dialog_id, "open", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn dialog_conflicts_accept(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    dialog_id: String,
+    params: DialogConflictsAcceptParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), &dialog_id, "accept", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn dialog_conflicts_revert(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    dialog_id: String,
+    params: DialogConflictsPathsParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), &dialog_id, "revert", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn dialog_conflicts_resolve_automatically(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    dialog_id: String,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), &dialog_id, "resolveAutomatically", &())
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn dialog_conflicts_accept_and_finish(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    dialog_id: String,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), &dialog_id, "acceptAndFinish", &())
+        .await
+        .map(|_| ())
+}
+
+// ---- `commit.unstash` / stash dialog ----
+
+#[tauri::command]
+#[specta::specta]
+pub async fn dialog_stash_list(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    dialog_id: String,
+    params: DialogStashRootParams,
+) -> Result<Value, RpcError> {
+    call(&app, state.inner(), &dialog_id, "list", &params).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn dialog_stash_drop(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    dialog_id: String,
+    params: DialogStashDropParams,
+) -> Result<Value, RpcError> {
+    call(&app, state.inner(), &dialog_id, "drop", &params).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn dialog_stash_clear(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    dialog_id: String,
+    params: DialogStashRootParams,
+) -> Result<Value, RpcError> {
+    call(&app, state.inner(), &dialog_id, "clear", &params).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn dialog_stash_view(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    dialog_id: String,
+    params: DialogStashViewParams,
+) -> Result<Value, RpcError> {
+    call(&app, state.inner(), &dialog_id, "view", &params).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn dialog_unstash_submit(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    dialog_id: String,
+    params: DialogUnstashSubmitParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), &dialog_id, "submit", &params)
+        .await
+        .map(|_| ())
+}
+
+// ---- `commit.createPatch` dialog ----
+
+#[tauri::command]
+#[specta::specta]
+pub async fn dialog_create_patch_browse_file(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    dialog_id: String,
+    params: DialogCreatePatchBrowseFileParams,
+) -> Result<Value, RpcError> {
+    call(&app, state.inner(), &dialog_id, "browseFile", &params).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn dialog_create_patch_browse_dir(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    dialog_id: String,
+) -> Result<Value, RpcError> {
+    call(&app, state.inner(), &dialog_id, "browseDir", &()).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn dialog_create_patch_submit(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    dialog_id: String,
+    params: DialogCreatePatchSubmitParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), &dialog_id, "submit", &params)
+        .await
+        .map(|_| ())
+}
+
+// ---- `ops.interactiveRebase` dialog ----
+
+#[tauri::command]
+#[specta::specta]
+pub async fn dialog_rebase_commit_changes(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    dialog_id: String,
+    params: DialogRebaseCommitChangesParams,
+) -> Result<Value, RpcError> {
+    call(&app, state.inner(), &dialog_id, "commitChanges", &params).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn dialog_rebase_show_diff(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    dialog_id: String,
+    params: DialogRebaseShowDiffParams,
+) -> Result<Value, RpcError> {
+    call(&app, state.inner(), &dialog_id, "showDiff", &params).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn dialog_rebase_submit(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    dialog_id: String,
+    params: DialogRebaseSubmitParams,
+) -> Result<Value, RpcError> {
+    call(&app, state.inner(), &dialog_id, "submit", &params).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -614,5 +1011,48 @@ mod tests {
         let state = test_state();
         let host: &DialogHost = &state.dialogs;
         assert_eq!(host.open_count(), 0);
+    }
+}
+
+/// The typed Stage-2 dialog params must serialize to exactly the keys the
+/// per-dialog method handlers read (`keys`, `yours`, `ref`,
+/// `reinstateIndex`, ...).
+#[cfg(test)]
+mod typed_wire_tests {
+    use super::*;
+
+    #[test]
+    fn dialog_params_use_the_frozen_wire_keys() {
+        let accept = serde_json::to_value(&DialogConflictsAcceptParams {
+            keys: vec!["/r\u{0}a.rs".into()],
+            yours: true,
+        })
+        .unwrap();
+        assert_eq!(accept, json!({ "keys": ["/r\u{0}a.rs"], "yours": true }));
+
+        let drop = serde_json::to_value(&DialogStashDropParams {
+            root: "/r".into(),
+            ref_name: "stash@{0}".into(),
+        })
+        .unwrap();
+        assert_eq!(drop, json!({ "root": "/r", "ref": "stash@{0}" }));
+
+        let submit = serde_json::to_value(&DialogUnstashSubmitParams {
+            root: "/r".into(),
+            ref_name: "stash@{0}".into(),
+            branch: None,
+            pop: Some(true),
+            reinstate_index: Some(true),
+        })
+        .unwrap();
+        assert_eq!(
+            submit,
+            json!({
+                "root": "/r",
+                "ref": "stash@{0}",
+                "pop": true,
+                "reinstateIndex": true,
+            })
+        );
     }
 }

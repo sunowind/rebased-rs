@@ -60,7 +60,24 @@ pub fn emit_error_toast(app: &AppHandle, title: &str, message: String) {
             .map(|d| d.as_nanos())
             .unwrap_or(0)
     );
-    emit_event(app, "app", "toast", toast_payload(id, title, message));
+    emit_event(
+        app,
+        "app",
+        "toast",
+        toast_payload(id.clone(), title, message.clone()),
+    );
+    let _ = app.emit(
+        <crate::handlers::app::AppToastEvent as tauri_specta::Event>::NAME,
+        &crate::handlers::app::AppToastEvent {
+            toast: rebased_types::Toast {
+                id,
+                level: rebased_types::ToastLevel::Error,
+                title: title.to_string(),
+                message: Some(message),
+                duration_ms: None,
+            },
+        },
+    );
 }
 
 #[cfg(test)]

@@ -26,6 +26,7 @@ use crate::errors::{
     bool_field, invalid, str_field, str_list_field, to_json, unknown_method,
 };
 use crate::events;
+use crate::handlers::app::{typed_params, typed_result};
 use crate::handlers::dialog;
 use crate::handlers::{require_open_repo, require_repo};
 use crate::rpc::RpcError;
@@ -277,6 +278,10 @@ pub async fn after_dialog_operation(app: &AppHandle, state: &AppState, root: &st
         if let Ok(value) = serde_json::to_value(&branches) {
             events::emit_event(app, "branches", "state", value);
         }
+        let _ = tauri_specta::Event::emit(
+            &crate::handlers::branches::BranchesStateEvent { state: branches },
+            app,
+        );
     }
     let _ = crate::handlers::commit::broadcast_state(app, state).await;
 }
@@ -458,11 +463,32 @@ fn require_outcome_ok(outcome: &OperationOutcome) -> Result<(), RpcError> {
     }
 }
 
+/// Emits an error toast on both the legacy `rpc:evt` channel and the typed
+/// `tauri_specta::Event` channel so old and new listeners stay in sync during
+/// the Stage 2 transition.
+fn emit_error_toast_both(app: &AppHandle, title: &str, message: String) {
+    events::emit_error_toast(app, title, message.clone());
+    let toast = rebased_types::Toast {
+        id: format!(
+            "toast-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ),
+        level: rebased_types::ToastLevel::Error,
+        title: title.to_string(),
+        message: Some(message),
+        duration_ms: None,
+    };
+    let _ = tauri_specta::Event::emit(&crate::handlers::app::AppToastEvent { toast }, app);
+}
+
 /// Surfaces a failed operation of a dialog without an inline error strip
 /// (`ops.reset` / `ops.update`) as a toast.
 fn toast_outcome_error(app: &AppHandle, title: &str, outcome: &OperationOutcome) {
     if matches!(outcome, OperationOutcome::Error { .. }) {
-        events::emit_error_toast(app, title, outcome_error_message(outcome));
+        emit_error_toast_both(app, title, outcome_error_message(outcome));
     }
 }
 
@@ -825,7 +851,7 @@ pub async fn open_update_project_dialog(
                     dialog::open_conflicts_if_any(&app, &state, &result.root).await?;
                     match &result.result.outcome {
                         update::UpdateOutcome::Skipped { reason } => {
-                            events::emit_error_toast(&app, "Update Project", reason.clone());
+                            emit_error_toast_both(&app, "Update Project", reason.clone());
                         }
                         update::UpdateOutcome::Operation(outcome) => {
                             toast_outcome_error(&app, "Update Project", outcome);
@@ -1591,6 +1617,167 @@ pub async fn open_rebase_dialog(
         }
     });
     dialog_host::show_dialog(app, &state.dialogs, "ops.rebase", props, Some(methods)).await
+}
+
+// =====================================================================
+// Stage 2A — strongly typed tauri-specta commands. `rebase` / `worktrees`
+// keep a controlled `serde_json::Value` result because the underlying
+// `OperationOutcome` is a tagged union whose shape varies by operation.
+// =====================================================================
+
+/// The finite set of `ops.worktrees` sub-operations (never a raw string).
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum OpsWorktreesAction {
+    List,
+    Create,
+    Remove,
+    Prune,
+    Lock,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsWorktreesParams {
+    pub op: OpsWorktreesAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub reference: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub force: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub lock: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsRebaseParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub upstream: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub onto: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub options: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub rebase_root: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub update_refs: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub rebase_merges: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub interactive: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub autosquash: Option<bool>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsCloneParams {
+    pub url: String,
+    pub dir: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub depth: Option<u32>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsInitParams {
+    pub dir: String,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn ops_rebase(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+    params: OpsRebaseParams,
+) -> Result<serde_json::Value, crate::rpc::RpcError> {
+    dispatch(
+        &app,
+        state.inner(),
+        "rebase",
+        Some(typed_params(&params, "ops.rebase")?),
+    )
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn ops_worktrees(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+    params: OpsWorktreesParams,
+) -> Result<serde_json::Value, crate::rpc::RpcError> {
+    dispatch(
+        &app,
+        state.inner(),
+        "worktrees",
+        Some(typed_params(&params, "ops.worktrees")?),
+    )
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn ops_clone(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+    params: OpsCloneParams,
+) -> Result<rebased_types::RepoSummary, crate::rpc::RpcError> {
+    let value = dispatch(
+        &app,
+        state.inner(),
+        "clone",
+        Some(typed_params(&params, "ops.clone")?),
+    )
+    .await?;
+    typed_result(value, "ops.clone")
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn ops_init(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+    params: OpsInitParams,
+) -> Result<rebased_types::RepoSummary, crate::rpc::RpcError> {
+    let value = dispatch(
+        &app,
+        state.inner(),
+        "init",
+        Some(typed_params(&params, "ops.init")?),
+    )
+    .await?;
+    typed_result(value, "ops.init")
 }
 
 #[cfg(test)]

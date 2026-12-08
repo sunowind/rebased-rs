@@ -2,6 +2,7 @@
 
 import { invoke as __TAURI_INVOKE } from "@tauri-apps/api/core";
 import type { InvokeOptions } from "@tauri-apps/api/core";
+import * as __TAURI_EVENT from "@tauri-apps/api/event";
 
 /** Commands */
 export const commands = {
@@ -12,6 +13,179 @@ export const commands = {
 	 *  frontend signature by tauri's `specta` feature.
 	 */
 	rpc: (scope: string, method: string, params: Value | null, options?: InvokeOptions) => __TAURI_INVOKE<Value>("rpc", { scope, method, params }, options),
+	appGetState: (options?: InvokeOptions) => __TAURI_INVOKE<AppState>("app_get_state", undefined, options),
+	appOpenRepo: (params: AppOpenRepoParams, options?: InvokeOptions) => __TAURI_INVOKE<RepoSummary>("app_open_repo", { params }, options),
+	appCloseRepo: (params: AppCloseRepoParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("app_close_repo", { params }, options),
+	appSetActiveRepo: (params: AppSetActiveRepoParams, options?: InvokeOptions) => __TAURI_INVOKE<AppSetActiveRepoResult>("app_set_active_repo", { params }, options),
+	appPickAndOpenRepo: (options?: InvokeOptions) => __TAURI_INVOKE<RepoSummary | null>("app_pick_and_open_repo", undefined, options),
+	appGetConsoleHistory: (options?: InvokeOptions) => __TAURI_INVOKE<ConsoleLineEvent[]>("app_get_console_history", undefined, options),
+	appClearConsole: (options?: InvokeOptions) => __TAURI_INVOKE<null>("app_clear_console", undefined, options),
+	appUpdateSettings: (params: AppSettingsPatch, options?: InvokeOptions) => __TAURI_INVOKE<AppSettings>("app_update_settings", { params }, options),
+	appOpenInEditor: (params: AppOpenTargetParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("app_open_in_editor", { params }, options),
+	appRevealInFinder: (params: AppOpenTargetParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("app_reveal_in_finder", { params }, options),
+	appOpenInTerminal: (params: AppOpenTargetParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("app_open_in_terminal", { params }, options),
+	appOpenRemoteInBrowser: (params: AppOpenRemoteParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("app_open_remote_in_browser", { params }, options),
+	repoListFiles: (params: RepoListFilesParams, options?: InvokeOptions) => __TAURI_INVOKE<RepoListFilesResult>("repo_list_files", { params }, options),
+	repoReadFile: (params: RepoReadFileParams, options?: InvokeOptions) => __TAURI_INVOKE<RepoReadFileResult>("repo_read_file", { params }, options),
+	repoReadFileBytes: (params: RepoReadFileParams, options?: InvokeOptions) => __TAURI_INVOKE<RepoReadFileBytesResult>("repo_read_file_bytes", { params }, options),
+	repoWriteFile: (params: RepoWriteFileParams, options?: InvokeOptions) => __TAURI_INVOKE<RepoWriteFileResult>("repo_write_file", { params }, options),
+	diffGetDiff: (params: DiffGetDiffParams, options?: InvokeOptions) => __TAURI_INVOKE<FileDiffResult>("diff_get_diff", { params }, options),
+	blameBlameFile: (params: BlameFileParams, options?: InvokeOptions) => __TAURI_INVOKE<BlameLine[]>("blame_blame_file", { params }, options),
+	blameFileContent: (params: BlameFileParams, options?: InvokeOptions) => __TAURI_INVOKE<string>("blame_file_content", { params }, options),
+	branchesReady: (options?: InvokeOptions) => __TAURI_INVOKE<BranchesState>("branches_ready", undefined, options),
+	branchesFetch: (options?: InvokeOptions) => __TAURI_INVOKE<BranchesFetchResult>("branches_fetch", undefined, options),
+	branchesSetSetting: (params: BranchesSetSettingParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("branches_set_setting", { params }, options),
+	branchesToggleFavorite: (params: RefAddress, options?: InvokeOptions) => __TAURI_INVOKE<null>("branches_toggle_favorite", { params }, options),
+	branchesRunTop: (params: BranchesRunTopParams, options?: InvokeOptions) => __TAURI_INVOKE<Value>("branches_run_top", { params }, options),
+	branchesRefActions: (params: RefAddress, options?: InvokeOptions) => __TAURI_INVOKE<ActionItem[]>("branches_ref_actions", { params }, options),
+	branchesRunRef: (params: BranchesRunRefParams, options?: InvokeOptions) => __TAURI_INVOKE<Value>("branches_run_ref", { params }, options),
+	opsRebase: (params: OpsRebaseParams, options?: InvokeOptions) => __TAURI_INVOKE<Value>("ops_rebase", { params }, options),
+	opsWorktrees: (params: OpsWorktreesParams, options?: InvokeOptions) => __TAURI_INVOKE<Value>("ops_worktrees", { params }, options),
+	opsClone: (params: OpsCloneParams, options?: InvokeOptions) => __TAURI_INVOKE<RepoSummary>("ops_clone", { params }, options),
+	opsInit: (params: OpsInitParams, options?: InvokeOptions) => __TAURI_INVOKE<RepoSummary>("ops_init", { params }, options),
+	commitReady: (options?: InvokeOptions) => __TAURI_INVOKE<CommitReadyResult>("commit_ready", undefined, options),
+	commitRefresh: (options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_refresh", undefined, options),
+	commitSetIncluded: (params: CommitSetIncludedParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_set_included", { params }, options),
+	commitSetIncludedExactly: (params: CommitKeysParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_set_included_exactly", { params }, options),
+	commitSetSettings: (patch: CommitSettingsPatch, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_set_settings", { patch }, options),
+	commitCommit: (params: CommitParams, options?: InvokeOptions) => __TAURI_INVOKE<CommitResult>("commit_commit", { params }, options),
+	commitAmendMessage: (params: CommitAmendMessageParams, options?: InvokeOptions) => __TAURI_INVOKE<string>("commit_amend_message", { params }, options),
+	commitAmendCandidates: (options?: InvokeOptions) => __TAURI_INVOKE<CommitAmendCandidate[]>("commit_amend_candidates", undefined, options),
+	commitSaveDraft: (params: CommitDraftParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_save_draft", { params }, options),
+	commitDefaultAuthor: (options?: InvokeOptions) => __TAURI_INVOKE<string>("commit_default_author", undefined, options),
+	commitIdentity: (options?: InvokeOptions) => __TAURI_INVOKE<CommitIdentity>("commit_identity", undefined, options),
+	commitSetOptions: (patch: CommitOptionsPatch, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_set_options", { patch }, options),
+	commitRollback: (params: CommitKeysParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_rollback", { params }, options),
+	commitAddToVcs: (params: CommitKeysParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_add_to_vcs", { params }, options),
+	commitRemoveFromVcs: (params: CommitKeysParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_remove_from_vcs", { params }, options),
+	commitIgnore: (params: CommitKeysParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_ignore", { params }, options),
+	commitDeleteFiles: (params: CommitKeysParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_delete_files", { params }, options),
+	commitNewChangelist: (params: CommitKeysParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_new_changelist", { params }, options),
+	commitEditChangelist: (params: CommitIdParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_edit_changelist", { params }, options),
+	commitRemoveChangelist: (params: CommitIdParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_remove_changelist", { params }, options),
+	commitSetActiveChangelist: (params: CommitIdParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_set_active_changelist", { params }, options),
+	commitMoveToChangelist: (params: CommitMoveToChangelistParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_move_to_changelist", { params }, options),
+	commitShelve: (params: CommitKeysParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_shelve", { params }, options),
+	commitShelveSilently: (params: CommitKeysParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_shelve_silently", { params }, options),
+	commitUnshelve: (params: CommitIdParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_unshelve", { params }, options),
+	commitUnshelveSilently: (params: CommitUnshelveSilentlyParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_unshelve_silently", { params }, options),
+	commitDeleteShelves: (params: CommitIdsParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_delete_shelves", { params }, options),
+	commitDeleteShelfFiles: (params: CommitDeleteShelfFilesParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_delete_shelf_files", { params }, options),
+	commitRestoreShelves: (params: CommitIdsParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_restore_shelves", { params }, options),
+	commitCleanShelves: (options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_clean_shelves", undefined, options),
+	commitRenameShelf: (params: CommitRenameShelfParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_rename_shelf", { params }, options),
+	commitCreatePatch: (params: CommitKeysParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_create_patch", { params }, options),
+	commitCopyPatch: (params: CommitKeysParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_copy_patch", { params }, options),
+	commitImportPatches: (options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_import_patches", undefined, options),
+	commitShelfDiff: (params: CommitShelfDiffParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_shelf_diff", { params }, options),
+	commitShelfCompareWithLocal: (params: CommitShelfDiffParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_shelf_compare_with_local", { params }, options),
+	commitShelfCreatePatch: (params: CommitShelfPatchParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_shelf_create_patch", { params }, options),
+	commitShelfCopyPatch: (params: CommitShelfPatchParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_shelf_copy_patch", { params }, options),
+	commitStashChanges: (options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_stash_changes", undefined, options),
+	commitStashFiles: (params: CommitStashRefParams, options?: InvokeOptions) => __TAURI_INVOKE<CommitStashFile[]>("commit_stash_files", { params }, options),
+	commitStashApply: (params: CommitStashApplyParams, options?: InvokeOptions) => __TAURI_INVOKE<CommitStashApplyResult>("commit_stash_apply", { params }, options),
+	commitUnstashAs: (params: CommitStashRefParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_unstash_as", { params }, options),
+	commitStashDrop: (params: CommitStashRefParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_stash_drop", { params }, options),
+	commitStashClear: (params: CommitRootParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_stash_clear", { params }, options),
+	commitStashDiff: (params: CommitStashDiffParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_stash_diff", { params }, options),
+	commitShowDiff: (params: CommitShowDiffParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_show_diff", { params }, options),
+	commitPreviewDiff: (params: CommitShowDiffParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_preview_diff", { params }, options),
+	commitOpenSource: (params: CommitKeysParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_open_source", { params }, options),
+	commitCopyPath: (params: CommitCopyPathParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_copy_path", { params }, options),
+	commitResolveConflicts: (params: CommitRootParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_resolve_conflicts", { params }, options),
+	commitMergeConflict: (params: CommitKeyParams, options?: InvokeOptions) => __TAURI_INVOKE<CommitMergeConflictResult>("commit_merge_conflict", { params }, options),
+	commitAcceptYours: (params: CommitKeysParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_accept_yours", { params }, options),
+	commitAcceptTheirs: (params: CommitKeysParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_accept_theirs", { params }, options),
+	commitRevertResolved: (params: CommitKeysParams, options?: InvokeOptions) => __TAURI_INVOKE<CommitRevertResolvedResult>("commit_revert_resolved", { params }, options),
+	/**
+	 *  `commit.operation` returns the engine's `outcome_json`, whose shape varies
+	 *  by operation; it stays a controlled `serde_json::Value` (Plan B).
+	 */
+	commitOperation: (params: CommitOperationParams, options?: InvokeOptions) => __TAURI_INVOKE<Value>("commit_operation", { params }, options),
+	logOpenTab: (params: LogOpenTabParams, options?: InvokeOptions) => __TAURI_INVOKE<LogInit>("log_open_tab", { params }, options),
+	logCloseTab: (params: LogCloseTabParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("log_close_tab", { params }, options),
+	logOpenDiff: (tabId: string, params: LogOpenDiffParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("log_open_diff", { tabId, params }, options),
+	logOpenBlame: (tabId: string, params: LogOpenBlameParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("log_open_blame", { tabId, params }, options),
+	logPickPaths: (tabId: string, params: LogPickPathsParams, options?: InvokeOptions) => __TAURI_INVOKE<string[] | null>("log_pick_paths", { tabId, params }, options),
+	logSelectRow: (tabId: string, params: LogSelectRowParams, options?: InvokeOptions) => __TAURI_INVOKE<LogSelectRowResult>("log_select_row", { tabId, params }, options),
+	logAction: (tabId: string, params: LogActionParams, options?: InvokeOptions) => __TAURI_INVOKE<Value>("log_action", { tabId, params }, options),
+	/**
+	 *  No native multi-select branch / date / text prompt: the frozen contract
+	 *  maps these to a cancelled `null` (docs/CONTRACTS.md §7).
+	 */
+	logPickBranches: (tabId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("log_pick_branches", { tabId }, options),
+	logPickDate: (tabId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("log_pick_date", { tabId }, options),
+	logInput: (tabId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("log_input", { tabId }, options),
+	logTabCall: (tabId: string, params: LogTabCallParams, options?: InvokeOptions) => __TAURI_INVOKE<Value>("log_tab_call", { tabId, params }, options),
+	mergeGetInit: (winId: string, options?: InvokeOptions) => __TAURI_INVOKE<MergeInit>("merge_get_init", { winId }, options),
+	mergeProgress: (winId: string, finish: MergeFinish, options?: InvokeOptions) => __TAURI_INVOKE<null>("merge_progress", { winId, finish }, options),
+	mergeFlushAndClose: (winId: string, finish: MergeFinish, options?: InvokeOptions) => __TAURI_INVOKE<null>("merge_flush_and_close", { winId, finish }, options),
+	mergeSaveSettings: (winId: string, params: MergeSaveSettingsParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("merge_save_settings", { winId, params }, options),
+	mergeCompare: (winId: string, params: MergeCompareParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("merge_compare", { winId, params }, options),
+	/**
+	 *  Clipboard comparison has no window in the frozen UI; the command keeps
+	 *  reporting the `unsupported` error instead of pretending to work.
+	 */
+	mergeCompareClipboard: (winId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("merge_compare_clipboard", { winId }, options),
+	/**  Generic `dialog:<dialogId>` resolver — Esc / the window's close button. */
+	dialogCancel: (dialogId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("dialog_cancel", { dialogId }, options),
+	/**
+	 *  Generic `dialog:<dialogId>` close — runs the handler's cleanup, then
+	 *  cancels the outcome. `params` is a controlled `Value` (Plan B).
+	 */
+	dialogClose: (dialogId: string, params: Value | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("dialog_close", { dialogId, params }, options),
+	/**
+	 *  Generic `dialog:<dialogId>` submit. The payload stays a controlled
+	 *  `serde_json::Value` (Plan B: static vs. interactive dialogs differ).
+	 */
+	dialogSubmit: (dialogId: string, payload: Value, options?: InvokeOptions) => __TAURI_INVOKE<Value>("dialog_submit", { dialogId, payload }, options),
+	/**
+	 *  Typed bridge to the per-dialog method router (custom dialog methods whose
+	 *  shape is not one of the dedicated commands below).
+	 */
+	dialogMethod: (dialogId: string, method: string, params: Value | null, options?: InvokeOptions) => __TAURI_INVOKE<Value>("dialog_method", { dialogId, method, params }, options),
+	dialogConflictsRows: (dialogId: string, options?: InvokeOptions) => __TAURI_INVOKE<Value>("dialog_conflicts_rows", { dialogId }, options),
+	dialogConflictsOpen: (dialogId: string, params: DialogConflictsPathsParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("dialog_conflicts_open", { dialogId, params }, options),
+	dialogConflictsAccept: (dialogId: string, params: DialogConflictsAcceptParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("dialog_conflicts_accept", { dialogId, params }, options),
+	dialogConflictsRevert: (dialogId: string, params: DialogConflictsPathsParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("dialog_conflicts_revert", { dialogId, params }, options),
+	dialogConflictsResolveAutomatically: (dialogId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("dialog_conflicts_resolve_automatically", { dialogId }, options),
+	dialogConflictsAcceptAndFinish: (dialogId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("dialog_conflicts_accept_and_finish", { dialogId }, options),
+	dialogStashList: (dialogId: string, params: DialogStashRootParams, options?: InvokeOptions) => __TAURI_INVOKE<Value>("dialog_stash_list", { dialogId, params }, options),
+	dialogStashDrop: (dialogId: string, params: DialogStashDropParams, options?: InvokeOptions) => __TAURI_INVOKE<Value>("dialog_stash_drop", { dialogId, params }, options),
+	dialogStashClear: (dialogId: string, params: DialogStashRootParams, options?: InvokeOptions) => __TAURI_INVOKE<Value>("dialog_stash_clear", { dialogId, params }, options),
+	dialogStashView: (dialogId: string, params: DialogStashViewParams, options?: InvokeOptions) => __TAURI_INVOKE<Value>("dialog_stash_view", { dialogId, params }, options),
+	dialogUnstashSubmit: (dialogId: string, params: DialogUnstashSubmitParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("dialog_unstash_submit", { dialogId, params }, options),
+	dialogCreatePatchBrowseFile: (dialogId: string, params: DialogCreatePatchBrowseFileParams, options?: InvokeOptions) => __TAURI_INVOKE<Value>("dialog_create_patch_browse_file", { dialogId, params }, options),
+	dialogCreatePatchBrowseDir: (dialogId: string, options?: InvokeOptions) => __TAURI_INVOKE<Value>("dialog_create_patch_browse_dir", { dialogId }, options),
+	dialogCreatePatchSubmit: (dialogId: string, params: DialogCreatePatchSubmitParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("dialog_create_patch_submit", { dialogId, params }, options),
+	dialogRebaseCommitChanges: (dialogId: string, params: DialogRebaseCommitChangesParams, options?: InvokeOptions) => __TAURI_INVOKE<Value>("dialog_rebase_commit_changes", { dialogId, params }, options),
+	dialogRebaseShowDiff: (dialogId: string, params: DialogRebaseShowDiffParams, options?: InvokeOptions) => __TAURI_INVOKE<Value>("dialog_rebase_show_diff", { dialogId, params }, options),
+	dialogRebaseSubmit: (dialogId: string, params: DialogRebaseSubmitParams, options?: InvokeOptions) => __TAURI_INVOKE<Value>("dialog_rebase_submit", { dialogId, params }, options),
+};
+
+/** Events */
+export const events = {
+	appActiveRepoEvent: makeEvent<AppActiveRepoEvent, AppActiveRepoEvent>("app-active-repo-event"),
+	appConsoleEvent: makeEvent<AppConsoleEvent, AppConsoleEvent>("app-console-event"),
+	appDialogCloseEvent: makeEvent<AppDialogCloseEvent, AppDialogCloseEvent>("app-dialog-close-event"),
+	appDialogOpenEvent: makeEvent<AppDialogOpenEvent, AppDialogOpenEvent>("app-dialog-open-event"),
+	appMenuEvent: makeEvent<AppMenuEvent, AppMenuEvent>("app-menu-event"),
+	appReposEvent: makeEvent<AppReposEvent, AppReposEvent>("app-repos-event"),
+	appShortcutEvent: makeEvent<AppShortcutEvent, AppShortcutEvent>("app-shortcut-event"),
+	appThemeEvent: makeEvent<AppThemeEvent, AppThemeEvent>("app-theme-event"),
+	appToastEvent: makeEvent<AppToastEvent, AppToastEvent>("app-toast-event"),
+	branchesFetchingEvent: makeEvent<BranchesFetchingEvent, BranchesFetchingEvent>("branches-fetching-event"),
+	branchesStateEvent: makeEvent<BranchesStateEvent, BranchesStateEvent>("branches-state-event"),
+	commitStateEvent: makeEvent<CommitStateEvent, CommitStateEvent>("commit-state-event"),
+	dialogRowsEvent: makeEvent<DialogRowsEvent, DialogRowsEvent>("dialog-rows-event"),
+	logFiltersResetEvent: makeEvent<LogFiltersResetEvent, LogFiltersResetEvent>("log-filters-reset-event"),
+	logLoadingEvent: makeEvent<LogLoadingEvent, LogLoadingEvent>("log-loading-event"),
+	logOptionsChangedEvent: makeEvent<LogOptionsChangedEvent, LogOptionsChangedEvent>("log-options-changed-event"),
+	logRefreshEvent: makeEvent<LogRefreshEvent, LogRefreshEvent>("log-refresh-event"),
+	logSelectCommitEvent: makeEvent<LogSelectCommitEvent, LogSelectCommitEvent>("log-select-commit-event"),
+	logSettingsEvent: makeEvent<LogSettingsEvent, LogSettingsEvent>("log-settings-event"),
+	logSignatureEvent: makeEvent<LogSignatureEvent, LogSignatureEvent>("log-signature-event"),
+	mergeCloseRequestedEvent: makeEvent<MergeCloseRequestedEvent, MergeCloseRequestedEvent>("merge-close-requested-event"),
 };
 
 /* Types */
@@ -25,6 +199,75 @@ export type ActionItem = {
 	/**  Identifier the host runs: a command id, or a ref action id for submenus. */
 	action?: string | null,
 	separator?: boolean | null,
+};
+
+/**  `app` / `activeRepo` — the active repository root (or `null`). */
+export type AppActiveRepoEvent = {
+	root: string | null,
+};
+
+export type AppCloseRepoParams = {
+	root: string,
+};
+
+/**  `app` / `console` — one line of the git console. */
+export type AppConsoleEvent = {
+	line: ConsoleLineEvent,
+};
+
+/**  Typed Stage-2 counterpart of the `app` / `dialog:close` event. */
+export type AppDialogCloseEvent = {
+	dialogId: string,
+};
+
+/**
+ *  Typed Stage-2 counterpart of the `app` / `dialog:open` event. The generic
+ *  `props` stays a `serde_json::Value` (Plan B: dialog props are polymorphic).
+ */
+export type AppDialogOpenEvent = {
+	dialogId: string,
+	kind: string,
+	props: Value,
+};
+
+/**
+ *  Typed Stage-2 counterpart of the `menu:*` events forwarded by
+ *  [`emit_menu`] (`menu:openSettings`, `menu:openCommandPalette`,
+ *  `menu:toggleConsole`, `menu:closeTab`).
+ */
+export type AppMenuEvent = {
+	name: string,
+};
+
+export type AppOpenRemoteParams = {
+	root?: string | null,
+	remote?: string | null,
+	hash?: string | null,
+	path?: string | null,
+	line?: number | null,
+};
+
+export type AppOpenRepoParams = {
+	path: string,
+};
+
+export type AppOpenTargetParams = {
+	root?: string | null,
+	path?: string | null,
+	line?: number | null,
+};
+
+/**  `app` / `repos` — full list of open repositories. */
+export type AppReposEvent = {
+	repos: RepoSummary[],
+};
+
+export type AppSetActiveRepoParams = {
+	root: string,
+};
+
+export type AppSetActiveRepoResult = {
+	root: string,
 };
 
 /**  Application settings (see docs/CONTRACTS.md §4; known keys frozen in v1). */
@@ -43,6 +286,33 @@ export type AppSettings = {
 	customTerminalCommand?: string | null,
 };
 
+/**
+ *  Explicit `Partial<AppSettings>` patch — every field is optional, absent
+ *  keys keep their persisted value, while explicit `null` on nullable string
+ *  fields clears the persisted override (never a raw `serde_json::Value`).
+ */
+export type AppSettingsPatch = {
+	gitPath?: string | null,
+	themeMode?: ThemeMode | null,
+	consoleLineLimit?: number | null,
+	externalEditor?: ExternalEditor | null,
+	customEditorCommand?: string | null,
+	externalTerminal?: ExternalTerminal | null,
+	customTerminalCommand?: string | null,
+};
+
+/**
+ *  Typed Stage-2 counterpart of the shell shortcut re-dispatched by
+ *  [`forward_shortcut`]. Mirrors the exact `KeyboardEvent` fields of the
+ *  injected script: `key`, `metaKey`, `shiftKey`, `ctrlKey`.
+ */
+export type AppShortcutEvent = {
+	key: string,
+	meta: boolean,
+	shift: boolean,
+	ctrl: boolean,
+};
+
 /**  Full application state, result of `app.getState`. */
 export type AppState = {
 	repos: RepoSummary[],
@@ -50,6 +320,23 @@ export type AppState = {
 	activeRepo: RepoSummary | null,
 	theme: ThemeData,
 	settings: AppSettings,
+};
+
+/**  `app` / `theme` — effective IDE-like theme. */
+export type AppThemeEvent = {
+	theme: ThemeData,
+};
+
+/**  `app` / `toast` — a transient toast notification. */
+export type AppToastEvent = {
+	toast: Toast,
+};
+
+export type BlameFileParams = {
+	repoRoot: string,
+	path: string,
+	revision?: string | null,
+	opts?: BlameOptionsPatch | null,
 };
 
 /**  One line of a blame (`blame.*` method table, docs/CONTRACTS.md §7). */
@@ -64,6 +351,12 @@ export type BlameLine = {
 	summary: string,
 	/**  Repository-relative path in the blamed commit (forward slashes). */
 	filename: string,
+};
+
+export type BlameOptionsPatch = {
+	ignoreWhitespace?: boolean,
+	detectMovementsWithinFile?: boolean,
+	detectMovementsAcrossFiles?: boolean,
 };
 
 /**  One ref (branch / remote branch / tag) of the Branches popup. */
@@ -84,6 +377,15 @@ export type BranchRef = {
 /**  Kind of a ref shown in the Branches popup. */
 export type BranchRefKind = "local" | "remote" | "tag";
 
+export type BranchesFetchResult = {
+	failures: string[],
+};
+
+/**  `branches` / `fetching` — whether a fetch is running. */
+export type BranchesFetchingEvent = {
+	fetching: boolean,
+};
+
 /**  One repository of the Branches tab. */
 export type BranchesRepo = {
 	root: string,
@@ -95,6 +397,33 @@ export type BranchesRepo = {
 	recent: string[],
 	refs: BranchRef[],
 };
+
+export type BranchesRunRefParams = {
+	root?: string | null,
+	name: string,
+	type: BranchRefKind,
+	action: string,
+	currentBranch?: string | null,
+	path?: string | null,
+	arg?: string | null,
+};
+
+export type BranchesRunTopParams = {
+	action: string,
+	root?: string | null,
+	branch?: string | null,
+	name?: string | null,
+	ref?: string | null,
+	path?: string | null,
+};
+
+export type BranchesSetSettingParams = {
+	key: BranchesSettingKey,
+	value: boolean,
+};
+
+/**  The finite set of `branches.setSetting` keys (never a raw string). */
+export type BranchesSettingKey = "searchActions" | "groupByDirectory" | "groupByRepository" | "syncControl" | "showRecent" | "showTags";
 
 /**  Settings of the Branches tab. */
 export type BranchesSettings = {
@@ -121,6 +450,11 @@ export type BranchesState = {
 	top: ActionItem[],
 	settings: BranchesSettings,
 	fetching: boolean,
+};
+
+/**  `branches` / `state` — the full Branches model after every change. */
+export type BranchesStateEvent = {
+	state: BranchesState,
 };
 
 /**  A local change (modified / added / deleted / renamed / unversioned / ignored file). */
@@ -202,6 +536,30 @@ export type Commit = {
 	root: string,
 };
 
+export type CommitAmendCandidate = {
+	hash: string,
+	subject: string,
+	author: string,
+	/**  Unix seconds (a JSON number). */
+	date: number | null,
+	root: string,
+};
+
+export type CommitAmendMessageParams = {
+	root?: string | null,
+	hash?: string | null,
+};
+
+export type CommitCopyPathParams = {
+	keys: string[],
+	kind?: string | null,
+};
+
+export type CommitDeleteShelfFilesParams = {
+	id: string,
+	paths: string[],
+};
+
 /**  A commit with its full message body and GPG signature info. */
 export type CommitDetails = {
 	hash: string,
@@ -225,6 +583,14 @@ export type CommitDetails = {
 	signer?: string | null,
 };
 
+export type CommitDraftParams = {
+	message?: string | null,
+};
+
+export type CommitIdParams = {
+	id: string,
+};
+
 /**
  *  Git identity / signing configuration in effect for the Commit tool window
  *  (the values of `user.name`, `user.email`, `commit.gpgsign`,
@@ -243,6 +609,39 @@ export type CommitIdentity = {
 	gpgFormat?: string | null,
 };
 
+export type CommitIdsParams = {
+	ids: string[],
+};
+
+export type CommitKeyParams = {
+	key: string,
+};
+
+export type CommitKeysParams = {
+	keys: string[],
+};
+
+export type CommitMergeConflictResult = {
+	sessionId: string,
+};
+
+export type CommitMoveToChangelistParams = {
+	keys: string[],
+	listId?: string | null,
+};
+
+export type CommitOperationParams = {
+	action: string,
+	root?: string | null,
+};
+
+/**  `Partial<CommitOptionsState>`. */
+export type CommitOptionsPatch = {
+	author?: string | null,
+	signOff?: boolean | null,
+	extraMoveCommit?: boolean | null,
+};
+
 /**  Commit message author / sign-off options. */
 export type CommitOptionsState = {
 	/**  `--author` override, empty = configured identity. */
@@ -251,6 +650,25 @@ export type CommitOptionsState = {
 	signOff: boolean,
 	/**  "Create extra commit with file movements". */
 	extraMoveCommit: boolean,
+};
+
+export type CommitParams = {
+	message?: string | null,
+	amend?: boolean | null,
+	amendHash?: string | null,
+	keys: string[],
+	push?: boolean | null,
+	noVerify?: boolean | null,
+};
+
+export type CommitReadyResult = {
+	state: CommitViewState,
+	draft: string,
+};
+
+export type CommitRenameShelfParams = {
+	id: string,
+	name?: string | null,
 };
 
 /**  One repository of the Commit tool window. */
@@ -263,6 +681,96 @@ export type CommitRepoInfo = {
 	rebaseHeadName?: string | null,
 	/**  Short hash (or branch) being rebased onto / merged / cherry-picked. */
 	operationTarget?: string | null,
+};
+
+export type CommitResult = {
+	ok: boolean,
+	error?: string | null,
+	hookFailed: boolean,
+};
+
+export type CommitRevertResolvedResult = {
+	reverted: number,
+};
+
+export type CommitRootParams = {
+	root?: string | null,
+};
+
+export type CommitSetIncludedParams = {
+	keys: string[],
+	value: boolean,
+};
+
+/**  `Partial<CommitViewSettings>` — every field is optional (Plan B patch). */
+export type CommitSettingsPatch = {
+	groupByDirectory?: boolean | null,
+	groupByRepository?: boolean | null,
+	showIgnored?: boolean | null,
+	showDiffPreview?: boolean | null,
+	showRecycledShelves?: boolean | null,
+	doubleClick?: string | null,
+};
+
+export type CommitShelfDiffParams = {
+	id: string,
+	path: string,
+};
+
+export type CommitShelfPatchParams = {
+	id: string,
+	paths?: string[] | null,
+};
+
+export type CommitShowDiffParams = {
+	keys?: string[] | null,
+	key?: string | null,
+};
+
+export type CommitStashApplyParams = {
+	root: string,
+	ref: string,
+	pop?: boolean | null,
+	reinstateIndex?: boolean | null,
+};
+
+export type CommitStashApplyResult = {
+	ok: boolean,
+	conflicts: boolean,
+	error?: string | null,
+};
+
+export type CommitStashDiffParams = {
+	file: CommitStashFile,
+	withLocal?: string | null,
+};
+
+/**
+ *  Local mirror of `rebased_core::commit::stash::StashFile` (a core type that
+ *  is not part of the exported `rebased-types` contract).
+ */
+export type CommitStashFile = {
+	root: string,
+	path: string,
+	oldPath?: string | null,
+	status: ChangeStatus,
+	left: string,
+	right: string,
+};
+
+export type CommitStashRefParams = {
+	root: string,
+	ref: string,
+};
+
+/**  Typed Stage-2 counterpart of the `commit` / `state` event. */
+export type CommitStateEvent = {
+	state: CommitViewState,
+};
+
+export type CommitUnshelveSilentlyParams = {
+	ids: string[],
+	paths?: string[] | null,
 };
 
 /**  View settings of the Commit tool window. */
@@ -358,6 +866,83 @@ export type DetailsResult = {
 	revs?: { [key in string]: RevRange } | null,
 	/**  For merge commits shown with "Show Changes to Parents". */
 	toParents?: ParentChanges[] | null,
+};
+
+export type DialogConflictsAcceptParams = {
+	keys: string[],
+	yours: boolean,
+};
+
+export type DialogConflictsPathsParams = {
+	keys: string[],
+};
+
+export type DialogCreatePatchBrowseFileParams = {
+	path?: string | null,
+};
+
+export type DialogCreatePatchSubmitParams = {
+	keys?: string[] | null,
+	toClipboard?: boolean | null,
+	path?: string | null,
+	basePath?: string | null,
+	reverse?: boolean | null,
+};
+
+export type DialogRebaseCommitChangesParams = {
+	root?: string | null,
+	hashes: string[],
+};
+
+export type DialogRebaseShowDiffParams = {
+	root?: string | null,
+	change: Change,
+	hash: string,
+};
+
+export type DialogRebaseSubmitParams = {
+	entries: RebaseTodoItem[],
+};
+
+/**
+ *  Typed Stage-2 counterpart of the `dialog:<dialogId>` / `rows` event
+ *  (Conflicts dialog rows, refreshed after every merge checkpoint). `rows` is
+ *  the polymorphic snapshot payload, kept as a controlled `serde_json::Value`
+ *  (Plan B).
+ */
+export type DialogRowsEvent = {
+	dialogId: string,
+	rows: Value,
+};
+
+export type DialogStashDropParams = {
+	root: string,
+	ref: string,
+};
+
+export type DialogStashRootParams = {
+	root: string,
+};
+
+export type DialogStashViewParams = {
+	root: string,
+	hash: string,
+};
+
+export type DialogUnstashSubmitParams = {
+	root: string,
+	ref: string,
+	branch?: string | null,
+	pop?: boolean | null,
+	reinstateIndex?: boolean | null,
+};
+
+export type DiffGetDiffParams = {
+	repoRoot: string,
+	path: string,
+	before?: string | null,
+	after?: string | null,
+	context?: number | null,
 };
 
 /**  One hunk of a unified diff. */
@@ -467,6 +1052,20 @@ export type LineEdit = {
 	lines: string[],
 };
 
+/**
+ *  `log.action { command, args }`: `command` is typed, `args` stays a
+ *  controlled `serde_json::Value` because the context-menu sub-commands carry
+ *  many different concrete shapes (Plan B dynamic boundary).
+ */
+export type LogActionParams = {
+	command: string,
+	args?: Value | null,
+};
+
+export type LogCloseTabParams = {
+	tabId: string,
+};
+
 /**  Widths (px) of the log columns. */
 export type LogColumnWidths = {
 	author: number,
@@ -506,6 +1105,11 @@ export type LogFilters = {
 	roots?: string[] | null,
 };
 
+export type LogFiltersResetEvent = {
+	tabId: string,
+	filters: LogFilters,
+};
+
 /**  Initial payload of a freshly opened log tab. */
 export type LogInit = {
 	tabId: string,
@@ -538,6 +1142,11 @@ export type LogLineRange = {
 	end: number,
 };
 
+export type LogLoadingEvent = {
+	tabId: string,
+	loading: boolean,
+};
+
 /**  `user.name` / `user.email`, for "me" and "My Commits". */
 export type LogMe = {
 	name: string,
@@ -547,12 +1156,61 @@ export type LogMe = {
 /**  Kind of a log tab. */
 export type LogMode = "log" | "history" | "compare";
 
+export type LogOpenBlameParams = {
+	root?: string | null,
+	path: string,
+	revision?: string | null,
+};
+
+export type LogOpenDiffParams = {
+	root?: string | null,
+	path: string,
+	left?: string | null,
+	right?: string | null,
+	oldPath?: string | null,
+};
+
+export type LogOpenTabParams = {
+	repoRoots?: string[] | null,
+	repoRoot?: string | null,
+	mode?: string | null,
+	filters?: LogFilters | null,
+	paths?: string[] | null,
+	options?: LogOptions | null,
+	refs?: string[] | null,
+	compare?: LogCompare | null,
+	multi?: boolean | null,
+	select?: string | null,
+};
+
 /**  Graph / view options of a log tab (docs/CONTRACTS.md §7 `log.setOptions`). */
 export type LogOptions = {
 	sort: LogSort,
 	firstParent: boolean,
 	noMerges?: boolean | null,
 	collapseLinear?: boolean | null,
+};
+
+export type LogOptionsChangedEvent = {
+	tabId: string,
+	options: LogOptions,
+	total: number,
+	done: boolean,
+	gen: number,
+};
+
+export type LogPickPathsParams = {
+	root?: string | null,
+};
+
+/**
+ *  Typed Stage-2 log-tab events. Each carries `tabId` so the frontend can
+ *  route it to the owning tab; the payload fields mirror the frozen
+ *  `log:<tabId>` scope data exactly.
+ */
+export type LogRefreshEvent = {
+	tabId: string,
+	event: RefreshEvent,
 };
 
 /**  One repository of a multi-root log. */
@@ -564,8 +1222,45 @@ export type LogRepo = {
 	color: number,
 };
 
+export type LogSelectCommitEvent = {
+	tabId: string,
+	hash: string,
+	index: number,
+	total: number,
+};
+
+export type LogSelectRowParams = {
+	hash: string,
+};
+
+export type LogSelectRowResult = {
+	selected: boolean,
+};
+
+export type LogSettingsEvent = {
+	tabId: string,
+	settings: LogUiSettings,
+};
+
+export type LogSignatureEvent = {
+	tabId: string,
+	signatures: { [key in string]: SignatureInfo },
+};
+
 /**  Sort order of the log. */
 export type LogSort = "topo" | "date";
+
+/**
+ *  Generic bridge to `LogService::dispatch` (rows / details / context /
+ *  containingBranches / signatures / cherryPicked / myBranches / authors /
+ *  findCommit / setFilters / setOptions / setSettings / refresh / fileDiff).
+ *  The engine's method table is a dynamic string router owned by
+ *  `rebased-core`, so its per-method params stay a controlled `Value`.
+ */
+export type LogTabCallParams = {
+	method: string,
+	params?: Value | null,
+};
 
 /**  View options shared by all log tabs (IntelliJ VcsLogUiProperties). */
 export type LogUiSettings = {
@@ -632,6 +1327,18 @@ export type MergeCloseRequest = {
 };
 
 /**
+ *  Typed Stage-2 counterpart of the `merge:<winId>` / `merge:closeRequested`
+ *  handshake event (docs/CONTRACTS.md §6).
+ */
+export type MergeCloseRequestedEvent = {
+	sessionId: string,
+};
+
+export type MergeCompareParams = {
+	mode: CompareMode,
+};
+
+/**
  *  Sent by the merge window when it finishes (`merge:<sessionId>` / `flushAndClose`,
  *  docs/CONTRACTS.md §6): the result text and the model state.
  */
@@ -679,6 +1386,18 @@ export type MergeProgress = {
 /**  MergeResult: how the merge window was closed. */
 export type MergeResult = "CANCEL" | "LEFT" | "RIGHT" | "RESOLVED";
 
+/**
+ *  `Partial`-free mirror of `rebased_types::MergeSettings` — the legacy
+ *  `merge.saveSettings` parses its params as the settings object itself.
+ */
+export type MergeSaveSettingsParams = {
+	highlight: HighlightMode,
+	ignore: IgnorePolicy,
+	syncScroll: boolean,
+	autoApply: boolean,
+	collapseUnchanged: boolean,
+};
+
 /**  Settings of the three-pane merge window. */
 export type MergeSettings = {
 	highlight: HighlightMode,
@@ -699,6 +1418,43 @@ export type MergeTitles = {
 
 /**  Ongoing repository state machine (merge / rebase / cherry-pick / ...). */
 export type OngoingOperation = "none" | "merge" | "rebase" | "cherry-pick" | "revert" | "bisect" | "am";
+
+export type OpsCloneParams = {
+	url: string,
+	dir: string,
+	depth?: number | null,
+};
+
+export type OpsInitParams = {
+	dir: string,
+};
+
+export type OpsRebaseParams = {
+	root?: string | null,
+	upstream?: string | null,
+	onto?: string | null,
+	branch?: string | null,
+	options?: string[] | null,
+	rebaseRoot?: boolean | null,
+	updateRefs?: boolean | null,
+	rebaseMerges?: boolean | null,
+	interactive?: boolean | null,
+	autosquash?: boolean | null,
+};
+
+/**  The finite set of `ops.worktrees` sub-operations (never a raw string). */
+export type OpsWorktreesAction = "list" | "create" | "remove" | "prune" | "lock";
+
+export type OpsWorktreesParams = {
+	op: OpsWorktreesAction,
+	root?: string | null,
+	path?: string | null,
+	reference?: string | null,
+	branch?: string | null,
+	force?: boolean | null,
+	lock?: boolean | null,
+	reason?: string | null,
+};
 
 /**  Changes relative to one parent commit ("Show Changes to Parents"). */
 export type ParentChanges = {
@@ -843,6 +1599,10 @@ export type RepoInfo = {
 	shallow: boolean,
 };
 
+export type RepoListFilesParams = {
+	root?: string | null,
+};
+
 /**
  *  Result of `repo.listFiles`: repository-relative paths of the working tree
  *  (tracked + untracked, ignored files excluded, `.git/` always excluded).
@@ -872,6 +1632,12 @@ export type RepoReadFileBytesResult = {
 	mime: string | null,
 	/**  True when `size` exceeds the 10 MB binary limit (payload omitted). */
 	tooLarge: boolean,
+};
+
+export type RepoReadFileParams = {
+	root?: string | null,
+	path: string,
+	rev?: string | null,
 };
 
 /**  Result of `repo.readFile` for one blob (working tree or one revision). */
@@ -906,6 +1672,13 @@ export type RepoSummary = {
 	ahead: number,
 	behind: number,
 	hasTrackedChanges: boolean,
+};
+
+export type RepoWriteFileParams = {
+	root?: string | null,
+	path: string,
+	content: string,
+	expectedMtimeMs?: number | null,
 };
 
 /**  Result of `repo.writeFile` (atomic worktree write). */
@@ -1149,3 +1922,29 @@ export type WorktreeInfo = {
 	/**  Prunable worktrees carry the reason (stale / gone). */
 	prunable?: string | null,
 };
+
+/* Tauri Specta runtime */
+type EventEmit<T> = [T] extends [null] ? () => Promise<void> : (payload: T) => Promise<void>;
+
+type EventEmitTo<T> = [T] extends [null] ? (target: __TAURI_EVENT.EventTarget | string) => Promise<void> : (target: __TAURI_EVENT.EventTarget | string, payload: T) => Promise<void>;
+
+function makeEvent<TListen, TEmit = TListen>(name: string, serialize?: (payload: TEmit) => unknown, deserialize?: (payload: any) => TListen) {
+    const mapEvent = (cb: __TAURI_EVENT.EventCallback<TListen>) => (event: __TAURI_EVENT.Event<any>) => cb({ ...event, payload: deserialize ? deserialize(event.payload) : event.payload });
+    const mapPayload = (payload: TEmit) => serialize ? serialize(payload) : payload;
+
+    const base = {
+        listen: (cb: __TAURI_EVENT.EventCallback<TListen>) => __TAURI_EVENT.listen(name, mapEvent(cb)),
+        once: (cb: __TAURI_EVENT.EventCallback<TListen>) => __TAURI_EVENT.once(name, mapEvent(cb)),
+        emit: ((payload: TEmit) => __TAURI_EVENT.emit(name, mapPayload(payload)) as unknown) as EventEmit<TEmit>,
+        emitTo: ((to: __TAURI_EVENT.EventTarget | string, payload: TEmit) => __TAURI_EVENT.emitTo(to, name, mapPayload(payload)) as unknown) as EventEmitTo<TEmit>
+    };
+
+    const fn = (target: import("@tauri-apps/api/webview").Webview | import("@tauri-apps/api/window").Window) => ({
+        listen: (cb: __TAURI_EVENT.EventCallback<TListen>) => target.listen(name, mapEvent(cb)),
+        once: (cb: __TAURI_EVENT.EventCallback<TListen>) => target.once(name, mapEvent(cb)),
+        emit: ((payload: TEmit) => target.emit(name, mapPayload(payload)) as unknown) as EventEmit<TEmit>,
+        emitTo: ((to: __TAURI_EVENT.EventTarget | string, payload: TEmit) => target.emitTo(to, name, mapPayload(payload)) as unknown) as EventEmitTo<TEmit>
+    });
+
+    return Object.assign(fn, base);
+}

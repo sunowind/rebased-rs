@@ -26,13 +26,59 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter};
 use tokio::sync::oneshot;
 
 use crate::events;
 use crate::rpc::RpcError;
 use crate::windows::MAIN_WINDOW;
+
+/// Typed Stage-2 counterpart of the `app` / `dialog:open` event. The generic
+/// `props` stays a `serde_json::Value` (Plan B: dialog props are polymorphic).
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, tauri_specta::Event)]
+#[serde(rename_all = "camelCase")]
+pub struct AppDialogOpenEvent {
+    pub dialog_id: String,
+    pub kind: String,
+    pub props: Value,
+}
+
+/// Typed Stage-2 counterpart of the `app` / `dialog:close` event.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, tauri_specta::Event)]
+#[serde(rename_all = "camelCase")]
+pub struct AppDialogCloseEvent {
+    pub dialog_id: String,
+}
+
+/// Emits a typed `tauri_specta::Event` on exactly the channel the generated
+/// `events.*` binding listens to (`<E as Event>::NAME`, since the builder has
+/// no plugin name). `tauri::Emitter` is used directly instead of
+/// `Event::emit` so Stage 2 stays functional before the coordinator wires
+/// `Builder::mount_events(app)` in `lib.rs`; both paths resolve to the same
+/// channel name.
+pub(crate) fn emit_typed<E>(app: &AppHandle, event: &E)
+where
+    E: tauri_specta::Event + Serialize,
+{
+    if let Err(error) = app.emit(E::NAME, event) {
+        eprintln!("rpc: failed to emit typed event {}: {error}", E::NAME);
+    }
+}
+
+/// Window-targeted variant of [`emit_typed`].
+pub(crate) fn emit_typed_to<E>(app: &AppHandle, label: &str, event: &E)
+where
+    E: tauri_specta::Event + Serialize,
+{
+    if let Err(error) = app.emit_to(label, E::NAME, event) {
+        eprintln!(
+            "rpc: failed to emit typed event {} to {label}: {error}",
+            E::NAME
+        );
+    }
+}
 
 /// Outcome of one dialog method call.
 #[derive(Debug, Clone, PartialEq)]
@@ -166,7 +212,8 @@ impl DialogHost {
     }
 }
 
-/// Emits `app` / `dialog:open` for an already registered dialog.
+/// Emits `app` / `dialog:open` for an already registered dialog (and its
+/// typed Stage-2 counterpart).
 pub fn emit_open(app: &AppHandle, dialog_id: &str, kind: &str, props: &Value) {
     events::emit_to_window(
         app,
@@ -175,9 +222,18 @@ pub fn emit_open(app: &AppHandle, dialog_id: &str, kind: &str, props: &Value) {
         "dialog:open",
         json!({ "dialogId": dialog_id, "kind": kind, "props": props }),
     );
+    emit_typed_to(
+        app,
+        MAIN_WINDOW,
+        &AppDialogOpenEvent {
+            dialog_id: dialog_id.to_string(),
+            kind: kind.to_string(),
+            props: props.clone(),
+        },
+    );
 }
 
-/// Emits `app` / `dialog:close`.
+/// Emits `app` / `dialog:close` (and its typed Stage-2 counterpart).
 pub fn emit_close(app: &AppHandle, dialog_id: &str) {
     events::emit_to_window(
         app,
@@ -185,6 +241,13 @@ pub fn emit_close(app: &AppHandle, dialog_id: &str) {
         "app",
         "dialog:close",
         json!({ "dialogId": dialog_id }),
+    );
+    emit_typed_to(
+        app,
+        MAIN_WINDOW,
+        &AppDialogCloseEvent {
+            dialog_id: dialog_id.to_string(),
+        },
     );
 }
 

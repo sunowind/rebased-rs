@@ -10,6 +10,7 @@
 //! - Backend events are forwarded by [`forward_event`] with the frozen
 //!   `{ scope, name, data }` envelope (docs/CONTRACTS.md §2.4).
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -22,11 +23,11 @@ use rebased_core::ops::rebase_editor::RebaseEntry;
 use rebased_core::repo::relative_to_root;
 use rebased_types::ops::RebaseTodoItem;
 use rebased_types::{Change, LogCompare, LogFilters, LogMode, LogOptions};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, State};
 
-use crate::dialog_host::{show_dialog, DialogMethods, DialogStep};
+use crate::dialog_host::{emit_typed_to, show_dialog, DialogMethods, DialogStep};
 use crate::errors::{
     invalid, not_found, parse_params, str_field, str_list_field, to_json, unknown_method,
 };
@@ -237,34 +238,115 @@ async fn pick_paths(
 
 // ---------------------------------------------------------------- events
 
-/// Forwards one [`LogTabEvent`] as a scoped `rpc:evt` payload.
+/// Typed Stage-2 log-tab events. Each carries `tabId` so the frontend can
+/// route it to the owning tab; the payload fields mirror the frozen
+/// `log:<tabId>` scope data exactly.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, tauri_specta::Event)]
+#[serde(rename_all = "camelCase")]
+pub struct LogRefreshEvent {
+    pub tab_id: String,
+    pub event: rebased_types::RefreshEvent,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, tauri_specta::Event)]
+#[serde(rename_all = "camelCase")]
+pub struct LogSelectCommitEvent {
+    pub tab_id: String,
+    pub hash: String,
+    pub index: u32,
+    pub total: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, tauri_specta::Event)]
+#[serde(rename_all = "camelCase")]
+pub struct LogSettingsEvent {
+    pub tab_id: String,
+    pub settings: rebased_types::LogUiSettings,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, tauri_specta::Event)]
+#[serde(rename_all = "camelCase")]
+pub struct LogLoadingEvent {
+    pub tab_id: String,
+    pub loading: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, tauri_specta::Event)]
+#[serde(rename_all = "camelCase")]
+pub struct LogSignatureEvent {
+    pub tab_id: String,
+    pub signatures: HashMap<String, rebased_types::SignatureInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, tauri_specta::Event)]
+#[serde(rename_all = "camelCase")]
+pub struct LogOptionsChangedEvent {
+    pub tab_id: String,
+    pub options: LogOptions,
+    pub total: u32,
+    pub done: bool,
+    pub gen: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, tauri_specta::Event)]
+#[serde(rename_all = "camelCase")]
+pub struct LogFiltersResetEvent {
+    pub tab_id: String,
+    pub filters: LogFilters,
+}
+
+/// Forwards one [`LogTabEvent`] as a scoped `rpc:evt` payload and as its typed
+/// Stage-2 event (to the main window, matching `emit_tab`). The `Console`
+/// variant keeps only the legacy bridge until the coordinator wires
+/// `AppConsoleEvent` in `lib.rs`.
 pub fn forward_event(app: &AppHandle, event: LogTabEvent) {
     match event {
         LogTabEvent::Console(line) => {
             events::emit_event(app, "app", "console", to_value(&line));
+            let _ = tauri::Emitter::emit(
+                app,
+                <crate::handlers::app::AppConsoleEvent as tauri_specta::Event>::NAME,
+                &crate::handlers::app::AppConsoleEvent { line },
+            );
         }
         LogTabEvent::Refresh { tab_id, event } => {
             emit_tab(app, &tab_id, "refresh", to_value(&event));
+            emit_typed_to(app, MAIN_WINDOW, &LogRefreshEvent { tab_id, event });
         }
         LogTabEvent::SelectCommit {
             tab_id,
             hash,
             index,
             total,
-        } => emit_tab(
-            app,
-            &tab_id,
-            "selectCommit",
-            json!({ "hash": hash, "index": index, "total": total }),
-        ),
+        } => {
+            emit_tab(
+                app,
+                &tab_id,
+                "selectCommit",
+                json!({ "hash": &hash, "index": &index, "total": &total }),
+            );
+            emit_typed_to(
+                app,
+                MAIN_WINDOW,
+                &LogSelectCommitEvent {
+                    tab_id,
+                    hash,
+                    index,
+                    total,
+                },
+            );
+        }
         LogTabEvent::Settings { tab_id, settings } => {
             emit_tab(app, &tab_id, "settings", to_value(&settings));
+            emit_typed_to(app, MAIN_WINDOW, &LogSettingsEvent { tab_id, settings });
         }
         LogTabEvent::Loading { tab_id, loading } => {
             emit_tab(app, &tab_id, "loading", json!({ "loading": loading }));
+            emit_typed_to(app, MAIN_WINDOW, &LogLoadingEvent { tab_id, loading });
         }
         LogTabEvent::Signature { tab_id, signatures } => {
             emit_tab(app, &tab_id, "signature", to_value(&signatures));
+            emit_typed_to(app, MAIN_WINDOW, &LogSignatureEvent { tab_id, signatures });
         }
         LogTabEvent::OptionsChanged {
             tab_id,
@@ -272,14 +354,33 @@ pub fn forward_event(app: &AppHandle, event: LogTabEvent) {
             total,
             done,
             gen,
-        } => emit_tab(
-            app,
-            &tab_id,
-            "optionsChanged",
-            json!({ "options": to_value(&options), "total": total, "done": done, "gen": gen }),
-        ),
+        } => {
+            emit_tab(
+                app,
+                &tab_id,
+                "optionsChanged",
+                json!({ "options": to_value(&options), "total": total, "done": done, "gen": gen }),
+            );
+            emit_typed_to(
+                app,
+                MAIN_WINDOW,
+                &LogOptionsChangedEvent {
+                    tab_id,
+                    options,
+                    total,
+                    done,
+                    gen,
+                },
+            );
+        }
         LogTabEvent::FiltersReset { tab_id, filters } => {
-            emit_tab(app, &tab_id, "filtersReset", json!({ "filters": to_value(&filters) }));
+            emit_tab(
+                app,
+                &tab_id,
+                "filtersReset",
+                json!({ "filters": to_value(&filters) }),
+            );
+            emit_typed_to(app, MAIN_WINDOW, &LogFiltersResetEvent { tab_id, filters });
         }
     }
 }
@@ -1693,6 +1794,288 @@ fn default_rebase_options() -> history::RebaseBranchOptions {
     }
 }
 
+// ---------------------------------------------------------------- Stage 2 typed commands
+//
+// The typed commands below wrap the frozen namespace / tab routers. They keep
+// `dispatch_namespace` and `dispatch_tab` intact (so `rpc.rs` keeps building
+// unchanged) and carry `tabId` as an explicit argument plus a strongly typed
+// request struct — no raw `Value` where a concrete shape exists.
+
+async fn call_namespace(
+    app: &AppHandle,
+    state: &AppState,
+    method: &str,
+    params: &impl Serialize,
+) -> Result<Value, RpcError> {
+    let value = serde_json::to_value(params)
+        .map_err(|e| RpcError::new("unknown", format!("params serialization failed: {e}")))?;
+    dispatch_namespace(app, state, method, Some(value)).await
+}
+
+async fn call_tab(
+    app: &AppHandle,
+    state: &AppState,
+    tab_id: &str,
+    method: &str,
+    params: &impl Serialize,
+) -> Result<Value, RpcError> {
+    let value = serde_json::to_value(params)
+        .map_err(|e| RpcError::new("unknown", format!("params serialization failed: {e}")))?;
+    dispatch_tab(app, state, tab_id, method, Some(value)).await
+}
+
+fn parse_result<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, RpcError> {
+    serde_json::from_value(value)
+        .map_err(|e| RpcError::new("unknown", format!("result serialization failed: {e}")))
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LogOpenTabParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub repo_roots: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub repo_root: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub filters: Option<LogFilters>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub paths: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub options: Option<LogOptions>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub refs: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub compare: Option<LogCompare>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub multi: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub select: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LogCloseTabParams {
+    pub tab_id: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LogOpenDiffParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub root: Option<String>,
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub left: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub right: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub old_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LogOpenBlameParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub root: Option<String>,
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub revision: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LogPickPathsParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub root: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LogSelectRowParams {
+    pub hash: String,
+}
+
+/// `log.action { command, args }`: `command` is typed, `args` stays a
+/// controlled `serde_json::Value` because the context-menu sub-commands carry
+/// many different concrete shapes (Plan B dynamic boundary).
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LogActionParams {
+    pub command: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub args: Option<Value>,
+}
+
+/// Generic bridge to `LogService::dispatch` (rows / details / context /
+/// containingBranches / signatures / cherryPicked / myBranches / authors /
+/// findCommit / setFilters / setOptions / setSettings / refresh / fileDiff).
+/// The engine's method table is a dynamic string router owned by
+/// `rebased-core`, so its per-method params stay a controlled `Value`.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LogTabCallParams {
+    pub method: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub params: Option<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LogSelectRowResult {
+    pub selected: bool,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn log_open_tab(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: LogOpenTabParams,
+) -> Result<rebased_types::LogInit, RpcError> {
+    parse_result(call_namespace(&app, state.inner(), "openTab", &params).await?)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn log_close_tab(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: LogCloseTabParams,
+) -> Result<(), RpcError> {
+    call_namespace(&app, state.inner(), "closeTab", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn log_open_diff(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: String,
+    params: LogOpenDiffParams,
+) -> Result<(), RpcError> {
+    call_tab(&app, state.inner(), &tab_id, "openDiff", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn log_open_blame(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: String,
+    params: LogOpenBlameParams,
+) -> Result<(), RpcError> {
+    call_tab(&app, state.inner(), &tab_id, "openBlame", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn log_pick_paths(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: String,
+    params: LogPickPathsParams,
+) -> Result<Option<Vec<String>>, RpcError> {
+    parse_result(call_tab(&app, state.inner(), &tab_id, "pickPaths", &params).await?)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn log_select_row(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: String,
+    params: LogSelectRowParams,
+) -> Result<LogSelectRowResult, RpcError> {
+    parse_result(call_tab(&app, state.inner(), &tab_id, "selectRow", &params).await?)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn log_action(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: String,
+    params: LogActionParams,
+) -> Result<Value, RpcError> {
+    call_tab(&app, state.inner(), &tab_id, "action", &params).await
+}
+
+/// No native multi-select branch / date / text prompt: the frozen contract
+/// maps these to a cancelled `null` (docs/CONTRACTS.md §7).
+#[tauri::command]
+#[specta::specta]
+pub async fn log_pick_branches(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: String,
+) -> Result<(), RpcError> {
+    call_tab(&app, state.inner(), &tab_id, "pickBranches", &())
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn log_pick_date(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: String,
+) -> Result<(), RpcError> {
+    call_tab(&app, state.inner(), &tab_id, "pickDate", &())
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn log_input(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: String,
+) -> Result<(), RpcError> {
+    call_tab(&app, state.inner(), &tab_id, "input", &())
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn log_tab_call(
+    state: State<'_, AppState>,
+    tab_id: String,
+    params: LogTabCallParams,
+) -> Result<Value, RpcError> {
+    let value = params.params.unwrap_or_else(|| json!({}));
+    tab_call(state.inner(), &tab_id, &params.method, value).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2300,5 +2683,70 @@ mod tests {
         // The engine keeps the whole history of the tab's repository.
         assert_eq!(rows["total"], 2);
         test_support::assert_clean(&dir);
+    }
+}
+
+/// The typed Stage-2 params must serialize to exactly the frozen wire keys the
+/// legacy `dispatch_namespace` / `dispatch_tab` routers read.
+#[cfg(test)]
+mod typed_wire_tests {
+    use super::*;
+    use crate::test_state;
+
+    #[test]
+    fn open_tab_params_round_trip_through_the_legacy_request() {
+        let state = test_state();
+        let params = LogOpenTabParams {
+            repo_roots: Some(vec!["/repo".into()]),
+            repo_root: None,
+            mode: Some("compareRefs".into()),
+            filters: None,
+            paths: Some(vec!["src/a.rs".into()]),
+            options: None,
+            refs: Some(vec!["main".into(), "origin/main".into()]),
+            compare: None,
+            multi: Some(false),
+            select: Some("abc".into()),
+        };
+        let value = serde_json::to_value(&params).unwrap();
+        assert_eq!(value["repoRoots"], json!(["/repo"]));
+        assert_eq!(value["paths"], json!(["src/a.rs"]));
+
+        let request = open_tab_request(&state, &value).unwrap();
+        assert_eq!(request.mode, LogMode::Compare);
+        assert_eq!(request.repo_roots, vec!["/repo".to_string()]);
+        assert_eq!(request.filters.paths, vec!["src/a.rs".to_string()]);
+        assert_eq!(
+            request.compare,
+            Some(LogCompare {
+                ref_name: "main".into(),
+                with: "origin/main".into(),
+            })
+        );
+        assert!(!request.multi);
+        assert_eq!(request.select.as_deref(), Some("abc"));
+    }
+
+    #[test]
+    fn tab_params_use_the_frozen_wire_keys() {
+        let diff = serde_json::to_value(&LogOpenDiffParams {
+            root: Some("/r".into()),
+            path: "a.rs".into(),
+            left: None,
+            right: None,
+            old_path: Some("b.rs".into()),
+        })
+        .unwrap();
+        assert_eq!(diff["oldPath"], "b.rs");
+        assert!(!diff.as_object().unwrap().contains_key("left"));
+
+        let action =
+            serde_json::to_value(&LogActionParams { command: "copy".into(), args: None }).unwrap();
+        assert_eq!(action, json!({ "command": "copy" }));
+
+        let result: LogSelectRowResult = parse_result(json!({ "selected": true })).unwrap();
+        assert!(result.selected);
+        let picked: Option<Vec<String>> = parse_result(Value::Null).unwrap();
+        assert!(picked.is_none());
     }
 }

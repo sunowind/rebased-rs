@@ -6,6 +6,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::errors::{invalid, parse_params, to_json, unknown_method};
+use crate::handlers::app::{typed_params, typed_result};
 use crate::handlers::checked_repo_path;
 use crate::rpc::RpcError;
 use crate::AppState;
@@ -85,6 +86,69 @@ impl From<BlameOptionsDto> for BlameOptions {
             detect_movements_across_files: dto.detect_movements_across_files,
         }
     }
+}
+
+// =====================================================================
+// Stage 2A — strongly typed tauri-specta commands. Delegating to `dispatch`
+// keeps `checked_repo_path` and the blame options mapping identical.
+// =====================================================================
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BlameOptionsPatch {
+    #[serde(default)]
+    pub ignore_whitespace: bool,
+    #[serde(default)]
+    pub detect_movements_within_file: bool,
+    #[serde(default)]
+    pub detect_movements_across_files: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BlameFileParams {
+    pub repo_root: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub opts: Option<BlameOptionsPatch>,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn blame_blame_file(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+    params: BlameFileParams,
+) -> Result<Vec<rebased_types::BlameLine>, crate::rpc::RpcError> {
+    let value = dispatch(
+        &app,
+        state.inner(),
+        "blameFile",
+        Some(typed_params(&params, "blame.blameFile")?),
+    )
+    .await?;
+    typed_result(value, "blame.blameFile")
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn blame_file_content(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+    params: BlameFileParams,
+) -> Result<String, crate::rpc::RpcError> {
+    let value = dispatch(
+        &app,
+        state.inner(),
+        "fileContent",
+        Some(typed_params(&params, "blame.fileContent")?),
+    )
+    .await?;
+    typed_result(value, "blame.fileContent")
 }
 
 #[cfg(test)]

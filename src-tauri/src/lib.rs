@@ -141,7 +141,7 @@ impl AppState {
 /// every `rebased-types` DTO via `.typ::<...>()`. Stage 2 adds typed commands /
 /// events and mounts them; Stage 3 switches the frontend over to `bindings.ts`.
 pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
-    use tauri_specta::{collect_commands, Builder, ErrorHandlingMode};
+    use tauri_specta::{collect_commands, collect_events, Builder, ErrorHandlingMode};
 
     Builder::<tauri::Wry>::new()
         .error_handling(ErrorHandlingMode::Throw)
@@ -150,7 +150,157 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         .dangerously_cast_bigints_to_number()
         // One `export type X` per DTO (no Serialize/Deserialize phase split).
         .disable_serde_phases()
-        .commands(collect_commands![rpc::rpc,])
+        .commands(collect_commands![
+            rpc::rpc,
+            // ---- app / repo / diff / blame / branches / ops (Stage 2A) ----
+            handlers::app::app_get_state,
+            handlers::app::app_open_repo,
+            handlers::app::app_close_repo,
+            handlers::app::app_set_active_repo,
+            handlers::app::app_pick_and_open_repo,
+            handlers::app::app_get_console_history,
+            handlers::app::app_clear_console,
+            handlers::app::app_update_settings,
+            handlers::app::app_open_in_editor,
+            handlers::app::app_reveal_in_finder,
+            handlers::app::app_open_in_terminal,
+            handlers::app::app_open_remote_in_browser,
+            handlers::repo::repo_list_files,
+            handlers::repo::repo_read_file,
+            handlers::repo::repo_read_file_bytes,
+            handlers::repo::repo_write_file,
+            handlers::diff::diff_get_diff,
+            handlers::blame::blame_blame_file,
+            handlers::blame::blame_file_content,
+            handlers::branches::branches_ready,
+            handlers::branches::branches_fetch,
+            handlers::branches::branches_set_setting,
+            handlers::branches::branches_toggle_favorite,
+            handlers::branches::branches_run_top,
+            handlers::branches::branches_ref_actions,
+            handlers::branches::branches_run_ref,
+            handlers::ops::ops_rebase,
+            handlers::ops::ops_worktrees,
+            handlers::ops::ops_clone,
+            handlers::ops::ops_init,
+            // ---- commit / log / merge / dialog (Stage 2B) ----
+            handlers::commit::commit_ready,
+            handlers::commit::commit_refresh,
+            handlers::commit::commit_set_included,
+            handlers::commit::commit_set_included_exactly,
+            handlers::commit::commit_set_settings,
+            handlers::commit::commit_commit,
+            handlers::commit::commit_amend_message,
+            handlers::commit::commit_amend_candidates,
+            handlers::commit::commit_save_draft,
+            handlers::commit::commit_default_author,
+            handlers::commit::commit_identity,
+            handlers::commit::commit_set_options,
+            handlers::commit::commit_rollback,
+            handlers::commit::commit_add_to_vcs,
+            handlers::commit::commit_remove_from_vcs,
+            handlers::commit::commit_ignore,
+            handlers::commit::commit_delete_files,
+            handlers::commit::commit_new_changelist,
+            handlers::commit::commit_edit_changelist,
+            handlers::commit::commit_remove_changelist,
+            handlers::commit::commit_set_active_changelist,
+            handlers::commit::commit_move_to_changelist,
+            handlers::commit::commit_shelve,
+            handlers::commit::commit_shelve_silently,
+            handlers::commit::commit_unshelve,
+            handlers::commit::commit_unshelve_silently,
+            handlers::commit::commit_delete_shelves,
+            handlers::commit::commit_delete_shelf_files,
+            handlers::commit::commit_restore_shelves,
+            handlers::commit::commit_clean_shelves,
+            handlers::commit::commit_rename_shelf,
+            handlers::commit::commit_create_patch,
+            handlers::commit::commit_copy_patch,
+            handlers::commit::commit_import_patches,
+            handlers::commit::commit_shelf_diff,
+            handlers::commit::commit_shelf_compare_with_local,
+            handlers::commit::commit_shelf_create_patch,
+            handlers::commit::commit_shelf_copy_patch,
+            handlers::commit::commit_stash_changes,
+            handlers::commit::commit_stash_files,
+            handlers::commit::commit_stash_apply,
+            handlers::commit::commit_unstash_as,
+            handlers::commit::commit_stash_drop,
+            handlers::commit::commit_stash_clear,
+            handlers::commit::commit_stash_diff,
+            handlers::commit::commit_show_diff,
+            handlers::commit::commit_preview_diff,
+            handlers::commit::commit_open_source,
+            handlers::commit::commit_copy_path,
+            handlers::commit::commit_resolve_conflicts,
+            handlers::commit::commit_merge_conflict,
+            handlers::commit::commit_accept_yours,
+            handlers::commit::commit_accept_theirs,
+            handlers::commit::commit_revert_resolved,
+            handlers::commit::commit_operation,
+            handlers::log::log_open_tab,
+            handlers::log::log_close_tab,
+            handlers::log::log_open_diff,
+            handlers::log::log_open_blame,
+            handlers::log::log_pick_paths,
+            handlers::log::log_select_row,
+            handlers::log::log_action,
+            handlers::log::log_pick_branches,
+            handlers::log::log_pick_date,
+            handlers::log::log_input,
+            handlers::log::log_tab_call,
+            handlers::merge::merge_get_init,
+            handlers::merge::merge_progress,
+            handlers::merge::merge_flush_and_close,
+            handlers::merge::merge_save_settings,
+            handlers::merge::merge_compare,
+            handlers::merge::merge_compare_clipboard,
+            handlers::dialog::dialog_cancel,
+            handlers::dialog::dialog_close,
+            handlers::dialog::dialog_submit,
+            handlers::dialog::dialog_method,
+            handlers::dialog::dialog_conflicts_rows,
+            handlers::dialog::dialog_conflicts_open,
+            handlers::dialog::dialog_conflicts_accept,
+            handlers::dialog::dialog_conflicts_revert,
+            handlers::dialog::dialog_conflicts_resolve_automatically,
+            handlers::dialog::dialog_conflicts_accept_and_finish,
+            handlers::dialog::dialog_stash_list,
+            handlers::dialog::dialog_stash_drop,
+            handlers::dialog::dialog_stash_clear,
+            handlers::dialog::dialog_stash_view,
+            handlers::dialog::dialog_unstash_submit,
+            handlers::dialog::dialog_create_patch_browse_file,
+            handlers::dialog::dialog_create_patch_browse_dir,
+            handlers::dialog::dialog_create_patch_submit,
+            handlers::dialog::dialog_rebase_commit_changes,
+            handlers::dialog::dialog_rebase_show_diff,
+            handlers::dialog::dialog_rebase_submit,
+        ])
+        .events(collect_events![
+            handlers::app::AppReposEvent,
+            handlers::app::AppActiveRepoEvent,
+            handlers::app::AppThemeEvent,
+            handlers::app::AppToastEvent,
+            handlers::app::AppConsoleEvent,
+            handlers::branches::BranchesStateEvent,
+            handlers::branches::BranchesFetchingEvent,
+            handlers::commit::CommitStateEvent,
+            handlers::log::LogRefreshEvent,
+            handlers::log::LogSelectCommitEvent,
+            handlers::log::LogSettingsEvent,
+            handlers::log::LogLoadingEvent,
+            handlers::log::LogSignatureEvent,
+            handlers::log::LogOptionsChangedEvent,
+            handlers::log::LogFiltersResetEvent,
+            handlers::merge::MergeCloseRequestedEvent,
+            handlers::dialog::DialogRowsEvent,
+            dialog_host::AppDialogOpenEvent,
+            dialog_host::AppDialogCloseEvent,
+            menu::AppMenuEvent,
+            menu::AppShortcutEvent,
+        ])
         .typ::<rebased_types::ActionItem>()
         .typ::<rebased_types::BranchRef>()
         .typ::<rebased_types::BranchRefKind>()
@@ -283,11 +433,14 @@ pub fn run_with_paths(initial_paths: Vec<PathBuf>) {
     #[cfg(debug_assertions)]
     let builder = builder.plugin(tauri_plugin_pilot::init());
 
+    let specta = specta_builder();
+
     builder
-        .invoke_handler(tauri::generate_handler![rpc::rpc])
+        .invoke_handler(specta.invoke_handler())
         .on_window_event(on_window_event)
         .on_menu_event(menu::on_menu_event)
         .setup(move |app| {
+            specta.mount_events(app);
             #[cfg(target_os = "macos")]
             set_macos_app_icon();
             let handle = app.handle().clone();
@@ -377,6 +530,19 @@ async fn open_cli_paths(app: tauri::AppHandle, paths: Vec<PathBuf>) {
                         "durationMs": 5000,
                     }),
                 );
+                let _ = tauri::Emitter::emit(
+                    &app,
+                    <handlers::app::AppToastEvent as tauri_specta::Event>::NAME,
+                    &handlers::app::AppToastEvent {
+                        toast: rebased_types::Toast {
+                            id: format!("cli-open-{raw}"),
+                            level: rebased_types::ToastLevel::Warn,
+                            title: "Cannot Open Repository".to_string(),
+                            message: Some(err.message),
+                            duration_ms: Some(5000),
+                        },
+                    },
+                );
             }
         }
     }
@@ -384,11 +550,23 @@ async fn open_cli_paths(app: tauri::AppHandle, paths: Vec<PathBuf>) {
     if let Some(root) = activated {
         handlers::app::broadcast_repos(&app, &state);
         events::emit_event(&app, "app", "activeRepo", serde_json::json!(root));
+        let _ = tauri::Emitter::emit(
+            &app,
+            <handlers::app::AppActiveRepoEvent as tauri_specta::Event>::NAME,
+            &handlers::app::AppActiveRepoEvent {
+                root: Some(root.clone()),
+            },
+        );
         let _ = handlers::commit::broadcast_state(&app, &state).await;
         if let Ok(branches) = handlers::branches::build_state(&state).await {
             if let Ok(value) = serde_json::to_value(&branches) {
                 events::emit_event(&app, "branches", "state", value);
             }
+            let _ = tauri::Emitter::emit(
+                &app,
+                <handlers::branches::BranchesStateEvent as tauri_specta::Event>::NAME,
+                &handlers::branches::BranchesStateEvent { state: branches },
+            );
         }
     }
 }
@@ -472,12 +650,19 @@ fn spawn_background(app: tauri::AppHandle, initial_paths: Vec<PathBuf>) {
         };
         loop {
             match rx.recv().await {
-                Ok(line) => events::emit_event(
-                    &console_app,
-                    "app",
-                    "console",
-                    serde_json::to_value(&line).unwrap_or(Value::Null),
-                ),
+                Ok(line) => {
+                    events::emit_event(
+                        &console_app,
+                        "app",
+                        "console",
+                        serde_json::to_value(&line).unwrap_or(Value::Null),
+                    );
+                    let _ = tauri::Emitter::emit(
+                        &console_app,
+                        <handlers::app::AppConsoleEvent as tauri_specta::Event>::NAME,
+                        &handlers::app::AppConsoleEvent { line },
+                    );
+                }
                 Err(RecvError::Lagged(n)) => {
                     eprintln!("rebased: console subscriber lagged ({n} lines dropped)");
                 }
@@ -556,12 +741,22 @@ async fn broadcast_workbench_state(app: &tauri::AppHandle) {
         if let Ok(value) = serde_json::to_value(&snapshot) {
             events::emit_event(app, "commit", "state", value);
         }
+        let _ = tauri::Emitter::emit(
+            app,
+            <handlers::commit::CommitStateEvent as tauri_specta::Event>::NAME,
+            &handlers::commit::CommitStateEvent { state: snapshot },
+        );
     }
 
     if let Ok(branches) = handlers::branches::build_state(&state).await {
         if let Ok(value) = serde_json::to_value(&branches) {
             events::emit_event(app, "branches", "state", value);
         }
+        let _ = tauri::Emitter::emit(
+            app,
+            <handlers::branches::BranchesStateEvent as tauri_specta::Event>::NAME,
+            &handlers::branches::BranchesStateEvent { state: branches },
+        );
     }
 }
 
@@ -587,7 +782,14 @@ fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
             for w in app.webview_windows().values() {
                 let _ = w.set_background_color(Some(windows::background_color_for_dark(dark)));
             }
-            events::emit_event(app, "app", "theme", theme);
+            events::emit_event(app, "app", "theme", theme.clone());
+            if let Ok(theme_data) = serde_json::from_value::<rebased_types::ThemeData>(theme) {
+                let _ = tauri::Emitter::emit(
+                    app,
+                    <handlers::app::AppThemeEvent as tauri_specta::Event>::NAME,
+                    &handlers::app::AppThemeEvent { theme: theme_data },
+                );
+            }
         }
         tauri::WindowEvent::Focused(false) => {
             if window.label() == windows::MAIN_WINDOW {
@@ -614,13 +816,7 @@ fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
             if prevent {
                 api.prevent_close();
                 let scope = format!("merge:{win_id}");
-                events::emit_to_window(
-                    app,
-                    &label,
-                    &scope,
-                    "merge:closeRequested",
-                    serde_json::json!({ "sessionId": win_id }),
-                );
+                handlers::merge::emit_close_requested(app, &label, &scope, win_id.to_string());
             }
         }
         tauri::WindowEvent::Destroyed => {

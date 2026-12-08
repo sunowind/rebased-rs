@@ -200,7 +200,11 @@ fn update_settings(app: &AppHandle, state: &AppState, patch: Value) -> Result<Va
         .set_console_line_limit(merged["consoleLineLimit"].as_u64().unwrap_or(1000) as u32);
     if merged["themeMode"] != current["themeMode"] {
         windows::sync_all_windows_theme(app, &merged);
-        events::emit_event(app, "app", "theme", current_theme(app, &merged));
+        let theme = current_theme(app, &merged);
+        events::emit_event(app, "app", "theme", theme.clone());
+        if let Ok(theme) = serde_json::from_value::<rebased_types::ThemeData>(theme) {
+            let _ = tauri_specta::Event::emit(&AppThemeEvent { theme }, app);
+        }
     }
     Ok(merged)
 }
@@ -1152,8 +1156,10 @@ async fn remote_url_of(
 
 /// Broadcasts `app` / `repos` (docs/CONTRACTS.md §3).
 pub fn broadcast_repos(app: &AppHandle, state: &AppState) {
-    let repos = to_json(&state.repos.repo_summaries()).unwrap_or(Value::Null);
+    let summaries = state.repos.repo_summaries();
+    let repos = to_json(&summaries).unwrap_or(Value::Null);
     events::emit_event(app, "app", "repos", repos);
+    let _ = tauri_specta::Event::emit(&AppReposEvent { repos: summaries }, app);
 }
 
 /// `app.openRepo { path }`.
@@ -1195,6 +1201,368 @@ struct OpenRemoteParams {
     hash: Option<String>,
     path: Option<String>,
     line: Option<u32>,
+}
+
+// =====================================================================
+// Stage 2A — strongly typed tauri-specta commands & events.
+//
+// The legacy `dispatch(...)` above stays untouched. Every typed command is a
+// thin wrapper that re-invokes the very same dispatcher with its params
+// serialized to the frozen `Value` envelope, so path validation, cancellation
+// and the `app/repos` / `app/theme` broadcasts are bit-for-bit identical
+// during the Stage 2 transition. The result `Value` is decoded back into the
+// matching `rebased_types` DTO (or a small command-local response type).
+// =====================================================================
+
+/// Serializes a typed command's params into the legacy dispatcher's `Value`
+/// envelope. Shared by every Stage 2A domain.
+pub(crate) fn typed_params<T: serde::Serialize>(
+    params: &T,
+    context: &str,
+) -> Result<Value, RpcError> {
+    serde_json::to_value(params).map_err(|e| {
+        RpcError::new(
+            "invalid",
+            format!("{context} params serialization failed: {e}"),
+        )
+    })
+}
+
+/// Decodes the legacy dispatcher's `Value` result back into a typed DTO.
+pub(crate) fn typed_result<T: serde::de::DeserializeOwned>(
+    value: Value,
+    context: &str,
+) -> Result<T, RpcError> {
+    serde_json::from_value(value).map_err(|e| {
+        RpcError::new(
+            "unknown",
+            format!("{context} result deserialization failed: {e}"),
+        )
+    })
+}
+
+// --------------------------------------------------------------- events
+
+/// `app` / `repos` — full list of open repositories.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type, tauri_specta::Event)]
+#[serde(rename_all = "camelCase")]
+pub struct AppReposEvent {
+    pub repos: Vec<rebased_types::RepoSummary>,
+}
+
+/// `app` / `activeRepo` — the active repository root (or `null`).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type, tauri_specta::Event)]
+#[serde(rename_all = "camelCase")]
+pub struct AppActiveRepoEvent {
+    pub root: Option<String>,
+}
+
+/// `app` / `theme` — effective IDE-like theme.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type, tauri_specta::Event)]
+#[serde(rename_all = "camelCase")]
+pub struct AppThemeEvent {
+    pub theme: rebased_types::ThemeData,
+}
+
+/// `app` / `toast` — a transient toast notification.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type, tauri_specta::Event)]
+#[serde(rename_all = "camelCase")]
+pub struct AppToastEvent {
+    pub toast: rebased_types::Toast,
+}
+
+/// `app` / `console` — one line of the git console.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type, tauri_specta::Event)]
+#[serde(rename_all = "camelCase")]
+pub struct AppConsoleEvent {
+    pub line: rebased_types::ConsoleLineEvent,
+}
+
+// --------------------------------------------------------------- params / results
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AppOpenRepoParams {
+    pub path: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AppCloseRepoParams {
+    pub root: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSetActiveRepoParams {
+    pub root: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSetActiveRepoResult {
+    pub root: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AppOpenTargetParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub line: Option<u32>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AppOpenRemoteParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub remote: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub line: Option<u32>,
+}
+
+fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: serde::Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(serde::Deserialize::deserialize(deserializer)?))
+}
+
+/// Explicit `Partial<AppSettings>` patch — every field is optional, absent
+/// keys keep their persisted value, while explicit `null` on nullable string
+/// fields clears the persisted override (never a raw `serde_json::Value`).
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettingsPatch {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    #[specta(optional, type = Option<String>)]
+    pub git_path: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub theme_mode: Option<rebased_types::ThemeMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub console_line_limit: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub external_editor: Option<rebased_types::ExternalEditor>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    #[specta(optional, type = Option<String>)]
+    pub custom_editor_command: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub external_terminal: Option<rebased_types::ExternalTerminal>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    #[specta(optional, type = Option<String>)]
+    pub custom_terminal_command: Option<Option<String>>,
+}
+
+// --------------------------------------------------------------- commands
+
+#[tauri::command]
+#[specta::specta]
+pub async fn app_get_state(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<rebased_types::AppState, crate::rpc::RpcError> {
+    let value = dispatch(&app, state.inner(), "getState", None).await?;
+    typed_result(value, "app.getState")
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn app_open_repo(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+    params: AppOpenRepoParams,
+) -> Result<rebased_types::RepoSummary, crate::rpc::RpcError> {
+    let value = dispatch(
+        &app,
+        state.inner(),
+        "openRepo",
+        Some(typed_params(&params, "app.openRepo")?),
+    )
+    .await?;
+    typed_result(value, "app.openRepo")
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn app_close_repo(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+    params: AppCloseRepoParams,
+) -> Result<(), crate::rpc::RpcError> {
+    dispatch(
+        &app,
+        state.inner(),
+        "closeRepo",
+        Some(typed_params(&params, "app.closeRepo")?),
+    )
+    .await?;
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn app_set_active_repo(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+    params: AppSetActiveRepoParams,
+) -> Result<AppSetActiveRepoResult, crate::rpc::RpcError> {
+    let value = dispatch(
+        &app,
+        state.inner(),
+        "setActiveRepo",
+        Some(typed_params(&params, "app.setActiveRepo")?),
+    )
+    .await?;
+    typed_result(value, "app.setActiveRepo")
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn app_pick_and_open_repo(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<Option<rebased_types::RepoSummary>, crate::rpc::RpcError> {
+    let value = dispatch(&app, state.inner(), "pickAndOpenRepo", None).await?;
+    typed_result(value, "app.pickAndOpenRepo")
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn app_get_console_history(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<Vec<rebased_types::ConsoleLineEvent>, crate::rpc::RpcError> {
+    let value = dispatch(&app, state.inner(), "getConsoleHistory", None).await?;
+    typed_result(value, "app.getConsoleHistory")
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn app_clear_console(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<(), crate::rpc::RpcError> {
+    dispatch(&app, state.inner(), "clearConsole", None).await?;
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn app_update_settings(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+    params: AppSettingsPatch,
+) -> Result<rebased_types::AppSettings, crate::rpc::RpcError> {
+    let value = dispatch(
+        &app,
+        state.inner(),
+        "updateSettings",
+        Some(typed_params(&params, "app.updateSettings")?),
+    )
+    .await?;
+    typed_result(value, "app.updateSettings")
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn app_open_in_editor(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+    params: AppOpenTargetParams,
+) -> Result<(), crate::rpc::RpcError> {
+    dispatch(
+        &app,
+        state.inner(),
+        "openInEditor",
+        Some(typed_params(&params, "app.openInEditor")?),
+    )
+    .await?;
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn app_reveal_in_finder(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+    params: AppOpenTargetParams,
+) -> Result<(), crate::rpc::RpcError> {
+    dispatch(
+        &app,
+        state.inner(),
+        "revealInFinder",
+        Some(typed_params(&params, "app.revealInFinder")?),
+    )
+    .await?;
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn app_open_in_terminal(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+    params: AppOpenTargetParams,
+) -> Result<(), crate::rpc::RpcError> {
+    dispatch(
+        &app,
+        state.inner(),
+        "openInTerminal",
+        Some(typed_params(&params, "app.openInTerminal")?),
+    )
+    .await?;
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn app_open_remote_in_browser(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+    params: AppOpenRemoteParams,
+) -> Result<(), crate::rpc::RpcError> {
+    dispatch(
+        &app,
+        state.inner(),
+        "openRemoteInBrowser",
+        Some(typed_params(&params, "app.openRemoteInBrowser")?),
+    )
+    .await?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1887,5 +2255,128 @@ mod tests {
         .unwrap();
         assert_eq!(url, "https://github.com/owner/repo/blob/h1/src/lib.rs#L3");
         crate::handlers::test_support::assert_clean(&dir);
+    }
+}
+
+/// Stage 2A contract gate: every typed command and event in this worktree
+/// must export to TypeScript with zero type-name conflicts and zero `bigint`s.
+/// The coordinator re-registers the exact same paths in `lib.rs`'s
+/// `specta_builder()` after merging Stage 2A + 2B.
+#[cfg(test)]
+mod stage2_contract {
+    use crate::handlers;
+
+    #[test]
+    fn _check_specta_types() {
+        let path = std::env::temp_dir().join(format!(
+            "rebased-stage2-core-{}-{}.ts",
+            std::process::id(),
+            "bindings"
+        ));
+        let builder = tauri_specta::Builder::<tauri::Wry>::new()
+            .error_handling(tauri_specta::ErrorHandlingMode::Throw)
+            .dangerously_cast_bigints_to_number()
+            .disable_serde_phases()
+            .commands(tauri_specta::collect_commands![
+                handlers::app::app_get_state,
+                handlers::app::app_open_repo,
+                handlers::app::app_close_repo,
+                handlers::app::app_set_active_repo,
+                handlers::app::app_pick_and_open_repo,
+                handlers::app::app_get_console_history,
+                handlers::app::app_clear_console,
+                handlers::app::app_update_settings,
+                handlers::app::app_open_in_editor,
+                handlers::app::app_reveal_in_finder,
+                handlers::app::app_open_in_terminal,
+                handlers::app::app_open_remote_in_browser,
+                handlers::repo::repo_list_files,
+                handlers::repo::repo_read_file,
+                handlers::repo::repo_read_file_bytes,
+                handlers::repo::repo_write_file,
+                handlers::diff::diff_get_diff,
+                handlers::blame::blame_blame_file,
+                handlers::blame::blame_file_content,
+                handlers::branches::branches_ready,
+                handlers::branches::branches_fetch,
+                handlers::branches::branches_set_setting,
+                handlers::branches::branches_toggle_favorite,
+                handlers::branches::branches_run_top,
+                handlers::branches::branches_ref_actions,
+                handlers::branches::branches_run_ref,
+                handlers::ops::ops_rebase,
+                handlers::ops::ops_worktrees,
+                handlers::ops::ops_clone,
+                handlers::ops::ops_init,
+            ])
+            .events(tauri_specta::collect_events![
+                handlers::app::AppReposEvent,
+                handlers::app::AppActiveRepoEvent,
+                handlers::app::AppThemeEvent,
+                handlers::app::AppToastEvent,
+                handlers::app::AppConsoleEvent,
+                handlers::branches::BranchesStateEvent,
+                handlers::branches::BranchesFetchingEvent,
+            ]);
+
+        builder
+            .export(specta_typescript::Typescript::default(), &path)
+            .expect("Stage 2A commands/events must export with zero type-name conflicts");
+        let generated = std::fs::read_to_string(&path).expect("read generated bindings");
+        let _ = std::fs::remove_file(&path);
+        assert!(
+            !generated.contains("bigint"),
+            "bindings.ts must never contain bigint"
+        );
+        // Every command accessor and event type must have landed; a name
+        // collision would either fail the export above or mangle one of these.
+        for accessor in [
+            "appGetState",
+            "appOpenRepo",
+            "appCloseRepo",
+            "appSetActiveRepo",
+            "appPickAndOpenRepo",
+            "appGetConsoleHistory",
+            "appClearConsole",
+            "appUpdateSettings",
+            "appOpenInEditor",
+            "appRevealInFinder",
+            "appOpenInTerminal",
+            "appOpenRemoteInBrowser",
+            "repoListFiles",
+            "repoReadFile",
+            "repoReadFileBytes",
+            "repoWriteFile",
+            "diffGetDiff",
+            "blameBlameFile",
+            "blameFileContent",
+            "branchesReady",
+            "branchesFetch",
+            "branchesSetSetting",
+            "branchesToggleFavorite",
+            "branchesRunTop",
+            "branchesRefActions",
+            "branchesRunRef",
+            "opsRebase",
+            "opsWorktrees",
+            "opsClone",
+            "opsInit",
+        ] {
+            assert!(
+                generated.contains(accessor),
+                "missing command accessor {accessor}"
+            );
+        }
+        for ty in [
+            "AppReposEvent",
+            "AppActiveRepoEvent",
+            "AppThemeEvent",
+            "AppToastEvent",
+            "AppConsoleEvent",
+            "BranchesStateEvent",
+            "BranchesFetchingEvent",
+        ] {
+            assert!(generated.contains(ty), "missing event type {ty}");
+        }
     }
 }

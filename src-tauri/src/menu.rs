@@ -19,14 +19,37 @@
 //! ([`MENU_ROUTES`]) are plain data so the ids, labels, accelerators and the
 //! `on_menu_event` branches are testable without a native `AppHandle`.
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::menu::{AboutMetadataBuilder, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Manager};
 
+use crate::dialog_host::emit_typed_to;
 use crate::events;
 use crate::handlers;
 use crate::windows::MAIN_WINDOW;
 use crate::AppState;
+
+/// Typed Stage-2 counterpart of the `menu:*` events forwarded by
+/// [`emit_menu`] (`menu:openSettings`, `menu:openCommandPalette`,
+/// `menu:toggleConsole`, `menu:closeTab`).
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, tauri_specta::Event)]
+#[serde(rename_all = "camelCase")]
+pub struct AppMenuEvent {
+    pub name: String,
+}
+
+/// Typed Stage-2 counterpart of the shell shortcut re-dispatched by
+/// [`forward_shortcut`]. Mirrors the exact `KeyboardEvent` fields of the
+/// injected script: `key`, `metaKey`, `shiftKey`, `ctrlKey`.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, tauri_specta::Event)]
+#[serde(rename_all = "camelCase")]
+pub struct AppShortcutEvent {
+    pub key: String,
+    pub meta: bool,
+    pub shift: bool,
+    pub ctrl: bool,
+}
 
 /// One [`MenuItem`] of the menu bar (`MenuItem::with_id`, the predefined
 /// native items of the Edit / Window menus are not part of the table).
@@ -398,6 +421,13 @@ pub fn on_menu_event(app: &AppHandle, event: MenuEvent) {
 
 fn emit_menu(app: &AppHandle, name: &str) {
     events::emit_to_window(app, MAIN_WINDOW, "app", name, Value::Null);
+    emit_typed_to(
+        app,
+        MAIN_WINDOW,
+        &AppMenuEvent {
+            name: name.to_string(),
+        },
+    );
 }
 
 /// File > Open Repository… — the `app.pickAndOpenRepo` flow (the blocking
@@ -550,6 +580,16 @@ fn forward_shortcut(app: &AppHandle, key: &str, shift: bool, ctrl: bool) {
     if let Err(e) = main.eval(&script) {
         eprintln!("menu: cannot forward the {key:?} shortcut: {e}");
     }
+    emit_typed_to(
+        app,
+        MAIN_WINDOW,
+        &AppShortcutEvent {
+            key: key.to_string(),
+            meta,
+            shift,
+            ctrl: ctrl_flag,
+        },
+    );
 }
 
 /// View > Reload — reloads the main window's webview.

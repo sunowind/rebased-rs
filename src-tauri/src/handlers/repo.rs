@@ -31,6 +31,7 @@ use serde_json::Value;
 use tauri::AppHandle;
 
 use crate::errors::{invalid, not_found, parse_params, parse_value, to_json, unknown_method};
+use crate::handlers::app::{typed_params, typed_result};
 use crate::handlers::{require_repo, validate_repo_content_path};
 use crate::rpc::RpcError;
 use crate::AppState;
@@ -702,6 +703,113 @@ struct WriteFileParams {
     content: String,
     #[serde(default)]
     expected_mtime_ms: Option<u64>,
+}
+
+// =====================================================================
+// Stage 2A — strongly typed tauri-specta commands. They reuse the legacy
+// `dispatch` (and therefore `validate_repo_content_path` / `require_repo`)
+// so no path-traversal or `.git` guard can drift between the two paths.
+// =====================================================================
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoListFilesParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub root: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoReadFileParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub root: Option<String>,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub rev: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoWriteFileParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub root: Option<String>,
+    pub path: String,
+    pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub expected_mtime_ms: Option<u64>,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn repo_list_files(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+    params: RepoListFilesParams,
+) -> Result<rebased_types::RepoListFilesResult, crate::rpc::RpcError> {
+    let value = dispatch(
+        &app,
+        state.inner(),
+        "listFiles",
+        Some(typed_params(&params, "repo.listFiles")?),
+    )
+    .await?;
+    typed_result(value, "repo.listFiles")
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn repo_read_file(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+    params: RepoReadFileParams,
+) -> Result<rebased_types::RepoReadFileResult, crate::rpc::RpcError> {
+    let value = dispatch(
+        &app,
+        state.inner(),
+        "readFile",
+        Some(typed_params(&params, "repo.readFile")?),
+    )
+    .await?;
+    typed_result(value, "repo.readFile")
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn repo_read_file_bytes(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+    params: RepoReadFileParams,
+) -> Result<rebased_types::RepoReadFileBytesResult, crate::rpc::RpcError> {
+    let value = dispatch(
+        &app,
+        state.inner(),
+        "readFileBytes",
+        Some(typed_params(&params, "repo.readFileBytes")?),
+    )
+    .await?;
+    typed_result(value, "repo.readFileBytes")
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn repo_write_file(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+    params: RepoWriteFileParams,
+) -> Result<rebased_types::RepoWriteFileResult, crate::rpc::RpcError> {
+    let value = dispatch(
+        &app,
+        state.inner(),
+        "writeFile",
+        Some(typed_params(&params, "repo.writeFile")?),
+    )
+    .await?;
+    typed_result(value, "repo.writeFile")
 }
 
 #[cfg(test)]

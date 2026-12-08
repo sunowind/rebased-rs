@@ -13,13 +13,14 @@ use rebased_core::commit::stash::{StashFile, StashPushOptions};
 use rebased_core::ops::engine::{self, RunOptions};
 use rebased_core::ops::remote;
 use rebased_types::{
-    Change, CommitOptionsState, CommitViewSettings, CommitViewState, DoubleClickAction, ShelfInfo,
+    Change, CommitIdentity, CommitOptionsState, CommitViewSettings, CommitViewState,
+    DoubleClickAction, ShelfInfo,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::AppHandle;
-use tauri::Manager;
+use tauri::{AppHandle, Manager, State};
 
-use crate::dialog_host::{show_dialog, DialogMethods, DialogStep};
+use crate::dialog_host::{emit_typed, show_dialog, DialogMethods, DialogStep};
 use crate::errors::{
     bool_field, invalid, not_found, str_field, str_list_field, to_json, unknown_method,
 };
@@ -294,10 +295,19 @@ fn is_mutating(method: &str) -> bool {
     )
 }
 
-/// Broadcasts `commit` / `state` (p2-commit-web-summary.md §2.1).
+/// Typed Stage-2 counterpart of the `commit` / `state` event.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, tauri_specta::Event)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitStateEvent {
+    pub state: CommitViewState,
+}
+
+/// Broadcasts `commit` / `state` (p2-commit-web-summary.md §2.1) and its
+/// typed Stage-2 counterpart.
 pub async fn broadcast_state(app: &AppHandle, state: &AppState) -> Result<(), RpcError> {
     let snapshot = state.commit.lock().await.build_state().await?;
     events::emit_event(app, "commit", "state", to_json(&snapshot)?);
+    emit_typed(app, &CommitStateEvent { state: snapshot });
     Ok(())
 }
 
@@ -1327,6 +1337,954 @@ fn is_git_metadata_path(path: &str) -> bool {
     })
 }
 
+// ---------------------------------------------------------------- Stage 2 typed commands
+//
+// These are the strongly typed `tauri-specta` entry points for the frozen
+// `commit.*` method table. They keep the existing [`dispatch`] intact (so
+// `rpc.rs` keeps building unchanged during Stage 2) and serialize the typed
+// request structs into the very same `Value` the legacy router consumes. That
+// preserves every `resolve_repo_relative_path` / `require_root` /
+// `require_repo` check and every `RpcError::cancelled` path without
+// duplicating the 1600-line dispatch body.
+
+/// Serializes a typed request into the legacy router's `Value` params.
+async fn call(
+    app: &AppHandle,
+    state: &AppState,
+    method: &str,
+    params: &impl Serialize,
+) -> Result<Value, RpcError> {
+    let value = serde_json::to_value(params)
+        .map_err(|e| RpcError::new("unknown", format!("params serialization failed: {e}")))?;
+    dispatch(app, state, method, Some(value)).await
+}
+
+/// Lifts a legacy `Value` result into a typed response.
+fn parse_result<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, RpcError> {
+    serde_json::from_value(value)
+        .map_err(|e| RpcError::new("unknown", format!("result serialization failed: {e}")))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitKeysParams {
+    pub keys: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitSetIncludedParams {
+    pub keys: Vec<String>,
+    pub value: bool,
+}
+
+/// `Partial<CommitViewSettings>` — every field is optional (Plan B patch).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitSettingsPatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub group_by_directory: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub group_by_repository: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub show_ignored: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub show_diff_preview: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub show_recycled_shelves: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub double_click: Option<String>,
+}
+
+/// `Partial<CommitOptionsState>`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitOptionsPatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub author: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub sign_off: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub extra_move_commit: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub amend: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub amend_hash: Option<String>,
+    pub keys: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub push: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub no_verify: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitAmendMessageParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub root: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub hash: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitDraftParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitIdParams {
+    pub id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitIdsParams {
+    pub ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitMoveToChangelistParams {
+    pub keys: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub list_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitUnshelveSilentlyParams {
+    pub ids: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub paths: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitDeleteShelfFilesParams {
+    pub id: String,
+    pub paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitRenameShelfParams {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitShelfDiffParams {
+    pub id: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitShelfPatchParams {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub paths: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitStashRefParams {
+    pub root: String,
+    #[serde(rename = "ref")]
+    pub ref_name: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitStashApplyParams {
+    pub root: String,
+    #[serde(rename = "ref")]
+    pub ref_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub pop: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub reinstate_index: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitRootParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub root: Option<String>,
+}
+
+/// Local mirror of `rebased_core::commit::stash::StashFile` (a core type that
+/// is not part of the exported `rebased-types` contract).
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitStashFile {
+    pub root: String,
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub old_path: Option<String>,
+    pub status: rebased_types::ChangeStatus,
+    pub left: String,
+    pub right: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitStashDiffParams {
+    pub file: CommitStashFile,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub with_local: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitShowDiffParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub keys: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub key: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitCopyPathParams {
+    pub keys: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub kind: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitKeyParams {
+    pub key: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitOperationParams {
+    pub action: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub root: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitReadyResult {
+    pub state: CommitViewState,
+    pub draft: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitResult {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub error: Option<String>,
+    pub hook_failed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitAmendCandidate {
+    pub hash: String,
+    pub subject: String,
+    pub author: String,
+    /// Unix seconds (a JSON number).
+    pub date: f64,
+    pub root: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitStashApplyResult {
+    pub ok: bool,
+    pub conflicts: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitMergeConflictResult {
+    pub session_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitRevertResolvedResult {
+    pub reverted: u32,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_ready(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<CommitReadyResult, RpcError> {
+    parse_result(call(&app, state.inner(), "ready", &()).await?)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_refresh(app: AppHandle, state: State<'_, AppState>) -> Result<(), RpcError> {
+    call(&app, state.inner(), "refresh", &()).await.map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_set_included(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitSetIncludedParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "setIncluded", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_set_included_exactly(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitKeysParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "setIncludedExactly", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_set_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    patch: CommitSettingsPatch,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "setSettings", &patch)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_commit(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitParams,
+) -> Result<CommitResult, RpcError> {
+    parse_result(call(&app, state.inner(), "commit", &params).await?)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_amend_message(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitAmendMessageParams,
+) -> Result<String, RpcError> {
+    parse_result(call(&app, state.inner(), "amendMessage", &params).await?)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_amend_candidates(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<CommitAmendCandidate>, RpcError> {
+    parse_result(call(&app, state.inner(), "amendCandidates", &()).await?)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_save_draft(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitDraftParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "saveDraft", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_default_author(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String, RpcError> {
+    parse_result(call(&app, state.inner(), "defaultAuthor", &()).await?)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_identity(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<CommitIdentity, RpcError> {
+    parse_result(call(&app, state.inner(), "identity", &()).await?)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_set_options(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    patch: CommitOptionsPatch,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "setOptions", &patch)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_rollback(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitKeysParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "rollback", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_add_to_vcs(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitKeysParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "addToVcs", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_remove_from_vcs(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitKeysParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "removeFromVcs", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_ignore(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitKeysParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "ignore", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_delete_files(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitKeysParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "deleteFiles", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_new_changelist(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitKeysParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "newChangelist", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_edit_changelist(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitIdParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "editChangelist", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_remove_changelist(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitIdParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "removeChangelist", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_set_active_changelist(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitIdParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "setActiveChangelist", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_move_to_changelist(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitMoveToChangelistParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "moveToChangelist", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_shelve(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitKeysParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "shelve", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_shelve_silently(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitKeysParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "shelveSilently", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_unshelve(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitIdParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "unshelve", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_unshelve_silently(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitUnshelveSilentlyParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "unshelveSilently", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_delete_shelves(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitIdsParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "deleteShelves", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_delete_shelf_files(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitDeleteShelfFilesParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "deleteShelfFiles", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_restore_shelves(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitIdsParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "restoreShelves", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_clean_shelves(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "cleanShelves", &())
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_rename_shelf(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitRenameShelfParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "renameShelf", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_create_patch(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitKeysParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "createPatch", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_copy_patch(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitKeysParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "copyPatch", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_import_patches(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "importPatches", &())
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_shelf_diff(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitShelfDiffParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "shelfDiff", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_shelf_compare_with_local(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitShelfDiffParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "shelfCompareWithLocal", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_shelf_create_patch(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitShelfPatchParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "shelfCreatePatch", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_shelf_copy_patch(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitShelfPatchParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "shelfCopyPatch", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_stash_changes(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "stashChanges", &())
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_stash_files(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitStashRefParams,
+) -> Result<Vec<CommitStashFile>, RpcError> {
+    parse_result(call(&app, state.inner(), "stashFiles", &params).await?)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_stash_apply(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitStashApplyParams,
+) -> Result<CommitStashApplyResult, RpcError> {
+    parse_result(call(&app, state.inner(), "stashApply", &params).await?)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_unstash_as(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitStashRefParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "unstashAs", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_stash_drop(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitStashRefParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "stashDrop", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_stash_clear(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitRootParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "stashClear", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_stash_diff(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitStashDiffParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "stashDiff", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_show_diff(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitShowDiffParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "showDiff", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_preview_diff(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitShowDiffParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "previewDiff", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_open_source(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitKeysParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "openSource", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_copy_path(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitCopyPathParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "copyPath", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_resolve_conflicts(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitRootParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "resolveConflicts", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_merge_conflict(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitKeyParams,
+) -> Result<CommitMergeConflictResult, RpcError> {
+    parse_result(call(&app, state.inner(), "mergeConflict", &params).await?)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_accept_yours(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitKeysParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "acceptYours", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_accept_theirs(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitKeysParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), "acceptTheirs", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_revert_resolved(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitKeysParams,
+) -> Result<CommitRevertResolvedResult, RpcError> {
+    parse_result(call(&app, state.inner(), "revertResolved", &params).await?)
+}
+
+/// `commit.operation` returns the engine's `outcome_json`, whose shape varies
+/// by operation; it stays a controlled `serde_json::Value` (Plan B).
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_operation(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    params: CommitOperationParams,
+) -> Result<Value, RpcError> {
+    call(&app, state.inner(), "operation", &params).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1633,5 +2591,279 @@ mod tests {
         assert_eq!(stash_list(&state, &root).await.unwrap().as_array().unwrap().len(), 1);
         assert_eq!(stash_clear_all(&state, &root).await.unwrap(), json!([]));
         assert!(stash_list(&state, &root).await.unwrap().as_array().unwrap().is_empty());
+    }
+}
+
+/// Stage-2 contract gate: every new command/event of this worktree must
+/// collect and export TypeScript cleanly — zero type-name conflicts and zero
+/// `bigint`s. The coordinator merges these into `lib.rs::specta_builder()`.
+#[cfg(test)]
+mod specta_contract {
+    #[test]
+    fn _check_specta_types() {
+        use tauri_specta::{collect_commands, collect_events, Builder, ErrorHandlingMode};
+
+        let builder = Builder::<tauri::Wry>::new()
+            .error_handling(ErrorHandlingMode::Throw)
+            .dangerously_cast_bigints_to_number()
+            .disable_serde_phases()
+            .commands(collect_commands![
+                crate::handlers::commit::commit_ready,
+                crate::handlers::commit::commit_refresh,
+                crate::handlers::commit::commit_set_included,
+                crate::handlers::commit::commit_set_included_exactly,
+                crate::handlers::commit::commit_set_settings,
+                crate::handlers::commit::commit_commit,
+                crate::handlers::commit::commit_amend_message,
+                crate::handlers::commit::commit_amend_candidates,
+                crate::handlers::commit::commit_save_draft,
+                crate::handlers::commit::commit_default_author,
+                crate::handlers::commit::commit_identity,
+                crate::handlers::commit::commit_set_options,
+                crate::handlers::commit::commit_rollback,
+                crate::handlers::commit::commit_add_to_vcs,
+                crate::handlers::commit::commit_remove_from_vcs,
+                crate::handlers::commit::commit_ignore,
+                crate::handlers::commit::commit_delete_files,
+                crate::handlers::commit::commit_new_changelist,
+                crate::handlers::commit::commit_edit_changelist,
+                crate::handlers::commit::commit_remove_changelist,
+                crate::handlers::commit::commit_set_active_changelist,
+                crate::handlers::commit::commit_move_to_changelist,
+                crate::handlers::commit::commit_shelve,
+                crate::handlers::commit::commit_shelve_silently,
+                crate::handlers::commit::commit_unshelve,
+                crate::handlers::commit::commit_unshelve_silently,
+                crate::handlers::commit::commit_delete_shelves,
+                crate::handlers::commit::commit_delete_shelf_files,
+                crate::handlers::commit::commit_restore_shelves,
+                crate::handlers::commit::commit_clean_shelves,
+                crate::handlers::commit::commit_rename_shelf,
+                crate::handlers::commit::commit_create_patch,
+                crate::handlers::commit::commit_copy_patch,
+                crate::handlers::commit::commit_import_patches,
+                crate::handlers::commit::commit_shelf_diff,
+                crate::handlers::commit::commit_shelf_compare_with_local,
+                crate::handlers::commit::commit_shelf_create_patch,
+                crate::handlers::commit::commit_shelf_copy_patch,
+                crate::handlers::commit::commit_stash_changes,
+                crate::handlers::commit::commit_stash_files,
+                crate::handlers::commit::commit_stash_apply,
+                crate::handlers::commit::commit_unstash_as,
+                crate::handlers::commit::commit_stash_drop,
+                crate::handlers::commit::commit_stash_clear,
+                crate::handlers::commit::commit_stash_diff,
+                crate::handlers::commit::commit_show_diff,
+                crate::handlers::commit::commit_preview_diff,
+                crate::handlers::commit::commit_open_source,
+                crate::handlers::commit::commit_copy_path,
+                crate::handlers::commit::commit_resolve_conflicts,
+                crate::handlers::commit::commit_merge_conflict,
+                crate::handlers::commit::commit_accept_yours,
+                crate::handlers::commit::commit_accept_theirs,
+                crate::handlers::commit::commit_revert_resolved,
+                crate::handlers::commit::commit_operation,
+                crate::handlers::log::log_open_tab,
+                crate::handlers::log::log_close_tab,
+                crate::handlers::log::log_open_diff,
+                crate::handlers::log::log_open_blame,
+                crate::handlers::log::log_pick_paths,
+                crate::handlers::log::log_select_row,
+                crate::handlers::log::log_action,
+                crate::handlers::log::log_pick_branches,
+                crate::handlers::log::log_pick_date,
+                crate::handlers::log::log_input,
+                crate::handlers::log::log_tab_call,
+                crate::handlers::merge::merge_get_init,
+                crate::handlers::merge::merge_progress,
+                crate::handlers::merge::merge_flush_and_close,
+                crate::handlers::merge::merge_save_settings,
+                crate::handlers::merge::merge_compare,
+                crate::handlers::merge::merge_compare_clipboard,
+                crate::handlers::dialog::dialog_cancel,
+                crate::handlers::dialog::dialog_close,
+                crate::handlers::dialog::dialog_submit,
+                crate::handlers::dialog::dialog_method,
+                crate::handlers::dialog::dialog_conflicts_rows,
+                crate::handlers::dialog::dialog_conflicts_open,
+                crate::handlers::dialog::dialog_conflicts_accept,
+                crate::handlers::dialog::dialog_conflicts_revert,
+                crate::handlers::dialog::dialog_conflicts_resolve_automatically,
+                crate::handlers::dialog::dialog_conflicts_accept_and_finish,
+                crate::handlers::dialog::dialog_stash_list,
+                crate::handlers::dialog::dialog_stash_drop,
+                crate::handlers::dialog::dialog_stash_clear,
+                crate::handlers::dialog::dialog_stash_view,
+                crate::handlers::dialog::dialog_unstash_submit,
+                crate::handlers::dialog::dialog_create_patch_browse_file,
+                crate::handlers::dialog::dialog_create_patch_browse_dir,
+                crate::handlers::dialog::dialog_create_patch_submit,
+                crate::handlers::dialog::dialog_rebase_commit_changes,
+                crate::handlers::dialog::dialog_rebase_show_diff,
+                crate::handlers::dialog::dialog_rebase_submit,
+            ])
+            .events(collect_events![
+                crate::handlers::commit::CommitStateEvent,
+                crate::handlers::log::LogRefreshEvent,
+                crate::handlers::log::LogSelectCommitEvent,
+                crate::handlers::log::LogSettingsEvent,
+                crate::handlers::log::LogLoadingEvent,
+                crate::handlers::log::LogSignatureEvent,
+                crate::handlers::log::LogOptionsChangedEvent,
+                crate::handlers::log::LogFiltersResetEvent,
+                crate::handlers::merge::MergeCloseRequestedEvent,
+                crate::handlers::dialog::DialogRowsEvent,
+                crate::dialog_host::AppDialogOpenEvent,
+                crate::dialog_host::AppDialogCloseEvent,
+                crate::menu::AppMenuEvent,
+                crate::menu::AppShortcutEvent,
+            ]);
+
+        // Export to a scratch file outside the repository (Stage 2 must not
+        // touch `web/src/types/bindings.ts`).
+        let path = std::env::temp_dir().join(format!(
+            "stage2-workbench-bindings-{}.ts",
+            std::process::id()
+        ));
+        builder
+            .export(specta_typescript::Typescript::default(), &path)
+            .expect("Stage 2 typed contract must export TypeScript cleanly");
+        let generated = std::fs::read_to_string(&path).expect("read generated bindings");
+        let _ = std::fs::remove_file(&path);
+
+        assert!(
+            !generated.contains("bigint"),
+            "bindings.ts must never contain bigint"
+        );
+        assert!(
+            generated.contains("export const commands ="),
+            "commands must be exported"
+        );
+        assert!(
+            generated.contains("export const events ="),
+            "events must be exported"
+        );
+
+        // Zero type-name conflicts: every `export type NAME` is unique.
+        let mut names = std::collections::BTreeSet::new();
+        for line in generated.lines() {
+            let Some(rest) = line.strip_prefix("export type ") else {
+                continue;
+            };
+            let name = rest
+                .split(|c: char| c == ' ' || c == '=' || c == '<')
+                .next()
+                .unwrap_or("");
+            if !name.is_empty() {
+                assert!(
+                    names.insert(name.to_string()),
+                    "duplicate exported type name `{name}`"
+                );
+            }
+        }
+    }
+}
+
+/// The typed Stage-2 params must serialize to exactly the camelCase keys the
+/// legacy `dispatch` reads (otherwise path validation / cancellation would
+/// silently change), and the typed results must parse its `Value` shapes.
+#[cfg(test)]
+mod typed_wire_tests {
+    use super::*;
+
+    #[test]
+    fn typed_commit_params_serialize_to_the_legacy_wire_keys() {
+        let patch: CommitSettingsPatch = serde_json::from_value(json!({
+            "groupByDirectory": true,
+            "doubleClick": "source",
+        }))
+        .unwrap();
+        let value = serde_json::to_value(&patch).unwrap();
+        assert_eq!(
+            value,
+            json!({ "groupByDirectory": true, "doubleClick": "source" })
+        );
+
+        let mut settings: CommitViewSettings = serde_json::from_value(json!({
+            "groupByDirectory": false,
+            "groupByRepository": true,
+            "showIgnored": false,
+            "doubleClick": "diff",
+            "showDiffPreview": false,
+            "showRecycledShelves": false,
+        }))
+        .unwrap();
+        apply_view_settings_patch(&mut settings, &value);
+        assert!(settings.group_by_directory);
+        assert_eq!(settings.double_click, DoubleClickAction::Source);
+
+        let opts = serde_json::to_value(&CommitOptionsPatch {
+            author: Some("A".into()),
+            sign_off: Some(true),
+            extra_move_commit: None,
+        })
+        .unwrap();
+        assert_eq!(opts, json!({ "author": "A", "signOff": true }));
+
+        let params = serde_json::to_value(&CommitParams {
+            message: Some("m".into()),
+            amend: None,
+            amend_hash: None,
+            keys: vec!["k".into()],
+            push: Some(true),
+            no_verify: None,
+        })
+        .unwrap();
+        assert_eq!(
+            params,
+            json!({ "message": "m", "keys": ["k"], "push": true })
+        );
+    }
+
+    #[test]
+    fn typed_commit_stash_file_matches_the_core_dto() {
+        let file = CommitStashFile {
+            root: "/repo".into(),
+            path: "a.txt".into(),
+            old_path: None,
+            status: rebased_types::ChangeStatus::Modified,
+            left: "LEFT".into(),
+            right: "RIGHT".into(),
+        };
+        let value = serde_json::to_value(&file).unwrap();
+        let parsed: rebased_core::commit::stash::StashFile =
+            serde_json::from_value(value).unwrap();
+        assert_eq!(parsed.root, "/repo");
+        assert_eq!(parsed.path, "a.txt");
+        assert_eq!(parsed.left, "LEFT");
+        assert_eq!(parsed.right, "RIGHT");
+    }
+
+    #[test]
+    fn typed_commit_results_parse_the_legacy_shapes() {
+        let commit: CommitResult =
+            parse_result(json!({ "ok": true, "error": null, "hookFailed": false })).unwrap();
+        assert!(commit.ok);
+        assert_eq!(commit.error, None);
+        assert!(!commit.hook_failed);
+
+        let merge: CommitMergeConflictResult = parse_result(json!({ "sessionId": "s-1" })).unwrap();
+        assert_eq!(merge.session_id, "s-1");
+
+        let reverted: CommitRevertResolvedResult = parse_result(json!({ "reverted": 3 })).unwrap();
+        assert_eq!(reverted.reverted, 3);
+
+        let apply: CommitStashApplyResult = parse_result(json!({
+            "ok": false, "conflicts": true, "error": "conflict"
+        }))
+        .unwrap();
+        assert!(!apply.ok && apply.conflicts);
+        assert_eq!(apply.error.as_deref(), Some("conflict"));
+
+        let candidate: CommitAmendCandidate = parse_result(json!({
+            "hash": "h", "subject": "s", "author": "a", "date": 123, "root": "/r"
+        }))
+        .unwrap();
+        assert_eq!(candidate.date, 123.0);
     }
 }

@@ -9,13 +9,16 @@
 
 use rebased_types::MergeResult;
 use rebased_types::{MergeFinish, MergeSettings};
-use serde_json::Value;
-use tauri::AppHandle;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tauri::{AppHandle, State};
 
 use rebased_core::exec::ExecOptions;
 
+use crate::dialog_host::emit_typed_to;
 use crate::errors::{invalid, parse_value, str_field, to_json, unknown_method};
 use crate::events;
+use crate::handlers::dialog::DialogRowsEvent;
 use crate::rpc::RpcError;
 use crate::windows::{self, DiffWindowRequest, MergeWindowEntry, MAIN_WINDOW};
 use crate::AppState;
@@ -186,7 +189,30 @@ pub async fn stage_conflicted_file(
     Ok(())
 }
 
-/// Emits the refreshed `rows` payload to the owning Conflicts dialog.
+/// Typed Stage-2 counterpart of the `merge:<winId>` / `merge:closeRequested`
+/// handshake event (docs/CONTRACTS.md §6).
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, tauri_specta::Event)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeCloseRequestedEvent {
+    pub session_id: String,
+}
+
+/// Dual-emits the close-requested handshake. `lib.rs::on_window_event` is
+/// owned by the coordinator in Stage 2, so it should call this helper in
+/// place of its bare `events::emit_to_window` to also emit the typed event.
+pub fn emit_close_requested(app: &AppHandle, label: &str, scope: &str, session_id: String) {
+    events::emit_to_window(
+        app,
+        label,
+        scope,
+        "merge:closeRequested",
+        json!({ "sessionId": session_id }),
+    );
+    emit_typed_to(app, label, &MergeCloseRequestedEvent { session_id });
+}
+
+/// Emits the refreshed `rows` payload to the owning Conflicts dialog (and its
+/// typed Stage-2 counterpart).
 fn emit_rows(app: &AppHandle, followup: &MergeFollowup) {
     if let Some((dialog_id, payload)) = &followup.rows {
         events::emit_to_window(
@@ -195,6 +221,14 @@ fn emit_rows(app: &AppHandle, followup: &MergeFollowup) {
             &format!("dialog:{dialog_id}"),
             "rows",
             payload.clone(),
+        );
+        emit_typed_to(
+            app,
+            MAIN_WINDOW,
+            &DialogRowsEvent {
+                dialog_id: dialog_id.clone(),
+                rows: payload.clone(),
+            },
         );
     }
 }
@@ -230,6 +264,124 @@ pub fn compare_revisions(mode: &str, reversed: bool) -> Result<(String, String),
         other => return Err(invalid(format!("unknown compare mode {other:?}"))),
     };
     Ok((pair.0.to_string(), pair.1.to_string()))
+}
+
+// ---------------------------------------------------------------- Stage 2 typed commands
+//
+// Every typed command routes through the existing [`dispatch`] (which keeps
+// the `merge_entry` / `validate_repo_relative_path` handshake intact). The
+// `winId` is an explicit argument; `MergeInit` / `MergeFinish` are reused
+// `rebased-types` DTOs.
+
+async fn call(
+    app: &AppHandle,
+    state: &AppState,
+    win_id: &str,
+    method: &str,
+    params: &impl Serialize,
+) -> Result<Value, RpcError> {
+    let value = serde_json::to_value(params)
+        .map_err(|e| RpcError::new("unknown", format!("params serialization failed: {e}")))?;
+    dispatch(app, state, win_id, method, Some(value)).await
+}
+
+fn parse_result<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, RpcError> {
+    serde_json::from_value(value)
+        .map_err(|e| RpcError::new("unknown", format!("result serialization failed: {e}")))
+}
+
+/// `Partial`-free mirror of `rebased_types::MergeSettings` — the legacy
+/// `merge.saveSettings` parses its params as the settings object itself.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeSaveSettingsParams {
+    pub highlight: rebased_types::HighlightMode,
+    pub ignore: rebased_types::IgnorePolicy,
+    pub sync_scroll: bool,
+    pub auto_apply: bool,
+    pub collapse_unchanged: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeCompareParams {
+    pub mode: rebased_types::CompareMode,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn merge_get_init(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    win_id: String,
+) -> Result<rebased_types::MergeInit, RpcError> {
+    parse_result(call(&app, state.inner(), &win_id, "getInit", &()).await?)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn merge_progress(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    win_id: String,
+    finish: MergeFinish,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), &win_id, "progress", &finish)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn merge_flush_and_close(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    win_id: String,
+    finish: MergeFinish,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), &win_id, "flushAndClose", &finish)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn merge_save_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    win_id: String,
+    params: MergeSaveSettingsParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), &win_id, "saveSettings", &params)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn merge_compare(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    win_id: String,
+    params: MergeCompareParams,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), &win_id, "compare", &params)
+        .await
+        .map(|_| ())
+}
+
+/// Clipboard comparison has no window in the frozen UI; the command keeps
+/// reporting the `unsupported` error instead of pretending to work.
+#[tauri::command]
+#[specta::specta]
+pub async fn merge_compare_clipboard(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    win_id: String,
+) -> Result<(), RpcError> {
+    call(&app, state.inner(), &win_id, "compareClipboard", &())
+        .await
+        .map(|_| ())
 }
 
 #[cfg(test)]
@@ -523,5 +675,43 @@ mod tests {
             .session_snapshot(&session.session_id)
             .await
             .is_err());
+    }
+}
+
+/// The typed Stage-2 params must serialize to exactly the shapes the legacy
+/// `merge:<winId>` dispatch parses (`MergeSettings` / `CompareMode`).
+#[cfg(test)]
+mod typed_wire_tests {
+    use super::*;
+
+    #[test]
+    fn save_settings_params_are_the_merge_settings_dto() {
+        let value = serde_json::to_value(&MergeSaveSettingsParams {
+            highlight: rebased_types::HighlightMode::Words,
+            ignore: rebased_types::IgnorePolicy::Trim,
+            sync_scroll: true,
+            auto_apply: false,
+            collapse_unchanged: true,
+        })
+        .unwrap();
+        assert_eq!(value["syncScroll"], true);
+        assert_eq!(value["autoApply"], false);
+        assert_eq!(value["collapseUnchanged"], true);
+        let settings: MergeSettings = serde_json::from_value(value).unwrap();
+        assert_eq!(settings.highlight, rebased_types::HighlightMode::Words);
+        assert!(settings.sync_scroll);
+    }
+
+    #[test]
+    fn compare_params_serialize_to_the_frozen_mode_string() {
+        let value = serde_json::to_value(&MergeCompareParams {
+            mode: rebased_types::CompareMode::BaseResult,
+        })
+        .unwrap();
+        assert_eq!(value["mode"], "base-result");
+        assert_eq!(
+            compare_revisions("base-result", false).unwrap(),
+            (":1".into(), "WORKTREE".into())
+        );
     }
 }

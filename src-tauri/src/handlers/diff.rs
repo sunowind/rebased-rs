@@ -4,6 +4,7 @@ use serde_json::Value;
 use tauri::AppHandle;
 
 use crate::errors::{invalid, parse_params, to_json, unknown_method};
+use crate::handlers::app::{typed_params, typed_result};
 use crate::handlers::{checked_repo_path, normalize_revision};
 use crate::rpc::RpcError;
 use crate::AppState;
@@ -55,6 +56,44 @@ struct GetDiffParams {
     after: String,
     #[serde(default)]
     context: Option<u32>,
+}
+
+// =====================================================================
+// Stage 2A — strongly typed tauri-specta command. Delegating to `dispatch`
+// keeps `checked_repo_path` and revision normalization identical.
+// =====================================================================
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffGetDiffParams {
+    pub repo_root: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub before: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub after: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub context: Option<u32>,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn diff_get_diff(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+    params: DiffGetDiffParams,
+) -> Result<rebased_types::FileDiffResult, crate::rpc::RpcError> {
+    let value = dispatch(
+        &app,
+        state.inner(),
+        "getDiff",
+        Some(typed_params(&params, "diff.getDiff")?),
+    )
+    .await?;
+    typed_result(value, "diff.getDiff")
 }
 
 #[cfg(test)]
