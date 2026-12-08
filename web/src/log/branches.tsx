@@ -3,7 +3,7 @@
 // or navigate, with the full ref context menu. One instance per <LogTabView>.
 
 import { useEffect, useMemo, useState } from 'preact/hooks';
-import type { Ref } from '../types/generated';
+import type { Ref } from '../types/bindings';
 import { ActionButton, Toolbar, Tree, TreeNode } from '../lib/components';
 import { Icon } from '../lib/icons';
 import { isMac } from '../lib/keys';
@@ -78,7 +78,7 @@ function expand(refs: MergedRef[]): Ref[] {
 export function BranchesPanel({ onHide }: { onHide: () => void }) {
   const s = useLogStoreSlice(['refs', 'settings', 'filters']);
   const [search, setSearch] = useState('');
-  const [expanded, setExpanded] = useState<Set<string>>(() => new Set(s.rpc.persisted<string[]>('branchesExpanded', ['local', 'remote', 'head'])));
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set(s.persisted<string[]>('branchesExpanded', ['local', 'remote', 'head'])));
   const [selection, setSelection] = useState<Set<string>>(new Set());
   const settings = s.settings;
   const current = s.currentBranch;
@@ -92,7 +92,7 @@ export function BranchesPanel({ onHide }: { onHide: () => void }) {
     const repoName = (root?: string) => s.repos.find(x => x.root === root)?.name ?? root ?? '';
     const leaf = (r: MergedRef, label: string): Node => {
       const kinds = r.current ? (['head'] as const) : r.type === 'remote' ? (['remote'] as const) : r.type === 'tag' ? (['tag'] as const) : (['local'] as const);
-      const repoNames = merged ? (r.all ?? [r]).map(x => repoName(x.root)).join(', ') : undefined;
+      const repoNames = merged ? (r.all ?? [r]).map(x => repoName(x.root ?? undefined)).join(', ') : undefined;
       return {
         key: `ref:${merged ? '*' : (r.root ?? '')}:${r.fullName}`,
         label,
@@ -120,7 +120,7 @@ export function BranchesPanel({ onHide }: { onHide: () => void }) {
             {repoNames ? <span class="secondary" style={{ marginLeft: '6px' }}>({repoNames})</span> : r.upstream && <span class="secondary" style={{ marginLeft: '6px' }}>{r.upstream}</span>}
           </>
         ),
-        bold: r.current,
+        bold: r.current ?? undefined,
         data: { ref: r },
         tip: [r.upstream ? `${r.name} → ${r.upstream}` : r.name, repoNames].filter(Boolean).join('\n'),
       };
@@ -168,7 +168,7 @@ export function BranchesPanel({ onHide }: { onHide: () => void }) {
         label: remote,
         text: remote,
         icon: 'nodes/folder',
-        data: { group: remote, remote, root: refs[0]?.root },
+        data: { group: remote, remote, root: refs[0]?.root ?? undefined },
         children: groupByDirectory(refs, `${key}/${remote}`, r => r.name.slice(remote.length + 1), leaf, byDirectory),
       }));
     };
@@ -252,7 +252,7 @@ export function BranchesPanel({ onHide }: { onHide: () => void }) {
           onClick={() => sel.filter(r => r.type === 'local').forEach(r => sendBranchAction(s, 'update', r))}
         />
         <ActionButton icon="general/delete" tip={sel.length > 1 ? t('Delete Branches') : t('Delete Branch')} disabled={!sel.length || sel.some(r => r.current)} onClick={() => sel.forEach(r => sendBranchAction(s, 'delete', r))} />
-        <ActionButton icon="vcs/diff" tip={t('Compare with Current')} shortcut="Ctrl+D" disabled={!one || one.current} onClick={() => one && sendBranchAction(s, 'compare', one)} />
+        <ActionButton icon="vcs/diff" tip={t('Compare with Current')} shortcut="Ctrl+D" disabled={!one || !!one.current} onClick={() => one && sendBranchAction(s, 'compare', one)} />
         <ActionButton
           icon="general/search"
           tip={t('Show My Branches')}
@@ -295,7 +295,7 @@ export function BranchesPanel({ onHide }: { onHide: () => void }) {
           expanded={effectiveExpanded}
           onExpandedChange={e => {
             setExpanded(e);
-            s.rpc.persist('branchesExpanded', [...e]);
+            s.persist('branchesExpanded', [...e]);
           }}
           selection={selection}
           onSelectionChange={(sel2, lead) => {

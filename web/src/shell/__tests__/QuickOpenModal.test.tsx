@@ -4,7 +4,7 @@
 
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { RepoListFilesResult } from '../../types/generated';
+import type { RepoListFilesResult } from '../../types/bindings';
 import { rpcTransport } from '../../test/rpcMock';
 import { installDomShims } from '../../test/dom';
 import { recordQuickOpenMru } from '../../lib/quickOpen';
@@ -35,8 +35,7 @@ const activePath = () => options().find(o => o.getAttribute('aria-selected') ===
 beforeEach(() => {
   rpcTransport.reset();
   localStorage.clear();
-  rpcTransport.reply('rows', { start: 0, rows: [], total: 0, done: true, gen: 1 });
-  rpcTransport.reply('listFiles', { root: '/repo', files: FILES } satisfies RepoListFilesResult);
+  rpcTransport.reply('repoListFiles', { root: '/repo', files: FILES } satisfies RepoListFilesResult);
 });
 
 afterEach(() => {
@@ -48,8 +47,8 @@ describe('QuickOpenModal', () => {
     renderModal();
     expect(screen.getByText('Loading…')).toBeTruthy();
     await waitFor(() => expect(options()).toHaveLength(FILES.length));
-    expect(rpcTransport.paramsOf('listFiles')).toEqual({ root: '/repo' });
-    expect(rpcTransport.last('listFiles')?.scope).toBe('repo');
+    expect(rpcTransport.paramsOf('repoListFiles')).toEqual({ root: '/repo' });
+    expect(rpcTransport.callsOf('repoListFiles')).toHaveLength(1);
     expect(screen.getByText('4 results')).toBeTruthy();
     // The first row is active and the input keeps the focus.
     expect(activePath()).toContain('README.md');
@@ -128,7 +127,7 @@ describe('QuickOpenModal', () => {
   });
 
   it('shows the transport error instead of the list', async () => {
-    rpcTransport.reply('listFiles', () => Promise.reject(new Error('repository is not open')));
+    rpcTransport.reply('repoListFiles', () => Promise.reject(new Error('repository is not open')));
     renderModal();
     await waitFor(() => expect(screen.getByText('repository is not open')).toBeTruthy());
     expect(screen.queryAllByRole('option')).toHaveLength(0);

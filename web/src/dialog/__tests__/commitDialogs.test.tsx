@@ -6,7 +6,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
 import type { FunctionComponent } from 'preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Change } from '../../types/generated';
+import type { Change } from '../../types/bindings';
 import { rpcTransport } from '../../test/rpcMock';
 import { installDomShims } from '../../test/dom';
 import type { DialogProps } from '../registry';
@@ -24,7 +24,7 @@ function open<P>(kind: string, props: P, submit: DialogProps<P>['submit'] = vi.f
   const Dialog = getDialog(kind) as FunctionComponent<DialogProps<P>>;
   if (!Dialog) throw new Error(`dialog "${kind}" is not registered`);
   const cancel = vi.fn();
-  render(<Dialog props={props} submit={submit} cancel={cancel} dialogRpc={rpcTransport.scoped('dialog:d1')} />);
+  render(<Dialog props={props} submit={submit} cancel={cancel} dialogId="d1" />);
   return { submit, cancel };
 }
 
@@ -41,7 +41,7 @@ const checkbox = (label: string) => treeItem(label).querySelector<HTMLInputEleme
 beforeEach(() => {
   rpcTransport.reset();
   // The interactive Conflicts dialog talks to its host instance over `dialog:<id>`.
-  rpcTransport.replies({ open: undefined, accept: undefined, acceptAndFinish: undefined, close: undefined, revert: undefined, resolveAutomatically: undefined });
+  rpcTransport.replies({ dialogConflictsOpen: undefined, dialogConflictsAccept: undefined, dialogConflictsAcceptAndFinish: undefined, dialogClose: undefined, dialogConflictsRevert: undefined, dialogConflictsResolveAutomatically: undefined });
 });
 
 afterEach(() => {
@@ -194,19 +194,19 @@ describe('commit.conflicts', () => {
     const accepts = screen.getAllByRole('button', { name: 'Accept' });
     expect(accepts).toHaveLength(2);
     await act(async () => { fireEvent.click(accepts[0]); });
-    expect(rpcTransport.paramsOf('accept')).toEqual({ keys: ['a'], yours: true });
+    expect(rpcTransport.paramsOf('dialogConflictsAccept')).toEqual({ keys: ['a'], yours: true });
     await act(async () => { fireEvent.click(accepts[1]); });
-    expect(rpcTransport.paramsOf('accept')).toEqual({ keys: ['a'], yours: false });
+    expect(rpcTransport.paramsOf('dialogConflictsAccept')).toEqual({ keys: ['a'], yours: false });
   });
 
   it('resolves the selected files manually and closes the dialog', async () => {
     const { cancel } = open('commit.conflicts', payload());
     await act(async () => { fireEvent.click(button('Resolve Manually')); });
-    expect(rpcTransport.paramsOf('open')).toEqual({ keys: ['a'] });
+    expect(rpcTransport.paramsOf('dialogConflictsOpen')).toEqual({ keys: ['a'] });
     // The title bar also has a Close button: use the one of the button row.
     const south = document.querySelector('.dialog-south') as HTMLElement;
     await act(async () => { fireEvent.click(within(south).getByRole('button', { name: 'Close' })); });
-    expect(rpcTransport.callsOf('close')).toHaveLength(1);
+    expect(rpcTransport.callsOf('dialogClose')).toHaveLength(1);
     // The host closes the dialog through its event.
     expect(cancel).not.toHaveBeenCalled();
   });
@@ -214,7 +214,7 @@ describe('commit.conflicts', () => {
   it('resolves all simple conflicts when the host offers it', async () => {
     open('commit.conflicts', payload());
     await act(async () => { fireEvent.click(button('Resolve All Simple Conflicts')); });
-    expect(rpcTransport.callsOf('resolveAutomatically')).toHaveLength(1);
+    expect(rpcTransport.callsOf('dialogConflictsResolveAutomatically')).toHaveLength(1);
   });
 
   it('disables Resolve All Simple Conflicts without simple conflicts and finishes only when allowed', async () => {
@@ -224,7 +224,7 @@ describe('commit.conflicts', () => {
     // Fully resolved: the dialog offers only Close / Accept and Finish.
     expect(screen.queryByRole('button', { name: 'Resolve Manually' })).toBeNull();
     await act(async () => { fireEvent.click(button('Accept and Finish')); });
-    expect(rpcTransport.callsOf('acceptAndFinish')).toHaveLength(1);
+    expect(rpcTransport.callsOf('dialogConflictsAcceptAndFinish')).toHaveLength(1);
     // Enter on the frame triggers the same action.
     await act(async () => { fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Enter' }); });
     expect(submit).not.toHaveBeenCalled();
@@ -233,7 +233,7 @@ describe('commit.conflicts', () => {
   it('updates the rows when the host pushes a new state and keeps the selection', async () => {
     open('commit.conflicts', payload());
     await act(async () => {
-      rpcTransport.emit('dialog:d1', 'rows', payload({ rows: [row('a', 'src/app.ts', { resolved: true })], status: 'resolved' }));
+      rpcTransport.emitEvent('dialogRowsEvent', { dialogId: 'd1', rows: payload({ rows: [row('a', 'src/app.ts', { resolved: true })], status: 'resolved' }) });
     });
     await waitFor(() => expect(screen.getByText('resolved')).toBeTruthy());
     expect(screen.queryByText('src/login.ts')).toBeNull();
@@ -247,7 +247,7 @@ describe('commit.conflicts', () => {
     const item = screen.getByRole('menuitem', { name: 'Revert Conflict Resolution' });
     expect(item.getAttribute('aria-disabled')).toBeNull();
     await act(async () => { fireEvent.click(item); });
-    expect(rpcTransport.paramsOf('revert')).toEqual({ keys: ['a'] });
+    expect(rpcTransport.paramsOf('dialogConflictsRevert')).toEqual({ keys: ['a'] });
   });
 
   it('groups the conflicts by directory from the view options', async () => {

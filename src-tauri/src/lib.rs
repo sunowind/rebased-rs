@@ -17,9 +17,10 @@
 //! (stale paths skipped) → background bridges for the git console, repository
 //! changes and log-tab events.
 //!
-//! The single `#[tauri::command]` remains `rpc` ([`rpc::rpc`]); menu actions
-//! either call the same routing primitives directly (Fetch / Update Project /
-//! Resolve Conflicts) or forward `menu:*` events to the shell.
+//! Backend state and `tauri-specta` IPC wiring.
+//!
+//! Menu actions either call the routing primitives directly (Fetch / Update
+//! Project / Resolve Conflicts) or emit `AppMenuEvent` (`menu:*`) to the shell.
 
 pub mod cli;
 mod dialog_host;
@@ -135,23 +136,17 @@ impl AppState {
 }
 
 /// Builds the tauri-specta contract that generates `web/src/types/bindings.ts`.
-///
-/// Stage 1 registers the existing unified [`rpc::rpc`] command (its Tauri-injected
-/// `AppHandle` / `State` arguments are filtered from the frontend signature) and
-/// every `rebased-types` DTO via `.typ::<...>()`. Stage 2 adds typed commands /
-/// events and mounts them; Stage 3 switches the frontend over to `bindings.ts`.
 pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
     use tauri_specta::{collect_commands, collect_events, Builder, ErrorHandlingMode};
 
     Builder::<tauri::Wry>::new()
         .error_handling(ErrorHandlingMode::Throw)
-        // Large integers map to `number` (frozen ts-rs contract), including
+        // Large integers map to `number` (matching the existing contract), including
         // serde_json::Value's internal i64/u64 — bindings.ts never emits `bigint`.
         .dangerously_cast_bigints_to_number()
         // One `export type X` per DTO (no Serialize/Deserialize phase split).
         .disable_serde_phases()
         .commands(collect_commands![
-            rpc::rpc,
             // ---- app / repo / diff / blame / branches / ops (Stage 2A) ----
             handlers::app::app_get_state,
             handlers::app::app_open_repo,
@@ -397,9 +392,6 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         .typ::<rebased_types::RepoSummary>()
         .typ::<rebased_types::RepoWriteFileResult>()
         .typ::<rebased_types::RpcError>()
-        .typ::<rebased_types::RpcEvent>()
-        .typ::<rebased_types::RpcRequest>()
-        .typ::<rebased_types::RpcResponse>()
         .typ::<rebased_types::ThemeClass>()
         .typ::<rebased_types::ThemeData>()
         .typ::<rebased_types::ThemeMode>()
@@ -518,18 +510,6 @@ async fn open_cli_paths(app: tauri::AppHandle, paths: Vec<PathBuf>) {
             }
             Err(err) => {
                 eprintln!("rebased: cannot open CLI path {raw}: {}", err.message);
-                events::emit_event(
-                    &app,
-                    "app",
-                    "toast",
-                    serde_json::json!({
-                        "id": format!("cli-open-{raw}"),
-                        "level": "warn",
-                        "title": "Cannot Open Repository",
-                        "message": err.message,
-                        "durationMs": 5000,
-                    }),
-                );
                 let _ = tauri::Emitter::emit(
                     &app,
                     <handlers::app::AppToastEvent as tauri_specta::Event>::NAME,
@@ -549,7 +529,6 @@ async fn open_cli_paths(app: tauri::AppHandle, paths: Vec<PathBuf>) {
 
     if let Some(root) = activated {
         handlers::app::broadcast_repos(&app, &state);
-        events::emit_event(&app, "app", "activeRepo", serde_json::json!(root));
         let _ = tauri::Emitter::emit(
             &app,
             <handlers::app::AppActiveRepoEvent as tauri_specta::Event>::NAME,
@@ -559,9 +538,6 @@ async fn open_cli_paths(app: tauri::AppHandle, paths: Vec<PathBuf>) {
         );
         let _ = handlers::commit::broadcast_state(&app, &state).await;
         if let Ok(branches) = handlers::branches::build_state(&state).await {
-            if let Ok(value) = serde_json::to_value(&branches) {
-                events::emit_event(&app, "branches", "state", value);
-            }
             let _ = tauri::Emitter::emit(
                 &app,
                 <handlers::branches::BranchesStateEvent as tauri_specta::Event>::NAME,
@@ -651,12 +627,6 @@ fn spawn_background(app: tauri::AppHandle, initial_paths: Vec<PathBuf>) {
         loop {
             match rx.recv().await {
                 Ok(line) => {
-                    events::emit_event(
-                        &console_app,
-                        "app",
-                        "console",
-                        serde_json::to_value(&line).unwrap_or(Value::Null),
-                    );
                     let _ = tauri::Emitter::emit(
                         &console_app,
                         <handlers::app::AppConsoleEvent as tauri_specta::Event>::NAME,
@@ -738,9 +708,6 @@ async fn broadcast_workbench_state(app: &tauri::AppHandle) {
     }
 
     if let Ok(snapshot) = state.commit.lock().await.build_state().await {
-        if let Ok(value) = serde_json::to_value(&snapshot) {
-            events::emit_event(app, "commit", "state", value);
-        }
         let _ = tauri::Emitter::emit(
             app,
             <handlers::commit::CommitStateEvent as tauri_specta::Event>::NAME,
@@ -749,9 +716,6 @@ async fn broadcast_workbench_state(app: &tauri::AppHandle) {
     }
 
     if let Ok(branches) = handlers::branches::build_state(&state).await {
-        if let Ok(value) = serde_json::to_value(&branches) {
-            events::emit_event(app, "branches", "state", value);
-        }
         let _ = tauri::Emitter::emit(
             app,
             <handlers::branches::BranchesStateEvent as tauri_specta::Event>::NAME,
@@ -782,7 +746,6 @@ fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
             for w in app.webview_windows().values() {
                 let _ = w.set_background_color(Some(windows::background_color_for_dark(dark)));
             }
-            events::emit_event(app, "app", "theme", theme.clone());
             if let Ok(theme_data) = serde_json::from_value::<rebased_types::ThemeData>(theme) {
                 let _ = tauri::Emitter::emit(
                     app,

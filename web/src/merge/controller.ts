@@ -18,7 +18,7 @@ import { iconUrl } from '../lib/icons';
 import { formatHint } from '../lib/keys';
 import { t } from '../lib/l10n';
 import type { MenuEntry } from '../lib/menu';
-import type { ChangeState, MergeChange, MergeInit, MergeSettings, Side, ThreeSide } from '../types/generated';
+import type { ChangeState, MergeChange, MergeInit, MergeSettings, Side, ThreeSide } from '../types/bindings';
 import type { InnerDifferences, MergeSides } from './wasmBridge';
 import * as wasm from './wasmBridge';
 import {

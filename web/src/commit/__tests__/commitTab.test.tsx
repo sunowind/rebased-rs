@@ -5,7 +5,7 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Change, CommitViewSettings, CommitViewState } from '../../types/generated';
+import type { Change, CommitViewSettings, CommitViewState } from '../../types/bindings';
 import { rpcTransport } from '../../test/rpcMock';
 import { installDomShims } from '../../test/dom';
 import { CommitTab } from '../commitTab';
@@ -59,13 +59,13 @@ const treeItem = (label: string) => {
 const checkbox = (label: string) => treeItem(label).querySelector<HTMLInputElement>('input.tree-check')!;
 
 const renderTab = (state: CommitViewState, props: Partial<Parameters<typeof CommitTab>[0]> = {}) =>
-  render(<CommitTab rpc={rpcTransport.scoped('commit')} state={state} {...props} />);
+  render(<CommitTab state={state} {...props} />);
 
 beforeEach(() => {
   rpcTransport.reset();
-  rpcTransport.reply('identity', { name: 'Jane Doe', email: 'jane@example.com', signingEnabled: false });
-  rpcTransport.reply('commit', { ok: true });
-  rpcTransport.reply('amendMessage', 'Previous commit subject');
+  rpcTransport.reply('commitIdentity', { name: 'Jane Doe', email: 'jane@example.com', signingEnabled: false });
+  rpcTransport.reply('commitCommit', { ok: true });
+  rpcTransport.reply('commitAmendMessage', 'Previous commit subject');
 });
 
 afterEach(() => {
@@ -97,7 +97,7 @@ describe('CommitTab: changes tree', () => {
     const state = commitState();
     renderTab(state);
     await act(async () => { fireEvent.click(checkbox('app.ts')); });
-    expect(rpcTransport.paramsOf('setIncluded')).toEqual({ keys: [changeKey(state.changelists[0].changes[0])], value: true });
+    expect(rpcTransport.paramsOf('commitSetIncluded')).toEqual({ keys: [changeKey(state.changelists[0].changes[0])], value: true });
   });
 
   it('shows a mixed parent checkbox for a partially included changelist and checks the whole list', async () => {
@@ -113,8 +113,8 @@ describe('CommitTab: changes tree', () => {
     expect(checkbox('b.ts').checked).toBe(false);
 
     await act(async () => { fireEvent.click(checkbox('Default Changelist')); });
-    expect(rpcTransport.paramsOf('setIncluded').value).toBe(true);
-    expect(rpcTransport.paramsOf('setIncluded').keys).toEqual([changeKey(first), changeKey(second)]);
+    expect(rpcTransport.paramsOf('commitSetIncluded').value).toBe(true);
+    expect(rpcTransport.paramsOf('commitSetIncluded').keys).toEqual([changeKey(first), changeKey(second)]);
   });
 
   it('expands and collapses the tree from the toolbar', async () => {
@@ -156,7 +156,7 @@ describe('CommitTab: changes tree', () => {
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Show Diff' })); });
 
     expect(onPreviewDiff).not.toHaveBeenCalled();
-    expect(rpcTransport.paramsOf('showDiff')).toEqual({ keys: [changeKey(change('a.ts')), changeKey(change('b.ts'))] });
+    expect(rpcTransport.paramsOf('commitShowDiff')).toEqual({ keys: [changeKey(change('a.ts')), changeKey(change('b.ts'))] });
   });
 
   it('opens a file in the built-in viewer on F4 instead of the host openSource', async () => {
@@ -167,7 +167,7 @@ describe('CommitTab: changes tree', () => {
     fireEvent.keyDown(screen.getByRole('tree'), { key: 'F4' });
 
     expect(onOpenFile).toHaveBeenCalledWith('/repo', 'src/app.ts');
-    expect(rpcTransport.callsOf('openSource')).toHaveLength(0);
+    expect(rpcTransport.callsOf('commitOpenSource')).toHaveLength(0);
   });
 
   it('previews the selected file when Show Diff Preview is on', async () => {
@@ -196,18 +196,18 @@ describe('CommitTab: changes tree', () => {
     );
     expect(screen.getByText('Rebasing feature/x onto main')).toBeTruthy();
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Continue Rebase' })); });
-    expect(rpcTransport.paramsOf('operation')).toEqual({ action: 'continue', root: '/repo' });
+    expect(rpcTransport.paramsOf('commitOperation')).toEqual({ action: 'continue', root: '/repo' });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Skip Commit' })); });
-    expect(rpcTransport.paramsOf('operation')).toEqual({ action: 'skip', root: '/repo' });
+    expect(rpcTransport.paramsOf('commitOperation')).toEqual({ action: 'skip', root: '/repo' });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Abort Rebase' })); });
-    expect(rpcTransport.paramsOf('operation')).toEqual({ action: 'abort', root: '/repo' });
+    expect(rpcTransport.paramsOf('commitOperation')).toEqual({ action: 'abort', root: '/repo' });
   });
 
   it('warns that merge conflicts block the commit and offers to resolve them', async () => {
     renderTab(commitState({ conflicts: [change('src/conflict.ts', { status: 'U' })] }));
     expect(screen.getByText('Cannot proceed due to merge conflicts')).toBeTruthy();
     await act(async () => { fireEvent.click(screen.getAllByRole('button', { name: 'Resolve…' })[0]); });
-    expect(rpcTransport.callsOf('resolveConflicts')).toHaveLength(1);
+    expect(rpcTransport.callsOf('commitResolveConflicts')).toHaveLength(1);
   });
 });
 
@@ -220,8 +220,8 @@ describe('CommitPanel', () => {
     renderTab(state);
     await act(async () => { fireEvent.input(messageBox(), { target: { value: 'Fix the login flow' } }); });
     await act(async () => { fireEvent.click(commitButton()); });
-    await waitFor(() => expect(rpcTransport.callsOf('commit')).toHaveLength(1));
-    expect(rpcTransport.paramsOf('commit')).toEqual({
+    await waitFor(() => expect(rpcTransport.callsOf('commitCommit')).toHaveLength(1));
+    expect(rpcTransport.paramsOf('commitCommit')).toEqual({
       message: 'Fix the login flow',
       amend: false,
       amendHash: undefined,
@@ -233,22 +233,22 @@ describe('CommitPanel', () => {
   });
 
   it('keeps the message and shows the host error when the commit is refused (empty message)', async () => {
-    rpcTransport.reply('commit', { ok: false, error: 'Commit message is empty' });
+    rpcTransport.reply('commitCommit', { ok: false, error: 'Commit message is empty' });
     renderTab(commitState());
     await act(async () => { fireEvent.click(commitButton()); });
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Commit message is empty'));
-    expect(rpcTransport.paramsOf('commit').message).toBe('');
+    expect(rpcTransport.paramsOf('commitCommit').message).toBe('');
   });
 
   it('offers a --no-verify retry when a Git hook rejected the commit', async () => {
-    rpcTransport.reply('commit', ({ noVerify }: Record<string, unknown>) => (noVerify ? { ok: true } : { ok: false, error: 'pre-commit hook failed', hookFailed: true }));
+    rpcTransport.reply('commitCommit', ({ noVerify }: Record<string, unknown>) => (noVerify ? { ok: true } : { ok: false, error: 'pre-commit hook failed', hookFailed: true }));
     renderTab(commitState());
     await act(async () => { fireEvent.input(messageBox(), { target: { value: 'Try again' } }); });
     await act(async () => { fireEvent.click(commitButton()); });
     await waitFor(() => expect(screen.getByRole('button', { name: 'Skip Hooks & Retry (--no-verify)' })).toBeTruthy());
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Skip Hooks & Retry (--no-verify)' })); });
-    await waitFor(() => expect(rpcTransport.callsOf('commit')).toHaveLength(2));
-    expect(rpcTransport.last('commit')?.params.noVerify).toBe(true);
+    await waitFor(() => expect(rpcTransport.callsOf('commitCommit')).toHaveLength(2));
+    expect(rpcTransport.last('commitCommit')?.params.noVerify).toBe(true);
     await waitFor(() => expect(messageBox().value).toBe(''));
   });
 
@@ -256,8 +256,8 @@ describe('CommitPanel', () => {
     renderTab(commitState());
     await act(async () => { fireEvent.input(messageBox(), { target: { value: 'Push me' } }); });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Commit and Push…' })); });
-    await waitFor(() => expect(rpcTransport.callsOf('commit')).toHaveLength(1));
-    expect(rpcTransport.paramsOf('commit').push).toBe(true);
+    await waitFor(() => expect(rpcTransport.callsOf('commitCommit')).toHaveLength(1));
+    expect(rpcTransport.paramsOf('commitCommit').push).toBe(true);
   });
 
   it('switches to Amend and restores the draft when unchecked', async () => {
@@ -272,14 +272,14 @@ describe('CommitPanel', () => {
   });
 
   it('shows the configured Git identity and the signing state', async () => {
-    rpcTransport.reply('identity', { name: 'Jane Doe', email: 'jane@example.com', signingEnabled: true, gpgFormat: 'ssh', signingKey: 'AAAAB3NZA' });
+    rpcTransport.reply('commitIdentity', { name: 'Jane Doe', email: 'jane@example.com', signingEnabled: true, gpgFormat: 'ssh', signingKey: 'AAAAB3NZA' });
     renderTab(commitState());
     await waitFor(() => expect(screen.getByText('Jane Doe <jane@example.com>')).toBeTruthy());
     expect(screen.getByText('Signed')).toBeTruthy();
   });
 
   it('warns when no Git identity is configured', async () => {
-    rpcTransport.reply('identity', { name: '', email: '', signingEnabled: false });
+    rpcTransport.reply('commitIdentity', { name: '', email: '', signingEnabled: false });
     renderTab(commitState());
     await waitFor(() => expect(screen.getByText('Git identity not configured')).toBeTruthy());
     expect(screen.getByText('Unsigned')).toBeTruthy();
@@ -289,8 +289,8 @@ describe('CommitPanel', () => {
     renderTab(commitState());
     await act(async () => { fireEvent.input(messageBox(), { target: { value: 'Keyboard' } }); });
     await act(async () => { fireEvent.keyDown(messageBox(), { key: 'Enter', metaKey: true }); });
-    await waitFor(() => expect(rpcTransport.callsOf('commit')).toHaveLength(1));
-    expect(rpcTransport.paramsOf('commit').message).toBe('Keyboard');
+    await waitFor(() => expect(rpcTransport.callsOf('commitCommit')).toHaveLength(1));
+    expect(rpcTransport.paramsOf('commitCommit').message).toBe('Keyboard');
   });
 
   it('offers the commit message history', async () => {

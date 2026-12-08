@@ -26,14 +26,12 @@ timeout_ms = 30000
 script = '''
 (async () => {
   const root = '/tmp/rebased-ui-fixture';
-  const rpc = (method, params) => window.__TAURI_INTERNALS__.invoke('rpc', { scope: 'app', method, params });
-
-  const state = await rpc('getState', {});
+  const state = await window.__TAURI_INTERNALS__.invoke('app_get_state');
   for (const repo of state.repos || []) {
-    try { await rpc('closeRepo', { root: repo.root }); } catch (err) { /* already gone */ }
+    try { await window.__TAURI_INTERNALS__.invoke('app_close_repo', { params: { root: repo.root } }); } catch (err) { /* already gone */ }
   }
-  await rpc('openRepo', { path: root });
-  await rpc('setActiveRepo', { root });
+  await window.__TAURI_INTERNALS__.invoke('app_open_repo', { params: { path: root } });
+  await window.__TAURI_INTERNALS__.invoke('app_set_active_repo', { params: { root } });
 
   for (const close of document.querySelectorAll('.toast-host .toast-close')) close.click();
 
@@ -48,7 +46,7 @@ script = '''
       original.apply(console, args);
     };
   }
-  return (await rpc('getState', {})).repos.map(repo => repo.root).join(',');
+  return (await window.__TAURI_INTERNALS__.invoke('app_get_state')).repos.map(repo => repo.root).join(',');
 })()
 '''
 

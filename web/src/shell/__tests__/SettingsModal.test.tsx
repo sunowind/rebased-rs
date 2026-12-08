@@ -4,7 +4,7 @@
 
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/preact';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { AppSettings } from '../../types/generated';
+import type { AppSettings } from '../../types/bindings';
 import { SettingsModal } from '../SettingsModal';
 
 const appSettings = (patch: Partial<AppSettings> = {}): AppSettings => ({

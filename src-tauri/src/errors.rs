@@ -25,11 +25,6 @@ pub fn unknown_method(scope: &str, method: &str) -> RpcError {
     )
 }
 
-/// `unknownScope` — the scope is not part of the frozen routing table.
-pub fn unknown_scope(scope: &str) -> RpcError {
-    RpcError::new("unknownScope", format!("unknown RPC scope {scope:?}"))
-}
-
 /// `unsupported` — a host-side capability that does not exist on this
 /// platform (reported honestly instead of pretending to work).
 pub fn unsupported(message: impl Into<String>) -> RpcError {
@@ -117,9 +112,6 @@ mod tests {
         let method = unknown_method("blame", "nope");
         assert_eq!(method.code, "unknownMethod");
         assert_eq!(method.message, "unknown method blame.nope");
-        let scope = unknown_scope("nope:1");
-        assert_eq!(scope.code, "unknownScope");
-        assert_eq!(scope.message, "unknown RPC scope \"nope:1\"");
     }
 
     /// `cancelled` is omitted from the wire shape unless set.

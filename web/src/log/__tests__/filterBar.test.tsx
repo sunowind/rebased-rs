@@ -5,7 +5,7 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { LogFilters, LogInit, LogUiSettings, RowsResult } from '../../types/generated';
+import type { LogFilters, LogInit, LogUiSettings, RowsResult } from '../../types/bindings';
 import { rpcTransport } from '../../test/rpcMock';
 import { installDomShims } from '../../test/dom';
 import { closePopup } from '../../lib/menu';
@@ -13,6 +13,34 @@ import { FilterBar } from '../filterBar';
 import { createLogStore, LogStoreContext, type LogStore, type LogStoreCallbacks } from '../store';
 
 vi.mock('../../lib/rpc', async () => (await import('../../test/rpcMock')).rpcModule());
+
+// `commands.logTabCall` is the single typed bridge for the dynamic LogService methods; keep the
+// original method names in the tests by dispatching on `params.method`. Dedicated commands are
+// asserted under their camelCase command names.
+const dedicated: Record<string, string> = { action: 'logAction', openDiff: 'logOpenDiff', openBlame: 'logOpenBlame', pickPaths: 'logPickPaths' };
+const methodReplies = new Map<string, (p: Record<string, unknown>) => unknown>();
+const reply = (method: string, value: unknown | ((p: Record<string, unknown>) => unknown)) => {
+  const handler = typeof value === 'function' ? (value as (p: Record<string, unknown>) => unknown) : () => value;
+  if (dedicated[method]) rpcTransport.reply(dedicated[method], handler);
+  else methodReplies.set(method, handler);
+};
+const callsOf = (method: string) =>
+  dedicated[method] ? rpcTransport.callsOf(dedicated[method]) : rpcTransport.callsOf('logTabCall').filter(c => c.params.method === method);
+const last = (method: string) => callsOf(method).pop();
+const paramsOf = (method: string) => {
+  const c = last(method);
+  if (!c) throw new Error(`no call for "${method}"`);
+  return (dedicated[method] ? c.params : (c.params.params ?? {})) as Record<string, unknown>;
+};
+const installTabCall = () => {
+  methodReplies.clear();
+  rpcTransport.reply('logTabCall', (p: Record<string, unknown>) => {
+    const h = methodReplies.get(String(p.method));
+    if (!h) return Promise.reject(new Error(`unexpected logTabCall ${String(p.method)}`));
+    return h((p.params ?? {}) as Record<string, unknown>);
+  });
+};
+
 
 installDomShims();
 
@@ -99,14 +127,15 @@ const activeChip = (el: Element | null) => el?.closest('.filter-chip')?.classLis
 const chip = (name: string) => screen.getByRole('button', { name });
 
 /** The applied filters of the last `setFilters` call. */
-const applied = () => rpcTransport.paramsOf('setFilters').filters as LogFilters;
+const applied = () => paramsOf('setFilters').filters as LogFilters;
 
 beforeEach(() => {
   rpcTransport.reset();
-  rpcTransport.reply('rows', () => ({ start: 0, rows: [], total: 0, done: true, gen: 1 } satisfies RowsResult));
-  rpcTransport.reply('setFilters', { total: 0, done: true, title: 'Filtered', gen: 2 });
-  rpcTransport.reply('authors', ['Jane Doe <jane@example.com>', 'John Roe <john@example.com>']);
-  rpcTransport.reply('pickPaths', ['src/log']);
+  installTabCall();
+  reply('rows', () => ({ start: 0, rows: [], total: 0, done: true, gen: 1 } satisfies RowsResult));
+  reply('setFilters', { total: 0, done: true, title: 'Filtered', gen: 2 });
+  reply('authors', ['Jane Doe <jane@example.com>', 'John Roe <john@example.com>']);
+  reply('pickPaths', ['src/log']);
 });
 
 afterEach(() => {
@@ -122,7 +151,7 @@ describe('FilterBar: text filter', () => {
     renderBar(s);
     fireEvent.input(searchInput(), { target: { value: 'login' } });
     fireEvent.keyDown(searchInput(), { key: 'Enter' });
-    await waitFor(() => expect(rpcTransport.callsOf('setFilters')).toHaveLength(1));
+    await waitFor(() => expect(callsOf('setFilters')).toHaveLength(1));
     expect(applied()).toEqual(filters({ text: 'login' }));
     expect(s.filters.text).toBe('login');
   });
@@ -131,7 +160,7 @@ describe('FilterBar: text filter', () => {
     const s = create({ filters: filters({ text: 'login' }) });
     renderBar(s);
     fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
-    await waitFor(() => expect(rpcTransport.callsOf('setFilters')).toHaveLength(1));
+    await waitFor(() => expect(callsOf('setFilters')).toHaveLength(1));
     expect(applied()).toEqual(filters({ text: '' }));
   });
 
@@ -139,12 +168,12 @@ describe('FilterBar: text filter', () => {
     const s = create();
     renderBar(s);
     fireEvent.click(screen.getByRole('button', { name: 'Regex' }));
-    await waitFor(() => expect(rpcTransport.callsOf('setFilters')).toHaveLength(1));
+    await waitFor(() => expect(callsOf('setFilters')).toHaveLength(1));
     expect(applied().regex).toBe(true);
     expect(screen.getByRole('button', { name: 'Regex' }).getAttribute('aria-pressed')).toBe('true');
 
     fireEvent.click(screen.getByRole('button', { name: 'Match Case' }));
-    await waitFor(() => expect(rpcTransport.callsOf('setFilters')).toHaveLength(2));
+    await waitFor(() => expect(callsOf('setFilters')).toHaveLength(2));
     expect(applied()).toMatchObject({ regex: true, matchCase: true });
   });
 
@@ -161,7 +190,7 @@ describe('FilterBar: text filter', () => {
     const focus = vi.spyOn(table, 'focus');
 
     fireEvent.keyDown(searchInput(), { key: 'Escape' });
-    await waitFor(() => expect(rpcTransport.callsOf('setFilters')).toHaveLength(1));
+    await waitFor(() => expect(callsOf('setFilters')).toHaveLength(1));
     expect(applied().text).toBe('');
     expect(focus).not.toHaveBeenCalled();
 
@@ -188,7 +217,7 @@ describe('FilterBar: branch chip', () => {
     expect(option.getAttribute('aria-selected')).toBe('true');
 
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'OK' })); });
-    await waitFor(() => expect(rpcTransport.callsOf('setFilters')).toHaveLength(1));
+    await waitFor(() => expect(callsOf('setFilters')).toHaveLength(1));
     expect(applied().branches).toEqual(['feature/x']);
     // The menu is closed and the chip shows the active value with a clear button.
     expect(screen.queryByRole('menu')).toBeNull();
@@ -258,7 +287,7 @@ describe('FilterBar: date chip', () => {
     const before = Math.floor(Date.now() / 1000);
     await act(async () => { fireEvent.click(chip('Date')); });
     await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'Last 7 days' })); });
-    await waitFor(() => expect(rpcTransport.callsOf('setFilters')).toHaveLength(1));
+    await waitFor(() => expect(callsOf('setFilters')).toHaveLength(1));
     const since = applied().since!;
     expect(Math.abs(since - (before - 7 * 86400))).toBeLessThan(5);
     expect(applied().until).toBeUndefined();
@@ -275,11 +304,11 @@ describe('FilterBar: date chip', () => {
     fireEvent.input(until, { target: { value: '2024-05-01' } });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'OK' })); });
     expect(screen.getByText('The start date is after the end date')).toBeTruthy();
-    expect(rpcTransport.callsOf('setFilters')).toHaveLength(0);
+    expect(callsOf('setFilters')).toHaveLength(0);
 
     fireEvent.input(until, { target: { value: '2024-05-03' } });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'OK' })); });
-    await waitFor(() => expect(rpcTransport.callsOf('setFilters')).toHaveLength(1));
+    await waitFor(() => expect(callsOf('setFilters')).toHaveLength(1));
     const expectedSince = Math.floor(new Date(2024, 4, 2).getTime() / 1000);
     const expectedUntil = Math.floor(new Date(2024, 4, 3, 23, 59, 59).getTime() / 1000);
     expect(applied()).toMatchObject({ since: expectedSince, until: expectedUntil });
@@ -347,7 +376,7 @@ describe('FilterBar: toolbar actions', () => {
     const s = create();
     renderBar(s, onGoTo);
     fireEvent.click(screen.getByRole('button', { name: 'Open New Git Log Tab' }));
-    expect(rpcTransport.paramsOf('action')).toMatchObject({ command: 'newTab' });
+    expect(paramsOf('action')).toMatchObject({ command: 'newTab' });
     fireEvent.click(screen.getByRole('button', { name: 'Go To Hash/Branch/Tag' }));
     expect(onGoTo).toHaveBeenCalled();
   });
@@ -356,6 +385,6 @@ describe('FilterBar: toolbar actions', () => {
     const s = create();
     renderBar(s);
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
-    expect(rpcTransport.callsOf('refresh')).toHaveLength(1);
+    expect(callsOf('refresh')).toHaveLength(1);
   });
 });

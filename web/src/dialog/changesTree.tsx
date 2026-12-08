@@ -5,7 +5,7 @@
 import { buildDirectoryTree, CheckState, TreeNode, walkTree } from '../lib/components';
 import { FileIcon } from '../lib/icons';
 import { t } from '../lib/l10n';
-import type { Change } from '../types/generated';
+import type { Change } from '../types/bindings';
 
 export interface FileNodeData {
   kind: 'file';

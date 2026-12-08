@@ -26,7 +26,7 @@ function open<P>(kind: string, props: P, submit = vi.fn(async (_value: unknown) 
   const Dialog = getDialog(kind) as FunctionComponent<DialogProps<P>>;
   if (!Dialog) throw new Error(`dialog "${kind}" is not registered`);
   const cancel = vi.fn();
-  render(<Dialog props={props} submit={submit} cancel={cancel} dialogRpc={rpcTransport.scoped('dialog:d1')} />);
+  render(<Dialog props={props} submit={submit} cancel={cancel} dialogId="d1" />);
   return { submit, cancel };
 }
 
@@ -34,7 +34,7 @@ const button = (name: string) => screen.getByRole('button', { name }) as HTMLBut
 
 beforeEach(() => {
   rpcTransport.reset();
-  rpcTransport.replies({ commitChanges: [], showDiff: undefined });
+  rpcTransport.replies({ dialogRebaseCommitChanges: [], dialogRebaseShowDiff: undefined });
 });
 
 afterEach(() => {
@@ -186,10 +186,10 @@ describe('ops.interactiveRebase', () => {
   });
 
   it('loads the changes of the selected commit through the dialog RPC', async () => {
-    rpcTransport.reply('commitChanges', [{ root: '/repo', path: 'src/app.ts', status: 'M' }]);
+    rpcTransport.reply('dialogRebaseCommitChanges', [{ root: '/repo', path: 'src/app.ts', status: 'M' }]);
     open('ops.interactiveRebase', props);
-    await waitFor(() => expect(rpcTransport.callsOf('commitChanges')).toHaveLength(1));
-    expect(rpcTransport.paramsOf('commitChanges')).toEqual({ root: '/repo', hashes: [hash(2)] });
+    await waitFor(() => expect(rpcTransport.callsOf('dialogRebaseCommitChanges')).toHaveLength(1));
+    expect(rpcTransport.paramsOf('dialogRebaseCommitChanges')).toEqual({ root: '/repo', hashes: [hash(2)] });
     await waitFor(() => expect(screen.getByText('app.ts')).toBeTruthy());
   });
 

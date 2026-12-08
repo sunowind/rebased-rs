@@ -5,7 +5,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/preact';
 import { EditorView } from '@codemirror/view';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { FileDiffResult } from '../../types/generated';
+import type { FileDiffResult } from '../../types/bindings';
 import { DiffViewer } from '../DiffViewer';
 
 if (!('ResizeObserver' in globalThis)) {
@@ -16,11 +16,15 @@ if (!('ResizeObserver' in globalThis)) {
   };
 }
 
-const transport = vi.hoisted(() => ({ call: vi.fn() }));
-vi.mock('../../lib/rpc', () => ({ call: transport.call, persisted: (_k: string, def: unknown) => def, persist: () => undefined }));
+const transport = vi.hoisted(() => ({ invoke: vi.fn() }));
+vi.mock('../../lib/rpc', async () => {
+  const base = (await import('../../test/rpcMock')).rpcModule();
+  const commands = new Proxy({}, { get: (_t, prop) => (params?: unknown) => transport.invoke(prop, params) });
+  return { ...base, commands, persisted: (_k: string, def: unknown) => def, persist: () => undefined };
+});
 vi.mock('../../lib/externalTools', () => ({ openInEditor: vi.fn(), revealInFinder: vi.fn() }));
 
-const callMock = transport.call;
+const invokeMock = transport.invoke;
 
 const diff: FileDiffResult = {
   path: 'docs/readme.md',
@@ -33,8 +37,8 @@ const diff: FileDiffResult = {
 const fetchDiff = () => Promise.resolve(diff);
 
 beforeEach(() => {
-  callMock.mockReset();
-  callMock.mockResolvedValue({ root: '/repo', path: 'docs/readme.md', kind: 'text', content: '# readme\n\nhello\n', size: 17, mtimeMs: 1, mime: 'text/markdown', readonly: false });
+  invokeMock.mockReset();
+  invokeMock.mockResolvedValue({ root: '/repo', path: 'docs/readme.md', kind: 'text', content: '# readme\n\nhello\n', size: 17, mtimeMs: 1, mime: 'text/markdown', readonly: false });
   let n = 0;
   URL.createObjectURL = vi.fn(() => `blob:mock-${++n}`) as unknown as typeof URL.createObjectURL;
   URL.revokeObjectURL = vi.fn() as unknown as typeof URL.revokeObjectURL;
@@ -73,15 +77,15 @@ describe('DiffViewer mode switch', () => {
 
     await waitFor(() => expect(document.querySelector('.preview-markdown h1')?.textContent).toBe('readme'));
     // Historical snapshot: the preview reads the blob of that revision.
-    expect(callMock).toHaveBeenCalledWith('readFile', { root: '/repo', path: 'docs/readme.md', rev: 'abc1234' }, 'repo');
+    expect(invokeMock).toHaveBeenCalledWith('repoReadFile', { root: '/repo', path: 'docs/readme.md', rev: 'abc1234' });
     // The diff body stays mounted (hidden) so switching back keeps the virtualized scroll state.
     expect(document.querySelector('.diff-body')?.classList.contains('hidden')).toBe(true);
   });
 
   it('recomputes the diff after a save in the embedded editor', async () => {
     const fetch = vi.fn(fetchDiff);
-    callMock.mockImplementation((method: string) => {
-      if (method === 'writeFile') return Promise.resolve({ root: '/repo', path: 'docs/readme.md', size: 9, mtimeMs: 2 });
+    invokeMock.mockImplementation((method: string) => {
+      if (method === 'repoWriteFile') return Promise.resolve({ root: '/repo', path: 'docs/readme.md', size: 9, mtimeMs: 2 });
       return Promise.resolve({ root: '/repo', path: 'docs/readme.md', kind: 'text', content: '# readme\n', size: 9, mtimeMs: 1, mime: 'text/markdown', readonly: false });
     });
     render(<DiffViewer path="docs/readme.md" fetchDiff={fetch} repoRoot="/repo" editable />);

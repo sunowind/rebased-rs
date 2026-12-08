@@ -1,25 +1,24 @@
 // The Shelf tab: shelved changelists, their files, and "Recently Deleted".
-// Migrated from vendor vs-idea-gittool src/webview/commit/shelfTab.tsx (P2-C); the RPC surface is
-// the routed `commit` scope passed in as a prop.
+// Migrated from vendor vs-idea-gittool src/webview/commit/shelfTab.tsx (P2-C); its actions use the
+// typed `commands.commit*` contract.
 
 import { useMemo, useState } from 'preact/hooks';
-import type { ScopedRpc } from '../lib/rpc';
+import { commands, fire, persist, persisted } from '../lib/rpc';
 import { ActionButton, Toolbar, Tree, TreeNode } from '../lib/components';
 import { shortcutKey, isMac } from '../lib/keys';
 import { anchorAt, MenuEntry, showMenu } from '../lib/menu';
 import { t } from '../lib/l10n';
-import type { CommitViewState, ShelfInfo } from '../types/generated';
+import type { CommitIdParams, CommitViewState, ShelfInfo } from '../types/bindings';
 import { allGroupKeys, countText, groupFiles, NodeData } from './changesTree';
 import { formatDate } from './format';
 
 export interface ShelfTabProps {
-  rpc: ScopedRpc;
   state: CommitViewState;
 }
 
 /** The Shelf tab: shelved changelists, their files, and "Recently Deleted". */
-export function ShelfTab({ rpc, state }: ShelfTabProps) {
-  const [expanded, setExpanded] = useState<Set<string>>(() => new Set(rpc.persisted<string[]>('shelfExpanded', ['recycled'])));
+export function ShelfTab({ state }: ShelfTabProps) {
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set(persisted<string[]>('shelfExpanded', ['recycled'], 'commit')));
   const [selection, setSelection] = useState<Set<string>>(new Set());
   const { settings } = state;
 
@@ -93,19 +92,19 @@ export function ShelfTab({ rpc, state }: ShelfTabProps) {
 
   const showDiff = (sel?: TreeNode<NodeData>[]) => {
     const f = firstFile(sel);
-    if (f) rpc.send('shelfDiff', f);
+    if (f) fire(commands.commitShelfDiff(f));
   };
 
   const unshelveSilently = (sel?: TreeNode<NodeData>[]) => {
     const { shelves, files } = selected(sel);
-    if (shelves.length) rpc.send('unshelveSilently', { ids: shelves });
-    for (const [id, paths] of files) if (!shelves.includes(id)) rpc.send('unshelveSilently', { ids: [id], paths });
+    if (shelves.length) fire(commands.commitUnshelveSilently({ ids: shelves }));
+    for (const [id, paths] of files) if (!shelves.includes(id)) fire(commands.commitUnshelveSilently({ ids: [id], paths }));
   };
 
   const del = (sel?: TreeNode<NodeData>[]) => {
     const { shelves, files } = selected(sel);
-    if (shelves.length) rpc.send('deleteShelves', { ids: shelves });
-    for (const [id, paths] of files) if (!shelves.includes(id)) rpc.send('deleteShelfFiles', { id, paths });
+    if (shelves.length) fire(commands.commitDeleteShelves({ ids: shelves }));
+    for (const [id, paths] of files) if (!shelves.includes(id)) fire(commands.commitDeleteShelfFiles({ id, paths }));
   };
 
   const contextMenu = (e: MouseEvent, sel: TreeNode<NodeData>[]) => {
@@ -116,19 +115,19 @@ export function ShelfTab({ rpc, state }: ShelfTabProps) {
     const paths = one && !shelves.length ? files.get(one) : undefined;
     const f = firstFile(sel);
     const entries: MenuEntry[] = [
-      { label: t('Unshelve…'), icon: 'vcs/unshelve', shortcut: 'Ctrl+Shift+U', disabled: !one, action: () => rpc.send('unshelve', { id: one, paths }) },
+      { label: t('Unshelve…'), icon: 'vcs/unshelve', shortcut: 'Ctrl+Shift+U', disabled: !one, action: () => fire(commands.commitUnshelve({ id: one!, paths } as CommitIdParams)) },
       { label: t('Unshelve Silently'), icon: 'vcs/unshelve', shortcut: 'Ctrl+Alt+U', disabled: !ids.length, action: () => unshelveSilently(sel) },
-      ...(isDeleted ? [{ label: t('Restore'), action: () => rpc.send('restoreShelves', { ids }) }] : []),
+      ...(isDeleted ? [{ label: t('Restore'), action: () => fire(commands.commitRestoreShelves({ ids })) }] : []),
       { label: t('Show Diff'), icon: 'vcs/diff', shortcut: 'Ctrl+D', disabled: !f, action: () => showDiff(sel) },
-      { label: t('Compare with Local'), disabled: !f, action: () => f && rpc.send('shelfCompareWithLocal', f) },
-      { label: t('Create Patch…'), icon: 'vcs/patch', disabled: !one, action: () => rpc.send('shelfCreatePatch', { id: one, paths }) },
-      { label: t('Copy as Patch to Clipboard'), disabled: !one, action: () => rpc.send('shelfCopyPatch', { id: one, paths }) },
-      { label: t('Import Patches…'), action: () => rpc.send('importPatches') },
+      { label: t('Compare with Local'), disabled: !f, action: () => f && fire(commands.commitShelfCompareWithLocal(f)) },
+      { label: t('Create Patch…'), icon: 'vcs/patch', disabled: !one, action: () => fire(commands.commitShelfCreatePatch({ id: one!, paths })) },
+      { label: t('Copy as Patch to Clipboard'), disabled: !one, action: () => fire(commands.commitShelfCopyPatch({ id: one!, paths })) },
+      { label: t('Import Patches…'), action: () => fire(commands.commitImportPatches()) },
       { separator: true },
-      { label: t('Rename…'), shortcut: 'F2', disabled: !one || !!paths, action: () => rpc.send('renameShelf', { id: one }) },
+      { label: t('Rename…'), shortcut: 'F2', disabled: !one || !!paths, action: () => fire(commands.commitRenameShelf({ id: one! })) },
       { label: t('Delete'), shortcut: 'Delete', disabled: !ids.length, action: () => del(sel) },
       { separator: true },
-      { label: t('Clean Already Unshelved…'), disabled: !state.shelves.some(s => s.deleted), action: () => rpc.send('cleanShelves') },
+      { label: t('Clean Already Unshelved…'), disabled: !state.shelves.some(s => s.deleted), action: () => fire(commands.commitCleanShelves()) },
     ];
     showMenu(entries, anchorAt(e));
   };
@@ -141,12 +140,12 @@ export function ShelfTab({ rpc, state }: ShelfTabProps) {
     if (ctrl && e.shiftKey && e.key.toLowerCase() === 'u') {
       const { shelves, files } = selected(sel);
       const id = shelves[0] ?? [...files.keys()][0];
-      if (id) rpc.send('unshelve', { id, paths: shelves.length ? undefined : files.get(id) });
+      if (id) fire(commands.commitUnshelve({ id, paths: shelves.length ? undefined : files.get(id) } as CommitIdParams));
       return true;
     }
     if (e.key === 'F2') {
       const { shelves } = selected(sel);
-      if (shelves.length === 1) rpc.send('renameShelf', { id: shelves[0] });
+      if (shelves.length === 1) fire(commands.commitRenameShelf({ id: shelves[0] }));
       return true;
     }
     return false;
@@ -154,9 +153,9 @@ export function ShelfTab({ rpc, state }: ShelfTabProps) {
 
   const viewOptions = (): MenuEntry[] => [
     { separator: true, label: t('Group By') },
-    { label: t('Directory'), checked: settings.groupByDirectory, action: () => rpc.send('setSettings', { groupByDirectory: !settings.groupByDirectory }) },
+    { label: t('Directory'), checked: settings.groupByDirectory, action: () => fire(commands.commitSetSettings({ groupByDirectory: !settings.groupByDirectory })) },
     { separator: true, label: t('Show') },
-    { label: t('Already Unshelved'), checked: settings.showRecycledShelves, action: () => rpc.send('setSettings', { showRecycledShelves: !settings.showRecycledShelves }) },
+    { label: t('Already Unshelved'), checked: settings.showRecycledShelves, action: () => fire(commands.commitSetSettings({ showRecycledShelves: !settings.showRecycledShelves })) },
   ];
 
   return (
@@ -171,7 +170,7 @@ export function ShelfTab({ rpc, state }: ShelfTabProps) {
           onClick={() => {
             const next = new Set([...expanded, ...allGroupKeys(nodes)]);
             setExpanded(next);
-            rpc.persist('shelfExpanded', [...next]);
+            persist('shelfExpanded', [...next], 'commit');
           }}
         />
         <ActionButton
@@ -179,7 +178,7 @@ export function ShelfTab({ rpc, state }: ShelfTabProps) {
           tip={t('Collapse All')}
           onClick={() => {
             setExpanded(new Set());
-            rpc.persist('shelfExpanded', []);
+            persist('shelfExpanded', [], 'commit');
           }}
         />
       </Toolbar>
@@ -189,7 +188,7 @@ export function ShelfTab({ rpc, state }: ShelfTabProps) {
         expanded={expanded}
         onExpandedChange={e => {
           setExpanded(e);
-          rpc.persist('shelfExpanded', [...e]);
+          persist('shelfExpanded', [...e], 'commit');
         }}
         selection={selection}
         onSelectionChange={setSelection}

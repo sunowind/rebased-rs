@@ -4,7 +4,7 @@
 // routed instance scope `log:<tabId>` (docs/CONTRACTS.md §2.3 / §7).
 
 import { useEffect, useRef, useState } from 'preact/hooks';
-import type { Change, LogFilters, LogInit } from '../types/generated';
+import type { Change, LogFilters, LogInit } from '../types/bindings';
 import { Split } from '../lib/components';
 import { Icon } from '../lib/icons';
 import { shortcutKey } from '../lib/keys';
@@ -139,7 +139,7 @@ function OperationBanner() {
     <>
       {repos.map(r => {
         const op = r.head.operation;
-        const branch = r.head.detached ? undefined : r.head.branch;
+        const branch = r.head.detached ? undefined : (r.head.branch ?? undefined);
         return (
           <div class="banner warning" key={r.root}>
             <span>

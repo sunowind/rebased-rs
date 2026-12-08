@@ -275,9 +275,6 @@ pub async fn after_dialog_operation(app: &AppHandle, state: &AppState, root: &st
     }
     crate::handlers::app::broadcast_repos(app, state);
     if let Ok(branches) = crate::handlers::branches::build_state(state).await {
-        if let Ok(value) = serde_json::to_value(&branches) {
-            events::emit_event(app, "branches", "state", value);
-        }
         let _ = tauri_specta::Event::emit(
             &crate::handlers::branches::BranchesStateEvent { state: branches },
             app,
@@ -463,32 +460,11 @@ fn require_outcome_ok(outcome: &OperationOutcome) -> Result<(), RpcError> {
     }
 }
 
-/// Emits an error toast on both the legacy `rpc:evt` channel and the typed
-/// `tauri_specta::Event` channel so old and new listeners stay in sync during
-/// the Stage 2 transition.
-fn emit_error_toast_both(app: &AppHandle, title: &str, message: String) {
-    events::emit_error_toast(app, title, message.clone());
-    let toast = rebased_types::Toast {
-        id: format!(
-            "toast-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ),
-        level: rebased_types::ToastLevel::Error,
-        title: title.to_string(),
-        message: Some(message),
-        duration_ms: None,
-    };
-    let _ = tauri_specta::Event::emit(&crate::handlers::app::AppToastEvent { toast }, app);
-}
-
 /// Surfaces a failed operation of a dialog without an inline error strip
 /// (`ops.reset` / `ops.update`) as a toast.
 fn toast_outcome_error(app: &AppHandle, title: &str, outcome: &OperationOutcome) {
     if matches!(outcome, OperationOutcome::Error { .. }) {
-        emit_error_toast_both(app, title, outcome_error_message(outcome));
+        events::emit_error_toast(app, title, outcome_error_message(outcome));
     }
 }
 
@@ -851,7 +827,7 @@ pub async fn open_update_project_dialog(
                     dialog::open_conflicts_if_any(&app, &state, &result.root).await?;
                     match &result.result.outcome {
                         update::UpdateOutcome::Skipped { reason } => {
-                            emit_error_toast_both(&app, "Update Project", reason.clone());
+                            events::emit_error_toast(&app, "Update Project", reason.clone());
                         }
                         update::UpdateOutcome::Operation(outcome) => {
                             toast_outcome_error(&app, "Update Project", outcome);

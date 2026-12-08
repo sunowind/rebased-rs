@@ -2,7 +2,7 @@
 
 ## Stack & Codegen
 - Backend: Rust / Tauri v2 (`src-tauri/`); Frontend: React / TypeScript (`web/src/`).
-- Never hand-edit `web/src/types/generated.ts`. After changing Rust DTOs/commands, run `pnpm gen-types` (`bash scripts/gen-types.sh`).
+- Never hand-edit `web/src/types/bindings.ts`. After changing Rust DTOs/commands/events, run `pnpm gen-types` (`bash scripts/gen-types.sh`).
 
 ## Verification Gates
 - Standard checks: `pnpm typecheck`, `node scripts/l10n-check.mjs`, `pnpm test` (`cargo test --workspace && pnpm --dir web test`).

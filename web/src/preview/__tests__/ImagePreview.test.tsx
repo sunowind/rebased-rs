@@ -5,17 +5,21 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/pr
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ImagePreview } from '../ImagePreview';
 
-const transport = vi.hoisted(() => ({ call: vi.fn() }));
-vi.mock('../../lib/rpc', () => ({ call: transport.call }));
+const transport = vi.hoisted(() => ({ invoke: vi.fn() }));
+vi.mock('../../lib/rpc', async () => {
+  const base = (await import('../../test/rpcMock')).rpcModule();
+  const commands = new Proxy({}, { get: (_t, prop) => (params?: unknown) => transport.invoke(prop, params) });
+  return { ...base, commands, persisted: (_k: string, def: unknown) => def, persist: () => undefined };
+});
 
 const tools = vi.hoisted(() => ({ openInEditor: vi.fn(), revealInFinder: vi.fn() }));
 vi.mock('../../lib/externalTools', () => tools);
 
-const callMock = transport.call;
+const invokeMock = transport.invoke;
 const urlApi = { create: vi.fn(), revoke: vi.fn() };
 
 beforeEach(() => {
-  callMock.mockReset();
+  invokeMock.mockReset();
   tools.openInEditor.mockReset();
   tools.revealInFinder.mockReset();
   let n = 0;
@@ -32,11 +36,11 @@ const bytes = (extra: Record<string, unknown> = {}) => ({ root: '/repo', path: '
 
 describe('ImagePreview', () => {
   it('renders the raw bytes as a Blob URL image and revokes it on unmount', async () => {
-    callMock.mockResolvedValue(bytes());
+    invokeMock.mockResolvedValue(bytes());
     const { unmount } = render(<ImagePreview root="/repo" path="assets/logo.png" />);
 
     await waitFor(() => expect(document.querySelector('.preview-image-canvas img')).not.toBeNull());
-    expect(callMock).toHaveBeenCalledWith('readFileBytes', { root: '/repo', path: 'assets/logo.png', rev: undefined }, 'repo');
+    expect(invokeMock).toHaveBeenCalledWith('repoReadFileBytes', { root: '/repo', path: 'assets/logo.png', rev: undefined });
     const img = document.querySelector<HTMLImageElement>('.preview-image-canvas img')!;
     expect(img.getAttribute('src')).toBe('blob:mock-1');
     expect(img.getAttribute('alt')).toBe('assets/logo.png');
@@ -49,7 +53,7 @@ describe('ImagePreview', () => {
   });
 
   it('shows the pixel size once the image is loaded and zooms into the lightbox', async () => {
-    callMock.mockResolvedValue(bytes());
+    invokeMock.mockResolvedValue(bytes());
     render(<ImagePreview root="/repo" path="assets/logo.png" />);
     await waitFor(() => expect(document.querySelector('.preview-image-canvas img')).not.toBeNull());
 
@@ -66,7 +70,7 @@ describe('ImagePreview', () => {
   });
 
   it('offers the external-editor fallbacks for an oversized image', async () => {
-    callMock.mockResolvedValue(bytes({ base64: null, size: 12 * 1024 * 1024, tooLarge: true }));
+    invokeMock.mockResolvedValue(bytes({ base64: null, size: 12 * 1024 * 1024, tooLarge: true }));
     render(<ImagePreview root="/repo" path="assets/logo.png" />);
 
     await waitFor(() => expect(screen.getByText('This image is too large to preview.')).toBeTruthy());
@@ -80,22 +84,22 @@ describe('ImagePreview', () => {
   });
 
   it('hides the external-editor fallbacks for a revision snapshot', async () => {
-    callMock.mockResolvedValue(bytes({ base64: null, size: 11 * 1024 * 1024, tooLarge: true }));
+    invokeMock.mockResolvedValue(bytes({ base64: null, size: 11 * 1024 * 1024, tooLarge: true }));
     render(<ImagePreview root="/repo" path="assets/logo.png" rev="abc1234" />);
     await waitFor(() => expect(screen.getByText('This image is too large to preview.')).toBeTruthy());
     expect(screen.queryByRole('button', { name: 'Open in Editor' })).toBeNull();
-    expect(callMock).toHaveBeenCalledWith('readFileBytes', { root: '/repo', path: 'assets/logo.png', rev: 'abc1234' }, 'repo');
+    expect(invokeMock).toHaveBeenCalledWith('repoReadFileBytes', { root: '/repo', path: 'assets/logo.png', rev: 'abc1234' });
   });
 
   it('renders an edited SVG buffer without a host round trip', async () => {
     render(<ImagePreview root="/repo" path="assets/icon.svg" contentOverride={'<svg xmlns="http://www.w3.org/2000/svg"/>'} rev="HEAD" />);
     await waitFor(() => expect(document.querySelector('.preview-image-canvas img')).not.toBeNull());
-    expect(callMock).not.toHaveBeenCalled();
+    expect(invokeMock).not.toHaveBeenCalled();
     expect(document.querySelector<HTMLImageElement>('.preview-image-canvas img')!.getAttribute('src')).toBe('blob:mock-1');
   });
 
   it('reports a read error instead of an empty canvas', async () => {
-    callMock.mockRejectedValue(new Error('file not found: assets/logo.png'));
+    invokeMock.mockRejectedValue(new Error('file not found: assets/logo.png'));
     render(<ImagePreview root="/repo" path="assets/logo.png" />);
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('file not found: assets/logo.png'));
     expect(screen.getByText('Cannot show this image.')).toBeTruthy();

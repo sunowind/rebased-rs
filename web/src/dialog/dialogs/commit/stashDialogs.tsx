@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from 'preact/hooks';
 import { Button, Checkbox } from '../../../lib/components';
 import { t } from '../../../lib/l10n';
-import type { Stash } from '../../../types/generated';
-import { DialogFrame, Row, useDialogRpc } from '../../frame';
+import type { Stash } from '../../../types/bindings';
+import { DialogFrame, Row } from '../../frame';
+import { commands, events, listenEvent } from '../../../lib/rpc';
 import { registerDialog } from '../../registry';
 
 interface RepoChoice {
@@ -68,10 +69,9 @@ registerDialog<{ repos: RepoChoice[]; root: string }>('commit.stash', ({ props, 
 /**
  * Unstash Changes (GitUnstashDialog): stash list with View / Drop / Clear, "As new branch", Pop stash, Reinstate index.
  * The OK button text is Apply Stash / Pop Stash / Branch. Reloads the stash list through the dialog's
- * scoped RPC (`list` / `drop` / `clear` / `view` methods, `stashes` event).
+ * typed `dialogStash*` commands and the `appDialogOpenEvent` refresh channel.
  */
-registerDialog<{ repos: RepoChoice[]; root: string; ref?: string; stashes: Stash[] }>('commit.unstash', ({ props, submit, cancel, dialogRpc }) => {
-  const rpc = useDialogRpc(dialogRpc);
+registerDialog<{ repos: RepoChoice[]; root: string; ref?: string; stashes: Stash[] }>('commit.unstash', ({ props, submit, cancel, dialogId }) => {
   const [root, setRoot] = useState(props.root);
   const [stashes, setStashes] = useState<Stash[]>(props.stashes);
   const [selected, setSelected] = useState<string | undefined>(props.ref ?? props.stashes[0]?.ref);
@@ -82,13 +82,13 @@ registerDialog<{ repos: RepoChoice[]; root: string; ref?: string; stashes: Stash
 
   const reload = useCallback(
     async (r = root) => {
-      const list = await rpc.call<Stash[]>('list', { root: r });
+      const list = (await commands.dialogStashList(dialogId, { root: r })) as unknown as Stash[];
       setStashes(list);
       if (!list.some(s => s.ref === selected)) setSelected(list[0]?.ref);
     },
-    [rpc, root, selected],
+    [dialogId, root, selected],
   );
-  useEffect(() => rpc.on('stashes', () => void reload()), [rpc, reload]);
+  useEffect(() => listenEvent(events.appDialogOpenEvent, p => { if (p.dialogId === dialogId) void reload(); }), [dialogId, reload]);
 
   const stash = stashes.find(s => s.ref === selected);
   const buttonText = branch.trim() ? t('Branch') : pop ? t('Pop Stash') : t('Apply Stash');
@@ -127,7 +127,7 @@ registerDialog<{ repos: RepoChoice[]; root: string; ref?: string; stashes: Stash
             <table class="table">
               <tbody>
                 {stashes.map(s => (
-                  <tr key={s.ref} class={s.ref === selected ? 'selected' : ''} onMouseDown={() => setSelected(s.ref)} onDblClick={() => void rpc.call('view', { root, hash: s.hash, ref: s.ref })}>
+                  <tr key={s.ref} class={s.ref === selected ? 'selected' : ''} onMouseDown={() => setSelected(s.ref)} onDblClick={() => void commands.dialogStashView(dialogId, { root, hash: s.hash })}>
                     <td class="mono" style={{ width: '1%' }}>
                       {s.ref}
                     </td>
@@ -142,17 +142,17 @@ registerDialog<{ repos: RepoChoice[]; root: string; ref?: string; stashes: Stash
             {!stashes.length && <div class="empty-text">{t('No stashes')}</div>}
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', alignSelf: 'flex-start' }}>
-            <Button disabled={!stash} tip={t('View selected stash')} onClick={() => stash && void rpc.call('view', { root, hash: stash.hash, ref: stash.ref })}>
+            <Button disabled={!stash} tip={t('View selected stash')} onClick={() => stash && void commands.dialogStashView(dialogId, { root, hash: stash.hash })}>
               {t('View')}
             </Button>
             <Button
               disabled={!stash}
               tip={t('Delete selected stash')}
-              onClick={async () => stash && setStashes(await rpc.call<Stash[]>('drop', { root, ref: stash.ref, message: stash.message }))}
+              onClick={async () => stash && setStashes((await commands.dialogStashDrop(dialogId, { root, ref: stash.ref })) as unknown as Stash[])}
             >
               {t('Drop')}
             </Button>
-            <Button disabled={!stashes.length} tip={t('Delete all stashes in the repository')} onClick={async () => setStashes(await rpc.call<Stash[]>('clear', { root }))}>
+            <Button disabled={!stashes.length} tip={t('Delete all stashes in the repository')} onClick={async () => setStashes((await commands.dialogStashClear(dialogId, { root })) as unknown as Stash[])}>
               {t('Clear')}
             </Button>
           </div>

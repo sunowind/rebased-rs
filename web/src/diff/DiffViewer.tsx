@@ -7,7 +7,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { ComponentChildren } from 'preact';
-import type { DiffHunk, FileDiffResult } from '../types/generated';
+import type { DiffHunk, FileDiffResult } from '../types/bindings';
 import { ActionButton, Segmented, Separator, Spacer, Toolbar } from '../lib/components';
 import { FileIcon } from '../lib/icons';
 import { t } from '../lib/l10n';

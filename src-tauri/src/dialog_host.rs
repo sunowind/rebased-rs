@@ -27,11 +27,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::oneshot;
 
-use crate::events;
 use crate::rpc::RpcError;
 use crate::windows::MAIN_WINDOW;
 
@@ -212,16 +211,8 @@ impl DialogHost {
     }
 }
 
-/// Emits `app` / `dialog:open` for an already registered dialog (and its
-/// typed Stage-2 counterpart).
+/// Emits typed `AppDialogOpenEvent` for an already registered dialog.
 pub fn emit_open(app: &AppHandle, dialog_id: &str, kind: &str, props: &Value) {
-    events::emit_to_window(
-        app,
-        MAIN_WINDOW,
-        "app",
-        "dialog:open",
-        json!({ "dialogId": dialog_id, "kind": kind, "props": props }),
-    );
     emit_typed_to(
         app,
         MAIN_WINDOW,
@@ -233,15 +224,8 @@ pub fn emit_open(app: &AppHandle, dialog_id: &str, kind: &str, props: &Value) {
     );
 }
 
-/// Emits `app` / `dialog:close` (and its typed Stage-2 counterpart).
+/// Emits typed `AppDialogCloseEvent`.
 pub fn emit_close(app: &AppHandle, dialog_id: &str) {
-    events::emit_to_window(
-        app,
-        MAIN_WINDOW,
-        "app",
-        "dialog:close",
-        json!({ "dialogId": dialog_id }),
-    );
     emit_typed_to(
         app,
         MAIN_WINDOW,
@@ -273,6 +257,7 @@ pub async fn show_dialog(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[tokio::test]
     async fn submit_and_cancel_round_trip() {

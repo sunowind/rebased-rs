@@ -30,7 +30,7 @@ registerDialog<{ operation: string; files: string[]; untracked: boolean }>('ops.
   const [Op, op] = OPERATION_NAMES[props.operation] ?? [cap(props.operation), props.operation];
   const [busy, setBusy] = useState(false);
   // `submit` starts the git operation on the host: guard it so a double click / repeated Enter cannot start it twice.
-  const send = async (button: 'smart' | 'dont' | 'force') => {
+  const submitChoice = async (button: 'smart' | 'dont' | 'force') => {
     if (busy) return;
     setBusy(true);
     try {
@@ -44,17 +44,17 @@ registerDialog<{ operation: string; files: string[]; untracked: boolean }>('ops.
       title={t('Git {0} Problem', Op)}
       width={560}
       onCancel={cancel}
-      onOk={() => void send('smart')}
+      onOk={() => void submitChoice('smart')}
       okDisabled={busy}
       buttons={
         <>
-          <Button onClick={() => void send('dont')} disabled={busy}>
+          <Button onClick={() => void submitChoice('dont')} disabled={busy}>
             {t("Don't {0}", Op)}
           </Button>
-          <Button onClick={() => void send('force')} disabled={busy} tip={t('{0} and overwrite local changes', Op)}>
+          <Button onClick={() => void submitChoice('force')} disabled={busy} tip={t('{0} and overwrite local changes', Op)}>
             {t('Force {0}', Op)}
           </Button>
-          <Button primary onClick={() => void send('smart')} disabled={busy} tip={t('Stash local changes, {0}, unstash', op)}>
+          <Button primary onClick={() => void submitChoice('smart')} disabled={busy} tip={t('Stash local changes, {0}, unstash', op)}>
             {t('Smart {0}', Op)}
           </Button>
         </>
@@ -313,7 +313,7 @@ registerDialog<{ commits: { hash: string; subject: string; author: string; repo:
 registerDialog<{ branch: string; hasMerges?: boolean }>('ops.pushRejected', ({ props, submit, cancel }) => {
   const [remember, setRemember] = useState(false);
   const [busy, setBusy] = useState(false);
-  const send = async (button: 'merge' | 'rebase') => {
+  const submitChoice = async (button: 'merge' | 'rebase') => {
     if (busy) return;
     setBusy(true);
     try {
@@ -327,15 +327,15 @@ registerDialog<{ branch: string; hasMerges?: boolean }>('ops.pushRejected', ({ p
       title={t('Push Rejected')}
       width={520}
       onCancel={cancel}
-      onOk={() => void send(props.hasMerges ? 'merge' : 'rebase')}
+      onOk={() => void submitChoice(props.hasMerges ? 'merge' : 'rebase')}
       okDisabled={busy}
       buttons={
         <>
           <Button onClick={cancel}>{t('Cancel')}</Button>
-          <Button primary={!!props.hasMerges} onClick={() => void send('merge')} disabled={busy}>
+          <Button primary={!!props.hasMerges} onClick={() => void submitChoice('merge')} disabled={busy}>
             {t('Merge')}
           </Button>
-          <Button primary={!props.hasMerges} onClick={() => void send('rebase')} disabled={busy}>
+          <Button primary={!props.hasMerges} onClick={() => void submitChoice('rebase')} disabled={busy}>
             {props.hasMerges ? t('Rebase Anyway') : t('Rebase')}
           </Button>
         </>
@@ -368,7 +368,7 @@ registerDialog<{ method: string; saveChanges: string; repos: string[]; canReset?
   const [save] = useState(props.saveChanges === 'shelve' ? 'shelve' : 'stash');
   const [dontShow, setDontShow] = useState(false);
   const [busy, setBusy] = useState(false);
-  const send = async (value: { method: string; saveChanges: string; dontShow: boolean; button?: 'reset' }) => {
+  const submitChoice = async (value: { method: string; saveChanges: string; dontShow: boolean; button?: 'reset' }) => {
     if (busy) return;
     setBusy(true);
     try {
@@ -377,7 +377,7 @@ registerDialog<{ method: string; saveChanges: string; repos: string[]; canReset?
       setBusy(false);
     }
   };
-  const ok = () => void send({ method, saveChanges: save, dontShow });
+  const ok = () => void submitChoice({ method, saveChanges: save, dontShow });
   return (
     <DialogFrame
       title={t('Update Project')}
@@ -388,7 +388,7 @@ registerDialog<{ method: string; saveChanges: string; repos: string[]; canReset?
       left={
         <>
           {props.canReset && (
-            <Button tip={t('Checks out the corresponding remote branch')} disabled={busy} onClick={() => void send({ method, saveChanges: save, dontShow: false, button: 'reset' })}>
+            <Button tip={t('Checks out the corresponding remote branch')} disabled={busy} onClick={() => void submitChoice({ method, saveChanges: save, dontShow: false, button: 'reset' })}>
               {t('Reset to the Remote Branch')}
             </Button>
           )}

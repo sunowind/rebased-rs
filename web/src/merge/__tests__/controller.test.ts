@@ -4,7 +4,7 @@
 // Resolve / Apply Non-Conflicting Changes.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ChangeState, IgnorePolicy, MergeChange, MergeInit, MergeSettings, ThreeSide } from '../../types/generated';
+import type { ChangeState, IgnorePolicy, MergeChange, MergeInit, MergeSettings, ThreeSide } from '../../types/bindings';
 import { installDomShims } from '../../test/dom';
 import type { CommandResult, CreateModelResult, MergeCommand, MergeSnapshot, MergeSides } from '../wasmBridge';
 import { MergeController } from '../controller';

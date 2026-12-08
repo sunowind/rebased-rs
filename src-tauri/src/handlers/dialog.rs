@@ -14,7 +14,6 @@ use tauri::{AppHandle, Manager, State};
 
 use crate::dialog_host::{self, emit_typed_to, DialogMethods, DialogStep};
 use crate::errors::{bool_field, invalid, not_found, str_field, str_list_field, unknown_method};
-use crate::events;
 use crate::handlers::{require_repo, split_change_key};
 use crate::rpc::RpcError;
 use crate::windows::{self, MAIN_WINDOW};
@@ -160,9 +159,10 @@ pub async fn start_conflicts_dialog(
         let _ = crate::handlers::commit::broadcast_state(&dialog_app, &state).await;
         crate::handlers::app::broadcast_repos(&dialog_app, &state);
         if let Ok(branches) = crate::handlers::branches::build_state(&state).await {
-            if let Ok(value) = serde_json::to_value(&branches) {
-                events::emit_event(&dialog_app, "branches", "state", value);
-            }
+            let _ = tauri_specta::Event::emit(
+                &crate::handlers::branches::BranchesStateEvent { state: branches },
+                &dialog_app,
+            );
         }
     });
     Ok(session_id)
@@ -210,9 +210,7 @@ pub fn conflicts_methods(app: &AppHandle, session_id: &str) -> DialogMethods {
         let session_id = session_id.clone();
         Box::pin(async move {
             let state = app.state::<AppState>();
-            let scope = format!("dialog:{dialog_id}");
             let emit_rows = |payload: &Value| {
-                events::emit_to_window(&app, MAIN_WINDOW, &scope, "rows", payload.clone());
                 emit_typed_to(
                     &app,
                     MAIN_WINDOW,
@@ -292,7 +290,7 @@ pub fn conflicts_methods(app: &AppHandle, session_id: &str) -> DialogMethods {
                     state.conflicts.accept_and_finish(&session_id).await?;
                     Ok(DialogStep::ResolveCancel)
                 }
-                other => Err(unknown_method(&scope, other)),
+                other => Err(unknown_method(&format!("dialog:{dialog_id}"), other)),
             }
         })
     })

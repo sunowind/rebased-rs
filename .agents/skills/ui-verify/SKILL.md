@@ -26,7 +26,7 @@ cargo check --workspace --all-targets
 cargo test -p rebased-rs
 ```
 
-Security & CSS baseline: verify zero `innerHTML`, `outerHTML`, `dangerouslySetInnerHTML`, `document.write`, `eval`, or `new Function` in `web/src/**`, never hand-edit `web/src/types/generated.ts`, and check touched CSS for bare unprefixed global class names (e.g. `.left`, `.right`, `.header`, `.title`) that could collide across modules.
+Security & CSS baseline: verify zero `innerHTML`, `outerHTML`, `dangerouslySetInnerHTML`, `document.write`, `eval`, or `new Function` in `web/src/**`, never hand-edit `web/src/types/bindings.ts`, and check touched CSS for bare unprefixed global class names (e.g. `.left`, `.right`, `.header`, `.title`) that could collide across modules.
 
 ## 2. Live `WKWebView` DOM & Screenshot Check (`tauri-pilot`, Default)
 

@@ -33,10 +33,10 @@ rebased-rs/
 │   ├── rebased-core/        # Async Git engine, FSEvents watcher, commit graph, SQLite state
 │   ├── rebased-merge/       # Pure Rust diff & 3-way merge algorithms (MyersLCS, Magic Resolve)
 │   ├── rebased-merge-wasm/  # wasm-bindgen bridge compiling rebased-merge to WebAssembly
-│   └── rebased-types/       # Shared serde + ts-rs DTOs (generated to web/src/types/generated.ts)
+│   └── rebased-types/       # Shared serde + specta DTOs (tauri-specta -> web/src/types/bindings.ts)
 ├── src-tauri/               # Tauri 2 desktop shell, native menus, multi-window management
 ├── web/                     # Preact + TypeScript + CodeMirror 6 frontend
-└── scripts/                 # WASM build, type generation, l10n checks, and CLI launcher
+└── scripts/                 # WASM build, bindings.ts generation, l10n checks, CLI launcher
 ```
 
 ## Download & Install
@@ -84,7 +84,7 @@ pnpm build
 ```bash
 pnpm test        # Run Rust workspace tests + frontend Vitest suite
 pnpm typecheck   # TypeScript type-check (web)
-pnpm gen-types   # Regenerate web/src/types/generated.ts from rebased-types
+pnpm gen-types   # Regenerate web/src/types/bindings.ts (tauri-specta export)
 pnpm l10n-check  # Verify localization keys
 ```
 

@@ -3,7 +3,7 @@
 // (VcsLogPopupComponent + the log toolbar).
 
 import { useEffect, useRef, useState } from 'preact/hooks';
-import type { LogFilters } from '../types/generated';
+import type { LogFilters } from '../types/bindings';
 import { ActionButton } from '../lib/components';
 import { Icon } from '../lib/icons';
 import { t } from '../lib/l10n';
@@ -26,13 +26,13 @@ function moreEntry(hidden: number): MenuEntry {
 }
 
 function recent(store: LogStore, key: string): string[][] {
-  return store.rpc.persisted<string[][]>(`recent:${key}`, []);
+  return store.persisted<string[][]>(`recent:${key}`, []);
 }
 
 function remember(store: LogStore, key: string, value: string[]) {
   if (!value.length) return;
   const list = recent(store, key).filter(v => JSON.stringify(v) !== JSON.stringify(value));
-  store.rpc.persist(`recent:${key}`, [value, ...list].slice(0, 5));
+  store.persist(`recent:${key}`, [value, ...list].slice(0, 5));
 }
 
 function setFilter(store: LogStore, patch: Partial<LogFilters>) {
@@ -165,8 +165,8 @@ function parseDateInput(value: string, endOfDay: boolean): number | undefined {
 
 /** Since / until date range, replacing the two host `pickDate` prompts. */
 function DateRangePicker({ store, close }: { store: LogStore; close: () => void }) {
-  const [since, setSince] = useState(dateInput(store.filters.since));
-  const [until, setUntil] = useState(dateInput(store.filters.until));
+  const [since, setSince] = useState(dateInput(store.filters.since ?? undefined));
+  const [until, setUntil] = useState(dateInput(store.filters.until ?? undefined));
   const [error, setError] = useState<string>();
   const apply = () => {
     const from = parseDateInput(since, false);
@@ -350,7 +350,7 @@ function branchMenu(store: LogStore, anchor: Anchor): MenuEntry[] {
 }
 
 async function userMenu(store: LogStore, anchor: Anchor): Promise<MenuEntry[]> {
-  const authors = await store.rpc.call<string[]>('authors');
+  const authors = await store.authors();
   const pick = (v: string[]) => () => {
     remember(store, 'user', v);
     setFilter(store, { users: v });
@@ -396,7 +396,7 @@ function pathsMenu(store: LogStore): MenuEntry[] {
     {
       label: t('Select…'),
       action: async () => {
-        const v = await store.rpc.call<string[] | undefined>('pickPaths');
+        const v = await store.pickPaths();
         if (v?.length) {
           remember(store, 'paths', v);
           setFilter(store, { paths: v });

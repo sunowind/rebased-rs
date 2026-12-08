@@ -11,7 +11,6 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
 use crate::errors::{invalid, not_found, parse_params, to_json};
-use crate::events;
 use crate::handlers::{
     cli_available, mac_app_exists, require_open_repo_or_worktree, require_root, spawn_launch,
     validate_open_path, validate_program, validate_repo_relative_path, Launch,
@@ -201,7 +200,6 @@ fn update_settings(app: &AppHandle, state: &AppState, patch: Value) -> Result<Va
     if merged["themeMode"] != current["themeMode"] {
         windows::sync_all_windows_theme(app, &merged);
         let theme = current_theme(app, &merged);
-        events::emit_event(app, "app", "theme", theme.clone());
         if let Ok(theme) = serde_json::from_value::<rebased_types::ThemeData>(theme) {
             let _ = tauri_specta::Event::emit(&AppThemeEvent { theme }, app);
         }
@@ -1154,11 +1152,9 @@ async fn remote_url_of(
     url_of(&first, output)
 }
 
-/// Broadcasts `app` / `repos` (docs/CONTRACTS.md §3).
+/// Broadcasts typed `AppReposEvent`.
 pub fn broadcast_repos(app: &AppHandle, state: &AppState) {
     let summaries = state.repos.repo_summaries();
-    let repos = to_json(&summaries).unwrap_or(Value::Null);
-    events::emit_event(app, "app", "repos", repos);
     let _ = tauri_specta::Event::emit(&AppReposEvent { repos: summaries }, app);
 }
 

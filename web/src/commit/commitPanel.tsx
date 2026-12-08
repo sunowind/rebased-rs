@@ -2,7 +2,7 @@
 // message history, the message editor and the Commit / Commit and Push… buttons with options.
 // Migrated from vendor vs-idea-gittool src/webview/commit/commitPanel.tsx (P2-C): the AI commit
 // message generator (sparkle button, aiGenerate call, aiStart/aiProgress/aiEnd events) is removed
-// per docs/PLAN.md §1.2, and the RPC surface is the routed `commit` scope passed in as a prop.
+// per docs/PLAN.md §1.2, and the state comes from the typed `commands.*` contract.
 
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { ActionButton, Button, Checkbox } from '../lib/components';
@@ -10,19 +10,18 @@ import { Icon } from '../lib/icons';
 import { formatHint, shortcutKey } from '../lib/keys';
 import { t } from '../lib/l10n';
 import { anchorBelow, MenuEntry, showMenu, showPopup } from '../lib/menu';
-import type { ScopedRpc } from '../lib/rpc';
-import type { CommitIdentity, CommitOptionsState, CommitViewState } from '../types/generated';
+import { commands, fire, persist, persisted } from '../lib/rpc';
+import type { CommitIdentity, CommitOptionsState, CommitViewState } from '../types/bindings';
 
 interface AmendCandidate {
   hash: string;
   subject: string;
   author: string;
-  date: number;
+  date: number | null;
   root: string;
 }
 
 export interface CommitPanelProps {
-  rpc: ScopedRpc;
   state: CommitViewState;
   included: Set<string>;
   /** Increments (from a "Commit File…" action) check exactly the given files and focus the editor. */
@@ -47,8 +46,8 @@ export interface CommitPanelApi {
  * The commit message panel of the Commit tool window: Amend checkbox with the commit to amend,
  * commit message history, the message editor and the Commit / Commit and Push… buttons with options.
  */
-export function CommitPanel({ rpc, state, included, commitTrigger, focusToken, draft, onSelectCommit, onCommitApi }: CommitPanelProps) {
-  const [message, setMessage] = useState<string>(() => rpc.persisted<string | undefined>('message', undefined) ?? draft ?? '');
+export function CommitPanel({ state, included, commitTrigger, focusToken, draft, onSelectCommit, onCommitApi }: CommitPanelProps) {
+  const [message, setMessage] = useState<string>(() => persisted<string | undefined>('message', undefined, 'commit') ?? draft ?? '');
   const [amend, setAmend] = useState(false);
   const [amendTarget, setAmendTarget] = useState<AmendCandidate | undefined>();
   const [error, setError] = useState<string | undefined>();
@@ -70,16 +69,16 @@ export function CommitPanel({ rpc, state, included, commitTrigger, focusToken, d
     setMessage(m);
     setError(undefined);
     setHookFailed(false);
-    rpc.persist('message', m);
+    persist('message', m, 'commit');
     clearTimeout(saveTimer.current);
-    saveTimer.current = window.setTimeout(() => rpc.send('saveDraft', { message: m }), 500);
+    saveTimer.current = window.setTimeout(() => fire(commands.commitSaveDraft({ message: m })), 500);
   };
 
   // The effective `user.name <email>` / signing configuration comes from the backend (first repository) and is
   // refreshed whenever the set of open repositories changes.
   useEffect(() => {
     let cancelled = false;
-    rpc.call<CommitIdentity>('identity')
+    commands.commitIdentity()
       .then(i => { if (!cancelled) setIdentity(i); })
       .catch(() => undefined);
     return () => { cancelled = true; };
@@ -100,7 +99,7 @@ export function CommitPanel({ rpc, state, included, commitTrigger, focusToken, d
       if (!amend) draftBeforeAmend.current = message;
       setAmend(true);
       setAmendTarget(target);
-      const msg = await rpc.call<string>('amendMessage', { root: target?.root, hash: target?.hash }).catch(() => '');
+      const msg = await commands.commitAmendMessage({ root: target?.root, hash: target?.hash }).catch(() => '');
       updateMessage(msg);
     } else {
       setAmend(false);
@@ -115,7 +114,7 @@ export function CommitPanel({ rpc, state, included, commitTrigger, focusToken, d
     lastPush.current = push;
     setBusy(true);
     try {
-      const r = await rpc.call<{ ok: boolean; error?: string; hookFailed?: boolean }>('commit', {
+      const r = await commands.commitCommit({
         message,
         amend,
         amendHash: amendTarget?.hash,
@@ -156,7 +155,7 @@ export function CommitPanel({ rpc, state, included, commitTrigger, focusToken, d
   };
 
   const chooseAmendTarget = async (anchor: Element) => {
-    const list = await rpc.call<AmendCandidate[]>('amendCandidates').catch(() => [] as AmendCandidate[]);
+    const list = await commands.commitAmendCandidates().catch(() => [] as AmendCandidate[]);
     const entries: MenuEntry[] = list.map((c, i) => ({
       label: c.subject,
       hint: `${c.hash.slice(0, 8)} ${c.author}`,
@@ -173,7 +172,7 @@ export function CommitPanel({ rpc, state, included, commitTrigger, focusToken, d
     // IntelliJ opens the options above the gear. The gear sits in the last row of the panel and, with the Git
     // Console open, a popup hanging below would cover the button bar and the message editor.
     const r = anchor.getBoundingClientRect();
-    showPopup(close => <OptionsPopup rpc={rpc} options={state.options} close={close} />, { x: r.right, y: r.bottom, alignRight: true, flipHeight: r.height }, { class: 'options-container' });
+    showPopup(close => <OptionsPopup options={state.options} close={close} />, { x: r.right, y: r.bottom, alignRight: true, flipHeight: r.height }, { class: 'options-container' });
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
@@ -303,18 +302,18 @@ export function CommitPanel({ rpc, state, included, commitTrigger, focusToken, d
   );
 }
 
-function OptionsPopup({ rpc, options, close }: { rpc: ScopedRpc; options: CommitOptionsState; close: () => void }) {
+function OptionsPopup({ options, close }: { options: CommitOptionsState; close: () => void }) {
   const [o, setO] = useState(options);
   const [defaultAuthor, setDefaultAuthor] = useState('');
   useEffect(() => {
-    rpc.call<string>('defaultAuthor')
+    commands.commitDefaultAuthor()
       .then(setDefaultAuthor)
       .catch(() => undefined);
   }, []);
   const update = (p: Partial<CommitOptionsState>) => {
     const next = { ...o, ...p };
     setO(next);
-    rpc.send('setOptions', p);
+    fire(commands.commitSetOptions(p));
   };
   return (
     <div class="options-popup" onKeyDown={e => e.key === 'Enter' && close()}>

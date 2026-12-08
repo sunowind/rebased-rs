@@ -1,10 +1,10 @@
 // Alignment of unified diff hunks for the side-by-side / unified diff viewer.
 // Migrated from vendor `src/webview/log/diffAlign.ts` (Apache-2.0) and adapted to the
-// generated DTOs (`DiffHunk` / `DiffLine`, web/src/types/generated.ts). Phase 1 keeps the
+// generated DTOs (`DiffHunk` / `DiffLine`, web/src/types/bindings.ts). Phase 1 keeps the
 // prefix/suffix token matching of `innerRange`; Phase 4 upgrades it to rebased-merge-wasm
 // ByWord highlighting (UTF-16 offsets, see docs/PLAN.md Wave 5).
 
-import type { DiffHunk } from '../types/generated';
+import type { DiffHunk } from '../types/bindings';
 
 export type Kind = 'equal' | 'inserted' | 'deleted' | 'modified';
 

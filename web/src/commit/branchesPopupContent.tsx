@@ -17,8 +17,8 @@ import { Icon } from '../lib/icons';
 import { isMac, formatShortcut } from '../lib/keys';
 import { t } from '../lib/l10n';
 import { Anchor, MenuEntry, showMenu } from '../lib/menu';
-import { createScopedRpc } from '../lib/rpc';
-import type { ActionItem, BranchRef, BranchesState, RefAddress } from '../types/generated';
+import { commands, events, fire, listenEvent, persist, persisted } from '../lib/rpc';
+import type { ActionItem, BranchRef, BranchesState, RefAddress } from '../types/bindings';
 import { BranchRow, buildBranchRows } from './branchesTree';
 import './commit.css';
 
@@ -89,10 +89,9 @@ export interface BranchesPopupContentProps {
  * IntelliJ's Git branches popup (GitBranchesTreePopup) as an embeddable component.
  */
 export function BranchesPopupContent({ autoFocus = true, onCloseRequest, popup = true }: BranchesPopupContentProps) {
-  const rpc = useMemo(() => createScopedRpc('branches'), []);
   const [state, setState] = useState<BranchesState | undefined>();
   const [query, setQuery] = useState('');
-  const [expanded, setExpanded] = useState<Record<string, boolean>>(() => rpc.persisted('expanded', {}));
+  const [expanded, setExpanded] = useState<Record<string, boolean>>(() => persisted('expanded', {}, 'branches'));
   const [selected, setSelected] = useState<string | undefined>();
   const [hover, setHover] = useState<string | undefined>();
   const [scrollTop, setScrollTop] = useState(0);
@@ -102,8 +101,8 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, popup =
   const clickTimer = useRef<number | undefined>();
 
   useEffect(() => {
-    rpc.call<BranchesState>('ready').then(setState, () => undefined);
-    return rpc.on<BranchesState>('state', setState);
+    commands.branchesReady().then(setState, () => undefined);
+    return listenEvent(events.branchesStateEvent, p => setState(p.state));
   }, []);
   // A pending single-click timer must not open a menu after the popup is gone.
   useEffect(() => () => window.clearTimeout(clickTimer.current), []);
@@ -184,12 +183,12 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, popup =
   const setOpen = (id: string, open: boolean) => {
     const next = { ...expanded, [id]: open };
     setExpanded(next);
-    rpc.persist('expanded', next);
+    persist('expanded', next, 'branches');
   };
 
   const runAction = (item: ActionItem) => {
     if (!item.action) return;
-    rpc.send('runTop', { action: item.action });
+    fire(commands.branchesRunTop({ action: item.action }));
     // Top-level actions (Update Project, Commit, Push, …) leave the popup, like in IntelliJ.
     onCloseRequest?.();
   };
@@ -197,11 +196,11 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, popup =
   const openRefMenu = async (r: Extract<BranchRow, { kind: 'branch' }>, anchor: Anchor) => {
     setSelected(r.id);
     const addr = address(r);
-    const items = await rpc.call<ActionItem[]>('refActions', addr).catch(() => [] as ActionItem[]);
+    const items = await commands.branchesRefActions(addr).catch(() => [] as ActionItem[]);
     const entries: MenuEntry[] = items.map(it =>
       it.separator
         ? { separator: true }
-        : { label: it.label, icon: it.icon, shortcut: it.shortcut, action: () => rpc.send('runRef', { ...addr, action: it.action }) },
+        : { label: it.label, icon: it.icon ?? undefined, shortcut: it.shortcut ?? undefined, action: () => { if (it.action) fire(commands.branchesRunRef({ ...addr, action: it.action })); } },
     );
     showMenu(entries, anchor, { onClose: () => listRef.current?.focus() });
   };
@@ -234,7 +233,7 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, popup =
 
   const checkout = (r: Extract<BranchRow, { kind: 'branch' }>) => {
     if (r.ref.current) return;
-    rpc.send('runRef', { ...address(r), action: 'checkout' });
+    fire(commands.branchesRunRef({ ...address(r), action: 'checkout' }));
     onCloseRequest?.();
   };
 
@@ -247,7 +246,7 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, popup =
       r?.kind === 'branch' && !r.ref.current &&
       (e.key === 'Delete' || (isMac && e.key === 'Backspace')) && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey
     ) {
-      rpc.send('runRef', { ...address(r), action: 'delete' });
+      fire(commands.branchesRunRef({ ...address(r), action: 'delete' }));
       e.preventDefault();
       return;
     }
@@ -369,24 +368,24 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, popup =
             <span class="spinner" />
           </span>
         ) : (
-          <ActionButton icon="vcs/fetch" tip={t('Fetch')} onClick={() => rpc.send('fetch')} />
+          <ActionButton icon="vcs/fetch" tip={t('Fetch')} onClick={() => fire(commands.branchesFetch())} />
         )}
         <ActionButton
           icon="general/settings"
           tip={t('Settings')}
           menu={() => [
             { separator: true, label: t('Add in Search Results') },
-            { label: t('Actions'), checked: s.searchActions, action: () => rpc.send('setSetting', { key: 'searchActions', value: !s.searchActions }) },
+            { label: t('Actions'), checked: s.searchActions, action: () => fire(commands.branchesSetSetting({ key: 'searchActions', value: !s.searchActions })) },
             { separator: true },
-            { label: t('Group by Directory'), icon: 'actions/groupByPackage', checked: s.groupByDirectory, action: () => rpc.send('setSetting', { key: 'groupByDirectory', value: !s.groupByDirectory }) },
+            { label: t('Group by Directory'), icon: 'actions/groupByPackage', checked: s.groupByDirectory, action: () => fire(commands.branchesSetSetting({ key: 'groupByDirectory', value: !s.groupByDirectory })) },
             ...(multi
               ? [
-                  { label: t('Group by Repository'), checked: s.groupByRepository, action: () => rpc.send('setSetting', { key: 'groupByRepository', value: !s.groupByRepository }) },
-                  { label: t('Execute Branch Operations on All Roots'), checked: s.syncControl, action: () => rpc.send('setSetting', { key: 'syncControl', value: !s.syncControl }) },
+                  { label: t('Group by Repository'), checked: s.groupByRepository, action: () => fire(commands.branchesSetSetting({ key: 'groupByRepository', value: !s.groupByRepository })) },
+                  { label: t('Execute Branch Operations on All Roots'), checked: s.syncControl, action: () => fire(commands.branchesSetSetting({ key: 'syncControl', value: !s.syncControl })) },
                 ]
               : []),
-            { label: t('Show Recent Branches'), checked: s.showRecent, action: () => rpc.send('setSetting', { key: 'showRecent', value: !s.showRecent }) },
-            { label: t('Show Tags'), checked: s.showTags, action: () => rpc.send('setSetting', { key: 'showTags', value: !s.showTags }) },
+            { label: t('Show Recent Branches'), checked: s.showRecent, action: () => fire(commands.branchesSetSetting({ key: 'showRecent', value: !s.showRecent })) },
+            { label: t('Show Tags'), checked: s.showTags, action: () => fire(commands.branchesSetSetting({ key: 'showTags', value: !s.showTags })) },
           ]}
         />
       </div>
@@ -473,7 +472,7 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, popup =
                     onClick={e => {
                       e.stopPropagation();
                       window.clearTimeout(clickTimer.current);
-                      rpc.send('toggleFavorite', address(r));
+                      fire(commands.branchesToggleFavorite(address(r)));
                     }}
                     onDblClick={e => e.stopPropagation()}
                   >

@@ -295,14 +295,10 @@ pub struct LogFiltersResetEvent {
     pub filters: LogFilters,
 }
 
-/// Forwards one [`LogTabEvent`] as a scoped `rpc:evt` payload and as its typed
-/// Stage-2 event (to the main window, matching `emit_tab`). The `Console`
-/// variant keeps only the legacy bridge until the coordinator wires
-/// `AppConsoleEvent` in `lib.rs`.
+/// Forwards one [`LogTabEvent`] via typed `tauri-specta` events (to the main window).
 pub fn forward_event(app: &AppHandle, event: LogTabEvent) {
     match event {
         LogTabEvent::Console(line) => {
-            events::emit_event(app, "app", "console", to_value(&line));
             let _ = tauri::Emitter::emit(
                 app,
                 <crate::handlers::app::AppConsoleEvent as tauri_specta::Event>::NAME,
@@ -310,7 +306,6 @@ pub fn forward_event(app: &AppHandle, event: LogTabEvent) {
             );
         }
         LogTabEvent::Refresh { tab_id, event } => {
-            emit_tab(app, &tab_id, "refresh", to_value(&event));
             emit_typed_to(app, MAIN_WINDOW, &LogRefreshEvent { tab_id, event });
         }
         LogTabEvent::SelectCommit {
@@ -319,12 +314,6 @@ pub fn forward_event(app: &AppHandle, event: LogTabEvent) {
             index,
             total,
         } => {
-            emit_tab(
-                app,
-                &tab_id,
-                "selectCommit",
-                json!({ "hash": &hash, "index": &index, "total": &total }),
-            );
             emit_typed_to(
                 app,
                 MAIN_WINDOW,
@@ -337,15 +326,12 @@ pub fn forward_event(app: &AppHandle, event: LogTabEvent) {
             );
         }
         LogTabEvent::Settings { tab_id, settings } => {
-            emit_tab(app, &tab_id, "settings", to_value(&settings));
             emit_typed_to(app, MAIN_WINDOW, &LogSettingsEvent { tab_id, settings });
         }
         LogTabEvent::Loading { tab_id, loading } => {
-            emit_tab(app, &tab_id, "loading", json!({ "loading": loading }));
             emit_typed_to(app, MAIN_WINDOW, &LogLoadingEvent { tab_id, loading });
         }
         LogTabEvent::Signature { tab_id, signatures } => {
-            emit_tab(app, &tab_id, "signature", to_value(&signatures));
             emit_typed_to(app, MAIN_WINDOW, &LogSignatureEvent { tab_id, signatures });
         }
         LogTabEvent::OptionsChanged {
@@ -355,12 +341,6 @@ pub fn forward_event(app: &AppHandle, event: LogTabEvent) {
             done,
             gen,
         } => {
-            emit_tab(
-                app,
-                &tab_id,
-                "optionsChanged",
-                json!({ "options": to_value(&options), "total": total, "done": done, "gen": gen }),
-            );
             emit_typed_to(
                 app,
                 MAIN_WINDOW,
@@ -374,23 +354,9 @@ pub fn forward_event(app: &AppHandle, event: LogTabEvent) {
             );
         }
         LogTabEvent::FiltersReset { tab_id, filters } => {
-            emit_tab(
-                app,
-                &tab_id,
-                "filtersReset",
-                json!({ "filters": to_value(&filters) }),
-            );
             emit_typed_to(app, MAIN_WINDOW, &LogFiltersResetEvent { tab_id, filters });
         }
     }
-}
-
-fn emit_tab(app: &AppHandle, tab_id: &str, name: &str, data: Value) {
-    events::emit_to_window(app, MAIN_WINDOW, &format!("log:{tab_id}"), name, data);
-}
-
-fn to_value<T: serde::Serialize>(value: &T) -> Value {
-    serde_json::to_value(value).unwrap_or(Value::Null)
 }
 
 // ---------------------------------------------------------------- actions

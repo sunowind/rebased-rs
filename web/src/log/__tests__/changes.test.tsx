@@ -5,13 +5,41 @@
 
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Change, DetailsResult, FileDiffResult, LogInit, LogUiSettings, RowsResult, RowData } from '../../types/generated';
+import type { Change, DetailsResult, FileDiffResult, LogInit, LogUiSettings, RowsResult, RowData } from '../../types/bindings';
 import { rpcTransport } from '../../test/rpcMock';
 import { installDomShims } from '../../test/dom';
 import { DiffPreview, RightPanel } from '../changes';
 import { createLogStore, LogStoreContext, type LogStore, type LogStoreCallbacks } from '../store';
 
 vi.mock('../../lib/rpc', async () => (await import('../../test/rpcMock')).rpcModule());
+
+// `commands.logTabCall` is the single typed bridge for the dynamic LogService methods; keep the
+// original method names in the tests by dispatching on `params.method`. Dedicated commands are
+// asserted under their camelCase command names.
+const dedicated: Record<string, string> = { action: 'logAction', openDiff: 'logOpenDiff', openBlame: 'logOpenBlame', pickPaths: 'logPickPaths' };
+const methodReplies = new Map<string, (p: Record<string, unknown>) => unknown>();
+const reply = (method: string, value: unknown | ((p: Record<string, unknown>) => unknown)) => {
+  const handler = typeof value === 'function' ? (value as (p: Record<string, unknown>) => unknown) : () => value;
+  if (dedicated[method]) rpcTransport.reply(dedicated[method], handler);
+  else methodReplies.set(method, handler);
+};
+const callsOf = (method: string) =>
+  dedicated[method] ? rpcTransport.callsOf(dedicated[method]) : rpcTransport.callsOf('logTabCall').filter(c => c.params.method === method);
+const last = (method: string) => callsOf(method).pop();
+const paramsOf = (method: string) => {
+  const c = last(method);
+  if (!c) throw new Error(`no call for "${method}"`);
+  return (dedicated[method] ? c.params : (c.params.params ?? {})) as Record<string, unknown>;
+};
+const installTabCall = () => {
+  methodReplies.clear();
+  rpcTransport.reply('logTabCall', (p: Record<string, unknown>) => {
+    const h = methodReplies.get(String(p.method));
+    if (!h) return Promise.reject(new Error(`unexpected logTabCall ${String(p.method)}`));
+    return h((p.params ?? {}) as Record<string, unknown>);
+  });
+};
+
 
 installDomShims();
 
@@ -143,9 +171,11 @@ const create = (patch: Partial<LogInit> = {}, cb: LogStoreCallbacks = {}) => {
 
 beforeEach(() => {
   rpcTransport.reset();
-  rpcTransport.reply('rows', () => ({ start: 0, rows: [row(0), row(1)], total: 2, done: true, gen: 1 } satisfies RowsResult));
-  rpcTransport.reply('fileDiff', diff);
-  rpcTransport.reply('containingBranches', []);
+  installTabCall();
+  reply('rows', () => ({ start: 0, rows: [row(0), row(1)], total: 2, done: true, gen: 1 } satisfies RowsResult));
+  reply('fileDiff', diff);
+  reply('containingBranches', []);
+  reply('setSettings', undefined);
   let n = 0;
   URL.createObjectURL = vi.fn(() => `blob:mock-${++n}`) as unknown as typeof URL.createObjectURL;
   URL.revokeObjectURL = vi.fn() as unknown as typeof URL.revokeObjectURL;
@@ -211,7 +241,7 @@ describe('RightPanel / ChangesTree', () => {
     fireEvent.mouseDown(treeItem('a.ts'));
 
     expect(s.previewChange?.path).toBe('a.ts');
-    expect(rpcTransport.paramsOf('action')).toEqual({
+    expect(paramsOf('action')).toEqual({
       command: 'change',
       args: { id: 'followDiff', changes: [expect.objectContaining({ path: 'a.ts' })], left: 'left-tree', right: 'right-tree', hashes: [hash(1)] },
     });
@@ -219,7 +249,7 @@ describe('RightPanel / ChangesTree', () => {
 
   it('offers "Show changes to parents" for a merge commit without conflicts', async () => {
     const s = create();
-    rpcTransport.reply('rows', () => ({ start: 0, rows: [row(1, { p: [hash(0), hash(2)] })], total: 1, done: true, gen: 1 }));
+    reply('rows', () => ({ start: 0, rows: [row(1, { p: [hash(0), hash(2)] })], total: 1, done: true, gen: 1 }));
     await s.start();
     s.selection = new Set([hash(1)]);
     s.details = details([]);
@@ -228,7 +258,7 @@ describe('RightPanel / ChangesTree', () => {
     expect(screen.getByText('No merged conflicts.')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Show changes to parents' }));
     expect(s.showChangesToParents).toBe(true);
-    expect(rpcTransport.paramsOf('details')).toEqual({ hashes: [hash(1)], toParents: true });
+    expect(paramsOf('details')).toEqual({ hashes: [hash(1)], toParents: true });
   });
 
   it('offers to show all paths when the path filter hides every change', async () => {
@@ -242,7 +272,7 @@ describe('RightPanel / ChangesTree', () => {
     expect(screen.getByText('No changes that affect selected paths.')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Show changes for all paths' }));
     expect(s.settings.showOnlyAffectedChanges).toBe(false);
-    expect(rpcTransport.paramsOf('setSettings')).toEqual({ patch: { showOnlyAffectedChanges: false } });
+    expect(paramsOf('setSettings')).toEqual({ patch: { showOnlyAffectedChanges: false } });
   });
 
   it('renders a plain "No changes" for a commit without changes', async () => {
@@ -351,8 +381,8 @@ describe('DiffPreview', () => {
     s.selection = new Set([hash(1)]);
     s.details = details([change('a.ts')], { revs: {} });
     renderPreview(s);
-    await waitFor(() => expect(rpcTransport.callsOf('fileDiff').length).toBeGreaterThan(0));
-    expect(rpcTransport.paramsOf('fileDiff')).toEqual({ root: '/repo', path: 'a.ts', oldPath: undefined, left: 'left-tree', right: 'right-tree', context: 3 });
+    await waitFor(() => expect(callsOf('fileDiff').length).toBeGreaterThan(0));
+    expect(paramsOf('fileDiff')).toEqual({ root: '/repo', path: 'a.ts', oldPath: undefined, left: 'left-tree', right: 'right-tree', context: 3 });
   });
 
   it('says "No file selected" when the commit has no changes', () => {
@@ -370,13 +400,13 @@ describe('DiffPreview', () => {
     renderPreview(s);
     await waitFor(() => expect(screen.getByRole('button', { name: 'Open in New Window' })).toBeTruthy());
     fireEvent.click(screen.getByRole('button', { name: 'Open in New Window' }));
-    expect(rpcTransport.paramsOf('openDiff')).toEqual({ root: '/repo', path: 'a.ts', oldPath: undefined, left: 'left-tree', right: 'right-tree' });
+    expect(paramsOf('openDiff')).toEqual({ root: '/repo', path: 'a.ts', oldPath: undefined, left: 'left-tree', right: 'right-tree' });
   });
 });
 
 describe('RightPanel details', () => {
   it('renders the commit message, hash, author and the containing branches', async () => {
-    rpcTransport.reply('containingBranches', ['main', 'feature/x']);
+    reply('containingBranches', ['main', 'feature/x']);
     const s = create({ settings: settings({ showDetails: true }) });
     await s.start();
     s.selection = new Set([hash(1)]);
@@ -387,7 +417,7 @@ describe('RightPanel details', () => {
     expect(screen.getByText('Details in the body.')).toBeTruthy();
     expect(container.querySelector('.hash')?.textContent).toBe(hash(1).slice(0, 8));
     await waitFor(() => expect(container.querySelector('.branch-list')?.textContent).toContain('main, feature/x'));
-    expect(rpcTransport.paramsOf('containingBranches')).toEqual({ hash: hash(1), root: '/repo' });
+    expect(paramsOf('containingBranches')).toEqual({ hash: hash(1), root: '/repo' });
   });
 
   it('renders a body link as a clickable URL and copies the hash from the details', async () => {
@@ -401,14 +431,14 @@ describe('RightPanel details', () => {
     const link = container.querySelector('.body a');
     expect(link?.textContent).toBe('https://example.com/pr/1');
     fireEvent.click(link!);
-    expect(rpcTransport.paramsOf('action')).toMatchObject({ command: 'openUrl', args: { url: 'https://example.com/pr/1' } });
+    expect(paramsOf('action')).toMatchObject({ command: 'openUrl', args: { url: 'https://example.com/pr/1' } });
 
     fireEvent.click(container.querySelector<HTMLElement>('.hash')!);
-    expect(rpcTransport.paramsOf('action')).toMatchObject({ command: 'copy', args: { text: hash(1) } });
+    expect(paramsOf('action')).toMatchObject({ command: 'copy', args: { text: hash(1) } });
   });
 
   it('says a commit is not in any branch', async () => {
-    rpcTransport.reply('containingBranches', []);
+    reply('containingBranches', []);
     const s = create({ settings: settings({ showDetails: true }) });
     await s.start();
     s.selection = new Set([hash(1)]);

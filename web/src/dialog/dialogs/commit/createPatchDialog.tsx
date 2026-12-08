@@ -2,8 +2,9 @@ import { useState } from 'preact/hooks';
 import { Button, Checkbox, Radio } from '../../../lib/components';
 import { Icon } from '../../../lib/icons';
 import { t } from '../../../lib/l10n';
-import type { Change } from '../../../types/generated';
-import { DialogFrame, Group, Row, useDialogRpc } from '../../frame';
+import type { Change } from '../../../types/bindings';
+import { DialogFrame, Group, Row } from '../../frame';
+import { commands } from '../../../lib/rpc';
 import { registerDialog } from '../../registry';
 import { ChangesSelector } from './changesSelector';
 
@@ -31,8 +32,7 @@ const ENCODINGS: [string, string][] = [
  * Create Patch (IntelliJ CreatePatchCommitExecutor): the changes to include, then "Patch File Settings":
  * To file / To clipboard, Base path, Reverse patch, Encoding.
  */
-registerDialog<CreatePatchProps>('commit.createPatch', ({ props, submit, cancel, dialogRpc }) => {
-  const rpc = useDialogRpc(dialogRpc);
+registerDialog<CreatePatchProps>('commit.createPatch', ({ props, submit, cancel, dialogId }) => {
   const [included, setIncluded] = useState(new Set(props.selected));
   const [toClipboard, setToClipboard] = useState(props.toClipboard);
   const [file, setFile] = useState(props.path);
@@ -75,7 +75,7 @@ registerDialog<CreatePatchProps>('commit.createPatch', ({ props, submit, cancel,
               data-tip={t('Save Patch to')}
               disabled={toClipboard}
               onClick={async () => {
-                const p = await rpc.call<string | null>('browseFile', file);
+                const p = (await commands.dialogCreatePatchBrowseFile(dialogId, { path: file })) as unknown as string | null;
                 if (p) setFile(p);
               }}
             >
@@ -91,7 +91,7 @@ registerDialog<CreatePatchProps>('commit.createPatch', ({ props, submit, cancel,
               class="action-button"
               data-tip={t('Select Base Directory for Patch')}
               onClick={async () => {
-                const p = await rpc.call<string | null>('browseDir', basePath);
+                const p = (await commands.dialogCreatePatchBrowseDir(dialogId)) as unknown as string | null;
                 if (p) setBasePath(p);
               }}
             >

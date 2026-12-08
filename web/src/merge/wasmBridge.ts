@@ -12,7 +12,7 @@
 // import below and bundles both the JS glue and the `.wasm` binary into `web/dist/assets/` so the
 // standalone `.app` bundle loads the 3-way merge engine offline over `tauri://localhost`.
 
-import type { ChangeState, IgnorePolicy, LineEdit, MergeChange, Side, ThreeSide } from '../types/generated';
+import type { ChangeState, IgnorePolicy, LineEdit, MergeChange, Side, ThreeSide } from '../types/bindings';
 
 // ---------------------------------------------------------------- wire DTOs (lib.rs)
 

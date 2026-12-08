@@ -8,7 +8,7 @@ import { invertedEffects } from '@codemirror/commands';
 import { ChangeSet, EditorState, Extension, RangeSet, RangeSetBuilder, StateEffect, StateField, Text } from '@codemirror/state';
 import { Decoration, DecorationSet, EditorView, GutterMarker, WidgetType } from '@codemirror/view';
 import { t } from '../lib/l10n';
-import type { ChangeState, LineEdit, MergeChange } from '../types/generated';
+import type { ChangeState, LineEdit, MergeChange } from '../types/bindings';
 import { applyUserEdits, MergeCommand, MergeSides, MergeSnapshot, runMergeCommand, UserEdit } from './wasmBridge';
 
 // ---------------------------------------------------------------- model state in the result editor

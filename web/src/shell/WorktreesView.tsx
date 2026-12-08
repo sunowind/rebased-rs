@@ -14,8 +14,8 @@ import { externalToolEntries, openInEditor, openInTerminal, revealInFinder } fro
 import { Icon } from '../lib/icons';
 import { t } from '../lib/l10n';
 import { anchorAt, showMenu } from '../lib/menu';
-import { call } from '../lib/rpc';
-import type { WorktreeInfo } from '../types/generated';
+import { commands } from '../lib/rpc';
+import type { OpsWorktreesParams, WorktreeInfo } from '../types/bindings';
 
 export interface WorktreesViewProps {
   /** Root of the active repository; undefined while none is open. */
@@ -34,6 +34,9 @@ function sameWorktreePath(a: string, b: string): boolean {
   const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
   return norm(a) === norm(b);
 }
+
+/** `ops.worktrees` keeps its polymorphic outcome (`Value`); callers narrow it. */
+const worktrees = (params: OpsWorktreesParams): Promise<unknown> => commands.opsWorktrees(params);
 
 export function WorktreesView({ root }: WorktreesViewProps) {
   const [list, setList] = useState<WorktreeInfo[] | undefined>();
@@ -66,10 +69,10 @@ export function WorktreesView({ root }: WorktreesViewProps) {
         setLoading(false);
         return;
       }
-      call<WorktreeInfo[]>('worktrees', { root, op: 'list' }, 'ops')
+      worktrees({ root, op: 'list' })
         .then(
           rows => {
-            if (seq === reqSeqRef.current) setList(rows);
+            if (seq === reqSeqRef.current) setList(rows as WorktreeInfo[]);
           },
           e => {
             if (seq === reqSeqRef.current) setError(e instanceof Error ? e.message : String(e));
@@ -123,10 +126,10 @@ export function WorktreesView({ root }: WorktreesViewProps) {
 
   /** Runs one `ops.worktrees` mutation and reloads the list; a non-success outcome lands in `error`. */
   const mutate = useCallback(
-    async (params: Record<string, unknown>) => {
+    async (params: Omit<OpsWorktreesParams, 'root'>) => {
       if (!root) return;
       try {
-        const outcome = await call<OpOutcome | null>('worktrees', { root, ...params }, 'ops');
+        const outcome = (await worktrees({ root, ...params })) as OpOutcome | null;
         if (outcome && outcome.status && outcome.status !== 'success') {
           setError(outcome.message ?? outcome.output ?? t('The operation failed: {0}', outcome.status));
           return;

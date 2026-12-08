@@ -6,18 +6,14 @@
 // `dialog.open`-style payloads (backend wave) or directly from the frontend shell.
 
 import { FunctionComponent } from 'preact';
-import type { ScopedRpc } from '../lib/rpc';
 
 export interface DialogProps<P = unknown> {
   props: P;
   /** Validates on the host and closes the dialog; resolves with an error message when the host refused. */
   submit: (value: unknown) => Promise<string | undefined>;
   cancel: () => void;
-  /**
-   * Scoped RPC of this dialog instance (`dialog`, or `dialog:<id>` for concurrently open dialogs),
-   * used by interactive dialogs (Unstash / Conflicts / Push / Remotes) to call the host while open.
-   */
-  dialogRpc?: ScopedRpc;
+  /** Instance id of the host dialog, used by interactive dialogs for typed `dialog_*` commands. */
+  dialogId: string;
 }
 
 const registry = new Map<string, FunctionComponent<DialogProps>>();

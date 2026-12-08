@@ -1,8 +1,8 @@
 # tests/ui — macOS desktop UI regression scenarios
 
 Declarative [tauri-pilot](https://crates.io/crates/tauri-pilot-cli) scenarios that drive the real
-WKWebView of the Rebased-rs workbench: a real gesture in the DOM, the real `rpc` round trip to the
-Rust host, and a real assertion on the rendered result. They complement the unit tests
+WKWebView of the Rebased-rs workbench: a real gesture in the DOM, the real typed `commands.*`
+round trip to the Rust host, and a real assertion on the rendered result. They complement the unit tests
 (`cargo test --workspace`, `pnpm --dir web test`); they are not a replacement for them.
 
 ```
@@ -82,8 +82,8 @@ which scenario 03 does not commit, so `Pop` applies cleanly *after* the commit s
 
 - **Real gestures, real host calls.** Rows are selected and context menus are opened with real
   `mousedown` / `contextmenu` events, dialogs are filled through the same inputs a user types into,
-  and every action goes through the app's own RPC scopes (`log:<tabId> action commit newTag`,
-  `commit commit`, `branch mergeIntoCurrent`, …). No IPC shortcut is used to fake a state.
+  and every action goes through the app's own typed commands (`commands.logAction`,
+  `commands.commitCommit`, `commands.branchesRunRef`, …). No IPC shortcut is used to fake a state.
 - **`eval` only where CSS cannot express the check**: text search in a virtualized row, picking a
   menu entry by its label (menus are plain divs without `data-testid`), computed style of the
   side-by-side code column, and short polling loops (≤ 7 s, under the bridge's 10 s eval timeout)
@@ -95,7 +95,9 @@ which scenario 03 does not commit, so `Pop` applies cleanly *after* the commit s
   (`dialog/dialogs/commit/conflictsDialog.tsx`), `.mg-pane` (`merge/main.tsx`).
 - Every scenario opens with the same **setup step**: it closes every open repository, reopens
   `/tmp/rebased-ui-fixture`, activates it, dismisses stale balloons and installs an error collector
-  (`window.__pilotErrors`) that the last step asserts to be empty. Closing the repository first
+  (`window.__pilotErrors`) that the last step asserts to be empty. The setup calls the typed
+  `app_get_state` / `app_close_repo` / `app_open_repo` / `app_set_active_repo` commands directly.
+  Closing the repository first
   guarantees fresh tabs and log rows instead of cached state from the previous run.
   Scenario 03 also demonstrates the one non-obvious default: only tracked changes are checked for a
   commit (`auto_include` in `crates/rebased-core/src/commit/changelists.rs`), so the untracked

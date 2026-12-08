@@ -10,14 +10,13 @@
 use rebased_types::MergeResult;
 use rebased_types::{MergeFinish, MergeSettings};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 use tauri::{AppHandle, State};
 
 use rebased_core::exec::ExecOptions;
 
 use crate::dialog_host::emit_typed_to;
 use crate::errors::{invalid, parse_value, str_field, to_json, unknown_method};
-use crate::events;
 use crate::handlers::dialog::DialogRowsEvent;
 use crate::rpc::RpcError;
 use crate::windows::{self, DiffWindowRequest, MergeWindowEntry, MAIN_WINDOW};
@@ -197,31 +196,14 @@ pub struct MergeCloseRequestedEvent {
     pub session_id: String,
 }
 
-/// Dual-emits the close-requested handshake. `lib.rs::on_window_event` is
-/// owned by the coordinator in Stage 2, so it should call this helper in
-/// place of its bare `events::emit_to_window` to also emit the typed event.
-pub fn emit_close_requested(app: &AppHandle, label: &str, scope: &str, session_id: String) {
-    events::emit_to_window(
-        app,
-        label,
-        scope,
-        "merge:closeRequested",
-        json!({ "sessionId": session_id }),
-    );
+/// Emits the typed merge-window close-requested handshake.
+pub fn emit_close_requested(app: &AppHandle, label: &str, _scope: &str, session_id: String) {
     emit_typed_to(app, label, &MergeCloseRequestedEvent { session_id });
 }
 
-/// Emits the refreshed `rows` payload to the owning Conflicts dialog (and its
-/// typed Stage-2 counterpart).
+/// Emits the refreshed `rows` payload to the owning Conflicts dialog.
 fn emit_rows(app: &AppHandle, followup: &MergeFollowup) {
     if let Some((dialog_id, payload)) = &followup.rows {
-        events::emit_to_window(
-            app,
-            MAIN_WINDOW,
-            &format!("dialog:{dialog_id}"),
-            "rows",
-            payload.clone(),
-        );
         emit_typed_to(
             app,
             MAIN_WINDOW,

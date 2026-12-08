@@ -4,7 +4,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { memo } from 'preact/compat';
-import type { LogRepo, LogUiSettings, RowData } from '../types/generated';
+import type { LogRepo, LogUiSettings, RowData } from '../types/bindings';
 import { t } from '../lib/l10n';
 import { anchorAt } from '../lib/menu';
 import { Icon } from '../lib/icons';

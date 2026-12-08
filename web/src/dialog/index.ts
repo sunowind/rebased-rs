@@ -5,8 +5,8 @@
 //   import { DialogView } from '../dialog';
 //   modals.push({ key, render: close => (
 //     <DialogView kind="commit.stash" props={payload} dialogId={id}
-//                 onSubmit={value => call('dialog.submit', { id, value })}
-//                 onCancel={() => call('dialog.cancel', { id })} />) });
+//                 onSubmit={value => commands.dialogSubmit(id, value)}
+//                 onCancel={() => commands.dialogCancel(id)} />) });
 //
 // Importing this module registers every dialog (side effects of ./dialogs); <DialogFrame> adapts
 // the IntelliJ DialogWrapper look to the New UI variables and the modal host's Esc / Enter paths.
@@ -15,4 +15,4 @@ import './dialogs';
 
 export { registerDialog, getDialog } from './registry';
 export type { DialogProps } from './registry';
-export { DialogFrame, DialogView, Group, Row, useDialogRpc, useEscClaim } from './frame';
+export { DialogFrame, DialogView, Group, Row, detachedDialogMessage, useEscClaim } from './frame';

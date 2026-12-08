@@ -5,7 +5,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
 import { EditorView } from '@codemirror/view';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { RepoReadFileResult, RepoWriteFileResult } from '../../types/generated';
+import type { RepoReadFileResult, RepoWriteFileResult } from '../../types/bindings';
 import { FileViewer } from '../FileViewer';
 
 // jsdom has no layout engine; CodeMirror only needs the observer API to exist.
@@ -17,13 +17,17 @@ if (!('ResizeObserver' in globalThis)) {
   };
 }
 
-const transport = vi.hoisted(() => ({ call: vi.fn() }));
-vi.mock('../../lib/rpc', () => ({ call: transport.call }));
+const transport = vi.hoisted(() => ({ invoke: vi.fn() }));
+vi.mock('../../lib/rpc', async () => {
+  const base = (await import('../../test/rpcMock')).rpcModule();
+  const commands = new Proxy({}, { get: (_t, prop) => (params?: unknown) => transport.invoke(prop, params) });
+  return { ...base, commands, persisted: (_k: string, def: unknown) => def, persist: () => undefined };
+});
 
 const tools = vi.hoisted(() => ({ openInEditor: vi.fn(), revealInFinder: vi.fn() }));
 vi.mock('../../lib/externalTools', () => tools);
 
-const callMock = transport.call;
+const invokeMock = transport.invoke;
 
 const ROOT = '/repo';
 const PATH = 'src/fileViewer.ts';
@@ -45,12 +49,12 @@ const writeResult = (mtimeMs = 222): RepoWriteFileResult => ({ root: ROOT, path:
 /** Routes the transport by method: `readFile` and `writeFile` answers are per test. */
 function route(answers: { read?: (call: number) => RepoReadFileResult | Promise<RepoReadFileResult>; write?: (params: Record<string, unknown>) => RepoWriteFileResult | Promise<RepoWriteFileResult> }) {
   let reads = 0;
-  callMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
-    if (method === 'readFile') {
+  invokeMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+    if (method === 'repoReadFile') {
       reads++;
       return Promise.resolve(answers.read ? answers.read(reads) : readResult());
     }
-    if (method === 'writeFile') return Promise.resolve(answers.write ? answers.write(params ?? {}) : writeResult());
+    if (method === 'repoWriteFile') return Promise.resolve(answers.write ? answers.write(params ?? {}) : writeResult());
     return Promise.reject(new Error(`unexpected method ${method}`));
   });
 }
@@ -72,7 +76,7 @@ function typeInEditor(text: string) {
 const button = (name: string) => screen.getByRole('button', { name }) as HTMLButtonElement;
 
 beforeEach(() => {
-  callMock.mockReset();
+  invokeMock.mockReset();
   tools.openInEditor.mockReset();
   tools.revealInFinder.mockReset();
 });
@@ -86,7 +90,7 @@ describe('FileViewer text files', () => {
     render(<FileViewer root={ROOT} path={PATH} onDirtyChange={onDirtyChange} />);
 
     await waitFor(() => expect(document.querySelector('.cm-editor')).not.toBeNull());
-    expect(callMock).toHaveBeenCalledWith('readFile', { root: ROOT, path: PATH }, 'repo');
+    expect(invokeMock).toHaveBeenCalledWith('repoReadFile', { root: ROOT, path: PATH });
     expect(editorView().state.doc.toString()).toBe('const a = 1;\nconst b = 2;\n');
     expect(editorView().state.readOnly).toBe(true);
     // The toolbar offers the edit switch and no read-only badge (the file is writable).
@@ -110,11 +114,10 @@ describe('FileViewer text files', () => {
     expect(onDirtyChange).toHaveBeenLastCalledWith(true);
 
     fireEvent.click(button('Save'));
-    await waitFor(() => expect(callMock.mock.calls.some(c => c[0] === 'writeFile')).toBe(true));
-    expect(callMock).toHaveBeenCalledWith(
-      'writeFile',
+    await waitFor(() => expect(invokeMock.mock.calls.some(c => c[0] === 'repoWriteFile')).toBe(true));
+    expect(invokeMock).toHaveBeenCalledWith(
+      'repoWriteFile',
       { root: ROOT, path: PATH, content: 'export const changed = true;\n', expectedMtimeMs: 111 },
-      'repo',
     );
     await waitFor(() => expect(document.querySelector('.file-dirty-dot')).toBeNull());
     expect(onDirtyChange).toHaveBeenLastCalledWith(false);
@@ -145,7 +148,7 @@ describe('FileViewer text files', () => {
 });
 
 describe('FileViewer external changes', () => {
-  const readCalls = () => callMock.mock.calls.filter(c => c[0] === 'readFile').length;
+  const readCalls = () => invokeMock.mock.calls.filter(c => c[0] === 'repoReadFile').length;
 
   it('silently reloads an un-dirty document on window focus and stays clean', async () => {
     route({ read: call => (call === 1 ? readResult() : readResult({ content: '// rewritten on disk\n', mtimeMs: 555 })) });
@@ -299,8 +302,8 @@ describe('FileViewer fallbacks', () => {
 
   it('shows a read error and retries on Refresh', async () => {
     let attempt = 0;
-    callMock.mockImplementation((method: string) => {
-      if (method !== 'readFile') return Promise.reject(new Error('unexpected'));
+    invokeMock.mockImplementation((method: string) => {
+      if (method !== 'repoReadFile') return Promise.reject(new Error('unexpected'));
       attempt++;
       return attempt === 1 ? Promise.reject(new Error('file not found: src/fileViewer.ts')) : Promise.resolve(readResult());
     });
@@ -345,7 +348,7 @@ describe('FileViewer rich media preview', () => {
     typeInEditor('# Title\n\nedited in the editor\n');
     await waitFor(() => expect(document.querySelector('.file-dirty-dot')).not.toBeNull());
     fireEvent.click(button('Save'));
-    await waitFor(() => expect(callMock).toHaveBeenCalledWith('writeFile', { root: ROOT, path: 'docs/readme.md', content: '# Title\n\nedited in the editor\n', expectedMtimeMs: 111 }, 'repo'));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('repoWriteFile', { root: ROOT, path: 'docs/readme.md', content: '# Title\n\nedited in the editor\n', expectedMtimeMs: 111 }));
     await waitFor(() => expect(document.querySelector('.file-dirty-dot')).toBeNull());
 
     // Back to the preview: it renders the current buffer (the just-saved text), not the old read.
@@ -356,29 +359,29 @@ describe('FileViewer rich media preview', () => {
   });
 
   it('renders a raster image instead of the binary notice and reads no text', async () => {
-    callMock.mockImplementation((method: string) => {
-      if (method === 'readFileBytes') return Promise.resolve({ root: ROOT, path: 'assets/logo.png', base64: 'aGk=', size: 2048, mime: 'image/png', tooLarge: false });
+    invokeMock.mockImplementation((method: string) => {
+      if (method === 'repoReadFileBytes') return Promise.resolve({ root: ROOT, path: 'assets/logo.png', base64: 'aGk=', size: 2048, mime: 'image/png', tooLarge: false });
       return Promise.reject(new Error(`unexpected method ${method}`));
     });
     render(<FileViewer root={ROOT} path="assets/logo.png" />);
 
     await waitFor(() => expect(document.querySelector('.preview-image-canvas img')).not.toBeNull());
-    expect(callMock).not.toHaveBeenCalledWith('readFile', expect.anything(), 'repo');
+    expect(invokeMock).not.toHaveBeenCalledWith('repoReadFile', expect.anything());
     expect(screen.queryByText('Binary file. No text preview is available.')).toBeNull();
     expect(document.querySelector('.cm-editor')).toBeNull();
     // No Preview | Edit switch: there is no text form of a raster image.
     expect(screen.queryByRole('button', { name: 'Preview' })).toBeNull();
-    expect(callMock).toHaveBeenCalledWith('readFileBytes', { root: ROOT, path: 'assets/logo.png', rev: undefined }, 'repo');
+    expect(invokeMock).toHaveBeenCalledWith('repoReadFileBytes', { root: ROOT, path: 'assets/logo.png', rev: undefined });
   });
 
   it('never re-reads a raster image on window focus or tab activation', async () => {
-    callMock.mockImplementation((method: string) => {
-      if (method === 'readFileBytes') return Promise.resolve({ root: ROOT, path: 'assets/logo.png', base64: 'aGk=', size: 2048, mime: 'image/png', tooLarge: false });
+    invokeMock.mockImplementation((method: string) => {
+      if (method === 'repoReadFileBytes') return Promise.resolve({ root: ROOT, path: 'assets/logo.png', base64: 'aGk=', size: 2048, mime: 'image/png', tooLarge: false });
       return Promise.reject(new Error(`unexpected method ${method}`));
     });
     const { rerender } = render(<FileViewer root={ROOT} path="assets/logo.png" active={false} />);
     await waitFor(() => expect(document.querySelector('.preview-image-canvas img')).not.toBeNull());
-    const before = callMock.mock.calls.length;
+    const before = invokeMock.mock.calls.length;
 
     // The tab becomes active again and the window regains the focus: a raster image has no text
     // document, so neither trigger may fire `repo.readFile`.
@@ -388,8 +391,8 @@ describe('FileViewer rich media preview', () => {
       await Promise.resolve();
     });
 
-    expect(callMock.mock.calls.length).toBe(before);
-    expect(callMock).not.toHaveBeenCalledWith('readFile', expect.anything(), 'repo');
+    expect(invokeMock.mock.calls.length).toBe(before);
+    expect(invokeMock).not.toHaveBeenCalledWith('repoReadFile', expect.anything());
   });
 
   it('opens a requested line on the code surface of a Markdown file', async () => {

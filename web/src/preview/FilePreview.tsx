@@ -3,9 +3,8 @@
 
 import type { ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import type { RepoReadFileResult } from '../types/generated';
 import { t } from '../lib/l10n';
-import { call } from '../lib/rpc';
+import { commands } from '../lib/rpc';
 import { CsvPreview } from './CsvPreview';
 import { errorText, formatBytes } from './format';
 import { ImagePreview } from './ImagePreview';
@@ -46,7 +45,7 @@ export function FilePreview({ root, path, rev, content, onError }: FilePreviewPr
     }
     let live = true;
     setText({ status: 'loading' });
-    void call<RepoReadFileResult>('readFile', { root, path, rev: rev || undefined }, 'repo')
+    void commands.repoReadFile({ root, path, rev: rev || undefined })
       .then(res => {
         if (!live) return;
         if (res.kind === 'text') setText({ status: 'ready', text: res.content ?? '' });

@@ -1,8 +1,8 @@
 // Per-tab store of a Git log tab (docs/CONTRACTS.md §2.3 / §7). The vendor webview used a global
 // singleton; the desktop workbench mounts several <LogTabView> instances at once (main log /
 // file history / compare refs / filtered tabs), so the state lives in a LogStore class instance
-// provided through LogStoreContext, and every RPC call / event goes over the routed instance scope
-// `log:<tabId>` (createScopedRpc, web/src/lib/rpc.ts).
+// provided through LogStoreContext, and every RPC call / event goes over the typed `commands` /
+// `events` surface, routed by this tab's `tabId`.
 
 import { createContext } from 'preact';
 import { useContext, useEffect, useRef, useState } from 'preact/hooks';
@@ -17,13 +17,13 @@ import type {
   LogRepo,
   LogUiSettings,
   Ref,
-  RefreshEvent,
   RepoHead,
   RowData,
   RowsResult,
   SignatureInfo,
-} from '../types/generated';
-import { createScopedRpc, type ScopedRpc } from '../lib/rpc';
+  Value,
+} from '../types/bindings';
+import { commands, events, fire, listenEvent, persist as persistValue, persisted as persistedValue } from '../lib/rpc';
 
 const CHUNK = 200;
 /** Chunk RPCs in flight at once; Cmd+A / large Shift+Click must not flood the bridge. */
@@ -45,8 +45,8 @@ export interface LogStoreCallbacks {
 /** State of one log tab. Components subscribe with useLogStoreSlice(). */
 export class LogStore {
   readonly init: LogInit;
-  /** RPC surface bound to `log:<tabId>`. */
-  readonly rpc: ScopedRpc;
+  /** Routes every command / event of this tab to its host model. */
+  readonly tabId: string;
   /** Shell callbacks; <LogTabView> keeps them up to date between renders. */
   readonly cb: LogStoreCallbacks = {};
 
@@ -105,7 +105,7 @@ export class LogStore {
 
   constructor(tabId: string, initial: LogInit, cb: LogStoreCallbacks = {}) {
     this.init = initial;
-    this.rpc = createScopedRpc(`log:${tabId}`);
+    this.tabId = tabId;
     Object.assign(this.cb, cb);
     this.settings = initial.settings;
     this.filters = initial.filters;
@@ -153,7 +153,7 @@ export class LogStore {
   }
 
   get currentBranch() {
-    return this.head.detached ? undefined : this.head.branch;
+    return this.head.detached ? undefined : (this.head.branch ?? undefined);
   }
 
   // ---------------------------------------------------------------- Lifecycle
@@ -161,7 +161,9 @@ export class LogStore {
   /** Subscribes to the instance events and loads the first page. Call once after mounting. */
   async start() {
     this.unsubs.push(
-      this.rpc.on<RefreshEvent>('refresh', async d => {
+      listenEvent(events.logRefreshEvent, async p => {
+        if (p.tabId !== this.tabId) return;
+        const d = p.event;
         this.refs = d.refs;
         this.head = d.head;
         this.repos = d.repos;
@@ -174,29 +176,35 @@ export class LogStore {
         // Keep the selection on the same commits when they are still loaded.
         this.reselect(keep);
       }),
-      this.rpc.on<{ hash: string; index: number; total: number }>('selectCommit', d => {
-        this.total = Math.max(this.total, d.total);
-        void this.selectIndex(d.index, { hash: d.hash });
+      listenEvent(events.logSelectCommitEvent, p => {
+        if (p.tabId !== this.tabId) return;
+        this.total = Math.max(this.total, p.total);
+        void this.selectIndex(p.index, { hash: p.hash });
       }),
-      this.rpc.on<LogUiSettings>('settings', s => {
-        this.settings = s;
+      listenEvent(events.logSettingsEvent, p => {
+        if (p.tabId !== this.tabId) return;
+        this.settings = p.settings;
         this.emit(['settings']);
       }),
-      this.rpc.on<{ loading: boolean }>('loading', d => {
-        this.loading = d.loading;
+      listenEvent(events.logLoadingEvent, p => {
+        if (p.tabId !== this.tabId) return;
+        this.loading = p.loading;
         this.emit(['loading']);
       }),
-      this.rpc.on<Record<string, SignatureInfo>>('signature', d => {
-        for (const [h, info] of Object.entries(d)) this.signatures.set(h, info);
+      listenEvent(events.logSignatureEvent, p => {
+        if (p.tabId !== this.tabId) return;
+        for (const [h, info] of Object.entries(p.signatures)) this.signatures.set(h, info);
         this.emit(['signatures']);
       }),
-      this.rpc.on<{ options: LogOptions; total: number; done: boolean; gen: number }>('optionsChanged', d => {
-        this.options = d.options;
-        this.resetRows(d.total, d.done, d.gen);
+      listenEvent(events.logOptionsChangedEvent, p => {
+        if (p.tabId !== this.tabId) return;
+        this.options = p.options;
+        this.resetRows(p.total, p.done, p.gen);
         this.emit(['settings', 'rows']);
       }),
-      this.rpc.on<{ filters: LogFilters }>('filtersReset', d => {
-        this.filters = d.filters;
+      listenEvent(events.logFiltersResetEvent, p => {
+        if (p.tabId !== this.tabId) return;
+        this.filters = p.filters;
         this.resetRows(0, false);
         void this.ensureRows(0, CHUNK);
         this.emit(['filters', 'rows']);
@@ -220,6 +228,20 @@ export class LogStore {
     this.unsubs.forEach(u => u());
     this.unsubs = [];
     clearTimeout(this.detailsTimer);
+  }
+
+  /** Typed bridge to `LogService::dispatch` for the per-method params (rows / details / ...). */
+  private tabCall<T>(method: string, params?: unknown): Promise<T> {
+    return commands.logTabCall(this.tabId, { method, params: (params ?? null) as Value }) as unknown as Promise<T>;
+  }
+
+  /** Small UI-state persistence bound to this tab's scope. */
+  persisted<T>(key: string, def: T): T {
+    return persistedValue<T>(key, def, `log:${this.tabId}`);
+  }
+
+  persist(key: string, value: unknown): void {
+    persistValue(key, value, `log:${this.tabId}`);
   }
 
   // ---------------------------------------------------------------- Row cache
@@ -270,8 +292,7 @@ export class LogStore {
 
   /** Fetches one row chunk into the cache (`log:<tabId>` / `rows`). */
   private fetchChunk(chunk: number, gen: number): Promise<void> {
-    return this.rpc
-      .call<RowsResult>('rows', { start: chunk * CHUNK, count: CHUNK })
+    return this.tabCall<RowsResult>('rows', { start: chunk * CHUNK, count: CHUNK })
       .then(res => {
         if (gen !== this.generation) return;
         // Rows of another host model generation (a refresh happened meanwhile) must not be mixed in.
@@ -287,7 +308,7 @@ export class LogStore {
         this.selectedRowsCache = null;
         this.total = res.total;
         this.done = res.done;
-        this.error = res.error;
+        this.error = res.error ?? undefined;
       })
       .catch(e => {
         if (gen === this.generation) this.error = e instanceof Error ? e.message : String(e);
@@ -306,7 +327,7 @@ export class LogStore {
     this.resetRows(0, false);
     this.emit(['filters', 'rows', 'loading']);
     try {
-      const res = await this.rpc.call<{ total: number; done: boolean; title: string; gen: number }>('setFilters', { filters });
+      const res = await this.tabCall<{ total: number; done: boolean; title: string; gen: number }>('setFilters', { filters });
       this.title = res.title;
       this.resetRows(res.total, res.done, res.gen);
       if (this.cherryPick && !(filters.branches.length === 1 && filters.branches[0] === this.cherryPick.branch)) this.cherryPick = undefined;
@@ -326,7 +347,7 @@ export class LogStore {
     this.resetRows(0, false);
     this.emit(['settings', 'rows', 'loading']);
     try {
-      const res = await this.rpc.call<{ total: number; done: boolean; gen: number }>('setOptions', { options });
+      const res = await this.tabCall<{ total: number; done: boolean; gen: number }>('setOptions', { options });
       this.resetRows(res.total, res.done, res.gen);
       await this.ensureRows(0, CHUNK);
     } finally {
@@ -341,7 +362,7 @@ export class LogStore {
   updateSettings(patch: Partial<LogUiSettings>) {
     const longEdges = 'showLongEdges' in patch && patch.showLongEdges !== this.settings.showLongEdges;
     this.settings = { ...this.settings, ...patch };
-    const saved = this.rpc.call<void>('setSettings', { patch });
+    const saved = this.tabCall<void>('setSettings', { patch });
     if (longEdges) {
       // Graph rows are laid out on the host with the long edge setting: reload them.
       void saved.then(() => {
@@ -357,7 +378,7 @@ export class LogStore {
   refresh() {
     this.loading = true;
     this.emit(['loading']);
-    this.rpc.send('refresh');
+    fire(this.tabCall('refresh'));
   }
 
   private reselect(keep: string[]) {
@@ -420,7 +441,7 @@ export class LogStore {
     this.detailsLoading = true;
     this.emit(['details']);
     try {
-      const d = await this.rpc.call<DetailsResult>('details', { hashes, toParents: this.showChangesToParents });
+      const d = await this.tabCall<DetailsResult>('details', { hashes, toParents: this.showChangesToParents });
       if (gen !== this.detailsGen) return;
       this.details = d;
     } catch {
@@ -451,7 +472,7 @@ export class LogStore {
 
   /** Repository of a row (multi-root log). */
   repoOf(r: RowData): LogRepo | undefined {
-    return r.r !== undefined ? this.repos[r.r] : undefined;
+    return r.r != null ? this.repos[r.r] : undefined;
   }
 
   /** Root used for actions on a commit, O(1) over the row cache. */
@@ -467,7 +488,7 @@ export class LogStore {
     if (!missing.length) return;
     missing.forEach(h => this.sigPending.add(h));
     try {
-      const res = await this.rpc.call<Record<string, SignatureInfo>>('signatures', { hashes: missing });
+      const res = await this.tabCall<Record<string, SignatureInfo>>('signatures', { hashes: missing });
       for (const [h, info] of Object.entries(res)) this.signatures.set(h, info);
     } catch {
       // The column keeps its "unknown" state; the host surfaces the error itself.
@@ -481,7 +502,7 @@ export class LogStore {
   async loadCherryPicked(branch: string) {
     this.cherryPick = { branch };
     this.emit(['rows']);
-    const res = await this.rpc.call<{ nonPicked: string[] }>('cherryPicked', { branch });
+    const res = await this.tabCall<{ nonPicked: string[] }>('cherryPicked', { branch });
     if (this.cherryPick?.branch === branch) {
       this.cherryPick = { branch, nonPicked: new Set(res.nonPicked) };
       this.emit(['rows']);
@@ -490,28 +511,39 @@ export class LogStore {
 
   /** Local branches with only my commits (`log:<tabId>` / `myBranches`). */
   async loadMyBranches() {
-    this.myBranches = new Set(await this.rpc.call<string[]>('myBranches'));
+    this.myBranches = new Set(await this.tabCall<string[]>('myBranches'));
     this.emit(['refs']);
   }
 
   /** Context actions state of commits (`log:<tabId>` / `context`). */
   contextInfo(hashes: string[]) {
-    return this.rpc.call<ContextInfo>('context', { hashes });
+    return this.tabCall<ContextInfo>('context', { hashes });
   }
 
   /** Branches containing a commit (`log:<tabId>` / `containingBranches`). */
   containingBranches(hash: string) {
-    return this.rpc.call<string[]>('containingBranches', { hash, root: this.rootOf(hash) });
+    return this.tabCall<string[]>('containingBranches', { hash, root: this.rootOf(hash) });
   }
 
   /** Finds a commit by hash / branch / tag (`log:<tabId>` / `findCommit`). */
   findCommit(query: string, label?: string) {
-    return this.rpc.call<{ index: number; hash: string } | undefined>('findCommit', { query, label });
+    return this.tabCall<{ index: number; hash: string } | undefined>('findCommit', { query, label });
+  }
+
+  /** Authors of the log (`authors`, through the generic `logTabCall` bridge). */
+  authors(): Promise<string[]> {
+    return this.tabCall<string[]>('authors');
+  }
+
+  /** Native multi-file picker; undefined when the host cancels it. */
+  async pickPaths(): Promise<string[] | undefined> {
+    const paths = await commands.logPickPaths(this.tabId, {});
+    return paths ?? undefined;
   }
 
   /** Fetches a file diff for the preview (`log:<tabId>` / `fileDiff`). */
   fileDiff(change: Change, left: string, right: string, context: number) {
-    return this.rpc.call<FileDiffResult>('fileDiff', {
+    return this.tabCall<FileDiffResult>('fileDiff', {
       root: change.root ?? this.root,
       path: change.path,
       oldPath: change.oldPath,
@@ -525,7 +557,7 @@ export class LogStore {
 
   /** Runs a log action on the host (`log:<tabId>` / `action { command, args }`). */
   sendAction(command: string, args?: unknown) {
-    this.rpc.send('action', { command, args });
+    fire(commands.logAction(this.tabId, { command, args: (args ?? null) as Value }));
   }
 
   /** A host-level command (the old VS Code command surface, e.g. ideagittool.fetch). */
@@ -549,19 +581,21 @@ export class LogStore {
 
   /** Explicitly opens this file's diff in a standalone diff window (`log:<tabId>` / `openDiff`). */
   openDiffWindow(change: Change, left: string, right: string) {
-    this.rpc.send('openDiff', {
-      root: change.root ?? this.root,
-      path: change.path,
-      oldPath: change.oldPath,
-      left,
-      right,
-    });
+    fire(
+      commands.logOpenDiff(this.tabId, {
+        root: change.root ?? this.root,
+        path: change.path,
+        oldPath: change.oldPath,
+        left,
+        right,
+      }),
+    );
   }
 
   /** Annotate / blame (`log:<tabId>` / `openBlame`), or the shell's own callback. */
   openBlame(root: string, path: string, revision: string) {
     if (this.cb.onOpenBlame) this.cb.onOpenBlame(root, path, revision);
-    else this.rpc.send('openBlame', { root, path, revision });
+    else fire(commands.logOpenBlame(this.tabId, { root, path, revision }));
   }
 
   /** Opens a new filtered log tab, or asks the shell to (`action newTab` fallback). */

@@ -1,9 +1,9 @@
 // Rows of the Branches popup (IntelliJ's GitBranchesTreePopup as a flat, expandable list). Pure functions,
 // shared by the branches feature and the tests. Migrated from vendor vs-idea-gittool src/shared/branchesTree.ts
-// (P2-C); the DTOs now come from web/src/types/generated.ts instead of the vendor protocol module. Keep this
+// (P2-C); the DTOs now come from web/src/types/bindings.ts instead of the vendor protocol module. Keep this
 // file free of imports other than types.
 
-import type { ActionItem, BranchesRepo, BranchesState, BranchRef } from '../types/generated';
+import type { ActionItem, BranchesRepo, BranchesState, BranchRef } from '../types/bindings';
 
 export type BranchRow =
   | { kind: 'action'; id: string; item: ActionItem; match?: number[] }
@@ -196,7 +196,7 @@ export function buildBranchRows(state: BranchesState, o: TreeOptions): BranchRow
     for (const repo of repos) {
       const id = `${repo.root}|repo`;
       const expanded = isOpen(id, false);
-      rows.push({ kind: 'repo', id, label: repo.name, hint: repo.branch, depth: 0, expanded });
+      rows.push({ kind: 'repo', id, label: repo.name, hint: repo.branch ?? undefined, depth: 0, expanded });
       const at = rows.length;
       repoSections(repo, repo.root, 1, `${repo.root}|`, true);
       if (!expanded) rows.splice(at);
@@ -205,7 +205,7 @@ export function buildBranchRows(state: BranchesState, o: TreeOptions): BranchRow
     for (const repo of repos) {
       const id = `${repo.root}|repo`;
       const expanded = isOpen(id, true);
-      rows.push({ kind: 'repo', id, label: repo.name, hint: repo.branch, depth: 0, expanded });
+      rows.push({ kind: 'repo', id, label: repo.name, hint: repo.branch ?? undefined, depth: 0, expanded });
       const at = rows.length;
       repoSections(repo, repo.root, 1, `${repo.root}|`, true);
       if (!expanded) rows.splice(at);

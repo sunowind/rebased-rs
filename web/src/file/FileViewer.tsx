@@ -22,12 +22,12 @@ import { LanguageDescription } from '@codemirror/language';
 import { languages } from '@codemirror/language-data';
 import { Compartment, EditorState } from '@codemirror/state';
 import { EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers } from '@codemirror/view';
-import type { RepoReadFileResult, RepoWriteFileResult } from '../types/generated';
+import type { RepoReadFileResult } from '../types/bindings';
 import { ActionButton, Button, Segmented, Spacer, Toolbar, basename, dirname } from '../lib/components';
 import { openInEditor, revealInFinder } from '../lib/externalTools';
 import { FileIcon } from '../lib/icons';
 import { t } from '../lib/l10n';
-import { call } from '../lib/rpc';
+import { commands } from '../lib/rpc';
 import { useDark } from '../lib/theme';
 import { editorTheme, syntaxTheme } from '../diff/cmTheme';
 import { FilePreview } from '../preview/FilePreview';
@@ -126,12 +126,8 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, ini
       setSaving(true);
       try {
         const content = v.state.doc.toString();
-        const res = await call<RepoWriteFileResult>(
-          'writeFile',
-          // `expectedMtimeMs` is the optimistic lock; "Overwrite Disk" deliberately drops it.
-          { root, path, content, expectedMtimeMs: force ? undefined : (mtime.current ?? undefined) },
-          'repo',
-        );
+        // `expectedMtimeMs` is the optimistic lock; "Overwrite Disk" deliberately drops it.
+        const res = await commands.repoWriteFile({ root, path, content, expectedMtimeMs: force ? undefined : (mtime.current ?? undefined) });
         savedContent.current = content;
         mtime.current = res?.mtimeMs ?? null;
         dirtyRef.current = false;
@@ -158,7 +154,7 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, ini
   /** One `repo.readFile`, the single source of the loading / error / ready state. */
   const load = useCallback(async () => {
     try {
-      const file = await call<RepoReadFileResult>('readFile', { root, path }, 'repo');
+      const file = await commands.repoReadFile({ root, path });
       setState({ status: 'ready', file });
       return file;
     } catch (e) {
@@ -182,7 +178,7 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, ini
     // A raster image has no text form: <ImagePreview /> reads its own bytes, so the text RPC (and
     // its binary error dead end) is skipped entirely.
     if (!raster) {
-      void call<RepoReadFileResult>('readFile', { root, path }, 'repo').then(
+      void commands.repoReadFile({ root, path }).then(
         file => {
           if (live) setState({ status: 'ready', file });
         },
@@ -315,7 +311,7 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, ini
     lastReload.current = now;
     const gen = generation.current;
     try {
-      const file = await call<RepoReadFileResult>('readFile', { root, path }, 'repo');
+      const file = await commands.repoReadFile({ root, path });
       // A stale answer (tab closed, file switched or refreshed meanwhile) must not touch this view.
       if (gen !== generation.current || !activeRef.current) return;
       if (dirtyRef.current) return;

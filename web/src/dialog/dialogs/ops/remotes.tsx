@@ -3,7 +3,8 @@ import { useState } from 'preact/hooks';
 import { Button, Checkbox } from '../../../lib/components';
 import { Icon } from '../../../lib/icons';
 import { t } from '../../../lib/l10n';
-import { DialogFrame, Row, useDialogRpc, useEscClaim } from '../../frame';
+import { DialogFrame, Row, useEscClaim } from '../../frame';
+import { commands } from '../../../lib/rpc';
 import { registerDialog } from '../../registry';
 
 interface RemoteRow {
@@ -20,8 +21,7 @@ interface RemoteRow {
  * through the dialog's scoped RPC (`addRemote` / `editRemote` / `removeRemote`) and return the
  * updated remote rows.
  */
-registerDialog<{ remotes: RemoteRow[]; repos: { root: string; name: string }[] }>('ops.remotes', ({ props, submit, cancel, dialogRpc }) => {
-  const rpc = useDialogRpc(dialogRpc);
+registerDialog<{ remotes: RemoteRow[]; repos: { root: string; name: string }[] }>('ops.remotes', ({ props, submit, cancel, dialogId }) => {
   const [rows, setRows] = useState<RemoteRow[]>(props.remotes);
   const [sel, setSel] = useState(0);
   const [editing, setEditing] = useState<{ mode: 'add' | 'edit'; root: string; oldName?: string; name: string; url: string; error?: string } | null>(null);
@@ -44,7 +44,7 @@ registerDialog<{ remotes: RemoteRow[]; repos: { root: string; name: string }[] }
     if (/[\s~^:?*[\\]/.test(name)) return setEditing({ ...editing, error: t('Remote name contains illegal characters') });
     if (rows.some(r => r.root === editing.root && r.name === name && r.name !== editing.oldName)) return setEditing({ ...editing, error: t("Remote name '{0}' is already used", name) });
     try {
-      const updated = await rpc.call<RemoteRow[]>(editing.mode === 'add' ? 'addRemote' : 'editRemote', { root: editing.root, oldName: editing.oldName, name, url });
+      const updated = (await commands.dialogMethod(dialogId, editing.mode === 'add' ? 'addRemote' : 'editRemote', { root: editing.root, oldName: editing.oldName ?? null, name, url })) as unknown as RemoteRow[];
       setRows(updated);
       setEditing(null);
       setError(undefined);
@@ -56,7 +56,7 @@ registerDialog<{ remotes: RemoteRow[]; repos: { root: string; name: string }[] }
   const remove = async () => {
     if (!current) return;
     try {
-      setRows(await rpc.call<RemoteRow[]>('removeRemote', { root: current.root, name: current.name }));
+      setRows((await commands.dialogMethod(dialogId, 'removeRemote', { root: current.root, name: current.name })) as unknown as RemoteRow[]);
       setSel(Math.max(0, sel - 1));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));

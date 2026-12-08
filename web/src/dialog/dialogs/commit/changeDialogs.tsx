@@ -1,7 +1,7 @@
 import { useState } from 'preact/hooks';
 import { Button, Checkbox } from '../../../lib/components';
 import { t } from '../../../lib/l10n';
-import type { Change, ShelfInfo } from '../../../types/generated';
+import type { Change, ShelfInfo } from '../../../types/bindings';
 import { changeKey } from '../../changesTree';
 import { DialogFrame, Row } from '../../frame';
 import { registerDialog } from '../../registry';

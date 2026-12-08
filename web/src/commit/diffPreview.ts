@@ -2,7 +2,7 @@
 // <DiffViewer /> follows the selected file, so a single click or arrow key shows its changes without a double click.
 // Migrated from vendor vs-idea-gittool src/webview/commit/diffPreview.ts; changeKey now comes from the local
 // changesTree copy (web/src/commit/changesTree.tsx).
-import type { Change } from '../types/generated';
+import type { Change } from '../types/bindings';
 import { changeKey } from './changesTree';
 
 type SelectedNode = { data?: { kind: string; change?: Change } };

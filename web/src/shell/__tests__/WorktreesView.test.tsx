@@ -4,7 +4,7 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { WorktreeInfo } from '../../types/generated';
+import type { WorktreeInfo } from '../../types/bindings';
 import { WorktreesView } from '../WorktreesView';
 
 interface PendingCall {
@@ -17,16 +17,15 @@ interface PendingCall {
 
 const rpc = vi.hoisted(() => ({
   calls: [] as PendingCall[],
+  invoke: vi.fn(),
 }));
 
-// `call('worktrees', { root, op, ... }, 'ops')` never settles on its own here: the test resolves it.
-vi.mock('../../lib/rpc', () => ({
-  call: (_method: string, params: { root: string } & Record<string, unknown>) =>
-    new Promise<unknown>((resolve, reject) => {
-      rpc.calls.push({ root: params.root, params, resolve, reject });
-    }),
-  send: () => undefined,
-}));
+// `commands.opsWorktrees(...)` never settles on its own here: the test resolves it.
+vi.mock('../../lib/rpc', async () => {
+  const base = (await import('../../test/rpcMock')).rpcModule();
+  const commands = new Proxy({}, { get: (_t, prop) => (params?: unknown) => rpc.invoke(prop, params) });
+  return { ...base, commands, persisted: (_k: string, def: unknown) => def, persist: () => undefined };
+});
 
 const worktree = (path: string, extra: Partial<WorktreeInfo> = {}): WorktreeInfo => ({
   path,
@@ -55,6 +54,12 @@ const settle = async (root: string, rows: WorktreeInfo[] | Error) => {
 
 beforeEach(() => {
   rpc.calls.length = 0;
+  rpc.invoke.mockReset();
+  rpc.invoke.mockImplementation((_method: string, params: { root: string } & Record<string, unknown>) =>
+    new Promise<unknown>((resolve, reject) => {
+      rpc.calls.push({ root: params.root, params, resolve, reject });
+    }),
+  );
 });
 
 afterEach(() => {

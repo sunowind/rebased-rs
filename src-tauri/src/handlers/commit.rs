@@ -24,7 +24,6 @@ use crate::dialog_host::{emit_typed, show_dialog, DialogMethods, DialogStep};
 use crate::errors::{
     bool_field, invalid, not_found, str_field, str_list_field, to_json, unknown_method,
 };
-use crate::events;
 use crate::handlers::dialog::{self, confirm_props};
 use crate::handlers::ops::outcome_json;
 use crate::handlers::{
@@ -190,6 +189,7 @@ pub async fn dispatch(
             let root = str_field(&params, "root")
                 .ok_or_else(|| invalid("commit.stashFiles requires a root"))?;
             let hash = str_field(&params, "hash")
+                .or_else(|| str_field(&params, "ref"))
                 .ok_or_else(|| invalid("commit.stashFiles requires a hash"))?;
             let files = state.commit.lock().await.stash_files(&root, &hash).await?;
             to_json(&files)?
@@ -302,11 +302,9 @@ pub struct CommitStateEvent {
     pub state: CommitViewState,
 }
 
-/// Broadcasts `commit` / `state` (p2-commit-web-summary.md §2.1) and its
-/// typed Stage-2 counterpart.
+/// Broadcasts typed `CommitStateEvent`.
 pub async fn broadcast_state(app: &AppHandle, state: &AppState) -> Result<(), RpcError> {
     let snapshot = state.commit.lock().await.build_state().await?;
-    events::emit_event(app, "commit", "state", to_json(&snapshot)?);
     emit_typed(app, &CommitStateEvent { state: snapshot });
     Ok(())
 }

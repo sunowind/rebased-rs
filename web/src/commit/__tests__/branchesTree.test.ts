@@ -3,7 +3,7 @@
 // and synchronous-control layouts, and the two "nothing found" hints. Pure functions, no DOM.
 
 import { describe, expect, it } from 'vitest';
-import type { ActionItem, BranchesRepo, BranchesSettings, BranchesState, BranchRef, BranchRefKind } from '../../types/generated';
+import type { ActionItem, BranchesRepo, BranchesSettings, BranchesState, BranchRef, BranchRefKind } from '../../types/bindings';
 import { buildBranchRows, compareRefNames, matchText, type BranchRow } from '../branchesTree';
 
 const ref = (name: string, type: BranchRefKind = 'local', extra: Partial<BranchRef> = {}): BranchRef => ({

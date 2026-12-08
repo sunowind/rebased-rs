@@ -8,10 +8,9 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useState } from 'preact/hooks';
 import { marked } from 'marked';
-import type { RepoReadFileBytesResult } from '../types/generated';
 import { highlightLines, loadLanguageParser, syncSyntaxVars, type SyntaxSegment } from '../diff/cmTheme';
 import { t } from '../lib/l10n';
-import { call } from '../lib/rpc';
+import { commands } from '../lib/rpc';
 import { useDark } from '../lib/theme';
 import { MermaidBlock } from './MermaidBlock';
 import { base64ToBlobUrl, isSafeLinkHref, resolveRelativeRepoPath } from './mediaKind';
@@ -166,7 +165,7 @@ function RepoImage({ ctx, src, alt }: { ctx: Ctx; src: string; alt: string }) {
     let live = true;
     let created: string | undefined;
     setState({ status: 'loading' });
-    void call<RepoReadFileBytesResult>('readFileBytes', { root: ctx.root, path: src, rev: ctx.rev || undefined }, 'repo')
+    void commands.repoReadFileBytes({ root: ctx.root, path: src, rev: ctx.rev || undefined })
       .then(res => {
         if (!live) return;
         // An oversized blob has no payload: the placeholder explains it instead of a broken image.

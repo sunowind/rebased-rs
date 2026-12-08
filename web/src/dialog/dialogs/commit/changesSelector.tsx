@@ -2,7 +2,7 @@ import { useMemo, useState } from 'preact/hooks';
 import { ActionButton, Toolbar, Tree, TreeNode } from '../../../lib/components';
 import { t } from '../../../lib/l10n';
 import { allGroupKeys, changeKey, countText, filesOfNodes, groupFiles, makeCheckState, NodeData } from '../../changesTree';
-import type { Change } from '../../../types/generated';
+import type { Change } from '../../../types/bindings';
 
 /**
  * Changes tree with checkboxes used by commit-like dialogs (Rollback Changes, Shelve Changes, Unshelve Changes).

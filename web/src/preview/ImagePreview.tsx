@@ -6,11 +6,10 @@
 // file / revision / override changes.
 
 import { useEffect, useRef, useState } from 'preact/hooks';
-import type { RepoReadFileBytesResult } from '../types/generated';
 import { Button } from '../lib/components';
 import { openInEditor, revealInFinder } from '../lib/externalTools';
 import { t } from '../lib/l10n';
-import { call } from '../lib/rpc';
+import { commands } from '../lib/rpc';
 import { Lightbox } from './Lightbox';
 import { base64ToBlobUrl } from './mediaKind';
 import { errorText, formatBytes } from './format';
@@ -63,7 +62,7 @@ export function ImagePreview({ root, path, rev, contentOverride, mimeOverride }:
         if (urlRef.current === url) urlRef.current = undefined;
       };
     }
-    void call<RepoReadFileBytesResult>('readFileBytes', { root, path, rev: rev || undefined }, 'repo')
+    void commands.repoReadFileBytes({ root, path, rev: rev || undefined })
       .then(res => {
         if (!live) return;
         if (res.tooLarge) {

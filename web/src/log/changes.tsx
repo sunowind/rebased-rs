@@ -4,7 +4,7 @@
 // the diff, single click drives the embedded <DiffViewer /> preview). One instance per tab.
 
 import { useCallback, useEffect, useMemo, useState } from 'preact/hooks';
-import type { Change, CommitDetails } from '../types/generated';
+import type { Change, CommitDetails } from '../types/bindings';
 import { ActionButton, buildDirectoryTree, Split, Spacer, Toolbar, Tree, TreeNode, walkTree } from '../lib/components';
 import { DiffViewer } from '../diff/DiffViewer';
 import { fileIconName } from '../lib/icons';
@@ -339,7 +339,7 @@ export function DiffPreview({ onOpenFile }: { onOpenFile?: OpenFile } = {}) {
   return (
     <DiffViewer
       path={change.path}
-      oldPath={change.oldPath}
+      oldPath={change.oldPath ?? undefined}
       fetchDiff={fetchDiff}
       repoRoot={change.root ?? s.root}
       onOpenWindow={() => s.openDiffWindow(change, revs.left, revs.right)}
@@ -391,7 +391,7 @@ export function RightPanel({ onOpenFile }: { onOpenFile?: OpenFile } = {}) {
   );
   if (!s.settings.showDetails) return tree;
   return (
-    <Split vertical persistKey="detailsHeight" initial={s.rpc.persisted('detailsHeight', 240)} second min={60}>
+    <Split vertical persistKey="detailsHeight" initial={s.persisted('detailsHeight', 240)} second min={60}>
       {tree}
       <Details />
     </Split>

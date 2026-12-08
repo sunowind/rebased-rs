@@ -5,7 +5,7 @@ import { useState } from 'preact/hooks';
 import { Button, Radio } from '../lib/components';
 import { Icon } from '../lib/icons';
 import { t } from '../lib/l10n';
-import type { AppSettings, ExternalEditor, ExternalTerminal, ThemeMode } from '../types/generated';
+import type { AppSettings, ExternalEditor, ExternalTerminal, ThemeMode } from '../types/bindings';
 
 const DEFAULT_SETTINGS: AppSettings = {
   gitPath: null,
@@ -47,9 +47,9 @@ export function SettingsModal({ settings, onSave, close }: SettingsModalProps) {
   const [gitPath, setGitPath] = useState(current.gitPath ?? '');
   const [themeMode, setThemeMode] = useState<ThemeMode>(current.themeMode);
   const [limit, setLimit] = useState(String(current.consoleLineLimit));
-  const [editor, setEditor] = useState<ExternalEditor>(current.externalEditor);
+  const [editor, setEditor] = useState<ExternalEditor>(current.externalEditor ?? 'auto');
   const [editorCommand, setEditorCommand] = useState(current.customEditorCommand ?? '');
-  const [terminal, setTerminal] = useState<ExternalTerminal>(current.externalTerminal);
+  const [terminal, setTerminal] = useState<ExternalTerminal>(current.externalTerminal ?? 'auto');
   const [terminalCommand, setTerminalCommand] = useState(current.customTerminalCommand ?? '');
   const [saving, setSaving] = useState(false);
 

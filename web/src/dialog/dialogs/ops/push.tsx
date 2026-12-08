@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import type { Change } from '../../../types/generated';
+import type { Change } from '../../../types/bindings';
 import { buildDirectoryTree, Button, Checkbox, SplitButton, Tree, TreeNode, walkTree } from '../../../lib/components';
 import { fileIconName, Icon } from '../../../lib/icons';
 import { t } from '../../../lib/l10n';
 import { anchorBelow, showMenu } from '../../../lib/menu';
-import { DialogFrame, useDialogRpc, useEscClaim } from '../../frame';
+import { DialogFrame, useEscClaim } from '../../frame';
+import { commands } from '../../../lib/rpc';
 import { registerDialog } from '../../registry';
 import { formatDate } from './widgets';
 
@@ -49,8 +50,7 @@ export interface PushProps {
  * scoped RPC: `commits` (after a target change), `commitChanges` (files of the selected commits),
  * `showDiff` (double clicked file).
  */
-registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogRpc }) => {
-  const rpc = useDialogRpc(dialogRpc);
+registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
   const [repos, setRepos] = useState<PushRepo[]>(props.repos);
   const [selected, setSelected] = useState<string>(() => (props.repos[0]?.commits[0] ? `${props.repos[0].root}|${props.repos[0].commits[0].hash}` : props.repos[0]?.root ?? ''));
   const [multiSel, setMultiSel] = useState<Set<string>>(new Set([selected]));
@@ -91,7 +91,7 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogRpc }) => 
     }
     let stale = false;
     setLoadingChanges(true);
-    Promise.all([...byRoot].map(([root, hashes]) => rpc.call<Change[]>('commitChanges', { root, hashes })))
+    Promise.all([...byRoot].map(([root, hashes]) => commands.dialogRebaseCommitChanges(dialogId, { root, hashes }).then(v => v as unknown as Change[])))
       .then(res => {
         if (stale) return;
         const all = res.flat();
@@ -105,7 +105,7 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogRpc }) => 
     return () => {
       stale = true;
     };
-  }, [rpc, multiSel, repos]);
+  }, [dialogId, multiSel, repos]);
 
   const fileNodes = useMemo(() => buildTree(changes), [changes]);
 
@@ -114,7 +114,7 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogRpc }) => 
   const changeTarget = async (r: PushRepo, remote: string, target: string) => {
     setEditing(null);
     update(r.root, { remote, target });
-    const res = await rpc.call<{ commits: PushCommit[]; isNew: boolean }>('commits', { root: r.root, remote, target, source: r.source });
+    const res = (await commands.dialogMethod(dialogId, 'commits', { root: r.root, remote, target, source: r.source })) as unknown as { commits: PushCommit[]; isNew: boolean };
     update(r.root, { remote, target, commits: res.commits, isNew: res.isNew });
   };
 
@@ -296,7 +296,7 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogRpc }) => 
               onSelectionChange={s => setFileSel(s)}
               onOpen={n => {
                 const ch = n.data as PushChange | undefined;
-                if (ch) void rpc.call('showDiff', { change: ch, hash: ch.hash });
+                if (ch) void commands.dialogRebaseShowDiff(dialogId, { change: ch, hash: ch.hash });
               }}
               emptyText={multiSel.size ? t('No differences') : t('No commits selected')}
             />
@@ -337,7 +337,7 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogRpc }) => 
       let found: TreeNode | undefined;
       walkTree(fileNodes, n => n.key === k && (found = n));
       const ch = found?.data as PushChange | undefined;
-      if (ch) void rpc.call('showDiff', { change: ch, hash: ch.hash });
+      if (ch) void commands.dialogRebaseShowDiff(dialogId, { change: ch, hash: ch.hash });
     }
   }
 });

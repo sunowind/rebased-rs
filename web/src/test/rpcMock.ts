@@ -1,6 +1,5 @@
-// Shared RPC transport double for the web tests (Wave 4): one place that fakes
-// `web/src/lib/rpc.ts`, so no test file has to repeat the `call` / `send` / `on` /
-// `createScopedRpc` / `persisted` boilerplate.
+// Shared RPC transport double for the web tests: mocks `web/src/lib/rpc.ts`
+// (`commands`, `events`, `listenEvent`, `fire`, `persisted`, `persist`).
 //
 // Usage (the `vi.mock` factory is lazy, so the dynamic import resolves to this same instance):
 //
@@ -9,18 +8,13 @@
 //
 //   beforeEach(() => {
 //     rpcTransport.reset();
-//     rpcTransport.reply('rows', { start: 0, rows: [], total: 0, done: true, gen: 1 });
+//     rpcTransport.reply('logTabCall', { start: 0, rows: [], total: 0, done: true, gen: 1 });
 //   });
 //
-// Every call is recorded (`calls`, `callsOf`, `last`) with its scope, so the routed scopes
-// (`log:<tabId>`, `commit`, `dialog:<id>`, ...) are assertable without extra plumbing. Replies may
-// be plain values or functions of the call params; a method without a reply rejects with a readable
-// error, so a test never passes on an accidental `undefined`.
+// Every call is recorded (`calls`, `callsOf`, `last`, `paramsOf`). Replies may be plain values or
+// functions of the call params; an unstubbed command rejects with a readable error.
 
-import { vi } from 'vitest';
-import type { ScopedRpc } from '../lib/rpc';
-
-/** One recorded RPC call of any scope. */
+/** One recorded typed command call. */
 export interface RecordedCall {
   scope: string;
   method: string;
@@ -57,14 +51,6 @@ const asHandler = (reply: RpcReply): Handler => (typeof reply === 'function' ? (
 export class RpcTransport {
   /** Every call, in order. */
   readonly calls: RecordedCall[] = [];
-  /** `call` mock: `(method, params, scope)`. */
-  readonly call = vi.fn((method: string, params?: unknown, scope = 'app') => this.invoke(scope, method, params));
-  /** `send` mock: records the call and swallows the result, like the real fire-and-forget send. */
-  readonly send = vi.fn((method: string, params?: unknown, scope = 'app') => {
-    void this.invoke(scope, method, params).catch(() => undefined);
-  });
-  /** `on` mock: records the subscription and returns the unsubscribe function. */
-  readonly on = vi.fn((name: string, cb: (data: never) => void, scope = 'app') => this.subscribe(scope, name, cb as Listener));
 
   private readonly handlers = new Map<string, Handler>();
   private readonly listeners = new Map<string, Set<Listener>>();
@@ -133,9 +119,6 @@ export class RpcTransport {
     this.handlers.clear();
     this.listeners.clear();
     this.storage.clear();
-    this.call.mockClear();
-    this.send.mockClear();
-    this.on.mockClear();
   }
 
   /** Emits a `tauri-specta` typed event payload to listeners registered on `events[eventName]`. */
@@ -219,10 +202,6 @@ export class RpcTransport {
         void p.catch(() => undefined);
       },
       toRpcError: (e: unknown) => (e instanceof Error ? e : new Error(String(e))),
-      call: this.call,
-      send: this.send,
-      on: this.on,
-      createScopedRpc: (scope: string) => this.scoped(scope),
       persisted: (key: string, def: unknown, scope = 'app') => this.persisted(key, def, scope),
       persist: (key: string, value: unknown, scope = 'app') => this.persist(key, value, scope),
       inTauriShell: true,
@@ -238,18 +217,6 @@ export class RpcTransport {
         }
       },
       BrowserPreviewError: class BrowserPreviewError extends Error {},
-    };
-  }
-
-  /** A `ScopedRpc` bound to `scope`, as `createScopedRpc(scope)` returns in the app. */
-  scoped(scope: string): ScopedRpc {
-    return {
-      scope,
-      call: <T = unknown,>(method: string, params?: unknown) => this.call(method, params, scope) as Promise<T>,
-      send: (method: string, params?: unknown) => this.send(method, params, scope),
-      on: <T = unknown,>(name: string, cb: (data: T) => void) => this.on(name, cb as (data: never) => void, scope),
-      persisted: <T = unknown,>(key: string, def: T) => this.persisted(key, def, scope) as T,
-      persist: (key: string, value: unknown) => this.persist(key, value, scope),
     };
   }
 

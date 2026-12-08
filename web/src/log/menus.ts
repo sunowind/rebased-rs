@@ -3,7 +3,7 @@
 // Graph Options / Configure Layout groups. Every action is dispatched to the host over the
 // instance scope as `action { command, args }` (docs/CONTRACTS.md §7, P1-D summary RPC list).
 
-import type { ContextInfo, Change, Ref, RowData } from '../types/generated';
+import type { ContextInfo, Change, Ref, RowData } from '../types/bindings';
 import { Anchor, MenuEntry, showMenu } from '../lib/menu';
 import { externalToolEntries } from '../lib/externalTools';
 import { t } from '../lib/l10n';
@@ -20,7 +20,7 @@ const short = (h: string) => h.slice(0, 8);
 
 /** Root of the repository a log row belongs to (multi-root logs index `init.repos`). */
 function repoRootOf(store: LogStore, row: RowData | undefined): string {
-  const repo = row?.r !== undefined ? store.init.repos[row.r] : undefined;
+  const repo = row?.r != null ? store.init.repos[row.r] : undefined;
   return repo?.root ?? store.root;
 }
 
@@ -57,7 +57,7 @@ export async function commitMenu(store: LogStore, anchor: Anchor) {
   const checkout: MenuEntry[] = [];
   if (one) {
     const branchRefs = info.refs.filter(r => r.type === 'local' || r.type === 'remote');
-    for (const r of branchRefs) checkout.push({ label: r.name, icon: r.type === 'local' ? 'general/vcs' : undefined, disabled: r.current, action: a('checkoutBranch', r.name) });
+    for (const r of branchRefs) checkout.push({ label: r.name, icon: r.type === 'local' ? 'general/vcs' : undefined, disabled: r.current ?? undefined, action: a('checkoutBranch', r.name) });
     if (branchRefs.length) checkout.push({ separator: true });
     checkout.push({ label: t("Revision '{0}'", short(hashes[0])), action: a('checkoutRevision') });
   }
@@ -157,7 +157,7 @@ export function refActions(store: LogStore, r: MergedRef, current: string | unde
   if (r.all) {
     // The current branch of a merged ref: the one shared by all its repositories, if any.
     const heads = new Set(roots.map(x => store.repos.find(repo => repo.root === x)?.head.branch));
-    current = heads.size === 1 ? [...heads][0] : undefined;
+    current = heads.size === 1 ? ([...heads][0] ?? undefined) : undefined;
   } else if (r.root) current = store.repos.find(x => x.root === r.root)?.head.branch ?? current;
   const cur = current ?? 'HEAD';
   const act = (id: string) => () => sendBranchAction(store, id, r);

@@ -33,10 +33,10 @@ rebased-rs/
 │   ├── rebased-core/        # 异步 Git 引擎、FSEvents 监听、Commit Graph、SQLite 状态缓存
 │   ├── rebased-merge/       # 纯 Rust Diff 与 3-Way Merge 算法（MyersLCS、Magic Resolve）
 │   ├── rebased-merge-wasm/  # wasm-bindgen 桥接层，将 rebased-merge 编译为 WASM
-│   └── rebased-types/       # 共享 serde + ts-rs DTO（生成 web/src/types/generated.ts）
+│   └── rebased-types/       # 共享 serde + specta DTO（tauri-specta → web/src/types/bindings.ts）
 ├── src-tauri/               # Tauri 2 桌面壳、原生菜单与多窗口管理
 ├── web/                     # Preact + TypeScript + CodeMirror 6 前端界面
-└── scripts/                 # WASM 构建、类型生成、本地化校验与 CLI 安装脚本
+└── scripts/                 # WASM 构建、bindings.ts 生成、本地化校验与 CLI 安装脚本
 ```
 
 ## 下载与安装
@@ -84,7 +84,7 @@ pnpm build
 ```bash
 pnpm test        # 运行 Rust workspace 测试与前端 Vitest 测试
 pnpm typecheck   # 前端 TypeScript 类型检查
-pnpm gen-types   # 从 rebased-types 重新生成 web/src/types/generated.ts
+pnpm gen-types   # 重新生成 web/src/types/bindings.ts（tauri-specta 导出）
 pnpm l10n-check  # 校验多语言文案键一致性
 ```
 

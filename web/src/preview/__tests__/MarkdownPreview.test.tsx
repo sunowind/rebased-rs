@@ -5,8 +5,12 @@ import { cleanup, render, screen, waitFor } from '@testing-library/preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MarkdownPreview } from '../MarkdownPreview';
 
-const transport = vi.hoisted(() => ({ call: vi.fn() }));
-vi.mock('../../lib/rpc', () => ({ call: transport.call }));
+const transport = vi.hoisted(() => ({ invoke: vi.fn() }));
+vi.mock('../../lib/rpc', async () => {
+  const base = (await import('../../test/rpcMock')).rpcModule();
+  const commands = new Proxy({}, { get: (_t, prop) => (params?: unknown) => transport.invoke(prop, params) });
+  return { ...base, commands, persisted: (_k: string, def: unknown) => def, persist: () => undefined };
+});
 
 const mermaidApi = vi.hoisted(() => ({
   initialize: vi.fn(),
@@ -14,12 +18,12 @@ const mermaidApi = vi.hoisted(() => ({
 }));
 vi.mock('mermaid', () => ({ default: mermaidApi }));
 
-const callMock = transport.call;
+const invokeMock = transport.invoke;
 
 const urlApi = { create: vi.fn(), revoke: vi.fn() };
 
 beforeEach(() => {
-  callMock.mockReset();
+  invokeMock.mockReset();
   mermaidApi.initialize.mockReset();
   mermaidApi.render.mockReset();
   mermaidApi.render.mockImplementation(async (id: string, code: string) => ({ svg: `<svg data-id="${id}" data-code="${code}"></svg>` }));
@@ -111,11 +115,11 @@ describe('MarkdownPreview safety', () => {
 
 describe('MarkdownPreview images', () => {
   it('loads a relative image through repo.readFileBytes and revokes its URL on unmount', async () => {
-    callMock.mockResolvedValue({ root: '/repo', path: 'docs/img/pic.png', base64: 'aGk=', size: 2, mime: 'image/png', tooLarge: false });
+    invokeMock.mockResolvedValue({ root: '/repo', path: 'docs/img/pic.png', base64: 'aGk=', size: 2, mime: 'image/png', tooLarge: false });
     const { unmount } = md('![a picture](img/pic.png)');
 
     await waitFor(() => expect(document.querySelector('img.preview-image-inline')).not.toBeNull());
-    expect(callMock).toHaveBeenCalledWith('readFileBytes', { root: '/repo', path: 'docs/img/pic.png', rev: undefined }, 'repo');
+    expect(invokeMock).toHaveBeenCalledWith('repoReadFileBytes', { root: '/repo', path: 'docs/img/pic.png', rev: undefined });
     const img = document.querySelector<HTMLImageElement>('img.preview-image-inline')!;
     expect(img.getAttribute('src')).toBe('blob:mock-1');
     expect(img.getAttribute('alt')).toBe('a picture');
@@ -125,14 +129,14 @@ describe('MarkdownPreview images', () => {
   });
 
   it('shows a placeholder for a missing repository image', async () => {
-    callMock.mockRejectedValue(Object.assign(new Error('file not found: docs/missing.png'), { code: 'file.notFound' }));
+    invokeMock.mockRejectedValue(Object.assign(new Error('file not found: docs/missing.png'), { code: 'file.notFound' }));
     md('![gone](missing.png)');
     await waitFor(() => expect(document.querySelector('.preview-image-placeholder.missing')).not.toBeNull());
-    expect(callMock).toHaveBeenCalledTimes(1);
+    expect(invokeMock).toHaveBeenCalledTimes(1);
   });
 
   it('explains an oversized repository image instead of rendering it', async () => {
-    callMock.mockResolvedValue({ root: '/repo', path: 'docs/img/huge.png', base64: null, size: 12 * 1024 * 1024, mime: 'image/png', tooLarge: true });
+    invokeMock.mockResolvedValue({ root: '/repo', path: 'docs/img/huge.png', base64: null, size: 12 * 1024 * 1024, mime: 'image/png', tooLarge: true });
     md('![huge](img/huge.png)');
 
     await waitFor(() => expect(document.querySelector('.preview-image-placeholder.too-large')).not.toBeNull());
@@ -144,7 +148,7 @@ describe('MarkdownPreview images', () => {
 
   it('never fetches an external image', () => {
     md('![remote](https://example.com/a.png)');
-    expect(callMock).not.toHaveBeenCalled();
+    expect(invokeMock).not.toHaveBeenCalled();
     expect(document.querySelector('img')).toBeNull();
     expect(document.querySelector('.preview-image-external')?.textContent).toBe('remote');
   });

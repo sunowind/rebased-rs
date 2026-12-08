@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { ActionButton } from '../lib/components';
 import { Icon } from '../lib/icons';
 import { t } from '../lib/l10n';
-import type { ConsoleLineEvent, ConsoleLineKind } from '../types/generated';
+import type { ConsoleLineEvent, ConsoleLineKind } from '../types/bindings';
 
 const ALL_KINDS: readonly ConsoleLineKind[] = ['cmd', 'out', 'err', 'done'];
 
@@ -87,7 +87,7 @@ export function GitConsole({ lines, onClear, onCollapse }: { lines: ConsoleLineE
                 {l.kind === 'cmd' ? '$ ' : ''}
                 {l.text}
               </span>
-              {l.kind === 'done' && l.exitCode !== undefined && <span class="console-exit">{t('Exit code {0}', l.exitCode)}</span>}
+              {l.kind === 'done' && l.exitCode != null && <span class="console-exit">{t('Exit code {0}', l.exitCode)}</span>}
             </div>
           ))
         )}

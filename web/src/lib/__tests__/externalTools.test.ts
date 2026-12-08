@@ -1,17 +1,22 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MenuEntry, MenuItem } from '../menu';
 
-// The host bridges these actions over `app.*` RPCs; the transport itself is out of scope here, so the
-// test asserts exactly which method + params the webview sends (the host validates them again).
-vi.mock('../rpc', () => ({ send: vi.fn() }));
+// The host bridges these actions over `app_*` commands; the transport itself is out of scope here,
+// so the test asserts exactly which typed command + params the webview sends (the host validates them again).
+import { rpcTransport } from '../../test/rpcMock';
+
+vi.mock('../rpc', async () => (await import('../../test/rpcMock')).rpcModule());
 
 import { externalToolEntries, openInEditor, openInTerminal, openRemoteInBrowser, revealInFinder } from '../externalTools';
-import { send } from '../rpc';
-
-const sendMock = vi.mocked(send);
 
 beforeEach(() => {
-  sendMock.mockClear();
+  rpcTransport.reset();
+  rpcTransport.replies({
+    appOpenInEditor: null,
+    appRevealInFinder: null,
+    appOpenInTerminal: null,
+    appOpenRemoteInBrowser: null,
+  });
 });
 
 /** The entry list is a `MenuEntry[]`; these helpers keep the label / action assertions strict. */
@@ -25,28 +30,28 @@ const item = (entries: MenuEntry[], label: string): MenuItem => {
 describe('openInEditor / revealInFinder / openInTerminal / openRemoteInBrowser', () => {
   it('forwards only the parameters each action needs', () => {
     openInEditor({ root: '/repo' });
-    expect(sendMock).toHaveBeenLastCalledWith('openInEditor', { root: '/repo' });
+    expect(rpcTransport.paramsOf('appOpenInEditor')).toEqual({ root: '/repo' });
 
     openInEditor({ root: '/repo', path: 'web/src/shell/App.tsx', line: 12 });
-    expect(sendMock).toHaveBeenLastCalledWith('openInEditor', { root: '/repo', path: 'web/src/shell/App.tsx', line: 12 });
+    expect(rpcTransport.paramsOf('appOpenInEditor')).toEqual({ root: '/repo', path: 'web/src/shell/App.tsx', line: 12 });
 
     // Line 1 must survive (a truthiness check would silently drop it).
     openInEditor({ root: '/repo', path: 'README.md', line: 1 });
-    expect(sendMock).toHaveBeenLastCalledWith('openInEditor', { root: '/repo', path: 'README.md', line: 1 });
+    expect(rpcTransport.paramsOf('appOpenInEditor')).toEqual({ root: '/repo', path: 'README.md', line: 1 });
 
     openRemoteInBrowser({ root: '/repo', hash: '0123456789abcdef', remote: 'upstream' });
-    expect(sendMock).toHaveBeenLastCalledWith('openRemoteInBrowser', { root: '/repo', hash: '0123456789abcdef', remote: 'upstream' });
+    expect(rpcTransport.paramsOf('appOpenRemoteInBrowser')).toEqual({ root: '/repo', hash: '0123456789abcdef', remote: 'upstream' });
 
-    expect(sendMock).toHaveBeenCalledTimes(4);
+    expect(rpcTransport.calls).toHaveLength(4);
   });
 
   it('dispatches the three local tools to their own methods', () => {
     revealInFinder({ root: '/repo', path: 'docs' });
-    expect(sendMock).toHaveBeenLastCalledWith('revealInFinder', { root: '/repo', path: 'docs' });
+    expect(rpcTransport.paramsOf('appRevealInFinder')).toEqual({ root: '/repo', path: 'docs' });
 
     openInTerminal({ root: '/repo' });
-    expect(sendMock).toHaveBeenLastCalledWith('openInTerminal', { root: '/repo' });
-    expect(sendMock).toHaveBeenCalledTimes(2);
+    expect(rpcTransport.paramsOf('appOpenInTerminal')).toEqual({ root: '/repo' });
+    expect(rpcTransport.calls).toHaveLength(2);
   });
 });
 
@@ -63,7 +68,7 @@ describe('externalToolEntries', () => {
     const entries = externalToolEntries({ root: '/repo', path: 'a.ts', line: 42 }, { line: 7 });
     expect(labels(entries)[0]).toBe('Open in Editor at Line 7');
     item(entries, 'Open in Editor at Line 7').action?.();
-    expect(sendMock).toHaveBeenLastCalledWith('openInEditor', { root: '/repo', path: 'a.ts', line: 7 });
+    expect(rpcTransport.paramsOf('appOpenInEditor')).toEqual({ root: '/repo', path: 'a.ts', line: 7 });
   });
 
   it('hides the remote entry when there is no commit / remote context', () => {
@@ -75,19 +80,19 @@ describe('externalToolEntries', () => {
     const target = { root: '/worktrees/feature', path: 'lib.rs', line: 3, hash: 'abcdef1234', remote: 'origin' };
     const entries = externalToolEntries(target);
 
-    // Every entry forwards the whole target; the host picks the fields each tool needs.
+    // Every entry forwards only the fields that action accepts.
     item(entries, 'Open in Editor at Line 3').action?.();
-    expect(sendMock).toHaveBeenLastCalledWith('openInEditor', expect.objectContaining({ root: target.root, path: 'lib.rs', line: 3 }));
+    expect(rpcTransport.paramsOf('appOpenInEditor')).toEqual({ root: target.root, path: 'lib.rs', line: 3 });
 
     item(entries, 'Reveal in Finder').action?.();
-    expect(sendMock).toHaveBeenLastCalledWith('revealInFinder', expect.objectContaining({ root: target.root }));
+    expect(rpcTransport.paramsOf('appRevealInFinder')).toEqual({ root: target.root, path: 'lib.rs', line: 3 });
 
     item(entries, 'Open in Terminal').action?.();
-    expect(sendMock).toHaveBeenLastCalledWith('openInTerminal', expect.objectContaining({ root: target.root }));
+    expect(rpcTransport.paramsOf('appOpenInTerminal')).toEqual({ root: target.root, path: 'lib.rs', line: 3 });
 
     item(entries, 'Open Remote in Browser').action?.();
-    expect(sendMock).toHaveBeenLastCalledWith('openRemoteInBrowser', { root: target.root, path: 'lib.rs', line: 3, hash: 'abcdef1234', remote: 'origin' });
+    expect(rpcTransport.paramsOf('appOpenRemoteInBrowser')).toEqual({ root: target.root, path: 'lib.rs', line: 3, hash: 'abcdef1234', remote: 'origin' });
 
-    expect(sendMock).toHaveBeenCalledTimes(4);
+    expect(rpcTransport.calls).toHaveLength(4);
   });
 });

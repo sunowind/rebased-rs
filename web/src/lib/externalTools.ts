@@ -8,7 +8,8 @@
 
 import { t } from './l10n';
 import type { MenuEntry } from './menu';
-import { send } from './rpc';
+import { commands, fire } from './rpc';
+import type { AppOpenRemoteParams, AppOpenTargetParams } from '../types/bindings';
 
 /** Where a workbench action should open something. */
 export interface ExternalTarget {
@@ -24,29 +25,34 @@ export interface ExternalTarget {
   remote?: string;
 }
 
-function params(target: ExternalTarget): Record<string, unknown> {
-  const out: Record<string, unknown> = { root: target.root };
+function targetParams(target: ExternalTarget): AppOpenTargetParams {
+  const out: AppOpenTargetParams = { root: target.root };
   if (target.path) out.path = target.path;
   if (target.line !== undefined) out.line = target.line;
+  return out;
+}
+
+function remoteParams(target: ExternalTarget): AppOpenRemoteParams {
+  const out: AppOpenRemoteParams = targetParams(target);
   if (target.hash) out.hash = target.hash;
   if (target.remote) out.remote = target.remote;
   return out;
 }
 
 export function openInEditor(target: ExternalTarget): void {
-  send('openInEditor', params(target));
+  fire(commands.appOpenInEditor(targetParams(target)));
 }
 
 export function revealInFinder(target: ExternalTarget): void {
-  send('revealInFinder', params(target));
+  fire(commands.appRevealInFinder(targetParams(target)));
 }
 
 export function openInTerminal(target: ExternalTarget): void {
-  send('openInTerminal', params(target));
+  fire(commands.appOpenInTerminal(targetParams(target)));
 }
 
 export function openRemoteInBrowser(target: ExternalTarget): void {
-  send('openRemoteInBrowser', params(target));
+  fire(commands.appOpenRemoteInBrowser(remoteParams(target)));
 }
 
 export interface ExternalToolMenuOptions {

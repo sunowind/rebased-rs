@@ -5,14 +5,13 @@
 //   - no backdrop: the shell's <ModalHost> centers the dialog and dims the workbench;
 //   - Escape is intercepted in the capture phase so the host's global Esc-close does not fire twice,
 //     and popups (menus, combo completions) close alone, IntelliJ-style;
-//   - `dialogRpc` (registry.ts) is handed to the registered component by <DialogView> below.
+//   - the host `dialogId` (registry.ts) is handed to the registered component by <DialogView> below.
 
 import { ComponentChildren, JSX } from 'preact';
-import { useEffect, useMemo, useRef } from 'preact/hooks';
+import { useEffect, useRef } from 'preact/hooks';
 import { Icon } from '../lib/icons';
 import { t } from '../lib/l10n';
 import { closePopup } from '../lib/menu';
-import { createScopedRpc, ScopedRpc } from '../lib/rpc';
 import { getDialog } from './registry';
 
 // ---------------------------------------------------------------- Keyboard handling (topmost dialog only)
@@ -66,37 +65,6 @@ export function useEscClaim(active: boolean, claim: () => boolean): void {
       if (i >= 0) escClaims.splice(i, 1);
     };
   }, [active]);
-}
-
-/**
- * RPC surface of a dialog the shell mounts on its own (`<DialogView>` without a host instance).
- * The host only routes `dialog:<id>` scopes, so a bare `dialog` scope would be rejected as an
- * unknown scope; every call therefore fails with an explicit message instead of sending an
- * unroutable scope. Such dialogs do their work through `submit` / `cancel` and plugin APIs.
- */
-function detachedDialogRpc(): ScopedRpc {
-  const fail = () =>
-    Promise.reject(new Error(t('This dialog is not connected to the host: close it and reopen it from the workbench.')));
-  return {
-    scope: 'detached',
-    call: fail,
-    send: () => {
-      void fail().catch(e => console.error(e));
-    },
-    on: () => () => undefined,
-    persisted: <T,>(_key: string, def: T) => def,
-    persist: () => undefined,
-  };
-}
-
-/**
- * The dialog's scoped RPC: the instance scope injected by <DialogView> when the dialog has an id
- * (concurrent dialogs stay isolated). A dialog mounted without a host instance gets a detached
- * surface that rejects with a clear message (see [detachedDialogRpc]).
- */
-export function useDialogRpc(dialogRpc?: ScopedRpc): ScopedRpc {
-  const fallback = useMemo(() => detachedDialogRpc(), []);
-  return dialogRpc ?? fallback;
 }
 
 // ---------------------------------------------------------------- DialogFrame
@@ -236,6 +204,15 @@ export function Group({ title, children }: { title: ComponentChildren; children:
 
 // ---------------------------------------------------------------- DialogView
 
+/**
+ * Message used when a dialog is mounted on its own (<DialogView> without a host instance): such a
+ * dialog has no `dialog:<id>` backend to reach, so its interactive `dialog_*` commands cannot run.
+ * Kept as the same host-connection hint the detached RPC surface used before the typed migration.
+ */
+export function detachedDialogMessage(): string {
+  return t('This dialog is not connected to the host: close it and reopen it from the workbench.');
+}
+
 /** Renders any registered dialog for <ModalHost>: `onSubmit` validates on the host (error text when it refused), `onCancel` dismisses. */
 export function DialogView({
   kind,
@@ -252,9 +229,8 @@ export function DialogView({
   onCancel: () => void;
 }) {
   const Component = getDialog(kind);
-  // Only a host dialog instance gets a scoped surface; a front-end mounted dialog has no backend
-  // instance to talk to, so it must not send the unroutable bare `dialog` scope.
-  const dialogRpc = useMemo(() => (dialogId ? createScopedRpc(`dialog:${dialogId}`) : detachedDialogRpc()), [dialogId]);
   if (!Component) return <div class="empty-text">{t('Unknown dialog: {0}', kind)}</div>;
-  return <Component props={props} submit={onSubmit} cancel={onCancel} dialogRpc={dialogRpc} />;
+  // A front-end mounted dialog has no host instance; its interactive `dialog_*` commands would
+  // have no backend to reach, so it gets the empty id and works through `submit` / `cancel`.
+  return <Component props={props} submit={onSubmit} cancel={onCancel} dialogId={dialogId ?? ''} />;
 }

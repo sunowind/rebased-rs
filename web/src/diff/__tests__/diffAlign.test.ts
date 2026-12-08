@@ -3,7 +3,7 @@
 // the block indexes used by F7 navigation, and the cached word-level inner range of modified lines.
 
 import { describe, expect, it } from 'vitest';
-import type { DiffHunk, DiffLine, DiffLineKind } from '../../types/generated';
+import type { DiffHunk, DiffLine, DiffLineKind } from '../../types/bindings';
 import { alignHunks, hunkSideLines, innerRangeCached, isGap, type Gap, type Item, type SideRow } from '../diffAlign';
 
 const line = (t: DiffLineKind, s: string): DiffLine => ({ t, s });

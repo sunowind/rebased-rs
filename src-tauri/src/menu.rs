@@ -9,9 +9,8 @@
 //!
 //! Menu items either run host actions directly (Open Repository, Fetch,
 //! Update Project, Resolve Conflicts, Interactive Rebase) or forward to the
-//! shell over `rpc:evt` (`menu:openSettings`, `menu:openCommandPalette`,
-//! `menu:toggleConsole`, `menu:closeTab`, `menu:commit`, `menu:push`,
-//! `menu:branches`).
+//! shell via typed `AppMenuEvent` (`openSettings`, `openCommandPalette`,
+//! `toggleConsole`, `closeTab`, `commit`, `push`, `branches`).
 //! The Edit menu uses the predefined native items so webview inputs get
 //! working Cmd+Z/X/C/V/A.
 //!
@@ -404,7 +403,7 @@ pub(crate) fn menu_route(id: &str) -> Option<MenuRoute> {
 }
 
 /// Dispatches native menu clicks: host actions run directly, the rest is
-/// forwarded to the main window as `menu:*` events over `rpc:evt`.
+/// forwarded to the main window as typed `AppMenuEvent` / `AppShortcutEvent` events.
 pub fn on_menu_event(app: &AppHandle, event: MenuEvent) {
     match menu_route(event.id().as_ref()) {
         Some(MenuRoute::OpenRepository) => spawn_open_repository(app),
@@ -420,7 +419,6 @@ pub fn on_menu_event(app: &AppHandle, event: MenuEvent) {
 }
 
 fn emit_menu(app: &AppHandle, name: &str) {
-    events::emit_to_window(app, MAIN_WINDOW, "app", name, Value::Null);
     emit_typed_to(
         app,
         MAIN_WINDOW,

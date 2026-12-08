@@ -6,7 +6,7 @@
 import { buildDirectoryTree, CheckState, TreeNode, walkTree } from '../lib/components';
 import { FileIcon } from '../lib/icons';
 import { t } from '../lib/l10n';
-import type { Change } from '../types/generated';
+import type { Change } from '../types/bindings';
 
 /** Unique key of a change: `${root}\0${path}` (CommitViewState.included, docs/CONTRACTS.md). */
 export function changeKey(c: { root: string; path: string }): string {
@@ -94,7 +94,7 @@ export function fileNode(c: Change, o: FileNodeOptions): TreeNode<NodeData> {
 export function groupFiles(
   files: Change[],
   keyPrefix: string,
-  opts: { groupByDirectory: boolean; groupByRepository: boolean; repos: { root: string; name: string; branch?: string }[]; checkable: boolean; fileKey?: (c: Change) => string },
+  opts: { groupByDirectory: boolean; groupByRepository: boolean; repos: { root: string; name: string; branch?: string | null }[]; checkable: boolean; fileKey?: (c: Change) => string },
 ): TreeNode<NodeData>[] {
   const repoName = (root: string) => opts.repos.find(r => r.root === root)?.name ?? root.slice(root.lastIndexOf('/') + 1);
   const make = (list: Change[], prefix: string): TreeNode<NodeData>[] =>

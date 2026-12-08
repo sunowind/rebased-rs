@@ -27,16 +27,15 @@ timeout_ms = 30000
 script = '''
 (async () => {
   const root = '/tmp/rebased-ui-fixture';
-  const rpc = (method, params) => window.__TAURI_INTERNALS__.invoke('rpc', { scope: 'app', method, params });
-
   // Reopen the repository: closing it first kills its tabs, so the log store and the diff preview
-  // are rebuilt from the freshly generated fixture instead of reusing cached rows.
-  const state = await rpc('getState', {});
+  // are rebuilt from the freshly generated fixture instead of reusing cached rows. The args mirror
+  // the generated bindings.ts invoke payload (`{ params }` wrapper of each typed command).
+  const state = await window.__TAURI_INTERNALS__.invoke('app_get_state');
   for (const repo of state.repos || []) {
-    try { await rpc('closeRepo', { root: repo.root }); } catch (err) { /* already gone */ }
+    try { await window.__TAURI_INTERNALS__.invoke('app_close_repo', { params: { root: repo.root } }); } catch (err) { /* already gone */ }
   }
-  await rpc('openRepo', { path: root });
-  await rpc('setActiveRepo', { root });
+  await window.__TAURI_INTERNALS__.invoke('app_open_repo', { params: { path: root } });
+  await window.__TAURI_INTERNALS__.invoke('app_set_active_repo', { params: { root } });
 
   // Balloons left over from the fixture reset (the watcher may have reported the deleted tree).
   for (const close of document.querySelectorAll('.toast-host .toast-close')) close.click();
@@ -53,7 +52,7 @@ script = '''
       original.apply(console, args);
     };
   }
-  return (await rpc('getState', {})).repos.map(repo => repo.root).join(',');
+  return (await window.__TAURI_INTERNALS__.invoke('app_get_state')).repos.map(repo => repo.root).join(',');
 })()
 '''
 

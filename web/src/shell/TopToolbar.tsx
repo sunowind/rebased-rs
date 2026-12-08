@@ -8,7 +8,7 @@ import type { RefObject } from 'preact';
 import { ActionButton, Separator } from '../lib/components';
 import { Icon } from '../lib/icons';
 import { t } from '../lib/l10n';
-import type { RepoSummary } from '../types/generated';
+import type { RepoSummary } from '../types/bindings';
 
 export interface TopToolbarProps {
   repos: RepoSummary[];

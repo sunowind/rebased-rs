@@ -1,17 +1,17 @@
 // The Stash tab (SavedPatchesUi with the git stash provider): the list of stashes on top, the
 // changes of the selected stash below, and Apply / Pop buttons.
-// Migrated from vendor vs-idea-gittool src/webview/commit/stashTab.tsx (P2-C): the RPC surface is
-// the routed `commit` scope passed in as a prop, and "Edit Source" opens the file through the
-// `openSource` RPC instead of the removed VS Code `gitCommand` bridge.
+// Migrated from vendor vs-idea-gittool src/webview/commit/stashTab.tsx (P2-C): its actions use the
+// typed `commands.commit*` contract, and "Edit Source" opens the file through `commands.commitOpenSource`
+// instead of the removed VS Code `gitCommand` bridge.
 
 import { useEffect, useMemo, useState } from 'preact/hooks';
-import type { ScopedRpc } from '../lib/rpc';
+import { commands, fire } from '../lib/rpc';
 import { Button, Split, Tree, TreeNode } from '../lib/components';
 import { externalToolEntries } from '../lib/externalTools';
 import { isMac } from '../lib/keys';
 import { anchorAt, MenuEntry, showMenu } from '../lib/menu';
 import { t } from '../lib/l10n';
-import type { Change, CommitViewState, StashInfo } from '../types/generated';
+import type { Change, CommitStashFile, CommitViewState, StashInfo } from '../types/bindings';
 import { allGroupKeys, changeKey, groupFiles, NodeData } from './changesTree';
 import { formatDate } from './format';
 
@@ -24,7 +24,6 @@ export interface StashFile extends Change {
 const stashKey = (s: StashInfo) => `stash:${s.root}\u0000${s.hash}`;
 
 export interface StashTabProps {
-  rpc: ScopedRpc;
   state: CommitViewState;
   /**
    * Opens a file in the built-in viewer (`file` tab). `Edit Source (F4)` uses it, so the viewer
@@ -37,7 +36,7 @@ export interface StashTabProps {
  * The Stash tab (SavedPatchesUi with the git stash provider): the list of stashes on top,
  * the changes of the selected stash below, and Apply / Pop buttons.
  */
-export function StashTab({ rpc, state, onOpenFile }: StashTabProps) {
+export function StashTab({ state, onOpenFile }: StashTabProps) {
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(state.repos.map(r => `repo:${r.root}`)));
   const [selection, setSelection] = useState<Set<string>>(new Set());
   const [fileExpanded, setFileExpanded] = useState<Set<string>>(new Set());
@@ -52,7 +51,7 @@ export function StashTab({ rpc, state, onOpenFile }: StashTabProps) {
     setFiles(undefined);
     if (!selectedStash) return;
     let cancelled = false;
-    rpc.call<StashFile[]>('stashFiles', { root: selectedStash.root, hash: selectedStash.hash }).then(
+    commands.commitStashFiles({ root: selectedStash.root, ref: selectedStash.hash }).then(
       list => {
         if (!cancelled) setFiles(list);
       },
@@ -96,14 +95,14 @@ export function StashTab({ rpc, state, onOpenFile }: StashTabProps) {
   useEffect(() => setFileExpanded(new Set(allGroupKeys(fileNodes))), [fileNodes]);
 
   const stashMenu = (s: StashInfo | undefined): MenuEntry[] => [
-    { label: t('Pop'), disabled: !s, action: () => s && rpc.send('stashApply', { root: s.root, ref: s.ref, pop: true }) },
-    { label: t('Apply'), disabled: !s, action: () => s && rpc.send('stashApply', { root: s.root, ref: s.ref, pop: false }) },
-    { label: t('Unstash…'), disabled: !s, action: () => s && rpc.send('unstashAs', { root: s.root, ref: s.ref }) },
-    { label: t('Drop'), disabled: !s, action: () => s && rpc.send('stashDrop', { root: s.root, ref: s.ref, message: s.message }) },
-    { label: multi && s ? t('Clear Stashes in {0}', String(state.repos.find(r => r.root === s.root)?.name)) : t('Clear'), disabled: !s, action: () => s && rpc.send('stashClear', { root: s.root }) },
+    { label: t('Pop'), disabled: !s, action: () => s && fire(commands.commitStashApply({ root: s.root, ref: s.ref, pop: true })) },
+    { label: t('Apply'), disabled: !s, action: () => s && fire(commands.commitStashApply({ root: s.root, ref: s.ref, pop: false })) },
+    { label: t('Unstash…'), disabled: !s, action: () => s && fire(commands.commitUnstashAs({ root: s.root, ref: s.ref })) },
+    { label: t('Drop'), disabled: !s, action: () => s && fire(commands.commitStashDrop({ root: s.root, ref: s.ref })) },
+    { label: multi && s ? t('Clear Stashes in {0}', String(state.repos.find(r => r.root === s.root)?.name)) : t('Clear'), disabled: !s, action: () => s && fire(commands.commitStashClear({ root: s.root })) },
     { separator: true },
-    { label: t('Show Diff'), icon: 'vcs/diff', shortcut: 'Ctrl+D', disabled: !files?.length, action: () => files?.[0] && rpc.send('stashDiff', { file: files[0] }) },
-    { label: t('Compare with Local'), disabled: !files?.length, action: () => files?.[0] && rpc.send('stashDiff', { file: files[0], withLocal: 'after' }) },
+    { label: t('Show Diff'), icon: 'vcs/diff', shortcut: 'Ctrl+D', disabled: !files?.length, action: () => files?.[0] && fire(commands.commitStashDiff({ file: files[0] })) },
+    { label: t('Compare with Local'), disabled: !files?.length, action: () => files?.[0] && fire(commands.commitStashDiff({ file: files[0], withLocal: 'after' })) },
   ];
 
   /** Edit Source (F4): the built-in viewer first, the host's `openSource` as the fallback. */
@@ -111,7 +110,7 @@ export function StashTab({ rpc, state, onOpenFile }: StashTabProps) {
     // A file deleted by the stash has no content to show in the viewer.
     if (!f || f.status === 'D') return;
     if (onOpenFile) onOpenFile(f.root ?? state.repos[0]?.root ?? '', f.path);
-    else rpc.send('openSource', { keys: [changeKey(f)] });
+    else fire(commands.commitOpenSource({ keys: [changeKey(f)] }));
   };
 
   const selectedFile = (sel?: TreeNode<NodeData>[]) => {
@@ -124,9 +123,9 @@ export function StashTab({ rpc, state, onOpenFile }: StashTabProps) {
     const f = selectedFile(sel);
     showMenu(
       [
-        { label: t('Show Diff'), icon: 'vcs/diff', shortcut: 'Ctrl+D', disabled: !f, action: () => rpc.send('stashDiff', { file: f }) },
-        { label: t('Compare with Local'), disabled: !f, action: () => rpc.send('stashDiff', { file: f, withLocal: 'after' }) },
-        { label: t('Compare Before with Local'), disabled: !f, action: () => rpc.send('stashDiff', { file: f, withLocal: 'before' }) },
+        { label: t('Show Diff'), icon: 'vcs/diff', shortcut: 'Ctrl+D', disabled: !f, action: () => fire(commands.commitStashDiff({ file: f! })) },
+        { label: t('Compare with Local'), disabled: !f, action: () => fire(commands.commitStashDiff({ file: f!, withLocal: 'after' })) },
+        { label: t('Compare Before with Local'), disabled: !f, action: () => fire(commands.commitStashDiff({ file: f!, withLocal: 'before' })) },
         { label: t('Edit Source'), icon: 'general/edit', shortcut: 'F4', disabled: !f || f.status === 'D', action: () => editSource(f) },
         // The external-editor entries stay the second option next to the built-in viewer.
         ...(f
@@ -142,7 +141,7 @@ export function StashTab({ rpc, state, onOpenFile }: StashTabProps) {
       <div class="empty-text">
         {t('No stashes or shelves added.')}
         <br />
-        <button type="button" class="link" onClick={() => rpc.send('stashChanges')}>
+        <button type="button" class="link" onClick={() => fire(commands.commitStashChanges())}>
           {t('Stash Changes…')}
         </button>
       </div>
@@ -158,13 +157,13 @@ export function StashTab({ rpc, state, onOpenFile }: StashTabProps) {
         onExpandedChange={setExpanded}
         selection={selectedStash && selection.size === 0 ? new Set([stashKey(selectedStash)]) : selection}
         onSelectionChange={setSelection}
-        onOpen={n => n.data?.kind === 'stash' && files?.[0] && rpc.send('stashDiff', { file: files[0] })}
+        onOpen={n => n.data?.kind === 'stash' && files?.[0] && fire(commands.commitStashDiff({ file: files[0] }))}
         onContextMenu={(e, sel) => showMenu(stashMenu(sel.map(n => stashOf(n.key)).find(Boolean)), anchorAt(e))}
         onKeyDown={(e, sel) => {
           const s = sel.map(n => stashOf(n.key)).find(Boolean);
-          if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && files?.[0]) return void rpc.send('stashDiff', { file: files[0] }), true;
-          if ((e.key === 'Delete' || (isMac && e.key === 'Backspace' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey)) && s) return void rpc.send('stashDrop', { root: s.root, ref: s.ref, message: s.message }), true;
-          if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && s) return void rpc.send('stashApply', { root: s.root, ref: s.ref, pop: false }), true;
+          if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && files?.[0]) return void fire(commands.commitStashDiff({ file: files[0] })), true;
+          if ((e.key === 'Delete' || (isMac && e.key === 'Backspace' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey)) && s) return void fire(commands.commitStashDrop({ root: s.root, ref: s.ref })), true;
+          if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && s) return void fire(commands.commitStashApply({ root: s.root, ref: s.ref, pop: false })), true;
           return false;
         }}
       />
@@ -176,11 +175,11 @@ export function StashTab({ rpc, state, onOpenFile }: StashTabProps) {
           onExpandedChange={setFileExpanded}
           selection={fileSelection}
           onSelectionChange={setFileSelection}
-          onOpen={n => n.data?.kind === 'file' && rpc.send('stashDiff', { file: n.data.change })}
+          onOpen={n => n.data?.kind === 'file' && fire(commands.commitStashDiff({ file: n.data.change as CommitStashFile }))}
           onContextMenu={fileMenu}
           onKeyDown={(e, sel) => {
             const f = selectedFile(sel);
-            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && f) return void rpc.send('stashDiff', { file: f }), true;
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && f) return void fire(commands.commitStashDiff({ file: f! })), true;
             if (e.key === 'F4' && f) return void editSource(f), true;
             return false;
           }}
@@ -190,14 +189,14 @@ export function StashTab({ rpc, state, onOpenFile }: StashTabProps) {
           <Button
             disabled={!selectedStash}
             tip={t('Apply — apply and keep the stash in the list.')}
-            onClick={() => selectedStash && rpc.send('stashApply', { root: selectedStash.root, ref: selectedStash.ref, pop: false })}
+            onClick={() => selectedStash && fire(commands.commitStashApply({ root: selectedStash.root, ref: selectedStash.ref, pop: false }))}
           >
             {t('Apply')}
           </Button>
           <Button
             disabled={!selectedStash}
             tip={t('Pop — apply and remove the stash from the list.')}
-            onClick={() => selectedStash && rpc.send('stashApply', { root: selectedStash.root, ref: selectedStash.ref, pop: true })}
+            onClick={() => selectedStash && fire(commands.commitStashApply({ root: selectedStash.root, ref: selectedStash.ref, pop: true }))}
           >
             {t('Pop')}
           </Button>

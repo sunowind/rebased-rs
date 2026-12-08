@@ -6,13 +6,6 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 
 /** Commands */
 export const commands = {
-	/**
-	 *  Unified RPC entry point (the only `#[tauri::command]`).
-	 *  Registered with tauri-specta so `commands.rpc` is present in `bindings.ts`;
-	 *  Tauri-injected `AppHandle` / `State` arguments are filtered from the
-	 *  frontend signature by tauri's `specta` feature.
-	 */
-	rpc: (scope: string, method: string, params: Value | null, options?: InvokeOptions) => __TAURI_INVOKE<Value>("rpc", { scope, method, params }, options),
 	appGetState: (options?: InvokeOptions) => __TAURI_INVOKE<AppState>("app_get_state", undefined, options),
 	appOpenRepo: (params: AppOpenRepoParams, options?: InvokeOptions) => __TAURI_INVOKE<RepoSummary>("app_open_repo", { params }, options),
 	appCloseRepo: (params: AppCloseRepoParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("app_close_repo", { params }, options),
@@ -1751,35 +1744,6 @@ export type RpcError = {
 	message: string,
 	/**  Present only for cancellations (Esc closed dialog, cancelled progress). */
 	cancelled?: boolean | null,
-};
-
-/**  One backend event (backend -> frontend, `listen('rpc:evt')`, docs/CONTRACTS.md §2.4). */
-export type RpcEvent = {
-	/**  `"app"` (broadcast) or an instance scope (`"log:<tabId>"`, `"merge:<sessionId>"`). */
-	scope: string,
-	name: string,
-	/**  Event payload, shape frozen by the event table (docs/CONTRACTS.md §3). */
-	data: Value,
-};
-
-/**  One RPC command (frontend -> backend, see docs/CONTRACTS.md §2.1). */
-export type RpcRequest = {
-	/**  Namespace name or routed instance (`log:<tabId>`, `merge:<sessionId>`). */
-	scope: string,
-	method: string,
-	/**  Method parameters, shape frozen by the method table. */
-	params?: Value | null,
-};
-
-/**
- *  RPC result envelope. On the wire a success returns the result directly and
- *  a failure rejects with [`RpcError`]; this type is the internal union used
- *  by the Rust router (docs/CONTRACTS.md §5.1).
- */
-export type RpcResponse = {
-	/**  The method's JSON result on success. */
-	result?: Value | null,
-	error?: RpcError | null,
 };
 
 /**  One file of a shelf, with the stored blob hashes. */

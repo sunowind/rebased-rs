@@ -3,7 +3,7 @@
 // DefaultColorGenerator, long edges get dashed stubs with jump arrows, HEAD commits get the
 // double circle.
 
-import type { GraphEdge, GraphRow } from '../types/generated';
+import type { GraphEdge, GraphRow } from '../types/bindings';
 import { t } from '../lib/l10n';
 import { theme } from '../lib/theme';
 

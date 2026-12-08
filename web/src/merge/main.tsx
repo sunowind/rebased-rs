@@ -25,10 +25,9 @@ import { Icon } from '../lib/icons';
 import { t } from '../lib/l10n';
 import { anchorAt, MenuEntry, showMenu } from '../lib/menu';
 import { applyTheme, onThemeChange, theme } from '../lib/theme';
-import type { AppState, CompareMode, MergeFinish, MergeInit, MergeResult, MergeSettings, TitlePart } from '../types/generated';
+import type { CompareMode, MergeFinish, MergeInit, MergeResult, MergeSettings, TitlePart } from '../types/bindings';
 import { iterativeUnprocessedMessage, MergeController, Pane, statusText, unprocessedMessage } from './controller';
 import { initMergeWasm } from './wasmBridge';
-import type { ScopedRpc } from '../lib/rpc';
 
 /** Dev sandbox (`?mock=1`): the session the window opens without a `?session=` parameter. */
 let mockSessionId: string | undefined;
@@ -38,7 +37,7 @@ if (import.meta.env.DEV) {
   if (mock.installMockTauriIfRequested()) mockSessionId = mock.MOCK_MERGE_SESSION_ID;
 }
 
-const { call, createScopedRpc, inTauriShell } = await import('../lib/rpc');
+const { commands, events, fire, listenEvent, inTauriShell } = await import('../lib/rpc');
 
 function titlePlainText(parts: TitlePart[]): string {
   return parts.map(p => p.text).join('');
@@ -76,7 +75,7 @@ interface Ask {
   icon?: 'warning' | 'question';
 }
 
-function MergeApp({ init, rpc }: { init: MergeInit; rpc: ScopedRpc }) {
+function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
   const ctl = useRef<MergeController>();
   if (!ctl.current) ctl.current = new MergeController(init, init.settings, theme.dark);
   const c = ctl.current;
@@ -108,24 +107,24 @@ function MergeApp({ init, rpc }: { init: MergeInit; rpc: ScopedRpc }) {
       });
     });
 
-  // Live theme updates arrive as `app` / `theme` events, which lib/rpc dispatches into
-  // applyTheme -> onThemeChange; initial theme is applied in boot() before mount.
+  // Live theme updates arrive as the typed `appThemeEvent`; initial theme is applied in boot().
   useEffect(() => onThemeChange(dark => c.setDark(dark)), [c]);
+  useEffect(() => listenEvent(events.appThemeEvent, p => applyTheme(p.theme)), []);
 
   // The window-close handshake (docs/CONTRACTS.md §6): flush the current result and let the host
   // persist it ("Save and Close" semantics) and destroy the window.
   useEffect(
     () =>
-      rpc.on('merge:closeRequested', _req => {
-        if (finished.current) return;
+      listenEvent(events.mergeCloseRequestedEvent, p => {
+        if (p.sessionId !== winId || finished.current) return;
         finished.current = true;
         const finish: MergeFinish = { result: 'CANCEL', lines: c.resultLines(), states: c.states, contentModified: c.contentModified };
-        void rpc.call('flushAndClose', finish).catch(e => {
+        void commands.mergeFlushAndClose(winId, finish).catch(e => {
           finished.current = false;
           console.error('flushAndClose failed', e);
         });
       }),
-    [rpc],
+    [winId],
   );
 
   useEffect(() => {
@@ -137,7 +136,7 @@ function MergeApp({ init, rpc }: { init: MergeInit; rpc: ScopedRpc }) {
       // The host keeps the latest progress: closing the tab acts as "Cancel" / "Save and Close".
       clearTimeout(progressTimer);
       progressTimer = window.setTimeout(
-        () => rpc.send('progress', { result: 'CANCEL', lines: c.resultLines(), states: c.states, contentModified: c.contentModified } satisfies MergeFinish),
+        () => fire(commands.mergeProgress(winId, { result: 'CANCEL', lines: c.resultLines(), states: c.states, contentModified: c.contentModified } satisfies MergeFinish)),
         150,
       );
       // MergeThreesideViewer.onChangeResolved: "All changes have been processed" balloon.
@@ -160,7 +159,7 @@ function MergeApp({ init, rpc }: { init: MergeInit; rpc: ScopedRpc }) {
   const saveSettings = (next: MergeSettings) => {
     setSettings(next);
     c.settings = next;
-    rpc.send('saveSettings', next);
+    fire(commands.mergeSaveSettings(winId, next));
   };
 
   const finish = async (result: MergeResult) => {
@@ -208,13 +207,13 @@ function MergeApp({ init, rpc }: { init: MergeInit; rpc: ScopedRpc }) {
     }
     finished.current = true;
     // The host destroys the window after a successful flush; on failure unlock so the user can retry or cancel.
-    await rpc.call('flushAndClose', payload()).catch(e => {
+    await commands.mergeFlushAndClose(winId, payload()).catch(e => {
       finished.current = false;
       console.error('flushAndClose failed', e);
     });
   };
 
-  const compare = (mode: CompareMode) => rpc.send('compare', { mode, result: c.views.result.state.doc.toString() });
+  const compare = (mode: CompareMode) => fire(commands.mergeCompare(winId, { mode }));
 
   const compareMenu = (): MenuEntry[] => [
     { separator: true, label: t('Compare Contents') },
@@ -388,7 +387,7 @@ function MergeApp({ init, rpc }: { init: MergeInit; rpc: ScopedRpc }) {
       root.removeEventListener('click', onClick as EventListener, true);
       root.removeEventListener('contextmenu', onContext as EventListener);
     };
-  }, [c, init.fileName, rpc]);
+  }, [c, init.fileName, winId]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -548,7 +547,7 @@ async function boot(): Promise<void> {
     render(<div class="mg-empty">{t('Browser preview: the desktop backend is not connected. Run the Rebased desktop app for full functionality.')}</div>, root);
     return;
   }
-  const appStatePromise = call<AppState>('getState')
+  const appStatePromise = commands.appGetState()
     .then(s => {
       applyTheme(s.theme);
       return s;
@@ -561,10 +560,9 @@ async function boot(): Promise<void> {
     render(<div class="mg-empty">{t('Missing URL parameters: {0}', 'session')}</div>, root);
     return;
   }
-  const rpc = createScopedRpc(`merge:${sessionId}`);
   try {
-    const [, init] = await Promise.all([initMergeWasm(), rpc.call<MergeInit>('getInit'), appStatePromise]);
-    render(<MergeApp init={init} rpc={rpc} />, root);
+    const [, init] = await Promise.all([initMergeWasm(), commands.mergeGetInit(sessionId), appStatePromise]);
+    render(<MergeApp init={init} winId={sessionId} />, root);
   } catch (e) {
     await appStatePromise;
     render(<div class="mg-empty">{t('Error')}: {e instanceof Error ? e.message : String(e)}</div>, root);

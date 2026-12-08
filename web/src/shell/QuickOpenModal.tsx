@@ -11,11 +11,10 @@
 
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { ComponentChildren } from 'preact';
-import type { RepoListFilesResult } from '../types/generated';
 import { FileIcon } from '../lib/icons';
 import { t } from '../lib/l10n';
 import { loadQuickOpenMru, rankQuickOpenFiles } from '../lib/quickOpen';
-import { call } from '../lib/rpc';
+import { commands } from '../lib/rpc';
 
 const LISTBOX_ID = 'quick-open-listbox';
 const optionId = (index: number) => `quick-open-option-${index}`;
@@ -95,7 +94,7 @@ export function QuickOpenModal({ root, onOpenFile, onClose }: QuickOpenModalProp
     let live = true;
     setFiles(undefined);
     setError(undefined);
-    call<RepoListFilesResult>('listFiles', { root }, 'repo').then(
+    commands.repoListFiles({ root }).then(
       res => {
         if (live) setFiles(res?.files ?? []);
       },

@@ -3,7 +3,8 @@ import { ActionButton, Button } from '../../../lib/components';
 import { FileIcon, Icon } from '../../../lib/icons';
 import { t } from '../../../lib/l10n';
 import { anchorAt, showMenu } from '../../../lib/menu';
-import { DialogFrame, useDialogRpc } from '../../frame';
+import { DialogFrame } from '../../frame';
+import { commands, events, listenEvent } from '../../../lib/rpc';
 import { registerDialog } from '../../registry';
 
 interface ConflictRow {
@@ -56,12 +57,10 @@ function sideLabel(column: string, fallback: string) {
  * "Resolve All Simple Conflicts" with its status and the view options, the Unresolved / Resolved groups with the
  * "resolved/total" badges and the inline Accept buttons, and Close / Accept and Finish / Resolve Manually.
  *
- * Talks to the host through the dialog's scoped RPC (`dialog` / `dialog:<id>`, docs/CONTRACTS.md §2.3):
- * `rows` / `close` / `reveal` events and the `open` / `accept` / `acceptAndFinish` / `revert` /
- * `resolveAutomatically` / `close` methods.
+ * Talks to the host through the typed `dialogConflicts*` commands and the `events.dialogRowsEvent` /
+ * `events.appDialogCloseEvent` / `events.appDialogOpenEvent` channels (filtered by `dialogId`).
  */
-registerDialog<Payload>('commit.conflicts', ({ props, cancel, dialogRpc }) => {
-  const rpc = useDialogRpc(dialogRpc);
+registerDialog<Payload>('commit.conflicts', ({ props, cancel, dialogId }) => {
   const [data, setData] = useState<Payload>(props);
   /** The first file row of the tree: unresolved files come first. */
   const firstFile = (p: Payload) => [...p.rows].sort((a, b) => Number(a.resolved) - Number(b.resolved) || order(a, b))[0]?.key;
@@ -72,18 +71,20 @@ registerDialog<Payload>('commit.conflicts', ({ props, cancel, dialogRpc }) => {
   const [opening, setOpening] = useState(false);
   useEffect(
     () =>
-      rpc.on<Payload>('rows', p => {
-        setData(p);
+      listenEvent(events.dialogRowsEvent, p => {
+        if (p.dialogId !== dialogId) return;
+        const snapshot = p.rows as unknown as Payload;
+        setData(snapshot);
         setSelected(sel => {
-          const keep = new Set([...sel].filter(k => p.rows.some(r => r.key === k)));
-          if (!keep.size && firstFile(p)) keep.add(firstFile(p)!);
+          const keep = new Set([...sel].filter(k => snapshot.rows.some(r => r.key === k)));
+          if (!keep.size && firstFile(snapshot)) keep.add(firstFile(snapshot)!);
           return keep;
         });
       }),
-    [rpc],
+    [dialogId],
   );
-  useEffect(() => rpc.on('close', () => cancel()), [rpc, cancel]);
-  useEffect(() => rpc.on('reveal', () => window.focus()), [rpc]);
+  useEffect(() => listenEvent(events.appDialogCloseEvent, p => { if (p.dialogId === dialogId) cancel(); }), [dialogId, cancel]);
+  useEffect(() => listenEvent(events.appDialogOpenEvent, p => { if (p.dialogId === dialogId) window.focus(); }), [dialogId]);
 
   const lines = useMemo(() => {
     const out: Line[] = [];
@@ -128,17 +129,17 @@ registerDialog<Payload>('commit.conflicts', ({ props, cancel, dialogRpc }) => {
     if (disabled) return;
     setOpening(true);
     try {
-      await rpc.call('open', { keys: [...selected] });
+      await commands.dialogConflictsOpen(dialogId, { keys: [...selected] });
     } finally {
       setOpening(false);
     }
   };
-  const accept = (keys: string[], yours: boolean) => !disabled && void rpc.call('accept', { keys, yours });
+  const accept = (keys: string[], yours: boolean) => !disabled && void commands.dialogConflictsAccept(dialogId, { keys, yours });
   const close = () => {
-    if (!disabled) void rpc.call('close');
+    if (!disabled) void commands.dialogClose(dialogId, null);
   };
   const finish = () => {
-    if (!disabled && data.canFinish) void rpc.call('acceptAndFinish');
+    if (!disabled && data.canFinish) void commands.dialogConflictsAcceptAndFinish(dialogId);
   };
 
   const click = (e: MouseEvent, key: string) => {
@@ -162,7 +163,7 @@ registerDialog<Payload>('commit.conflicts', ({ props, cancel, dialogRpc }) => {
         { label: t('Accept ‘{0}’', yoursLabel), disabled: disabled || resolvedSelected || !sel.length, action: () => accept([...selected], true) },
         { label: t('Accept ‘{0}’', theirsLabel), disabled: disabled || resolvedSelected || !sel.length, action: () => accept([...selected], false) },
         { separator: true },
-        { label: t('Revert Conflict Resolution'), icon: 'vcs/revert', disabled: disabled || !onlyRevertable, action: () => void rpc.call('revert', { keys: [...selected] }) },
+        { label: t('Revert Conflict Resolution'), icon: 'vcs/revert', disabled: disabled || !onlyRevertable, action: () => void commands.dialogConflictsRevert(dialogId, { keys: [...selected] }) },
       ],
       anchorAt(e),
     );
@@ -233,7 +234,7 @@ registerDialog<Payload>('commit.conflicts', ({ props, cancel, dialogRpc }) => {
                 ? t('Apply all non-conflicting changes and resolve simple conflicts (ones that can be resolved through static analysis) across all files')
                 : t('There are no simple conflicts to resolve')
           }
-          onClick={() => void rpc.call('resolveAutomatically')}
+          onClick={() => void commands.dialogConflictsResolveAutomatically(dialogId)}
         >
           <span class="conflicts-magic">
             {data.busy ? <span class="spinner" /> : <Icon name="diff/magicResolve@14x14" />}

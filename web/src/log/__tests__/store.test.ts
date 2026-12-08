@@ -4,11 +4,39 @@
 // and the shell callbacks with their RPC fallbacks. The transport is the shared rpcMock double.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Change, DetailsResult, LogFilters, LogInit, LogRepo, LogUiSettings, Ref, RowsResult, RowData } from '../../types/generated';
+import type { Change, DetailsResult, LogFilters, LogInit, LogRepo, LogUiSettings, Ref, RowsResult, RowData } from '../../types/bindings';
 import { rpcTransport } from '../../test/rpcMock';
 import { createLogStore, type LogStore, type LogStoreCallbacks } from '../store';
 
 vi.mock('../../lib/rpc', async () => (await import('../../test/rpcMock')).rpcModule());
+
+// `commands.logTabCall` is the single typed bridge for the dynamic LogService methods; keep the
+// original method names in the tests by dispatching on `params.method`. Dedicated commands are
+// asserted under their camelCase command names.
+const dedicated: Record<string, string> = { action: 'logAction', openDiff: 'logOpenDiff', openBlame: 'logOpenBlame', pickPaths: 'logPickPaths' };
+const methodReplies = new Map<string, (p: Record<string, unknown>) => unknown>();
+const reply = (method: string, value: unknown | ((p: Record<string, unknown>) => unknown)) => {
+  const handler = typeof value === 'function' ? (value as (p: Record<string, unknown>) => unknown) : () => value;
+  if (dedicated[method]) rpcTransport.reply(dedicated[method], handler);
+  else methodReplies.set(method, handler);
+};
+const callsOf = (method: string) =>
+  dedicated[method] ? rpcTransport.callsOf(dedicated[method]) : rpcTransport.callsOf('logTabCall').filter(c => c.params.method === method);
+const last = (method: string) => callsOf(method).pop();
+const paramsOf = (method: string) => {
+  const c = last(method);
+  if (!c) throw new Error(`no call for "${method}"`);
+  return (dedicated[method] ? c.params : (c.params.params ?? {})) as Record<string, unknown>;
+};
+const installTabCall = () => {
+  methodReplies.clear();
+  rpcTransport.reply('logTabCall', (p: Record<string, unknown>) => {
+    const h = methodReplies.get(String(p.method));
+    if (!h) return Promise.reject(new Error(`unexpected logTabCall ${String(p.method)}`));
+    return h((p.params ?? {}) as Record<string, unknown>);
+  });
+};
+
 
 // Distinct prefixes, so a hash prefix lookup (LogInit.select) picks exactly one row.
 const hash = (i: number) => `${i.toString(16).padStart(4, '0')}${'f'.repeat(36)}`;
@@ -120,6 +148,7 @@ const create = (patch: Partial<LogInit> = {}, cb: LogStoreCallbacks = {}) => {
 
 beforeEach(() => {
   rpcTransport.reset();
+  installTabCall();
 });
 
 afterEach(() => {
@@ -135,7 +164,7 @@ describe('LogStore: construction', () => {
     expect(s.title).toBe('Log: rebased');
     expect(s.filters.text).toBe('');
     expect(s.settings.showDetails).toBe(true);
-    expect(s.rpc.scope).toBe('log:t1');
+    expect(s.tabId).toBe('t1');
   });
 
   it('has no current branch on a detached HEAD', () => {
@@ -146,13 +175,13 @@ describe('LogStore: construction', () => {
 
 describe('LogStore: start()', () => {
   it('loads the first chunk through the routed scope and selects HEAD', async () => {
-    rpcTransport.reply('rows', ({ start }: Record<string, unknown>) => rowsResult(Number(start), [row(0), row(1)]));
-    rpcTransport.reply('details', details());
+    reply('rows', ({ start }: Record<string, unknown>) => rowsResult(Number(start), [row(0), row(1)]));
+    reply('details', details());
     const s = create();
     await s.start();
 
-    expect(rpcTransport.last('rows')?.scope).toBe('log:t1');
-    expect(rpcTransport.paramsOf('rows')).toEqual({ start: 0, count: 200 });
+    expect(last('rows')?.scope).toBe('t1');
+    expect(paramsOf('rows')).toEqual({ start: 0, count: 200 });
     expect(s.rows.size).toBe(2);
     expect(s.total).toBe(2);
     expect(s.done).toBe(true);
@@ -164,7 +193,7 @@ describe('LogStore: start()', () => {
   });
 
   it('falls back to the first row when HEAD is not part of the loaded page', async () => {
-    rpcTransport.reply('rows', () => rowsResult(0, [row(3), row(4)]));
+    reply('rows', () => rowsResult(0, [row(3), row(4)]));
     const s = create();
     await s.start();
     expect([...s.selection]).toEqual([hash(3)]);
@@ -173,36 +202,39 @@ describe('LogStore: start()', () => {
   });
 
   it('selects the commit requested by LogInit.select (hash prefix)', async () => {
-    rpcTransport.reply('rows', () => rowsResult(0, [row(0), row(1), row(2)]));
+    reply('rows', () => rowsResult(0, [row(0), row(1), row(2)]));
     const s = create({ select: hash(2).slice(0, 8) });
     await s.start();
     expect([...s.selection]).toEqual([hash(2)]);
   });
 
   it('subscribes to the instance events once per start()', async () => {
-    rpcTransport.reply('rows', () => rowsResult(0, [row(0)]));
+    reply('rows', () => rowsResult(0, [row(0)]));
     const s = create();
     await s.start();
-    for (const name of ['refresh', 'selectCommit', 'settings', 'loading', 'signature', 'optionsChanged', 'filtersReset']) {
-      expect(rpcTransport.listenerCount('log:t1', name)).toBe(1);
+    for (const name of ['logRefreshEvent', 'logSelectCommitEvent', 'logSettingsEvent', 'logLoadingEvent', 'logSignatureEvent', 'logOptionsChangedEvent', 'logFiltersResetEvent']) {
+      expect(rpcTransport.listenerCount('events', name)).toBe(1);
     }
   });
 
   it('keeps the selection on the same commit after a refresh event and reloads the rows', async () => {
     // The rows of a refreshed model carry its generation, so they are not dropped as stale.
-    rpcTransport.reply('rows', () => rowsResult(0, [row(0), row(1)], { gen: 2 }));
-    rpcTransport.reply('details', details());
+    reply('rows', () => rowsResult(0, [row(0), row(1)], { gen: 2 }));
+    reply('details', details());
     const s = create();
     await s.start();
     s.selection = new Set([hash(1)]);
 
-    rpcTransport.emit('log:t1', 'refresh', {
-      refs: [baseRef],
-      head: { branch: 'main', hash: hash(1), detached: false, operation: 'none' },
-      repos: [baseRepo],
-      total: 2,
-      done: true,
-      gen: 2,
+    rpcTransport.emitEvent('logRefreshEvent', {
+      tabId: 't1',
+      event: {
+        refs: [baseRef],
+        head: { branch: 'main', hash: hash(1), detached: false, operation: 'none' },
+        repos: [baseRepo],
+        total: 2,
+        done: true,
+        gen: 2,
+      },
     });
     await tick();
 
@@ -213,7 +245,7 @@ describe('LogStore: start()', () => {
   });
 
   it('applies the settings / loading / signature events to the matching slices', async () => {
-    rpcTransport.reply('rows', () => rowsResult(0, [row(0)]));
+    reply('rows', () => rowsResult(0, [row(0)]));
     const s = create();
     await s.start();
     const settingsListener = vi.fn();
@@ -223,9 +255,9 @@ describe('LogStore: start()', () => {
     s.subscribeSlice(['loading'], loadingListener);
     s.subscribeSlice(['signatures'], signatureListener);
 
-    rpcTransport.emit('log:t1', 'settings', settings({ compactRefs: false }));
-    rpcTransport.emit('log:t1', 'loading', { loading: true });
-    rpcTransport.emit('log:t1', 'signature', { [hash(0)]: { status: 'G' } });
+    rpcTransport.emitEvent('logSettingsEvent', { tabId: 't1', settings: settings({ compactRefs: false }) });
+    rpcTransport.emitEvent('logLoadingEvent', { tabId: 't1', loading: true });
+    rpcTransport.emitEvent('logSignatureEvent', { tabId: 't1', signatures: { [hash(0)]: { status: 'G' } } });
 
     expect(s.settings.compactRefs).toBe(false);
     expect(s.loading).toBe(true);
@@ -236,21 +268,21 @@ describe('LogStore: start()', () => {
   });
 
   it('selects a commit reported by the host (selectCommit event)', async () => {
-    rpcTransport.reply('rows', () => rowsResult(0, [row(0), row(1), row(2)]));
+    reply('rows', () => rowsResult(0, [row(0), row(1), row(2)]));
     const s = create();
     await s.start();
-    rpcTransport.emit('log:t1', 'selectCommit', { hash: hash(2), index: 2, total: 3 });
+    rpcTransport.emitEvent('logSelectCommitEvent', { tabId: 't1', hash: hash(2), index: 2, total: 3 });
     await tick();
     expect([...s.selection]).toEqual([hash(2)]);
     expect(s.lead).toBe(2);
   });
 
   it('drops the stale rows when a filtersReset event arrives', async () => {
-    rpcTransport.reply('rows', () => rowsResult(0, [row(0)]));
+    reply('rows', () => rowsResult(0, [row(0)]));
     const s = create();
     await s.start();
     const generation = s.generation;
-    rpcTransport.emit('log:t1', 'filtersReset', { filters: filters({ text: '' }) });
+    rpcTransport.emitEvent('logFiltersResetEvent', { tabId: 't1', filters: filters({ text: '' }) });
     await tick();
     // resetRows bumps the generation and re-fetches the first chunk.
     expect(s.generation).toBeGreaterThan(generation);
@@ -258,15 +290,15 @@ describe('LogStore: start()', () => {
   });
 
   it('unsubscribes every listener on stop()', async () => {
-    rpcTransport.reply('rows', () => rowsResult(0, [row(0)]));
+    reply('rows', () => rowsResult(0, [row(0)]));
     const s = create();
     await s.start();
     s.stop();
-    for (const name of ['refresh', 'selectCommit', 'settings', 'loading', 'signature', 'optionsChanged', 'filtersReset']) {
-      expect(rpcTransport.listenerCount('log:t1', name)).toBe(0);
+    for (const name of ['logRefreshEvent', 'logSelectCommitEvent', 'logSettingsEvent', 'logLoadingEvent', 'logSignatureEvent', 'logOptionsChangedEvent', 'logFiltersResetEvent']) {
+      expect(rpcTransport.listenerCount('events', name)).toBe(0);
     }
     const before = rpcTransport.calls.length;
-    rpcTransport.emit('log:t1', 'loading', { loading: true });
+    rpcTransport.emitEvent('logLoadingEvent', { tabId: 't1', loading: true });
     expect(rpcTransport.calls.length).toBe(before);
   });
 });
@@ -274,11 +306,11 @@ describe('LogStore: start()', () => {
 describe('LogStore: row cache', () => {
   it('de-duplicates the chunk requests that are already in flight', async () => {
     let release!: (r: RowsResult) => void;
-    rpcTransport.reply('rows', () => new Promise<RowsResult>(resolve => (release = resolve)));
+    reply('rows', () => new Promise<RowsResult>(resolve => (release = resolve)));
     const s = create();
     const first = s.ensureRows(0, 200);
     const second = s.ensureRows(0, 200);
-    expect(rpcTransport.callsOf('rows')).toHaveLength(1);
+    expect(callsOf('rows')).toHaveLength(1);
     release(rowsResult(0, [row(0)]));
     await Promise.all([first, second]);
     expect(s.rows.size).toBe(1);
@@ -286,7 +318,7 @@ describe('LogStore: row cache', () => {
 
   it('keeps at most four chunk RPCs in flight and continues with the next batch', async () => {
     const pending: ((r: RowsResult) => void)[] = [];
-    rpcTransport.reply('rows', ({ start }: Record<string, unknown>) => new Promise<RowsResult>(resolve => pending.push(() => resolve(rowsResult(Number(start), [row(Number(start))], { total: 2000, done: false })))));
+    reply('rows', ({ start }: Record<string, unknown>) => new Promise<RowsResult>(resolve => pending.push(() => resolve(rowsResult(Number(start), [row(Number(start))], { total: 2000, done: false })))));
     const s = create();
     const done = s.ensureRows(0, 2000);
     expect(pending).toHaveLength(4);
@@ -301,22 +333,22 @@ describe('LogStore: row cache', () => {
       if (pending.length === sent) break;
     }
     await done;
-    expect(rpcTransport.callsOf('rows')).toHaveLength(10);
+    expect(callsOf('rows')).toHaveLength(10);
   });
 
   it('does not request chunks beyond the known total when the model is complete', async () => {
-    rpcTransport.reply('rows', () => rowsResult(0, [row(0)], { total: 1, done: true }));
+    reply('rows', () => rowsResult(0, [row(0)], { total: 1, done: true }));
     const s = create();
     await s.ensureRows(0, 200);
     await s.ensureRows(200, 600);
-    expect(rpcTransport.callsOf('rows')).toHaveLength(1);
+    expect(callsOf('rows')).toHaveLength(1);
     expect(s.done).toBe(true);
     expect(s.total).toBe(1);
   });
 
   it('drops chunk results of a cleared cache (generation mismatch)', async () => {
     let release!: (r: RowsResult) => void;
-    rpcTransport.reply('rows', () => new Promise<RowsResult>(resolve => (release = resolve)));
+    reply('rows', () => new Promise<RowsResult>(resolve => (release = resolve)));
     const s = create();
     const pending = s.ensureRows(0, 200);
     s.resetRows(5, false, 3);
@@ -326,7 +358,7 @@ describe('LogStore: row cache', () => {
   });
 
   it('drops rows of another host model generation', async () => {
-    rpcTransport.reply('rows', () => rowsResult(0, [row(0)], { gen: 1 }));
+    reply('rows', () => rowsResult(0, [row(0)], { gen: 1 }));
     const s = create();
     await s.ensureRows(0, 200);
     expect(s.modelGen).toBe(1);
@@ -337,7 +369,7 @@ describe('LogStore: row cache', () => {
   });
 
   it('records a chunk error and clears it on the next reset', async () => {
-    rpcTransport.reply('rows', () => Promise.reject(new Error('git log failed')));
+    reply('rows', () => Promise.reject(new Error('git log failed')));
     const s = create();
     await s.ensureRows(0, 200);
     expect(s.error).toBe('git log failed');
@@ -346,7 +378,7 @@ describe('LogStore: row cache', () => {
   });
 
   it('tracks graph width and whether any loaded row is outside the current branch', async () => {
-    rpcTransport.reply('rows', () => rowsResult(0, [row(0, { g: { lane: 0, color: 0, edges: [], width: 4 } }), row(1, { b: false })]));
+    reply('rows', () => rowsResult(0, [row(0, { g: { lane: 0, color: 0, edges: [], width: 4 } }), row(1, { b: false })]));
     const s = create();
     await s.ensureRows(0, 200);
     expect(s.maxLanes).toBe(4);
@@ -356,7 +388,7 @@ describe('LogStore: row cache', () => {
   it('looks up row indexes and the repository root in O(1)', async () => {
     const s = create({ multi: true, repos: [{ ...baseRepo, root: '/a', name: 'alpha' }, { ...baseRepo, root: '/b', name: 'beta' }] });
     // indexOfHash reads the hash index, which the chunk loader fills.
-    rpcTransport.reply('rows', () => rowsResult(0, [row(0), row(1, { r: 1 })]));
+    reply('rows', () => rowsResult(0, [row(0), row(1, { r: 1 })]));
     await s.ensureRows(0, 200);
     expect(s.indexOfHash(hash(1))).toBe(1);
     expect(s.indexOfHash('missing')).toBe(-1);
@@ -369,7 +401,7 @@ describe('LogStore: row cache', () => {
   });
 
   it('returns the selected rows in index order and caches them', async () => {
-    rpcTransport.reply('rows', () => rowsResult(0, [row(0), row(1), row(2)]));
+    reply('rows', () => rowsResult(0, [row(0), row(1), row(2)]));
     const s = create();
     await s.ensureRows(0, 200);
     s.selection = new Set([hash(2), hash(0)]);
@@ -384,7 +416,7 @@ describe('LogStore: row cache', () => {
 
 describe('LogStore: selection and details', () => {
   beforeEach(() => {
-    rpcTransport.reply('rows', () => rowsResult(0, [row(0), row(1), row(2), row(3)]));
+    reply('rows', () => rowsResult(0, [row(0), row(1), row(2), row(3)]));
   });
 
   it('selects a range with shift and toggles a single row', async () => {
@@ -413,12 +445,12 @@ describe('LogStore: selection and details', () => {
   });
 
   it('loads the details of the selection and clears them for an empty selection', async () => {
-    rpcTransport.reply('details', details([change('a.ts'), change('b.ts')]));
+    reply('details', details([change('a.ts'), change('b.ts')]));
     const s = create();
     await s.start();
     s.selection = new Set([hash(1), hash(2)]);
     await s.loadDetails();
-    expect(rpcTransport.paramsOf('details')).toEqual({ hashes: [hash(1), hash(2)], toParents: false });
+    expect(paramsOf('details')).toEqual({ hashes: [hash(1), hash(2)], toParents: false });
     expect(s.details?.changes.map(c => c.path)).toEqual(['a.ts', 'b.ts']);
     expect(s.detailsLoading).toBe(false);
 
@@ -428,7 +460,7 @@ describe('LogStore: selection and details', () => {
   });
 
   it('keeps the previous details when the host refuses', async () => {
-    rpcTransport.reply('details', () => Promise.reject(new Error('gone')));
+    reply('details', () => Promise.reject(new Error('gone')));
     const s = create();
     await s.start();
     s.details = details();
@@ -439,7 +471,7 @@ describe('LogStore: selection and details', () => {
 
   it('drops a details answer that a newer request superseded', async () => {
     const pending: ((d: DetailsResult) => void)[] = [];
-    rpcTransport.reply('details', () => new Promise<DetailsResult>(resolve => pending.push(resolve)));
+    reply('details', () => new Promise<DetailsResult>(resolve => pending.push(resolve)));
     const s = create();
     await s.start();
     s.selection = new Set([hash(1)]);
@@ -458,25 +490,25 @@ describe('LogStore: host methods', () => {
   const filtersAnswer = { total: 7, done: true, title: 'Filtered', gen: 5 };
 
   it('reloads the first page after setFilters and remembers the new filters', async () => {
-    rpcTransport.reply('rows', ({ start }: Record<string, unknown>) => rowsResult(Number(start), [row(0)], { total: 7, gen: 5 }));
-    rpcTransport.reply('setFilters', filtersAnswer);
+    reply('rows', ({ start }: Record<string, unknown>) => rowsResult(Number(start), [row(0)], { total: 7, gen: 5 }));
+    reply('setFilters', filtersAnswer);
     const s = create();
     await s.start();
     const next = filters({ text: 'fix', branches: ['main'] });
     await s.setFilters(next);
 
-    expect(rpcTransport.paramsOf('setFilters')).toEqual({ filters: next });
+    expect(paramsOf('setFilters')).toEqual({ filters: next });
     expect(s.filters).toEqual(next);
     expect(s.title).toBe('Filtered');
     expect(s.total).toBe(7);
     expect(s.loading).toBe(false);
-    expect(rpcTransport.callsOf('rows').length).toBeGreaterThan(1);
+    expect(callsOf('rows').length).toBeGreaterThan(1);
   });
 
   it('drops the cherry-pick comparison when the filter no longer matches its branch', async () => {
-    rpcTransport.reply('rows', () => rowsResult(0, [row(0)]));
-    rpcTransport.reply('setFilters', filtersAnswer);
-    rpcTransport.reply('cherryPicked', { nonPicked: [hash(3)] });
+    reply('rows', () => rowsResult(0, [row(0)]));
+    reply('setFilters', filtersAnswer);
+    reply('cherryPicked', { nonPicked: [hash(3)] });
     const s = create();
     await s.start();
     await s.loadCherryPicked('feature/x');
@@ -486,9 +518,9 @@ describe('LogStore: host methods', () => {
   });
 
   it('keeps the cherry-pick comparison when the filter still targets its branch', async () => {
-    rpcTransport.reply('rows', () => rowsResult(0, [row(0)]));
-    rpcTransport.reply('setFilters', filtersAnswer);
-    rpcTransport.reply('cherryPicked', { nonPicked: [hash(3)] });
+    reply('rows', () => rowsResult(0, [row(0)]));
+    reply('setFilters', filtersAnswer);
+    reply('cherryPicked', { nonPicked: [hash(3)] });
     const s = create();
     await s.start();
     await s.loadCherryPicked('feature/x');
@@ -497,64 +529,64 @@ describe('LogStore: host methods', () => {
   });
 
   it('reloads the rows after setOptions and keeps the filters untouched', async () => {
-    rpcTransport.reply('rows', () => rowsResult(0, [row(0)], { total: 1, done: true, gen: 3 }));
-    rpcTransport.reply('setOptions', { total: 1, done: true, gen: 3 });
+    reply('rows', () => rowsResult(0, [row(0)], { total: 1, done: true, gen: 3 }));
+    reply('setOptions', { total: 1, done: true, gen: 3 });
     const s = create();
     await s.start();
     const options = { sort: 'topo' as const, firstParent: true };
     await s.setOptions(options);
-    expect(rpcTransport.paramsOf('setOptions')).toEqual({ options });
+    expect(paramsOf('setOptions')).toEqual({ options });
     expect(s.options).toEqual(options);
     expect(s.rows.size).toBe(1);
   });
 
   it('merges a settings patch, persists it and reloads the rows after a long-edge change', async () => {
-    rpcTransport.reply('rows', () => rowsResult(0, [row(0), row(1)]));
-    rpcTransport.reply('setSettings', undefined);
+    reply('rows', () => rowsResult(0, [row(0), row(1)]));
+    reply('setSettings', undefined);
     const s = create();
     await s.start();
     s.updateSettings({ showLongEdges: false });
-    expect(rpcTransport.paramsOf('setSettings')).toEqual({ patch: { showLongEdges: false } });
+    expect(paramsOf('setSettings')).toEqual({ patch: { showLongEdges: false } });
     expect(s.settings.showLongEdges).toBe(false);
     await tick();
     // Rows are re-laid out on the host: the cache is reloaded around the lead row.
-    expect(rpcTransport.callsOf('rows').length).toBeGreaterThan(1);
+    expect(callsOf('rows').length).toBeGreaterThan(1);
   });
 
   it('loads the signatures of the shown rows when the signature column is enabled', async () => {
-    rpcTransport.reply('rows', () => rowsResult(0, [row(0), row(1)]));
-    rpcTransport.reply('setSettings', undefined);
-    rpcTransport.reply('signatures', { [hash(0)]: { status: 'G' }, [hash(1)]: { status: 'N' } });
+    reply('rows', () => rowsResult(0, [row(0), row(1)]));
+    reply('setSettings', undefined);
+    reply('signatures', { [hash(0)]: { status: 'G' }, [hash(1)]: { status: 'N' } });
     const s = create();
     await s.start();
     s.updateSettings({ columns: { ...settings().columns, signature: true } });
     await tick();
-    expect(rpcTransport.paramsOf('signatures')).toEqual({ hashes: [hash(0), hash(1)] });
+    expect(paramsOf('signatures')).toEqual({ hashes: [hash(0), hash(1)] });
     expect(s.signatures.get(hash(0))).toEqual({ status: 'G' });
   });
 
   it('loads only the missing signatures and keeps the column unknown on failure', async () => {
-    rpcTransport.reply('signatures', () => Promise.reject(new Error('gpg missing')));
+    reply('signatures', () => Promise.reject(new Error('gpg missing')));
     const s = create();
     s.signatures.set(hash(0), { status: 'G' });
     await s.loadSignatures([hash(0), hash(1)]);
-    expect(rpcTransport.paramsOf('signatures')).toEqual({ hashes: [hash(1)] });
+    expect(paramsOf('signatures')).toEqual({ hashes: [hash(1)] });
     // A second attempt retries only the still-unknown commit.
     await s.loadSignatures([hash(0), hash(1)]);
-    expect(rpcTransport.callsOf('signatures')).toHaveLength(2);
+    expect(callsOf('signatures')).toHaveLength(2);
     expect(s.signatures.has(hash(1))).toBe(false);
   });
 
   it('loads the commits of a branch that are not cherry-picked yet', async () => {
-    rpcTransport.reply('cherryPicked', { nonPicked: [hash(1), hash(2)] });
+    reply('cherryPicked', { nonPicked: [hash(1), hash(2)] });
     const s = create();
     await s.loadCherryPicked('main');
-    expect(rpcTransport.paramsOf('cherryPicked')).toEqual({ branch: 'main' });
+    expect(paramsOf('cherryPicked')).toEqual({ branch: 'main' });
     expect(s.cherryPick).toEqual({ branch: 'main', nonPicked: new Set([hash(1), hash(2)]) });
   });
 
   it('loads the "my branches" set and emits the refs slice', async () => {
-    rpcTransport.reply('myBranches', ['refs/heads/main']);
+    reply('myBranches', ['refs/heads/main']);
     const s = create();
     const listener = vi.fn();
     s.subscribeSlice(['refs'], listener);
@@ -564,22 +596,22 @@ describe('LogStore: host methods', () => {
   });
 
   it('forwards the lookup helpers to their RPC methods with the row root', async () => {
-    rpcTransport.reply('rows', () => rowsResult(0, [row(0), row(1, { r: 1 })], { total: 2 }));
-    rpcTransport.reply('context', { inHead: true });
-    rpcTransport.reply('containingBranches', ['main']);
-    rpcTransport.reply('findCommit', { index: 1, hash: hash(1) });
-    rpcTransport.reply('fileDiff', { path: 'a.ts', binary: false, hunks: [], oldTotal: 0, newTotal: 0 });
+    reply('rows', () => rowsResult(0, [row(0), row(1, { r: 1 })], { total: 2 }));
+    reply('context', { inHead: true });
+    reply('containingBranches', ['main']);
+    reply('findCommit', { index: 1, hash: hash(1) });
+    reply('fileDiff', { path: 'a.ts', binary: false, hunks: [], oldTotal: 0, newTotal: 0 });
     const s = create({ multi: true, repos: [{ ...baseRepo, root: '/a' }, { ...baseRepo, root: '/b' }] });
     await s.ensureRows(0, 200);
 
     expect(await s.contextInfo([hash(0)])).toEqual({ inHead: true });
-    expect(rpcTransport.paramsOf('context')).toEqual({ hashes: [hash(0)] });
+    expect(paramsOf('context')).toEqual({ hashes: [hash(0)] });
     expect(await s.containingBranches(hash(1))).toEqual(['main']);
-    expect(rpcTransport.paramsOf('containingBranches')).toEqual({ hash: hash(1), root: '/b' });
+    expect(paramsOf('containingBranches')).toEqual({ hash: hash(1), root: '/b' });
     expect(await s.findCommit('main', 'Branch')).toEqual({ index: 1, hash: hash(1) });
-    expect(rpcTransport.paramsOf('findCommit')).toEqual({ query: 'main', label: 'Branch' });
+    expect(paramsOf('findCommit')).toEqual({ query: 'main', label: 'Branch' });
     await s.fileDiff(change('a.ts'), 'L', 'R', 3);
-    expect(rpcTransport.paramsOf('fileDiff')).toEqual({ root: '/repo', path: 'a.ts', oldPath: undefined, left: 'L', right: 'R', context: 3 });
+    expect(paramsOf('fileDiff')).toEqual({ root: '/repo', path: 'a.ts', oldPath: undefined, left: 'L', right: 'R', context: 3 });
   });
 });
 
@@ -590,7 +622,7 @@ describe('LogStore: actions and callbacks', () => {
     s.sendCommand('ideagittool.fetch');
     s.copyText('abc');
     s.openUrl('https://example.com');
-    expect(rpcTransport.callsOf('action').map(c => c.params)).toEqual([
+    expect(callsOf('action').map(c => c.params)).toEqual([
       { command: 'change', args: { id: 'diff' } },
       { command: 'command', args: { id: 'ideagittool.fetch', args: undefined } },
       { command: 'copy', args: { text: 'abc' } },
@@ -606,7 +638,7 @@ describe('LogStore: actions and callbacks', () => {
 
     const plain = create();
     plain.openDiff(change('b.ts', { oldPath: 'old.ts' }), 'L', 'R');
-    expect(rpcTransport.paramsOf('openDiff')).toEqual({ root: '/repo', path: 'b.ts', oldPath: 'old.ts', left: 'L', right: 'R' });
+    expect(paramsOf('openDiff')).toEqual({ root: '/repo', path: 'b.ts', oldPath: 'old.ts', left: 'L', right: 'R' });
   });
 
   it('opens the blame in the shell, or through the RPC fallback', () => {
@@ -617,7 +649,7 @@ describe('LogStore: actions and callbacks', () => {
 
     const plain = create();
     plain.openBlame('/repo', 'a.ts', 'HEAD~2');
-    expect(rpcTransport.paramsOf('openBlame')).toEqual({ root: '/repo', path: 'a.ts', revision: 'HEAD~2' });
+    expect(paramsOf('openBlame')).toEqual({ root: '/repo', path: 'a.ts', revision: 'HEAD~2' });
   });
 
   it('opens a new tab through the shell, or as a `newTab` action', () => {
@@ -628,14 +660,14 @@ describe('LogStore: actions and callbacks', () => {
 
     const plain = create();
     plain.newTab(filters({ text: 'x' }));
-    expect(rpcTransport.paramsOf('action')).toEqual({ command: 'newTab', args: { filters: filters({ text: 'x' }) } });
+    expect(paramsOf('action')).toEqual({ command: 'newTab', args: { filters: filters({ text: 'x' }) } });
   });
 
   it('asks the host to refresh', () => {
     const s = create();
     s.refresh();
-    expect(rpcTransport.callsOf('refresh')).toHaveLength(1);
-    expect(rpcTransport.last('refresh')?.scope).toBe('log:t1');
+    expect(callsOf('refresh')).toHaveLength(1);
+    expect(last('refresh')?.scope).toBe('t1');
     expect(s.loading).toBe(true);
   });
 

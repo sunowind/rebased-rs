@@ -5,7 +5,7 @@
 
 import { Icon } from '../lib/icons';
 import { t } from '../lib/l10n';
-import type { RecentRepo } from '../types/generated';
+import type { RecentRepo } from '../types/bindings';
 
 export interface WelcomeViewProps {
   recent: RecentRepo[];

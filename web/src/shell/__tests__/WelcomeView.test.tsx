@@ -3,7 +3,7 @@
 
 import { cleanup, fireEvent, render, screen } from '@testing-library/preact';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { RecentRepo } from '../../types/generated';
+import type { RecentRepo } from '../../types/bindings';
 import { WelcomeView } from '../WelcomeView';
 
 const recent = (patch: Partial<RecentRepo> = {}): RecentRepo => ({ root: '/repo/rebased', name: 'rebased', ...patch } as RecentRepo);

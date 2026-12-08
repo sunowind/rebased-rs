@@ -15,7 +15,6 @@ use tauri::{AppHandle, Manager};
 
 use crate::dialog_host::{show_dialog, DialogMethods, DialogStep};
 use crate::errors::{bool_field, invalid, str_field, to_json, unknown_method};
-use crate::events;
 use crate::handlers::app::{typed_params, typed_result};
 use crate::handlers::dialog;
 use crate::handlers::log;
@@ -103,8 +102,6 @@ pub async fn build_state(state: &AppState) -> Result<rebased_types::BranchesStat
 
 async fn emit_state(app: &AppHandle, state: &AppState) -> Result<(), RpcError> {
     let snapshot = build_state(state).await?;
-    let value = to_json(&snapshot)?;
-    events::emit_event(app, "branches", "state", value);
     let _ = tauri_specta::Event::emit(&BranchesStateEvent { state: snapshot }, app);
     Ok(())
 }
@@ -180,7 +177,6 @@ pub(crate) fn full_ref_name_of(name: &str, kind: BranchRefKind) -> String {
 // ---------------------------------------------------------------- actions
 
 async fn fetch(app: &AppHandle, state: &AppState) -> Result<Value, RpcError> {
-    events::emit_event(app, "branches", "fetching", json!({ "fetching": true }));
     let _ = tauri_specta::Event::emit(&BranchesFetchingEvent { fetching: true }, app);
     let mut failures: Vec<String> = Vec::new();
     for repo in state.repos.repositories() {
@@ -204,7 +200,6 @@ async fn fetch(app: &AppHandle, state: &AppState) -> Result<Value, RpcError> {
             Err(e) => failures.push(format!("{}: {e}", repo.name())),
         }
     }
-    events::emit_event(app, "branches", "fetching", json!({ "fetching": false }));
     let _ = tauri_specta::Event::emit(&BranchesFetchingEvent { fetching: false }, app);
     let _ = emit_state(app, state).await;
     Ok(json!({ "failures": failures }))

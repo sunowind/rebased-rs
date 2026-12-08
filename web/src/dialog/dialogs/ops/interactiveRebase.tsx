@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import type { Change } from '../../../types/generated';
+import type { Change } from '../../../types/bindings';
 import { buildDirectoryTree, Button, Split, Tree, TreeNode, walkTree } from '../../../lib/components';
 import { fileIconName, Icon } from '../../../lib/icons';
 import { shortcutKey, formatHint } from '../../../lib/keys';
 import { t } from '../../../lib/l10n';
 import { anchorAt, anchorBelow, showMenu, showPopup } from '../../../lib/menu';
-import { DialogFrame, useDialogRpc, useEscClaim } from '../../frame';
+import { DialogFrame, useEscClaim } from '../../frame';
+import { commands } from '../../../lib/rpc';
 import { registerDialog } from '../../registry';
-import type { ScopedRpc } from '../../../lib/rpc';
 import { formatDate } from './widgets';
 
 type Action = 'pick' | 'edit' | 'reword' | 'squash' | 'fixup' | 'drop';
@@ -60,8 +60,7 @@ function prettySquash(messages: string[]) {
  * commit on the right. Loads the commit changes through the dialog's scoped RPC (`commitChanges`,
  * `showDiff`).
  */
-registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit, cancel, dialogRpc }) => {
-  const rpc = useDialogRpc(dialogRpc);
+registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit, cancel, dialogId }) => {
   const byHash = useMemo(() => new Map(props.commits.map(c => [c.hash, c])), [props.commits]);
   const initial = (): Entry[] => props.commits.map(c => ({ hash: c.hash, subject: c.subject, action: 'pick' as Action }));
   // Todo order (oldest first); the table shows it reversed, newest on top like the log.
@@ -437,7 +436,7 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
               </div>
             )}
           </div>
-          <CommitDetails root={props.root} rpc={rpc} entry={leadEntry} commit={lead ? byHash.get(lead) : undefined} />
+          <CommitDetails root={props.root} dialogId={dialogId} entry={leadEntry} commit={lead ? byHash.get(lead) : undefined} />
         </Split>
       </div>
     </DialogFrame>
@@ -456,25 +455,27 @@ function groupMembers(entries: Entry[], root: number) {
   return out;
 }
 
-function CommitDetails({ root, rpc, entry, commit }: { root: string; rpc: ScopedRpc; entry?: Entry; commit?: RebaseCommit }) {
+function CommitDetails({ root, dialogId, entry, commit }: { root: string; dialogId: string; entry?: Entry; commit?: RebaseCommit }) {
   const [changes, setChanges] = useState<Change[]>([]);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [sel, setSel] = useState<Set<string>>(new Set());
   useEffect(() => {
     if (!commit) return;
     let stale = false;
-    rpc.call<Change[]>('commitChanges', { root, hashes: [commit.hash] }).then(c => {
-      if (stale) return;
-      setChanges(c);
-      const nodes = tree(c);
-      const exp = new Set<string>();
-      walkTree(nodes, n => n.children && exp.add(n.key));
-      setExpanded(exp);
-    });
+    commands.dialogRebaseCommitChanges(dialogId, { root, hashes: [commit.hash] })
+      .then(v => v as unknown as Change[])
+      .then(c => {
+        if (stale) return;
+        setChanges(c);
+        const nodes = tree(c);
+        const exp = new Set<string>();
+        walkTree(nodes, n => n.children && exp.add(n.key));
+        setExpanded(exp);
+      });
     return () => {
       stale = true;
     };
-  }, [commit?.hash, root, rpc]);
+  }, [commit?.hash, root, dialogId]);
   const nodes = useMemo(() => tree(changes), [changes]);
   if (!commit) return <div class="empty-text">{t('Select commit to view changes')}</div>;
   const message = entry?.message ?? commit.body ?? commit.subject;
@@ -489,7 +490,7 @@ function CommitDetails({ root, rpc, entry, commit }: { root: string; rpc: Scoped
           onSelectionChange={setSel}
           onOpen={n => {
             const c = n.data as Change | undefined;
-            if (c) void rpc.call('showDiff', { change: c, hash: commit.hash });
+            if (c) void commands.dialogRebaseShowDiff(dialogId, { change: c, hash: commit.hash });
           }}
           emptyText={t('No changes')}
         />

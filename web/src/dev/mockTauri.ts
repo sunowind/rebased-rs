@@ -68,7 +68,7 @@ import type {
   ThemeData,
   TitlePart,
   WorktreeInfo,
-} from '../types/generated';
+} from '../types/bindings';
 
 // ---------------------------------------------------------------- public sandbox entry points
 
@@ -193,7 +193,7 @@ const FILE_POOL: string[] = [
   'web/src/commit/commitPanel.tsx',
   'web/src/lib/base.css',
   'web/src/lib/components.tsx',
-  'web/src/types/generated.ts',
+  'web/src/types/bindings.ts',
   'src-tauri/src/windows.rs',
   'crates/rebased-core/src/lib.rs',
   'crates/rebased-merge/src/model.rs',
@@ -517,8 +517,8 @@ type DiffOp = { t: DiffLine['t']; s: string };
 const TS_DIFF_OPS: DiffOp[] = [
   { t: ' ', s: '// Per-tab store of a Git log tab (docs/CONTRACTS.md §2.3 / §7).' },
   { t: ' ', s: "import { createContext } from 'preact';" },
-  { t: ' ', s: "import { createScopedRpc, type ScopedRpc } from '../lib/rpc';" },
-  { t: ' ', s: "import type { DetailsResult, RowData, RowsResult } from '../types/generated';" },
+  { t: ' ', s: "import { commands } from '../lib/rpc';" },
+  { t: ' ', s: "import type { DetailsResult, RowData, RowsResult } from '../types/bindings';" },
   { t: ' ', s: '' },
   { t: '-', s: 'const CHUNK = 200;' },
   { t: '+', s: 'const CHUNK = 200;' },
@@ -527,14 +527,14 @@ const TS_DIFF_OPS: DiffOp[] = [
   { t: ' ', s: '' },
   { t: ' ', s: '/** State of one log tab; components subscribe to the slices they render. */' },
   { t: ' ', s: 'export class LogStore {' },
-  { t: ' ', s: '  readonly rpc: ScopedRpc;' },
+  { t: ' ', s: '  readonly tabId: string;' },
   { t: ' ', s: '  total = 0;' },
   { t: ' ', s: '  done = false;' },
   { t: ' ', s: '  loading = true;' },
   { t: ' ', s: '  rows = new Map<number, RowData>();' },
   { t: ' ', s: '' },
   { t: ' ', s: '  constructor(tabId: string) {' },
-  { t: ' ', s: '    this.rpc = createScopedRpc(`log:${tabId}`);' },
+  { t: ' ', s: '    this.tabId = tabId;' },
   { t: ' ', s: '  }' },
   { t: ' ', s: '' },
   { t: ' ', s: '  async ensureRows(start: number, end: number) {' },
@@ -551,8 +551,8 @@ const TS_DIFF_OPS: DiffOp[] = [
   { t: ' ', s: '  }' },
   { t: ' ', s: '' },
   { t: ' ', s: '  private fetchChunk(chunk: number, gen: number) {' },
-  { t: ' ', s: '    return this.rpc' },
-  { t: ' ', s: "      .call<RowsResult>('rows', { start: chunk * CHUNK, count: CHUNK })" },
+  { t: ' ', s: '    return commands' },
+  { t: ' ', s: "      .logTabCall(this.tabId, { method: 'rows', params: { start: chunk * CHUNK, count: CHUNK } })" },
   { t: ' ', s: '      .then(res => {' },
   { t: ' ', s: '        if (gen !== this.generation) return;' },
   { t: '-', s: '        this.total = res.total;' },
@@ -565,7 +565,7 @@ const TS_DIFF_OPS: DiffOp[] = [
   { t: ' ', s: '' },
   { t: ' ', s: '  async loadDetails() {' },
   { t: ' ', s: '    const hashes = [...this.selection];' },
-  { t: ' ', s: "    const d = await this.rpc.call<DetailsResult>('details', { hashes });" },
+  { t: ' ', s: "    const d = await commands.logTabCall(this.tabId, { method: 'details', params: { hashes } }) as DetailsResult;" },
   { t: ' ', s: '    this.details = d;' },
   { t: ' ', s: "    this.emit(['details']);" },
   { t: ' ', s: '  }' },
@@ -660,7 +660,7 @@ function buildFileDiff(path: string, context: number): FileDiffResult {
 
 const BLAME_LINES: string[] = [
   "import { useEffect, useState } from 'preact/hooks';",
-  "import { call } from '../lib/rpc';",
+  "import { commands } from '../lib/rpc';",
   '',
   'export interface RepoState {',
   '  root: string;',
@@ -671,7 +671,7 @@ const BLAME_LINES: string[] = [
   'export function useRepoRoot(): string {',
   "  const [root, setRoot] = useState('');",
   '  useEffect(() => {',
-  "    void call<string>('repoRoot').then(setRoot);",
+  "    void commands.appGetState().then(s => setRoot(s.activeRepo?.root ?? ''));",
   '  }, []);',
   '  return root;',
   '}',
@@ -679,7 +679,7 @@ const BLAME_LINES: string[] = [
   'export function useBranch(): string {',
   "  const [branch, setBranch] = useState('');",
   '  useEffect(() => {',
-  "    void call<string>('branch').then(setBranch);",
+  "    void commands.appGetState().then(s => setBranch(s.activeRepo?.activeBranch ?? ''));",
   '  }, []);',
   '  return branch;',
   '}',
@@ -689,7 +689,7 @@ const BLAME_LINES: string[] = [
 
 const MERGE_BASE: string[] = [
   "import { useEffect, useState } from 'preact/hooks';",
-  "import { call } from '../lib/rpc';",
+  "import { commands } from '../lib/rpc';",
   '',
   'export interface RepoState {',
   '  root: string;',
@@ -700,7 +700,7 @@ const MERGE_BASE: string[] = [
   'export function useRepoRoot(): string {',
   "  const [root, setRoot] = useState('');",
   '  useEffect(() => {',
-  "    void call<string>('repoRoot').then(setRoot);",
+  "    void commands.appGetState().then(s => setRoot(s.activeRepo?.root ?? ''));",
   '  }, []);',
   '  return root;',
   '}',
@@ -708,7 +708,7 @@ const MERGE_BASE: string[] = [
   'export function useBranch(): string {',
   "  const [branch, setBranch] = useState('');",
   '  useEffect(() => {',
-  "    void call<string>('branch').then(setBranch);",
+  "    void commands.appGetState().then(s => setBranch(s.activeRepo?.activeBranch ?? ''));",
   '  }, []);',
   '  return branch;',
   '}',
@@ -716,7 +716,7 @@ const MERGE_BASE: string[] = [
 
 const MERGE_LEFT: string[] = [
   "import { useEffect, useState } from 'preact/hooks';",
-  "import { call } from '../lib/rpc';",
+  "import { commands } from '../lib/rpc';",
   '',
   'export interface RepoState {',
   '  root: string;',
@@ -730,7 +730,7 @@ const MERGE_LEFT: string[] = [
   'export function useRepoRoot(): string {',
   "  const [root, setRoot] = useState('');",
   '  useEffect(() => {',
-  "    void call<string>('repoRoot').then(setRoot).catch(() => undefined);",
+  "    void commands.appGetState().then(s => setRoot(s.activeRepo?.root ?? '')).catch(() => undefined);",
   '  }, []);',
   '  return root.trim();',
   '}',
@@ -738,7 +738,7 @@ const MERGE_LEFT: string[] = [
   'export function useBranch(): string {',
   "  const [branch, setBranch] = useState('');",
   '  useEffect(() => {',
-  "    void call<string>('branch').then(setBranch);",
+  "    void commands.appGetState().then(s => setBranch(s.activeRepo?.activeBranch ?? ''));",
   '  }, []);',
   '  return branch;',
   '}',
@@ -746,7 +746,7 @@ const MERGE_LEFT: string[] = [
 
 const MERGE_RIGHT: string[] = [
   "import { useEffect, useState } from 'preact/hooks';",
-  "import { call } from '../lib/rpc';",
+  "import { commands } from '../lib/rpc';",
   '',
   'export interface RepoState {',
   '  root: string;',
@@ -757,7 +757,7 @@ const MERGE_RIGHT: string[] = [
   'export function useRepoRoot(): string {',
   "  const [root, setRoot] = useState('');",
   '  useEffect(() => {',
-  "    void call<string>('repoRoot').then(setRoot).catch(() => undefined);",
+  "    void commands.appGetState().then(s => setRoot(s.activeRepo?.root ?? '')).catch(() => undefined);",
   '  }, []);',
   "  return root || 'unknown';",
   '}',
@@ -765,7 +765,7 @@ const MERGE_RIGHT: string[] = [
   'export function useBranch(): string {',
   "  const [branch, setBranch] = useState('');",
   '  useEffect(() => {',
-  "    void call<string>('branch').then(setBranch);",
+  "    void commands.appGetState().then(s => setBranch(s.activeRepo?.activeBranch ?? ''));",
   '  }, []);',
   '  return branch;',
   '}',
@@ -773,7 +773,7 @@ const MERGE_RIGHT: string[] = [
   'export function useRepos(): string[] {',
   '  const [repos, setRepos] = useState<string[]>([]);',
   '  useEffect(() => {',
-  "    void call<string[]>('repos').then(setRepos);",
+  "    void commands.appGetState().then(s => setRepos(s.repos.map(r => r.root)));",
   '  }, []);',
   '  return repos;',
   '}',
@@ -814,7 +814,7 @@ const MOCK_REPO_PATHS: string[] = [
   'web/src/lib/quickOpen.ts',
   'web/src/shell/App.tsx',
   'web/src/shell/QuickOpenModal.tsx',
-  'web/src/types/generated.ts',
+  'web/src/types/bindings.ts',
 ];
 
 /** Sandbox document of the rich media preview: headings, tasks, a table, a fence and a diagram. */
@@ -948,7 +948,7 @@ function mockMimeFromPath(path: string): string | null {
   }
 }
 
-/** A realistic `__TAURI_INTERNALS__`: `invoke('rpc', ...)` + the event plugin + window metadata. */
+/** A realistic `__TAURI_INTERNALS__`: typed `bindings.ts` commands + kebab-case event channels + window metadata. */
 class MockHost {
   private readonly world: World;
   private readonly options: MockOptions;
@@ -1018,10 +1018,7 @@ class MockHost {
   }
 
   private async invoke(cmd: string, args?: unknown): Promise<unknown> {
-    if (cmd === 'rpc') {
-      const request = (args ?? {}) as { scope?: unknown; method?: unknown; params?: unknown };
-      return this.rpc(str(request.scope) ?? 'app', str(request.method) ?? '', (request.params ?? {}) as Params);
-    }
+    const a = (args ?? {}) as Params;
     if (cmd === 'plugin:event|listen') {
       const event = str((args as Params | undefined)?.event) ?? '';
       const handler = num((args as Params | undefined)?.handler) ?? 0;
@@ -1037,31 +1034,91 @@ class MockHost {
     }
     if (cmd === 'plugin:event|emit' || cmd === 'plugin:event|emit_to') return null;
     if (cmd === 'plugin:clipboard-manager|read_text') return '';
-    // Window / dialog / opener / clipboard plugins: the sandbox has no host, every call is a no-op.
-    return null;
+    // Every typed `#[tauri::command]` generated in web/src/types/bindings.ts. The arguments arrive
+    // under the exact generated keys (`params`, `tabId`, `dialogId`, `winId`, `payload`, ...), and a
+    // `Result<T, RpcError>` failure rejects with the same `{ code, message, cancelled? }` object the
+    // legacy dispatcher threw (lib/rpc.ts `toRpcError` normalizes it).
+    return this.typedCommand(cmd, a);
   }
 
-  private emit(scope: string, name: string, data: unknown) {
-    for (const id of [...(this.listeners.get('rpc:evt') ?? [])]) {
-      this.callbacks.get(id)?.({ event: 'rpc:evt', id, payload: { scope, name, data } });
+  /**
+   * Maps a typed snake_case command back onto the frozen legacy method table so the sandbox keeps
+   * answering the same fixture data. Dialog instances are not simulated in `?mock=1`, so every
+   * `dialog_*` command is a no-op (the dialogs render from their own props).
+   */
+  private typedCommand(cmd: string, a: Params): unknown {
+    // Generated bindings wrap single-struct args as `{ params }`; accept a flat params object too
+    // (the UI scenarios call the raw invoke directly), so both shapes resolve to the same fixture.
+    const p = (a.params ?? a) as Params;
+    const tabId = str(a.tabId) ?? '';
+    const camel = (rest: string) => rest.replace(/_([a-z])/g, (_m, c: string) => c.toUpperCase());
+    // Generic bridge of the per-tab method router: `log_tab_call(tabId, { method, params })`.
+    if (cmd === 'log_tab_call') {
+      const call = (a.params ?? {}) as { method?: unknown; params?: unknown };
+      return this.logTab(tabId, str(call.method) ?? '', (call.params ?? {}) as Params);
     }
-  }
-
-  // ------------------------------------------------------------ rpc dispatch
-
-  private rpc(scope: string, method: string, params: Params): unknown {
-    if (scope === 'app') return this.app(method, params);
-    if (scope === 'log') return this.logBase(method, params);
-    if (scope.startsWith('log:')) return this.logTab(scope.slice(4), method, params);
-    if (scope === 'commit') return this.commit(method, params);
-    if (scope === 'branches') return this.branches(method, params);
-    if (scope === 'ops') return this.ops(method, params);
-    if (scope === 'diff' || scope === 'blame') return this.diff(method, params);
-    if (scope === 'repo') return this.repo(method, params);
-    if (scope.startsWith('merge:')) return this.merge(method, params);
-    // Dialog instances and unknown scopes: the sandbox answers "nothing to do".
+    if (cmd.startsWith('dialog_')) return null;
+    if (cmd.startsWith('app_')) return this.app(camel(cmd.slice(4)), p);
+    if (cmd.startsWith('repo_')) return this.repo(camel(cmd.slice(5)), p);
+    if (cmd.startsWith('diff_')) return this.diff(camel(cmd.slice(5)), p);
+    if (cmd.startsWith('blame_')) return this.diff(camel(cmd.slice(6)), p);
+    if (cmd.startsWith('branches_')) {
+      if (cmd === 'branches_ready') this.emit('branches', 'state', this.branchesState());
+      if (cmd === 'branches_fetch') this.emit('branches', 'fetching', false);
+      return this.branches(camel(cmd.slice(9)), p);
+    }
+    if (cmd.startsWith('ops_')) return this.ops(camel(cmd.slice(4)), p);
+    if (cmd.startsWith('commit_')) {
+      if (cmd === 'commit_ready') this.emit('commit', 'state', this.commitState());
+      return this.commit(camel(cmd.slice(7)), p);
+    }
+    if (cmd === 'log_open_tab' || cmd === 'log_close_tab') return this.logBase(camel(cmd.slice(4)), p);
+    if (cmd.startsWith('log_')) return this.logTab(tabId, camel(cmd.slice(4)), p);
+    if (cmd.startsWith('merge_')) return this.merge(camel(cmd.slice(6)), p);
     return null;
   }
+
+  /** Emits the typed `tauri_specta::Event` channel payloads. */
+  private emit(scope: string, name: string, data: unknown) {
+    const typed = (channel: string, payload: unknown) => {
+      for (const id of [...(this.listeners.get(channel) ?? [])]) {
+        this.callbacks.get(id)?.({ event: channel, id, payload });
+      }
+    };
+    const d = (data ?? {}) as Params;
+    switch (`${scope}\u0000${name}`) {
+      case 'app\u0000repos': typed('app-repos-event', { repos: data }); break;
+      case 'app\u0000activeRepo': typed('app-active-repo-event', { root: data }); break;
+      case 'app\u0000theme': typed('app-theme-event', { theme: data }); break;
+      case 'app\u0000toast': typed('app-toast-event', { toast: data }); break;
+      case 'app\u0000console': typed('app-console-event', { line: data }); break;
+      case 'app\u0000dialog:open': typed('app-dialog-open-event', { dialogId: d.dialogId, kind: d.kind, props: d.props ?? null }); break;
+      case 'app\u0000dialog:close': typed('app-dialog-close-event', { dialogId: d.dialogId }); break;
+      case 'commit\u0000state': typed('commit-state-event', { state: data }); break;
+      case 'branches\u0000state': typed('branches-state-event', { state: data }); break;
+      case 'branches\u0000fetching': typed('branches-fetching-event', { fetching: data }); break;
+      default: break;
+    }
+    if (scope === 'app' && name.startsWith('menu:')) typed('app-menu-event', { name });
+    if (scope === 'app' && name === 'shortcut') typed('app-shortcut-event', d);
+    if (scope.startsWith('log:')) {
+      const tabId = scope.slice(4);
+      switch (name) {
+        case 'refresh': typed('log-refresh-event', { tabId, event: data }); break;
+        case 'settings': typed('log-settings-event', { tabId, settings: data }); break;
+        case 'loading': typed('log-loading-event', { tabId, loading: data }); break;
+        case 'optionsChanged': typed('log-options-changed-event', { tabId, options: d.options, total: d.total, done: d.done, gen: d.gen }); break;
+        case 'filtersReset': typed('log-filters-reset-event', { tabId, filters: d.filters ?? data }); break;
+        case 'signature': typed('log-signature-event', { tabId, signatures: d.signatures ?? data }); break;
+        case 'selectCommit': typed('log-select-commit-event', { tabId, hash: d.hash, index: d.index, total: d.total }); break;
+        default: break;
+      }
+    }
+    if (scope.startsWith('dialog:') && name === 'rows') typed('dialog-rows-event', { dialogId: scope.slice(7), rows: data });
+    if (scope.startsWith('merge:') && name === 'merge:closeRequested') typed('merge-close-requested-event', { sessionId: scope.slice(6) });
+  }
+
+  // ------------------------------------------------------------ domain handlers
 
   private app(method: string, params: Params): unknown {
     const { repo, refs } = this.world;
@@ -1082,9 +1139,11 @@ class MockHost {
       case 'kvSet':
         this.uiState.set(str(params.key) ?? '', params.value);
         return null;
-      case 'setActiveRepo':
-        this.emit('app', 'activeRepo', str(params.root) ?? repo.root);
-        return null;
+      case 'setActiveRepo': {
+        const root = str(params.root) ?? repo.root;
+        this.emit('app', 'activeRepo', root);
+        return { root };
+      }
       case 'pickAndOpenRepo':
         return repo;
       case 'openRepo':

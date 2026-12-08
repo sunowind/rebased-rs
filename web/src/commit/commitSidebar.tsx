@@ -5,11 +5,11 @@
 // generator is removed (docs/PLAN.md §1.2), the Branches tab moved out into <BranchesPopupContent />
 // (`branches` scope) and the VS Code `gitCommand` entries became optional shell callbacks.
 
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { ActionButton } from '../lib/components';
 import { t } from '../lib/l10n';
-import { createScopedRpc } from '../lib/rpc';
-import type { Change, CommitViewState } from '../types/generated';
+import { commands, events, fire, listenEvent, persist, persisted } from '../lib/rpc';
+import type { Change, CommitViewState } from '../types/bindings';
 import { CommitTab } from './commitTab';
 import { ShelfTab } from './shelfTab';
 import { StashTab } from './stashTab';
@@ -23,7 +23,7 @@ export interface CommitSidebarProps {
   /** Increments focus the commit message editor (shell "Commit" action). */
   focusMessageToken?: number;
   /** Shows a single file diff in the shell's <DiffViewer />; falls back to the `showDiff` RPC when omitted. */
-  onPreviewDiff?: (change: Change, files?: Change[]) => void;
+  onPreviewDiff?(change: Change, files?: Change[]): void;
   /** Notified when the user picks a commit (amend target); lets the shell select it in the Log. */
   onSelectCommit?: (root: string, hash: string) => void;
   /** Opens the blame view of a file; hides the "Annotate with Git Blame" action when omitted. */
@@ -42,20 +42,19 @@ export interface CommitSidebarProps {
 }
 
 export function CommitSidebar(props: CommitSidebarProps) {
-  const rpc = useMemo(() => createScopedRpc('commit'), []);
   const [state, setState] = useState<CommitViewState | undefined>();
   const [draft, setDraft] = useState<string | undefined>(undefined);
-  const [tab, setTab] = useState<TabId>(() => props.initialTab ?? rpc.persisted<TabId>('tab', 'commit'));
+  const [tab, setTab] = useState<TabId>(() => props.initialTab ?? persisted<TabId>('tab', 'commit', 'commit'));
 
   const show = (id: TabId) => {
     setTab(id);
-    rpc.persist('tab', id);
+    persist('tab', id, 'commit');
   };
 
   useEffect(() => {
-    const off = rpc.on<CommitViewState>('state', setState);
-    rpc
-      .call<{ state: CommitViewState; draft?: string }>('ready')
+    const off = listenEvent(events.commitStateEvent, p => setState(p.state));
+    commands
+      .commitReady()
       .then(r => {
         setState(r.state);
         setDraft(r.draft);
@@ -97,13 +96,13 @@ export function CommitSidebar(props: CommitSidebarProps) {
             {
               label: t('Show Diff Preview'),
               checked: state?.settings.showDiffPreview,
-              action: () => rpc.send('setSettings', { showDiffPreview: !state?.settings.showDiffPreview }),
+              action: () => fire(commands.commitSetSettings({ showDiffPreview: !state?.settings.showDiffPreview })),
             },
             {
               label: t('Show on Double-Click'),
               children: [
-                { label: t('Show Diff on Double-Click'), checked: state?.settings.doubleClick === 'diff', action: () => rpc.send('setSettings', { doubleClick: 'diff' }) },
-                { label: t('Show Source on Double-Click'), checked: state?.settings.doubleClick === 'source', action: () => rpc.send('setSettings', { doubleClick: 'source' }) },
+                { label: t('Show Diff on Double-Click'), checked: state?.settings.doubleClick === 'diff', action: () => fire(commands.commitSetSettings({ doubleClick: 'diff' })) },
+                { label: t('Show Source on Double-Click'), checked: state?.settings.doubleClick === 'source', action: () => fire(commands.commitSetSettings({ doubleClick: 'source' })) },
               ],
             },
             ...(props.onShowConsole || props.onShowLog
@@ -120,7 +119,6 @@ export function CommitSidebar(props: CommitSidebarProps) {
         <>
           <div class="tab-body" style={{ display: current === 'commit' ? 'flex' : 'none' }}>
             <CommitTab
-              rpc={rpc}
               state={state}
               focusMessageToken={props.focusMessageToken}
               draft={draft}
@@ -133,12 +131,12 @@ export function CommitSidebar(props: CommitSidebarProps) {
           </div>
           {current === 'shelf' && (
             <div class="tab-body">
-              <ShelfTab rpc={rpc} state={state} />
+              <ShelfTab state={state} />
             </div>
           )}
           {current === 'stash' && (
             <div class="tab-body">
-              <StashTab rpc={rpc} state={state} onOpenFile={props.onOpenFile} />
+              <StashTab state={state} onOpenFile={props.onOpenFile} />
             </div>
           )}
         </>

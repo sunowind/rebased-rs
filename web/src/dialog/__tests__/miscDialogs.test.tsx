@@ -20,7 +20,7 @@ function open<P>(kind: string, props: P, submit: DialogProps<P>['submit'] = vi.f
   const Dialog = getDialog(kind) as FunctionComponent<DialogProps<P>>;
   if (!Dialog) throw new Error(`dialog "${kind}" is not registered`);
   const cancel = vi.fn();
-  render(<Dialog props={props} submit={submit} cancel={cancel} />);
+  render(<Dialog props={props} submit={submit} cancel={cancel} dialogId="d1" />);
   return { submit, cancel };
 }
 

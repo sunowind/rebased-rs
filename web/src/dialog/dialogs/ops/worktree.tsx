@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from 'preact/hooks';
 import { Button, Checkbox } from '../../../lib/components';
 import { Icon } from '../../../lib/icons';
 import { t } from '../../../lib/l10n';
-import { DialogFrame, Row, useDialogRpc } from '../../frame';
+import { DialogFrame, Row } from '../../frame';
+import { commands } from '../../../lib/rpc';
 import { registerDialog } from '../../registry';
 import { ComboField, ComboItem, Hint } from './widgets';
 
@@ -27,8 +28,7 @@ interface Props {
  * New Worktree (GitWorkingTreeDialog): source branch, optional new branch, project name and
  * location. The location picker (`browse`) runs through the dialog's scoped RPC.
  */
-registerDialog<Props>('ops.newWorktree', ({ props, submit, cancel, dialogRpc }) => {
-  const rpc = useDialogRpc(dialogRpc);
+registerDialog<Props>('ops.newWorktree', ({ props, submit, cancel, dialogId }) => {
   const [root, setRoot] = useState(props.root);
   const repo = props.repos.find(r => r.root === root) ?? props.repos[0];
   const [ref, setRef] = useState(props.ref);
@@ -128,7 +128,7 @@ registerDialog<Props>('ops.newWorktree', ({ props, submit, cancel, dialogRpc }) 
           class="action-button"
           data-tip={t('Worktree Location')}
           onClick={async () => {
-            const p = await rpc.call<string | null>('browse', { current: parent });
+            const p = (await commands.dialogMethod(dialogId, 'browse', { current: parent })) as unknown as string | null;
             if (p) setParent(p);
           }}
         >

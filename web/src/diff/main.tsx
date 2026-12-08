@@ -16,7 +16,7 @@ import { render } from 'preact';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import '../lib/base.css';
 import './diff.css';
-import type { AppState, BlameLine, FileDiffResult } from '../types/generated';
+import type { BlameLine } from '../types/bindings';
 import { applyTheme } from '../lib/theme';
 import { t } from '../lib/l10n';
 import type { HunkNav } from './DiffViewer';
@@ -37,7 +37,7 @@ if (import.meta.env.DEV) {
   if (mock.installMockTauriIfRequested()) mockDefaults = mock.MOCK_DIFF_DEFAULTS;
 }
 
-const { call, inTauriShell, on } = await import('../lib/rpc');
+const { commands, events, listenEvent, inTauriShell } = await import('../lib/rpc');
 const { DiffViewer, HUNK_NAV_EVENT } = await import('./DiffViewer');
 const { BlameView } = await import('./BlameView');
 
@@ -78,7 +78,7 @@ function readParams(): { params?: WindowParams; missing: string[] } {
 /** Diff window: `diff.getDiff` with the context the viewer asks for (3 collapsed / huge expanded). */
 function DiffWindow({ repoRoot, path, oldPath, before, after }: { repoRoot: string; path: string; oldPath?: string; before: string; after: string }) {
   const fetchDiff = useCallback(
-    (context: number) => call<FileDiffResult>('getDiff', { repoRoot, path, before, after, context }, 'diff'),
+    (context: number) => commands.diffGetDiff({ repoRoot, path, before, after, context }),
     [repoRoot, path, before, after],
   );
   // `after` empty = working-tree diff (editable); otherwise a read-only commit snapshot.
@@ -93,11 +93,11 @@ function BlameWindow({ repoRoot, path, revision }: { repoRoot: string; path: str
 
   useEffect(() => {
     let live = true;
-    void call<BlameLine[]>('blameFile', { repoRoot, path, revision }, 'blame')
+    void commands.blameBlameFile({ repoRoot, path, revision })
       .then(r => live && setLines(r))
       .catch(e => live && setError(e instanceof Error ? e.message : String(e)));
     // The code column is optional: an older host without `fileContent` degrades to the hint.
-    void call<string>('fileContent', { repoRoot, path, revision }, 'blame')
+    void commands.blameFileContent({ repoRoot, path, revision })
       .then(c => live && setContent(c))
       .catch(() => live && setContent(null));
     return () => {
@@ -117,10 +117,10 @@ function App() {
   // (boot snapshot + live `theme` events; the rpc dispatcher applies them to <body>).
   useEffect(() => {
     if (!inTauriShell) return;
-    void call<Pick<AppState, 'theme'>>('getState')
+    void commands.appGetState()
       .then(s => applyTheme(s.theme))
       .catch(() => undefined);
-    return on('theme', () => undefined);
+    return listenEvent(events.appThemeEvent, p => applyTheme(p.theme));
   }, []);
 
   useEffect(() => {

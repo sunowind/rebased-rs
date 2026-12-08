@@ -4,7 +4,7 @@
 
 import { Icon } from '../lib/icons';
 import { t } from '../lib/l10n';
-import type { ProgressEvent } from '../types/generated';
+import type { ProgressEvent } from '../types/bindings';
 
 /** Toast level of the shell; the backend's `warn` maps to `warning`, `success` is shell-internal. */
 export type ShellToastLevel = 'info' | 'success' | 'warning' | 'error';
@@ -45,8 +45,8 @@ export function ToastHost({ toasts, progress, onDismiss, onPause, onResume }: To
           <div class="toast-body">
             <div class="toast-title">{p.title}</div>
             {p.message && <div class="toast-message">{p.message}</div>}
-            <div class={`toast-bar ${p.fraction === undefined && !p.done ? 'indeterminate' : ''}`}>
-              {p.fraction !== undefined && <div class="fill" style={{ width: `${Math.round(p.fraction * 100)}%` }} />}
+            <div class={`toast-bar ${p.fraction == null && !p.done ? 'indeterminate' : ''}`}>
+              {p.fraction != null && <div class="fill" style={{ width: `${Math.round(p.fraction * 100)}%` }} />}
             </div>
           </div>
         </div>
