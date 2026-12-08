@@ -25,6 +25,7 @@ export interface RecordedCall {
   scope: string;
   method: string;
   params: Record<string, unknown>;
+  args?: unknown[];
 }
 
 /** Reply of one method: a value, or a function of the params (may throw / reject). */
@@ -137,9 +138,87 @@ export class RpcTransport {
     this.on.mockClear();
   }
 
+  /** Emits a `tauri-specta` typed event payload to listeners registered on `events[eventName]`. */
+  emitEvent(eventName: string, payload?: unknown): void {
+    this.emit('events', eventName, payload);
+  }
+
+  private commandsProxy(): Record<string, (...args: unknown[]) => Promise<unknown>> {
+    return new Proxy(
+      {},
+      {
+        get: (_target, prop) => {
+          if (typeof prop !== 'string') return undefined;
+          return (...args: unknown[]) => {
+            let scope = 'commands';
+            let params: Record<string, unknown> = {};
+            if (args.length === 1) {
+              const a0 = args[0];
+              if (typeof a0 === 'string') {
+                scope = a0;
+              } else if (a0 && typeof a0 === 'object' && !Array.isArray(a0)) {
+                params = a0 as Record<string, unknown>;
+              } else if (a0 !== undefined) {
+                params = { value: a0 };
+              }
+            } else if (args.length >= 2) {
+              scope = String(args[0]);
+              const a1 = args[1];
+              if (a1 && typeof a1 === 'object' && !Array.isArray(a1)) {
+                params = a1 as Record<string, unknown>;
+              } else if (a1 !== undefined) {
+                params = { payload: a1 };
+              }
+            }
+            return this.invoke(scope, prop, params, args);
+          };
+        },
+      },
+    );
+  }
+
+  private eventsProxy(): Record<string, { listen: (cb: (event: { payload: unknown }) => void) => Promise<() => void> }> {
+    return new Proxy(
+      {},
+      {
+        get: (_target, prop) => {
+          if (typeof prop !== 'string') return undefined;
+          return {
+            listen: (cb: (event: { payload: unknown }) => void) => {
+              const unsub = this.subscribe('events', prop, data => cb({ payload: data }));
+              return Promise.resolve(unsub);
+            },
+          };
+        },
+      },
+    );
+  }
+
   /** The mocked `web/src/lib/rpc.ts` module exports. */
   module(): Record<string, unknown> {
+    const commands = this.commandsProxy();
+    const events = this.eventsProxy();
     return {
+      commands,
+      events,
+      listenEvent: <T,>(ev: { listen: (cb: (e: { payload: T }) => void) => Promise<() => void> }, cb: (payload: T) => void) => {
+        let unlisten: (() => void) | undefined;
+        let cancelled = false;
+        void ev.listen(e => {
+          if (!cancelled) cb(e.payload);
+        }).then(fn => {
+          if (cancelled) fn();
+          else unlisten = fn;
+        });
+        return () => {
+          cancelled = true;
+          unlisten?.();
+        };
+      },
+      fire: (p: Promise<unknown>) => {
+        void p.catch(() => undefined);
+      },
+      toRpcError: (e: unknown) => (e instanceof Error ? e : new Error(String(e))),
       call: this.call,
       send: this.send,
       on: this.on,
@@ -148,6 +227,16 @@ export class RpcTransport {
       persist: (key: string, value: unknown, scope = 'app') => this.persist(key, value, scope),
       inTauriShell: true,
       CancelledError: class CancelledError extends Error {},
+      RpcCallError: class RpcCallError extends Error {
+        readonly code: string;
+        readonly cancelled: boolean;
+        constructor(code = 'rpc.error', message = '', cancelled = false) {
+          super(message);
+          this.name = 'RpcCallError';
+          this.code = code;
+          this.cancelled = cancelled;
+        }
+      },
       BrowserPreviewError: class BrowserPreviewError extends Error {},
     };
   }
@@ -164,8 +253,13 @@ export class RpcTransport {
     };
   }
 
-  private invoke(scope: string, method: string, params?: unknown): Promise<unknown> {
-    const call: RecordedCall = { scope, method, params: (params ?? {}) as Record<string, unknown> };
+  private invoke(scope: string, method: string, params?: unknown, args?: unknown[]): Promise<unknown> {
+    const call: RecordedCall = {
+      scope,
+      method,
+      params: (params ?? {}) as Record<string, unknown>,
+      ...(args ? { args } : {}),
+    };
     this.calls.push(call);
     const handler = this.handlers.get(method);
     if (!handler) return Promise.reject(new Error(`rpcMock: unexpected RPC ${scope}/${method}`));

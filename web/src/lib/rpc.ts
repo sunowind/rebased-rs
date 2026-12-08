@@ -10,7 +10,8 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { RpcEvent, RpcError as RpcErrorDto, ThemeClass } from '../types/generated';
+import { commands as rawCommands, events as rawEvents } from '../types/bindings';
+import type { RpcEvent, RpcError as RpcErrorDto, ThemeClass } from '../types/bindings';
 import { applyTheme } from './theme';
 
 declare global {
@@ -32,7 +33,7 @@ export class CancelledError extends Error {
 }
 
 /** A structured RPC failure ({ code, message, cancelled? }, docs/CONTRACTS.md §2.2). */
-class RpcCallError extends Error {
+export class RpcCallError extends Error {
   readonly code: string;
   readonly cancelled: boolean;
   constructor(code: string, message: string, cancelled: boolean) {
@@ -52,7 +53,7 @@ export class BrowserPreviewError extends Error {
 }
 
 /** Normalizes a Tauri invoke rejection into a CancelledError / RpcCallError. */
-function toRpcError(e: unknown): Error {
+export function toRpcError(e: unknown): Error {
   if (e instanceof Error) return e;
   if (typeof e === 'object' && e !== null && 'code' in e && 'message' in e) {
     const err = e as RpcErrorDto;
@@ -60,6 +61,59 @@ function toRpcError(e: unknown): Error {
     return new RpcCallError(String(err.code), String(err.message), false);
   }
   return new RpcCallError('rpc.unknown', String(e), false);
+}
+
+/**
+ * Strongly typed Tauri Specta commands wrapped with `inTauriShell` guards and
+ * `CancelledError` / `RpcCallError` error normalization.
+ */
+export const commands: typeof rawCommands = new Proxy(rawCommands, {
+  get(target, prop) {
+    const fn = Reflect.get(target, prop);
+    if (typeof fn !== 'function') return fn;
+    return async (...args: unknown[]) => {
+      if (!inTauriShell) throw new BrowserPreviewError();
+      try {
+        return await (fn as (...a: unknown[]) => Promise<unknown>)(...args);
+      } catch (e) {
+        throw toRpcError(e);
+      }
+    };
+  },
+}) as typeof rawCommands;
+
+export { rawEvents as events };
+
+export interface ListenableEvent<T> {
+  listen: (cb: (event: { payload: T }) => void) => Promise<() => void>;
+}
+
+/**
+ * Subscribes to a `tauri-specta` typed event with a synchronous cleanup handle
+ * (handles React unmount before async `listen()` resolves and no-ops outside Tauri).
+ */
+export function listenEvent<T>(ev: ListenableEvent<T>, cb: (payload: T) => void): () => void {
+  if (!inTauriShell) return () => undefined;
+  let unlisten: (() => void) | undefined;
+  let cancelled = false;
+  void ev
+    .listen(e => {
+      if (!cancelled) cb(e.payload);
+    })
+    .then(fn => {
+      if (cancelled) fn();
+      else unlisten = fn;
+    })
+    .catch(() => undefined);
+  return () => {
+    cancelled = true;
+    unlisten?.();
+  };
+}
+
+/** Fire-and-forget command invocation: errors surface via backend toast events. */
+export function fire(promise: Promise<unknown>): void {
+  void promise.catch(() => undefined);
 }
 
 /** Calls a host handler of `scope` and waits for its result. Cancelled rejections throw CancelledError. */
