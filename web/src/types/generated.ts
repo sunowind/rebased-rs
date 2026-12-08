@@ -331,9 +331,9 @@ export type LogMode = "log" | "history" | "compare";
  */
 export type RepoHead = { branch?: string, hash?: string, detached: boolean, 
 /**
- * Ongoing operation, empty string when none (`OngoingOperation` name).
+ * Ongoing operation; `None` serializes as `"none"`.
  */
-operation: string, };
+operation: OngoingOperation, };
 
 /**
  * One repository of a multi-root log.
@@ -494,9 +494,9 @@ refs: Array<Ref>,
  */
 webUrl?: string, 
 /**
- * Ongoing operation, empty string when none (`OngoingOperation` name).
+ * Ongoing operation; `None` serializes as `"none"`.
  */
-operation: string, 
+operation: OngoingOperation, 
 /**
  * Selected commits belong to more than one repository.
  */

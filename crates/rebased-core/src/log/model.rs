@@ -758,21 +758,7 @@ pub fn repo_head(repo: &Repository) -> RepoHead {
         branch: info.branch,
         hash: info.head_hash,
         detached: info.detached,
-        operation: operation_name(info.operation),
-    }
-}
-
-/// `OngoingOperation` as the wire's plain name; `""` when none.
-pub fn operation_name(op: rebased_types::OngoingOperation) -> String {
-    use rebased_types::OngoingOperation as Op;
-    match op {
-        Op::None => String::new(),
-        Op::Merge => "merge".into(),
-        Op::Rebase => "rebase".into(),
-        Op::CherryPick => "cherry-pick".into(),
-        Op::Revert => "revert".into(),
-        Op::Bisect => "bisect".into(),
-        Op::Am => "am".into(),
+        operation: info.operation,
     }
 }
 

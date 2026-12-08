@@ -64,7 +64,7 @@ const init = (patch: Partial<LogInit> = {}): LogInit => ({
   tabId: 't1',
   mode: 'log',
   title: 'Log',
-  repos: [{ root: '/repo', name: 'rebased', head: { branch: 'main', detached: false, operation: '' }, color: 1 }],
+  repos: [{ root: '/repo', name: 'rebased', head: { branch: 'main', detached: false, operation: 'none' }, color: 1 }],
   multi: false,
   root: '/repo',
   refs: [
@@ -308,8 +308,8 @@ describe('FilterBar: paths chip', () => {
     const s = create({
       multi: true,
       repos: [
-        { root: '/repo', name: 'rebased', head: { branch: 'main', detached: false, operation: '' }, color: 1 },
-        { root: '/other', name: 'other', head: { branch: 'main', detached: false, operation: '' }, color: 2 },
+        { root: '/repo', name: 'rebased', head: { branch: 'main', detached: false, operation: 'none' }, color: 1 },
+        { root: '/other', name: 'other', head: { branch: 'main', detached: false, operation: 'none' }, color: 2 },
       ],
       filters: filters({ paths: ['/repo/src/log/filterBar.tsx'], roots: ['/other'] }),
     });

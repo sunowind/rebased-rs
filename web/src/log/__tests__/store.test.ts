@@ -37,7 +37,7 @@ const rowsResult = (start: number, list: RowData[], extra: Partial<RowsResult> =
   ...extra,
 });
 
-const baseRepo: LogRepo = { root: '/repo', name: 'rebased', head: { branch: 'main', detached: false, operation: '' }, color: 1 };
+const baseRepo: LogRepo = { root: '/repo', name: 'rebased', head: { branch: 'main', detached: false, operation: 'none' }, color: 1 };
 
 const baseRef: Ref = { fullName: 'refs/heads/main', name: 'main', type: 'local', hash: hash(0), current: true };
 

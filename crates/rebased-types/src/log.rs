@@ -4,7 +4,7 @@
 //!
 //! Mirrors `src/shared/logProtocol.ts` of the reference implementation.
 
-use crate::git::{Change, CommitDetails, GraphRow, Ref};
+use crate::git::{Change, CommitDetails, GraphRow, OngoingOperation, Ref};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use ts_rs::TS;
@@ -178,8 +178,8 @@ pub struct RepoHead {
     #[ts(optional)]
     pub hash: Option<String>,
     pub detached: bool,
-    /// Ongoing operation, empty string when none (`OngoingOperation` name).
-    pub operation: String,
+    /// Ongoing operation; `None` serializes as `"none"`.
+    pub operation: OngoingOperation,
 }
 
 /// One repository of a multi-root log.
@@ -362,8 +362,8 @@ pub struct ContextInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub web_url: Option<String>,
-    /// Ongoing operation, empty string when none (`OngoingOperation` name).
-    pub operation: String,
+    /// Ongoing operation; `None` serializes as `"none"`.
+    pub operation: OngoingOperation,
     /// Selected commits belong to more than one repository.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

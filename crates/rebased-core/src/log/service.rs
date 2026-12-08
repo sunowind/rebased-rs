@@ -45,7 +45,7 @@ use crate::log::details::{
 };
 use crate::log::file_diff::{self, file_diff as compute_file_diff};
 use crate::log::filters::filters_title;
-use crate::log::model::{operation_name, page_rows, repo_head, LogModel};
+use crate::log::model::{page_rows, repo_head, LogModel};
 use crate::log::stream::ConsoleSink;
 use crate::repo::{Repository, RepositoryManager};
 use crate::store::Store;
@@ -536,7 +536,7 @@ impl LogTab {
             is_head: hashes.len() == 1 && info.head_hash.as_deref() == Some(hashes[0].as_str()),
             refs,
             web_url,
-            operation: operation_name(info.operation),
+            operation: info.operation,
             mixed_roots: Some(mixed_roots),
             has_remote_branches: Some(
                 repo.refs()
@@ -1378,7 +1378,7 @@ mod tests {
         assert_eq!(init.repos[0].color, 0);
         assert_eq!(init.repos[0].head.branch.as_deref(), Some("main"));
         assert!(init.repos[0].head.hash.is_some());
-        assert_eq!(init.repos[0].head.operation, "");
+        assert_eq!(init.repos[0].head.operation, rebased_types::OngoingOperation::None);
         assert_eq!(init.me.name, "Test");
         assert_eq!(init.me.email, "test@example.com");
         assert!(init.refs.iter().any(|r| r.full_name == "refs/heads/main"));
@@ -1553,7 +1553,7 @@ mod tests {
         assert_eq!(r["isHead"], true);
         assert_eq!(r["hasMerges"], false);
         assert_eq!(r["pushed"], false);
-        assert_eq!(r["operation"], "");
+        assert_eq!(r["operation"], "none");
         assert_eq!(r["mixedRoots"], false);
         assert_eq!(r["hasRemoteBranches"], false);
         assert!(
@@ -1580,6 +1580,38 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(sigs[&head]["status"], "N");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Regression for the `operation` contract: a clean repository reports
+    /// `OngoingOperation::None`, serialized as `"none"` (the value the log
+    /// menus compare against). The old `operation_name()` used an empty
+    /// string, which disabled every menu item in the normal state.
+    #[tokio::test]
+    async fn context_operation_is_none_for_a_clean_repository() {
+        let (service, dir) = service_with("ctx-operation").await;
+        let init = open(&service, &dir).await;
+        let tab_id = init.tab_id.clone();
+        let head = git(&dir, &["rev-parse", "HEAD"]).trim().to_string();
+
+        // Strongly typed value from the real repository state.
+        let tab = service.tab(&tab_id).unwrap();
+        let context = tab.context(&[head.clone()]).await.unwrap();
+        assert_eq!(context.operation, rebased_types::OngoingOperation::None);
+        assert_eq!(
+            serde_json::to_value(&context).unwrap()["operation"],
+            "none",
+            "the wire value must match menus.ts (`operation === 'none'`)"
+        );
+
+        // The instance RPC path and the LogInit / RepoHead snapshot share it.
+        let value = service
+            .dispatch(&tab_id, "context", json!({ "hashes": [head] }))
+            .await
+            .unwrap();
+        assert_eq!(value["operation"], "none");
+        assert_eq!(init.head.operation, rebased_types::OngoingOperation::None);
+        assert_eq!(serde_json::to_value(&init.head).unwrap()["operation"], "none");
         let _ = fs::remove_dir_all(&dir);
     }
 
