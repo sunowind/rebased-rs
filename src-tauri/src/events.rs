@@ -8,9 +8,9 @@
 //! - instance scopes (`log:<tabId>`, `merge:<sessionId>`) are routed to the
 //!   window owning the instance via [`emit_to_window`].
 //!
-//! The envelope is assembled with `serde_json` on purpose: the ts-rs DTO
-//! crate (`rebased-types`) is not a direct dependency of the shell crate,
-//! and the wire shape here is asserted by the contract, not by the Rust type.
+//! The envelope is assembled with `serde_json` on purpose: the wire shape
+//! here is asserted by the contract, not tied to a Rust DTO type (Stage 2
+//! introduces typed `tauri-specta` events alongside this legacy channel).
 
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter};

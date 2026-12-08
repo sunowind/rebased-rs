@@ -7,12 +7,10 @@
 
 use crate::merge::TitlePart;
 use serde::{Deserialize, Serialize};
-use ts_rs::TS;
 
 /// One git worktree of a repository.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct WorktreeInfo {
     /// Absolute path of the worktree.
     pub path: String,
@@ -24,18 +22,17 @@ pub struct WorktreeInfo {
     pub detached: bool,
     /// Locked worktrees carry an optional reason.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub locked: Option<String>,
     /// Prunable worktrees carry the reason (stale / gone).
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub prunable: Option<String>,
 }
 
 /// A push preview / plan (force push, tags, upstream).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct PushPlan {
     pub root: String,
     pub remote: String,
@@ -51,9 +48,8 @@ pub struct PushPlan {
 }
 
 /// An interactive rebase todo line action.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub enum RebaseTodoAction {
     #[serde(rename = "pick")]
     Pick,
@@ -74,25 +70,23 @@ pub enum RebaseTodoAction {
 }
 
 /// One line of an interactive rebase todo list.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct RebaseTodoItem {
     pub action: RebaseTodoAction,
     /// Commit hash, null for `exec` / `break` lines.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub hash: Option<String>,
     /// Subject / command, null for `break` lines.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub message: Option<String>,
 }
 
 /// Context of one conflicted file, shown in the iterative Conflicts dialog.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct ConflictContext {
     pub root: String,
     /// Repository-relative path (forward slashes).

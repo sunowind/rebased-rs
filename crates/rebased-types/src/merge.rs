@@ -6,12 +6,10 @@
 //! are 0-based (docs/CONTRACTS.md §1.4).
 
 use serde::{Deserialize, Serialize};
-use ts_rs::TS;
 
 /// IntelliJ's "Ignore" diff setting.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub enum IgnorePolicy {
     #[serde(rename = "none")]
     None,
@@ -22,9 +20,8 @@ pub enum IgnorePolicy {
 }
 
 /// MergeConflictType.Type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub enum ChangeKind {
     #[serde(rename = "inserted")]
     Inserted,
@@ -37,9 +34,8 @@ pub enum ChangeKind {
 }
 
 /// One side of a merge (excluding the base).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub enum Side {
     #[serde(rename = "left")]
     Left,
@@ -48,9 +44,8 @@ pub enum Side {
 }
 
 /// Any of the three merge panes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub enum ThreeSide {
     #[serde(rename = "left")]
     Left,
@@ -61,19 +56,15 @@ pub enum ThreeSide {
 }
 
 /// A merge change (TextMergeChange + MergeLineFragment): line ranges [x0, x1) in the three revisions.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct MergeChange {
     pub index: u32,
     /// Base line range [x0, x1).
-    #[ts(type = "[number, number]")]
     pub base: [i32; 2],
     /// Left line range [x0, x1).
-    #[ts(type = "[number, number]")]
     pub left: [i32; 2],
     /// Right line range [x0, x1).
-    #[ts(type = "[number, number]")]
     pub right: [i32; 2],
     pub kind: ChangeKind,
     /// MergeConflictType.isChange(LEFT / RIGHT)
@@ -84,9 +75,8 @@ pub struct MergeChange {
 }
 
 /// Per change state (TextMergeChange.State): result line range and resolved flags.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct ChangeState {
     pub start: i32,
     pub end: i32,
@@ -97,9 +87,8 @@ pub struct ChangeState {
 }
 
 /// A line edit of the result: lines [start, end) replaced by `lines`, applied in order.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct LineEdit {
     pub start: i32,
     pub end: i32,
@@ -108,20 +97,18 @@ pub struct LineEdit {
 
 /// One part of a title made of plain and bold segments,
 /// like IntelliJ's "Changes from <b>master</b>".
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct TitlePart {
     pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub bold: Option<bool>,
 }
 
 /// Word-level inline diff highlighting mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub enum HighlightMode {
     #[serde(rename = "words")]
     Words,
@@ -132,9 +119,8 @@ pub enum HighlightMode {
 }
 
 /// Settings of the three-pane merge window.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct MergeSettings {
     pub highlight: HighlightMode,
     pub ignore: IgnorePolicy,
@@ -146,9 +132,8 @@ pub struct MergeSettings {
 }
 
 /// Titles of the three merge panes, each a list of plain/bold parts.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct MergeTitles {
     pub left: Vec<TitlePart>,
     pub result: Vec<TitlePart>,
@@ -157,9 +142,8 @@ pub struct MergeTitles {
 
 /// Saved progress of a file in the iterative Conflicts dialog
 /// (MergeConflictModel kept by MergeConflictIterativeDataHolder).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct MergeProgress {
     /// Result lines.
     pub lines: Vec<String>,
@@ -168,9 +152,8 @@ pub struct MergeProgress {
 }
 
 /// Initial payload of a merge window session.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct MergeInit {
     /// Repository-relative path of the conflicted file.
     pub path: String,
@@ -190,14 +173,13 @@ pub struct MergeInit {
     pub iterative: bool,
     /// Progress to continue from (iterative mode).
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub progress: Option<MergeProgress>,
 }
 
 /// MergeResult: how the merge window was closed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub enum MergeResult {
     #[serde(rename = "CANCEL")]
     Cancel,
@@ -211,9 +193,8 @@ pub enum MergeResult {
 
 /// Sent by the merge window when it finishes (`merge:<sessionId>` / `flushAndClose`,
 /// docs/CONTRACTS.md §6): the result text and the model state.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct MergeFinish {
     pub result: MergeResult,
     /// Result lines (LF separated; the host restores the line separators of the file).
@@ -223,9 +204,8 @@ pub struct MergeFinish {
 }
 
 /// Compare Contents targets.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub enum CompareMode {
     #[serde(rename = "left-result")]
     LeftResult,
@@ -244,9 +224,8 @@ pub enum CompareMode {
 /// Payload of the `merge:<sessionId>` / `merge:closeRequested` event
 /// (docs/CONTRACTS.md §3): the host wants to close the window; the frontend
 /// answers with `flushAndClose` (MergeFinish).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct MergeCloseRequest {
     pub session_id: String,
 }

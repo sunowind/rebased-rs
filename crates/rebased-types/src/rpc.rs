@@ -9,12 +9,10 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use ts_rs::TS;
 
 /// Deep / light theme identifier of the IDE-like UI shell.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub enum ThemeClass {
     #[serde(rename = "ij-dark")]
     IjDark,
@@ -23,18 +21,16 @@ pub enum ThemeClass {
 }
 
 /// Payload of the `app` / `theme` event and of `AppState.theme`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct ThemeData {
     pub theme_class: ThemeClass,
     pub dark: bool,
 }
 
 /// Kind of a git console line (`app` / `console` event).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub enum ConsoleLineKind {
     #[serde(rename = "cmd")]
     Cmd,
@@ -47,9 +43,8 @@ pub enum ConsoleLineKind {
 }
 
 /// One git console line (see docs/CONTRACTS.md §3).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct ConsoleLineEvent {
     pub kind: ConsoleLineKind,
     pub text: String,
@@ -57,17 +52,15 @@ pub struct ConsoleLineEvent {
     pub repo_root: Option<String>,
     /// Process exit code; present exactly when `kind == "done"`.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub exit_code: Option<i32>,
     /// Unix milliseconds.
-    #[ts(type = "number")]
     pub ts: i64,
 }
 
 /// Severity of a toast (`app` / `toast` event).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub enum ToastLevel {
     #[serde(rename = "info")]
     Info,
@@ -78,45 +71,42 @@ pub enum ToastLevel {
 }
 
 /// A transient toast notification (auto dismiss).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct Toast {
     pub id: String,
     pub level: ToastLevel,
     pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub message: Option<String>,
     /// Auto dismiss delay; omitted = backend default.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub duration_ms: Option<u32>,
 }
 
 /// A background operation progress notification (`app` / `progress` event).
 /// `id` correlates the start / update / done notifications of one operation.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct ProgressEvent {
     pub id: String,
     pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub message: Option<String>,
     /// Completion fraction in `0.0..=1.0`, omitted when indeterminate.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub fraction: Option<f64>,
     /// Terminal notification of the operation.
     pub done: bool,
 }
 
 /// One open repository of the workbench (see docs/CONTRACTS.md §4).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct RepoSummary {
     /// realpath-normalized repository root.
     pub root: String,
@@ -129,21 +119,18 @@ pub struct RepoSummary {
 }
 
 /// A recently opened repository (see docs/CONTRACTS.md §4).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct RecentRepo {
     pub root: String,
     pub name: String,
     /// Unix milliseconds.
-    #[ts(type = "number")]
     pub last_opened_at: i64,
 }
 
 /// Theme preference (follows the system when `auto`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub enum ThemeMode {
     #[serde(rename = "auto")]
     Auto,
@@ -154,9 +141,8 @@ pub enum ThemeMode {
 }
 
 /// External editor used by `app.openInEditor` (Settings ▸ External editor).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub enum ExternalEditor {
     /// Auto-detect: VS Code › Zed › Cursor, else the system `open`.
     #[default]
@@ -174,9 +160,8 @@ pub enum ExternalEditor {
 }
 
 /// External terminal used by `app.openInTerminal` (Settings ▸ External terminal).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub enum ExternalTerminal {
     /// Auto-detect: Herdr › Ghostty › iTerm2 › Terminal.
     #[default]
@@ -196,9 +181,8 @@ pub enum ExternalTerminal {
 }
 
 /// Application settings (see docs/CONTRACTS.md §4; known keys frozen in v1).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct AppSettings {
     /// Manual git executable override; null = auto detect.
     pub git_path: Option<String>,
@@ -234,9 +218,8 @@ impl Default for AppSettings {
 
 /// How the byte payload of a repository file is served to the webview
 /// (`repo.readFile`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub enum RepoFileContentKind {
     Text,
     Binary,
@@ -245,9 +228,8 @@ pub enum RepoFileContentKind {
 
 /// Result of `repo.listFiles`: repository-relative paths of the working tree
 /// (tracked + untracked, ignored files excluded, `.git/` always excluded).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct RepoListFilesResult {
     /// realpath-normalized repository root.
     pub root: String,
@@ -256,9 +238,8 @@ pub struct RepoListFilesResult {
 }
 
 /// Result of `repo.readFile` for one blob (working tree or one revision).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct RepoReadFileResult {
     /// realpath-normalized repository root.
     pub root: String,
@@ -268,10 +249,8 @@ pub struct RepoReadFileResult {
     /// UTF-8 text; present exactly when `kind` is `text`.
     pub content: Option<String>,
     /// Byte size of the blob / file.
-    #[ts(type = "number")]
     pub size: u64,
     /// Unix milliseconds; `None` for revision snapshots.
-    #[ts(type = "number | null")]
     pub mtime_ms: Option<u64>,
     /// Detected MIME type, `None` when unknown.
     pub mime: Option<String>,
@@ -283,9 +262,8 @@ pub struct RepoReadFileResult {
 /// Result of `repo.readFileBytes` for one blob (working tree or one revision):
 /// the raw bytes as standard RFC 4648 base64, for the rich media preview
 /// (images, SVG, Markdown relative-path images, historical media snapshots).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct RepoReadFileBytesResult {
     /// realpath-normalized repository root.
     pub root: String,
@@ -294,7 +272,6 @@ pub struct RepoReadFileBytesResult {
     /// Standard (RFC 4648) base64 payload; `None` when `too_large` is `true`.
     pub base64: Option<String>,
     /// Exact byte size of the file / blob.
-    #[ts(type = "number")]
     pub size: u64,
     /// Detected MIME type from the path extension, `None` when unknown.
     pub mime: Option<String>,
@@ -303,27 +280,23 @@ pub struct RepoReadFileBytesResult {
 }
 
 /// Result of `repo.writeFile` (atomic worktree write).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct RepoWriteFileResult {
     /// realpath-normalized repository root.
     pub root: String,
     /// Repository-relative path, as requested.
     pub path: String,
     /// New byte size on disk.
-    #[ts(type = "number")]
     pub size: u64,
     /// New modification time (Unix milliseconds), for the next optimistic
     /// lock check.
-    #[ts(type = "number")]
     pub mtime_ms: u64,
 }
 
 /// Full application state, result of `app.getState`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct AppState {
     pub repos: Vec<RepoSummary>,
     pub recent_repos: Vec<RecentRepo>,
@@ -333,61 +306,54 @@ pub struct AppState {
 }
 
 /// One RPC command (frontend -> backend, see docs/CONTRACTS.md §2.1).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct RpcRequest {
     /// Namespace name or routed instance (`log:<tabId>`, `merge:<sessionId>`).
     pub scope: String,
     pub method: String,
     /// Method parameters, shape frozen by the method table.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    #[ts(type = "unknown")]
+    #[specta(optional)]
     pub params: Option<Value>,
 }
 
 /// Structured error carried by a failed RPC (docs/CONTRACTS.md §2.2):
 /// the Tauri invoke promise rejects with this JSON object.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct RpcError {
     /// Stable machine code, lowercase dot separated (e.g. `"git.failed"`).
     pub code: String,
     pub message: String,
     /// Present only for cancellations (Esc closed dialog, cancelled progress).
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub cancelled: Option<bool>,
 }
 
 /// RPC result envelope. On the wire a success returns the result directly and
 /// a failure rejects with [`RpcError`]; this type is the internal union used
 /// by the Rust router (docs/CONTRACTS.md §5.1).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct RpcResponse {
     /// The method's JSON result on success.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    #[ts(type = "unknown")]
+    #[specta(optional)]
     pub result: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub error: Option<RpcError>,
 }
 
 /// One backend event (backend -> frontend, `listen('rpc:evt')`, docs/CONTRACTS.md §2.4).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct RpcEvent {
     /// `"app"` (broadcast) or an instance scope (`"log:<tabId>"`, `"merge:<sessionId>"`).
     pub scope: String,
     pub name: String,
     /// Event payload, shape frozen by the event table (docs/CONTRACTS.md §3).
-    #[ts(type = "unknown")]
     pub data: Value,
 }

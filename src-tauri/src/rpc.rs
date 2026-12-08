@@ -24,8 +24,13 @@ use crate::AppState;
 
 /// Structured RPC error — serializes to the frozen wire shape
 /// `{ code, message, cancelled? }` (docs/CONTRACTS.md §2.2).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
+// The command's error type is structurally identical to `rebased_types::RpcError`
+// (the one exported via `.typ`). Inline it so tauri-specta does not see two
+// named `RpcError` types. With `ErrorHandlingMode::Throw` it never appears in
+// the frontend signature anyway.
+#[specta(inline)]
 pub struct RpcError {
     pub code: String,
     pub message: String,
@@ -109,7 +114,11 @@ pub fn resolve_scope(scope: &str) -> Result<Route, RpcError> {
 }
 
 /// Unified RPC entry point (the only `#[tauri::command]`).
+/// Registered with tauri-specta so `commands.rpc` is present in `bindings.ts`;
+/// Tauri-injected `AppHandle` / `State` arguments are filtered from the
+/// frontend signature by tauri's `specta` feature.
 #[tauri::command]
+#[specta::specta]
 pub async fn rpc(
     app: AppHandle,
     state: State<'_, AppState>,

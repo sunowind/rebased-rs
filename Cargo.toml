@@ -14,10 +14,14 @@ edition = "2021"
 license = "Apache-2.0"
 
 [workspace.dependencies]
-# Shared protocol DTOs (serde + ts-rs -> web/src/types/generated.ts)
+# Shared protocol DTOs (serde + specta -> web/src/types/bindings.ts)
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-ts-rs = { version = "10", features = ["serde-compat"] }
+# Strongly-typed contract generation. `=` pins are required while specta/tauri-specta
+# are pre-release; this set resolves to a single specta 2.0.0-rc.28 shared by tauri.
+specta = { version = "=2.0.0-rc.28", features = ["derive", "function", "serde_json"] }
+specta-typescript = "0.0.15"
+tauri-specta = { version = "=2.0.0-rc.29", features = ["derive", "typescript"] }
 thiserror = "2"
 
 # Async runtime & IO

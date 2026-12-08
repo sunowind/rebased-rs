@@ -5,12 +5,10 @@
 
 use crate::git::OngoingOperation;
 use serde::{Deserialize, Serialize};
-use ts_rs::TS;
 
 /// Kind of a ref shown in the Branches popup.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub enum BranchRefKind {
     #[serde(rename = "local")]
     Local,
@@ -21,32 +19,30 @@ pub enum BranchRefKind {
 }
 
 /// One entry of an action list (top actions or a ref submenu).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct ActionItem {
     pub label: String,
     /// Icon path under media/icons, e.g. "vcs/push".
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub icon: Option<String>,
     /// Shortcut text shown on the right, platform specific ("⌘T" / "Ctrl+T").
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub shortcut: Option<String>,
     /// Identifier the host runs: a command id, or a ref action id for submenus.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub action: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub separator: Option<bool>,
 }
 
 /// One ref (branch / remote branch / tag) of the Branches popup.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct BranchRef {
     /// Short name: master, origin/master, v1.0.
     pub name: String,
@@ -54,36 +50,35 @@ pub struct BranchRef {
     #[serde(rename = "type")]
     pub ref_type: BranchRefKind,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub current: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub favorite: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub ahead: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub behind: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub upstream: Option<String>,
     /// For remote branches: the remote name.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub remote: Option<String>,
 }
 
 /// One repository of the Branches tab.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct BranchesRepo {
     pub root: String,
     pub name: String,
     /// Current branch, omitted when HEAD is detached.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub branch: Option<String>,
     pub operation: OngoingOperation,
     /// Recently checked out local branches, newest first (without the current one).
@@ -92,9 +87,8 @@ pub struct BranchesRepo {
 }
 
 /// Settings of the Branches tab.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct BranchesSettings {
     pub group_by_directory: bool,
     pub group_by_repository: bool,
@@ -107,9 +101,8 @@ pub struct BranchesSettings {
 }
 
 /// Full state of the Branches tab.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct BranchesState {
     /// macOS shortcut symbols (⌘⇧⌥) instead of Ctrl+Shift+Alt.
     pub mac: bool,
@@ -126,12 +119,11 @@ pub struct BranchesState {
 
 /// Address of a ref in a request from the tab. `root` is omitted for refs of
 /// the synchronous (common) section.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct RefAddress {
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub root: Option<String>,
     pub name: String,
     #[serde(rename = "type")]

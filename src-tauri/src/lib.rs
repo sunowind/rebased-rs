@@ -134,6 +134,129 @@ impl AppState {
     }
 }
 
+/// Builds the tauri-specta contract that generates `web/src/types/bindings.ts`.
+///
+/// Stage 1 registers the existing unified [`rpc::rpc`] command (its Tauri-injected
+/// `AppHandle` / `State` arguments are filtered from the frontend signature) and
+/// every `rebased-types` DTO via `.typ::<...>()`. Stage 2 adds typed commands /
+/// events and mounts them; Stage 3 switches the frontend over to `bindings.ts`.
+pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
+    use tauri_specta::{collect_commands, Builder, ErrorHandlingMode};
+
+    Builder::<tauri::Wry>::new()
+        .error_handling(ErrorHandlingMode::Throw)
+        // Large integers map to `number` (frozen ts-rs contract), including
+        // serde_json::Value's internal i64/u64 — bindings.ts never emits `bigint`.
+        .dangerously_cast_bigints_to_number()
+        // One `export type X` per DTO (no Serialize/Deserialize phase split).
+        .disable_serde_phases()
+        .commands(collect_commands![rpc::rpc,])
+        .typ::<rebased_types::ActionItem>()
+        .typ::<rebased_types::BranchRef>()
+        .typ::<rebased_types::BranchRefKind>()
+        .typ::<rebased_types::BranchesRepo>()
+        .typ::<rebased_types::BranchesSettings>()
+        .typ::<rebased_types::BranchesState>()
+        .typ::<rebased_types::RefAddress>()
+        .typ::<rebased_types::ChangelistEntry>()
+        .typ::<rebased_types::CommitIdentity>()
+        .typ::<rebased_types::CommitOptionsState>()
+        .typ::<rebased_types::CommitRepoInfo>()
+        .typ::<rebased_types::CommitViewSettings>()
+        .typ::<rebased_types::CommitViewState>()
+        .typ::<rebased_types::DoubleClickAction>()
+        .typ::<rebased_types::ShelfFileInfo>()
+        .typ::<rebased_types::ShelfInfo>()
+        .typ::<rebased_types::StashInfo>()
+        .typ::<rebased_types::Change>()
+        .typ::<rebased_types::ChangeListInfo>()
+        .typ::<rebased_types::ChangeStatus>()
+        .typ::<rebased_types::Commit>()
+        .typ::<rebased_types::CommitDetails>()
+        .typ::<rebased_types::EdgeArrow>()
+        .typ::<rebased_types::GraphEdge>()
+        .typ::<rebased_types::GraphRow>()
+        .typ::<rebased_types::OngoingOperation>()
+        .typ::<rebased_types::Ref>()
+        .typ::<rebased_types::RefType>()
+        .typ::<rebased_types::Remote>()
+        .typ::<rebased_types::RepoInfo>()
+        .typ::<rebased_types::ShelvedChangeList>()
+        .typ::<rebased_types::Stash>()
+        .typ::<rebased_types::BlameLine>()
+        .typ::<rebased_types::ContextInfo>()
+        .typ::<rebased_types::DetailsResult>()
+        .typ::<rebased_types::DiffHunk>()
+        .typ::<rebased_types::DiffLine>()
+        .typ::<rebased_types::DiffLineKind>()
+        .typ::<rebased_types::DiffPreviewLocation>()
+        .typ::<rebased_types::FileDiffResult>()
+        .typ::<rebased_types::LogColumnWidths>()
+        .typ::<rebased_types::LogColumns>()
+        .typ::<rebased_types::LogCompare>()
+        .typ::<rebased_types::LogFilters>()
+        .typ::<rebased_types::LogInit>()
+        .typ::<rebased_types::LogLineRange>()
+        .typ::<rebased_types::LogMe>()
+        .typ::<rebased_types::LogMode>()
+        .typ::<rebased_types::LogOptions>()
+        .typ::<rebased_types::LogRepo>()
+        .typ::<rebased_types::LogSort>()
+        .typ::<rebased_types::LogUiSettings>()
+        .typ::<rebased_types::ParentChanges>()
+        .typ::<rebased_types::RefreshEvent>()
+        .typ::<rebased_types::RepoHead>()
+        .typ::<rebased_types::RevRange>()
+        .typ::<rebased_types::RowData>()
+        .typ::<rebased_types::RowsResult>()
+        .typ::<rebased_types::SignatureInfo>()
+        .typ::<rebased_types::ChangeKind>()
+        .typ::<rebased_types::ChangeState>()
+        .typ::<rebased_types::CompareMode>()
+        .typ::<rebased_types::HighlightMode>()
+        .typ::<rebased_types::IgnorePolicy>()
+        .typ::<rebased_types::LineEdit>()
+        .typ::<rebased_types::MergeChange>()
+        .typ::<rebased_types::MergeCloseRequest>()
+        .typ::<rebased_types::MergeFinish>()
+        .typ::<rebased_types::MergeInit>()
+        .typ::<rebased_types::MergeProgress>()
+        .typ::<rebased_types::MergeResult>()
+        .typ::<rebased_types::MergeSettings>()
+        .typ::<rebased_types::MergeTitles>()
+        .typ::<rebased_types::Side>()
+        .typ::<rebased_types::ThreeSide>()
+        .typ::<rebased_types::TitlePart>()
+        .typ::<rebased_types::ConflictContext>()
+        .typ::<rebased_types::PushPlan>()
+        .typ::<rebased_types::RebaseTodoAction>()
+        .typ::<rebased_types::RebaseTodoItem>()
+        .typ::<rebased_types::WorktreeInfo>()
+        .typ::<rebased_types::AppSettings>()
+        .typ::<rebased_types::AppState>()
+        .typ::<rebased_types::ConsoleLineEvent>()
+        .typ::<rebased_types::ConsoleLineKind>()
+        .typ::<rebased_types::ExternalEditor>()
+        .typ::<rebased_types::ExternalTerminal>()
+        .typ::<rebased_types::ProgressEvent>()
+        .typ::<rebased_types::RecentRepo>()
+        .typ::<rebased_types::RepoFileContentKind>()
+        .typ::<rebased_types::RepoListFilesResult>()
+        .typ::<rebased_types::RepoReadFileBytesResult>()
+        .typ::<rebased_types::RepoReadFileResult>()
+        .typ::<rebased_types::RepoSummary>()
+        .typ::<rebased_types::RepoWriteFileResult>()
+        .typ::<rebased_types::RpcError>()
+        .typ::<rebased_types::RpcEvent>()
+        .typ::<rebased_types::RpcRequest>()
+        .typ::<rebased_types::RpcResponse>()
+        .typ::<rebased_types::ThemeClass>()
+        .typ::<rebased_types::ThemeData>()
+        .typ::<rebased_types::ThemeMode>()
+        .typ::<rebased_types::Toast>()
+        .typ::<rebased_types::ToastLevel>()
+}
+
 pub fn run() {
     run_with_paths(Vec::new());
 }
@@ -675,5 +798,60 @@ mod tests {
         let size = img.size();
         assert_eq!(size.width, 512.0);
         assert_eq!(size.height, 512.0);
+    }
+}
+
+/// Drift gate for the generated TypeScript contract (Stage 1).
+///
+/// Default: rewrites `web/src/types/bindings.ts` (idempotent).
+/// `REBASED_TYPES_CHECK=1`: compares instead of writing (used by
+/// `bash scripts/gen-types.sh --check`).
+#[cfg(test)]
+mod export_bindings {
+    use super::specta_builder;
+    use specta_typescript::Typescript;
+    use std::path::PathBuf;
+
+    fn bindings_path() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../web/src/types/bindings.ts")
+    }
+
+    fn scratch_path() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../target/specta-bindings.ts")
+    }
+
+    #[test]
+    fn export_bindings() {
+        let scratch = scratch_path();
+        if let Some(parent) = scratch.parent() {
+            std::fs::create_dir_all(parent).expect("create target dir");
+        }
+        specta_builder()
+            .export(Typescript::default(), &scratch)
+            .expect("export typescript bindings");
+
+        let generated = std::fs::read_to_string(&scratch).expect("read generated bindings");
+        let _ = std::fs::remove_file(&scratch);
+
+        // Frozen contract (docs/CONTRACTS.md §1.3): bindings.ts never emits bigint.
+        assert!(
+            !generated.contains("bigint"),
+            "bindings.ts must never contain bigint"
+        );
+
+        let path = bindings_path();
+        if std::env::var("REBASED_TYPES_CHECK").is_ok() {
+            let existing = std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+            assert_eq!(
+                existing, generated,
+                "web/src/types/bindings.ts is out of date; run `bash scripts/gen-types.sh`"
+            );
+        } else {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("create bindings dir");
+            }
+            std::fs::write(&path, &generated).expect("write bindings.ts");
+        }
     }
 }

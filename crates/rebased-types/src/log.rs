@@ -7,12 +7,10 @@
 use crate::git::{Change, CommitDetails, GraphRow, OngoingOperation, Ref};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use ts_rs::TS;
 
 /// Line range filter on a single file (0-based, end exclusive).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct LogLineRange {
     pub path: String,
     /// 0-based start line.
@@ -22,41 +20,37 @@ pub struct LogLineRange {
 }
 
 /// Filters of a log tab (docs/CONTRACTS.md §7 `log.setFilters`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct LogFilters {
     pub branches: Vec<String>,
     pub users: Vec<String>,
     /// Unix seconds, omitted = open ended.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    #[ts(type = "number")]
+    #[specta(optional)]
     pub since: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    #[ts(type = "number")]
+    #[specta(optional)]
     pub until: Option<i64>,
     pub paths: Vec<String>,
     pub text: String,
     pub regex: bool,
     pub match_case: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub follow: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub lines: Option<LogLineRange>,
     /// Multi-root log: shown roots (empty = all).
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub roots: Option<Vec<String>>,
 }
 
 /// Sort order of the log.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub enum LogSort {
     #[serde(rename = "topo")]
     Topo,
@@ -65,24 +59,22 @@ pub enum LogSort {
 }
 
 /// Graph / view options of a log tab (docs/CONTRACTS.md §7 `log.setOptions`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct LogOptions {
     pub sort: LogSort,
     pub first_parent: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub no_merges: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub collapse_linear: Option<bool>,
 }
 
 /// Visible log columns.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct LogColumns {
     pub author: bool,
     pub date: bool,
@@ -91,9 +83,8 @@ pub struct LogColumns {
 }
 
 /// Widths (px) of the log columns.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct LogColumnWidths {
     pub author: u32,
     pub date: u32,
@@ -102,9 +93,8 @@ pub struct LogColumnWidths {
 }
 
 /// Where the diff preview pane is docked.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub enum DiffPreviewLocation {
     #[serde(rename = "bottom")]
     Bottom,
@@ -113,9 +103,8 @@ pub enum DiffPreviewLocation {
 }
 
 /// View options shared by all log tabs (IntelliJ VcsLogUiProperties).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct LogUiSettings {
     pub show_branches: bool,
     pub columns: LogColumns,
@@ -154,9 +143,8 @@ pub struct LogUiSettings {
 }
 
 /// Kind of a log tab.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub enum LogMode {
     #[serde(rename = "log")]
     Log,
@@ -167,15 +155,14 @@ pub enum LogMode {
 }
 
 /// HEAD state of one repository.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct RepoHead {
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub branch: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub hash: Option<String>,
     pub detached: bool,
     /// Ongoing operation; `None` serializes as `"none"`.
@@ -183,9 +170,8 @@ pub struct RepoHead {
 }
 
 /// One repository of a multi-root log.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct LogRepo {
     pub root: String,
     pub name: String,
@@ -195,18 +181,16 @@ pub struct LogRepo {
 }
 
 /// `user.name` / `user.email`, for "me" and "My Commits".
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct LogMe {
     pub name: String,
     pub email: String,
 }
 
 /// Compare tab banner (for `LogMode::Compare`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct LogCompare {
     #[serde(rename = "ref")]
     pub ref_name: String,
@@ -214,9 +198,8 @@ pub struct LogCompare {
 }
 
 /// Initial payload of a freshly opened log tab.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct LogInit {
     pub tab_id: String,
     pub mode: LogMode,
@@ -235,18 +218,17 @@ pub struct LogInit {
     pub me: LogMe,
     /// For compare tabs: banner text.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub compare: Option<LogCompare>,
     /// Hash to select after loading.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub select: Option<String>,
 }
 
 /// One table row, short keys to keep messages small.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct RowData {
     /// Commit hash.
     pub h: String,
@@ -259,12 +241,10 @@ pub struct RowData {
     /// Author email.
     pub ae: String,
     /// Author date, Unix seconds.
-    #[ts(type = "number")]
     pub at: i64,
     /// Committer name.
     pub cn: String,
     /// Commit date, Unix seconds.
-    #[ts(type = "number")]
     pub ct: i64,
     /// Decorations: full ref names pointing at this commit.
     pub refs: Vec<String>,
@@ -274,30 +254,28 @@ pub struct RowData {
     pub b: bool,
     /// Index of the repository in `LogInit.repos` (multi-root log).
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub r: Option<u32>,
 }
 
 /// A page of log rows (`log:<tabId>` / `rows`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct RowsResult {
     pub start: u32,
     pub rows: Vec<RowData>,
     pub total: u32,
     pub done: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub error: Option<String>,
     /// Model generation: rows of an older generation must not be mixed with newer ones.
     pub gen: u32,
 }
 
 /// Repo state refresh notification for a log tab.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct RefreshEvent {
     pub refs: Vec<Ref>,
     pub head: RepoHead,
@@ -308,27 +286,24 @@ pub struct RefreshEvent {
 }
 
 /// Left / right revision pair.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct RevRange {
     pub left: String,
     pub right: String,
 }
 
 /// Changes relative to one parent commit ("Show Changes to Parents").
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct ParentChanges {
     pub parent: String,
     pub changes: Vec<Change>,
 }
 
 /// Commit details result (`log.getDetails`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct DetailsResult {
     pub details: Vec<CommitDetails>,
     pub changes: Vec<Change>,
@@ -336,18 +311,17 @@ pub struct DetailsResult {
     pub right: String,
     /// Per-repository revisions when the selected commits belong to several repositories.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub revs: Option<HashMap<String, RevRange>>,
     /// For merge commits shown with "Show Changes to Parents".
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub to_parents: Option<Vec<ParentChanges>>,
 }
 
 /// Context actions state of the selected commits.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct ContextInfo {
     /// All selected commits are reachable from HEAD.
     pub in_head: bool,
@@ -360,39 +334,37 @@ pub struct ContextInfo {
     pub refs: Vec<Ref>,
     /// URL of the commit on GitHub / GitLab / Bitbucket, when the remote is a known host.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub web_url: Option<String>,
     /// Ongoing operation; `None` serializes as `"none"`.
     pub operation: OngoingOperation,
     /// Selected commits belong to more than one repository.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub mixed_roots: Option<bool>,
     /// The repository has remote branches (for Add Commits to Remote Branch).
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub has_remote_branches: Option<bool>,
 }
 
 /// GPG signature status of a commit (%G?): G good, B bad, U unknown validity,
 /// X/Y expired, R revoked, E cannot check, N none.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct SignatureInfo {
     pub status: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub signer: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub key: Option<String>,
 }
 
 /// Line kind of a unified diff line.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub enum DiffLineKind {
     /// Context line.
     #[serde(rename = " ")]
@@ -404,9 +376,8 @@ pub enum DiffLineKind {
 }
 
 /// One line of a unified diff hunk.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct DiffLine {
     /// ' ' context, '-' removed, '+' added.
     pub t: DiffLineKind,
@@ -414,9 +385,8 @@ pub struct DiffLine {
 }
 
 /// One hunk of a unified diff.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct DiffHunk {
     pub old_start: i32,
     pub old_lines: i32,
@@ -426,18 +396,17 @@ pub struct DiffHunk {
 }
 
 /// A file diff, computed on the host (`log.getFileDiff`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct FileDiffResult {
     pub path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub old_path: Option<String>,
     pub binary: bool,
     /// Too large to show in the preview.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[specta(optional)]
     pub too_large: Option<bool>,
     pub hunks: Vec<DiffHunk>,
     /// Line counts of both versions, to show the size of collapsed fragments.
@@ -446,9 +415,8 @@ pub struct FileDiffResult {
 }
 
 /// One line of a blame (`blame.*` method table, docs/CONTRACTS.md §7).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
 pub struct BlameLine {
     /// 0-based line number in the blamed revision.
     pub line: u32,
@@ -456,7 +424,6 @@ pub struct BlameLine {
     pub hash: String,
     pub author: String,
     /// Unix seconds.
-    #[ts(type = "number")]
     pub author_time: i64,
     pub summary: String,
     /// Repository-relative path in the blamed commit (forward slashes).
