@@ -1368,6 +1368,86 @@
   font-size: 11px;
 }
 
+.quick-open-breadcrumbs {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-panel, var(--bg-popup));
+  font-size: 12px;
+}
+
+.quick-open-crumbs {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.quick-open-crumbs::-webkit-scrollbar {
+  display: none;
+}
+
+.quick-open-crumb-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.quick-open-crumb-sep {
+  color: var(--fg-secondary);
+  user-select: none;
+}
+
+.quick-open-crumb,
+.quick-open-up {
+  flex: none;
+  padding: 1px 5px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--fg-secondary);
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.quick-open-crumb:hover,
+.quick-open-up:hover {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+
+.quick-open-crumb.current {
+  color: var(--fg);
+  font-weight: 500;
+}
+
+.quick-open-crumb:focus-visible,
+.quick-open-up:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
+}
+
+.quick-open-up {
+  background: var(--bg-tag);
+  font-variant-numeric: tabular-nums;
+}
+
+.quick-open-chevron {
+  flex: none;
+  opacity: 0.65;
+}
+
 .palette-empty {
   padding: 22px 16px;
   color: var(--fg-secondary);

@@ -11,10 +11,18 @@
 
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { ComponentChildren } from 'preact';
-import { FileIcon } from '../lib/icons';
+import { FileIcon, Icon } from '../lib/icons';
 import { t } from '../lib/l10n';
-import { loadQuickOpenMru, rankQuickOpenFiles } from '../lib/quickOpen';
+import {
+  listQuickOpenDirectory,
+  loadQuickOpenMru,
+  parentQuickOpenDir,
+  rankQuickOpenFiles,
+  splitQuickOpenBreadcrumbs,
+} from '../lib/quickOpen';
 import { commands } from '../lib/rpc';
+
+type QuickOpenMode = 'search' | 'directory';
 
 const LISTBOX_ID = 'quick-open-listbox';
 const optionId = (index: number) => `quick-open-option-${index}`;
@@ -62,18 +70,28 @@ export interface QuickOpenModalProps {
 export function QuickOpenModal({ root, onOpenFile, onClose }: QuickOpenModalProps) {
   const [files, setFiles] = useState<string[] | undefined>();
   const [error, setError] = useState<string | undefined>();
+  const [mode, setMode] = useState<QuickOpenMode>('search');
+  const [currentDir, setCurrentDir] = useState('');
   const [value, setValue] = useState('');
   const [active, setActive] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const restoreRef = useRef<HTMLElement | null>(null);
+  /** When stepping back to a parent folder, restore selection onto the folder we came from. */
+  const pendingFocusDirRef = useRef<string | null>(null);
   /** True once a row was opened: the focus then belongs to the new tab, never to the opener. */
   const openedRef = useRef(false);
 
   // Most recently opened files of this repository, newest first (empty-query order and tie boost).
   const mru = useMemo(() => loadQuickOpenMru(root), [root]);
-  const results = useMemo(() => rankQuickOpenFiles(files ?? [], value, mru), [files, value, mru]);
+  const searchResults = useMemo(() => rankQuickOpenFiles(files ?? [], value, mru), [files, value, mru]);
+  const dirResults = useMemo(
+    () => (mode === 'directory' ? listQuickOpenDirectory(files ?? [], currentDir, value) : []),
+    [mode, files, currentDir, value],
+  );
+  const breadcrumbs = useMemo(() => splitQuickOpenBreadcrumbs(currentDir), [currentDir]);
+  const rowCount = mode === 'search' ? searchResults.length : dirResults.length;
 
   // Auto-focus the query field on open and hand the focus back on close (never steal a moved focus).
   useEffect(() => {
@@ -107,16 +125,27 @@ export function QuickOpenModal({ root, onOpenFile, onClose }: QuickOpenModalProp
     };
   }, [root]);
 
-  // A new query starts at the best match; a shorter list never keeps a stale selection.
-  useEffect(() => setActive(0), [value]);
+  // A new query, mode, or directory resets selection (restoring focus onto the exited folder when stepping up).
   useEffect(() => {
-    if (active >= results.length) setActive(results.length ? results.length - 1 : 0);
-  }, [results.length, active]);
+    const focusPath = pendingFocusDirRef.current;
+    if (mode === 'directory' && focusPath) {
+      pendingFocusDirRef.current = null;
+      const idx = dirResults.findIndex(item => item.kind === 'dir' && item.path === focusPath);
+      setActive(idx >= 0 ? idx : 0);
+      return;
+    }
+    setActive(0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only reset selection on query/mode/directory transitions, never on background list updates
+  }, [value, mode, currentDir]);
+
+  useEffect(() => {
+    if (active >= rowCount) setActive(rowCount ? rowCount - 1 : 0);
+  }, [rowCount, active]);
 
   // Keyboard navigation scrolls the active row into view (jsdom / older webviews may not implement it).
   useEffect(() => {
     listRef.current?.querySelector<HTMLElement>(`[data-index="${active}"]`)?.scrollIntoView?.({ block: 'nearest' });
-  }, [active, results.length]);
+  }, [active, rowCount]);
 
   const open = (path: string | undefined) => {
     if (!path) return;
@@ -125,10 +154,55 @@ export function QuickOpenModal({ root, onOpenFile, onClose }: QuickOpenModalProp
     onClose();
   };
 
+  const focusInput = () => {
+    inputRef.current?.focus();
+  };
+
+  const switchMode = (next: QuickOpenMode) => {
+    if (next === mode) {
+      focusInput();
+      return;
+    }
+    pendingFocusDirRef.current = null;
+    setMode(next);
+    setValue('');
+    setActive(0);
+    focusInput();
+  };
+
+  const enterDirectory = (dirPath: string) => {
+    pendingFocusDirRef.current = null;
+    setCurrentDir(dirPath);
+    setValue('');
+    setActive(0);
+    focusInput();
+  };
+
+  const goParentDirectory = () => {
+    if (!currentDir) return;
+    pendingFocusDirRef.current = currentDir;
+    setCurrentDir(parentQuickOpenDir(currentDir));
+    setValue('');
+    focusInput();
+  };
+
+  const onInput = (nextValue: string) => {
+    // Leading `/` in search mode acts like a mode prefix into directory browsing (like `>`/`@`/`#` in CommandPalette).
+    if (mode === 'search' && value === '' && nextValue === '/') {
+      pendingFocusDirRef.current = null;
+      setMode('directory');
+      setCurrentDir('');
+      setValue('');
+      setActive(0);
+      return;
+    }
+    setValue(nextValue);
+  };
+
   const onKeyDown = (e: KeyboardEvent) => {
     // Do not intercept keys while an IME composition (e.g. Chinese/Japanese input) is active.
     if (e.isComposing || e.keyCode === 229) return;
-    const count = results.length;
+    const count = rowCount;
     const step = (dir: 1 | -1) => {
       if (!count) return;
       setActive(i => (i + dir + count) % count);
@@ -152,6 +226,22 @@ export function QuickOpenModal({ root, onOpenFile, onClose }: QuickOpenModalProp
         e.preventDefault();
         step(-1);
         return;
+      case 'ArrowRight':
+        if (mode === 'directory' && value === '') {
+          const item = dirResults[active];
+          if (item?.kind === 'dir') {
+            e.preventDefault();
+            enterDirectory(item.path);
+          }
+        }
+        return;
+      case 'ArrowLeft':
+      case 'Backspace':
+        if (mode === 'directory' && value === '' && currentDir !== '') {
+          e.preventDefault();
+          goParentDirectory();
+        }
+        return;
       case 'Home':
         e.preventDefault();
         setActive(0);
@@ -162,7 +252,13 @@ export function QuickOpenModal({ root, onOpenFile, onClose }: QuickOpenModalProp
         return;
       case 'Enter':
         e.preventDefault();
-        open(results[active]?.path);
+        if (mode === 'search') {
+          open(searchResults[active]?.path);
+        } else {
+          const item = dirResults[active];
+          if (item?.kind === 'dir') enterDirectory(item.path);
+          else open(item?.path);
+        }
         return;
       case 'Escape':
         e.preventDefault();
@@ -174,7 +270,7 @@ export function QuickOpenModal({ root, onOpenFile, onClose }: QuickOpenModalProp
     }
   };
 
-  const activeId = results.length > 0 ? optionId(Math.min(active, results.length - 1)) : undefined;
+  const activeId = rowCount > 0 ? optionId(Math.min(active, rowCount - 1)) : undefined;
 
   let body: ComponentChildren;
   if (error) {
@@ -189,16 +285,16 @@ export function QuickOpenModal({ root, onOpenFile, onClose }: QuickOpenModalProp
         {t('Loading…')}
       </div>
     );
-  } else if (results.length === 0) {
+  } else if (rowCount === 0) {
     body = (
       <div class="palette-empty" role="status">
-        {t('No matching files')}
+        {mode === 'search' ? t('No matching files') : t('No matching items')}
       </div>
     );
-  } else {
+  } else if (mode === 'search') {
     body = (
       <div ref={listRef} id={LISTBOX_ID} class="palette-list" role="listbox" aria-label={t('Files')}>
-        {results.map((entry, index) => {
+        {searchResults.map((entry, index) => {
           const { dir, name } = splitPath(entry.path);
           return (
             <div
@@ -227,7 +323,39 @@ export function QuickOpenModal({ root, onOpenFile, onClose }: QuickOpenModalProp
         })}
       </div>
     );
+  } else {
+    body = (
+      <div ref={listRef} id={LISTBOX_ID} class="palette-list" role="listbox" aria-label={t('Files')}>
+        {dirResults.map((item, index) => (
+          <div
+            key={`${item.kind}:${item.path}`}
+            id={optionId(index)}
+            role="option"
+            aria-selected={index === active}
+            data-index={index}
+            class={`palette-option ${index === active ? 'active' : ''}`}
+            onMouseMove={() => setActive(index)}
+            onClick={() => (item.kind === 'dir' ? enterDirectory(item.path) : open(item.path))}
+          >
+            {item.kind === 'dir' ? <Icon name="nodes/folder" /> : <FileIcon path={item.path} />}
+            <span class="quick-open-text">
+              <span class="quick-open-name">
+                <Highlighted text={item.name} ranges={item.ranges} />
+              </span>
+            </span>
+            {item.kind === 'dir' && (
+              <>
+                {item.fileCount !== undefined && <span class="palette-badge">{item.fileCount}</span>}
+                <Icon name="general/chevronRight" size={12} class="quick-open-chevron" />
+              </>
+            )}
+          </div>
+        ))}
+      </div>
+    );
   }
+
+  const inputPlaceholder = mode === 'search' ? t('Search files by name') : t('Filter current directory…');
 
   return (
     <div
@@ -248,19 +376,67 @@ export function QuickOpenModal({ root, onOpenFile, onClose }: QuickOpenModalProp
             aria-controls={LISTBOX_ID}
             aria-activedescendant={activeId}
             aria-autocomplete="list"
-            aria-label={t('Search files by name')}
-            placeholder={t('Search files by name')}
+            aria-label={inputPlaceholder}
+            placeholder={inputPlaceholder}
             spellcheck={false}
             autocomplete="off"
             value={value}
-            onInput={e => setValue((e.target as HTMLInputElement).value)}
+            onInput={e => onInput((e.target as HTMLInputElement).value)}
             onKeyDown={onKeyDown}
           />
         </div>
+        <div class="palette-modes" role="group" aria-label={t('Browse mode')}>
+          <button type="button" class={`palette-chip ${mode === 'search' ? 'selected' : ''}`} aria-pressed={mode === 'search'} onClick={() => switchMode('search')}>
+            {t('All Files')}
+          </button>
+          <button type="button" class={`palette-chip ${mode === 'directory' ? 'selected' : ''}`} aria-pressed={mode === 'directory'} onClick={() => switchMode('directory')}>
+            <span class="palette-prefix">/</span> {t('By Directory')}
+          </button>
+        </div>
+        {mode === 'directory' && (
+          <div class="quick-open-breadcrumbs" aria-label={t('Directory')}>
+            <div class="quick-open-crumbs">
+              <button
+                type="button"
+                class={`quick-open-crumb ${currentDir === '' ? 'current' : ''}`}
+                aria-label={t('Repository root')}
+                onClick={() => enterDirectory('')}
+              >
+                /
+              </button>
+              {breadcrumbs.map((crumb, index) => (
+                <span key={crumb.path} class="quick-open-crumb-item">
+                  <span class="quick-open-crumb-sep" aria-hidden="true">
+                    /
+                  </span>
+                  <button
+                    type="button"
+                    class={`quick-open-crumb ${index === breadcrumbs.length - 1 ? 'current' : ''}`}
+                    title={crumb.path}
+                    onClick={() => enterDirectory(crumb.path)}
+                  >
+                    {crumb.label}
+                  </button>
+                </span>
+              ))}
+            </div>
+            {currentDir !== '' && (
+              <button type="button" class="quick-open-up" title={t('Parent directory')} aria-label={t('Parent directory')} onClick={goParentDirectory}>
+                ..
+              </button>
+            )}
+          </div>
+        )}
         {body}
         <div class="palette-footer">
-          <span class="palette-hint">{t('Enter to open · Esc to close')}</span>
-          {files && <span class="palette-count">{t('{0} results', results.length)}</span>}
+          <span class="palette-hint">
+            {mode === 'search' ? t('Enter to open · Esc to close') : t('Enter to open · Backspace to go up · Esc to close')}
+          </span>
+          {files && (
+            <span class="palette-count">
+              {mode === 'search' ? t('{0} results', searchResults.length) : t('{0} items', dirResults.length)}
+            </span>
+          )}
         </div>
       </div>
     </div>

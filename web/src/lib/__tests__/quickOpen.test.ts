@@ -2,7 +2,18 @@
 // basename / boundary bonuses, the `<mark>` ranges, the MRU-aware ranking and the MRU store.
 
 import { describe, expect, it } from 'vitest';
-import { fuzzyMatchPath, loadQuickOpenMru, QUICK_OPEN_MRU_LIMIT, quickOpenMruKey, rankQuickOpenFiles, recordQuickOpenMru, type QuickOpenStorage } from '../quickOpen';
+import {
+  fuzzyMatchPath,
+  listQuickOpenDirectory,
+  loadQuickOpenMru,
+  parentQuickOpenDir,
+  QUICK_OPEN_MRU_LIMIT,
+  quickOpenMruKey,
+  rankQuickOpenFiles,
+  recordQuickOpenMru,
+  splitQuickOpenBreadcrumbs,
+  type QuickOpenStorage,
+} from '../quickOpen';
 
 const paths = (entries: { path: string }[]) => entries.map(e => e.path);
 
@@ -164,5 +175,60 @@ describe('Quick Open MRU store', () => {
     };
     expect(loadQuickOpenMru(root, throwing)).toEqual([]);
     expect(recordQuickOpenMru(root, 'a.ts', throwing)).toEqual(['a.ts']);
+  });
+});
+
+describe('listQuickOpenDirectory & path helpers', () => {
+  const treeFiles = [
+    'README.md',
+    'Cargo.toml',
+    'web/src/shell/QuickOpenModal.tsx',
+    'web/src/shell/App.tsx',
+    'web/src/lib/quickOpen.ts',
+    'web/package.json',
+    'docs/ROADMAP.md',
+  ];
+
+  it('lists immediate folders first with file counts, then root files alphabetically', () => {
+    const items = listQuickOpenDirectory(treeFiles, '', '');
+    expect(items.map(i => `${i.kind}:${i.name}:${i.fileCount ?? ''}`)).toEqual([
+      'dir:docs:1',
+      'dir:web:4',
+      'file:Cargo.toml:',
+      'file:README.md:',
+    ]);
+  });
+
+  it('lists immediate children of a nested directory and normalizes slashes', () => {
+    const items = listQuickOpenDirectory(treeFiles, '/web/src/', '');
+    expect(items.map(i => `${i.kind}:${i.path}:${i.fileCount ?? ''}`)).toEqual([
+      'dir:web/src/lib:1',
+      'dir:web/src/shell:2',
+    ]);
+
+    const shellItems = listQuickOpenDirectory(treeFiles, 'web/src/shell', '');
+    expect(shellItems.map(i => `${i.kind}:${i.name}`)).toEqual([
+      'file:App.tsx',
+      'file:QuickOpenModal.tsx',
+    ]);
+  });
+
+  it('filters immediate entries by name and keeps highlight ranges', () => {
+    const items = listQuickOpenDirectory(treeFiles, 'web/src/shell', 'qom');
+    expect(items).toHaveLength(1);
+    expect(items[0].path).toBe('web/src/shell/QuickOpenModal.tsx');
+    expect(items[0].ranges.map(([s, e]) => items[0].name.slice(s, e)).join('')).toBe('QOM');
+  });
+
+  it('computes parent directories and breadcrumbs', () => {
+    expect(parentQuickOpenDir('')).toBe('');
+    expect(parentQuickOpenDir('web')).toBe('');
+    expect(parentQuickOpenDir('web/src/shell')).toBe('web/src');
+    expect(splitQuickOpenBreadcrumbs('')).toEqual([]);
+    expect(splitQuickOpenBreadcrumbs('/web/src/shell/')).toEqual([
+      { label: 'web', path: 'web' },
+      { label: 'src', path: 'web/src' },
+      { label: 'shell', path: 'web/src/shell' },
+    ]);
   });
 });

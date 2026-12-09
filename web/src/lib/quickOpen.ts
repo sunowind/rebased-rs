@@ -131,6 +131,127 @@ export function rankQuickOpenFiles(files: readonly string[], query: string, mruP
   return scored.slice(0, cap).map(s => s.entry);
 }
 
+// ---------------------------------------------------------------- Directory browse
+
+/** One entry (immediate child folder or file) in the Quick Open directory browser. */
+export interface QuickOpenDirectoryItem {
+  kind: 'dir' | 'file';
+  /** Repository-relative path (without leading/trailing slashes). */
+  path: string;
+  /** Basename of the folder or file. */
+  name: string;
+  /** Descendant file count for folders; undefined for files. */
+  fileCount?: number;
+  /** Matched highlight ranges inside `name` when filtering in directory mode. */
+  ranges: [number, number][];
+}
+
+function normalizeDir(dir: string): string {
+  return dir.replace(/^\/+|\/+$/g, '');
+}
+
+function compareNames(a: string, b: string): number {
+  const la = a.toLowerCase();
+  const lb = b.toLowerCase();
+  if (la < lb) return -1;
+  if (la > lb) return 1;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** Returns the parent repository-relative directory, or `''` at the repository root. */
+export function parentQuickOpenDir(dir: string): string {
+  const clean = normalizeDir(dir);
+  const slash = clean.lastIndexOf('/');
+  return slash < 0 ? '' : clean.slice(0, slash);
+}
+
+/** Splits a repository-relative directory into clickable breadcrumb segments. */
+export function splitQuickOpenBreadcrumbs(dir: string): { label: string; path: string }[] {
+  const clean = normalizeDir(dir);
+  if (!clean) return [];
+  const parts = clean.split('/').filter(Boolean);
+  return parts.map((label, index) => ({
+    label,
+    path: parts.slice(0, index + 1).join('/'),
+  }));
+}
+
+/**
+ * Lists immediate child folders and files of `currentDir`.
+ *
+ * - Blank query: folders first (alphabetical), then files (alphabetical), capped at `limit` (500).
+ * - Non-blank query: fuzzy-matches `query` against immediate folder/file names inside `currentDir`,
+ *   ranked by score descending, then folders before files, then name ascending.
+ */
+export function listQuickOpenDirectory(
+  files: readonly string[],
+  currentDir: string,
+  query: string,
+  limit = 500,
+): QuickOpenDirectoryItem[] {
+  const cap = Math.max(0, limit);
+  if (!cap) return [];
+
+  const dir = normalizeDir(currentDir);
+  const prefix = dir ? `${dir}/` : '';
+  const dirCounts = new Map<string, number>();
+  const directFiles = new Map<string, string>();
+
+  for (const path of files) {
+    if (prefix && !path.startsWith(prefix)) continue;
+    const rest = path.slice(prefix.length);
+    if (!rest) continue;
+    const slash = rest.indexOf('/');
+    if (slash >= 0) {
+      const name = rest.slice(0, slash);
+      if (!name) continue;
+      dirCounts.set(name, (dirCounts.get(name) ?? 0) + 1);
+    } else if (!directFiles.has(rest)) {
+      directFiles.set(rest, path);
+    }
+  }
+
+  const dirs: QuickOpenDirectoryItem[] = [...dirCounts.entries()]
+    .sort(([a], [b]) => compareNames(a, b))
+    .map(([name, fileCount]) => ({
+      kind: 'dir',
+      path: `${prefix}${name}`,
+      name,
+      fileCount,
+      ranges: [],
+    }));
+
+  const children: QuickOpenDirectoryItem[] = [...directFiles.entries()]
+    .sort(([a], [b]) => compareNames(a, b))
+    .map(([name, path]) => ({
+      kind: 'file',
+      path,
+      name,
+      ranges: [],
+    }));
+
+  if (!query.trim()) {
+    return [...dirs, ...children].slice(0, cap);
+  }
+
+  const scored: { item: QuickOpenDirectoryItem; score: number }[] = [];
+  for (const item of [...dirs, ...children]) {
+    const m = fuzzyMatchPath(item.name, query);
+    if (!m) continue;
+    scored.push({
+      item: { ...item, ranges: m.ranges },
+      score: m.score,
+    });
+  }
+  scored.sort(
+    (a, b) =>
+      b.score - a.score ||
+      (a.item.kind === b.item.kind ? 0 : a.item.kind === 'dir' ? -1 : 1) ||
+      compareNames(a.item.name, b.item.name),
+  );
+  return scored.slice(0, cap).map(s => s.item);
+}
+
 // ---------------------------------------------------------------- MRU store
 
 /** Files kept in the Quick Open MRU list of one repository. */

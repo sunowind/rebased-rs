@@ -146,4 +146,71 @@ describe('QuickOpenModal', () => {
     await waitFor(() => expect(options()).toHaveLength(FILES.length));
     expect(screen.getByText('Enter to open · Esc to close')).toBeTruthy();
   });
+
+  it('switches to By Directory mode, drills into folders, navigates up, and opens a file', async () => {
+    const { onOpenFile, onClose } = renderModal();
+    await waitFor(() => expect(options()).toHaveLength(FILES.length));
+
+    fireEvent.click(screen.getByRole('button', { name: /By Directory/i }));
+    await waitFor(() => expect(options()).toHaveLength(2));
+    // Folder `web` (3 files) comes before root `README.md`.
+    expect(options()[0].textContent).toContain('web');
+    expect(options()[0].textContent).toContain('3');
+    expect(options()[1].textContent).toContain('README.md');
+    expect(screen.getByText('2 items')).toBeTruthy();
+
+    // Enter drills into `web`, then ArrowRight drills into `web/src`.
+    fireEvent.keyDown(input(), { key: 'Enter' });
+    await waitFor(() => expect(options()[0].textContent).toContain('src'));
+    fireEvent.keyDown(input(), { key: 'ArrowRight' });
+    await waitFor(() => expect(options()).toHaveLength(3));
+    expect(options().map(o => o.textContent)).toEqual(['diff1', 'lib1', 'shell1']);
+
+    // Drill into `shell` and open `QuickOpenModal.tsx`.
+    fireEvent.keyDown(input(), { key: 'ArrowDown' });
+    fireEvent.keyDown(input(), { key: 'ArrowDown' });
+    fireEvent.keyDown(input(), { key: 'Enter' });
+    await waitFor(() => expect(options()).toHaveLength(1));
+    expect(options()[0].textContent).toContain('QuickOpenModal.tsx');
+
+    // Backspace when input is empty returns to `web/src` and keeps focus on `shell`.
+    fireEvent.keyDown(input(), { key: 'Backspace' });
+    await waitFor(() => expect(options()).toHaveLength(3));
+    expect(activePath()).toContain('shell');
+
+    // Filter within the current directory (`web/src`).
+    fireEvent.input(input(), { target: { value: 'li' } });
+    await waitFor(() => expect(options()).toHaveLength(1));
+    expect(options()[0].textContent).toContain('lib');
+    fireEvent.input(input(), { target: { value: '' } });
+    await waitFor(() => expect(options()).toHaveLength(3));
+
+    // Clicking the `..` button steps up to `web` and focuses `src`; breadcrumb `/` jumps to root.
+    fireEvent.click(screen.getByRole('button', { name: 'Parent directory' }));
+    await waitFor(() => expect(options()).toHaveLength(1));
+    expect(activePath()).toContain('src');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Repository root' }));
+    await waitFor(() => expect(options()).toHaveLength(2));
+
+    // Drill into `web` -> `src` -> `lib` via click and open `quickOpen.ts`.
+    fireEvent.click(options()[0]);
+    await waitFor(() => expect(options()[0].textContent).toContain('src'));
+    fireEvent.click(options()[0]);
+    await waitFor(() => expect(options()).toHaveLength(3));
+    fireEvent.click(options()[1]); // `lib`
+    await waitFor(() => expect(options()).toHaveLength(1));
+    fireEvent.click(options()[0]); // `quickOpen.ts`
+    expect(onOpenFile).toHaveBeenCalledWith('/repo', 'web/src/lib/quickOpen.ts');
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it('enters directory mode when typing a leading slash from an empty search query', async () => {
+    renderModal();
+    await waitFor(() => expect(options()).toHaveLength(FILES.length));
+    fireEvent.input(input(), { target: { value: '/' } });
+    await waitFor(() => expect(options()).toHaveLength(2));
+    expect(input().value).toBe('');
+    expect(screen.getByRole('button', { name: /By Directory/i }).getAttribute('aria-pressed')).toBe('true');
+  });
 });
