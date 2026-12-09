@@ -512,8 +512,46 @@ pub struct PullOptions {
     pub rebase: bool,
     /// `--ff-only`.
     pub ff_only: bool,
+    /// `--no-ff`.
+    pub no_ff: bool,
+    /// `--squash`.
+    pub squash: bool,
+    /// `--no-commit`.
+    pub no_commit: bool,
+    /// `--no-verify`.
+    pub no_verify: bool,
     /// `--autostash`.
     pub autostash: bool,
+}
+
+fn pull_args(remote: &str, branch: &str, options: &PullOptions) -> Vec<String> {
+    let mut args: Vec<String> = vec!["pull".into(), "--progress".into(), "--no-edit".into()];
+    if options.rebase {
+        args.push("--rebase".into());
+    } else {
+        args.push("--no-rebase".into());
+        if options.ff_only {
+            args.push("--ff-only".into());
+        }
+        if options.no_ff {
+            args.push("--no-ff".into());
+        }
+        if options.squash {
+            args.push("--squash".into());
+        }
+        if options.no_commit {
+            args.push("--no-commit".into());
+        }
+    }
+    if options.no_verify {
+        args.push("--no-verify".into());
+    }
+    if options.autostash {
+        args.push("--autostash".into());
+    }
+    args.push(remote.to_string());
+    args.push(branch.to_string());
+    args
 }
 
 /// Result of a pull: the conflict-aware outcome plus the "Project updated:
@@ -536,21 +574,7 @@ pub async fn pull(
     options: &PullOptions,
     opts: &RunOptions,
 ) -> Result<PullResult, CoreError> {
-    let mut args: Vec<String> = vec!["pull".into(), "--progress".into(), "--no-edit".into()];
-    if !options.rebase {
-        args.push("--no-rebase".into());
-    }
-    if options.rebase {
-        args.push("--rebase".into());
-    }
-    if options.ff_only {
-        args.push("--ff-only".into());
-    }
-    if options.autostash {
-        args.push("--autostash".into());
-    }
-    args.push(remote.to_string());
-    args.push(branch.to_string());
+    let args = pull_args(remote, branch, options);
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let before = rev_parse(exec, root, "HEAD").await;
     let outcome = run_conflict_aware(exec, root, &arg_refs, opts).await?;
@@ -1277,6 +1301,92 @@ mod tests {
         assert_eq!(
             sh(&exec, dir.path(), &["rev-parse", "--is-inside-work-tree"]).await,
             "true"
+        );
+    }
+
+    #[test]
+    fn pull_args_support_merge_flags_and_exclude_them_with_rebase() {
+        assert_eq!(
+            pull_args(
+                "origin",
+                "main",
+                &PullOptions {
+                    rebase: false,
+                    ff_only: true,
+                    no_ff: true,
+                    squash: true,
+                    no_commit: true,
+                    no_verify: true,
+                    autostash: true,
+                },
+            ),
+            vec![
+                "pull",
+                "--progress",
+                "--no-edit",
+                "--no-rebase",
+                "--ff-only",
+                "--no-ff",
+                "--squash",
+                "--no-commit",
+                "--no-verify",
+                "--autostash",
+                "origin",
+                "main",
+            ]
+        );
+
+        assert_eq!(
+            pull_args(
+                "origin",
+                "main",
+                &PullOptions {
+                    rebase: true,
+                    ff_only: true,
+                    no_ff: true,
+                    squash: true,
+                    no_commit: true,
+                    no_verify: true,
+                    autostash: true,
+                },
+            ),
+            vec![
+                "pull",
+                "--progress",
+                "--no-edit",
+                "--rebase",
+                "--no-verify",
+                "--autostash",
+                "origin",
+                "main",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn pull_no_ff_creates_a_merge_commit_on_fast_forward() {
+        let (_bare, a, b, exec) = remote_setup("pull-noff").await;
+        commit_file(&exec, b.path(), "x", "from b").await;
+        sh(&exec, b.path(), &["push", "-q"]).await;
+
+        let r = pull(
+            &exec,
+            a.path(),
+            "origin",
+            "master",
+            &PullOptions {
+                no_ff: true,
+                no_verify: true,
+                ..Default::default()
+            },
+            &RunOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert!(r.outcome.is_success(), "{}", r.outcome.output());
+        assert_eq!(
+            sh(&exec, a.path(), &["rev-list", "--merges", "--count", "HEAD"]).await,
+            "1"
         );
     }
 }

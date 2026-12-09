@@ -535,6 +535,12 @@ pub struct MergeBranchOptions {
     pub squash: bool,
     /// `--no-ff`.
     pub no_ff: bool,
+    /// `--ff-only`.
+    pub ff_only: bool,
+    /// `--no-verify`.
+    pub no_verify: bool,
+    /// `--allow-unrelated-histories`.
+    pub allow_unrelated_histories: bool,
     /// How local changes blocking the merge are handled.
     pub smart_policy: SmartPolicy,
 }
@@ -546,19 +552,15 @@ impl Default for MergeBranchOptions {
             no_commit: false,
             squash: false,
             no_ff: false,
+            ff_only: false,
+            no_verify: false,
+            allow_unrelated_histories: false,
             smart_policy: SmartPolicy::Smart,
         }
     }
 }
 
-/// Merges `branch` into the current branch (Smart Merge on local changes).
-pub async fn merge_branch(
-    exec: &GitExecutor,
-    root: &Path,
-    branch: &str,
-    options: &MergeBranchOptions,
-    saver: &mut dyn engine::ChangesSaver,
-) -> Result<OperationOutcome, CoreError> {
+fn merge_branch_args(branch: &str, options: &MergeBranchOptions) -> Vec<String> {
     let mut args: Vec<String> = vec!["merge".into()];
     if let Some(message) = &options.message {
         args.push("-m".into());
@@ -575,7 +577,28 @@ pub async fn merge_branch(
     if options.no_ff {
         args.push("--no-ff".into());
     }
+    if options.ff_only {
+        args.push("--ff-only".into());
+    }
+    if options.no_verify {
+        args.push("--no-verify".into());
+    }
+    if options.allow_unrelated_histories {
+        args.push("--allow-unrelated-histories".into());
+    }
     args.push(branch.to_string());
+    args
+}
+
+/// Merges `branch` into the current branch (Smart Merge on local changes).
+pub async fn merge_branch(
+    exec: &GitExecutor,
+    root: &Path,
+    branch: &str,
+    options: &MergeBranchOptions,
+    saver: &mut dyn engine::ChangesSaver,
+) -> Result<OperationOutcome, CoreError> {
+    let args = merge_branch_args(branch, options);
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let run_opts = RunOptions::default();
     with_smart_operation(
@@ -1372,5 +1395,81 @@ mod tests {
             "one\n\n\ntwo\n\nbody"
         );
         assert_eq!(pretty_squash(&["squash! x".into()]), "x");
+    }
+
+    #[test]
+    fn merge_branch_args_include_extended_flags() {
+        let args = merge_branch_args(
+            "feature",
+            &MergeBranchOptions {
+                message: Some("merge feature".into()),
+                no_commit: true,
+                squash: true,
+                no_ff: true,
+                ff_only: true,
+                no_verify: true,
+                allow_unrelated_histories: true,
+                smart_policy: SmartPolicy::Fail,
+            },
+        );
+        assert_eq!(
+            args,
+            vec![
+                "merge",
+                "-m",
+                "merge feature",
+                "--no-commit",
+                "--squash",
+                "--no-ff",
+                "--ff-only",
+                "--no-verify",
+                "--allow-unrelated-histories",
+                "feature",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn merge_branch_supports_ff_only_and_unrelated_histories() {
+        let (dir, exec) = make_repo("merge-flags", &["base"]).await;
+        sh(&exec, dir.path(), &["checkout", "-qb", "side"]).await;
+        commit_file(&exec, dir.path(), "s", "side commit").await;
+        sh(&exec, dir.path(), &["checkout", "-q", "master"]).await;
+
+        let mut saver = StashSaver::new(true);
+        let ff_ok = merge_branch(
+            &exec,
+            dir.path(),
+            "side",
+            &MergeBranchOptions {
+                ff_only: true,
+                ..Default::default()
+            },
+            &mut saver,
+        )
+        .await
+        .unwrap();
+        assert!(ff_ok.is_success(), "{}", ff_ok.output());
+
+        // Diverge with an orphan branch and merge with --allow-unrelated-histories.
+        sh(&exec, dir.path(), &["checkout", "--orphan", "orphan"]).await;
+        sh(&exec, dir.path(), &["rm", "-rf", "."]).await;
+        commit_file(&exec, dir.path(), "o", "orphan commit").await;
+        sh(&exec, dir.path(), &["checkout", "-q", "master"]).await;
+
+        let unrelated_ok = merge_branch(
+            &exec,
+            dir.path(),
+            "orphan",
+            &MergeBranchOptions {
+                allow_unrelated_histories: true,
+                no_verify: true,
+                ..Default::default()
+            },
+            &mut saver,
+        )
+        .await
+        .unwrap();
+        assert!(unrelated_ok.is_success(), "{}", unrelated_ok.output());
     }
 }

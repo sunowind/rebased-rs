@@ -1282,23 +1282,10 @@ pub async fn open_merge_dialog(
                 .ok_or_else(|| invalid("The merge branch should be selected."))?;
             validate_git_arg(&branch, "The merge branch")?;
             let flags = str_list_field(&payload, "options");
-            for unsupported in ["ff-only", "allow-unrelated-histories", "no-verify"] {
-                if flags.iter().any(|flag| flag == unsupported) {
-                    return Err(invalid(format!(
-                        "ops.merge: --{unsupported} is not supported yet"
-                    )));
-                }
-            }
             let message = str_field(&payload, "message")
                 .map(|message| message.trim().to_string())
                 .filter(|message| !message.is_empty());
-            let options = |policy: SmartPolicy| history::MergeBranchOptions {
-                message: message.clone(),
-                no_commit: flags.iter().any(|flag| flag == "no-commit"),
-                squash: flags.iter().any(|flag| flag == "squash"),
-                no_ff: flags.iter().any(|flag| flag == "no-ff"),
-                smart_policy: policy,
-            };
+            let options = |policy: SmartPolicy| merge_options_from_flags(&flags, message.clone(), policy);
             let mut saver = StashSaver::new(true);
             let mut outcome = history::merge_branch(
                 &state.executor,
@@ -1398,18 +1385,7 @@ pub async fn open_pull_dialog(
             validate_git_arg(&remote_name, "The remote")?;
             validate_git_arg(&branch, "The pulled branch")?;
             let flags = str_list_field(&payload, "options");
-            for unsupported in ["no-ff", "squash", "no-commit", "no-verify"] {
-                if flags.iter().any(|flag| flag == unsupported) {
-                    return Err(invalid(format!(
-                        "ops.pull: --{unsupported} is not supported yet"
-                    )));
-                }
-            }
-            let options = PullOptions {
-                rebase: flags.iter().any(|flag| flag == "rebase"),
-                ff_only: flags.iter().any(|flag| flag == "ff-only"),
-                autostash: true,
-            };
+            let options = pull_options_from_flags(&flags);
             let result = remote::pull(
                 &state.executor,
                 Path::new(&repo_root),
@@ -1432,6 +1408,41 @@ pub async fn open_pull_dialog(
         }
     });
     dialog_host::show_dialog(app, &state.dialogs, "ops.pull", props, Some(methods)).await
+}
+
+/// Maps `ops.merge` dialog option flags into [`history::MergeBranchOptions`].
+fn merge_options_from_flags(
+    flags: &[String],
+    message: Option<String>,
+    smart_policy: SmartPolicy,
+) -> history::MergeBranchOptions {
+    let has = |name: &str| flags.iter().any(|flag| flag == name);
+    history::MergeBranchOptions {
+        message,
+        no_commit: has("no-commit"),
+        squash: has("squash"),
+        no_ff: has("no-ff"),
+        ff_only: has("ff-only"),
+        no_verify: has("no-verify"),
+        allow_unrelated_histories: has("allow-unrelated-histories"),
+        smart_policy,
+    }
+}
+
+/// Maps `ops.pull` dialog option flags into [`PullOptions`], keeping `--rebase`
+/// mutually exclusive with merge-only flags (`ff-only`, `no-ff`, `squash`, `no-commit`).
+fn pull_options_from_flags(flags: &[String]) -> PullOptions {
+    let has = |name: &str| flags.iter().any(|flag| flag == name);
+    let rebase = has("rebase");
+    PullOptions {
+        rebase,
+        ff_only: !rebase && has("ff-only"),
+        no_ff: !rebase && has("no-ff"),
+        squash: !rebase && has("squash"),
+        no_commit: !rebase && has("no-commit"),
+        no_verify: has("no-verify"),
+        autostash: true,
+    }
 }
 
 /// Opens `ops.rebase` (`Git > Rebase…`).
@@ -2348,5 +2359,57 @@ mod tests {
         dir.file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn merge_options_from_flags_maps_all_dialog_flags() {
+        let flags: Vec<String> = [
+            "no-commit",
+            "squash",
+            "no-ff",
+            "ff-only",
+            "no-verify",
+            "allow-unrelated-histories",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        let opts = merge_options_from_flags(&flags, Some("msg".into()), SmartPolicy::Fail);
+        assert_eq!(opts.message.as_deref(), Some("msg"));
+        assert!(opts.no_commit);
+        assert!(opts.squash);
+        assert!(opts.no_ff);
+        assert!(opts.ff_only);
+        assert!(opts.no_verify);
+        assert!(opts.allow_unrelated_histories);
+    }
+
+    #[test]
+    fn pull_options_from_flags_maps_all_dialog_flags_and_enforces_rebase_exclusion() {
+        let merge_flags: Vec<String> = ["ff-only", "no-ff", "squash", "no-commit", "no-verify"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let merge_opts = pull_options_from_flags(&merge_flags);
+        assert!(!merge_opts.rebase);
+        assert!(merge_opts.ff_only);
+        assert!(merge_opts.no_ff);
+        assert!(merge_opts.squash);
+        assert!(merge_opts.no_commit);
+        assert!(merge_opts.no_verify);
+        assert!(merge_opts.autostash);
+
+        let rebase_flags: Vec<String> = ["rebase", "ff-only", "no-ff", "squash", "no-commit", "no-verify"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let rebase_opts = pull_options_from_flags(&rebase_flags);
+        assert!(rebase_opts.rebase);
+        assert!(!rebase_opts.ff_only);
+        assert!(!rebase_opts.no_ff);
+        assert!(!rebase_opts.squash);
+        assert!(!rebase_opts.no_commit);
+        assert!(rebase_opts.no_verify);
+        assert!(rebase_opts.autostash);
     }
 }

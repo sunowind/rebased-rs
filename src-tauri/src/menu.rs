@@ -38,18 +38,6 @@ pub struct AppMenuEvent {
     pub name: String,
 }
 
-/// Typed Stage-2 counterpart of the shell shortcut re-dispatched by
-/// [`forward_shortcut`]. Mirrors the exact `KeyboardEvent` fields of the
-/// injected script: `key`, `metaKey`, `shiftKey`, `ctrlKey`.
-#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, tauri_specta::Event)]
-#[serde(rename_all = "camelCase")]
-pub struct AppShortcutEvent {
-    pub key: String,
-    pub meta: bool,
-    pub shift: bool,
-    pub ctrl: bool,
-}
-
 /// One [`MenuItem`] of the menu bar (`MenuItem::with_id`, the predefined
 /// native items of the Edit / Window menus are not part of the table).
 #[derive(Debug, Clone, Copy)]
@@ -403,7 +391,7 @@ pub(crate) fn menu_route(id: &str) -> Option<MenuRoute> {
 }
 
 /// Dispatches native menu clicks: host actions run directly, the rest is
-/// forwarded to the main window as typed `AppMenuEvent` / `AppShortcutEvent` events.
+/// forwarded to the main window as typed `AppMenuEvent` events.
 pub fn on_menu_event(app: &AppHandle, event: MenuEvent) {
     match menu_route(event.id().as_ref()) {
         Some(MenuRoute::OpenRepository) => spawn_open_repository(app),
@@ -578,16 +566,6 @@ fn forward_shortcut(app: &AppHandle, key: &str, shift: bool, ctrl: bool) {
     if let Err(e) = main.eval(&script) {
         eprintln!("menu: cannot forward the {key:?} shortcut: {e}");
     }
-    emit_typed_to(
-        app,
-        MAIN_WINDOW,
-        &AppShortcutEvent {
-            key: key.to_string(),
-            meta,
-            shift,
-            ctrl: ctrl_flag,
-        },
-    );
 }
 
 /// View > Reload — reloads the main window's webview.

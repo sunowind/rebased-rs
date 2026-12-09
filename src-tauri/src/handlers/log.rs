@@ -181,9 +181,6 @@ pub async fn dispatch_tab(
             let selected = tab.select(&hash).await?;
             Ok(json!({ "selected": selected }))
         }
-        // No native multi-select branch / date / text prompt: the frozen
-        // contract maps "cancelled" to null (docs/CONTRACTS.md §7).
-        "pickBranches" | "pickDate" | "input" => Ok(Value::Null),
         "action" => action(app, state, tab_id, params).await,
         other => tab_call(state, tab_id, other, params).await,
     }
@@ -396,9 +393,6 @@ pub async fn action(
         "change" => change_action(app, state, &args).await,
         "branch" => branch_action(app, state, &args).await,
         "command" => host_command(app, state, &args).await,
-        "newTab" => Err(crate::errors::unsupported(
-            "log.action newTab: the shell opens tabs through log.openTab",
-        )),
         other => Err(invalid(format!("log.action: unknown command {other:?}"))),
     }
 }
@@ -1991,44 +1985,6 @@ pub async fn log_action(
     params: LogActionParams,
 ) -> Result<Value, RpcError> {
     call_tab(&app, state.inner(), &tab_id, "action", &params).await
-}
-
-/// No native multi-select branch / date / text prompt: the frozen contract
-/// maps these to a cancelled `null` (docs/CONTRACTS.md §7).
-#[tauri::command]
-#[specta::specta]
-pub async fn log_pick_branches(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    tab_id: String,
-) -> Result<(), RpcError> {
-    call_tab(&app, state.inner(), &tab_id, "pickBranches", &())
-        .await
-        .map(|_| ())
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn log_pick_date(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    tab_id: String,
-) -> Result<(), RpcError> {
-    call_tab(&app, state.inner(), &tab_id, "pickDate", &())
-        .await
-        .map(|_| ())
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn log_input(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    tab_id: String,
-) -> Result<(), RpcError> {
-    call_tab(&app, state.inner(), &tab_id, "input", &())
-        .await
-        .map(|_| ())
 }
 
 #[tauri::command]

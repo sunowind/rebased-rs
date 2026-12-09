@@ -102,24 +102,12 @@ export const commands = {
 	logPickPaths: (tabId: string, params: LogPickPathsParams, options?: InvokeOptions) => __TAURI_INVOKE<string[] | null>("log_pick_paths", { tabId, params }, options),
 	logSelectRow: (tabId: string, params: LogSelectRowParams, options?: InvokeOptions) => __TAURI_INVOKE<LogSelectRowResult>("log_select_row", { tabId, params }, options),
 	logAction: (tabId: string, params: LogActionParams, options?: InvokeOptions) => __TAURI_INVOKE<Value>("log_action", { tabId, params }, options),
-	/**
-	 *  No native multi-select branch / date / text prompt: the frozen contract
-	 *  maps these to a cancelled `null` (docs/CONTRACTS.md §7).
-	 */
-	logPickBranches: (tabId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("log_pick_branches", { tabId }, options),
-	logPickDate: (tabId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("log_pick_date", { tabId }, options),
-	logInput: (tabId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("log_input", { tabId }, options),
 	logTabCall: (tabId: string, params: LogTabCallParams, options?: InvokeOptions) => __TAURI_INVOKE<Value>("log_tab_call", { tabId, params }, options),
 	mergeGetInit: (winId: string, options?: InvokeOptions) => __TAURI_INVOKE<MergeInit>("merge_get_init", { winId }, options),
 	mergeProgress: (winId: string, finish: MergeFinish, options?: InvokeOptions) => __TAURI_INVOKE<null>("merge_progress", { winId, finish }, options),
 	mergeFlushAndClose: (winId: string, finish: MergeFinish, options?: InvokeOptions) => __TAURI_INVOKE<null>("merge_flush_and_close", { winId, finish }, options),
 	mergeSaveSettings: (winId: string, params: MergeSaveSettingsParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("merge_save_settings", { winId, params }, options),
 	mergeCompare: (winId: string, params: MergeCompareParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("merge_compare", { winId, params }, options),
-	/**
-	 *  Clipboard comparison has no window in the frozen UI; the command keeps
-	 *  reporting the `unsupported` error instead of pretending to work.
-	 */
-	mergeCompareClipboard: (winId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("merge_compare_clipboard", { winId }, options),
 	/**  Generic `dialog:<dialogId>` resolver — Esc / the window's close button. */
 	dialogCancel: (dialogId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("dialog_cancel", { dialogId }, options),
 	/**
@@ -137,7 +125,6 @@ export const commands = {
 	 *  shape is not one of the dedicated commands below).
 	 */
 	dialogMethod: (dialogId: string, method: string, params: Value | null, options?: InvokeOptions) => __TAURI_INVOKE<Value>("dialog_method", { dialogId, method, params }, options),
-	dialogConflictsRows: (dialogId: string, options?: InvokeOptions) => __TAURI_INVOKE<Value>("dialog_conflicts_rows", { dialogId }, options),
 	dialogConflictsOpen: (dialogId: string, params: DialogConflictsPathsParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("dialog_conflicts_open", { dialogId, params }, options),
 	dialogConflictsAccept: (dialogId: string, params: DialogConflictsAcceptParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("dialog_conflicts_accept", { dialogId, params }, options),
 	dialogConflictsRevert: (dialogId: string, params: DialogConflictsPathsParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("dialog_conflicts_revert", { dialogId, params }, options),
@@ -147,13 +134,10 @@ export const commands = {
 	dialogStashDrop: (dialogId: string, params: DialogStashDropParams, options?: InvokeOptions) => __TAURI_INVOKE<Value>("dialog_stash_drop", { dialogId, params }, options),
 	dialogStashClear: (dialogId: string, params: DialogStashRootParams, options?: InvokeOptions) => __TAURI_INVOKE<Value>("dialog_stash_clear", { dialogId, params }, options),
 	dialogStashView: (dialogId: string, params: DialogStashViewParams, options?: InvokeOptions) => __TAURI_INVOKE<Value>("dialog_stash_view", { dialogId, params }, options),
-	dialogUnstashSubmit: (dialogId: string, params: DialogUnstashSubmitParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("dialog_unstash_submit", { dialogId, params }, options),
 	dialogCreatePatchBrowseFile: (dialogId: string, params: DialogCreatePatchBrowseFileParams, options?: InvokeOptions) => __TAURI_INVOKE<Value>("dialog_create_patch_browse_file", { dialogId, params }, options),
 	dialogCreatePatchBrowseDir: (dialogId: string, options?: InvokeOptions) => __TAURI_INVOKE<Value>("dialog_create_patch_browse_dir", { dialogId }, options),
-	dialogCreatePatchSubmit: (dialogId: string, params: DialogCreatePatchSubmitParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("dialog_create_patch_submit", { dialogId, params }, options),
 	dialogRebaseCommitChanges: (dialogId: string, params: DialogRebaseCommitChangesParams, options?: InvokeOptions) => __TAURI_INVOKE<Value>("dialog_rebase_commit_changes", { dialogId, params }, options),
 	dialogRebaseShowDiff: (dialogId: string, params: DialogRebaseShowDiffParams, options?: InvokeOptions) => __TAURI_INVOKE<Value>("dialog_rebase_show_diff", { dialogId, params }, options),
-	dialogRebaseSubmit: (dialogId: string, params: DialogRebaseSubmitParams, options?: InvokeOptions) => __TAURI_INVOKE<Value>("dialog_rebase_submit", { dialogId, params }, options),
 };
 
 /** Events */
@@ -164,7 +148,6 @@ export const events = {
 	appDialogOpenEvent: makeEvent<AppDialogOpenEvent, AppDialogOpenEvent>("app-dialog-open-event"),
 	appMenuEvent: makeEvent<AppMenuEvent, AppMenuEvent>("app-menu-event"),
 	appReposEvent: makeEvent<AppReposEvent, AppReposEvent>("app-repos-event"),
-	appShortcutEvent: makeEvent<AppShortcutEvent, AppShortcutEvent>("app-shortcut-event"),
 	appThemeEvent: makeEvent<AppThemeEvent, AppThemeEvent>("app-theme-event"),
 	appToastEvent: makeEvent<AppToastEvent, AppToastEvent>("app-toast-event"),
 	branchesFetchingEvent: makeEvent<BranchesFetchingEvent, BranchesFetchingEvent>("branches-fetching-event"),
@@ -292,18 +275,6 @@ export type AppSettingsPatch = {
 	customEditorCommand?: string | null,
 	externalTerminal?: ExternalTerminal | null,
 	customTerminalCommand?: string | null,
-};
-
-/**
- *  Typed Stage-2 counterpart of the shell shortcut re-dispatched by
- *  [`forward_shortcut`]. Mirrors the exact `KeyboardEvent` fields of the
- *  injected script: `key`, `metaKey`, `shiftKey`, `ctrlKey`.
- */
-export type AppShortcutEvent = {
-	key: string,
-	meta: boolean,
-	shift: boolean,
-	ctrl: boolean,
 };
 
 /**  Full application state, result of `app.getState`. */
@@ -874,14 +845,6 @@ export type DialogCreatePatchBrowseFileParams = {
 	path?: string | null,
 };
 
-export type DialogCreatePatchSubmitParams = {
-	keys?: string[] | null,
-	toClipboard?: boolean | null,
-	path?: string | null,
-	basePath?: string | null,
-	reverse?: boolean | null,
-};
-
 export type DialogRebaseCommitChangesParams = {
 	root?: string | null,
 	hashes: string[],
@@ -891,10 +854,6 @@ export type DialogRebaseShowDiffParams = {
 	root?: string | null,
 	change: Change,
 	hash: string,
-};
-
-export type DialogRebaseSubmitParams = {
-	entries: RebaseTodoItem[],
 };
 
 /**
@@ -920,14 +879,6 @@ export type DialogStashRootParams = {
 export type DialogStashViewParams = {
 	root: string,
 	hash: string,
-};
-
-export type DialogUnstashSubmitParams = {
-	root: string,
-	ref: string,
-	branch?: string | null,
-	pop?: boolean | null,
-	reinstateIndex?: boolean | null,
 };
 
 export type DiffGetDiffParams = {

@@ -433,7 +433,7 @@ export class MergeController {
   /** The editor context menu (MergeThreesideViewer.createEditorPopupActions); hidden actions are left out like IntelliJ. */
   contextMenu(
     pane: Pane,
-    toggles: { clipboard: { cut: MenuEntry; copy: MenuEntry; paste: MenuEntry }; compareClipboard: () => void; toggleCollapse: () => void; toggleSync: () => void },
+    toggles: { clipboard: { cut: MenuEntry; copy: MenuEntry; paste: MenuEntry }; toggleCollapse: () => void; toggleSync: () => void },
   ): MenuEntry[] {
     const has = (enabled: (c: MergeChange, s: ChangeState) => boolean) => this.selectedChanges(pane, enabled).length > 0;
     const sideOpen = (side: Side) => (_c: MergeChange, s: ChangeState) => !isSideResolved(s, side);
@@ -457,8 +457,6 @@ export class MergeController {
     items.push({ separator: true });
     if (pane === 'result') items.push(toggles.clipboard.cut, toggles.clipboard.copy, toggles.clipboard.paste);
     else items.push(toggles.clipboard.copy);
-    items.push({ separator: true });
-    items.push({ label: t('Compare with Clipboard'), icon: 'actions/diffWithClipboard', action: toggles.compareClipboard });
     items.push({ separator: true });
     if (this.init.contextLines !== -1) items.push({ label: t('Collapse Unchanged Fragments'), checked: this.settings.collapseUnchanged, action: toggles.toggleCollapse });
     items.push({ label: t('Synchronize Scrolling'), checked: this.settings.syncScroll, action: toggles.toggleSync });

@@ -3,9 +3,8 @@
 //!
 //! Methods: `getInit` (the `MergeInit` payload, continuing the saved
 //! progress), `progress` (debounced checkpoint), `flushAndClose` (persist the
-//! result and destroy the window — handshake step 3+4), `saveSettings`,
-//! `compare` (standalone diff window between the stages) and
-//! `compareClipboard`.
+//! result and destroy the window — handshake step 3+4), `saveSettings` and
+//! `compare` (standalone diff window between the stages).
 
 use rebased_types::MergeResult;
 use rebased_types::{MergeFinish, MergeSettings};
@@ -79,12 +78,6 @@ pub async fn dispatch(
             )?;
             Ok(Value::Null)
         }
-        // A text diff needs a file; the clipboard comparison has no window
-        // in the frozen UI, so it reports the limitation instead of silently
-        // doing nothing.
-        "compareClipboard" => Err(crate::errors::unsupported(
-            "merge.compareClipboard: comparing the selection with the clipboard needs a text diff window",
-        )),
         other => Err(unknown_method(&format!("merge:{win_id}"), other)),
     }
 }
@@ -348,20 +341,6 @@ pub async fn merge_compare(
     params: MergeCompareParams,
 ) -> Result<(), RpcError> {
     call(&app, state.inner(), &win_id, "compare", &params)
-        .await
-        .map(|_| ())
-}
-
-/// Clipboard comparison has no window in the frozen UI; the command keeps
-/// reporting the `unsupported` error instead of pretending to work.
-#[tauri::command]
-#[specta::specta]
-pub async fn merge_compare_clipboard(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    win_id: String,
-) -> Result<(), RpcError> {
-    call(&app, state.inner(), &win_id, "compareClipboard", &())
         .await
         .map(|_| ())
 }

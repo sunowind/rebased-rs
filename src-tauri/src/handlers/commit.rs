@@ -2668,21 +2668,16 @@ mod specta_contract {
                 crate::handlers::log::log_pick_paths,
                 crate::handlers::log::log_select_row,
                 crate::handlers::log::log_action,
-                crate::handlers::log::log_pick_branches,
-                crate::handlers::log::log_pick_date,
-                crate::handlers::log::log_input,
                 crate::handlers::log::log_tab_call,
                 crate::handlers::merge::merge_get_init,
                 crate::handlers::merge::merge_progress,
                 crate::handlers::merge::merge_flush_and_close,
                 crate::handlers::merge::merge_save_settings,
                 crate::handlers::merge::merge_compare,
-                crate::handlers::merge::merge_compare_clipboard,
                 crate::handlers::dialog::dialog_cancel,
                 crate::handlers::dialog::dialog_close,
                 crate::handlers::dialog::dialog_submit,
                 crate::handlers::dialog::dialog_method,
-                crate::handlers::dialog::dialog_conflicts_rows,
                 crate::handlers::dialog::dialog_conflicts_open,
                 crate::handlers::dialog::dialog_conflicts_accept,
                 crate::handlers::dialog::dialog_conflicts_revert,
@@ -2692,13 +2687,10 @@ mod specta_contract {
                 crate::handlers::dialog::dialog_stash_drop,
                 crate::handlers::dialog::dialog_stash_clear,
                 crate::handlers::dialog::dialog_stash_view,
-                crate::handlers::dialog::dialog_unstash_submit,
                 crate::handlers::dialog::dialog_create_patch_browse_file,
                 crate::handlers::dialog::dialog_create_patch_browse_dir,
-                crate::handlers::dialog::dialog_create_patch_submit,
                 crate::handlers::dialog::dialog_rebase_commit_changes,
                 crate::handlers::dialog::dialog_rebase_show_diff,
-                crate::handlers::dialog::dialog_rebase_submit,
             ])
             .events(collect_events![
                 crate::handlers::commit::CommitStateEvent,
@@ -2714,7 +2706,6 @@ mod specta_contract {
                 crate::dialog_host::AppDialogOpenEvent,
                 crate::dialog_host::AppDialogCloseEvent,
                 crate::menu::AppMenuEvent,
-                crate::menu::AppShortcutEvent,
             ]);
 
         // Export to a scratch file outside the repository (Stage 2 must not

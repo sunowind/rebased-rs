@@ -496,47 +496,10 @@ pub struct DialogStashViewParams {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-pub struct DialogUnstashSubmitParams {
-    pub root: String,
-    #[serde(rename = "ref")]
-    pub ref_name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[specta(optional)]
-    pub branch: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[specta(optional)]
-    pub pop: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[specta(optional)]
-    pub reinstate_index: Option<bool>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
 pub struct DialogCreatePatchBrowseFileParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub path: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct DialogCreatePatchSubmitParams {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[specta(optional)]
-    pub keys: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[specta(optional)]
-    pub to_clipboard: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[specta(optional)]
-    pub path: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[specta(optional)]
-    pub base_path: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[specta(optional)]
-    pub reverse: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
@@ -556,12 +519,6 @@ pub struct DialogRebaseShowDiffParams {
     pub root: Option<String>,
     pub change: rebased_types::Change,
     pub hash: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct DialogRebaseSubmitParams {
-    pub entries: Vec<rebased_types::RebaseTodoItem>,
 }
 
 /// Generic `dialog:<dialogId>` resolver — Esc / the window's close button.
@@ -620,16 +577,6 @@ pub async fn dialog_method(
 }
 
 // ---- `commit.conflicts` dialog ----
-
-#[tauri::command]
-#[specta::specta]
-pub async fn dialog_conflicts_rows(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    dialog_id: String,
-) -> Result<Value, RpcError> {
-    call(&app, state.inner(), &dialog_id, "rows", &()).await
-}
 
 #[tauri::command]
 #[specta::specta]
@@ -740,19 +687,6 @@ pub async fn dialog_stash_view(
     call(&app, state.inner(), &dialog_id, "view", &params).await
 }
 
-#[tauri::command]
-#[specta::specta]
-pub async fn dialog_unstash_submit(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    dialog_id: String,
-    params: DialogUnstashSubmitParams,
-) -> Result<(), RpcError> {
-    call(&app, state.inner(), &dialog_id, "submit", &params)
-        .await
-        .map(|_| ())
-}
-
 // ---- `commit.createPatch` dialog ----
 
 #[tauri::command]
@@ -774,19 +708,6 @@ pub async fn dialog_create_patch_browse_dir(
     dialog_id: String,
 ) -> Result<Value, RpcError> {
     call(&app, state.inner(), &dialog_id, "browseDir", &()).await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn dialog_create_patch_submit(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    dialog_id: String,
-    params: DialogCreatePatchSubmitParams,
-) -> Result<(), RpcError> {
-    call(&app, state.inner(), &dialog_id, "submit", &params)
-        .await
-        .map(|_| ())
 }
 
 // ---- `ops.interactiveRebase` dialog ----
@@ -811,17 +732,6 @@ pub async fn dialog_rebase_show_diff(
     params: DialogRebaseShowDiffParams,
 ) -> Result<Value, RpcError> {
     call(&app, state.inner(), &dialog_id, "showDiff", &params).await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn dialog_rebase_submit(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    dialog_id: String,
-    params: DialogRebaseSubmitParams,
-) -> Result<Value, RpcError> {
-    call(&app, state.inner(), &dialog_id, "submit", &params).await
 }
 
 #[cfg(test)]
@@ -1034,23 +944,5 @@ mod typed_wire_tests {
         })
         .unwrap();
         assert_eq!(drop, json!({ "root": "/r", "ref": "stash@{0}" }));
-
-        let submit = serde_json::to_value(&DialogUnstashSubmitParams {
-            root: "/r".into(),
-            ref_name: "stash@{0}".into(),
-            branch: None,
-            pop: Some(true),
-            reinstate_index: Some(true),
-        })
-        .unwrap();
-        assert_eq!(
-            submit,
-            json!({
-                "root": "/r",
-                "ref": "stash@{0}",
-                "pop": true,
-                "reinstateIndex": true,
-            })
-        );
     }
 }

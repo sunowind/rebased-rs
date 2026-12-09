@@ -241,21 +241,16 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             handlers::log::log_pick_paths,
             handlers::log::log_select_row,
             handlers::log::log_action,
-            handlers::log::log_pick_branches,
-            handlers::log::log_pick_date,
-            handlers::log::log_input,
             handlers::log::log_tab_call,
             handlers::merge::merge_get_init,
             handlers::merge::merge_progress,
             handlers::merge::merge_flush_and_close,
             handlers::merge::merge_save_settings,
             handlers::merge::merge_compare,
-            handlers::merge::merge_compare_clipboard,
             handlers::dialog::dialog_cancel,
             handlers::dialog::dialog_close,
             handlers::dialog::dialog_submit,
             handlers::dialog::dialog_method,
-            handlers::dialog::dialog_conflicts_rows,
             handlers::dialog::dialog_conflicts_open,
             handlers::dialog::dialog_conflicts_accept,
             handlers::dialog::dialog_conflicts_revert,
@@ -265,13 +260,10 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             handlers::dialog::dialog_stash_drop,
             handlers::dialog::dialog_stash_clear,
             handlers::dialog::dialog_stash_view,
-            handlers::dialog::dialog_unstash_submit,
             handlers::dialog::dialog_create_patch_browse_file,
             handlers::dialog::dialog_create_patch_browse_dir,
-            handlers::dialog::dialog_create_patch_submit,
             handlers::dialog::dialog_rebase_commit_changes,
             handlers::dialog::dialog_rebase_show_diff,
-            handlers::dialog::dialog_rebase_submit,
         ])
         .events(collect_events![
             handlers::app::AppReposEvent,
@@ -294,7 +286,6 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             dialog_host::AppDialogOpenEvent,
             dialog_host::AppDialogCloseEvent,
             menu::AppMenuEvent,
-            menu::AppShortcutEvent,
         ])
         .typ::<rebased_types::ActionItem>()
         .typ::<rebased_types::BranchRef>()

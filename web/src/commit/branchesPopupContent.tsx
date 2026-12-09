@@ -90,6 +90,7 @@ export interface BranchesPopupContentProps {
  */
 export function BranchesPopupContent({ autoFocus = true, onCloseRequest, popup = true }: BranchesPopupContentProps) {
   const [state, setState] = useState<BranchesState | undefined>();
+  const [fetching, setFetching] = useState(false);
   const [query, setQuery] = useState('');
   const [expanded, setExpanded] = useState<Record<string, boolean>>(() => persisted('expanded', {}, 'branches'));
   const [selected, setSelected] = useState<string | undefined>();
@@ -102,7 +103,12 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, popup =
 
   useEffect(() => {
     commands.branchesReady().then(setState, () => undefined);
-    return listenEvent(events.branchesStateEvent, p => setState(p.state));
+    const offState = listenEvent(events.branchesStateEvent, p => setState(p.state));
+    const offFetching = listenEvent(events.branchesFetchingEvent, p => setFetching(p.fetching));
+    return () => {
+      offState();
+      offFetching();
+    };
   }, []);
   // A pending single-click timer must not open a menu after the popup is gone.
   useEffect(() => () => window.clearTimeout(clickTimer.current), []);
@@ -363,7 +369,7 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, popup =
           spellcheck={false}
           onInput={e => setQuery((e.currentTarget as HTMLInputElement).value)}
         />
-        {state.fetching ? (
+        {fetching || state.fetching ? (
           <span class="branches-fetching" data-tip={t('Fetching…')}>
             <span class="spinner" />
           </span>

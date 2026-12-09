@@ -1100,7 +1100,6 @@ class MockHost {
       default: break;
     }
     if (scope === 'app' && name.startsWith('menu:')) typed('app-menu-event', { name });
-    if (scope === 'app' && name === 'shortcut') typed('app-shortcut-event', d);
     if (scope.startsWith('log:')) {
       const tabId = scope.slice(4);
       switch (name) {
@@ -1293,14 +1292,8 @@ class MockHost {
         if (index >= 0) this.emit(`log:${tabId}`, 'selectCommit', { hash: rows[index].h, index, total: rows.length });
         return null;
       }
-      case 'pickBranches':
-        return refs.filter(r => r.type !== 'tag').slice(0, 6).map(r => r.name);
       case 'pickPaths':
         return [MOCK_DIFF_PATH, 'web/src/shell/App.tsx'];
-      case 'pickDate':
-        return Math.floor(Date.now() / 1000) - 7 * 86_400;
-      case 'input':
-        return str(params.value) ?? '';
       default:
         return null;
     }
@@ -1675,7 +1668,6 @@ class MockHost {
       case 'progress':
       case 'saveSettings':
       case 'compare':
-      case 'compareClipboard':
       case 'flushAndClose':
         return null;
       default:

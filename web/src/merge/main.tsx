@@ -43,22 +43,6 @@ function titlePlainText(parts: TitlePart[]): string {
   return parts.map(p => p.text).join('');
 }
 
-/**
- * Drops the "Compare with Clipboard" entry of the editor context menu: the host answers
- * `merge.compareClipboard` with `unsupported` (it would need a text diff window), so the entry can
- * only ever fail. The separator the dropped entry leaves behind collapses with its neighbour.
- */
-function withoutCompareWithClipboard(entries: MenuEntry[]): MenuEntry[] {
-  const label = t('Compare with Clipboard');
-  const out: MenuEntry[] = [];
-  for (const e of entries) {
-    if (!e.separator && e.label === label) continue;
-    if (e.separator && (!out.length || out[out.length - 1].separator)) continue;
-    out.push(e);
-  }
-  return out;
-}
-
 function Title({ parts }: { parts: TitlePart[] }) {
   return (
     <span class="mg-title-text">
@@ -366,15 +350,11 @@ function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
       if (pos !== null && !v.state.selection.ranges.some(r => pos >= r.from && pos <= r.to)) v.dispatch({ selection: { anchor: pos } });
       const { clipboardItems: getClipboard, toggleCollapse: doCollapse, toggleSync: doSync } = latestRef.current;
       showMenu(
-        withoutCompareWithClipboard(
-          c.contextMenu(pane, {
-            clipboard: getClipboard(pane),
-            // Never reached: [withoutCompareWithClipboard] drops the entry before the menu opens.
-            compareClipboard: () => undefined,
-            toggleCollapse: doCollapse,
-            toggleSync: doSync,
-          }),
-        ),
+        c.contextMenu(pane, {
+          clipboard: getClipboard(pane),
+          toggleCollapse: doCollapse,
+          toggleSync: doSync,
+        }),
         anchorAt(e),
       );
     };
