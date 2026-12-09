@@ -121,17 +121,37 @@ script = '''
 
   const label = item => (((item.querySelector('.menu-text') || {}).textContent) || '').trim();
   const deadline = Date.now() + 6000;
+  let addedClicked = false;
   while (Date.now() < deadline) {
     const item = [...document.querySelectorAll('.popup .menu-item')].find(candidate => label(candidate) === 'Add to VCS');
     if (item) {
       if (item.getAttribute('aria-disabled') === 'true') throw new Error('the "Add to VCS" action is disabled for notes/scratch.txt');
       item.click();
-      await wait(500);
-      return 'notes/scratch.txt added to VCS';
+      addedClicked = true;
+      break;
     }
     await wait(120);
   }
-  throw new Error('the "Add to VCS" action never appeared');
+  if (!addedClicked) {
+    throw new Error('the "Add to VCS" action never appeared');
+  }
+  // Wait for scratch.txt to move out of Unversioned Files into Changes, then check Changes (`auto_include` defaults to false).
+  const syncDeadline = Date.now() + 6000;
+  while (Date.now() < syncDeadline) {
+    const rows = [...document.querySelectorAll('.commit-sidebar .tab-body .changes-tree .tree-row')];
+    const hasUnversioned = rows.some(r => (r.textContent || '').includes('Unversioned Files'));
+    const changesRow = rows.find(r => (r.querySelector('.label')?.textContent || '').trim() === 'Changes');
+    const check = changesRow?.querySelector('input.tree-check');
+    if (!hasUnversioned && check) {
+      if (!check.checked || check.indeterminate) check.click();
+      await wait(150);
+      if (!document.querySelector('.commit-panel .commit-hint.error')) {
+        return 'notes/scratch.txt added to VCS and Changes checked';
+      }
+    }
+    await wait(150);
+  }
+  throw new Error('Changes remained unchecked after Add to VCS');
 })()
 '''
 
@@ -163,7 +183,7 @@ script = '''
   while (Date.now() < deadline) {
     const body = document.querySelector('.commit-sidebar .tab-body');
     text = body ? body.textContent || '' : '';
-    if (text.includes('No changes')) return 'clean';
+    if (text.includes('No files') || text.includes('No changes')) return 'clean';
     await new Promise(resolve => setTimeout(resolve, 200));
   }
   throw new Error('the changes tree is still not empty after Commit: ' + text);

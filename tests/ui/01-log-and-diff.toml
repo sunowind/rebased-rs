@@ -65,13 +65,21 @@ timeout_ms = 20000
 [[step]]
 name = "the fixture history has at least three commits"
 action = "eval"
+timeout_ms = 20000
 script = '''
-(() => {
-  const table = document.querySelector('.tab-view.active .log-table');
-  if (!table) throw new Error('no log table in the active tab');
-  const total = Number(table.getAttribute('aria-rowcount'));
-  if (!(total >= 3)) throw new Error('expected >= 3 commits, aria-rowcount is ' + table.getAttribute('aria-rowcount'));
-  return total;
+(async () => {
+  const deadline = Date.now() + 8000;
+  let lastCount = null;
+  while (Date.now() < deadline) {
+    const table = document.querySelector('.tab-view.active .log-table');
+    if (table) {
+      const total = Number(table.getAttribute('aria-rowcount'));
+      lastCount = table.getAttribute('aria-rowcount');
+      if (total >= 3 && document.querySelector('.tab-view.active .log-row .subject-text')) return total;
+    }
+    await new Promise(resolve => setTimeout(resolve, 150));
+  }
+  throw new Error('expected >= 3 commits, aria-rowcount is ' + lastCount);
 })()
 '''
 
@@ -121,9 +129,22 @@ script = '''
 
 [[step]]
 name = "the commit details pane shows the selected commit"
-action = "wait"
-selector = ".tab-view.active .details .subject-line"
+action = "eval"
 timeout_ms = 15000
+script = '''
+(async () => {
+  const subject = 'fixture: two changed files';
+  const deadline = Date.now() + 10000;
+  let last = '';
+  while (Date.now() < deadline) {
+    const el = document.querySelector('.tab-view.active .details .subject-line');
+    last = (el && el.textContent ? el.textContent : '').trim();
+    if (last.includes(subject)) return last;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  throw new Error('commit details stayed on "' + last + '" instead of "' + subject + '"');
+})()
+'''
 
 [[step]]
 name = "the details pane shows the subject of the two-file commit"
@@ -134,15 +155,21 @@ expected = "fixture: two changed files"
 [[step]]
 name = "the changes browser lists both files"
 action = "eval"
+timeout_ms = 15000
 script = '''
-(() => {
-  const tree = document.querySelector('.tab-view.active .log-right .changes-tree');
-  if (!tree) throw new Error('the changed-files tree of the log tab is missing');
-  const text = tree.textContent || '';
-  for (const file of ['app.txt', 'util.txt']) {
-    if (!text.includes(file)) throw new Error('the changes browser does not list ' + file + ': ' + text);
+(async () => {
+  const deadline = Date.now() + 8000;
+  let text = '';
+  while (Date.now() < deadline) {
+    const tree = document.querySelector('.tab-view.active .log-right .tree');
+    text = tree ? tree.textContent || '' : '';
+    if (text.includes('app.txt') && text.includes('util.txt')) return text.length;
+    await new Promise(resolve => setTimeout(resolve, 100));
   }
-  return text.length;
+  if (!document.querySelector('.tab-view.active .log-right .tree')) {
+    throw new Error('the changed-files tree of the log tab is missing');
+  }
+  throw new Error('the changes browser does not list app.txt and util.txt: ' + text);
 })()
 '''
 

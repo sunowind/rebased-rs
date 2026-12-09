@@ -169,6 +169,10 @@ impl MergeWindowRegistry {
         self.entries.len()
     }
 
+    pub fn has_session(&self, session_id: &str) -> bool {
+        self.entries.values().any(|e| e.session_id == session_id)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -427,12 +431,17 @@ pub fn on_merge_window_destroyed(
     state: &crate::AppState,
     win_id: &str,
 ) -> Option<MergeWindowEntry> {
-    let entry = state
-        .merge_windows
-        .lock()
-        .expect("merge windows")
-        .remove(win_id)?;
-    if entry.standalone_single_file {
+    let (entry, session_still_used) = {
+        let mut registry = state.merge_windows.lock().expect("merge windows");
+        let entry = registry.remove(win_id)?;
+        let still_used = registry.has_session(&entry.session_id);
+        (entry, still_used)
+    };
+    let dialog_open = entry
+        .conflicts_dialog_id
+        .as_deref()
+        .is_some_and(|id| state.dialogs.is_pending(id));
+    if !session_still_used && (entry.standalone_single_file || !dialog_open) {
         state.conflicts.end_session(&entry.session_id);
     }
     Some(entry)
@@ -871,5 +880,11 @@ mod tests {
         assert!(!registry.get("w1").unwrap().standalone_single_file);
         assert!(registry.get("w2").unwrap().standalone_single_file);
         assert!(registry.get("w2").unwrap().conflicts_dialog_id.is_none());
+        assert!(registry.has_session("s1"));
+        assert!(!registry.has_session("s-missing"));
+        assert!(registry.remove("w1").is_some());
+        assert!(registry.has_session("s1"));
+        assert!(registry.remove("w2").is_some());
+        assert!(!registry.has_session("s1"));
     }
 }

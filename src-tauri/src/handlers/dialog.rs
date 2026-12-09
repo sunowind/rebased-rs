@@ -154,7 +154,16 @@ pub async fn start_conflicts_dialog(
         )
         .await;
         let state = dialog_app.state::<AppState>();
-        state.conflicts.end_session(&dialog_session);
+        // Keep the conflict session alive if a 3-way merge window opened from
+        // this dialog is still active; `on_merge_window_destroyed` ends it later.
+        let keep_session = state
+            .merge_windows
+            .lock()
+            .expect("merge windows")
+            .has_session(&dialog_session);
+        if !keep_session {
+            state.conflicts.end_session(&dialog_session);
+        }
         // The finished operation changes the workbench state.
         let _ = crate::handlers::commit::broadcast_state(&dialog_app, &state).await;
         crate::handlers::app::broadcast_repos(&dialog_app, &state);
@@ -193,6 +202,9 @@ pub async fn open_conflicts_if_any(
     root: &str,
 ) -> Result<bool, RpcError> {
     let (_, repo) = require_repo(state, Some(root.to_string()))?;
+    // Callers invoke this right after running a raw Git command without
+    // refreshing `repo`, so pull fresh status before checking for conflicts.
+    let _ = repo.refresh().await;
     if repo.status().conflicts.is_empty() {
         return Ok(false);
     }

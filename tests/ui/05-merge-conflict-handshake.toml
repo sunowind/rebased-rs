@@ -82,12 +82,28 @@ timeout_ms = 40000
 script = '''
 (async () => {
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const rowLabel = el => (((el.querySelector('.label') || {}).textContent) || '').trim();
+  const findBranchRow = () => [...document.querySelectorAll('.tab-view.active .branches-panel .tree-row')].find(el => {
+    const tip = (el.getAttribute('data-tip') || '').split('\n')[0];
+    return tip === 'feature/conflict' || tip.startsWith('feature/conflict → ') || rowLabel(el) === 'feature/conflict';
+  });
   const deadline = Date.now() + 8000;
+  const expanded = new Set();
   let row;
   while (Date.now() < deadline) {
-    row = [...document.querySelectorAll('.tab-view.active .branches-panel .tree-row')]
-      .find(candidate => (((candidate.querySelector('.label') || {}).textContent) || '').trim() === 'feature/conflict');
+    row = findBranchRow();
     if (row) break;
+    for (const folderName of ['Local', 'feature']) {
+      if (expanded.has(folderName)) continue;
+      const folder = [...document.querySelectorAll('.tab-view.active .branches-panel .tree-row')].find(
+        el => rowLabel(el) === folderName && el.getAttribute('aria-expanded') === 'false',
+      );
+      if (folder) {
+        const chevron = folder.querySelector('.chevron');
+        if (chevron) chevron.click();
+        expanded.add(folderName);
+      }
+    }
     await wait(150);
   }
   if (!row) throw new Error('the branch feature/conflict is not listed in the branches pane');

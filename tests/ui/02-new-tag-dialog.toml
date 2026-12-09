@@ -59,8 +59,14 @@ timeout_ms = 30000
 script = '''
 (async () => {
   const subject = 'fixture: main side of the conflict';
-  const row = [...document.querySelectorAll('.tab-view.active .log-row')]
-    .find(candidate => ((candidate.querySelector('.subject-text') || {}).textContent || '').includes(subject));
+  const deadlineLog = Date.now() + 8000;
+  let row;
+  while (Date.now() < deadlineLog) {
+    row = [...document.querySelectorAll('.tab-view.active .log-row')]
+      .find(candidate => ((candidate.querySelector('.subject-text') || {}).textContent || '').includes(subject));
+    if (row) break;
+    await new Promise(resolve => setTimeout(resolve, 150));
+  }
   if (!row) throw new Error('the HEAD commit "' + subject + '" is not rendered');
   const box = row.getBoundingClientRect();
   const at = { bubbles: true, cancelable: true, button: 2, clientX: box.left + 40, clientY: box.top + 8 };
