@@ -294,6 +294,8 @@ impl GitExecutor {
             ahead: 0,
             behind: 0,
             has_tracked_changes: false,
+            watch_error: None,
+            refresh_error: None,
         })
     }
 }

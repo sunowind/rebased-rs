@@ -6,8 +6,7 @@
 #   bash scripts/gen-types.sh --check  fail (non-zero exit) when out of date
 #
 # The `export_bindings` test in src-tauri runs `specta_builder().export(...)`:
-# default mode writes web/src/types/bindings.ts (idempotent), while
-# REBASED_TYPES_CHECK=1 switches it into a drift-check (no writes).
+# The test checks for drift by default; explicit generation enables writing.
 
 set -euo pipefail
 
@@ -22,9 +21,10 @@ elif [[ $# -gt 0 ]]; then
 fi
 
 if [[ "$mode" == "check" ]]; then
-  export REBASED_TYPES_CHECK=1
+  unset REBASED_TYPES_WRITE
   echo "==> checking web/src/types/bindings.ts (drift gate)"
 else
+  export REBASED_TYPES_WRITE=1
   echo "==> regenerating web/src/types/bindings.ts"
 fi
 

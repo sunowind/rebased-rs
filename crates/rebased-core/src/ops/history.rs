@@ -598,6 +598,11 @@ pub async fn merge_branch(
     options: &MergeBranchOptions,
     saver: &mut dyn engine::ChangesSaver,
 ) -> Result<OperationOutcome, CoreError> {
+    if options.smart_policy == SmartPolicy::Force {
+        return Err(CoreError::Other(
+            "Force merge is unavailable because it could discard unrelated changes. Use Smart Merge or preserve your changes first.".into(),
+        ));
+    }
     let args = merge_branch_args(branch, options);
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let run_opts = RunOptions::default();
@@ -605,17 +610,10 @@ pub async fn merge_branch(
         exec,
         root,
         options.smart_policy,
-        |force| {
+        |_force| {
             let arg_refs = arg_refs.clone();
             let run_opts = run_opts.clone();
-            async move {
-                if force {
-                    // "Force Merge" resets the working tree first, like
-                    // the reference.
-                    exec.run(Some(root), &["reset", "--hard"]).await?;
-                }
-                run_conflict_aware(exec, root, &arg_refs, &run_opts).await
-            }
+            async move { run_conflict_aware(exec, root, &arg_refs, &run_opts).await }
         },
         saver,
     )
@@ -728,7 +726,7 @@ pub async fn rebase_branch(
         )
         .await;
     }
-    let mut args: Vec<String> = vec!["rebase".into(), "--autostash".into()];
+    let mut args: Vec<String> = vec!["rebase".into()];
     args.extend(extra_args);
     if let Some(onto) = &options.onto {
         args.push("--onto".into());
@@ -744,7 +742,45 @@ pub async fn rebase_branch(
     }
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let _ = saver;
-    run_conflict_aware(exec, root, &arg_refs, &RunOptions::default()).await
+    // Save only tracked + staged changes (never untracked files) and restore
+    // with `git stash pop --index`, because `git rebase --autostash` drops
+    // staged index status when restoring after an untracked-file failure.
+    let mut tracked_saver = engine::StashSaver::new(false);
+    let saved = engine::ChangesSaver::save(&mut tracked_saver, exec, root, "rebase").await?;
+    let mut result = match run_conflict_aware(exec, root, &arg_refs, &RunOptions::default()).await {
+        Ok(res) => res,
+        Err(err) => {
+            if saved {
+                let _ = engine::ChangesSaver::restore(&mut tracked_saver, exec, root).await;
+            }
+            return Err(err);
+        }
+    };
+    if !saved {
+        return Ok(result);
+    }
+    if matches!(
+        result,
+        OperationOutcome::Error { .. } | OperationOutcome::LocalChanges { .. }
+    ) {
+        let _ = engine::ChangesSaver::restore(&mut tracked_saver, exec, root).await;
+        return Ok(result);
+    }
+    if matches!(
+        result,
+        OperationOutcome::Conflicts { .. } | OperationOutcome::Stopped { .. }
+    ) && engine::detect_operation(exec, root).await != OngoingOperation::None
+    {
+        if let OperationOutcome::Conflicts { saved_changes_kept, .. } = &mut result {
+            *saved_changes_kept = true;
+        }
+        return Ok(result);
+    }
+    let restored = engine::ChangesSaver::restore(&mut tracked_saver, exec, root).await?;
+    if !restored.is_success() {
+        return Ok(restored);
+    }
+    Ok(result)
 }
 
 /// `git merge-base HEAD <ref>`.
@@ -1054,6 +1090,106 @@ mod tests {
     use super::*;
     use crate::ops::engine::StashSaver;
     use crate::ops::test_support::*;
+
+    #[tokio::test]
+    async fn force_merge_refuses_without_losing_unrelated_changes() {
+        let (dir, exec) = make_repo("force-merge-safe", &["a", "b", "c"]).await;
+        let root = dir.path();
+        sh(&exec, root, &["checkout", "-qb", "side"]).await;
+        std::fs::write(root.join("a.txt"), b"side\n").unwrap();
+        sh(&exec, root, &["add", "a.txt"]).await;
+        sh(&exec, root, &["commit", "-qm", "side"]).await;
+        sh(&exec, root, &["checkout", "-q", "master"]).await;
+        std::fs::write(root.join("a.txt"), b"blocked\n").unwrap();
+        std::fs::write(root.join("b.txt"), b"staged\n").unwrap();
+        sh(&exec, root, &["add", "b.txt"]).await;
+        std::fs::write(root.join("c.txt"), b"unstaged\n").unwrap();
+        let before = sh(&exec, root, &["status", "--porcelain=v2"]).await;
+        let index = sh(&exec, root, &["ls-files", "--stage"]).await;
+        let mut saver = StashSaver::new(true);
+        let options = MergeBranchOptions { smart_policy: SmartPolicy::Force, ..Default::default() };
+        let error = merge_branch(&exec, root, "side", &options, &mut saver).await.unwrap_err();
+        assert!(error.to_string().contains("Force merge is unavailable"));
+        assert_eq!(std::fs::read(root.join("a.txt")).unwrap(), b"blocked\n");
+        assert_eq!(std::fs::read(root.join("b.txt")).unwrap(), b"staged\n");
+        assert_eq!(std::fs::read(root.join("c.txt")).unwrap(), b"unstaged\n");
+        assert_eq!(sh(&exec, root, &["status", "--porcelain=v2"]).await, before);
+        assert_eq!(sh(&exec, root, &["ls-files", "--stage"]).await, index);
+    }
+
+    #[tokio::test]
+    async fn force_merge_refuses_to_remove_untracked_blocker() {
+        let (dir, exec) = make_repo("force-merge-untracked", &["a"]).await;
+        let root = dir.path();
+        sh(&exec, root, &["checkout", "-qb", "side"]).await;
+        commit_file(&exec, root, "new", "add new").await;
+        sh(&exec, root, &["checkout", "-q", "master"]).await;
+        std::fs::write(root.join("new.txt"), b"keep untracked\n").unwrap();
+        let before = sh(&exec, root, &["status", "--porcelain=v2"]).await;
+        let mut saver = StashSaver::new(true);
+        let options = MergeBranchOptions { smart_policy: SmartPolicy::Force, ..Default::default() };
+        let error = merge_branch(&exec, root, "side", &options, &mut saver).await.unwrap_err();
+        assert!(error.to_string().contains("Force merge is unavailable"));
+        assert_eq!(std::fs::read(root.join("new.txt")).unwrap(), b"keep untracked\n");
+        assert_eq!(sh(&exec, root, &["status", "--porcelain=v2"]).await, before);
+    }
+
+    #[tokio::test]
+    async fn rebase_switch_branch_and_untracked_blocker_preserve_unrelated_changes() {
+        let (dir, exec) = make_repo("rebase-safe", &["a", "b", "c"]).await;
+        let root = dir.path();
+        sh(&exec, root, &["checkout", "-qb", "side"]).await;
+        std::fs::write(root.join("a.txt"), b"side\n").unwrap();
+        sh(&exec, root, &["add", "a.txt"]).await;
+        sh(&exec, root, &["commit", "-qm", "side a"]).await;
+        commit_file(&exec, root, "new", "add new").await;
+        sh(&exec, root, &["checkout", "-q", "master"]).await;
+        commit_file(&exec, root, "m", "master m").await;
+
+        std::fs::write(root.join("a.txt"), b"blocked\n").unwrap();
+        std::fs::write(root.join("b.txt"), b"staged\n").unwrap();
+        sh(&exec, root, &["add", "b.txt"]).await;
+        std::fs::write(root.join("c.txt"), b"unstaged\n").unwrap();
+        std::fs::write(root.join("new.txt"), b"keep untracked\n").unwrap();
+
+        let before = sh(&exec, root, &["status", "--porcelain=v2"]).await;
+        let index = sh(&exec, root, &["ls-files", "--stage"]).await;
+        let mut saver = StashSaver::new(true);
+
+        // Switching to another branch with a colliding tracked file reports LocalChanges without dropping anything.
+        let switch_outcome = rebase_branch(
+            &exec,
+            root,
+            "master",
+            &RebaseBranchOptions {
+                switch_branch: Some("side".into()),
+                ..Default::default()
+            },
+            &mut saver,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(switch_outcome, OperationOutcome::LocalChanges { untracked: false, .. }), "{switch_outcome:?}");
+        assert_eq!(sh(&exec, root, &["rev-parse", "--abbrev-ref", "HEAD"]).await, "master");
+        assert_eq!(std::fs::read(root.join("a.txt")).unwrap(), b"blocked\n");
+        assert_eq!(std::fs::read(root.join("b.txt")).unwrap(), b"staged\n");
+        assert_eq!(std::fs::read(root.join("c.txt")).unwrap(), b"unstaged\n");
+        assert_eq!(std::fs::read(root.join("new.txt")).unwrap(), b"keep untracked\n");
+        assert_eq!(sh(&exec, root, &["status", "--porcelain=v2"]).await, before);
+        assert_eq!(sh(&exec, root, &["ls-files", "--stage"]).await, index);
+
+        // Rebasing onto `side` with a colliding untracked file leaves the untracked blocker and unrelated edits intact.
+        let untracked_outcome = rebase_branch(&exec, root, "side", &RebaseBranchOptions::default(), &mut saver)
+            .await
+            .unwrap();
+        assert!(!untracked_outcome.is_success(), "{untracked_outcome:?}");
+        assert_eq!(std::fs::read(root.join("a.txt")).unwrap(), b"blocked\n");
+        assert_eq!(std::fs::read(root.join("b.txt")).unwrap(), b"staged\n");
+        assert_eq!(std::fs::read(root.join("c.txt")).unwrap(), b"unstaged\n");
+        assert_eq!(std::fs::read(root.join("new.txt")).unwrap(), b"keep untracked\n");
+        assert_eq!(sh(&exec, root, &["status", "--porcelain=v2"]).await, before);
+        assert_eq!(sh(&exec, root, &["ls-files", "--stage"]).await, index);
+    }
 
     /// Interactive rebase options with the test sequence-editor wrapper.
     /// The returned `TempDir` keeps the wrapper script alive.

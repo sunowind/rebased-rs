@@ -36,14 +36,17 @@ impl RepoWatcher {
         git_dir: &Path,
         common_dir: &Path,
         on_event: Arc<dyn Fn(bool, bool) + Send + Sync>,
+        on_error: Arc<dyn Fn(String) + Send + Sync>,
     ) -> Result<RepoWatcher, CoreError> {
         let mut watchers = Vec::with_capacity(3);
 
         // 1. The git dir: index, refs, HEAD, in-progress-operation markers.
         let callback = {
             let on_event = Arc::clone(&on_event);
+            let on_error = Arc::clone(&on_error);
             let git_dir = git_dir.to_path_buf();
             move |res: Result<notify::Event, notify::Error>| {
+                if let Err(e) = &res { on_error(e.to_string()); }
                 if let Ok(ev) = res {
                     if ev.paths.iter().any(|p| {
                         rel_slash(&git_dir, p).is_some_and(|rel| !is_git_dir_noise(&rel))
@@ -65,7 +68,9 @@ impl RepoWatcher {
             let common_refs = common_dir.join("refs");
             let callback = {
                 let on_event = Arc::clone(&on_event);
+            let on_error = Arc::clone(&on_error);
                 move |res: Result<notify::Event, notify::Error>| {
+                if let Err(e) = &res { on_error(e.to_string()); }
                     if res.is_ok() {
                         on_event(false, true);
                     }
@@ -83,8 +88,10 @@ impl RepoWatcher {
         //    nested `.git` in a plain repository).
         let callback = {
             let on_event = Arc::clone(&on_event);
+            let on_error = Arc::clone(&on_error);
             let root = root.to_path_buf();
             move |res: Result<notify::Event, notify::Error>| {
+                if let Err(e) = &res { on_error(e.to_string()); }
                 if let Ok(ev) = res {
                     if ev
                         .paths

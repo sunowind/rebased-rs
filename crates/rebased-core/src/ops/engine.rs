@@ -191,7 +191,7 @@ pub fn parse_overwritten_files(stderr: &str) -> Option<(Vec<String>, bool)> {
                     let mut files = Vec::new();
                     let mut started = false;
                     for line in after[colon + 1..].split('\n') {
-                        match line.strip_prefix('\t') {
+                        match line.strip_prefix('\t').or_else(|| line.strip_prefix("  ")) {
                             Some(file) => {
                                 started = true;
                                 files.push(file.trim().to_string());
@@ -1008,6 +1008,12 @@ mod tests {
         .unwrap();
         assert_eq!(files, vec!["new.txt"]);
         assert!(untracked);
+        let (files, untracked) = parse_overwritten_files(
+            "error: Your local changes to the following files would be overwritten by merge:\n  b.txt\nMerge with strategy ort failed.\n",
+        )
+        .unwrap();
+        assert_eq!(files, vec!["b.txt"]);
+        assert!(!untracked);
         assert!(parse_overwritten_files("fatal: unrelated error").is_none());
     }
 

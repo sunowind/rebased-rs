@@ -20,6 +20,7 @@ function rich(message: string, ...parts: ComponentChildren[]) {
 const OPERATION_NAMES: Record<string, [string, string]> = {
   checkout: [t('Checkout'), t('checkout')],
   merge: [t('Merge'), t('merge')],
+  rebase: [t('Rebase'), t('rebase')],
   'cherry-pick': [t('Cherry-pick'), t('cherry-pick')],
   revert: [t('Revert'), t('revert')],
 };
@@ -51,9 +52,11 @@ registerDialog<{ operation: string; files: string[]; untracked: boolean }>('ops.
           <Button onClick={() => void submitChoice('dont')} disabled={busy}>
             {t("Don't {0}", Op)}
           </Button>
-          <Button onClick={() => void submitChoice('force')} disabled={busy} tip={t('{0} and overwrite local changes', Op)}>
-            {t('Force {0}', Op)}
-          </Button>
+          {props.operation !== 'merge' && props.operation !== 'rebase' && (
+            <Button onClick={() => void submitChoice('force')} disabled={busy} tip={t('{0} and overwrite local changes', Op)}>
+              {t('Force {0}', Op)}
+            </Button>
+          )}
           <Button primary onClick={() => void submitChoice('smart')} disabled={busy} tip={t('Stash local changes, {0}, unstash', op)}>
             {t('Smart {0}', Op)}
           </Button>

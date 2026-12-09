@@ -1060,6 +1060,52 @@ pub async fn ask_smart_operation(
     })
 }
 
+async fn apply_merge_smart_policy(
+    exec: &rebased_core::exec::GitExecutor,
+    repo_root: &Path,
+    branch: &str,
+    flags: &[String],
+    message: Option<String>,
+    policy: Option<SmartPolicy>,
+) -> Result<Option<OperationOutcome>, RpcError> {
+    let Some(policy) = policy else {
+        return Ok(None);
+    };
+    let mut saver = StashSaver::new(true);
+    let options = merge_options_from_flags(flags, message, policy);
+    let outcome = history::merge_branch(exec, repo_root, branch, &options, &mut saver).await?;
+    Ok(Some(outcome))
+}
+
+async fn apply_rebase_smart_policy(
+    exec: &rebased_core::exec::GitExecutor,
+    repo_root: &Path,
+    upstream: &str,
+    rebase_options: &history::RebaseBranchOptions,
+    policy: Option<SmartPolicy>,
+) -> Result<Option<OperationOutcome>, RpcError> {
+    match policy {
+        Some(SmartPolicy::Smart) => {
+            let mut smart_saver = StashSaver::new(true);
+            let outcome = rebased_core::ops::engine::smart_operation(
+                exec,
+                repo_root,
+                || async {
+                    let mut inner_saver = StashSaver::new(true);
+                    history::rebase_branch(exec, repo_root, upstream, rebase_options, &mut inner_saver).await
+                },
+                &mut smart_saver,
+            )
+            .await?;
+            Ok(Some(outcome))
+        }
+        Some(SmartPolicy::Force) => Err(invalid(
+            "Force rebase is unavailable because it could discard unrelated changes. Use Smart Rebase or preserve your changes first.",
+        )),
+        _ => Ok(None),
+    }
+}
+
 /// Opens `ops.notFullyMerged`: `true` = force delete the branch.
 pub async fn confirm_force_delete_branch(
     app: &AppHandle,
@@ -1296,18 +1342,18 @@ pub async fn open_merge_dialog(
             )
             .await?;
             if matches!(outcome, OperationOutcome::LocalChanges { .. }) {
-                match ask_smart_operation(&app, &state, &repo_root, "merge", &outcome).await? {
-                    Some(policy) => {
-                        let mut saver = StashSaver::new(true);
-                        outcome = history::merge_branch(
-                            &state.executor,
-                            Path::new(&repo_root),
-                            &branch,
-                            &options(policy),
-                            &mut saver,
-                        )
-                        .await?;
-                    }
+                let policy = ask_smart_operation(&app, &state, &repo_root, "merge", &outcome).await?;
+                match apply_merge_smart_policy(
+                    &state.executor,
+                    Path::new(&repo_root),
+                    &branch,
+                    &flags,
+                    message.clone(),
+                    policy,
+                )
+                .await?
+                {
+                    Some(next) => outcome = next,
                     None => return Ok(json!({ "status": "cancelled" })),
                 }
             }
@@ -1556,45 +1602,18 @@ pub async fn open_rebase_dialog(
             )
             .await?;
             if matches!(outcome, OperationOutcome::LocalChanges { .. }) {
-                match ask_smart_operation(&app, &state, &repo_root, "rebase", &outcome).await? {
-                    Some(SmartPolicy::Smart) => {
-                        let mut smart_saver = StashSaver::new(true);
-                        outcome = rebased_core::ops::engine::smart_operation(
-                            &state.executor,
-                            Path::new(&repo_root),
-                            || async {
-                                let mut inner_saver = StashSaver::new(true);
-                                history::rebase_branch(
-                                    &state.executor,
-                                    Path::new(&repo_root),
-                                    &upstream,
-                                    &rebase_options,
-                                    &mut inner_saver,
-                                )
-                                .await
-                            },
-                            &mut smart_saver,
-                        )
-                        .await?;
-                    }
-                    Some(SmartPolicy::Force) => {
-                        // `git rebase --force` does not exist: drop the
-                        // blocking changes first, like Force Merge.
-                        state
-                            .executor
-                            .run(Some(Path::new(&repo_root)), &["reset", "--hard"])
-                            .await?;
-                        let mut saver = StashSaver::new(true);
-                        outcome = history::rebase_branch(
-                            &state.executor,
-                            Path::new(&repo_root),
-                            &upstream,
-                            &rebase_options,
-                            &mut saver,
-                        )
-                        .await?;
-                    }
-                    _ => return Ok(json!({ "status": "cancelled" })),
+                let policy = ask_smart_operation(&app, &state, &repo_root, "rebase", &outcome).await?;
+                match apply_rebase_smart_policy(
+                    &state.executor,
+                    Path::new(&repo_root),
+                    &upstream,
+                    &rebase_options,
+                    policy,
+                )
+                .await?
+                {
+                    Some(next) => outcome = next,
+                    None => return Ok(json!({ "status": "cancelled" })),
                 }
             }
             require_outcome_ok(&outcome)?;
@@ -2423,5 +2442,151 @@ mod tests {
         assert!(!rebase_opts.no_commit);
         assert!(rebase_opts.no_verify);
         assert!(rebase_opts.autostash);
+    }
+
+    #[tokio::test]
+    async fn merge_and_rebase_smart_policy_preserve_unrelated_changes_across_force_cancel_and_smart() {
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.repo("ops-smart-policy");
+        test_support::write(&dir, "a.txt", "line1\nline2\nline3\nline4\nline5\n");
+        test_support::write(&dir, "b.txt", "base-b\n");
+        test_support::write(&dir, "c.txt", "base-c\n");
+        test_support::commit_all(&dir, "base");
+
+        test_support::git(&dir, &["checkout", "-qb", "side"]);
+        test_support::write(&dir, "a.txt", "line1-side\nline2\nline3\nline4\nline5\n");
+        test_support::commit_all(&dir, "side-a");
+        test_support::git(&dir, &["checkout", "-q", "main"]);
+        test_support::write(&dir, "m.txt", "main-m\n");
+        test_support::commit_all(&dir, "main-m");
+
+        test_support::write(&dir, "a.txt", "line1\nline2\nline3\nline4\nline5-dirty\n");
+        test_support::write(&dir, "b.txt", "staged-b\n");
+        test_support::git(&dir, &["add", "b.txt"]);
+        test_support::write(&dir, "c.txt", "unstaged-c\n");
+        test_support::write(&dir, "u.txt", "untracked-u\n");
+
+        let status_before = String::from_utf8_lossy(
+            &std::process::Command::new("git")
+                .args(["status", "--porcelain=v2"])
+                .current_dir(&dir)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .into_owned();
+        let state = test_state();
+
+        // Force & cancel both reject/abort without touching tracked, staged, or untracked edits.
+        let force_merge = apply_merge_smart_policy(&state.executor, &dir, "side", &[], None, Some(SmartPolicy::Force))
+            .await
+            .unwrap_err();
+        assert!(force_merge.message.contains("Force merge is unavailable"));
+        assert!(apply_merge_smart_policy(&state.executor, &dir, "side", &[], None, None)
+            .await
+            .unwrap()
+            .is_none());
+
+        let rebase_opts = history::RebaseBranchOptions {
+            switch_branch: Some("side".into()),
+            ..Default::default()
+        };
+        let force_rebase = apply_rebase_smart_policy(&state.executor, &dir, "main", &rebase_opts, Some(SmartPolicy::Force))
+            .await
+            .unwrap_err();
+        assert_eq!(force_rebase.code, "invalid");
+        assert!(force_rebase.message.contains("Force rebase is unavailable"));
+        assert!(apply_rebase_smart_policy(&state.executor, &dir, "main", &rebase_opts, None)
+            .await
+            .unwrap()
+            .is_none());
+
+        for (file, expected) in [
+            ("a.txt", "line1\nline2\nline3\nline4\nline5-dirty\n"),
+            ("b.txt", "staged-b\n"),
+            ("c.txt", "unstaged-c\n"),
+            ("u.txt", "untracked-u\n"),
+        ] {
+            assert_eq!(std::fs::read_to_string(dir.join(file)).unwrap(), expected);
+        }
+        let status_after_refusal = String::from_utf8_lossy(
+            &std::process::Command::new("git")
+                .args(["status", "--porcelain=v2"])
+                .current_dir(&dir)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .into_owned();
+        assert_eq!(status_after_refusal, status_before);
+
+        // Smart Rebase stashes, switches/rebases, and restores tracked, staged, and untracked changes.
+        let rebased = apply_rebase_smart_policy(&state.executor, &dir, "main", &rebase_opts, Some(SmartPolicy::Smart))
+            .await
+            .unwrap()
+            .expect("smart rebase outcome");
+        assert!(rebased.is_success(), "{rebased:?}");
+        assert_eq!(std::fs::read_to_string(dir.join("m.txt")).unwrap(), "main-m\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "line1-side\nline2\nline3\nline4\nline5-dirty\n"
+        );
+        assert_eq!(std::fs::read_to_string(dir.join("b.txt")).unwrap(), "staged-b\n");
+        assert_eq!(std::fs::read_to_string(dir.join("c.txt")).unwrap(), "unstaged-c\n");
+        assert_eq!(std::fs::read_to_string(dir.join("u.txt")).unwrap(), "untracked-u\n");
+        let porcelain = String::from_utf8_lossy(
+            &std::process::Command::new("git")
+                .args(["status", "--porcelain"])
+                .current_dir(&dir)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .into_owned();
+        assert!(porcelain.contains(" M a.txt\n"), "{porcelain}");
+        assert!(porcelain.contains("M  b.txt\n"), "{porcelain}");
+        assert!(porcelain.contains(" M c.txt\n"), "{porcelain}");
+        assert!(porcelain.contains("?? u.txt\n"), "{porcelain}");
+
+        // Smart Merge stashes, merges, and restores staged, unstaged, and untracked changes.
+        let merge_dir = cleanup.repo("ops-smart-merge");
+        test_support::write(&merge_dir, "a.txt", "line1\nline2\nline3\nline4\nline5\n");
+        test_support::write(&merge_dir, "b.txt", "base-b\n");
+        test_support::write(&merge_dir, "c.txt", "base-c\n");
+        test_support::commit_all(&merge_dir, "base");
+        test_support::git(&merge_dir, &["checkout", "-qb", "side"]);
+        test_support::write(&merge_dir, "a.txt", "line1-side\nline2\nline3\nline4\nline5\n");
+        test_support::commit_all(&merge_dir, "side-a");
+        test_support::git(&merge_dir, &["checkout", "-q", "main"]);
+        test_support::write(&merge_dir, "a.txt", "line1\nline2\nline3\nline4\nline5-dirty\n");
+        test_support::write(&merge_dir, "b.txt", "staged-b\n");
+        test_support::git(&merge_dir, &["add", "b.txt"]);
+        test_support::write(&merge_dir, "c.txt", "unstaged-c\n");
+        test_support::write(&merge_dir, "u.txt", "untracked-u\n");
+        let merged = apply_merge_smart_policy(&state.executor, &merge_dir, "side", &[], None, Some(SmartPolicy::Smart))
+            .await
+            .unwrap()
+            .expect("smart merge outcome");
+        assert!(merged.is_success(), "{merged:?}");
+        assert_eq!(
+            std::fs::read_to_string(merge_dir.join("a.txt")).unwrap(),
+            "line1-side\nline2\nline3\nline4\nline5-dirty\n"
+        );
+        assert_eq!(std::fs::read_to_string(merge_dir.join("b.txt")).unwrap(), "staged-b\n");
+        assert_eq!(std::fs::read_to_string(merge_dir.join("c.txt")).unwrap(), "unstaged-c\n");
+        assert_eq!(std::fs::read_to_string(merge_dir.join("u.txt")).unwrap(), "untracked-u\n");
+        let merge_porcelain = String::from_utf8_lossy(
+            &std::process::Command::new("git")
+                .args(["status", "--porcelain"])
+                .current_dir(&merge_dir)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .into_owned();
+        assert!(merge_porcelain.contains(" M a.txt\n"), "{merge_porcelain}");
+        assert!(merge_porcelain.contains("M  b.txt\n"), "{merge_porcelain}");
+        assert!(merge_porcelain.contains(" M c.txt\n"), "{merge_porcelain}");
+        assert!(merge_porcelain.contains("?? u.txt\n"), "{merge_porcelain}");
     }
 }

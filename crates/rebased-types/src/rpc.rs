@@ -116,6 +116,12 @@ pub struct RepoSummary {
     pub ahead: u32,
     pub behind: u32,
     pub has_tracked_changes: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub watch_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub refresh_error: Option<String>,
 }
 
 /// A recently opened repository (see docs/CONTRACTS.md §4).

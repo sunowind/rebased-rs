@@ -1,4 +1,6 @@
 {
+  "File watching failed. Repository status may be out of date; reopen the repository to restart watching.": "文件监听失败，仓库状态可能已过期；重新打开仓库可重新启动监听。",
+  "Repository refresh failed. Displayed status may be out of date.": "仓库刷新失败，显示的状态可能已过期。",
   "Changes": "更改",
   "Deleted": "已删除",
   "Modified": "已修改",
@@ -98,6 +100,7 @@
   "All conflicts have been resolved": "所有冲突均已解决",
   "checkout": "签出",
   "merge": "合并",
+  "rebase": "变基",
   "cherry-pick": "优选",
   "revert": "还原",
   "Git {0} Problem": "Git {0}问题",

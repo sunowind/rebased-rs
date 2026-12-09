@@ -56,6 +56,7 @@ import { CommandPalette } from './CommandPalette';
 import { GitConsole } from './GitConsole';
 import { ModalEntry, ModalHost } from './ModalHost';
 import { QuickOpenModal } from './QuickOpenModal';
+import { RepoHealthBanner } from './RepoHealthBanner';
 import { SettingsModal } from './SettingsModal';
 import { ShellToast, ShellToastLevel, ToastHost } from './ToastHost';
 import { TopToolbar } from './TopToolbar';
@@ -1571,6 +1572,12 @@ export function App() {
         <div class="preview-banner">
           {t('Browser preview: the desktop backend is not connected. Run the Rebased desktop app for full functionality.')}
         </div>
+      )}
+      {activeRepo && (
+        <RepoHealthBanner
+          repo={activeRepo}
+          onRefresh={(root) => fire(commands.appRefreshRepo(root))}
+        />
       )}
       <div class="shell-body">
         {repos.length === 0 ? (

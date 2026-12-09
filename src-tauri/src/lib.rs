@@ -149,6 +149,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         .commands(collect_commands![
             // ---- app / repo / diff / blame / branches / ops (Stage 2A) ----
             handlers::app::app_get_state,
+            handlers::app::app_refresh_repo,
             handlers::app::app_open_repo,
             handlers::app::app_close_repo,
             handlers::app::app_set_active_repo,
@@ -953,9 +954,8 @@ mod tests {
 
 /// Drift gate for the generated TypeScript contract (Stage 1).
 ///
-/// Default: rewrites `web/src/types/bindings.ts` (idempotent).
-/// `REBASED_TYPES_CHECK=1`: compares instead of writing (used by
-/// `bash scripts/gen-types.sh --check`).
+/// Default: compare the checked-in contract without modifying it.
+/// `REBASED_TYPES_WRITE=1`: regenerate it via `scripts/gen-types.sh`.
 #[cfg(test)]
 mod export_bindings {
     use super::specta_builder;
@@ -990,7 +990,7 @@ mod export_bindings {
         );
 
         let path = bindings_path();
-        if std::env::var("REBASED_TYPES_CHECK").is_ok() {
+        if std::env::var("REBASED_TYPES_WRITE").as_deref() != Ok("1") {
             let existing = std::fs::read_to_string(&path)
                 .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
             assert_eq!(

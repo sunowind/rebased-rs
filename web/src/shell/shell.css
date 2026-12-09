@@ -151,6 +151,13 @@
   border-bottom: 1px solid var(--border);
 }
 
+.shell-health-warning {
+  flex: none;
+  padding: 6px 12px;
+  background: var(--bg-banner-warning);
+  border-bottom: 1px solid var(--border);
+}
+
 /* ---------- Body: sidebar + main area ---------- */
 .shell-body {
   flex: 1;

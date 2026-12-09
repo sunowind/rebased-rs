@@ -1387,6 +1387,17 @@ pub struct AppSettingsPatch {
 
 #[tauri::command]
 #[specta::specta]
+pub async fn app_refresh_repo(
+    state: tauri::State<'_, crate::AppState>,
+    root: String,
+) -> Result<(), crate::rpc::RpcError> {
+    let repo = state.repos.get(&root).ok_or_else(|| not_found("repository is not open"))?;
+    repo.refresh_checked().await?;
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn app_get_state(
     app: tauri::AppHandle,
     state: tauri::State<'_, crate::AppState>,

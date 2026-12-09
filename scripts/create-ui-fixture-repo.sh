@@ -41,6 +41,23 @@ case "$(basename "$DIR")" in
 esac
 [ "$DIR" != "/tmp" ] || die "refusing to use /tmp itself as the fixture directory"
 
+# Resolve every existing parent (including symlinks) before creating or deleting
+# anything. Reject a symlink at the destination itself even if it points inside
+# the temporary root. `commonpath` checks path components, not string prefixes.
+DIR="$(python3 - "$DIR" <<'PY'
+import os
+import sys
+
+path = os.path.normpath(sys.argv[1])
+root = os.path.realpath('/tmp')
+resolved = os.path.realpath(path)
+if (os.path.islink(path) or os.path.commonpath((root, resolved)) != root
+        or resolved == root or not os.path.basename(resolved).startswith('rebased-ui-fixture')):
+    sys.exit(1)
+print(resolved)
+PY
+)" || die "fixture path resolves outside the temporary root or is a symlink"
+
 # ---- hermetic, deterministic Git ---------------------------------------------------------
 export GIT_CONFIG_GLOBAL=/dev/null
 export GIT_CONFIG_SYSTEM=/dev/null

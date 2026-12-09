@@ -1,0 +1,29 @@
+name: Checks
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  checks:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: taiki-e/install-action@wasm-pack
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --dir web build:wasm
+      - run: pnpm typecheck
+      - run: node scripts/l10n-check.mjs
+      - run: bash scripts/gen-types.sh --check
+      - run: python3 scripts/test_ui_fixture.py && python3 scripts/test_ui_runner.py
+      - run: pnpm test

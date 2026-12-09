@@ -87,13 +87,15 @@ struct RepoCache {
     show_ignored: bool,
     /// Last refresh error, for diagnostics (refreshes never fail loudly).
     last_error: Option<String>,
+    watch_error: Option<String>,
 }
 
 enum DriverMsg {
     /// A watcher hint: these parts of the state may have changed.
     Event { status: bool, refs: bool },
+    WatchError(String),
     /// A full refresh was requested; reply after it completed.
-    RefreshNow { done: oneshot::Sender<()> },
+    RefreshNow { done: oneshot::Sender<Result<(), String>> },
 }
 
 impl Repository {
@@ -132,10 +134,14 @@ impl Repository {
                 let _ = tx.send(DriverMsg::Event { status, refs });
             })
         };
-        let watcher = RepoWatcher::new(&root, &git_dir, &common_dir, on_event).ok();
-        let watch_error = watcher
-            .is_none()
-            .then(|| "file watching failed to start".to_string());
+        let on_error = {
+            let tx = driver_tx.clone();
+            Arc::new(move |error| { let _ = tx.send(DriverMsg::WatchError(error)); })
+        };
+        let (watcher, watch_error) = match RepoWatcher::new(&root, &git_dir, &common_dir, on_event, on_error) {
+            Ok(watcher) => (Some(watcher), None),
+            Err(error) => (None, Some(error.to_string())),
+        };
         let inner = Arc::new(RepoInner {
             exec,
             root,
@@ -159,7 +165,8 @@ impl Repository {
                 stashes: Vec::new(),
                 favorites: HashSet::new(),
                 show_ignored: false,
-                last_error: watch_error,
+                last_error: None,
+                watch_error,
             }),
         });
         // The driver holds only a weak reference: when the last Repository
@@ -251,30 +258,32 @@ impl Repository {
         let result = f.await;
         // The reference refreshes in a `finally`: also when `f` failed.
         let outermost = coord_resume(&self.inner);
-        let refresh_result = if outermost {
-            self.refresh().await
-        } else {
-            Ok(())
-        };
-        match result {
-            // Prefer the caller's error over a refresh error.
-            Err(e) => Err(e),
-            Ok(value) => {
-                refresh_result?;
-                Ok(value)
-            }
+        if outermost {
+            // The mutation may already have completed. A later refresh failure
+            // is reported through repository health, not as a failed mutation.
+            let _ = self.refresh().await;
         }
+        result
     }
 
-    /// Refreshes everything immediately (and waits for the pass to finish).
+    /// Refreshes everything immediately. Health errors are published even
+    /// when callers have already performed a mutation and must not retry it.
     pub async fn refresh(&self) -> Result<(), CoreError> {
+        self.refresh_pass().await.map(|_| ())
+    }
+
+    /// Refreshes immediately and also returns a failure from the refresh pass.
+    pub async fn refresh_checked(&self) -> Result<(), CoreError> {
+        self.refresh_pass().await?.map_err(CoreError::Other)
+    }
+
+    async fn refresh_pass(&self) -> Result<Result<(), String>, CoreError> {
         let (done, rx) = oneshot::channel();
         self.inner
             .driver_tx
             .send(DriverMsg::RefreshNow { done })
             .map_err(|_| CoreError::Other("repository closed".into()))?;
-        rx.await
-            .map_err(|_| CoreError::Other("repository refresh cancelled".into()))
+        rx.await.map_err(|_| CoreError::Other("repository refresh cancelled".into()))
     }
 
     // ---- State loaders --------------------------------------------------------
@@ -395,6 +404,8 @@ impl Repository {
             ahead: cache.info.ahead,
             behind: cache.info.behind,
             has_tracked_changes: !cache.status.changes.is_empty(),
+            watch_error: cache.watch_error.clone(),
+            refresh_error: cache.last_error.clone(),
         }
     }
 }
@@ -609,7 +620,7 @@ fn coord_resume(inner: &RepoInner) -> bool {
 /// [`Repository`] stops the driver.
 async fn driver_loop(inner: Weak<RepoInner>, mut rx: mpsc::UnboundedReceiver<DriverMsg>) {
     let mut deadline: Option<Instant> = None;
-    let mut waiting: Vec<oneshot::Sender<()>> = Vec::new();
+    let mut waiting: Vec<oneshot::Sender<Result<(), String>>> = Vec::new();
     let mut due = false;
     loop {
         // An immediate refresh (or a debounce that expired) is due.
@@ -623,9 +634,9 @@ async fn driver_loop(inner: Weak<RepoInner>, mut rx: mpsc::UnboundedReceiver<Dri
                 coord.pending_refs = true;
             }
             deadline = None;
-            do_refresh(&inner).await;
+            let result = do_refresh(&inner).await;
             for done in waiting.drain(..) {
-                let _ = done.send(());
+                let _ = done.send(result.clone());
             }
             continue;
         }
@@ -647,6 +658,11 @@ async fn driver_loop(inner: Weak<RepoInner>, mut rx: mpsc::UnboundedReceiver<Dri
             break; // All senders dropped: the repository is gone.
         };
         match msg {
+            DriverMsg::WatchError(error) => {
+                let Some(inner) = inner.upgrade() else { break };
+                inner.cache.lock().expect("repo cache").watch_error = Some(error);
+                let _ = inner.event_tx.send(RepoChangeEvent { root: inner.root_str.clone(), status: false, refs: false });
+            }
             DriverMsg::Event { status, refs } => {
                 let Some(inner) = inner.upgrade() else {
                     // The repository was dropped while the message sat in
@@ -667,7 +683,7 @@ async fn driver_loop(inner: Weak<RepoInner>, mut rx: mpsc::UnboundedReceiver<Dri
 
 /// One refresh pass: takes the pending hints, reloads the requested parts
 /// and fires the change event.
-async fn do_refresh(inner: &RepoInner) {
+async fn do_refresh(inner: &RepoInner) -> Result<(), String> {
     let (status, refs) = {
         let mut coord = inner.coord.lock().expect("repo coord");
         let hints = (coord.pending_status, coord.pending_refs);
@@ -676,7 +692,7 @@ async fn do_refresh(inner: &RepoInner) {
         hints
     };
     if !status && !refs {
-        return;
+        return Ok(());
     }
     let mut errors: Vec<String> = Vec::new();
     if status && refs {
@@ -713,15 +729,19 @@ async fn do_refresh(inner: &RepoInner) {
             }
         }
     }
+    let error = errors.into_iter().next();
     {
         let mut cache = inner.cache.lock().expect("repo cache");
-        cache.last_error = errors.into_iter().next();
+        if error.is_some() || (status && refs) {
+            cache.last_error = error.clone();
+        }
     }
     let _ = inner.event_tx.send(RepoChangeEvent {
         root: inner.root_str.clone(),
         status,
         refs,
     });
+    error.map_or(Ok(()), Err)
 }
 
 #[cfg(test)]
@@ -733,6 +753,55 @@ mod tests {
     use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[tokio::test]
+    async fn watcher_error_survives_refresh_and_refresh_failure_is_reported() {
+        let dir = crate::ops::test_support::TempDir::new("repo-health");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        let repo = open_repo(&exec, dir.path());
+        repo.refresh().await.unwrap();
+        repo.inner.driver_tx.send(DriverMsg::WatchError("watch failed".into())).unwrap();
+        repo.refresh().await.unwrap();
+        assert_eq!(repo.summary().watch_error.as_deref(), Some("watch failed"));
+        assert!(repo.summary().refresh_error.is_none());
+        fs::rename(dir.path().join(".git"), dir.path().join("git-disabled")).unwrap();
+        assert!(repo.refresh_checked().await.is_err());
+        assert!(repo.summary().refresh_error.is_some());
+        fs::rename(dir.path().join("git-disabled"), dir.path().join(".git")).unwrap();
+        repo.refresh().await.unwrap();
+        assert!(repo.summary().refresh_error.is_none());
+        assert_eq!(repo.summary().watch_error.as_deref(), Some("watch failed"));
+    }
+
+    #[tokio::test]
+    async fn watcher_start_failure_is_not_cleared_by_a_successful_refresh() {
+        let dir = crate::ops::test_support::TempDir::new("repo-watch-start");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        let missing = dir.path().join("missing-git-dir");
+        let repo = Repository::new(exec, dir.path().to_path_buf(), missing.clone(), missing);
+        assert!(repo.summary().watch_error.is_some());
+        repo.refresh().await.unwrap();
+        assert!(repo.summary().watch_error.is_some());
+    }
+
+    #[tokio::test]
+    async fn successful_batch_is_not_reported_as_failed_when_refresh_fails() {
+        let dir = crate::ops::test_support::TempDir::new("batch-refresh-error");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        let repo = open_repo(&exec, dir.path());
+        let value = repo.batch(async {
+            fs::write(dir.path().join("completed"), b"saved").unwrap();
+            fs::rename(dir.path().join(".git"), dir.path().join("git-disabled")).unwrap();
+            Ok::<_, CoreError>(42)
+        }).await.unwrap();
+        assert_eq!(value, 42);
+        assert_eq!(fs::read(dir.path().join("completed")).unwrap(), b"saved");
+        assert!(repo.summary().refresh_error.is_some());
+        fs::rename(dir.path().join("git-disabled"), dir.path().join(".git")).unwrap();
+    }
 
     fn test_executor() -> GitExecutor {
         GitExecutor::new(

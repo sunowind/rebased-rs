@@ -17,15 +17,14 @@ tests/ui/05-merge-conflict-handshake.toml  merge feature/conflict → Conflicts 
 
 1. **`tauri-pilot`** — `cargo install tauri-pilot-cli` (the runner also looks in `$HOME/.cargo/bin`;
    override with `TAURI_PILOT=/path/to/tauri-pilot`).
-2. **A debug build of the app is running.** The pilot plugin is registered behind
+2. **A separate debug instance and its dedicated pilot socket.** Do not point the runner at an
+   instance in use: scenarios reset the fixture and manipulate open windows. The pilot plugin is registered behind
    `#[cfg(debug_assertions)]` (`src-tauri/src/lib.rs`), so a release build exposes no socket.
 
-   ```bash
-   pnpm tauri dev -- -- /tmp/rebased-ui-fixture
-   ```
-
-   Passing the fixture path opens it on startup; the scenarios re-open it themselves, so any
-   repository (or none) also works — they only need the window to be up.
+   Configure and verify isolation before running. Set `TAURI_PILOT_SOCKET` to the isolated
+   instance's socket and `UI_TEST_ISOLATED=1`. The runner refuses socket auto-discovery.
+   Start with no existing `diff-` or `merge-` windows: reused window labels cannot prove that
+   the current scenario opened a new window and are reported as failures.
 3. **English UI** — Settings → Appearance → Language → English. The scenarios assert the English
    IntelliJ texts, which the components expose as `aria-label` / `data-tip` (for example
    `[aria-label="Next File"]` and `.ref-label[data-tip="v0.1.0-test"]`). The Chinese bundle would
@@ -35,9 +34,8 @@ tests/ui/05-merge-conflict-handshake.toml  merge feature/conflict → Conflicts 
 ## Running
 
 ```bash
-pnpm test:ui                      # same as: bash scripts/run-ui-tests.sh
-bash scripts/run-ui-tests.sh 03   # only tests/ui/03-commit-and-stash.toml
-UI_TEST_KEEP_FIXTURE=1 bash scripts/run-ui-tests.sh   # keep the fixture state between scenarios
+UI_TEST_ISOLATED=1 TAURI_PILOT_SOCKET=/path/to/isolated.sock pnpm test:ui
+UI_TEST_ISOLATED=1 TAURI_PILOT_SOCKET=/path/to/isolated.sock bash scripts/run-ui-tests.sh 03
 ```
 
 The runner

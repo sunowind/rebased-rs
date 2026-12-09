@@ -147,6 +147,8 @@ mod tests {
                 ahead: 1,
                 behind: 2,
                 has_tracked_changes: true,
+                watch_error: None,
+                refresh_error: None,
             }],
             recent_repos: vec![RecentRepo {
                 root: "/repo".to_string(),

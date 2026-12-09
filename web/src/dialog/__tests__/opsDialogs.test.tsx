@@ -279,3 +279,38 @@ describe('ops.interactiveRebase', () => {
     expect(screen.queryByText('Discard changes and cancel rebase?')).toBeNull();
   });
 });
+
+describe('ops.smartOperation', () => {
+  it('hides Force for merge and rebase while keeping Don\'t, Smart, and Cancel', async () => {
+    for (const [operation, title, dontLabel, smartLabel] of [
+      ['merge', 'Git Merge Problem', "Don't Merge", 'Smart Merge'],
+      ['rebase', 'Git Rebase Problem', "Don't Rebase", 'Smart Rebase'],
+    ] as const) {
+      const { submit, cancel } = open('ops.smartOperation', {
+        operation,
+        files: ['a.txt'],
+        untracked: false,
+      });
+      expect(screen.getByText(title)).toBeTruthy();
+      expect(screen.queryByRole('button', { name: /Force/ })).toBeNull();
+      fireEvent.click(button(dontLabel));
+      await waitFor(() => expect(submit).toHaveBeenCalledWith({ button: 'dont' }));
+      fireEvent.click(button(smartLabel));
+      await waitFor(() => expect(submit).toHaveBeenCalledWith({ button: 'smart' }));
+      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+      expect(cancel).toHaveBeenCalled();
+      cleanup();
+    }
+  });
+
+  it('keeps Force available for checkout', async () => {
+    const { submit } = open('ops.smartOperation', {
+      operation: 'checkout',
+      files: ['a.txt'],
+      untracked: false,
+    });
+    expect(screen.getByText('Git Checkout Problem')).toBeTruthy();
+    fireEvent.click(button('Force Checkout'));
+    await waitFor(() => expect(submit).toHaveBeenCalledWith({ button: 'force' }));
+  });
+});

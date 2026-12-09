@@ -121,8 +121,18 @@ impl RepositoryManager {
             let favorites = load_favorites(store, &key)?;
             repo.set_favorites(favorites);
         }
-        // Forward this repository's change events to the manager channel.
         let mut rx = repo.subscribe_changes();
+        // Do not publish an incompletely initialized repository. Concurrent
+        // opens share the first successfully initialized instance.
+        repo.refresh_checked().await?;
+        {
+            let mut repos = self.repos.lock().expect("repos map");
+            if let Some(existing) = repos.get(&key) {
+                return Ok(Some(existing.clone()));
+            }
+            repos.insert(key, Arc::clone(&repo));
+        }
+        // Forward this repository's change events to the manager channel.
         let event_tx = self.event_tx.clone();
         tokio::spawn(async move {
             loop {
@@ -135,11 +145,6 @@ impl RepositoryManager {
                 }
             }
         });
-        self.repos
-            .lock()
-            .expect("repos map")
-            .insert(key, Arc::clone(&repo));
-        repo.refresh().await?;
         Ok(Some(repo))
     }
 
@@ -228,7 +233,9 @@ impl RepositoryManager {
             store.set_kv(&favorites_kv_key(&root_str), serde_json::json!(list))?;
         }
         repo.set_favorites(favorites);
-        repo.refresh().await?;
+        // The change is already persisted; refresh failures are reported by
+        // repository health instead of making this mutation look unsuccessful.
+        let _ = repo.refresh().await;
         Ok(())
     }
 }
@@ -630,5 +637,51 @@ mod tests {
             .unwrap();
         assert!(event.refs, "{event:?}");
         assert!(!event.status, "common refs do not touch the worktree status: {event:?}");
+    }
+
+    #[tokio::test]
+    async fn closing_repository_stops_watcher_and_event_channels_and_allows_reopen() {
+        let exec = test_executor();
+        let dir = temp_dir("close-cleanup");
+        init_repo(&exec, &dir).await;
+        let root_str = dir.to_string_lossy().into_owned();
+        let manager = RepositoryManager::new(exec.clone(), None);
+        let mut manager_rx = manager.subscribe_changes();
+
+        let repo = manager.open(&dir).await.unwrap().unwrap();
+        let mut repo_rx = repo.subscribe_changes();
+        let _ = tokio::time::timeout(Duration::from_millis(2000), manager_rx.recv())
+            .await
+            .expect("initial refresh event")
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        while manager_rx.try_recv().is_ok() {}
+
+        assert!(manager.close(&root_str));
+        assert!(manager.get(&root_str).is_none());
+        assert!(!manager.close(&root_str));
+        drop(repo);
+
+        // Dropping the last Repository reference closes its broadcast channel and exits the driver/watcher.
+        let closed = tokio::time::timeout(Duration::from_millis(1000), repo_rx.recv())
+            .await
+            .expect("repo broadcast channel should close promptly");
+        assert!(matches!(
+            closed,
+            Err(tokio::sync::broadcast::error::RecvError::Closed)
+        ));
+
+        fs::write(dir.join("after-close.txt"), "ignored\n").unwrap();
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert!(manager_rx.try_recv().is_err());
+
+        // Reopening creates a fresh live repository with a working event stream.
+        let reopened = manager.open(&dir).await.unwrap().unwrap();
+        assert_eq!(reopened.root(), dir.as_path());
+        let event = tokio::time::timeout(Duration::from_millis(2000), manager_rx.recv())
+            .await
+            .expect("reopen refresh event")
+            .unwrap();
+        assert_eq!(event.root, root_str);
     }
 }

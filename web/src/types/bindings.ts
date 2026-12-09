@@ -7,6 +7,7 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 /** Commands */
 export const commands = {
 	appGetState: (options?: InvokeOptions) => __TAURI_INVOKE<AppState>("app_get_state", undefined, options),
+	appRefreshRepo: (root: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("app_refresh_repo", { root }, options),
 	appOpenRepo: (params: AppOpenRepoParams, options?: InvokeOptions) => __TAURI_INVOKE<RepoSummary>("app_open_repo", { params }, options),
 	appCloseRepo: (params: AppCloseRepoParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("app_close_repo", { params }, options),
 	appSetActiveRepo: (params: AppSetActiveRepoParams, options?: InvokeOptions) => __TAURI_INVOKE<AppSetActiveRepoResult>("app_set_active_repo", { params }, options),
@@ -1616,6 +1617,8 @@ export type RepoSummary = {
 	ahead: number,
 	behind: number,
 	hasTrackedChanges: boolean,
+	watchError?: string | null,
+	refreshError?: string | null,
 };
 
 export type RepoWriteFileParams = {

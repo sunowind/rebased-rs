@@ -51,6 +51,10 @@ die() {
 }
 
 # ---- locate tauri-pilot -----------------------------------------------------------------------
+# Never auto-discover and drive a developer's running app. The caller must
+# launch a separate instance and select its dedicated pilot socket explicitly.
+[ "${UI_TEST_ISOLATED:-0}" = "1" ] && [ -n "${TAURI_PILOT_SOCKET:-}" ] || die "use a separately launched app instance and set UI_TEST_ISOLATED=1 and its TAURI_PILOT_SOCKET"
+
 resolve_pilot() {
 	if [ -n "${TAURI_PILOT:-}" ]; then
 		[ -x "${TAURI_PILOT}" ] && { printf '%s' "$TAURI_PILOT"; return 0; }
@@ -141,22 +145,38 @@ reset_fixture() {
 # another window (only `tauri-pilot run --window <label>` can). The runner therefore checks them
 # right after the scenario that opens them, while they are still on screen.
 window_labels() {
-	"$PILOT" windows --json 2>/dev/null | node -e '
+	"$PILOT" windows --json | node -e '
 let raw = "";
 process.stdin.on("data", chunk => { raw += chunk; });
 process.stdin.on("end", () => {
   try {
-    const list = (JSON.parse(raw).windows || []).map(w => String(w.label || ""));
+    const windows = JSON.parse(raw).windows;
+    if (!Array.isArray(windows) || windows.some(w => typeof w.label !== "string")) throw Error("invalid window list");
+    const list = windows.map(w => w.label);
     process.stdout.write(list.join("\n"));
   } catch (err) {
-    // Not JSON (older CLI, app gone): report no windows instead of failing the suite here.
+    process.stderr.write("cannot parse window list\n");
+    process.exitCode = 1;
   }
 });
 '
 }
 
-newest_window_with_prefix() { # <prefix>
-	window_labels | grep "^$1" | tail -1
+new_window_with_prefix() { # <prefix> <labels before scenario>
+	local prefix="$1" before="$2" labels label attempt
+	for attempt in {1..20}; do
+		labels="$(window_labels)" || return 1
+		while IFS= read -r label; do
+			case "$label" in "$prefix"*)
+				if ! printf '%s\n' "$before" | grep -Fxq -- "$label"; then
+					printf '%s\n' "$label"
+					return 0
+				fi ;;
+			esac
+		done <<< "$labels"
+		sleep 0.25
+	done
+	return 1
 }
 
 aux_pass=0
@@ -165,10 +185,10 @@ aux_checks() { # <scenario file base name>
 	local label ok out
 	case "$1" in
 		04-*)
-			label="$(newest_window_with_prefix 'diff-')"
-			[ -n "$label" ] || { note "  no standalone diff window open — skipped"; return 0; }
+			label="$(new_window_with_prefix 'diff-' "$windows_before")" || { say "  FAIL no new diff window or window enumeration failed"; aux_fail=$((aux_fail + 1)); return; }
 			say "  secondary window: $label"
 			ok=1
+			"$PILOT" --window "$label" wait --selector ".diff-toolbar" --timeout 5000 >/dev/null 2>&1 || ok=0
 			for target in ".diff-toolbar" ".diff-body.side"; do
 				if ! "$PILOT" --window "$label" assert visible "$target" >/dev/null 2>&1; then
 					say "  ${RED}FAIL${RESET} $label is missing $target"
@@ -177,10 +197,10 @@ aux_checks() { # <scenario file base name>
 			done
 			;;
 		05-*)
-			label="$(newest_window_with_prefix 'merge-')"
-			[ -n "$label" ] || { note "  no 3-way merge window open — skipped"; return 0; }
+			label="$(new_window_with_prefix 'merge-' "$windows_before")" || { say "  FAIL no new merge window or window enumeration failed"; aux_fail=$((aux_fail + 1)); return; }
 			say "  secondary window: $label"
 			ok=1
+			"$PILOT" --window "$label" wait --selector ".mg-pane" --timeout 5000 >/dev/null 2>&1 || ok=0
 			if ! out="$("$PILOT" --window "$label" assert count ".mg-pane" 3 2>&1)"; then
 				say "  ${RED}FAIL${RESET} $label does not render the three merge panes: ${out}"
 				ok=0
@@ -227,6 +247,11 @@ for file in "${scenarios[@]}"; do
 		fi
 	fi
 	start=$SECONDS
+	windows_before="$(window_labels)" || {
+		say "${RED}FAIL${RESET} $name (cannot enumerate existing windows)"
+		names+=("$name") results+=("FAIL") durations+=("0s") failed=$((failed + 1))
+		continue
+	}
 	"$PILOT" run "$file" --screenshots-dir "$SCREENSHOT_DIR"
 	status=$?
 	elapsed=$((SECONDS - start))

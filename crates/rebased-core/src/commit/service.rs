@@ -454,7 +454,9 @@ impl CommitService {
     ) -> Result<CommitOutcome, CoreError> {
         let message = message.trim_end();
         // A fresh status snapshot is the basis of the whole operation.
-        self.refresh().await?;
+        for repo in self.manager.repositories() {
+            repo.refresh_checked().await?;
+        }
         let included = self.changes_for_keys(keys);
         if message.trim().is_empty() && included.is_empty() && !amend {
             return Ok(CommitOutcome::err(
@@ -648,7 +650,9 @@ impl CommitService {
 
     /// `rollback` (the dialog's delete-added choice is a host concern).
     pub async fn rollback(&mut self, keys: &[String], delete_added: bool) -> Result<(), CoreError> {
-        self.refresh().await?;
+        for repo in self.manager.repositories() {
+            repo.refresh_checked().await?;
+        }
         let changes = self.changes_for_keys(keys);
         for (root, list) in group_by_root(&changes) {
             let Some(repo) = self.manager.get(&root) else {
