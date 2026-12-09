@@ -1171,4 +1171,18 @@ mod tests {
         );
         assert_eq!(model.take_edits(), Vec::<LineEdit>::new());
     }
+    #[test]
+    fn accepts_right_then_left_and_preserves_eol_contract() {
+        let mut model = m("a,b,c", "a,L,c", "a,R,c");
+        assert!(model.replace_change(0, Side::Right, false));
+        assert_eq!(model.lines, l("a,R,c"));
+        assert!(model.states[0].resolved_right && model.states[0].oneside);
+        assert!(model.replace_change(0, Side::Left, false));
+        assert_eq!(model.lines, l("a,R,L,c"));
+        assert_eq!((model.states[0].start, model.states[0].end), (1, 3));
+        assert_eq!(model.stats(), MergeStats { changes: 0, conflicts: 0 });
+        assert_eq!(join_text(&split_text("a\r\nb\r\n").lines, true), "a\r\nb\r\n");
+        assert_eq!(join_text(&split_text("a\nb").lines, false), "a\nb");
+    }
+
 }

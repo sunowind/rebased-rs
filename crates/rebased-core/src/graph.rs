@@ -747,4 +747,37 @@ mod tests {
         assert!(r20l.edges.iter().any(|e| e.seg == Some(long_seg)));
         assert_eq!(r20l.width, 2);
     }
+    #[test]
+    fn upstream_long_edge_rows_and_thresholds() {
+        for span in [29, 30, 40, 999, 1000] {
+            let mut g = GraphLayout::new(None);
+            let mut rows = vec![g.add("X", &["P"])];
+            for i in 1..span {
+                let name = format!("M{i}");
+                let parent = if i == span - 1 { "P".to_string() } else { format!("M{}", i + 1) };
+                rows.push(g.add(&name, &[&parent]));
+            }
+            rows.push(g.add("P", &[]));
+            let mid = span / 2;
+            for (show, expected) in [(false, if span >= 30 { 1 } else { 2 }), (true, if span >= 1000 { 1 } else { 2 })] {
+                assert_eq!(visualize_row(&rows[mid], mid as i64, g.segments(), show).width, expected, "span {span}, show {show}");
+            }
+            if span == 40 {
+                for i in 3..37 {
+                    let row = visualize_row(&rows[i], i as i64, g.segments(), false);
+                    assert_eq!((row.edges.len(), row.width), (2, 1), "row {i}");
+                }
+                for i in 2..38 {
+                    assert_eq!(visualize_row(&rows[i], i as i64, g.segments(), true).width, 2, "row {i}");
+                }
+                assert!(visualize_row(&rows[1], 1, g.segments(), true).edges.iter().any(|e| e.arrow == Some(EdgeArrow::Down)));
+            }
+        }
+        let mut g = GraphLayout::new(None);
+        let raw = [g.add("a", &["c"]), g.add("b", &["c"]), g.add("c", &[])];
+        for (i, row) in raw.iter().enumerate() {
+            assert_eq!(visualize_row(row, i as i64, g.segments(), false).edges.len(), row.edges.len());
+        }
+    }
+
 }

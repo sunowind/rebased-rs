@@ -1047,6 +1047,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn branch_prefix_conflicts_use_real_refs_in_both_directions() {
+        let (dir, exec) = make_repo("prefix-refs", &["a"]).await;
+        sh(&exec, dir.path(), &["branch", "feature/x"]).await;
+        let refs = list_refs(&exec, dir.path(), &Default::default()).await.unwrap();
+        assert!(validate_new_branch(&refs, "feature", false).unwrap_err().contains("directory"));
+        sh(&exec, dir.path(), &["branch", "-D", "feature/x"]).await;
+        sh(&exec, dir.path(), &["branch", "feature"]).await;
+        let refs = list_refs(&exec, dir.path(), &Default::default()).await.unwrap();
+        assert!(validate_new_branch(&refs, "feature/x", false).is_err());
+        assert_eq!(sh(&exec, dir.path(), &["branch", "--list", "feature*"]).await, "feature");
+    }
+
+    #[tokio::test]
+    async fn rebase_abort_restores_branch_index_and_untracked_bytes() {
+        let (dir, exec) = conflicting_branches("rebase-abort").await;
+        sh(&exec, dir.path(), &["checkout", "-q", "feat"]).await;
+        let head = sh(&exec, dir.path(), &["rev-parse", "HEAD"]).await;
+        let before = std::fs::read(dir.path().join("a.txt")).unwrap();
+        std::fs::write(dir.path().join("untracked"), b"keep\0bytes").unwrap();
+        let outcome = run_conflict_aware(&exec, dir.path(), &["rebase", "master"], &RunOptions::default()).await.unwrap();
+        assert!(matches!(outcome, OperationOutcome::Conflicts { .. }));
+        abort_operation(&exec, dir.path()).await.unwrap();
+        assert_eq!(sh(&exec, dir.path(), &["rev-parse", "HEAD"]).await, head);
+        assert_eq!(current_branch(&exec, dir.path()).await.as_deref(), Some("feat"));
+        assert_eq!(std::fs::read(dir.path().join("a.txt")).unwrap(), before);
+        assert_eq!(exec.run(Some(dir.path()), &["show", ":a.txt"]).await.unwrap().stdout, before);
+        assert_eq!(std::fs::read(dir.path().join("untracked")).unwrap(), b"keep\0bytes");
+        assert_eq!(detect_operation(&exec, dir.path()).await, OngoingOperation::None);
+    }
+
+    #[tokio::test]
     async fn checkout_with_local_changes_and_smart_checkout() {
         let (dir, exec) = make_repo("smart", &["a"]).await;
         sh(&exec, dir.path(), &["checkout", "-qb", "other"]).await;
@@ -1270,6 +1301,8 @@ mod tests {
         assert!(outcome.is_success(), "{}", outcome.output());
         assert_eq!(detect_operation(&exec, dir.path()).await, OngoingOperation::None);
         assert!(conflicted_files(&exec, dir.path()).await.is_empty());
+        assert_eq!(exec.run(Some(dir.path()), &["show", "HEAD:a.txt"]).await.unwrap().stdout_utf8(), "kept\nunstaged\n");
+        assert_eq!(exec.run(Some(dir.path()), &["show", ":a.txt"]).await.unwrap().stdout_utf8(), "kept\nunstaged\n");
         assert_eq!(current_branch(&exec, dir.path()).await, Some("feat".into()));
         assert_eq!(
             std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
@@ -1302,6 +1335,8 @@ mod tests {
             "master\n"
         );
 
+        assert_eq!(exec.run(Some(dir.path()), &["show", ":a.txt"]).await.unwrap().stdout_utf8(), "master\n");
+        assert_eq!(sh(&exec, dir.path(), &["status", "--porcelain"]).await, "");
         // A skipped commit is not recoverable through continue.
         assert!(continue_operation(&exec, dir.path()).await.is_err());
     }

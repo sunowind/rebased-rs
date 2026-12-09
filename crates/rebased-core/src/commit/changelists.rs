@@ -452,4 +452,27 @@ mod tests {
         cl.set_active("nope").unwrap();
         assert_eq!(cl.active().id, DEFAULT_ID);
     }
+    // Identical relative names from different repositories are distinct keys
+    // and must retain their selection and assignment after reload.
+    #[test]
+    fn identical_paths_in_separate_roots_keep_independent_assignments() {
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let mut first = change("same.txt");
+        let mut second = change("same.txt");
+        first.root = "/one".into();
+        second.root = "/two".into();
+        let one = change_key("/one", "same.txt");
+        let two = change_key("/two", "same.txt");
+        let mut cl = lists(&store);
+        cl.sync(&[first.clone(), second.clone()], &[]).unwrap();
+        let id = cl.add("Feature", None, false).unwrap();
+        cl.move_to(std::slice::from_ref(&one), &id).unwrap();
+        cl.set_included(std::slice::from_ref(&two), true).unwrap();
+        let mut reloaded = lists(&store);
+        reloaded.sync(&[first, second], &[]).unwrap();
+        assert_eq!(reloaded.list_of(&one), id);
+        assert_eq!(reloaded.list_of(&two), DEFAULT_ID);
+        assert_eq!(reloaded.get_included(), vec![two]);
+    }
+
 }

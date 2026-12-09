@@ -956,7 +956,7 @@ mod tests {
 
     #[tokio::test]
     async fn reset_to_the_remote_branch_drops_local_commits() {
-        let (_bare, a, b, exec) = remote_setup("reset").await;
+        let (bare, a, b, exec) = remote_setup("reset").await;
         commit_file(&exec, b.path(), "remote", "remote").await;
         sh(&exec, b.path(), &["push", "-q"]).await;
         commit_file(&exec, a.path(), "local", "local").await;
@@ -966,6 +966,10 @@ mod tests {
             .unwrap();
         assert!(r.outcome.is_success(), "{}", r.outcome.output());
         assert_eq!(subjects(&exec, a.path()).await, vec!["remote", "base"]);
+        assert_eq!(sh(&exec, a.path(), &["rev-parse", "HEAD"]).await, sh(&exec, bare.path(), &["rev-parse", "master"]).await);
+        assert_eq!(exec.run(Some(a.path()), &["show", ":remote.txt"]).await.unwrap().stdout_utf8(), "remote\n");
+        assert_eq!(std::fs::read(a.path().join("remote.txt")).unwrap(), b"remote\n");
+        assert!(!a.path().join("local.txt").exists());
         assert_eq!(
             sh(&exec, a.path(), &["rev-parse", "--abbrev-ref", "@{upstream}"]).await,
             "origin/master"
@@ -1216,6 +1220,122 @@ mod tests {
         );
         assert_eq!(sh(&exec, a.path(), &["stash", "list"]).await, "");
         assert!(sh(&exec, a.path(), &["status", "--porcelain"]).await.contains("M base.txt"));
+    }
+
+    #[tokio::test]
+    async fn rebase_with_explicit_stash_preserves_existing_stash_and_worktree() {
+        let (_bare, a, b, exec) = remote_setup("rebase-stash").await;
+        std::fs::write(a.path().join("base.txt"), b"old stash\n").unwrap();
+        sh(&exec, a.path(), &["stash", "push", "-m", "existing"]).await;
+        let old = sh(&exec, a.path(), &["rev-parse", "refs/stash"]).await;
+        commit_file(&exec, b.path(), "remote", "remote").await;
+        sh(&exec, b.path(), &["push", "-q"]).await;
+        commit_file(&exec, a.path(), "mine", "mine").await;
+        std::fs::write(a.path().join("base.txt"), b"base\nstaged\n").unwrap();
+        sh(&exec, a.path(), &["add", "base.txt"]).await;
+        std::fs::write(a.path().join("base.txt"), b"base\nstaged\nunstaged\n").unwrap();
+        std::fs::write(a.path().join("untracked"), b"untracked\n").unwrap();
+        let mut saver = StashSaver::new(false);
+        let result = update_repository(&exec, a.path(), UpdateMethod::Rebase, Some(&mut saver)).await.unwrap();
+        assert!(result.outcome.is_success(), "{}", result.outcome.output());
+        assert!(matches!(result.restore, Some(OperationOutcome::Success { .. })));
+        assert!(!result.saved_changes_kept);
+        assert_eq!(subjects(&exec, a.path()).await, vec!["mine", "remote", "base"]);
+        assert_eq!(sh(&exec, a.path(), &["rev-parse", "refs/stash"]).await, old);
+        assert_eq!(exec.run(Some(a.path()), &["show", ":base.txt"]).await.unwrap().stdout_utf8(), "base\nstaged\n");
+        assert_eq!(std::fs::read(a.path().join("base.txt")).unwrap(), b"base\nstaged\nunstaged\n");
+        assert_eq!(std::fs::read(a.path().join("untracked")).unwrap(), b"untracked\n");
+    }
+
+    #[tokio::test]
+    async fn successful_update_with_stash_restore_conflict_keeps_stash() {
+        let (_bare, a, b, exec) = remote_setup("restore-conflict").await;
+        std::fs::write(b.path().join("base.txt"), b"remote\n").unwrap();
+        sh(&exec, b.path(), &["commit", "-qam", "remote"]).await;
+        sh(&exec, b.path(), &["push", "-q"]).await;
+        std::fs::write(a.path().join("base.txt"), b"local\n").unwrap();
+        let mut saver = StashSaver::new(false);
+        let result = update_repository(&exec, a.path(), UpdateMethod::Rebase, Some(&mut saver)).await.unwrap();
+        assert!(result.outcome.is_success());
+        assert!(matches!(result.restore, Some(OperationOutcome::Conflicts { .. })), "{:?}", result.restore);
+        // Current implementation only marks Error, not Conflicts, as kept.
+        assert!(!result.saved_changes_kept);
+        assert_eq!(exec.run(Some(a.path()), &["show", "refs/stash:base.txt"]).await.unwrap().stdout_utf8(), "local\n");
+        assert_eq!(sh(&exec, a.path(), &["diff", "--name-only", "--diff-filter=U"]).await, "base.txt");
+    }
+
+    #[tokio::test]
+    async fn force_push_replays_commit_from_old_upstream() {
+        let (bare, a, b, exec) = remote_setup("old-upstream").await;
+        commit_file(&exec, b.path(), "one", "one").await;
+        sh(&exec, b.path(), &["push", "-q"]).await;
+        sh(&exec, a.path(), &["pull", "-q", "--ff-only"]).await;
+        commit_file(&exec, a.path(), "mine", "mine").await;
+        let old = sh(&exec, a.path(), &["rev-parse", "HEAD"]).await;
+        std::fs::write(b.path().join("one.txt"), b"rewritten\n").unwrap();
+        sh(&exec, b.path(), &["commit", "-qam", "rewritten", "--amend"]).await;
+        sh(&exec, b.path(), &["push", "-q", "--force"]).await;
+        let remote = sh(&exec, bare.path(), &["rev-parse", "master"]).await;
+        let result = update_force_pushed_branch(&exec, a.path(), UpdateMethod::Rebase, None).await.unwrap();
+        assert_eq!(result.status, ForcePushedStatus::Success);
+        assert_ne!(sh(&exec, a.path(), &["rev-parse", "HEAD"]).await, old);
+        assert_eq!(sh(&exec, a.path(), &["rev-parse", "HEAD^"]).await, remote);
+        assert_eq!(std::fs::read(a.path().join("mine.txt")).unwrap(), b"mine\n");
+        assert_eq!(std::fs::read(a.path().join("one.txt")).unwrap(), b"rewritten\n");
+        assert_eq!(sh(&exec, a.path(), &["branch", "--list", "master-*"]).await, "");
+    }
+
+    #[tokio::test]
+    async fn force_push_conflict_keeps_backup_and_saved_changes_through_abort() {
+        let (_bare, a, b, exec) = remote_setup("force-conflict").await;
+        commit_file(&exec, b.path(), "one", "one").await;
+        sh(&exec, b.path(), &["push", "-q"]).await;
+        sh(&exec, a.path(), &["pull", "-q", "--ff-only"]).await;
+        std::fs::write(a.path().join("one.txt"), b"mine\n").unwrap();
+        sh(&exec, a.path(), &["commit", "-qam", "mine"]).await;
+        let old = sh(&exec, a.path(), &["rev-parse", "HEAD"]).await;
+        std::fs::write(a.path().join("base.txt"), b"saved\n").unwrap();
+        std::fs::write(b.path().join("one.txt"), b"remote\n").unwrap();
+        sh(&exec, b.path(), &["commit", "-qam", "rewritten", "--amend"]).await;
+        sh(&exec, b.path(), &["push", "-q", "--force"]).await;
+        let mut saver = StashSaver::new(false);
+        let result = update_force_pushed_branch(&exec, a.path(), UpdateMethod::Rebase, Some(&mut saver)).await.unwrap();
+        assert_eq!(result.status, ForcePushedStatus::Incomplete);
+        assert!(matches!(result.cherry_pick, Some(OperationOutcome::Conflicts { .. })));
+        let backup = result.backup.unwrap();
+        assert_eq!(sh(&exec, a.path(), &["rev-parse", &backup]).await, old);
+        assert_eq!(exec.run(Some(a.path()), &["show", "refs/stash:base.txt"]).await.unwrap().stdout_utf8(), "saved\n");
+        engine::abort_operation(&exec, a.path()).await.unwrap();
+        assert_eq!(sh(&exec, a.path(), &["rev-parse", &backup]).await, old);
+        assert_eq!(exec.run(Some(a.path()), &["show", "refs/stash:base.txt"]).await.unwrap().stdout_utf8(), "saved\n");
+        assert_eq!(std::fs::read(a.path().join("one.txt")).unwrap(), b"remote\n");
+    }
+
+    struct FailingSaver;
+    impl ChangesSaver for FailingSaver {
+        fn method(&self) -> SaverMethod { SaverMethod::Shelve }
+        fn save<'a>(&'a mut self, _: &'a GitExecutor, _: &'a Path, _: &'a str) -> BoxFuture<'a, Result<bool, CoreError>> {
+            Box::pin(async { Err(CoreError::Other("save failed".into())) })
+        }
+        fn restore<'a>(&'a mut self, _: &'a GitExecutor, _: &'a Path) -> BoxFuture<'a, Result<OperationOutcome, CoreError>> {
+            Box::pin(async { panic!("restore after failed save") })
+        }
+    }
+
+    #[tokio::test]
+    async fn save_failure_preserves_head_index_and_worktree() {
+        let (_bare, a, b, exec) = remote_setup("save-failure").await;
+        commit_file(&exec, b.path(), "remote", "remote").await;
+        sh(&exec, b.path(), &["push", "-q"]).await;
+        let head = sh(&exec, a.path(), &["rev-parse", "HEAD"]).await;
+        std::fs::write(a.path().join("base.txt"), b"staged\n").unwrap();
+        sh(&exec, a.path(), &["add", "base.txt"]).await;
+        std::fs::write(a.path().join("base.txt"), b"unstaged\n").unwrap();
+        let err = update_repository(&exec, a.path(), UpdateMethod::Rebase, Some(&mut FailingSaver)).await.unwrap_err();
+        assert!(err.to_string().contains("save failed"));
+        assert_eq!(sh(&exec, a.path(), &["rev-parse", "HEAD"]).await, head);
+        assert_eq!(exec.run(Some(a.path()), &["show", ":base.txt"]).await.unwrap().stdout_utf8(), "staged\n");
+        assert_eq!(std::fs::read(a.path().join("base.txt")).unwrap(), b"unstaged\n");
     }
 
     #[tokio::test]

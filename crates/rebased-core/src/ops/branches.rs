@@ -1727,6 +1727,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn common_branch_checkout_in_two_repositories_and_failed_checkout_preserves_state() {
+        let (a, exec) = make_repo("sync-a", &["a"]).await;
+        let (b, _) = make_repo("sync-b", &["a"]).await;
+        for root in [a.path(), b.path()] {
+            sh(&exec, root, &["branch", "dev"]).await;
+            let outcome = checkout_ref(&exec, root, "dev", BranchRefKind::Local, &CheckoutRefOptions::default(), None).await.unwrap();
+            assert!(matches!(outcome, CheckoutRefOutcome::Outcome(ref o) if o.is_success()));
+            assert_eq!(current_branch(&exec, root).await.as_deref(), Some("dev"));
+        }
+        let before_a = sh(&exec, a.path(), &["rev-parse", "HEAD"]).await;
+        let before_b = sh(&exec, b.path(), &["rev-parse", "HEAD"]).await;
+        let failure = checkout_ref(&exec, b.path(), "missing-branch", BranchRefKind::Local, &CheckoutRefOptions::default(), None).await;
+        assert!(!matches!(failure, Ok(CheckoutRefOutcome::Outcome(ref o)) if o.is_success()));
+        assert_eq!(current_branch(&exec, a.path()).await.as_deref(), Some("dev"));
+        assert_eq!(current_branch(&exec, b.path()).await.as_deref(), Some("dev"));
+        assert_eq!(sh(&exec, a.path(), &["rev-parse", "HEAD"]).await, before_a);
+        assert_eq!(sh(&exec, b.path(), &["rev-parse", "HEAD"]).await, before_b);
+    }
+
+    #[tokio::test]
     async fn branches_state_recent_and_common_refs() {
         let store = Store::open_in_memory().unwrap();
         let (dir, exec) = make_repo("state", &["a"]).await;

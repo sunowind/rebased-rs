@@ -68,3 +68,15 @@ describe('speedSearchBackspace', () => {
     expect(speedSearchBackspace(key('Backspace', { shiftKey: true }), 'feat')).toBe(false);
   });
 });
+
+// Equivalent cases from vs-idea-gittool test/branchActions.test.ts.
+it('preserves glyphs, function keys and bare arrows and translates multilingual hints', () => {
+  for (const key of ['⌘X', '⇧⌘K', 'F4', '←']) expect(formatShortcutFor(key, true)).toBe(key);
+  expect(formatShortcutFor('Delete', false)).toBe('Delete');
+  expect(formatShortcutFor('Ctrl+Space', false)).toBe('Ctrl+Space');
+  expect(formatShortcutFor('Ctrl+Alt+Shift+C', true)).toBe('⌥⇧⌘C');
+  expect(formatHintFor('按 Ctrl+Enter 应用更改', true)).toBe('按 ⌘Enter 应用更改');
+  expect(formatHintFor('{0}\nCtrl+click to resolve conflict', true)).toBe('{0}\n⌘click to resolve conflict');
+  expect(formatHintFor('{0}\nCtrl+点击以解决冲突', true)).toBe('{0}\n⌘点击以解决冲突');
+  expect(formatHintFor('Press Ctrl+Enter to apply changes', false)).toBe('Press Ctrl+Enter to apply changes');
+});

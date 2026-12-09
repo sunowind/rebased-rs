@@ -993,6 +993,94 @@ mod tests {
         assert_eq!(porcelain(&exec, dir.path(), "c.txt").await, None);
     }
 
+    // A path-limited commit must use worktree bytes without absorbing an
+    // unchecked staged blob, even when that blob also has unstaged edits.
+    #[tokio::test]
+    async fn selected_special_paths_preserve_unselected_index_bytes() {
+        let dir = TempDir::new("selected-special");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        for name in ["space 名.txt", "-leading.txt", "literal[1].txt", "keep.bin"] {
+            fs::write(dir.path().join(name), b"base\0bytes\n").unwrap();
+        }
+        commit_all(&exec, dir.path(), "base").await;
+        fs::write(dir.path().join("keep.bin"), b"staged\0value\xff").unwrap();
+        exec.run(Some(dir.path()), &["add", "--", "keep.bin"]).await.unwrap();
+        fs::write(dir.path().join("keep.bin"), b"worktree\0value\xfe").unwrap();
+        for name in ["space 名.txt", "-leading.txt", "literal[1].txt"] {
+            fs::write(dir.path().join(name), b"chosen\0value\xff").unwrap();
+        }
+        let repo = open_repo(&exec, dir.path());
+        repo.refresh().await.unwrap();
+        let snap = repo.status();
+        let selected: Vec<_> = ["space 名.txt", "-leading.txt", "literal[1].txt"]
+            .iter().map(|name| find(&snap.changes, name).clone()).collect();
+        commit_changes(&exec, &repo, &selected, "selected", &opts()).await.unwrap();
+        for name in ["space 名.txt", "-leading.txt", "literal[1].txt"] {
+            let output = std::process::Command::new("git").current_dir(dir.path())
+                .args(["show", &format!("HEAD:{name}")]).output().unwrap();
+            assert!(output.status.success());
+            assert_eq!(output.stdout, b"chosen\0value\xff");
+        }
+        let index = std::process::Command::new("git").current_dir(dir.path())
+            .args(["show", ":keep.bin"]).output().unwrap();
+        assert!(index.status.success());
+        assert_eq!(index.stdout, b"staged\0value\xff");
+        assert_eq!(fs::read(dir.path().join("keep.bin")).unwrap(), b"worktree\0value\xfe");
+        let head = std::process::Command::new("git").current_dir(dir.path())
+            .args(["show", "HEAD:keep.bin"]).output().unwrap();
+        assert_eq!(head.stdout, b"base\0bytes\n");
+    }
+
+    // A rejected commit must leave both staged and unstaged bytes recoverable.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn failing_hook_preserves_head_index_and_worktree() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new("hook-preserve");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        fs::write(dir.path().join("a"), b"base\n").unwrap();
+        commit_all(&exec, dir.path(), "base").await;
+        let head = out(&exec, dir.path(), &["rev-parse", "HEAD"]).await;
+        fs::write(dir.path().join("a"), b"index\n").unwrap();
+        exec.run(Some(dir.path()), &["add", "a"]).await.unwrap();
+        fs::write(dir.path().join("a"), b"worktree\n").unwrap();
+        let hook = dir.path().join(".git/hooks/pre-commit");
+        fs::write(&hook, b"#!/bin/sh\nexit 1\n").unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        let repo = open_repo(&exec, dir.path());
+        repo.refresh().await.unwrap();
+        let selected = repo.status().changes.clone();
+        assert!(commit_changes(&exec, &repo, &selected, "fails", &opts()).await.is_err());
+        assert_eq!(out(&exec, dir.path(), &["rev-parse", "HEAD"]).await, head);
+        assert_eq!(out(&exec, dir.path(), &["show", ":a"]).await, "index");
+        assert_eq!(fs::read(dir.path().join("a")).unwrap(), b"worktree\n");
+    }
+
+    // Rolling back selected additions must not touch an unrelated staged blob.
+    #[tokio::test]
+    async fn partial_rollback_obeys_delete_added_and_preserves_other_index() {
+        let dir = TempDir::new("rollback-partial");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        fs::write(dir.path().join("keep"), b"base\n").unwrap();
+        commit_all(&exec, dir.path(), "base").await;
+        fs::write(dir.path().join("keep"), b"staged\n").unwrap();
+        fs::write(dir.path().join("remove"), b"remove\n").unwrap();
+        fs::write(dir.path().join("retain"), b"retain\n").unwrap();
+        exec.run(Some(dir.path()), &["add", "keep", "remove", "retain"]).await.unwrap();
+        let repo = open_repo(&exec, dir.path());
+        repo.refresh().await.unwrap();
+        let snap = repo.status();
+        rollback_changes(&exec, &repo, &[find(&snap.changes, "remove").clone()], true).await.unwrap();
+        rollback_changes(&exec, &repo, &[find(&snap.changes, "retain").clone()], false).await.unwrap();
+        assert!(!dir.path().join("remove").exists());
+        assert_eq!(fs::read(dir.path().join("retain")).unwrap(), b"retain\n");
+        assert_eq!(out(&exec, dir.path(), &["show", ":keep"]).await, "staged");
+        assert_eq!(out(&exec, dir.path(), &["status", "--porcelain", "--", "retain"]).await, "?? retain");
+    }
+
     #[tokio::test]
     async fn amend_message_only() {
         let dir = TempDir::new("amend-msg");
@@ -1078,7 +1166,11 @@ mod tests {
         let exec = test_executor();
         init_repo(&exec, dir.path()).await;
         fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+        fs::write(dir.path().join("other.bin"), b"base\0").unwrap();
         commit_all(&exec, dir.path(), "init").await;
+        fs::write(dir.path().join("other.bin"), b"staged\0\xff").unwrap();
+        exec.run(Some(dir.path()), &["add", "other.bin"]).await.unwrap();
+        fs::write(dir.path().join("other.bin"), b"unstaged\0\xfe").unwrap();
         exec.run(Some(dir.path()), &["mv", "a.txt", "moved.txt"])
             .await
             .unwrap();
@@ -1106,13 +1198,26 @@ mod tests {
             name_status.replace(|c: char| c.is_ascii_digit(), ""),
             "R\ta.txt\tmoved.txt"
         );
+        // Both commit trees must preserve exact bytes across the split.
+        for (rev, expected) in [("HEAD~1:moved.txt", &b"a\n"[..]), ("HEAD:moved.txt", &b"a\nmore\n"[..])] {
+            let blob = std::process::Command::new("git").current_dir(dir.path()).args(["show", rev]).output().unwrap();
+            assert!(blob.status.success());
+            assert_eq!(blob.stdout, expected);
+        }
         // The move commit carries the old content at the new path
         // (`out` trims the trailing newline).
         assert_eq!(
             out(&exec, dir.path(), &["show", "HEAD~1:moved.txt"]).await,
             "a"
         );
-        assert_eq!(out(&exec, dir.path(), &["status", "--porcelain"]).await, "");
+        // Neither move nor edit commit absorbs the unrelated index entry.
+        for rev in ["HEAD~1:other.bin", "HEAD:other.bin"] {
+            let blob = std::process::Command::new("git").current_dir(dir.path()).args(["show", rev]).output().unwrap();
+            assert_eq!(blob.stdout, b"base\0");
+        }
+        let blob = std::process::Command::new("git").current_dir(dir.path()).args(["show", ":other.bin"]).output().unwrap();
+        assert_eq!(blob.stdout, b"staged\0\xff");
+        assert_eq!(fs::read(dir.path().join("other.bin")).unwrap(), b"unstaged\0\xfe");
     }
 
     #[tokio::test]

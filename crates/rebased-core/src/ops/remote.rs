@@ -885,11 +885,12 @@ mod tests {
 
     #[tokio::test]
     async fn force_with_lease_push_and_fetch_all() {
-        let (_bare, a, b, exec) = remote_setup("force").await;
+        let (bare, a, b, exec) = remote_setup("force").await;
         // b rewrites and force-pushes; a's normal push is rejected, a
         // force-with-lease push succeeds only after fetching.
         sh(&exec, b.path(), &["commit", "-q", "--amend", "-m", "amended base"]).await;
         sh(&exec, b.path(), &["push", "-q", "--force"]).await;
+        let remote_tip = sh(&exec, bare.path(), &["rev-parse", "refs/heads/master"]).await;
         commit_file(&exec, a.path(), "y", "from a").await;
         let out = push(
             &exec,
@@ -906,6 +907,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(out.status, PushStatus::Rejected, "{}", out.output);
+        assert_eq!(sh(&exec, bare.path(), &["rev-parse", "refs/heads/master"]).await, remote_tip);
         // A fetch refreshes the lease; the force push then goes through.
         fetch(
             &exec,
@@ -932,6 +934,7 @@ mod tests {
         .unwrap();
         assert!(out2.is_ok(), "{}", out2.output);
         assert!(out2.refs.iter().any(|r| r.flag == "+"), "forced update");
+        assert_eq!(sh(&exec, bare.path(), &["rev-parse", "refs/heads/master"]).await, sh(&exec, a.path(), &["rev-parse", "HEAD"]).await);
     }
 
     #[tokio::test]

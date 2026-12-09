@@ -1803,6 +1803,18 @@ mod tests {
         );
     }
 
+    #[test]
+    fn update_outcome_contract_exposes_conflicts_and_skips() {
+        let skipped = update_outcome_json(&update::UpdateOutcome::Skipped { reason: "no upstream".into() });
+        assert_eq!(skipped, json!({"status": "skipped", "reason": "no upstream"}));
+        let conflicts = update_outcome_json(&update::UpdateOutcome::Operation(OperationOutcome::Conflicts {
+            output: "conflict".into(), files: vec!["a.txt".into()], saved_changes_kept: true,
+        }));
+        assert_eq!(conflicts["status"], "conflicts");
+        assert_eq!(conflicts["files"], json!(["a.txt"]));
+        assert_eq!(conflicts["savedChangesKept"], true);
+    }
+
     /// `--root` comes from `rebaseRoot` / the dialog's `"root"` option; the
     /// `root` key stays the repository path and is never read as a boolean.
     #[test]

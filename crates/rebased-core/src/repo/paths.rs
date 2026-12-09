@@ -182,6 +182,27 @@ mod tests {
     }
 
     #[test]
+    fn outside_symlink_candidates_distinguish_leaf_from_ancestor() {
+        let fx = AliasFixture::new("outside-links");
+        let outside = fx.base.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("file"), b"outside\n").unwrap();
+        symlink(&outside, fx.real_repo.join("external-dir")).unwrap();
+        symlink(outside.join("file"), fx.real_repo.join("external-file")).unwrap();
+        let leaf = file_candidates(&fx.real_repo.join("external-file"));
+        assert_eq!(leaf[0], fx.real_repo.join("external-file"));
+        assert!(leaf.contains(&outside.join("file")));
+        let ancestor = file_candidates(&fx.real_repo.join("external-dir/file"));
+        assert!(ancestor.contains(&outside.join("file")));
+        assert_eq!(fs::read(outside.join("file")).unwrap(), b"outside\n");
+        // Membership helpers report spellings, not authorization to write.
+        assert_eq!(relative_to_root(&fx.real_repo, &fx.real_repo.join("../outside/file")), None);
+        for path in [".GiT/config", "nested/.GiT/config", "../outside/file", "nested/../../outside/file"] {
+            assert!(crate::commit::git_ops::validate_rel_path(path).is_err(), "{path}");
+        }
+    }
+
+    #[test]
     fn resolve_directory_path_through_alias_is_the_real_path() {
         let fx = AliasFixture::new("resolve");
         assert_eq!(resolve_directory_path(&fx.alias_repo), fx.real_repo);

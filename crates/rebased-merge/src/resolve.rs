@@ -1891,6 +1891,19 @@ mod tests {
         assert_eq!(ResolveError::IllegalState.to_string(), "IllegalState");
         assert_eq!(ResolveError::TrueEquality.to_string(), "trueEquality required");
     }
+    #[test]
+    fn cjk_and_multiple_emoji_ranges_cover_all_three_sides() {
+        let texts = ["量😀 = 🦄;", "量😀 = 🎉;", "量😀 = 🚀;"];
+        let d = inner_differences(texts[0], texts[1], texts[2]);
+        assert_eq!(d.left, vec![(6, 8)]);
+        assert_eq!(d.base, vec![(6, 8)]);
+        assert_eq!(d.right, vec![(6, 8)]);
+        for (text, expected) in texts.iter().zip(["🦄", "🎉", "🚀"]) {
+            let utf16: Vec<u16> = text.encode_utf16().collect();
+            assert_eq!(String::from_utf16(&utf16[6..8]).unwrap(), expected);
+        }
+    }
+
 }
 
 

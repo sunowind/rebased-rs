@@ -239,3 +239,27 @@ describe('buildBranchRows: multiple repositories', () => {
     expect(shape(rows(noRefs))).toEqual(['action:Fetch All']);
   });
 });
+
+// Equivalent fixture and ordering from vs-idea-gittool test/branchActions.test.ts.
+it('renders the complete grouped fixture with indentation and searches actions', () => {
+  const s = state([repo({ root: '/r', name: 'r', recent: ['dev'], refs: [
+    ref('pgs/prompt_opt', 'local', { current: true }), ref('pgs/antispam'), ref('dev', 'local', { favorite: true }),
+    ref('origin/dev', 'remote', { remote: 'origin' }), ref('v1', 'tag'),
+  ] })], { top: [
+    { label: 'Update Project…' }, { label: 'Commit…' }, { label: 'Push…' }, { label: '', separator: true },
+    { label: 'New Branch…' }, { label: 'Checkout Tag or Revision…' },
+  ] }, { groupByDirectory: true, groupByRepository: true, syncControl: true });
+  const text = rows(s).map(r => r.kind === 'separator' ? '—' : r.kind === 'action' ? r.item.label : r.kind === 'empty' ? r.label : `${'  '.repeat(r.depth)}${r.label}`);
+  expect(text).toEqual(['Update Project…', 'Commit…', 'Push…', '—', 'New Branch…', 'Checkout Tag or Revision…', '—', 'Recent', '  dev', 'Local', '  pgs', '    prompt_opt', '    antispam', '  dev', 'Remote', '  origin', '    dev', 'Tags', '  v1']);
+  const found = rows(s, 'anti', { 'local|dir:pgs': false }).filter(r => r.kind === 'branch');
+  expect(found).toHaveLength(1);
+  expect(found[0].kind === 'branch' && found[0].match).toEqual([0, 1, 2, 3]);
+  expect(rows(s, 'push').some(r => r.kind === 'action' && r.item.label === 'Push…')).toBe(true);
+});
+
+it('sorts complete version names numerically including suffixes and leading zeros', () => {
+  const names = ['3.2.0.0-dev', '3.10.0.0-release', '3.1.1.0-qa', '3.10.0.0-dev', '2.5.0.0-release', '3.1.0.0-dev'];
+  expect(names.sort(compareRefNames)).toEqual(['2.5.0.0-release', '3.1.0.0-dev', '3.1.1.0-qa', '3.2.0.0-dev', '3.10.0.0-dev', '3.10.0.0-release']);
+  expect(compareRefNames('v02', 'v2')).toBe(0);
+  expect(compareRefNames('v2-rc1', 'v2-rc10')).toBeLessThan(0);
+});

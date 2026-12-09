@@ -1606,18 +1606,25 @@ mod tests {
         .unwrap();
 
         let mut service = service_with_repo(&exec, dir.path(), shelf_dir.path()).await;
-        // Unresolved: nothing to revert.
+        // External resolution must enter the candidate list only after add.
+        let repo = crate::commit::testutil::open_repo(&exec, dir.path());
+        repo.refresh().await.unwrap();
+        assert!(crate::commit::git_ops::revertable_resolved_files(&exec, &repo).await.is_empty());
         assert_eq!(service.revert_resolved(None).await.unwrap(), 0);
 
         // Resolve by hand, then bring the conflict back.
         fs::write(dir.path().join("old.txt"), "resolved\n").unwrap();
         exec.run(Some(dir.path()), &["add", "old.txt"]).await.unwrap();
         service.refresh().await.unwrap();
+        repo.refresh().await.unwrap();
+        assert_eq!(crate::commit::git_ops::revertable_resolved_files(&exec, &repo).await, vec!["old.txt"]);
         let done = service.revert_resolved(None).await.unwrap();
         assert_eq!(done, 1);
         service.refresh().await.unwrap();
         let state = service.build_state().await.unwrap();
         assert_eq!(state.conflicts.len(), 1, "conflict restored");
+        let stages = out(&exec, dir.path(), &["ls-files", "-u", "--", "old.txt"]).await;
+        assert_eq!(stages.lines().count(), 3);
         assert!(fs::read_to_string(dir.path().join("old.txt"))
             .unwrap()
             .contains("<<<<<<<"));

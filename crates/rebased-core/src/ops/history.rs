@@ -1072,6 +1072,7 @@ mod tests {
     async fn reword_head_and_an_older_commit() {
         let (dir, exec) = make_repo("reword", &["a", "b", "c", "d"]).await;
         let (opts, _editor_dir) = editor_opts("ed");
+        let tree = sh(&exec, dir.path(), &["rev-parse", "HEAD^{tree}"]).await;
         let d = hash_of(&exec, dir.path(), "commit d").await;
         let r = reword_commit(&exec, dir.path(), &d, "commit D!", &opts)
             .await
@@ -1087,6 +1088,7 @@ mod tests {
             vec!["commit D!", "commit c", "commit B!", "commit a"]
         );
         assert!(sh(&exec, dir.path(), &["log", "-1", "--format=%B", "HEAD~2"]).await.contains("body"));
+        assert_eq!(sh(&exec, dir.path(), &["rev-parse", "HEAD^{tree}"]).await, tree);
     }
 
     #[tokio::test]
@@ -1107,7 +1109,9 @@ mod tests {
             .unwrap();
         assert!(r.is_success(), "{}", r.output());
         assert_eq!(subjects(&exec, dir.path()).await, vec!["commit d", "b and e", "commit a"]);
-        assert!(dir.path().join("e.txt").exists(), "the squashed content stays");
+        assert_eq!(exec.run(Some(dir.path()), &["show", "HEAD~1:e.txt"]).await.unwrap().stdout_utf8(), "e\n");
+        assert_eq!(exec.run(Some(dir.path()), &["show", "HEAD:d.txt"]).await.unwrap().stdout_utf8(), "d\n");
+        assert_eq!(sh(&exec, dir.path(), &["ls-tree", "--name-only", "HEAD"]).await, "a.txt\nb.txt\nd.txt\ne.txt");
     }
 
     #[tokio::test]
@@ -1149,10 +1153,11 @@ mod tests {
         // The whole message (title + body) survived, not just its subject.
         let body = sh(&exec, dir.path(), &["log", "-1", "--format=%B", "HEAD~1"]).await;
         assert_eq!(body, "merged title\n\nmerged body");
-        // The squashed content stays.
-        assert!(sh(&exec, dir.path(), &["ls-tree", "--name-only", "HEAD~1"])
-            .await
-            .contains("c.txt"));
+        assert_eq!(sh(&exec, dir.path(), &["ls-tree", "--name-only", "HEAD~1"]).await, "a.txt\nb.txt\nc.txt");
+        for file in ["a", "b", "c"] {
+            assert_eq!(exec.run(Some(dir.path()), &["show", &format!("HEAD~1:{file}.txt")]).await.unwrap().stdout_utf8(), format!("{file}\n"));
+        }
+        assert_eq!(exec.run(Some(dir.path()), &["show", "HEAD:d.txt"]).await.unwrap().stdout_utf8(), "d\n");
     }
 
     #[tokio::test]
@@ -1179,6 +1184,17 @@ mod tests {
         assert!(log.contains(&"commit B!".to_string()), "{log:?}");
         assert!(!log.contains(&"commit c".to_string()), "{log:?}");
         assert_eq!(sh(&exec, dir.path(), &["rev-list", "--merges", "--count", "HEAD"]).await, "1");
+        let merge = sh(&exec, dir.path(), &["rev-parse", "HEAD^1"]).await;
+        let parents = sh(&exec, dir.path(), &["rev-list", "--parents", "-1", &merge]).await;
+        let p: Vec<_> = parents.split_whitespace().collect();
+        assert_eq!(p.len(), 3);
+        assert_eq!(sh(&exec, dir.path(), &["log", "-1", "--format=%s", p[1]]).await, "commit B!");
+        assert_eq!(sh(&exec, dir.path(), &["log", "-1", "--format=%s", p[2]]).await, "commit s");
+        assert_eq!(sh(&exec, dir.path(), &["rev-parse", &format!("{}^", p[2])]).await, p[1]);
+        assert_eq!(sh(&exec, dir.path(), &["ls-tree", "--name-only", &merge]).await, "a.txt\nb.txt\ns.txt");
+        for (file, expected) in [("a", "a\n"), ("b", "b\n"), ("s", "s\n")] {
+            assert_eq!(exec.run(Some(dir.path()), &["show", &format!("{merge}:{file}.txt")]).await.unwrap().stdout_utf8(), expected);
+        }
     }
 
     #[tokio::test]
@@ -1189,6 +1205,9 @@ mod tests {
         let r = drop_commits(&exec, dir.path(), &[a], &opts).await.unwrap();
         assert!(r.is_success(), "{}", r.output());
         assert_eq!(subjects(&exec, dir.path()).await, vec!["commit b"]);
+        assert_eq!(sh(&exec, dir.path(), &["rev-list", "--parents", "-1", "HEAD"]).await.split_whitespace().count(), 1);
+        assert_eq!(sh(&exec, dir.path(), &["ls-tree", "--name-only", "HEAD"]).await, "b.txt");
+        assert_eq!(exec.run(Some(dir.path()), &["show", "HEAD:b.txt"]).await.unwrap().stdout_utf8(), "b\n");
     }
 
     #[tokio::test]
@@ -1214,7 +1233,14 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(r, OperationOutcome::Stopped { .. }), "{}", r.output());
-        sh(&exec, dir.path(), &["rebase", "--continue"]).await;
+        assert_eq!(sh(&exec, dir.path(), &["log", "-1", "--format=%s"]).await, "commit c");
+        std::fs::write(dir.path().join("c.txt"), b"edited\n").unwrap();
+        sh(&exec, dir.path(), &["add", "c.txt"]).await;
+        sh(&exec, dir.path(), &["commit", "-q", "--amend", "--no-edit"]).await;
+        let continued = engine::continue_operation(&exec, dir.path()).await.unwrap();
+        assert!(continued.is_success(), "{}", continued.output());
+        assert_eq!(exec.run(Some(dir.path()), &["show", "HEAD:c.txt"]).await.unwrap().stdout_utf8(), "edited\n");
+        assert_eq!(exec.run(Some(dir.path()), &["show", "HEAD:d.txt"]).await.unwrap().stdout_utf8(), "d\n");
         assert!(matches!(
             engine::detect_operation(&exec, dir.path()).await,
             OngoingOperation::None
@@ -1222,10 +1248,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn edit_stop_can_abort_to_original_commit_and_tree() {
+        let (dir, exec) = make_repo("edit-abort", &["a", "b", "c"]).await;
+        let (opts, _editor_dir) = editor_opts("edit-abort");
+        let head = sh(&exec, dir.path(), &["rev-parse", "HEAD"]).await;
+        let tree = sh(&exec, dir.path(), &["rev-parse", "HEAD^{tree}"]).await;
+        let a = hash_of(&exec, dir.path(), "commit a").await;
+        let mut entries = load_rebase_commits(&exec, dir.path(), Some(&a)).await.unwrap().iter().map(|c| RebaseEntry {
+            hash: c.hash.clone(), subject: c.subject.clone(), action: RebaseTodoAction::Pick, message: None,
+        }).collect::<Vec<_>>();
+        entries[0].action = RebaseTodoAction::Edit;
+        assert!(matches!(interactive_rebase(&exec, dir.path(), Some(&a), entries, &opts).await.unwrap(), OperationOutcome::Stopped { .. }));
+        engine::abort_operation(&exec, dir.path()).await.unwrap();
+        assert_eq!(sh(&exec, dir.path(), &["rev-parse", "HEAD"]).await, head);
+        assert_eq!(sh(&exec, dir.path(), &["rev-parse", "HEAD^{tree}"]).await, tree);
+        assert_eq!(sh(&exec, dir.path(), &["status", "--porcelain"]).await, "");
+    }
+
+    #[tokio::test]
     async fn fixup_into_an_older_commit() {
         let (dir, exec) = make_repo("fixup", &["a", "b", "c", "d"]).await;
         std::fs::write(dir.path().join("b.txt"), "b\nfix\n").unwrap();
         exec.run(Some(dir.path()), &["add", "b.txt"]).await.unwrap();
+        std::fs::write(dir.path().join("d.txt"), b"unrelated dirty\n").unwrap();
+        std::fs::write(dir.path().join("untracked"), b"untracked\n").unwrap();
         let (opts, _editor_dir) = editor_opts("ed");
         let b = hash_of(&exec, dir.path(), "commit b").await;
         let r = fixup_into(&exec, dir.path(), &b, false, &opts).await.unwrap();
@@ -1234,7 +1280,10 @@ mod tests {
             subjects(&exec, dir.path()).await,
             vec!["commit d", "commit c", "commit b", "commit a"]
         );
-        assert!(sh(&exec, dir.path(), &["show", "HEAD~2:b.txt"]).await.contains("fix"));
+        assert_eq!(exec.run(Some(dir.path()), &["show", "HEAD~2:b.txt"]).await.unwrap().stdout_utf8(), "b\nfix\n");
+        assert_eq!(exec.run(Some(dir.path()), &["show", "HEAD:d.txt"]).await.unwrap().stdout_utf8(), "d\n");
+        assert_eq!(std::fs::read(dir.path().join("d.txt")).unwrap(), b"unrelated dirty\n");
+        assert_eq!(std::fs::read(dir.path().join("untracked")).unwrap(), b"untracked\n");
     }
 
     #[tokio::test]

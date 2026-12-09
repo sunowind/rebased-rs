@@ -386,4 +386,18 @@ mod tests {
         // In contrast to split_text, a trailing newline does NOT add a line.
         assert_eq!(sl("a\n").len(), 1);
     }
+    #[test]
+    fn maps_inserted_and_deleted_boundaries_and_documents_final_newline() {
+        let blocks = diff_lines(&l("a,b,c"), &l("a,x,y,b,c"));
+        assert_eq!(map_range_back(&blocks, 1, 3), (1, 1));
+        assert_eq!(map_range_back(&blocks, 0, 4), (0, 2));
+        let deleted = diff_lines(&l("a,b,c,d"), &l("a,d"));
+        assert_eq!(map_range_back(&deleted, 1, 2), (3, 4));
+        assert_eq!(map_range_back(&deleted, 1, 1), (3, 3));
+        // split_lines intentionally discards terminal line separators.
+        assert_eq!(unified_diff_default(Some("f"), Some("f"), &sl("a\n"), &sl("a")), "");
+        assert_eq!(unified_diff_default(Some("f"), Some("f"), &sl("a\n"), &sl("b")),
+            "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n-a\n+b\n");
+    }
+
 }

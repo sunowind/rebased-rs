@@ -992,4 +992,23 @@ mod tests {
         ));
         assert!(msg.contains("invalid edit"), "{msg}");
     }
+    #[test]
+    fn right_then_left_and_mixed_eol_roundtrip() {
+        let model = created("a\nb\nc", "a\nL\nc", "a\nR\nc");
+        let first = run(&model, &json!({"kind":"replaceChange","index":0,"side":"right"}));
+        let second = run_chained(&model, &first, &json!({"kind":"replaceChange","index":0,"side":"left"}));
+        assert_eq!(second["lines"], json!(["a", "R", "L", "c"]));
+        assert_eq!(second["resolvedCount"], 1);
+        let mixed = created("a\nb\n", "a\r\nb\r\n", "a\nb");
+        assert_eq!(mixed["crlf"], true);
+        assert_eq!(join_text_with_eol_impl(&mixed["lines"].to_string(), true).unwrap(), "a\r\nb\r\n");
+    }
+
+    #[test]
+    fn cjk_and_emoji_offsets_cover_each_side() {
+        let out = compute_inner_differences_impl("量😀 = 🎉;", "量😀 = 🦄;", "量😀 = 🚀;", "default").unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
+        for side in ["base", "left", "right"] { assert_eq!(v[side], json!([[6, 8]])); }
+    }
+
 }

@@ -767,6 +767,10 @@ mod tests {
         let dir = make_repo();
         fs::write(dir.join("local.txt"), "untracked\n").unwrap();
         let exec = test_exec();
+        let before = sh(&dir, "git rev-parse HEAD");
+        let refs = sh(&dir, "git show-ref --heads");
+        let index = sh(&dir, "git ls-files --stage");
+        let base = sh(&dir, "git rev-parse HEAD~2");
         let target = sh(&dir, "git rev-parse HEAD~1").trim().to_string();
         let result = drop_selected_changes(
             &exec,
@@ -788,17 +792,64 @@ mod tests {
             fs::read_to_string(dir.join("local.txt")).unwrap(),
             "untracked\n"
         );
+        assert_eq!(sh(&dir, "git rev-parse main"), sh(&dir, "git rev-parse HEAD"));
+        assert_eq!(sh(&dir, "git rev-parse HEAD~2"), base);
+        assert_eq!(sh(&dir, "git show HEAD~1:a.txt"), "a2\n");
+        assert_eq!(sh(&dir, "git show HEAD~1:b.txt"), "b1\n");
+        assert_eq!(sh(&dir, "git show HEAD:d.txt"), "d3\n");
         undo_edit(&exec, &dir, &result, "drop selected changes")
             .await
             .unwrap();
         assert_eq!(fs::read_to_string(dir.join("b.txt")).unwrap(), "b2\n");
+        assert_eq!(fs::read(dir.join("c.txt")).unwrap(), b"c2\n");
+        assert_eq!(sh(&dir, "git rev-parse HEAD"), before);
+        assert_eq!(sh(&dir, "git show-ref --heads"), refs);
+        assert_eq!(sh(&dir, "git ls-files --stage"), index);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn drop_preserves_unrelated_worktree_and_records_reset_keep_index_behavior() {
+        let dir = make_repo();
+        let exec = test_exec();
+        fs::write(dir.join("staged.txt"), b"staged\n").unwrap();
+        sh(&dir, "git add staged.txt");
+        fs::write(dir.join("staged.txt"), b"staged plus worktree\n").unwrap();
+        fs::write(dir.join("untracked.txt"), b"untracked\n").unwrap();
+        let original_head = sh(&dir, "git rev-parse HEAD");
+        let target = sh(&dir, "git rev-parse HEAD~1").trim().to_string();
+        let result = drop_selected_changes(&exec, &dir, &target, &[change("b.txt"), change("c.txt")])
+            .await
+            .unwrap();
+        // Characterization: `move_head` uses `git reset --keep`, which preserves
+        // worktree/untracked bytes on disk but resets the index to `new_head`
+        // (dropping unrelated staged-new entries from the index).
+        assert_eq!(sh(&dir, "git ls-files --stage staged.txt").trim(), "");
+        assert_eq!(
+            fs::read(dir.join("staged.txt")).unwrap(),
+            b"staged plus worktree\n"
+        );
+        assert_eq!(fs::read(dir.join("untracked.txt")).unwrap(), b"untracked\n");
+        undo_edit(&exec, &dir, &result, "drop selected changes")
+            .await
+            .unwrap();
+        assert_eq!(sh(&dir, "git rev-parse HEAD"), original_head);
+        assert_eq!(
+            fs::read(dir.join("staged.txt")).unwrap(),
+            b"staged plus worktree\n"
+        );
+        assert_eq!(fs::read(dir.join("untracked.txt")).unwrap(), b"untracked\n");
+        assert_eq!(fs::read(dir.join("c.txt")).unwrap(), b"c2\n");
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
     async fn extract_selected_changes_splits_a_commit_without_changing_the_final_tree() {
         let dir = make_repo();
         let exec = test_exec();
+        let old_head = sh(&dir, "git rev-parse HEAD");
+        let old_index = sh(&dir, "git ls-files --stage");
+        let base = sh(&dir, "git rev-parse HEAD~2");
         let tree_before = sh(&dir, "git rev-parse 'HEAD^{tree}'").trim().to_string();
         let target = sh(&dir, "git rev-parse HEAD~1").trim().to_string();
         let result = extract_selected_changes(
@@ -829,6 +880,15 @@ mod tests {
             "add c"
         );
         assert_eq!(sh(&dir, "git status --porcelain").trim(), "");
+        assert_eq!(sh(&dir, "git rev-parse main"), sh(&dir, "git rev-parse HEAD"));
+        assert_eq!(sh(&dir, "git rev-parse HEAD~3"), base);
+        assert_eq!(sh(&dir, "git show HEAD~2:a.txt"), "a2\n");
+        assert_eq!(sh(&dir, "git show HEAD~1:c.txt"), "c2\n");
+        undo_edit(&exec, &dir, &result, "extract selected changes").await.unwrap();
+        assert_eq!(sh(&dir, "git rev-parse HEAD"), old_head);
+        assert_eq!(sh(&dir, "git rev-parse main"), old_head);
+        assert_eq!(sh(&dir, "git ls-files --stage"), old_index);
+        assert_eq!(fs::read(dir.join("c.txt")).unwrap(), b"c2\n");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -840,6 +900,9 @@ mod tests {
         sh(&dir, &format!("git remote add origin {bare:?} && git push -q origin HEAD~2:refs/heads/release"));
         let exec = test_exec();
         let hash = sh(&dir, "git rev-parse HEAD").trim().to_string();
+        let before_refs = sh(&dir, "git show-ref --heads");
+        let before_index = sh(&dir, "git ls-files --stage");
+        let remote_before = sh(&bare, "git rev-parse refs/heads/release");
         let tip = add_commits_to_remote_branch(&exec, &dir, &[hash.clone()], "origin", "release", None)
             .await
             .unwrap()
@@ -849,6 +912,15 @@ mod tests {
             "add d"
         );
         assert_eq!(sh(&dir, &format!("git show --name-only --format= {tip}")).trim(), "d.txt");
+        assert_eq!(sh(&dir, &format!("git rev-parse {tip}^")), remote_before);
+        assert_eq!(sh(&dir, &format!("git show {tip}:a.txt")), "a1\n");
+        assert_eq!(sh(&dir, &format!("git show {tip}:b.txt")), "b1\n");
+        assert_eq!(sh(&dir, &format!("git show {tip}:d.txt")), "d3\n");
+        assert_eq!(sh(&dir, "git show-ref --heads"), before_refs);
+        assert_eq!(sh(&dir, "git ls-files --stage"), before_index);
+        assert_eq!(sh(&dir, "git rev-parse HEAD").trim(), hash);
+        assert_eq!(sh(&bare, "git rev-parse refs/heads/release"), remote_before);
+        assert_eq!(sh(&dir, "git status --porcelain"), "");
         // Already present: nothing to add.
         sh(&dir, &format!("git push -q origin {tip}:refs/heads/release"));
         let again = add_commits_to_remote_branch(&exec, &dir, &[hash], "origin", "release", None)
@@ -900,6 +972,13 @@ mod tests {
         // …and cherry-pick the old "change a b c" commit (also touches a.txt):
         // with the conflicting commit on top it sits at HEAD~2.
         let hash = sh(&dir, "git rev-parse HEAD~2").trim().to_string();
+        fs::write(dir.join("staged.txt"), b"staged\n").unwrap();
+        sh(&dir, "git add staged.txt");
+        fs::write(dir.join("unstaged.txt"), b"unstaged\n").unwrap();
+        let before_head = sh(&dir, "git rev-parse HEAD");
+        let before_refs = sh(&dir, "git show-ref --heads");
+        let before_index = sh(&dir, "git ls-files --stage");
+        let before_status = sh(&dir, "git status --porcelain");
         let err = cherry_pick_in_memory(
             &exec,
             &dir,
@@ -912,6 +991,13 @@ mod tests {
             InMemoryError::Conflict(files) => assert_eq!(files, vec!["a.txt".to_string()]),
             other => panic!("expected Conflict, got {other:?}"),
         }
+        assert_eq!(sh(&dir, "git rev-parse HEAD"), before_head);
+        assert_eq!(sh(&dir, "git show-ref --heads"), before_refs);
+        assert_eq!(sh(&dir, "git ls-files --stage"), before_index);
+        assert_eq!(sh(&dir, "git status --porcelain"), before_status);
+        assert_eq!(fs::read(dir.join("staged.txt")).unwrap(), b"staged\n");
+        assert_eq!(fs::read(dir.join("unstaged.txt")).unwrap(), b"unstaged\n");
+        assert_eq!(fs::read(dir.join("a.txt")).unwrap(), b"conflict\n");
         let _ = fs::remove_dir_all(&dir);
     }
 

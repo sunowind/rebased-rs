@@ -511,7 +511,9 @@ mod tests {
             .unwrap();
         assert_eq!(fs::read_to_string(dir.path().join("a.txt")).unwrap(), "A\n");
         assert_eq!(fs::read_to_string(dir.path().join("b.txt")).unwrap(), "b\n");
-        assert!(dir.path().join("new.txt").exists());
+        // A restored addition must have the expected bytes in both places.
+        assert_eq!(fs::read(dir.path().join("new.txt")).unwrap(), b"new\n");
+        assert_eq!(out(&exec, dir.path(), &["show", ":new.txt"]).await, "new");
         let list = shelf.list();
         let remaining = list.iter().find(|s| s.id == item.id).unwrap();
         let remaining_paths: Vec<String> =
@@ -816,4 +818,58 @@ mod tests {
             assert!(matches!(err, CoreError::Invalid(_)), "{bad:?} → {err:?}");
         }
     }
+    // Three-way conflict moves the patch to trash, but after reload it must
+    // still be restorable and reproduce the original shelved bytes.
+    #[tokio::test]
+    async fn conflicted_shelf_survives_trash_reload_and_reapplication() {
+        let dir = TempDir::new("shelf-conflict-recovery");
+        let storage = TempDir::new("shelf-conflict-storage");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        fs::write(dir.path().join("a"), b"base\n").unwrap();
+        commit_all(&exec, dir.path(), "base").await;
+        fs::write(dir.path().join("a"), b"shelved\n").unwrap();
+        let repo = open_repo(&exec, dir.path());
+        repo.refresh().await.unwrap();
+        let mut shelf = Shelf::new(storage.path().to_path_buf()).unwrap();
+        let item = shelf.shelve(&exec, &repo, &local_changes(&repo), "conflict", true).await.unwrap();
+        let original_patch = shelf.read_patch(&item.id);
+        fs::write(dir.path().join("a"), b"current\n").unwrap();
+        exec.run(Some(dir.path()), &["add", "a"]).await.unwrap();
+        assert!(shelf.unshelve(&exec, &repo, &item.id, None, true).await.unwrap());
+        assert_eq!(out(&exec, dir.path(), &["ls-files", "-u", "--", "a"]).await.lines().count(), 3);
+        let mut reloaded = Shelf::new(storage.path().to_path_buf()).unwrap();
+        assert_eq!(reloaded.get(&item.id).unwrap().deleted, Some(true));
+        assert_eq!(reloaded.read_patch(&item.id), original_patch);
+        reloaded.restore(&[item.id.clone()]).unwrap();
+        exec.run(Some(dir.path()), &["reset", "--hard", "HEAD"]).await.unwrap();
+        assert!(!reloaded.unshelve(&exec, &repo, &item.id, None, false).await.unwrap());
+        assert_eq!(fs::read(dir.path().join("a")).unwrap(), b"shelved\n");
+    }
+
+    // An inaccessible shelf directory must fail before rollback, preserving
+    // the user's worktree and existing index bytes.
+    #[tokio::test]
+    async fn shelf_write_failure_leaves_changes_intact() {
+        let dir = TempDir::new("shelf-io-recovery");
+        let storage = TempDir::new("shelf-io-storage");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        fs::write(dir.path().join("a"), b"base\n").unwrap();
+        commit_all(&exec, dir.path(), "base").await;
+        fs::write(dir.path().join("a"), b"index\n").unwrap();
+        exec.run(Some(dir.path()), &["add", "a"]).await.unwrap();
+        fs::write(dir.path().join("a"), b"worktree\n").unwrap();
+        let repo = open_repo(&exec, dir.path());
+        repo.refresh().await.unwrap();
+        let mut shelf = Shelf::new(storage.path().join("missing-parent")).unwrap();
+        // Point storage at a regular file, deterministically causing ENOTDIR.
+        let blocker = storage.path().join("blocker");
+        fs::write(&blocker, b"file").unwrap();
+        shelf.dir = blocker;
+        assert!(shelf.shelve(&exec, &repo, &local_changes(&repo), "fails", true).await.is_err());
+        assert_eq!(fs::read(dir.path().join("a")).unwrap(), b"worktree\n");
+        assert_eq!(out(&exec, dir.path(), &["show", ":a"]).await, "index");
+    }
+
 }

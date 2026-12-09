@@ -956,6 +956,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn merged_stream_pages_across_refills_with_stable_equal_dates() {
+        let dates_a: Vec<(String, String)> = (0..205).map(|i| ("2020-01-01T10:00:00".into(), format!("a {i}"))).collect();
+        let dates_b: Vec<(String, String)> = (0..205).map(|i| ("2020-01-01T10:00:00".into(), format!("b {i}"))).collect();
+        let refs_a: Vec<(&str, &str)> = dates_a.iter().map(|(d, s)| (d.as_str(), s.as_str())).collect();
+        let refs_b: Vec<(&str, &str)> = dates_b.iter().map(|(d, s)| (d.as_str(), s.as_str())).collect();
+        let a = dated_repo("pages-a", &refs_a);
+        let b = dated_repo("pages-b", &refs_b);
+        let env = crate::env::ShellEnv { path: OsString::from("/usr/bin:/bin:/usr/local/bin"), ssh_auth_sock: None, gnupg_home: None };
+        let stream_a = LogStream::new("git", &env, &a, &["HEAD".to_string()], None).unwrap();
+        let stream_b = LogStream::new("git", &env, &b, &["HEAD".to_string()], None).unwrap();
+        let mut merged = MergedStream::new(vec![stream_a, stream_b]);
+        let mut subjects = Vec::new();
+        let mut hashes = std::collections::HashSet::new();
+        loop {
+            let (page, done) = merged.next(37).await.unwrap();
+            assert!(!page.is_empty() || done);
+            for c in page { assert!(hashes.insert(c.hash)); subjects.push(c.subject); }
+            if done { break; }
+        }
+        let expected: Vec<String> = (0..205).rev().map(|i| format!("a {i}")).chain((0..205).rev().map(|i| format!("b {i}"))).collect();
+        assert_eq!(subjects, expected);
+        assert_eq!(hashes.len(), 410);
+        let (empty, done) = merged.next(37).await.unwrap();
+        assert!(empty.is_empty() && done);
+        merged.dispose();
+        let _ = fs::remove_dir_all(a);
+        let _ = fs::remove_dir_all(b);
+    }
+
+    #[tokio::test]
+    async fn collapse_merge_branch_preserves_ref_and_restores_all_rows() {
+        let dir = temp_dir("collapse-merge");
+        init_main(&dir);
+        let commit = |name: &str| {
+            fs::write(dir.join(format!("{name}.txt")), name).unwrap();
+            git(&dir, &["add", "-A"]);
+            git(&dir, &["commit", "-q", "-m", name]);
+        };
+        commit("base");
+        git(&dir, &["checkout", "-q", "-b", "side"]);
+        for i in 1..=5 { commit(&format!("side {i}")); }
+        git(&dir, &["checkout", "-q", "main"]);
+        commit("main 1");
+        git(&dir, &["merge", "-q", "--no-ff", "side", "-m", "merge"]);
+        let exec = test_exec();
+        let repo = open_repo(&exec, &dir).await;
+        let mut model = model_for(&exec, vec![repo]);
+        model.reset(&initial_filters(), &LogOptions { collapse_linear: Some(true), ..default_options() }, None).await.unwrap();
+        let subjects: Vec<&str> = model.rows().iter().map(|r| r.commit.subject.as_str()).collect();
+        assert!(subjects.contains(&"side 5") && subjects.contains(&"side 1"));
+        assert!(!subjects.contains(&"side 3"));
+        assert_eq!(model.hidden_count(), 2);
+        assert!(model.is_hidden(git(&dir, &["rev-parse", "side~2"]).trim()));
+        reset_model(&mut model).await;
+        assert_eq!(model.rows().len(), 8);
+        assert_eq!(model.hidden_count(), 0);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn loads_rows_in_pages_and_reports_generation() {
         let dir = temp_dir("pages");
         init_main(&dir);

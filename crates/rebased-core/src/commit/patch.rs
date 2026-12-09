@@ -1222,4 +1222,65 @@ diff --git a/old.txt b/new.txt\nsimilarity index 90%\nrename from old.txt\nrenam
         let err = apply_patch(&exec, &repo, "not a patch at all\n", &result.files).await;
         assert!(err.is_err());
     }
+    // Creating a binary patch must neither rewrite the real index nor lose
+    // tracked binary modifications and deletions on restoration.
+    #[tokio::test]
+    async fn binary_patch_preserves_nonempty_index_and_restores_tracked_bytes() {
+        let dir = TempDir::new("patch-index-binary");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        for (name, bytes) in [("keep", &b"base\n"[..]), ("改 file.bin", &b"\0old\xff"[..]), ("deleted.bin", &b"\0delete\xfe"[..])] {
+            fs::write(dir.path().join(name), bytes).unwrap();
+        }
+        commit_all(&exec, dir.path(), "base").await;
+        fs::write(dir.path().join("keep"), b"staged\0content").unwrap();
+        exec.run(Some(dir.path()), &["add", "keep"]).await.unwrap();
+        exec.run(Some(dir.path()), &["update-index", "--chmod=+x", "keep"]).await.unwrap();
+        let before = out(&exec, dir.path(), &["ls-files", "--stage", "--", "keep"]).await;
+        fs::write(dir.path().join("keep"), b"unstaged\0content").unwrap();
+        fs::write(dir.path().join("改 file.bin"), b"\0new\xfe").unwrap();
+        fs::remove_file(dir.path().join("deleted.bin")).unwrap();
+        let repo = open_repo(&exec, dir.path());
+        repo.refresh().await.unwrap();
+        let snap = repo.status();
+        let selected = vec![find(&snap.changes, "改 file.bin").clone(), find(&snap.changes, "deleted.bin").clone()];
+        let patch = create_patch_from_changes(&exec, &repo, &selected, &CreatePatchOptions::default()).await.unwrap();
+        assert_eq!(out(&exec, dir.path(), &["ls-files", "--stage", "--", "keep"]).await, before);
+        assert!(before.starts_with("100755 "));
+        let index = std::process::Command::new("git").current_dir(dir.path()).args(["show", ":keep"]).output().unwrap();
+        assert_eq!(index.stdout, b"staged\0content");
+        rollback_changes(&exec, &repo, &selected, true).await.unwrap();
+        assert!(!apply_patch(&exec, &repo, &patch.patch, &patch.files).await.unwrap());
+        assert_eq!(fs::read(dir.path().join("改 file.bin")).unwrap(), b"\0new\xfe");
+        assert!(!dir.path().join("deleted.bin").exists());
+        assert_eq!(out(&exec, dir.path(), &["ls-files", "--stage", "--", "keep"]).await, before);
+        assert_eq!(fs::read(dir.path().join("keep")).unwrap(), b"unstaged\0content");
+    }
+
+    // Space and UTF-8 names must survive reverse and parent-directory
+    // rebasing with literal expected worktree bytes in each direction.
+    #[tokio::test]
+    async fn reverse_and_rebase_utf8_space_path_preserves_bytes() {
+        let parent = TempDir::new("patch-utf8-path");
+        let dir = parent.path().join("repo");
+        fs::create_dir_all(&dir).unwrap();
+        let exec = test_executor();
+        init_repo(&exec, &dir).await;
+        exec.run(Some(&dir), &["config", "core.quotePath", "false"]).await.unwrap();
+        fs::write(dir.join("名 space.txt"), b"before\n").unwrap();
+        commit_all(&exec, &dir, "base").await;
+        fs::write(dir.join("名 space.txt"), b"after\n").unwrap();
+        let repo = open_repo(&exec, &dir);
+        repo.refresh().await.unwrap();
+        let patch = create_patch_from_changes(&exec, &repo, &repo.status().changes, &CreatePatchOptions::default()).await.unwrap();
+        let reverse = parent.path().join("reverse.patch");
+        fs::write(&reverse, reverse_patch(&patch.patch)).unwrap();
+        exec.run(Some(&dir), &["apply", "../reverse.patch"]).await.unwrap();
+        assert_eq!(fs::read(dir.join("名 space.txt")).unwrap(), b"before\n");
+        let rebased = parent.path().join("rebased.patch");
+        fs::write(&rebased, rebase_patch_paths(&patch.patch, &dir, parent.path())).unwrap();
+        exec.run(Some(parent.path()), &["apply", "rebased.patch"]).await.unwrap();
+        assert_eq!(fs::read(dir.join("名 space.txt")).unwrap(), b"after\n");
+    }
+
 }

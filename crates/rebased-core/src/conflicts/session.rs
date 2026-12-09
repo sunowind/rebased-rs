@@ -1567,6 +1567,10 @@ mod tests {
         assert_eq!(git_out(&dir, &["symbolic-ref", "--short", "HEAD"]), "feature");
         assert_eq!(git_out(&dir, &["log", "-1", "--format=%s"]), "feat");
         assert_eq!(git_out(&dir, &["log", "--oneline"]).lines().count(), 3);
+        // Continue must attach the rewritten commit to the onto commit and
+        // commit the chosen bytes, not merely leave them in the worktree.
+        assert_eq!(git_out(&dir, &["rev-parse", "HEAD^"]), git_out(&dir, &["rev-parse", "main"]));
+        assert_eq!(git_out(&dir, &["show", "HEAD:f.txt"]), "a\nX\nc");
         assert_eq!(read_file_bytes(&dir, "f.txt"), b"a\nX\nc\n");
         assert_eq!(git_out(&dir, &["status", "--porcelain"]), "");
     }
@@ -2378,4 +2382,56 @@ mod tests {
         assert_eq!(second.rows.len(), 1);
         assert!(svc.end_session(&second.session_id));
     }
+    // Real shelf three-way conflicts use the shelf as Yours (:3). Exercise
+    // both choices so accidentally swapping the panes cannot pass.
+    #[tokio::test]
+    async fn real_shelf_conflict_reverses_both_accept_directions() {
+        use crate::commit::shelf::Shelf;
+        for (side, expected) in [(Side::Left, &b"shelf\n"[..]), (Side::Right, &b"current\n"[..])] {
+            let dir = TempDir::new("shelf-session");
+            let storage = TempDir::new("shelf-session-storage");
+            git(&dir, &["init", "-q", "-b", "main", "."]);
+            git(&dir, &["config", "user.email", "test@example.com"]);
+            git(&dir, &["config", "user.name", "Test"]);
+            fs::write(dir.join("f.txt"), b"base\n").unwrap();
+            commit_all(&dir, "base");
+            fs::write(dir.join("f.txt"), b"shelf\n").unwrap();
+            let exec = test_executor();
+            let repo = open_repo(&exec, &dir);
+            repo.refresh().await.unwrap();
+            let mut shelf = Shelf::new(storage.0.clone()).unwrap();
+            let item = shelf.shelve(&exec, &repo, &repo.status().changes, "test", true).await.unwrap();
+            fs::write(dir.join("f.txt"), b"current\n").unwrap();
+            git(&dir, &["add", "f.txt"]);
+            assert!(shelf.unshelve(&exec, &repo, &item.id, None, false).await.unwrap());
+            let svc = service(&exec);
+            let snapshot = svc.start_session(&repo, Some(stash_context())).await.unwrap();
+            let view = svc.open_file_merge(&snapshot.session_id, "f.txt").await.unwrap();
+            assert_eq!(view.left, "shelf\n");
+            assert_eq!(view.right, "current\n");
+            svc.accept_side_quick(&snapshot.session_id, &["f.txt"], side).await.unwrap();
+            assert_eq!(read_file_bytes(&dir, "f.txt"), expected);
+            let outcome = svc.accept_and_finish(&snapshot.session_id).await.unwrap();
+            assert_eq!(outcome.remaining_conflicts, 0);
+            assert!(!outcome.completed_operation);
+            assert_eq!(read_file_bytes(&dir, "f.txt"), expected);
+        }
+    }
+
+    // Reversed context also applies to Git's binary and delete/modify stages.
+    #[tokio::test]
+    async fn reversed_context_selects_binary_and_deleted_stage() {
+        let dir = TempDir::new("reverse-binary-delete");
+        binary_deleted_repo(&dir);
+        let exec = test_executor();
+        let repo = open_repo(&exec, &dir);
+        let svc = service(&exec);
+        let snapshot = svc.start_session(&repo, Some(stash_context())).await.unwrap();
+        svc.accept_side_quick(&snapshot.session_id, &["bin.dat", "del.txt"], Side::Left).await.unwrap();
+        assert_eq!(read_file_bytes(&dir, "bin.dat"), b"\x00\x01BIN-feature\x03");
+        assert!(!dir.join("del.txt").exists());
+        assert_eq!(git_out(&dir, &["ls-files", "-u", "--", "bin.dat", "del.txt"]), "");
+        assert_eq!(git_out(&dir, &["show", ":bin.dat"]), "\0\u{1}BIN-feature\u{3}");
+    }
+
 }

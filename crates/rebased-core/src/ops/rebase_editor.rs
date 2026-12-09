@@ -421,6 +421,25 @@ mod tests {
     }
 
     #[test]
+    fn adjacent_groups_keep_special_messages_separate() {
+        let dir = TempDir::new("adjacent groups ' ");
+        let first = "quote ' $HOME `echo no` \\ emoji 🦀\n\nbody";
+        let second = "second \"message\"\nline";
+        let todo = build_todo(vec![
+            entry("a", RebaseTodoAction::Pick, Some(first)),
+            entry("b", RebaseTodoAction::Fixup, None),
+            entry("c", RebaseTodoAction::Pick, Some(second)),
+            entry("d", RebaseTodoAction::Squash, None),
+        ], dir.path()).unwrap();
+        let lines: Vec<_> = todo.lines().collect();
+        assert_eq!(lines.len(), 6);
+        assert!(lines[2].starts_with("exec git commit --amend"));
+        assert!(lines[5].starts_with("exec git commit --amend"));
+        assert_eq!(std::fs::read_to_string(dir.path().join("msg-0.txt")).unwrap(), first);
+        assert_eq!(std::fs::read_to_string(dir.path().join("msg-1.txt")).unwrap(), second);
+    }
+
+    #[test]
     fn todo_refuses_hashes_with_injected_commands() {
         let dir = TempDir::new("todo-bad-hash");
         for bad in [

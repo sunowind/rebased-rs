@@ -399,6 +399,9 @@ mod tests {
             .await
             .unwrap();
         assert!(!r1.is_success(), "untracked files block removal");
+        assert!(target_path.is_dir());
+        assert_eq!(std::fs::read(target_path.join("dirty.txt")).unwrap(), b"x");
+        assert_eq!(list_worktrees(&exec, dir.path()).await.len(), 3);
         let r2 = remove_worktree(&exec, dir.path(), &found.path, true, &RunOptions::default())
             .await
             .unwrap();

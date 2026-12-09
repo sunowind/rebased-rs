@@ -514,4 +514,37 @@ mod tests {
             ChangeStatus::Ignored => "!",
         }
     }
+    // A blocked pop must retain the stash object and its untracked binary,
+    // so the original bytes can be recovered after the obstruction is gone.
+    #[tokio::test]
+    async fn failed_pop_keeps_untracked_binary_recoverable() {
+        let dir = TempDir::new("stash-binary-recovery");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        fs::write(dir.path().join("tracked"), b"base\n").unwrap();
+        commit_all(&exec, dir.path(), "base").await;
+        fs::write(dir.path().join("tracked"), b"stashed\n").unwrap();
+        fs::write(dir.path().join("二 file.bin"), b"\0\xff\x01payload").unwrap();
+        let repo = open_repo(&exec, dir.path());
+        stash_push(&exec, &repo, &StashPushOptions { include_untracked: true, ..Default::default() }).await.unwrap();
+        let hash = stash_hash(&exec, dir.path()).await;
+        fs::write(dir.path().join("tracked"), b"blocking\n").unwrap();
+        let failure = stash_apply_or_pop(&exec, &repo, "stash@{0}", true, false).await.unwrap();
+        assert!(!failure.ok);
+        assert_eq!(stash_hash(&exec, dir.path()).await, hash);
+        assert_eq!(fs::read(dir.path().join("tracked")).unwrap(), b"blocking\n");
+        // Git may restore untracked files even when the tracked merge fails.
+        // Verify those bytes before clearing the retry obstruction.
+        let binary = dir.path().join("二 file.bin");
+        if binary.exists() {
+            assert_eq!(fs::read(&binary).unwrap(), b"\0\xff\x01payload");
+            fs::remove_file(&binary).unwrap();
+        }
+        exec.run(Some(dir.path()), &["checkout", "--", "tracked"]).await.unwrap();
+        let restored = stash_apply_or_pop(&exec, &repo, "stash@{0}", true, false).await.unwrap();
+        assert!(restored.ok);
+        assert_eq!(fs::read(dir.path().join("二 file.bin")).unwrap(), b"\0\xff\x01payload");
+        assert_eq!(fs::read(dir.path().join("tracked")).unwrap(), b"stashed\n");
+    }
+
 }
