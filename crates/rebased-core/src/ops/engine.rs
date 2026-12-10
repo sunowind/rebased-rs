@@ -1638,4 +1638,86 @@ mod tests {
         assert_eq!(SaverMethod::Stash.name(), "stash");
         assert_eq!(SaverMethod::Shelve.name(), "shelve");
     }
+
+    #[tokio::test]
+    async fn smart_operation_failure_and_conflict_preserve_existing_user_stash() {
+        let (dir, exec) = conflicting_branches("smart-user-stash").await;
+        std::fs::write(dir.path().join("keep.txt"), b"base-keep\n").unwrap();
+        commit_all(&exec, dir.path(), "keep").await;
+
+        // Pre-existing user stash that smart_operation must never pop or drop.
+        std::fs::write(dir.path().join("user-stash.txt"), b"from user stash\n").unwrap();
+        sh(&exec, dir.path(), &["add", "user-stash.txt"]).await;
+        sh(&exec, dir.path(), &["stash", "push", "-m", "user own stash"]).await;
+        let user_stash_hash = sh(&exec, dir.path(), &["rev-parse", "refs/stash"]).await;
+
+        // Local dirty + untracked edits.
+        std::fs::write(dir.path().join("keep.txt"), b"local-dirty\n").unwrap();
+        std::fs::write(dir.path().join("untracked.txt"), b"local-untracked\n").unwrap();
+
+        // 1) Failed smart_operation restores local edits and leaves user's stash intact.
+        let mut saver = StashSaver::new(true);
+        let root = dir.path().to_path_buf();
+        let exec_ref = &exec;
+        let err_outcome = smart_operation(
+            exec_ref,
+            &root,
+            || async {
+                checkout(
+                    exec_ref,
+                    &root,
+                    "no/such/branch",
+                    &CheckoutSpec::default(),
+                    &RunOptions::default(),
+                )
+                .await
+            },
+            &mut saver,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(err_outcome, OperationOutcome::Error { .. }), "{err_outcome:?}");
+        assert_eq!(std::fs::read(dir.path().join("keep.txt")).unwrap(), b"local-dirty\n");
+        assert_eq!(std::fs::read(dir.path().join("untracked.txt")).unwrap(), b"local-untracked\n");
+        let stashes_after_err: Vec<String> = sh(&exec, dir.path(), &["stash", "list", "--format=%H"])
+            .await
+            .lines()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(stashes_after_err, vec![user_stash_hash.clone()]);
+
+        // 2) Conflicted smart_operation keeps both smart stash and user's stash;
+        //    aborting the merge keeps user's stash intact and recoverable.
+        let mut saver2 = StashSaver::new(true);
+        let conflict_outcome = smart_operation(
+            exec_ref,
+            &root,
+            || async { Ok(merge_feat(exec_ref, &root).await) },
+            &mut saver2,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            conflict_outcome,
+            OperationOutcome::Conflicts {
+                saved_changes_kept: true,
+                ..
+            }
+        ));
+        let stashes_after_conflict: Vec<String> =
+            sh(&exec, dir.path(), &["stash", "list", "--format=%H"])
+                .await
+                .lines()
+                .map(str::to_string)
+                .collect();
+        assert_eq!(stashes_after_conflict.len(), 2);
+        assert_eq!(stashes_after_conflict.last(), Some(&user_stash_hash));
+
+        abort_operation(&exec, dir.path()).await.unwrap();
+        assert_eq!(detect_operation(&exec, dir.path()).await, OngoingOperation::None);
+        assert_eq!(
+            sh(&exec, dir.path(), &["show", &format!("{user_stash_hash}:user-stash.txt")]).await,
+            "from user stash"
+        );
+    }
 }

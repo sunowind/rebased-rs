@@ -1392,4 +1392,78 @@ mod tests {
             "1"
         );
     }
+
+    #[tokio::test]
+    async fn push_rejected_preserves_local_state_and_existing_stash() {
+        let (bare, a, b, exec) = remote_setup("push-reject-preserve").await;
+        commit_file(&exec, b.path(), "remote.txt", "from b").await;
+        sh(&exec, b.path(), &["push", "-q"]).await;
+        let remote_head_before = sh(&exec, bare.path(), &["rev-parse", "refs/heads/master"]).await;
+
+        commit_file(&exec, a.path(), "local.txt", "from a").await;
+
+        // Pre-existing user stash must remain untouched on a rejected push.
+        std::fs::write(a.path().join("user-stash.txt"), b"stashed by user\n").unwrap();
+        sh(&exec, a.path(), &["add", "user-stash.txt"]).await;
+        sh(&exec, a.path(), &["stash", "push", "-m", "user stash"]).await;
+        let user_stash_before = sh(&exec, a.path(), &["rev-parse", "refs/stash"]).await;
+
+        // Partial staging (staged != worktree) + untracked file.
+        std::fs::write(a.path().join("partial.txt"), b"staged-bytes\n").unwrap();
+        sh(&exec, a.path(), &["add", "partial.txt"]).await;
+        std::fs::write(a.path().join("partial.txt"), b"worktree-bytes\n").unwrap();
+        std::fs::write(a.path().join("untracked.txt"), b"untracked-bytes\n").unwrap();
+
+        let head_before = sh(&exec, a.path(), &["rev-parse", "HEAD"]).await;
+        let stage_before = exec
+            .run(Some(a.path()), &["ls-files", "--stage", "-z"])
+            .await
+            .unwrap()
+            .stdout;
+
+        let out = push(
+            &exec,
+            a.path(),
+            &PushSpec {
+                remote: "origin".into(),
+                source: "master".into(),
+                target: "master".into(),
+                ..Default::default()
+            },
+            &RunOptions::default(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(out.status, PushStatus::Rejected);
+        assert!(out.needs_update, "expected fetch-first rejection: {:?}", out.output);
+        assert_eq!(sh(&exec, a.path(), &["rev-parse", "HEAD"]).await, head_before);
+        assert_eq!(
+            exec.run(Some(a.path()), &["ls-files", "--stage", "-z"])
+                .await
+                .unwrap()
+                .stdout,
+            stage_before
+        );
+        assert_eq!(
+            std::fs::read(a.path().join("partial.txt")).unwrap(),
+            b"worktree-bytes\n"
+        );
+        assert_eq!(
+            exec.run(Some(a.path()), &["show", ":partial.txt"])
+                .await
+                .unwrap()
+                .stdout,
+            b"staged-bytes\n"
+        );
+        assert_eq!(
+            std::fs::read(a.path().join("untracked.txt")).unwrap(),
+            b"untracked-bytes\n"
+        );
+        assert_eq!(sh(&exec, a.path(), &["rev-parse", "refs/stash"]).await, user_stash_before);
+        assert_eq!(
+            sh(&exec, bare.path(), &["rev-parse", "refs/heads/master"]).await,
+            remote_head_before
+        );
+    }
 }

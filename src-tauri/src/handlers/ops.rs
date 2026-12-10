@@ -2589,4 +2589,59 @@ mod tests {
         assert!(merge_porcelain.contains(" M c.txt\n"), "{merge_porcelain}");
         assert!(merge_porcelain.contains("?? u.txt\n"), "{merge_porcelain}");
     }
+
+    #[tokio::test]
+    async fn push_commits_validates_args_and_formats_rejection_errors() {
+        let mut cleanup = test_support::Cleanup::new();
+        let bare = cleanup.dir("ops-push-bare");
+        test_support::git(&bare, &["init", "--bare", "-q", "-b", "main", "."]);
+
+        let dir = cleanup.repo("ops-push-local");
+        test_support::write(&dir, "a.txt", "base\n");
+        test_support::commit_all(&dir, "base");
+        test_support::git(&dir, &["remote", "add", "origin", bare.to_str().unwrap()]);
+        test_support::git(&dir, &["push", "-u", "origin", "main", "-q"]);
+
+        test_support::write(&dir, "a.txt", "next\n");
+        test_support::commit_all(&dir, "local commit");
+
+        let state = test_state();
+        let root = dir.to_string_lossy().into_owned();
+
+        // Flag-like arguments are rejected before running git.
+        for (remote, target, source) in [
+            ("-upload-pack=evil", "main", "main"),
+            ("origin", "--all", "main"),
+            ("origin", "main", "--evil"),
+        ] {
+            let err = push_commits(&state, &root, remote, target, source)
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, "invalid", "{remote}/{target}/{source}");
+        }
+
+        let (outgoing, is_new) = push_commits(&state, &root, "origin", "main", "main")
+            .await
+            .unwrap();
+        assert!(!is_new);
+        assert_eq!(outgoing.len(), 1);
+        assert_eq!(outgoing[0]["subject"], "local commit");
+
+        let (new_branch_commits, is_new_branch) =
+            push_commits(&state, &root, "origin", "feature-new", "main")
+                .await
+                .unwrap();
+        assert!(is_new_branch);
+        assert_eq!(new_branch_commits.len(), 3);
+        assert_eq!(new_branch_commits[0]["subject"], "local commit");
+
+        let rejected = remote::PushOutcome {
+            status: remote::PushStatus::Rejected,
+            needs_update: true,
+            refs: Vec::new(),
+            output: "! [rejected] main -> main (fetch first)\n".into(),
+            error: None,
+        };
+        assert!(push_error_message(&rejected).contains("fetch first"));
+    }
 }
