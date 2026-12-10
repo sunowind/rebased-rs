@@ -1228,6 +1228,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn dropping_a_commit_preserves_unrelated_staged_and_unstaged_changes() {
+        let (dir, exec) = make_repo("drop-index", &["a", "b", "c", "d"]).await;
+        let root = dir.path();
+        let (mut opts, _editor_dir) = editor_opts("drop-index-editor");
+        opts.autostash = true;
+        std::fs::write(root.join("staged.txt"), b"staged contents\n").unwrap();
+        sh(&exec, root, &["add", "staged.txt"]).await;
+        std::fs::write(root.join("d.txt"), b"unstaged contents\n").unwrap();
+        let staged_blob = sh(&exec, root, &["rev-parse", ":staged.txt"]).await;
+        let target = hash_of(&exec, root, "commit b").await;
+
+        let outcome = drop_commits(&exec, root, &[target], &opts).await.unwrap();
+        assert!(outcome.is_success(), "{}", outcome.output());
+        assert_eq!(sh(&exec, root, &["rev-parse", ":staged.txt"]).await, staged_blob);
+        assert_eq!(std::fs::read(root.join("staged.txt")).unwrap(), b"staged contents\n");
+        assert_eq!(std::fs::read(root.join("d.txt")).unwrap(), b"unstaged contents\n");
+        let status = exec.run(Some(root), &["status", "--porcelain=v1"]).await.unwrap();
+        assert_eq!(status.stdout_utf8(), " M d.txt\nA  staged.txt\n");
+        assert_eq!(subjects(&exec, root).await, vec!["commit d", "commit c", "commit a"]);
+    }
+
+    #[tokio::test]
     async fn drop_and_squash_commits() {
         let (dir, exec) = make_repo("dropsq", &["a", "b", "c", "d", "e"]).await;
         let (opts, _editor_dir) = editor_opts("ed");
