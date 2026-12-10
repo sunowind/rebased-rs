@@ -41,8 +41,17 @@ const HISTORY_LIMIT: usize = 25;
 pub struct CommitOutcome {
     pub ok: bool,
     pub error: Option<String>,
+    pub committed_roots: Vec<String>,
+    pub push_targets: Vec<CommitPushTarget>,
     /// The commit was rejected by a Git hook (`--no-verify` would skip it).
     pub hook_failed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitPushTarget {
+    pub root: String,
+    pub branch: String,
+    pub head: String,
 }
 
 impl CommitOutcome {
@@ -50,6 +59,8 @@ impl CommitOutcome {
         CommitOutcome {
             ok: false,
             error: Some(message.into()),
+            committed_roots: Vec::new(),
+            push_targets: Vec::new(),
             hook_failed: false,
         }
     }
@@ -452,6 +463,19 @@ impl CommitService {
         allow_conflicts: bool,
         no_verify: bool,
     ) -> Result<CommitOutcome, CoreError> {
+        self.commit_with_target(message, amend, amend_hash, None, keys, allow_conflicts, no_verify).await
+    }
+
+    pub async fn commit_with_target(
+        &mut self,
+        message: &str,
+        amend: bool,
+        amend_hash: Option<&str>,
+        amend_root: Option<&str>,
+        keys: &[String],
+        allow_conflicts: bool,
+        no_verify: bool,
+    ) -> Result<CommitOutcome, CoreError> {
         let message = message.trim_end();
         // A fresh status snapshot is the basis of the whole operation.
         for repo in self.manager.repositories() {
@@ -491,6 +515,18 @@ impl CommitService {
             extra_move_commit: options.extra_move_commit,
         };
         let mut groups = group_by_root(&included);
+        if amend {
+            if let Some(root) = amend_root {
+                if self.manager.get(root).is_none() || groups.iter().any(|(selected, _)| selected != root) {
+                    return Ok(CommitOutcome::err("Amend target does not match the selected repository"));
+                }
+                if groups.is_empty() {
+                    groups.push((root.to_string(), Vec::new()));
+                }
+            } else if groups.len() > 1 || (groups.is_empty() && self.manager.repositories().len() != 1) {
+                return Ok(CommitOutcome::err("Select one repository to amend"));
+            }
+        }
         if groups.is_empty() && amend {
             // Amend of the message only.
             let repos = self.manager.repositories();
@@ -503,11 +539,13 @@ impl CommitService {
         // silently look like "nothing was committed" (the view would then
         // show the committed files as still pending).
         let mut succeeded: Vec<String> = Vec::new();
+        let mut push_targets = Vec::new();
         for (root, list) in groups {
             let Some(repo) = self.manager.get(&root) else {
                 continue;
             };
             let exec = self.exec.clone();
+            let original_branch = repo.info().branch;
             let amend = amend;
             let amend_hash = amend_hash.map(str::to_string);
             let message = message.to_string();
@@ -529,13 +567,14 @@ impl CommitService {
                             &message,
                             &opts,
                         )
-                        .await
+                        .await.map(|_| None)
                     } else {
                         git_ops::commit_changes(&exec, &repo_in_batch, &list, &message, &opts)
                             .await
                     }
                 })
                 .await;
+            let committed_oid = result.as_ref().ok().cloned().flatten();
             if let Err(e) = result {
                 let message = e.to_string();
                 // Only a real hook run can produce a hook failure.
@@ -545,6 +584,8 @@ impl CommitService {
                     return Ok(CommitOutcome {
                         ok: false,
                         error: Some(message),
+                        committed_roots: Vec::new(),
+                        push_targets: Vec::new(),
                         hook_failed,
                     });
                 }
@@ -563,8 +604,18 @@ impl CommitService {
                     error: Some(format!(
                         "Committed {done}; {failed_name} failed: {message}"
                     )),
+                    committed_roots: succeeded,
+                    push_targets,
                     hook_failed,
                 });
+            }
+            if repo.refresh_checked().await.is_ok() {
+                let info = repo.info();
+                if info.branch == original_branch && info.head_hash == committed_oid {
+                    if let (Some(branch), Some(head)) = (info.branch, committed_oid) {
+                        push_targets.push(CommitPushTarget { root: root.clone(), branch, head });
+                    }
+                }
             }
             succeeded.push(root);
         }
@@ -573,6 +624,8 @@ impl CommitService {
         Ok(CommitOutcome {
             ok: true,
             error: None,
+            committed_roots: succeeded,
+            push_targets,
             hook_failed: false,
         })
     }
@@ -580,8 +633,15 @@ impl CommitService {
     /// `identity` — the `user.name <email>` and signing configuration of the
     /// first repository (the values the next commit will use).
     pub async fn identity(&self) -> Result<CommitIdentity, CoreError> {
-        let repos = self.manager.repositories();
-        let Some(repo) = repos.first() else {
+        self.identity_for_root(None).await
+    }
+
+    pub async fn identity_for_root(&self, root: Option<&str>) -> Result<CommitIdentity, CoreError> {
+        let repo = match root {
+            Some(root) => self.manager.get(root),
+            None => self.manager.repositories().into_iter().next(),
+        };
+        let Some(repo) = repo else {
             return Ok(CommitIdentity {
                 name: String::new(),
                 email: String::new(),
@@ -637,13 +697,15 @@ impl CommitService {
         }
     }
 
-    /// `amendCandidates` — the last 10 commits of the first repository.
+    /// `amendCandidates` — the last 10 commits of each open repository.
     pub async fn amend_candidates(&self) -> Result<Vec<AmendCandidate>, CoreError> {
         let repos = self.manager.repositories();
-        match repos.first() {
-            Some(repo) => git_ops::amend_candidates(&self.exec, repo).await,
-            None => Ok(Vec::new()),
+        let mut candidates = Vec::new();
+        for repo in repos {
+            if repo.info().empty { continue; }
+            candidates.extend(git_ops::amend_candidates(&self.exec, &repo).await?);
         }
+        Ok(candidates)
     }
 
     // ---- File-level operations ---------------------------------------------------
@@ -1828,6 +1890,7 @@ mod tests {
         assert!(!outcome.ok);
         assert!(outcome.hook_failed, "{outcome:?}");
         let error = outcome.error.clone().unwrap_or_default();
+        assert_eq!(outcome.committed_roots, vec![root_a.clone()]);
         assert!(error.contains(&root_a), "names the committed repo: {error}");
         assert!(error.contains("beta"), "names the failing repo: {error}");
         assert!(error.contains("policy failure"), "keeps git's message: {error}");
@@ -1852,6 +1915,44 @@ mod tests {
         assert!(!still_pending, "the committed repo was refreshed");
         // The draft is kept for a retry once the failing repo is fixed.
         assert_eq!(service.draft().unwrap(), "both");
+    }
+
+    #[tokio::test]
+    async fn commit_outcome_identifies_only_repositories_that_were_committed() {
+        let parent = TempDir::new("svc-commit-roots");
+        let repo_a = parent.path().join("alpha");
+        let repo_b = parent.path().join("beta");
+        let exec = test_executor();
+        for dir in [&repo_a, &repo_b] {
+            fs::create_dir_all(dir).unwrap();
+            init_repo(&exec, dir).await;
+            fs::write(dir.join("file"), "before\n").unwrap();
+            commit_all(&exec, dir, "initial").await;
+            fs::write(dir.join("file"), "after\n").unwrap();
+        }
+        let manager = Arc::new(RepositoryManager::new(exec.clone(), None));
+        manager.open(&repo_a).await.unwrap().unwrap();
+        manager.open(&repo_b).await.unwrap().unwrap();
+        let shelf = TempDir::new("svc-commit-roots-shelf");
+        let mut service = CommitService::new(exec.clone(), manager, Arc::new(Store::open_in_memory().unwrap()), shelf.path().to_path_buf(), "test").unwrap();
+        let root_a = repo_a.to_string_lossy().into_owned();
+        let root_b = repo_b.to_string_lossy().into_owned();
+        let mismatch = service.commit_with_target("wrong repo", true, None, Some(&root_b), &[change_key(&root_a, "file")], false, false).await.unwrap();
+        assert!(!mismatch.ok);
+        assert_eq!(out(&exec, &repo_a, &["log", "-1", "--format=%s"]).await, "initial");
+        let outcome = service.commit("only alpha", false, None, &[change_key(&root_a, "file")]).await.unwrap();
+        assert!(outcome.ok, "{outcome:?}");
+        assert_eq!(outcome.committed_roots, vec![root_a]);
+        assert_eq!(out(&exec, &repo_a, &["log", "-1", "--format=%s"]).await, "only alpha");
+        assert_eq!(out(&exec, &repo_b, &["log", "-1", "--format=%s"]).await, "initial");
+        let ambiguous = service.commit("amended", true, None, &[]).await.unwrap();
+        assert!(!ambiguous.ok);
+        assert_eq!(out(&exec, &repo_a, &["log", "-1", "--format=%s"]).await, "only alpha");
+        let amended = service.commit_with_target("beta amended", true, None, Some(&root_b), &[], false, false).await.unwrap();
+        assert!(amended.ok, "{amended:?}");
+        assert_eq!(amended.committed_roots, vec![root_b]);
+        assert_eq!(out(&exec, &repo_a, &["log", "-1", "--format=%s"]).await, "only alpha");
+        assert_eq!(out(&exec, &repo_b, &["log", "-1", "--format=%s"]).await, "beta amended");
     }
 
     /// `remove_from_vcs` rejects keys whose path escapes the repository, names

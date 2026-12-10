@@ -225,6 +225,7 @@ describe('CommitPanel', () => {
       message: 'Fix the login flow',
       amend: false,
       amendHash: undefined,
+      amendRoot: undefined,
       push: false,
       noVerify: false,
       keys: [changeKey(change('src/app.ts'))],
@@ -260,6 +261,18 @@ describe('CommitPanel', () => {
     expect(rpcTransport.paramsOf('commitCommit').push).toBe(true);
   });
 
+  it('keeps a new commit draft typed while Commit and Push is pending', async () => {
+    let finish!: (result: { ok: boolean }) => void;
+    rpcTransport.reply('commitCommit', () => new Promise(resolve => { finish = resolve; }));
+    renderTab(commitState());
+    fireEvent.input(messageBox(), { target: { value: 'first commit' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Commit and Push…' }));
+    await waitFor(() => expect(rpcTransport.callsOf('commitCommit')).toHaveLength(1));
+    fireEvent.input(messageBox(), { target: { value: 'next draft' } });
+    await act(async () => finish({ ok: true }));
+    expect(messageBox().value).toBe('next draft');
+  });
+
   it('switches to Amend and restores the draft when unchecked', async () => {
     renderTab(commitState());
     await act(async () => { fireEvent.input(messageBox(), { target: { value: 'Draft message' } }); });
@@ -271,11 +284,37 @@ describe('CommitPanel', () => {
     await waitFor(() => expect(messageBox().value).toBe('Draft message'));
   });
 
+  it('ignores an amend message that arrives after the user cancels', async () => {
+    let finish!: (message: string) => void;
+    rpcTransport.reply('commitAmendMessage', () => new Promise(resolve => { finish = resolve; }));
+    renderTab(commitState());
+    fireEvent.input(messageBox(), { target: { value: 'my draft' } });
+    const amend = screen.getByRole('checkbox', { name: 'Amend' });
+    fireEvent.click(amend);
+    fireEvent.click(amend);
+    await act(async () => finish('old commit message'));
+    expect(messageBox().value).toBe('my draft');
+  });
+
   it('shows the configured Git identity and the signing state', async () => {
     rpcTransport.reply('commitIdentity', { name: 'Jane Doe', email: 'jane@example.com', signingEnabled: true, gpgFormat: 'ssh', signingKey: 'AAAAB3NZA' });
     renderTab(commitState());
     await waitFor(() => expect(screen.getByText('Jane Doe <jane@example.com>')).toBeTruthy());
     expect(screen.getByText('Signed')).toBeTruthy();
+  });
+
+  it('loads the active repository identity and the matching amend message', async () => {
+    const repoB = { ...repoInfo, root: '/other', name: 'other', branch: 'feature', headHash: hash(2) };
+    rpcTransport.reply('commitIdentity', ({ root }: Record<string, unknown>) => ({ name: root === '/other' ? 'Other Author' : 'Jane Doe', email: 'author@example.com', signingEnabled: root === '/other' }));
+    rpcTransport.reply('commitAmendMessage', ({ root }: Record<string, unknown>) => root === '/other' ? 'Other message' : 'First message');
+    const { rerender } = renderTab(commitState({ repos: [repoInfo, repoB] }), { activeRoot: '/repo' });
+    await waitFor(() => expect(screen.getByText('Jane Doe <author@example.com>')).toBeTruthy());
+    rerender(<CommitTab state={commitState({ repos: [repoInfo, repoB] })} activeRoot="/other" />);
+    await waitFor(() => expect(screen.getByText('Other Author <author@example.com>')).toBeTruthy());
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Amend' }));
+    await waitFor(() => expect(messageBox().value).toBe('Other message'));
+    expect(rpcTransport.paramsOf('commitAmendMessage')).toMatchObject({ root: '/other', hash: hash(2) });
+    expect(screen.getByRole('button', { name: 'Choose the commit to amend' }).textContent).toContain('other · feature · ');
   });
 
   it('warns when no Git identity is configured', async () => {

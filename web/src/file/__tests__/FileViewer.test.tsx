@@ -84,6 +84,117 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('FileViewer text files', () => {
+  it('allows the host to close only after the current edits are saved', async () => {
+    let save: (() => Promise<boolean>) | null = null;
+    let finish!: (result: RepoWriteFileResult) => void;
+    route({ write: () => new Promise(resolve => { finish = resolve; }) });
+    render(<FileViewer root={ROOT} path={PATH} onRegisterSave={value => { save = value; }} />);
+    await waitFor(() => expect(document.querySelector('.cm-editor')).not.toBeNull());
+    fireEvent.click(button('Edit'));
+    typeInEditor('snapshot A');
+    const saving = save!();
+    typeInEditor('snapshot B');
+    await act(async () => finish(writeResult()));
+    expect(await saving).toBe(false);
+    expect(editorView().state.doc.toString()).toBe('snapshot B');
+  });
+  it('keeps edits made during a save dirty until the newer content is saved', async () => {
+    let finish!: (result: RepoWriteFileResult) => void;
+    const writes: Record<string, unknown>[] = [];
+    route({ write: params => {
+      writes.push(params);
+      return writes.length === 1 ? new Promise(resolve => { finish = resolve; }) : writeResult(333);
+    } });
+    const onDirtyChange = vi.fn();
+    render(<FileViewer root={ROOT} path={PATH} onDirtyChange={onDirtyChange} />);
+    await waitFor(() => expect(document.querySelector('.cm-editor')).not.toBeNull());
+    fireEvent.click(button('Edit'));
+    typeInEditor('snapshot A');
+    fireEvent.click(button('Save'));
+    typeInEditor('snapshot B');
+    await act(async () => finish(writeResult()));
+    expect(writes[0].content).toBe('snapshot A');
+    expect(editorView().state.doc.toString()).toBe('snapshot B');
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+    expect(document.querySelector('.file-dirty-dot')).not.toBeNull();
+    fireEvent.click(button('Save'));
+    await waitFor(() => expect(writes).toHaveLength(2));
+    expect(writes[1]).toMatchObject({ content: 'snapshot B', expectedMtimeMs: 222 });
+    await waitFor(() => expect(onDirtyChange).toHaveBeenLastCalledWith(false));
+  });
+
+  it('protects the buffer when it returns to the old disk content during a save', async () => {
+    let finish!: (result: RepoWriteFileResult) => void;
+    route({ write: () => new Promise(resolve => { finish = resolve; }) });
+    const onDirtyChange = vi.fn();
+    render(<FileViewer root={ROOT} path={PATH} onDirtyChange={onDirtyChange} />);
+    await waitFor(() => expect(document.querySelector('.cm-editor')).not.toBeNull());
+    fireEvent.click(button('Edit'));
+    typeInEditor('snapshot A');
+    fireEvent.click(button('Save'));
+    typeInEditor('const a = 1;\nconst b = 2;\n');
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+    await act(async () => finish(writeResult()));
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+  });
+
+  it('ignores a save response after switching documents', async () => {
+    let finish!: (result: RepoWriteFileResult) => void;
+    route({ write: () => new Promise(resolve => { finish = resolve; }) });
+    const onDirtyChange = vi.fn();
+    const onSaved = vi.fn();
+    const { rerender } = render(<FileViewer root={ROOT} path={PATH} onDirtyChange={onDirtyChange} onSaved={onSaved} />);
+    await waitFor(() => expect(document.querySelector('.cm-editor')).not.toBeNull());
+    fireEvent.click(button('Edit'));
+    typeInEditor('snapshot A');
+    fireEvent.click(button('Save'));
+    rerender(<FileViewer root={ROOT} path="other.ts" onDirtyChange={onDirtyChange} onSaved={onSaved} />);
+    await waitFor(() => expect(document.querySelector('.cm-editor')).not.toBeNull());
+    fireEvent.click(button('Edit'));
+    typeInEditor('other edit');
+    await act(async () => finish(writeResult()));
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(editorView().state.doc.toString()).toBe('other edit');
+  });
+
+  it('keeps later edits dirty when a delayed save fails or conflicts', async () => {
+    for (const error of [new Error('write failed'), Object.assign(new Error('conflict'), { code: 'file.conflict' })]) {
+      let fail!: (error: Error) => void;
+      route({ write: () => new Promise((_resolve, reject) => { fail = reject; }) });
+      const onDirtyChange = vi.fn();
+      const onError = vi.fn();
+      const rendered = render(<FileViewer root={ROOT} path={PATH} onDirtyChange={onDirtyChange} onError={onError} />);
+      await waitFor(() => expect(document.querySelector('.cm-editor')).not.toBeNull());
+      fireEvent.click(button('Edit'));
+      typeInEditor('snapshot A');
+      fireEvent.click(button('Save'));
+      typeInEditor('snapshot B');
+      await act(async () => fail(error));
+      expect(editorView().state.doc.toString()).toBe('snapshot B');
+      expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+      if ('code' in error) expect(screen.getByRole('alert')).toBeTruthy();
+      else expect(onError).toHaveBeenCalledWith(error);
+      rendered.unmount();
+    }
+  });
+
+  it('does not notify the host when a pending save completes after unmount', async () => {
+    let finish!: (result: RepoWriteFileResult) => void;
+    route({ write: () => new Promise(resolve => { finish = resolve; }) });
+    const onDirtyChange = vi.fn();
+    const onSaved = vi.fn();
+    const { unmount } = render(<FileViewer root={ROOT} path={PATH} onDirtyChange={onDirtyChange} onSaved={onSaved} />);
+    await waitFor(() => expect(document.querySelector('.cm-editor')).not.toBeNull());
+    fireEvent.click(button('Edit'));
+    typeInEditor('snapshot A');
+    fireEvent.click(button('Save'));
+    unmount();
+    onDirtyChange.mockClear();
+    await act(async () => finish(writeResult()));
+    expect(onDirtyChange).not.toHaveBeenCalled();
+    expect(onSaved).not.toHaveBeenCalled();
+  });
   it('loads the file, mounts CodeMirror and starts read-only', async () => {
     route({});
     const onDirtyChange = vi.fn();
@@ -149,6 +260,21 @@ describe('FileViewer text files', () => {
 
 describe('FileViewer external changes', () => {
   const readCalls = () => invokeMock.mock.calls.filter(c => c[0] === 'repoReadFile').length;
+
+  it('does not apply a stale focus read after a newer edit was saved', async () => {
+    let finish!: (result: RepoReadFileResult) => void;
+    route({ read: call => call === 1 ? readResult() : new Promise(resolve => { finish = resolve; }) });
+    render(<FileViewer root={ROOT} path={PATH} />);
+    await waitFor(() => expect(document.querySelector('.cm-editor')).not.toBeNull());
+    window.dispatchEvent(new Event('focus'));
+    await waitFor(() => expect(readCalls()).toBe(2));
+    fireEvent.click(button('Edit'));
+    typeInEditor('new saved content');
+    fireEvent.click(button('Save'));
+    await waitFor(() => expect(document.querySelector('.file-dirty-dot')).toBeNull());
+    await act(async () => finish(readResult()));
+    expect(editorView().state.doc.toString()).toBe('new saved content');
+  });
 
   it('silently reloads an un-dirty document on window focus and stays clean', async () => {
     route({ read: call => (call === 1 ? readResult() : readResult({ content: '// rewritten on disk\n', mtimeMs: 555 })) });

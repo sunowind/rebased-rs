@@ -155,7 +155,7 @@ pub async fn commit_changes(
     changes: &[Change],
     message: &str,
     opts: &CommitOptions,
-) -> Result<(), CoreError> {
+) -> Result<Option<String>, CoreError> {
     let to_add: Vec<String> = changes
         .iter()
         .filter(|c| matches!(c.status, ChangeStatus::Unversioned | ChangeStatus::Unmerged))
@@ -182,7 +182,7 @@ pub async fn commit_changes(
             );
         }
     }
-    let mut args: Vec<String> = vec!["commit".into(), "-m".into(), message.into()];
+    let mut args: Vec<String> = vec!["-c".into(), "core.abbrev=64".into(), "commit".into(), "-m".into(), message.into()];
     if opts.amend {
         args.push("--amend".into());
     }
@@ -198,7 +198,7 @@ pub async fn commit_changes(
     if !opts.run_hooks {
         args.push("--no-verify".into());
     }
-    if merging {
+    let output = if merging {
         if !paths.is_empty() {
             exec.run_with(
                 Some(repo.root()),
@@ -215,7 +215,7 @@ pub async fn commit_changes(
             )
             .await?;
         }
-        exec.run(Some(repo.root()), &arg_refs(&args)).await?;
+        exec.run(Some(repo.root()), &arg_refs(&args)).await?
     } else if !paths.is_empty() {
         args.push("--only".into());
         args.push("--pathspec-from-file=-".into());
@@ -228,16 +228,24 @@ pub async fn commit_changes(
                 ..ExecOptions::default()
             },
         )
-        .await?;
+        .await?
     } else {
         // Amend of the message only (or an intentional empty commit).
         args.push("--only".into());
         if !opts.amend {
             args.push("--allow-empty".into());
         }
-        exec.run(Some(repo.root()), &arg_refs(&args)).await?;
-    }
-    Ok(())
+        exec.run(Some(repo.root()), &arg_refs(&args)).await?
+    };
+    Ok(commit_output_id(&output.stdout_utf8()))
+}
+
+fn commit_output_id(output: &str) -> Option<String> {
+    output.lines().filter_map(|line| {
+        let header = line.strip_prefix('[')?.split_once(']')?.0;
+        let hash = header.split_whitespace().last()?;
+        ((hash.len() == 40 || hash.len() == 64) && hash.bytes().all(|byte| byte.is_ascii_hexdigit())).then(|| hash.to_ascii_lowercase())
+    }).last()
 }
 
 /// Commits only the file movements (old content at the new path), so that
@@ -1007,9 +1015,10 @@ mod tests {
             find(&snap.changes, "c.txt").clone(),
             find(&snap.unversioned, "new.txt").clone(),
         ];
-        commit_changes(&exec, &repo, &sel, "my commit\n\nbody", &opts())
+        let committed = commit_changes(&exec, &repo, &sel, "my commit\n\nbody", &opts())
             .await
             .unwrap();
+        assert_eq!(committed.as_deref(), Some(out(&exec, dir.path(), &["rev-parse", "HEAD"]).await.as_str()));
 
         assert_eq!(
             out(&exec, dir.path(), &["log", "-1", "--format=%B"]).await,

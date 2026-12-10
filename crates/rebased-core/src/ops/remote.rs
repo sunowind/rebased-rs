@@ -229,7 +229,7 @@ pub fn push_success_message(spec: &PushSpec, commit_count: u32, new_branch: bool
 }
 
 fn is_full_hash(s: &str) -> bool {
-    s.len() == 40 && s.chars().all(|c| c.is_ascii_hexdigit())
+    matches!(s.len(), 40 | 64) && s.chars().all(|c| c.is_ascii_hexdigit())
 }
 
 // ------------------------------------------------------------------ push plan
@@ -935,6 +935,19 @@ mod tests {
         assert!(out2.is_ok(), "{}", out2.output);
         assert!(out2.refs.iter().any(|r| r.flag == "+"), "forced update");
         assert_eq!(sh(&exec, bare.path(), &["rev-parse", "refs/heads/master"]).await, sh(&exec, a.path(), &["rev-parse", "HEAD"]).await);
+    }
+
+    #[tokio::test]
+    async fn push_full_commit_id_does_not_push_later_branch_commits() {
+        let (bare, a, _b, exec) = remote_setup("pinned-commit").await;
+        commit_file(&exec, a.path(), "first", "selected").await;
+        let selected = sh(&exec, a.path(), &["rev-parse", "HEAD"]).await;
+        commit_file(&exec, a.path(), "later", "later").await;
+        let result = push(&exec, a.path(), &PushSpec {
+            remote: "origin".into(), source: selected.clone(), target: "master".into(), ..Default::default()
+        }, &RunOptions::default()).await.unwrap();
+        assert!(result.is_ok(), "{}", result.output);
+        assert_eq!(sh(&exec, bare.path(), &["rev-parse", "refs/heads/master"]).await, selected);
     }
 
     #[tokio::test]

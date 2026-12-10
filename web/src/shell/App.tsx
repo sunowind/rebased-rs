@@ -16,6 +16,7 @@
 // host's message with a retry action instead of a blank/frozen workbench.
 
 import { open as openNativeFolder } from '@tauri-apps/plugin-dialog';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { CommitSidebar } from '../commit';
 import { DialogView } from '../dialog';
@@ -123,6 +124,7 @@ interface FileShellTab extends BaseTab {
 }
 
 type ShellTab = LogShellTab | BlameShellTab | DiffShellTab | FileShellTab;
+type EditableShellTab = FileShellTab | DiffShellTab;
 
 const isLogTab = (tab: ShellTab): tab is LogShellTab => tab.kind === 'log' || tab.kind === 'history' || tab.kind === 'compare';
 
@@ -245,7 +247,11 @@ export function App() {
   const settingsRef = useRef(settings);
   const activeRootRef = useRef(activeRoot);
   const tabsRef = useRef<ShellTab[]>(tabs);
+  const fileDirtyRef = useRef(new Map<string, boolean>());
+  const fileSaveRef = useRef(new Map<string, () => Promise<boolean>>());
+  const closingConfirmedRef = useRef(false);
   const activeTabIdRef = useRef(activeTabId);
+  const closeRepoRef = useRef<(root: string) => void>(() => undefined);
   const branchPillRef = useRef<HTMLButtonElement>(null);
   const modalsRef = useRef<ModalEntry[]>(modals);
   // In-flight guard for the top toolbar actions: a second click must not stack another fetch/update.
@@ -326,6 +332,8 @@ export function App() {
     if (e instanceof CancelledError || e instanceof BrowserPreviewError) return;
     pushToast({ id: nextToastId(), level: 'error', title: t('Error'), message: errorText(e) });
   };
+  const reportErrorRef = useRef(reportError);
+  reportErrorRef.current = reportError;
 
   // ---------------------------------------------------------------- Tab plumbing
 
@@ -343,42 +351,68 @@ export function App() {
     if (!tab) return;
     // Log tabs own a host model: release it before dropping the view.
     if (isLogTab(tab) && tab.init) fire(commands.logCloseTab({ tabId: tab.init.tabId }));
+    fileDirtyRef.current.delete(id);
+    fileSaveRef.current.delete(id);
     setTabs(ts => ts.filter(x => x.id !== id));
   }, []);
+
+  const protectFileTabs = useCallback((scope: (tab: EditableShellTab) => boolean, proceed: () => void) => {
+    const dirty = () => tabsRef.current.filter((tab): tab is EditableShellTab => (tab.kind === 'file' || tab.kind === 'diff') && scope(tab) && (fileDirtyRef.current.get(tab.id) ?? (tab.kind === 'file' && tab.dirty)));
+    const affected = dirty();
+    if (!affected.length) { proceed(); return; }
+    const key = `confirm-close:${affected.map(tab => tab.id).join('|')}`;
+    setModals(m => m.some(x => x.key === key) ? m : [...m, {
+      key,
+      render: close => <UnsavedChangesDialog
+        title={affected.map(tab => tab.title).join(', ')}
+        path={affected.map(tab => tab.kind === 'file' ? tab.path : tab.change.path).join('\n')}
+        onDiscard={() => { close(); proceed(); }}
+        onCancel={close}
+        onSave={async () => {
+          for (const tab of dirty()) {
+            const save = fileSaveRef.current.get(tab.id);
+            if (!save || !(await save())) return false;
+          }
+          if (dirty().length) return false;
+          close();
+          proceed();
+          return true;
+        }}
+      />,
+    }]);
+  }, []);
+
+  useEffect(() => {
+    if (!inTauriShell) return;
+    let live = true;
+    let unlisten: (() => void) | undefined;
+    const window = getCurrentWindow();
+    void window.onCloseRequested(event => {
+      if (closingConfirmedRef.current) return;
+      event.preventDefault();
+      protectFileTabs(() => true, () => {
+        closingConfirmedRef.current = true;
+        void window.close().catch(error => {
+          closingConfirmedRef.current = false;
+          reportErrorRef.current(error);
+        });
+      });
+    }).then(off => { if (live) unlisten = off; else off(); }).catch(error => reportErrorRef.current(error));
+    return () => { live = false; unlisten?.(); };
+  }, [protectFileTabs]);
 
   const closeTab = useCallback(
     (id: string) => {
       const tab = tabsRef.current.find(x => x.id === id);
       if (!tab || !tab.closable) return;
       // An edited file must never lose its CodeMirror buffer on a stray ⌘W / close click.
-      if (tab.kind === 'file' && tab.dirty) {
-        const key = `confirm-close:${id}`;
-        setModals(m =>
-          m.some(x => x.key === key)
-            ? m
-            : [
-                ...m,
-                {
-                  key,
-                  render: close => (
-                    <UnsavedChangesDialog
-                      title={tab.title}
-                      path={tab.path}
-                      onDiscard={() => {
-                        close();
-                        dropTab(id);
-                      }}
-                      onCancel={close}
-                    />
-                  ),
-                },
-              ],
-        );
+      if (tab.kind === 'file' || tab.kind === 'diff') {
+        protectFileTabs(file => file.id === id, () => dropTab(id));
         return;
       }
       dropTab(id);
     },
-    [dropTab],
+    [dropTab, protectFileTabs],
   );
 
   /** Opens (or reopens, when `id` is reused) a log / file history / compare refs tab via `log.openTab`. */
@@ -451,9 +485,13 @@ export function App() {
     const existing = tabsRef.current.find((x): x is DiffShellTab => x.kind === 'diff' && x.after === '');
     const id = existing?.id ?? newTabId('diff');
     const tab: DiffShellTab = { id, kind: 'diff', root: change.root, title: basename(change.path), closable: true, change, before: 'HEAD', after: '', files };
-    setTabs(ts => (existing ? ts.map(x => (x.id === id ? tab : x)) : [...ts, tab]));
-    setActiveTabId(id);
-  }, []);
+    const apply = () => {
+      setTabs(ts => (existing ? ts.map(x => (x.id === id ? tab : x)) : [...ts, tab]));
+      setActiveTabId(id);
+    };
+    if (existing && (existing.change.root !== change.root || existing.change.path !== change.path)) protectFileTabs(file => file.id === id, apply);
+    else apply();
+  }, [protectFileTabs]);
 
   /** Opens (or re-activates) a `diff` tab for a commit / revision file diff in the main tab strip. */
   const openDiffTab = useCallback((change: Change, before: string, after: string, files?: Change[]) => {
@@ -479,10 +517,10 @@ export function App() {
 
   /** Switches a diff tab in place to another file from its `files` list (Previous / Next File). */
   const switchDiffTabFile = useCallback((tabId: string, next: Change) => {
-    setTabs(ts =>
+    protectFileTabs(tab => tab.id === tabId, () => setTabs(ts =>
       ts.map(x => (x.id === tabId && x.kind === 'diff' ? { ...x, root: next.root, title: basename(next.path), change: next } : x)),
-    );
-  }, []);
+    ));
+  }, [protectFileTabs]);
 
   /**
    * Opens (or re-activates) the `file` tab of a repository path — Quick Open, Jump to Source (F4),
@@ -510,6 +548,7 @@ export function App() {
 
   /** <FileViewer/> reports its CodeMirror dirty state here, for the tab marker and the close guard. */
   const setFileTabDirty = useCallback((id: string, dirty: boolean) => {
+    fileDirtyRef.current.set(id, dirty);
     setTabs(ts => ts.map(x => (x.id === id && x.kind === 'file' && x.dirty !== dirty ? { ...x, dirty } : x)));
   }, []);
 
@@ -630,7 +669,7 @@ export function App() {
             if (tab?.closable) closeTab(tab.id);
             else {
               const root = activeRootRef.current;
-              if (root) fire(commands.appCloseRepo({ root }));
+              if (root) closeRepoRef.current(root);
             }
             break;
           }
@@ -713,7 +752,16 @@ export function App() {
   // Tabs die with their repository (the log model of a closed repo is gone).
   useEffect(() => {
     const roots = new Set(repos.map(r => r.root));
-    setTabs(ts => (ts.every(x => roots.has(x.root)) ? ts : ts.filter(x => roots.has(x.root))));
+    setTabs(ts => {
+      if (ts.every(x => roots.has(x.root))) return ts;
+      for (const tab of ts) {
+        if (!roots.has(tab.root)) {
+          fileDirtyRef.current.delete(tab.id);
+          fileSaveRef.current.delete(tab.id);
+        }
+      }
+      return ts.filter(x => roots.has(x.root));
+    });
   }, [repos]);
 
   // Persist left sidebar view and active workspace tab across reloads.
@@ -805,8 +853,9 @@ export function App() {
   };
 
   const closeRepo = (root: string) => {
-    fire(commands.appCloseRepo({ root })); // activeRoot falls back via the repos event
+    protectFileTabs(tab => tab.root === root, () => fire(commands.appCloseRepo({ root })));
   };
+  closeRepoRef.current = closeRepo;
 
   const clearConsole = () => {
     fire(commands.appClearConsole());
@@ -1620,6 +1669,7 @@ export function App() {
                   <div class="side-body">
                     <div class="side-view" style={{ display: sideView === 'commit' ? 'flex' : 'none' }}>
                       <CommitSidebar
+                        activeRoot={activeRepo?.root}
                         focusMessageToken={focusMessageToken}
                         onPreviewDiff={previewDiff}
                         onSelectCommit={selectCommit}
@@ -1719,11 +1769,12 @@ export function App() {
                         lineToken={tab.lineToken}
                         active={tab.id === activeTabId}
                         onDirtyChange={dirty => setFileTabDirty(tab.id, dirty)}
+                        onRegisterSave={save => { if (save) fileSaveRef.current.set(tab.id, save); else fileSaveRef.current.delete(tab.id); }}
                         onError={reportError}
                         onSaved={path => pushToast({ id: nextToastId(), level: 'success', title: t('Saved'), message: path, durationMs: 2000 })}
                       />
                     ) : tab.kind === 'diff' ? (
-                      <DiffTabView tab={tab} onOpenFile={openFileTab} onSelectFile={next => switchDiffTabFile(tab.id, next)} />
+                      <DiffTabView tab={tab} onOpenFile={openFileTab} onSelectFile={next => switchDiffTabFile(tab.id, next)} onDirtyChange={dirty => setFileTabDirty(tab.id, dirty)} onRegisterSave={save => { if (save) fileSaveRef.current.set(tab.id, save); else fileSaveRef.current.delete(tab.id); }} onError={reportError} />
                     ) : tab.kind === 'blame' ? (
                       tab.lines ? (
                         <BlameView
@@ -1839,10 +1890,16 @@ function DiffTabView({
   tab,
   onOpenFile,
   onSelectFile,
+  onDirtyChange,
+  onRegisterSave,
+  onError,
 }: {
   tab: DiffShellTab;
   onOpenFile?: (root: string, path: string, line?: number) => void;
   onSelectFile?: (change: Change) => void;
+  onDirtyChange?: (dirty: boolean) => void;
+  onRegisterSave?: (save: (() => Promise<boolean>) | null) => void;
+  onError?: (err: unknown) => void;
 }) {
   const { change, before, after, files } = tab;
   const fetchDiff = useCallback(
@@ -1856,6 +1913,9 @@ function DiffTabView({
   const hasFileNav = !!files && files.length > 0 && !!onSelectFile;
   return (
     <DiffViewer
+      onDirtyChange={onDirtyChange}
+      onRegisterSave={onRegisterSave}
+      onError={onError}
       path={change.path}
       oldPath={change.oldPath ?? undefined}
       fetchDiff={fetchDiff}
@@ -1872,7 +1932,8 @@ function DiffTabView({
 }
 
 /** "Unsaved changes in <file>" of a dirty `file` tab: Discard & Close, or keep editing. */
-function UnsavedChangesDialog({ title, path, onDiscard, onCancel }: { title: string; path: string; onDiscard: () => void; onCancel: () => void }) {
+function UnsavedChangesDialog({ title, path, onDiscard, onCancel, onSave }: { title: string; path: string; onDiscard: () => void; onCancel: () => void; onSave: () => Promise<boolean> }) {
+  const [saving, setSaving] = useState(false);
   return (
     <div class="shell-confirm">
       <div class="shell-confirm-title">{t('Unsaved changes in {0}', title)}</div>
@@ -1881,10 +1942,13 @@ function UnsavedChangesDialog({ title, path, onDiscard, onCancel }: { title: str
       </div>
       <div class="shell-confirm-hint">{t('The editor has changes that are not saved to disk yet.')}</div>
       <div class="shell-confirm-actions">
-        <button type="button" class="btn" onClick={onCancel}>
+        <button type="button" class="btn" disabled={saving} onClick={onCancel}>
           {t('Cancel')}
         </button>
-        <button type="button" class="btn primary" onClick={onDiscard}>
+        <button type="button" class="btn" disabled={saving} onClick={() => { setSaving(true); void onSave().finally(() => setSaving(false)); }}>
+          {t('Save')}
+        </button>
+        <button type="button" class="btn primary" disabled={saving} onClick={onDiscard}>
           {t('Discard & Close')}
         </button>
       </div>

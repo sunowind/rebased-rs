@@ -15,7 +15,7 @@
 //    editor keeps running while hidden, so an `Edit → Preview` switch shows the current buffer;
 //  - the syntax theme is reconfigured (never re-created) on a light / dark switch.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { ComponentChildren } from 'preact';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { LanguageDescription } from '@codemirror/language';
@@ -55,6 +55,7 @@ export interface FileViewerProps {
   onError?: (err: unknown) => void;
   /** Called after a successful write (`⌘S`). */
   onSaved?: (path: string) => void;
+  onRegisterSave?: (save: (() => Promise<boolean>) | null) => void;
 }
 
 type ViewerState = { status: 'loading' } | { status: 'error'; message: string } | { status: 'ready'; file: RepoReadFileResult };
@@ -64,7 +65,7 @@ const RELOAD_THROTTLE_MS = 600;
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-export function FileViewer({ root, path, line, lineToken = 0, active = true, initialEdit = false, embedded = false, onDirtyChange, onError, onSaved }: FileViewerProps) {
+export function FileViewer({ root, path, line, lineToken = 0, active = true, initialEdit = false, embedded = false, onDirtyChange, onError, onSaved, onRegisterSave }: FileViewerProps) {
   const dark = useDark();
   const previewKind = getPreviewKind(path);
   /** Files with a rich media surface get the `Preview | Edit` switch. */
@@ -95,6 +96,7 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, ini
    * started under an older generation must never write into the current buffer.
    */
   const generation = useRef(0);
+  const reloadGeneration = useRef(0);
   const callbacks = useRef({ onDirtyChange, onError, onSaved });
   callbacks.current = { onDirtyChange, onError, onSaved };
   activeRef.current = active;
@@ -120,27 +122,36 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, ini
   const save = useCallback(
     async (force = false) => {
       const v = view.current;
-      if (!v || savingRef.current) return;
-      if (!force && !dirtyRef.current) return;
+      if (!v || savingRef.current) return false;
+      if (!force && !dirtyRef.current) return true;
       savingRef.current = true;
+      reloadGeneration.current++;
       setSaving(true);
+      const gen = generation.current;
       try {
         const content = v.state.doc.toString();
         // `expectedMtimeMs` is the optimistic lock; "Overwrite Disk" deliberately drops it.
         const res = await commands.repoWriteFile({ root, path, content, expectedMtimeMs: force ? undefined : (mtime.current ?? undefined) });
+        if (gen !== generation.current || view.current !== v) return false;
         savedContent.current = content;
         mtime.current = res?.mtimeMs ?? null;
-        dirtyRef.current = false;
-        setDirty(false);
+        const stillDirty = v.state.doc.toString() !== content;
+        dirtyRef.current = stillDirty;
+        setDirty(stillDirty);
         setConflict(false);
-        callbacks.current.onDirtyChange?.(false);
+        callbacks.current.onDirtyChange?.(stillDirty);
         callbacks.current.onSaved?.(path);
+        return !stillDirty;
       } catch (e) {
+        if (gen !== generation.current || view.current !== v) return false;
         if ((e as { code?: string } | null)?.code === 'file.conflict') setConflict(true);
         else callbacks.current.onError?.(e);
+        return false;
       } finally {
-        savingRef.current = false;
-        setSaving(false);
+        if (gen === generation.current && view.current === v) {
+          savingRef.current = false;
+          setSaving(false);
+        }
       }
     },
     [root, path],
@@ -148,6 +159,11 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, ini
 
   const saveRef = useRef(save);
   saveRef.current = save;
+  useEffect(() => {
+    if (!onRegisterSave) return;
+    onRegisterSave(() => saveRef.current(false));
+    return () => onRegisterSave(null);
+  }, [onRegisterSave]);
 
   // ---------------------------------------------------------------- read
 
@@ -165,8 +181,10 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, ini
   }, [root, path]);
 
   // A new file (or an explicit refresh) always starts from the disk content.
-  useEffect(() => {
+  useLayoutEffect(() => {
     generation.current++;
+    savingRef.current = false;
+    setSaving(false);
     let live = true;
     setState({ status: 'loading' });
     setConflict(false);
@@ -232,7 +250,8 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, ini
         readOnlyCompartment.of([EditorState.readOnly.of(true), EditorView.editable.of(false)]),
         EditorView.updateListener.of(update => {
           if (!update.docChanged) return;
-          const next = update.state.doc.toString() !== savedContent.current;
+          reloadGeneration.current++;
+          const next = savingRef.current || update.state.doc.toString() !== savedContent.current;
           if (next === dirtyRef.current) return;
           dirtyRef.current = next;
           setDirty(next);
@@ -305,16 +324,17 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, ini
   const silentReload = useCallback(async () => {
     // A raster image has no text document: its bytes belong to <ImagePreview />, which reads them
     // on mount, so a focus / activation must not fire a `repo.readFile` here.
-    if (raster || !activeRef.current || dirtyRef.current) return;
+    if (raster || !activeRef.current || dirtyRef.current || savingRef.current) return;
     const now = Date.now();
     if (now - lastReload.current < RELOAD_THROTTLE_MS) return;
     lastReload.current = now;
     const gen = generation.current;
+    const reloadGen = reloadGeneration.current;
     try {
       const file = await commands.repoReadFile({ root, path });
       // A stale answer (tab closed, file switched or refreshed meanwhile) must not touch this view.
-      if (gen !== generation.current || !activeRef.current) return;
-      if (dirtyRef.current) return;
+      if (gen !== generation.current || reloadGen !== reloadGeneration.current || !activeRef.current) return;
+      if (dirtyRef.current || savingRef.current) return;
       if (file.kind !== 'text') {
         setState({ status: 'ready', file });
         return;

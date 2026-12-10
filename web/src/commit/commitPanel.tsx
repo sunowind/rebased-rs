@@ -12,6 +12,7 @@ import { t } from '../lib/l10n';
 import { anchorBelow, MenuEntry, showMenu, showPopup } from '../lib/menu';
 import { commands, fire, persist, persisted } from '../lib/rpc';
 import type { CommitIdentity, CommitOptionsState, CommitViewState } from '../types/bindings';
+import { changeKey } from './changesTree';
 
 interface AmendCandidate {
   hash: string;
@@ -23,6 +24,7 @@ interface AmendCandidate {
 
 export interface CommitPanelProps {
   state: CommitViewState;
+  activeRoot?: string;
   included: Set<string>;
   /** Increments (from a "Commit File…" action) check exactly the given files and focus the editor. */
   commitTrigger: number;
@@ -46,8 +48,9 @@ export interface CommitPanelApi {
  * The commit message panel of the Commit tool window: Amend checkbox with the commit to amend,
  * commit message history, the message editor and the Commit / Commit and Push… buttons with options.
  */
-export function CommitPanel({ state, included, commitTrigger, focusToken, draft, onSelectCommit, onCommitApi }: CommitPanelProps) {
+export function CommitPanel({ state, activeRoot, included, commitTrigger, focusToken, draft, onSelectCommit, onCommitApi }: CommitPanelProps) {
   const [message, setMessage] = useState<string>(() => persisted<string | undefined>('message', undefined, 'commit') ?? draft ?? '');
+  const messageRef = useRef(message);
   const [amend, setAmend] = useState(false);
   const [amendTarget, setAmendTarget] = useState<AmendCandidate | undefined>();
   const [error, setError] = useState<string | undefined>();
@@ -59,13 +62,18 @@ export function CommitPanel({ state, included, commitTrigger, focusToken, draft,
   // Identity / signing configuration of the open repositories (shown above the editor).
   const [identity, setIdentity] = useState<CommitIdentity>();
   const repoKey = state.repos.map(r => r.root).join('\n');
+  const changes = [...state.changelists.flatMap(list => list.changes), ...state.unversioned, ...state.conflicts];
+  const selectedRoots = [...new Set(changes.filter(change => included.has(changeKey(change))).map(change => change.root))];
+  const identityRoot = amendTarget?.root ?? (selectedRoots.length === 1 ? selectedRoots[0] : selectedRoots.length > 1 ? undefined : activeRoot ?? state.repos[0]?.root);
   // Guards against a second commit before `busy` re-renders (e.g. a shell shortcut handled here too).
   const committing = useRef(false);
   const draftBeforeAmend = useRef('');
+  const amendRequestGen = useRef(0);
   const textRef = useRef<HTMLTextAreaElement>(null);
   const saveTimer = useRef<number>();
 
   const updateMessage = (m: string) => {
+    messageRef.current = m;
     setMessage(m);
     setError(undefined);
     setHookFailed(false);
@@ -78,11 +86,15 @@ export function CommitPanel({ state, included, commitTrigger, focusToken, draft,
   // refreshed whenever the set of open repositories changes.
   useEffect(() => {
     let cancelled = false;
-    commands.commitIdentity()
+    if (!identityRoot) {
+      setIdentity(undefined);
+      return;
+    }
+    commands.commitIdentity({ root: identityRoot })
       .then(i => { if (!cancelled) setIdentity(i); })
       .catch(() => undefined);
     return () => { cancelled = true; };
-  }, [repoKey]);
+  }, [repoKey, identityRoot]);
 
   useEffect(() => {
     if (commitTrigger) textRef.current?.focus();
@@ -95,12 +107,23 @@ export function CommitPanel({ state, included, commitTrigger, focusToken, draft,
   useEffect(() => () => clearTimeout(saveTimer.current), []);
 
   const toggleAmend = async (value: boolean, target?: AmendCandidate) => {
+    const gen = ++amendRequestGen.current;
     if (value) {
+      if (!target) {
+        const root = selectedRoots.length === 1 ? selectedRoots[0] : selectedRoots.length === 0 ? (activeRoot ?? (state.repos.length === 1 ? state.repos[0].root : undefined)) : undefined;
+        const repo = state.repos.find(r => r.root === root);
+        if (!repo?.headHash) {
+          setError('Select one repository to amend');
+          return;
+        }
+        target = { root: repo.root, hash: repo.headHash, subject: '', author: '', date: null };
+      }
       if (!amend) draftBeforeAmend.current = message;
       setAmend(true);
       setAmendTarget(target);
+      const currentMessage = messageRef.current;
       const msg = await commands.commitAmendMessage({ root: target?.root, hash: target?.hash }).catch(() => '');
-      updateMessage(msg);
+      if (gen === amendRequestGen.current && messageRef.current === currentMessage) updateMessage(msg);
     } else {
       setAmend(false);
       setAmendTarget(undefined);
@@ -113,11 +136,13 @@ export function CommitPanel({ state, included, commitTrigger, focusToken, draft,
     committing.current = true;
     lastPush.current = push;
     setBusy(true);
+    const submittedMessage = message;
     try {
       const r = await commands.commitCommit({
         message,
         amend,
         amendHash: amendTarget?.hash,
+        amendRoot: amendTarget?.root,
         push,
         noVerify,
         keys: [...included],
@@ -126,7 +151,7 @@ export function CommitPanel({ state, included, commitTrigger, focusToken, draft,
         setAmend(false);
         setAmendTarget(undefined);
         draftBeforeAmend.current = '';
-        updateMessage('');
+        if (messageRef.current === submittedMessage) updateMessage('');
       } else {
         setHookFailed(Boolean(r.hookFailed));
         if (r.error) setError(r.error);
@@ -158,11 +183,11 @@ export function CommitPanel({ state, included, commitTrigger, focusToken, draft,
     const list = await commands.commitAmendCandidates().catch(() => [] as AmendCandidate[]);
     const entries: MenuEntry[] = list.map((c, i) => ({
       label: c.subject,
-      hint: `${c.hash.slice(0, 8)} ${c.author}`,
-      checked: amend && (amendTarget ? amendTarget.hash === c.hash : i === 0),
+      hint: `${c.root} · ${c.hash.slice(0, 8)} ${c.author}`,
+      checked: amend && (amendTarget ? amendTarget.hash === c.hash && amendTarget.root === c.root : i === 0),
       action: () => {
         if (i !== 0) onSelectCommit?.(c.root, c.hash);
-        void toggleAmend(true, i === 0 ? undefined : c);
+        void toggleAmend(true, c);
       },
     }));
     showMenu(entries.length ? entries : [{ label: t('No commits'), disabled: true }], anchorBelow(anchor), { title: t('Commit to Amend') });
@@ -207,7 +232,8 @@ export function CommitPanel({ state, included, commitTrigger, focusToken, draft,
   const merging = state.repos.some(r => r.operation === 'merge');
   const commitLabel = amend ? t('Amend Commit') : t('Commit');
   const commitAndPushLabel = amend ? t('Amend Commit and Push…') : t('Commit and Push…');
-  const amendLabel = amendTarget ? amendTarget.subject : t('last commit');
+  const amendRepo = state.repos.find(repo => repo.root === amendTarget?.root);
+  const amendLabel = amendTarget ? `${amendRepo?.name ?? amendTarget.root} · ${amendRepo?.branch ?? 'HEAD'} · ${amendTarget.hash.slice(0, 8)}${amendTarget.subject ? ` · ${amendTarget.subject}` : ''}` : t('last commit');
   const emptyRepo = state.repos.length > 0 && state.repos.every(r => !r.headHash);
   const amendDisabled = emptyRepo || merging;
 
