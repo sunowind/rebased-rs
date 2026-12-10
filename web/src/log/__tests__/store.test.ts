@@ -223,6 +223,8 @@ describe('LogStore: start()', () => {
     reply('details', details());
     const s = create();
     await s.start();
+    const refsListener = vi.fn();
+    s.subscribeSlice(['refs'], refsListener);
     s.selection = new Set([hash(1)]);
 
     rpcTransport.emitEvent('logRefreshEvent', {
@@ -238,6 +240,7 @@ describe('LogStore: start()', () => {
     });
     await tick();
 
+    expect(refsListener).toHaveBeenCalled();
     expect(s.head.hash).toBe(hash(1));
     expect(s.loading).toBe(false);
     expect([...s.selection]).toEqual([hash(1)]);

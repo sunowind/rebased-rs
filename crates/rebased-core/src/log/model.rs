@@ -664,13 +664,39 @@ impl LogModel {
                         },
                     )
                     .await?;
-                let stdout = out.stdout_utf8();
-                let authors: Vec<&str> = stdout
+                let mut stdout = out.stdout_utf8();
+                let mut authors: Vec<&str> = stdout
                     .split('\n')
                     .filter(|l| !l.is_empty())
                     .collect();
                 if authors.is_empty() {
-                    continue;
+                    // When all commits of this branch are also reachable from
+                    // another branch or tag (e.g. `main` with a tag or side
+                    // branch at HEAD), check the branch tip's author instead
+                    // of hiding the branch completely.
+                    let tip = self
+                        .exec
+                        .run_with(
+                            Some(repo.root()),
+                            &[
+                                "log",
+                                "-1",
+                                "--format=%ae%x00%an",
+                                r.full_name.as_str(),
+                                "--",
+                            ],
+                            ExecOptions {
+                                quiet: true,
+                                allow_failure: true,
+                                ..Default::default()
+                            },
+                        )
+                        .await?;
+                    stdout = tip.stdout_utf8();
+                    authors = stdout.split('\n').filter(|l| !l.is_empty()).collect();
+                    if authors.is_empty() {
+                        continue;
+                    }
                 }
                 let all_mine = authors.iter().all(|a| {
                     let f: Vec<&str> = a.split('\0').collect();
@@ -1388,6 +1414,7 @@ mod tests {
         let mine = m.my_branches(&me).await.unwrap();
         // main and mine-side are mine; other is not (exclusive commit by
         // someone else).
+        assert!(mine.contains(&"refs/heads/main".to_string()), "{mine:?}");
         assert!(mine.contains(&"refs/heads/mine-side".to_string()), "{mine:?}");
         assert!(!mine.contains(&"refs/heads/other".to_string()), "{mine:?}");
 

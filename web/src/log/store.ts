@@ -167,6 +167,7 @@ export class LogStore {
         this.refs = d.refs;
         this.head = d.head;
         this.repos = d.repos;
+        this.emit(['refs']);
         const keep = [...this.selection];
         this.resetRows(d.total, d.done, d.gen);
         if (this.cherryPick) void this.loadCherryPicked(this.cherryPick.branch);
