@@ -678,7 +678,7 @@ impl CommitService {
                     .filter(|c| c.status != ChangeStatus::Deleted)
                     .map(|c| c.path.clone())
                     .collect();
-                git_ops::delete_paths(&repo, &paths);
+                git_ops::delete_paths(&repo, &paths)?;
             }
         }
         Ok(())

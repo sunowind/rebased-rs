@@ -465,6 +465,10 @@ pub async fn rollback_changes(
             restore.push(c.path.clone());
         }
     }
+    #[cfg(not(unix))]
+    if !remove.is_empty() {
+        return Err(CoreError::Invalid("safe deletion is not supported on this platform".into()));
+    }
     if !unstage.is_empty() {
         exec.run_with(
             Some(repo.root()),
@@ -503,7 +507,7 @@ pub async fn rollback_changes(
         )
         .await?;
     }
-    delete_paths(repo, &remove);
+    delete_paths(repo, &remove)?;
     Ok(())
 }
 
@@ -513,27 +517,70 @@ pub async fn rollback_changes(
 /// would let a link to a directory outside the repository have its **target**
 /// wiped recursively. Paths that are not plain repository-relative segments
 /// (absolute, `..`-escaping, `.git/…`) are skipped instead of deleted.
-pub fn delete_paths(repo: &Repository, paths: &[String]) {
+pub fn delete_paths(repo: &Repository, paths: &[String]) -> Result<(), CoreError> {
+    let mut failures = Vec::new();
     for p in paths {
-        if validate_rel_path(p).is_err() {
-            continue;
-        }
-        let abs = repo.abs_path(p);
-        let Ok(meta) = std::fs::symlink_metadata(&abs) else {
-            continue;
-        };
-        let file_type = meta.file_type();
-        let _ = if file_type.is_dir() {
-            std::fs::remove_dir_all(&abs)
-        } else {
-            match std::fs::remove_file(&abs) {
-                // Windows directory link: `remove_file` refuses it, while
-                // `remove_dir` unlinks the link itself (never the target).
-                Err(_) if file_type.is_symlink() => std::fs::remove_dir(&abs),
-                other => other,
+        let result = (|| -> Result<(), CoreError> {
+            validate_rel_path(p)?;
+            if p.ends_with('/') || p.ends_with("/.") {
+                return Err(CoreError::Invalid(format!("ambiguous directory path is not allowed: {p}")));
             }
-        };
+            let rel = Path::new(p);
+            let names: Vec<_> = rel.components().filter_map(|component| match component {
+                Component::Normal(name) => Some(name),
+                _ => None,
+            }).collect();
+            if names.is_empty() {
+                return Err(CoreError::Invalid(format!("repository root cannot be deleted: {p}")));
+            }
+            delete_relative(repo.root(), &names)?;
+            Ok(())
+        })();
+        if let Err(error) = result {
+            failures.push(format!("{p}: {error}"));
+        }
     }
+    if failures.is_empty() { Ok(()) } else { Err(CoreError::Invalid(failures.join("; "))) }
+}
+
+#[cfg(unix)]
+fn delete_relative(root: &Path, names: &[&std::ffi::OsStr]) -> std::io::Result<()> {
+    use rustix::fs::{open, openat, Mode, OFlags};
+    use std::os::fd::AsFd;
+    use std::os::unix::ffi::OsStrExt;
+
+    fn remove_at(parent: impl AsFd, name: &std::ffi::OsStr) -> std::io::Result<()> {
+        use rustix::fs::{openat, unlinkat, AtFlags, Dir, Mode, OFlags};
+        match unlinkat(&parent, name, AtFlags::empty()) {
+            Ok(()) => return Ok(()),
+            Err(err) if err == rustix::io::Errno::ISDIR || err == rustix::io::Errno::PERM => {}
+            Err(err) => return Err(err.into()),
+        }
+        let child = openat(&parent, name, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())?;
+        for entry in Dir::read_from(&child)? {
+            let entry = entry?;
+            let bytes = entry.file_name().to_bytes();
+            if bytes == b"." || bytes == b".." { continue; }
+            if bytes.eq_ignore_ascii_case(b".git") {
+                return Err(std::io::Error::other("refusing to delete Git metadata"));
+            }
+            remove_at(&child, std::ffi::OsStr::from_bytes(bytes))?;
+        }
+        unlinkat(parent, name, AtFlags::REMOVEDIR)?;
+        Ok(())
+    }
+
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut parent = open(root, flags, Mode::empty())?;
+    for name in &names[..names.len() - 1] {
+        parent = openat(&parent, *name, flags, Mode::empty())?;
+    }
+    remove_at(&parent, names[names.len() - 1])
+}
+
+#[cfg(not(unix))]
+fn delete_relative(_root: &Path, _names: &[&std::ffi::OsStr]) -> std::io::Result<()> {
+    Err(std::io::Error::other("safe deletion is not supported on this platform"))
 }
 
 /// Rejects a repository-relative path that must never reach git or the
@@ -1618,7 +1665,7 @@ mod tests {
         fs::write(dir.join("real/nested/a.txt"), "a\n").unwrap();
 
         let repo = open_repo(&exec, &dir);
-        delete_paths(&repo, &["link".to_string(), "real".to_string()]);
+        delete_paths(&repo, &["link".to_string(), "real".to_string()]).unwrap();
 
         assert!(!dir.join("link").exists(), "the link itself is unlinked");
         assert!(outside.join("nested/keep.txt").exists(), "target intact");
@@ -1639,7 +1686,7 @@ mod tests {
         fs::write(dir.join("a.txt"), "a\n").unwrap();
 
         let repo = open_repo(&exec, &dir);
-        delete_paths(
+        assert!(delete_paths(
             &repo,
             &[
                 "../outside.txt".to_string(),
@@ -1647,11 +1694,48 @@ mod tests {
                 ".GIT/config".to_string(),
                 "/etc/hosts-does-not-matter".to_string(),
             ],
-        );
+        ).is_err());
 
         assert!(parent.path().join("outside.txt").exists());
         assert!(dir.join("a.txt").exists());
         assert!(dir.join(".git/config").exists());
+    }
+
+    #[tokio::test]
+    async fn delete_paths_rejects_root_and_symlink_parents() {
+        let exec = test_executor();
+        let parent = TempDir::new("del-parent-links");
+        let dir = parent.path().join("repo");
+        fs::create_dir_all(&dir).unwrap();
+        init_repo(&exec, &dir).await;
+        let outside = parent.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("sentinel"), "keep").unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("outside-link")).unwrap();
+        std::os::unix::fs::symlink(dir.join(".git"), dir.join("metadata-link")).unwrap();
+        let repo = open_repo(&exec, &dir);
+        for path in ["outside-link/sentinel", "metadata-link/config", "outside-link/.", "outside-link/./", "metadata-link/.", "metadata-link/./", ".", "./"] {
+            assert!(delete_paths(&repo, &[path.to_owned()]).is_err(), "{path}");
+        }
+        assert_eq!(fs::read_to_string(outside.join("sentinel")).unwrap(), "keep");
+        assert!(dir.join(".git/config").exists());
+        fs::write(dir.join("ordinary"), "x").unwrap();
+        delete_paths(&repo, &["ordinary".into(), "outside-link".into()]).unwrap();
+        assert!(!dir.join("ordinary").exists());
+        assert!(outside.join("sentinel").exists());
+    }
+
+    #[tokio::test]
+    async fn delete_paths_reports_each_failure_and_continues() {
+        let exec = test_executor();
+        let dir = TempDir::new("delete-errors");
+        init_repo(&exec, dir.path()).await;
+        fs::write(dir.path().join("ordinary"), "x").unwrap();
+        let repo = open_repo(&exec, dir.path());
+        let err = delete_paths(&repo, &["missing-a".into(), "ordinary".into(), "missing-b".into()]).unwrap_err().to_string();
+        assert!(err.contains("missing-a"));
+        assert!(err.contains("missing-b"));
+        assert!(!dir.path().join("ordinary").exists());
     }
 
     /// `remove_from_vcs` rejects escaping, metadata and option-like pathspecs
