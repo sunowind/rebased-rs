@@ -1424,6 +1424,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn aborting_stopped_rebase_restores_saved_changes() {
+        let (dir, exec) = make_repo("edit-abort-dirty", &["a", "b", "c"]).await;
+        let root = dir.path();
+        let (mut opts, _editor_dir) = editor_opts("edit-abort-dirty");
+        opts.autostash = true;
+        let head = sh(&exec, root, &["rev-parse", "HEAD"]).await;
+        std::fs::write(root.join("staged.txt"), b"staged\n").unwrap();
+        sh(&exec, root, &["add", "staged.txt"]).await;
+        std::fs::write(root.join("c.txt"), b"unstaged\n").unwrap();
+        std::fs::write(root.join("untracked.txt"), b"untracked\n").unwrap();
+        let index = sh(&exec, root, &["rev-parse", ":staged.txt"]).await;
+        let a = hash_of(&exec, root, "commit a").await;
+        let mut entries = load_rebase_commits(&exec, root, Some(&a)).await.unwrap().iter().map(|c| RebaseEntry {
+            hash: c.hash.clone(), subject: c.subject.clone(), action: RebaseTodoAction::Pick, message: None,
+        }).collect::<Vec<_>>();
+        entries[0].action = RebaseTodoAction::Edit;
+        assert!(matches!(interactive_rebase(&exec, root, Some(&a), entries, &opts).await.unwrap(), OperationOutcome::Stopped { .. }));
+        engine::abort_operation(&exec, root).await.unwrap();
+        assert_eq!(sh(&exec, root, &["rev-parse", "HEAD"]).await, head);
+        assert_eq!(sh(&exec, root, &["rev-parse", ":staged.txt"]).await, index);
+        assert_eq!(std::fs::read(root.join("staged.txt")).unwrap(), b"staged\n");
+        assert_eq!(std::fs::read(root.join("c.txt")).unwrap(), b"unstaged\n");
+        assert_eq!(std::fs::read(root.join("untracked.txt")).unwrap(), b"untracked\n");
+        assert_eq!(engine::detect_operation(&exec, root).await, OngoingOperation::None);
+    }
+
+    #[tokio::test]
     async fn fixup_into_an_older_commit() {
         let (dir, exec) = make_repo("fixup", &["a", "b", "c", "d"]).await;
         std::fs::write(dir.path().join("b.txt"), "b\nfix\n").unwrap();
