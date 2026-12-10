@@ -5,7 +5,7 @@
 //! working tree, then move HEAD.
 //!
 //! The working tree is only updated by the final `move_head` step (a
-//! `reset --keep`, with a stash fallback), exactly like the reference.
+//! two-way `read-tree -m -u` + `update-ref`, with a stash fallback).
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -433,9 +433,35 @@ pub async fn chain_commits(
     Ok((head, rewritten))
 }
 
+async fn rev_parse_optional(
+    exec: &GitExecutor,
+    root: &Path,
+    rev: &str,
+) -> Result<Option<String>, InMemoryError> {
+    let r = exec
+        .run_with(Some(root), &["rev-parse", "--verify", "-q", rev], quiet_fail())
+        .await?;
+    if r.exit_code == 0 {
+        let oid = String::from_utf8_lossy(&r.stdout).trim().to_string();
+        if !oid.is_empty() {
+            return Ok(Some(oid));
+        }
+    }
+    Ok(None)
+}
+
+async fn has_unmerged_entries(exec: &GitExecutor, root: &Path) -> Result<bool, InMemoryError> {
+    let r = exec
+        .run_with(Some(root), &["ls-files", "--unmerged", "-z"], quiet())
+        .await?;
+    Ok(!r.stdout.is_empty())
+}
+
 /// Moves the current branch from `old_head` to `new_head`. With
-/// `working_tree`, index and files are updated like `git reset --keep`;
-/// local changes in other files are kept.
+/// `working_tree`, `read-tree -m -u` + `update-ref` updates only the paths
+/// that changed between `old_head` and `new_head`, preserving unrelated
+/// staged, unstaged, and untracked changes; overlapping local changes fall
+/// back to an identified temporary stash.
 pub async fn move_head(
     exec: &GitExecutor,
     root: &Path,
@@ -463,22 +489,46 @@ pub async fn move_head(
         .await?;
         return Ok(());
     }
-    let r = exec
+    if has_unmerged_entries(exec, root).await? {
+        return Err(InMemoryError::Error(
+            "Cannot update working tree while the index has unmerged entries; resolve conflicts first"
+                .into(),
+        ));
+    }
+    let read_tree = exec
         .run_with(
             Some(root),
-            &["reset", "--keep", new_head],
-            ExecOptions {
-                allow_failure: true,
-                env: HashMap::from([("GIT_REFLOG_ACTION".to_string(), reflog.clone())]),
-                ..Default::default()
-            },
+            &["read-tree", "-m", "-u", old_head, new_head],
+            quiet_fail(),
         )
         .await?;
-    if r.exit_code == 0 {
-        return Ok(());
+    if read_tree.exit_code == 0 {
+        let update = exec
+            .run_with(
+                Some(root),
+                &["update-ref", "-m", &reflog, "HEAD", new_head, old_head],
+                quiet_fail(),
+            )
+            .await?;
+        if update.exit_code == 0 {
+            return Ok(());
+        }
+        let _ = exec
+            .run_with(
+                Some(root),
+                &["read-tree", "-m", "-u", new_head, old_head],
+                quiet_fail(),
+            )
+            .await;
+        return Err(InMemoryError::Error(if update.stderr.trim().is_empty() {
+            "HEAD moved during the commit editing operation".into()
+        } else {
+            update.stderr.trim().to_string()
+        }));
     }
-    // Local changes touch the rewritten files: keep them aside like
-    // GitPreservingProcess.
+    // Local changes touch the rewritten files: stash only if we create a new
+    // stash object, so a pre-existing user stash is never popped by mistake.
+    let prev_stash = rev_parse_optional(exec, root, "refs/stash").await?;
     let message = format!("Uncommitted changes before {operation}");
     let stash = exec
         .run_with(
@@ -488,36 +538,60 @@ pub async fn move_head(
         )
         .await?;
     if stash.exit_code != 0 {
-        return Err(InMemoryError::Error(if r.stderr.trim().is_empty() {
+        return Err(InMemoryError::Error(if read_tree.stderr.trim().is_empty() {
             stash.stderr.trim().to_string()
         } else {
-            r.stderr.trim().to_string()
+            read_tree.stderr.trim().to_string()
         }));
     }
-    exec.run_with(
-        Some(root),
-        &["reset", "--hard", new_head],
-        ExecOptions {
-            env: HashMap::from([("GIT_REFLOG_ACTION".to_string(), reflog)]),
-            ..Default::default()
-        },
-    )
-    .await?;
-    let pop = exec
+    let new_stash = rev_parse_optional(exec, root, "refs/stash").await?;
+    let Some(stash_oid) = new_stash.filter(|oid| prev_stash.as_ref() != Some(oid)) else {
+        return Err(InMemoryError::Error(if read_tree.stderr.trim().is_empty() {
+            "Could not update working tree without overwriting local changes".into()
+        } else {
+            read_tree.stderr.trim().to_string()
+        }));
+    };
+    let reset = exec
         .run_with(
             Some(root),
-            &["stash", "pop", "--index"],
+            &["reset", "--hard", new_head],
+            ExecOptions {
+                allow_failure: true,
+                env: HashMap::from([("GIT_REFLOG_ACTION".to_string(), reflog)]),
+                ..Default::default()
+            },
+        )
+        .await?;
+    if reset.exit_code != 0 {
+        let current_head = run_text(exec, root, &["rev-parse", "HEAD"])
+            .await
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|_| old_head.to_string());
+        return Err(InMemoryError::Error(format!(
+            "Failed to move HEAD to {new_head} (HEAD is at {current_head}). Local changes were saved in stash@{{0}} ({stash_oid}): {}",
+            reset.stderr.trim()
+        )));
+    }
+    let apply = exec
+        .run_with(
+            Some(root),
+            &["stash", "apply", "--index", &stash_oid],
             ExecOptions {
                 allow_failure: true,
                 ..Default::default()
             },
         )
         .await?;
-    if pop.exit_code != 0 {
+    if apply.exit_code != 0 {
         return Err(InMemoryError::Error(format!(
-            "Local changes were stashed but could not be restored automatically: {}",
-            pop.stderr.trim()
+            "HEAD moved to {new_head}, but local changes saved in stash@{{0}} ({stash_oid}) could not be restored automatically: {}",
+            apply.stderr.trim()
         )));
+    }
+    if rev_parse_optional(exec, root, "refs/stash").await?.as_deref() == Some(stash_oid.as_str()) {
+        exec.run_with(Some(root), &["stash", "drop", "-q", "stash@{0}"], quiet())
+            .await?;
     }
     Ok(())
 }
@@ -809,22 +883,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn drop_preserves_unrelated_worktree_and_records_reset_keep_index_behavior() {
+    async fn drop_preserves_unrelated_staged_and_worktree_changes() {
         let dir = make_repo();
         let exec = test_exec();
         fs::write(dir.join("staged.txt"), b"staged\n").unwrap();
         sh(&dir, "git add staged.txt");
         fs::write(dir.join("staged.txt"), b"staged plus worktree\n").unwrap();
         fs::write(dir.join("untracked.txt"), b"untracked\n").unwrap();
+        let staged_index_before = sh(&dir, "git ls-files --stage -z staged.txt");
         let original_head = sh(&dir, "git rev-parse HEAD");
         let target = sh(&dir, "git rev-parse HEAD~1").trim().to_string();
         let result = drop_selected_changes(&exec, &dir, &target, &[change("b.txt"), change("c.txt")])
             .await
             .unwrap();
-        // Characterization: `move_head` uses `git reset --keep`, which preserves
-        // worktree/untracked bytes on disk but resets the index to `new_head`
-        // (dropping unrelated staged-new entries from the index).
-        assert_eq!(sh(&dir, "git ls-files --stage staged.txt").trim(), "");
+        assert_eq!(
+            sh(&dir, "git ls-files --stage -z staged.txt"),
+            staged_index_before,
+            "unrelated staged entry must stay in the index"
+        );
         assert_eq!(
             fs::read(dir.join("staged.txt")).unwrap(),
             b"staged plus worktree\n"
@@ -834,6 +910,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(sh(&dir, "git rev-parse HEAD"), original_head);
+        assert_eq!(
+            sh(&dir, "git ls-files --stage -z staged.txt"),
+            staged_index_before,
+            "unrelated staged entry must survive undo"
+        );
         assert_eq!(
             fs::read(dir.join("staged.txt")).unwrap(),
             b"staged plus worktree\n"
@@ -1080,6 +1161,234 @@ mod tests {
         }
         // And HEAD did not move in between.
         assert_eq!(sh(&dir, "git rev-parse HEAD").trim(), old);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn ls_stage_map(dir: &Path) -> std::collections::BTreeMap<String, String> {
+        let raw = sh(dir, "git ls-files --stage -z");
+        let mut map = std::collections::BTreeMap::new();
+        for entry in raw.split('\0').filter(|s| !s.is_empty()) {
+            let (meta, path) = entry.split_once('\t').expect("ls-files --stage -z tab");
+            map.insert(path.to_string(), meta.to_string());
+        }
+        map
+    }
+
+    #[tokio::test]
+    async fn drop_and_undo_preserve_diverse_unrelated_index_and_worktree_states() {
+        let dir = make_repo();
+        let exec = test_exec();
+
+        // Tracked files for staged-modify, staged-delete, and unstaged-modify.
+        fs::write(dir.join("tracked.txt"), b"t1\n").unwrap();
+        fs::write(dir.join("deleted.txt"), b"del1\n").unwrap();
+        fs::write(dir.join("unstaged.txt"), b"u1\n").unwrap();
+        sh(&dir, "git add -A && git commit -qm 'add extra tracked'");
+
+        // 1. Staged new file with spaces + different worktree bytes (partial stage).
+        fs::write(dir.join("staged new.txt"), b"staged new v1\n").unwrap();
+        sh(&dir, "git add 'staged new.txt'");
+        fs::write(dir.join("staged new.txt"), b"worktree new v2\n").unwrap();
+
+        // 2. Staged modified tracked file + different worktree bytes.
+        fs::write(dir.join("tracked.txt"), b"t2 staged\n").unwrap();
+        sh(&dir, "git add tracked.txt");
+        fs::write(dir.join("tracked.txt"), b"t3 worktree\n").unwrap();
+
+        // 3. Staged deleted tracked file.
+        sh(&dir, "git rm -q deleted.txt");
+
+        // 4. Non-ASCII staged file.
+        fs::write(dir.join("中文 路径.txt"), "非ASCII\n".as_bytes()).unwrap();
+        sh(&dir, "git add '中文 路径.txt'");
+
+        // 5. Executable script staged.
+        fs::write(dir.join("run.sh"), b"#!/bin/sh\necho hi\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(dir.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        sh(&dir, "git add run.sh");
+
+        // 6. Binary file staged.
+        let bin_bytes: Vec<u8> = vec![0, 1, 2, 255, 254, 10, 0, 42];
+        fs::write(dir.join("bin.dat"), &bin_bytes).unwrap();
+        sh(&dir, "git add bin.dat");
+
+        // 7. Unstaged modification and untracked file.
+        fs::write(dir.join("unstaged.txt"), b"u2 unstaged\n").unwrap();
+        fs::write(dir.join("untracked.txt"), b"untracked\n").unwrap();
+
+        let before_head = sh(&dir, "git rev-parse HEAD");
+        let before_index = ls_stage_map(&dir);
+        assert!(!before_index.contains_key("deleted.txt"));
+
+        // Drop b.txt and c.txt from the "change a b c" commit (now HEAD~2).
+        let target = sh(&dir, "git rev-parse HEAD~2").trim().to_string();
+        let result = drop_selected_changes(&exec, &dir, &target, &[change("b.txt"), change("c.txt")])
+            .await
+            .unwrap();
+
+        // Target paths updated properly.
+        assert_eq!(fs::read_to_string(dir.join("b.txt")).unwrap(), "b1\n");
+        assert!(!dir.join("c.txt").exists());
+
+        // Every unrelated index entry (mode, blob OID, stage) is preserved.
+        let after_index = ls_stage_map(&dir);
+        for path in [
+            "staged new.txt",
+            "tracked.txt",
+            "中文 路径.txt",
+            "run.sh",
+            "bin.dat",
+            "unstaged.txt",
+            "a.txt",
+        ] {
+            assert_eq!(
+                after_index.get(path),
+                before_index.get(path),
+                "index entry changed for {path}"
+            );
+        }
+        assert!(!after_index.contains_key("deleted.txt"));
+        assert!(!dir.join("deleted.txt").exists());
+        assert_eq!(
+            fs::read(dir.join("staged new.txt")).unwrap(),
+            b"worktree new v2\n"
+        );
+        assert_eq!(fs::read(dir.join("tracked.txt")).unwrap(), b"t3 worktree\n");
+        assert_eq!(fs::read(dir.join("bin.dat")).unwrap(), bin_bytes);
+        assert_eq!(
+            fs::read(dir.join("unstaged.txt")).unwrap(),
+            b"u2 unstaged\n"
+        );
+        assert_eq!(fs::read(dir.join("untracked.txt")).unwrap(), b"untracked\n");
+
+        // Undo restores HEAD and target paths while still preserving unrelated states.
+        undo_edit(&exec, &dir, &result, "drop selected changes")
+            .await
+            .unwrap();
+        assert_eq!(sh(&dir, "git rev-parse HEAD"), before_head);
+        assert_eq!(ls_stage_map(&dir), before_index);
+        assert_eq!(fs::read(dir.join("b.txt")).unwrap(), b"b2\n");
+        assert_eq!(fs::read(dir.join("c.txt")).unwrap(), b"c2\n");
+        assert_eq!(
+            fs::read(dir.join("staged new.txt")).unwrap(),
+            b"worktree new v2\n"
+        );
+        assert_eq!(fs::read(dir.join("tracked.txt")).unwrap(), b"t3 worktree\n");
+        assert_eq!(fs::read(dir.join("untracked.txt")).unwrap(), b"untracked\n");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn move_head_rejects_unmerged_index_without_touching_head_or_stash() {
+        let dir = make_repo();
+        let exec = test_exec();
+
+        // Create a pre-existing user stash.
+        fs::write(dir.join("a.txt"), "user stash\n").unwrap();
+        sh(&dir, "git stash push -m 'user existing stash'");
+        let user_stash = sh(&dir, "git rev-parse refs/stash").trim().to_string();
+
+        // Inject an unmerged stage-1 entry for an unrelated path.
+        let blob = sh(&dir, "git rev-parse HEAD:a.txt").trim().to_string();
+        sh(
+            &dir,
+            &format!("printf '100644 {blob} 1\\tconflict.txt\\n' | git update-index --index-info"),
+        );
+
+        let before_head = sh(&dir, "git rev-parse HEAD").trim().to_string();
+        let target = sh(&dir, "git rev-parse HEAD~1").trim().to_string();
+        let err = drop_selected_changes(&exec, &dir, &target, &[change("b.txt")])
+            .await
+            .unwrap_err();
+        match err {
+            InMemoryError::Error(msg) => assert!(msg.contains("unmerged"), "{msg}"),
+            other => panic!("expected Error, got {other:?}"),
+        }
+        assert_eq!(sh(&dir, "git rev-parse HEAD").trim(), before_head);
+        assert_eq!(sh(&dir, "git rev-parse refs/stash").trim(), user_stash);
+        assert!(!sh(&dir, "git ls-files --unmerged -z").is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn drop_overlapping_conflict_preserves_stash_and_reports_recovery_info() {
+        let dir = make_repo();
+        let exec = test_exec();
+
+        // Pre-existing user stash must remain untouched.
+        fs::write(dir.join("a.txt"), "user stash\n").unwrap();
+        sh(&dir, "git stash push -m 'user existing stash'");
+        let user_stash = sh(&dir, "git rev-parse refs/stash").trim().to_string();
+
+        // Unrelated staged file + overlapping local edit on b.txt (which will conflict
+        // when replayed onto the dropped commit where b.txt is b1).
+        fs::write(dir.join("staged.txt"), "keep staged\n").unwrap();
+        sh(&dir, "git add staged.txt");
+        fs::write(dir.join("b.txt"), "local b conflict\n").unwrap();
+
+        let target = sh(&dir, "git rev-parse HEAD~1").trim().to_string();
+        let err = drop_selected_changes(&exec, &dir, &target, &[change("b.txt")])
+            .await
+            .unwrap_err();
+        let msg = match err {
+            InMemoryError::Error(msg) => msg,
+            other => panic!("expected Error, got {other:?}"),
+        };
+
+        let new_head = sh(&dir, "git rev-parse HEAD").trim().to_string();
+        let top_stash = sh(&dir, "git rev-parse refs/stash").trim().to_string();
+        assert_ne!(top_stash, user_stash, "a new recovery stash must be kept");
+        assert_eq!(
+            sh(&dir, "git rev-parse 'stash@{1}'").trim(),
+            user_stash,
+            "user's pre-existing stash must not be consumed"
+        );
+        assert!(
+            msg.contains(&new_head) && msg.contains(&top_stash),
+            "error must report current HEAD and recovery stash OID: {msg}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn drop_overlapping_non_conflicting_edit_restores_and_drops_temp_stash() {
+        let dir = temp_dir("overlap-ok");
+        let exec = test_exec();
+        sh(&dir, "git init -q -b main && git config user.name a && git config user.email a@x");
+        fs::write(dir.join("b.txt"), "1\n2\n3\n4\n5\n6\n7\n8\n").unwrap();
+        sh(&dir, "git add -A && git commit -qm base");
+        fs::write(dir.join("b.txt"), "1-changed\n2\n3\n4\n5\n6\n7\n8\n").unwrap();
+        sh(&dir, "git add -A && git commit -qm 'edit line 1'");
+
+        // Pre-existing user stash.
+        fs::write(dir.join("b.txt"), "user stash\n").unwrap();
+        sh(&dir, "git stash push -m 'user stash'");
+        let user_stash = sh(&dir, "git rev-parse refs/stash").trim().to_string();
+
+        // Unrelated staged file + local edit to line 8 of b.txt (overlaps path, not hunk).
+        fs::write(dir.join("staged.txt"), "staged\n").unwrap();
+        sh(&dir, "git add staged.txt");
+        fs::write(dir.join("b.txt"), "1-changed\n2\n3\n4\n5\n6\n7\n8-local\n").unwrap();
+
+        let target = sh(&dir, "git rev-parse HEAD").trim().to_string();
+        drop_selected_changes(&exec, &dir, &target, &[change("b.txt")])
+            .await
+            .unwrap();
+
+        assert_eq!(
+            fs::read_to_string(dir.join("b.txt")).unwrap(),
+            "1\n2\n3\n4\n5\n6\n7\n8-local\n"
+        );
+        assert_ne!(sh(&dir, "git ls-files --stage -z staged.txt"), "");
+        assert_eq!(
+            sh(&dir, "git rev-parse refs/stash").trim(),
+            user_stash,
+            "temporary stash must be dropped while keeping user's stash"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

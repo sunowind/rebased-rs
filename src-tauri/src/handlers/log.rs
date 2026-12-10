@@ -2335,6 +2335,38 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn drop_selected_changes_preserves_unrelated_staged_changes() {
+        let dir = crate::handlers::test_support::init_repo("drop-selected-staged");
+        crate::handlers::test_support::write(&dir, "b.txt", "b\n");
+        crate::handlers::test_support::commit_all(&dir, "add b");
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let hash = crate::handlers::test_support::git(&dir, &["rev-parse", "HEAD"])
+            .trim()
+            .to_string();
+        crate::handlers::test_support::write(&dir, "staged.txt", "staged content\n");
+        crate::handlers::test_support::git(&dir, &["add", "staged.txt"]);
+        crate::handlers::test_support::write(&dir, "staged.txt", "worktree content\n");
+        let staged_before =
+            crate::handlers::test_support::git(&dir, &["ls-files", "--stage", "-z", "staged.txt"]);
+
+        let state = test_state();
+        let change = change_at(&root, "b.txt", rebased_types::ChangeStatus::Added);
+        drop_selected_changes(&state, &root, &hash, &[change])
+            .await
+            .unwrap();
+
+        assert_eq!(
+            crate::handlers::test_support::git(&dir, &["ls-files", "--stage", "-z", "staged.txt"]),
+            staged_before
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("staged.txt")).unwrap(),
+            "worktree content\n"
+        );
+        assert!(!dir.join("b.txt").exists());
+    }
+
     /// `extractSelected` splits the selected file into its own commit.
     #[tokio::test]
     async fn extract_selected_changes_creates_a_separate_commit() {
