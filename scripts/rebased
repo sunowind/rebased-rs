@@ -67,7 +67,7 @@ for arg in "$@"; do
         exit 0
         ;;
       -V|--version)
-        echo "rebased 0.2.6"
+        echo "rebased 0.2.7"
         exit 0
         ;;
       -w|--wait)
