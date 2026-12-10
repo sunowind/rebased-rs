@@ -81,6 +81,11 @@ pnpm build
 
 ### Verification Commands
 
+`pnpm install` installs Husky hooks: commits run type and localization checks;
+pushes run the bindings drift check, UI runner/fixture tests, and the full test
+suite. The GitHub Checks workflow runs manually from the Actions tab and also
+builds WASM in a clean environment.
+
 ```bash
 pnpm test        # Run Rust workspace tests + frontend Vitest suite
 pnpm typecheck   # TypeScript type-check (web)

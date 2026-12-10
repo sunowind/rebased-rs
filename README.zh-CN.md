@@ -81,6 +81,10 @@ pnpm build
 
 ### 常用校验命令
 
+`pnpm install` 会安装 Husky hooks：提交前检查类型和多语言文案，推送前检查
+类型绑定、UI runner/fixture 并运行完整测试。GitHub 的 Checks 工作流在
+Actions 页面手动触发，并在干净环境中构建 WASM。
+
 ```bash
 pnpm test        # 运行 Rust workspace 测试与前端 Vitest 测试
 pnpm typecheck   # 前端 TypeScript 类型检查

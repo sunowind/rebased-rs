@@ -1,0 +1,5 @@
+set -e
+pnpm gen-types --check
+python3 scripts/test_ui_fixture.py
+python3 scripts/test_ui_runner.py
+pnpm test
