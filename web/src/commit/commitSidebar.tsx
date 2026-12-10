@@ -18,6 +18,7 @@ import './commit.css';
 export type TabId = 'commit' | 'shelf' | 'stash';
 
 export interface CommitSidebarProps {
+  activeRoot?: string;
   /** Initial tab; the last used tab (localStorage) wins when omitted. */
   initialTab?: TabId;
   /** Increments focus the commit message editor (shell "Commit" action). */
@@ -120,6 +121,7 @@ export function CommitSidebar(props: CommitSidebarProps) {
           <div class="tab-body" style={{ display: current === 'commit' ? 'flex' : 'none' }}>
             <CommitTab
               state={state}
+              activeRoot={props.activeRoot}
               focusMessageToken={props.focusMessageToken}
               draft={draft}
               onPreviewDiff={props.onPreviewDiff}

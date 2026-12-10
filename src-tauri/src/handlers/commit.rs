@@ -10,8 +10,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use rebased_core::commit::stash::{StashFile, StashPushOptions};
-use rebased_core::ops::engine::{self, RunOptions};
-use rebased_core::ops::remote;
+use rebased_core::ops::engine;
 use rebased_types::{
     Change, CommitIdentity, CommitOptionsState, CommitViewSettings, CommitViewState,
     DoubleClickAction, ShelfInfo,
@@ -86,7 +85,7 @@ pub async fn dispatch(
             Value::String(author)
         }
         "identity" => {
-            let identity = state.commit.lock().await.identity().await?;
+            let identity = state.commit.lock().await.identity_for_root(str_field(&params, "root").as_deref()).await?;
             to_json(&identity)?
         }
         "setOptions" => {
@@ -111,7 +110,15 @@ pub async fn dispatch(
         }
         "deleteFiles" => {
             let keys = str_list_field(&params, "keys");
-            state.commit.lock().await.delete_files(&keys)?;
+            let view = state.commit.lock().await.build_state().await?;
+            let changes = changes_for_keys(&view, &keys);
+            if !changes.is_empty() {
+                let details = changes.iter().map(|c| format!("{}: {}", c.root, c.path)).collect::<Vec<_>>().join("\n");
+                let props = confirm_props("Delete Files", &format!("Permanently delete {} file(s)? This cannot be undone.", changes.len()), &[("Delete", true), ("Cancel", false)], Some(&details));
+                if show_dialog(app, &state.dialogs, "confirm", props, None).await?.as_ref().and_then(dialog::chosen_button).as_deref() == Some("Delete") {
+                    state.commit.lock().await.delete_files(&keys)?;
+                }
+            }
             Value::Null
         }
         "newChangelist" => new_changelist(app, state, &params).await?,
@@ -216,13 +223,13 @@ pub async fn dispatch(
                 .ok_or_else(|| invalid("commit.stashDrop requires a root"))?;
             let ref_name = str_field(&params, "ref")
                 .ok_or_else(|| invalid("commit.stashDrop requires a ref"))?;
-            state.commit.lock().await.stash_drop(&root, &ref_name).await?;
+            confirmed_stash_delete(app, state, &root, Some(&ref_name)).await?;
             Value::Null
         }
         "stashClear" => {
             let root = str_field(&params, "root")
                 .ok_or_else(|| invalid("commit.stashClear requires a root"))?;
-            state.commit.lock().await.stash_clear(&root).await?;
+            confirmed_stash_delete(app, state, &root, None).await?;
             Value::Null
         }
         "stashDiff" => stash_diff(app, state, &params).await?,
@@ -367,56 +374,57 @@ async fn set_options(state: &AppState, params: &Value) -> Result<Value, RpcError
 
 // ---------------------------------------------------------------- commit
 
-async fn commit(_app: &AppHandle, state: &AppState, params: &Value) -> Result<Value, RpcError> {
+async fn commit(app: &AppHandle, state: &AppState, params: &Value) -> Result<Value, RpcError> {
     let message = str_field(params, "message").unwrap_or_default();
     let amend = bool_field(params, "amend");
     let amend_hash = str_field(params, "amendHash");
+    let amend_root = str_field(params, "amendRoot");
     let keys = str_list_field(params, "keys");
     let push = bool_field(params, "push");
+    if push && amend {
+        if let Some(hash) = amend_hash.as_deref() {
+            let Some(root) = amend_root.as_deref() else {
+                return Ok(json!({ "ok": false, "error": "Select the repository before amending and pushing", "hookFailed": false }));
+            };
+            let repo = state.repos.get(root).ok_or_else(|| not_found("repository is not open"))?;
+            repo.refresh_checked().await?;
+            if repo.info().head_hash.as_deref() != Some(hash) {
+                return Ok(json!({ "ok": false, "error": "Amending an older commit and pushing in one step is unavailable. Amend first, then review Push separately.", "hookFailed": false }));
+            }
+        }
+    }
     // "Skip Hooks & Retry (--no-verify)" after a hook failure.
     let no_verify = bool_field(params, "noVerify");
     let outcome = {
         let mut commit = state.commit.lock().await;
         commit
-            .commit_with_options(&message, amend, amend_hash.as_deref(), &keys, false, no_verify)
+            .commit_with_target(&message, amend, amend_hash.as_deref(), amend_root.as_deref(), &keys, false, no_verify)
             .await?
     };
     if outcome.ok && push {
-        push_current_branches(state).await?;
+        for (index, root) in outcome.committed_roots.iter().enumerate() {
+            let Some(target) = outcome.push_targets.iter().find(|target| &target.root == root) else {
+                crate::events::emit_error_toast(app, "Committed, not pushed", format!("Could not verify the committed branch. Use Push to review: {}", outcome.committed_roots[index..].join(", ")));
+                break;
+            };
+            match crate::handlers::ops::open_push_dialog_for_commit(app, state, target).await {
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    crate::events::emit_error_toast(app, "Committed, not pushed", format!("Push was cancelled. Use Push to retry: {}", outcome.committed_roots[index..].join(", ")));
+                    break;
+                }
+                Err(error) => {
+                    crate::events::emit_error_toast(app, "Committed, not pushed", format!("Push failed for {root}: {}. Use Push to retry: {}", error.message, outcome.committed_roots[index..].join(", ")));
+                    break;
+                }
+            }
+        }
     }
     Ok(json!({
         "ok": outcome.ok,
         "error": outcome.error,
         "hookFailed": outcome.hook_failed
     }))
-}
-
-/// `Commit and Push`: pushes the current branch of every repository that has
-/// a remote (the Push dialog stays a separate concern).
-async fn push_current_branches(state: &AppState) -> Result<(), RpcError> {
-    for repo in state.repos.repositories() {
-        let root = repo.root().to_string_lossy().into_owned();
-        let Some(branch) = repo.info().branch else {
-            continue;
-        };
-        let remotes = match remote::list_remotes(&state.executor, repo.root()).await {
-            Ok(list) => list,
-            Err(_) => continue,
-        };
-        let Some(remote_name) = remote::default_remote(&remotes) else {
-            continue;
-        };
-        let spec = remote::PushSpec {
-            remote: remote_name,
-            source: branch.clone(),
-            target: branch,
-            set_upstream: true,
-            ..Default::default()
-        };
-        let _ = remote::push(&state.executor, Path::new(&root), &spec, &RunOptions::default())
-            .await;
-    }
-    Ok(())
 }
 
 // ---------------------------------------------------------------- dialogs
@@ -904,6 +912,28 @@ pub async fn stash_list(state: &AppState, root: &str) -> Result<Value, RpcError>
     to_json(&repo.stashes())
 }
 
+async fn confirmed_stash_delete(app: &AppHandle, state: &AppState, root: &str, reference: Option<&str>) -> Result<bool, RpcError> {
+    let root = require_open_repo(state, root)?;
+    let repo = state.repos.get(&root).ok_or_else(|| not_found("repository is not open"))?;
+    repo.refresh_checked().await?;
+    let before = repo.stashes();
+    let selected: Vec<_> = before.iter().filter(|stash| reference.is_none_or(|value| stash.ref_name == value)).collect();
+    if selected.is_empty() { return Err(not_found("stash is no longer available")); }
+    let details = selected.iter().map(|stash| format!("{}: {}", stash.ref_name, stash.message)).collect::<Vec<_>>().join("\n");
+    let props = confirm_props("Delete Stashes", &format!("Permanently delete {} stash(es) from {}?", selected.len(), root), &[("Delete", true), ("Cancel", false)], Some(&details));
+    if show_dialog(app, &state.dialogs, "confirm", props, None).await?.as_ref().and_then(dialog::chosen_button).as_deref() != Some("Delete") {
+        return Ok(false);
+    }
+    repo.refresh_checked().await?;
+    let after = repo.stashes();
+    if before.iter().map(|s| (&s.ref_name, &s.hash)).ne(after.iter().map(|s| (&s.ref_name, &s.hash))) {
+        return Err(invalid("Stashes changed while confirming; review them and try again"));
+    }
+    if let Some(reference) = reference { stash_drop_and_list(state, &root, reference).await?; }
+    else { stash_clear_all(state, &root).await?; }
+    Ok(true)
+}
+
 /// `drop`: drops one stash and returns the refreshed stash list.
 pub async fn stash_drop_and_list(
     state: &AppState,
@@ -979,15 +1009,15 @@ async fn unstash_as(app: &AppHandle, state: &AppState, params: &Value) -> Result
                     let root = require_open_repo(&state, &root)?;
                     let ref_name = str_field(&payload, "ref")
                         .ok_or_else(|| invalid("drop requires a stash"))?;
-                    Ok(DialogStep::Reply(
-                        stash_drop_and_list(&state, &root, &ref_name).await?,
-                    ))
+                    confirmed_stash_delete(&app, &state, &root, Some(&ref_name)).await?;
+                    Ok(DialogStep::Reply(stash_list(&state, &root).await?))
                 }
                 "clear" => {
                     let root = str_field(&payload, "root")
                         .ok_or_else(|| invalid("clear requires a repository"))?;
                     let root = require_open_repo(&state, &root)?;
-                    Ok(DialogStep::Reply(stash_clear_all(&state, &root).await?))
+                    confirmed_stash_delete(&app, &state, &root, None).await?;
+                    Ok(DialogStep::Reply(stash_list(&state, &root).await?))
                 }
                 "view" => {
                     let root = str_field(&payload, "root")
@@ -1427,6 +1457,9 @@ pub struct CommitParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub amend_hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub amend_root: Option<String>,
     pub keys: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
@@ -1762,8 +1795,9 @@ pub async fn commit_default_author(
 pub async fn commit_identity(
     app: AppHandle,
     state: State<'_, AppState>,
+    params: CommitRootParams,
 ) -> Result<CommitIdentity, RpcError> {
-    parse_result(call(&app, state.inner(), "identity", &()).await?)
+    parse_result(call(&app, state.inner(), "identity", &params).await?)
 }
 
 #[tauri::command]
@@ -2798,6 +2832,7 @@ mod typed_wire_tests {
             message: Some("m".into()),
             amend: None,
             amend_hash: None,
+            amend_root: None,
             keys: vec!["k".into()],
             push: Some(true),
             no_verify: None,

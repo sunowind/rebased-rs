@@ -54,6 +54,7 @@ const OPERATION_ACTIONS: Record<string, { continue: string; abort: string }> = {
 };
 
 export interface CommitTabProps {
+  activeRoot?: string;
   state: CommitViewState;
   /** Shows a single file diff in the shell <DiffViewer />; falls back to the `showDiff` RPC when omitted. */
   onPreviewDiff?: (change: Change, files?: Change[]) => void;
@@ -74,7 +75,7 @@ export interface CommitTabProps {
   onSelectCommit?: (root: string, hash: string) => void;
 }
 
-export function CommitTab({ state, onPreviewDiff, onOpenBlame, onShowFileHistory, onOpenFile, focusMessageToken, draft, onSelectCommit }: CommitTabProps) {
+export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onShowFileHistory, onOpenFile, focusMessageToken, draft, onSelectCommit }: CommitTabProps) {
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(persisted<string[]>('expanded', [], 'commit')));
   const [known, setKnown] = useState<Set<string>>(() => new Set(persisted<string[]>('knownGroups', [], 'commit')));
   const [selection, setSelection] = useState<Set<string>>(new Set());
@@ -498,7 +499,7 @@ export function CommitTab({ state, onPreviewDiff, onOpenBlame, onShowFileHistory
             </>
           }
         />
-        <CommitPanel state={state} included={included} commitTrigger={commitTrigger} focusToken={focusMessageToken} draft={draft} onSelectCommit={onSelectCommit} onCommitApi={registerCommitApi} />
+        <CommitPanel state={state} activeRoot={activeRoot} included={included} commitTrigger={commitTrigger} focusToken={focusMessageToken} draft={draft} onSelectCommit={onSelectCommit} onCommitApi={registerCommitApi} />
       </Split>
     </>
   );

@@ -952,7 +952,7 @@ diff --git a/old.txt b/new.txt\nsimilarity index 90%\nrename from old.txt\nrenam
         )
         .await
         .unwrap();
-        delete_paths(&repo, &["u.bin".to_string()]);
+        delete_paths(&repo, &["u.bin".to_string()]).unwrap();
         assert_eq!(out(&exec, dir.path(), &["status", "--porcelain"]).await, "");
 
         let a_section = sections

@@ -33,6 +33,9 @@ export const HUNK_NAV_EVENT = 'rebased:diff-hunk';
 export type HunkNav = 'next' | 'previous';
 
 export interface DiffViewerProps {
+  onDirtyChange?: (dirty: boolean) => void;
+  onRegisterSave?: (save: (() => Promise<boolean>) | null) => void;
+  onError?: (err: unknown) => void;
   /** Repository-relative path of the new side (also selects the syntax language). */
   path: string;
   /** Old path for renames / copies. */
@@ -261,7 +264,7 @@ function Unified({ rows, from, to, syntax, current, onExpand }: RowsProps) {
 }
 
 /** Side-by-side / unified diff viewer (SimpleDiffViewer / UnifiedDiffViewer). */
-export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot, onOpenFile, rev, editable = false, onPrevFile, onNextFile, canPrevFile, canNextFile }: DiffViewerProps) {
+export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot, onOpenFile, rev, editable = false, onPrevFile, onNextFile, canPrevFile, canNextFile, onDirtyChange, onRegisterSave, onError }: DiffViewerProps) {
   const dark = useDark();
   const previewKind = getPreviewKind(path);
   /** Rich media preview is offered for a previewable file of a known repository. */
@@ -509,7 +512,7 @@ export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot, o
           never be lost by switching back to the diff or the preview. */}
       {(canEdit || canInlineEdit) && editMounted && (
         <div class={`diff-embedded ${mode === 'edit' ? '' : 'hidden'}`}>
-          <FileViewer root={repoRoot!} path={path} initialEdit embedded active={mode === 'edit'} onSaved={() => setDiffToken(n => n + 1)} />
+          <FileViewer root={repoRoot!} path={path} initialEdit embedded active={mode === 'edit'} onSaved={() => setDiffToken(n => n + 1)} onDirtyChange={onDirtyChange} onRegisterSave={onRegisterSave} onError={onError} />
         </div>
       )}
     </div>

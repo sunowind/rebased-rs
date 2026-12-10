@@ -148,6 +148,10 @@ impl Shelf {
         name: &str,
         rollback: bool,
     ) -> Result<ShelfInfo, CoreError> {
+        #[cfg(not(unix))]
+        if rollback && !changes.is_empty() {
+            return Err(CoreError::Invalid("safe deletion is not supported on this platform".into()));
+        }
         let result =
             create_patch_from_changes(exec, repo, changes, &CreatePatchOptions::default())
                 .await?;
@@ -183,7 +187,7 @@ impl Shelf {
                 .filter(|c| c.status == ChangeStatus::Unversioned)
                 .map(|c| c.path.clone())
                 .collect();
-            delete_paths(repo, &unversioned);
+            delete_paths(repo, &unversioned)?;
         }
         Ok(self.list().into_iter().find(|s| s.id == id).expect("just added"))
     }
@@ -627,7 +631,7 @@ mod tests {
         let patch_path = storage.path().join("changes.patch");
         fs::write(&patch_path, &result.patch).unwrap();
         rollback_changes(&exec, &repo, &changes, true).await.unwrap();
-        delete_paths(&repo, &["extra.txt".to_string()]);
+        delete_paths(&repo, &["extra.txt".to_string()]).unwrap();
         assert_eq!(out(&exec, dir.path(), &["status", "--porcelain"]).await, "");
 
         let mut shelf = Shelf::new(storage.path().join("shelf").to_path_buf()).unwrap();

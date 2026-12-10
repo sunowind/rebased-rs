@@ -483,15 +483,25 @@ pub async fn push_dialog_props(
             json!(remote_branch_names(state, root, name).await?),
         );
     }
-    let (upstream_remote, upstream_branch) = split_upstream(info.upstream.as_deref());
+    let (upstream_remote, upstream_branch) = if let (Some(branch), Some(repo)) = (info.branch.as_deref(), state.repos.get(root)) {
+        let remote = repo.get_config(&format!("branch.{branch}.remote")).await?;
+        let merge = repo.get_config(&format!("branch.{branch}.merge")).await?;
+        (remote, merge.and_then(|name| name.strip_prefix("refs/heads/").map(str::to_owned)))
+    } else {
+        (None, None)
+    };
+    let missing_upstream_remote = upstream_remote.as_ref().is_some_and(|name| !names.contains(name));
+    let upstream_remote = upstream_remote.filter(|name| names.contains(name));
+    let upstream_branch = upstream_remote.as_ref().and(upstream_branch);
     let remote_name = upstream_remote
-        .filter(|name| names.contains(name))
-        .or_else(|| remote::default_remote(&remotes))
+        .or_else(|| (!missing_upstream_remote).then(|| remote::default_remote(&remotes)).flatten())
         .unwrap_or_default();
     let target = upstream_branch
         .or_else(|| info.branch.clone())
         .unwrap_or_default();
-    let problem = if info.empty {
+    let problem = if missing_upstream_remote {
+        Some("The configured upstream remote is unavailable")
+    } else if info.empty {
         Some("The repository has no commits")
     } else if info.branch.is_none() {
         Some("Checkout a branch to push")
@@ -612,6 +622,7 @@ async fn push_submit(
     app: &AppHandle,
     state: &AppState,
     payload: &Value,
+    expected: Option<&rebased_core::commit::service::CommitPushTarget>,
 ) -> Result<Value, RpcError> {
     let entries: Vec<Value> = payload
         .get("repos")
@@ -650,16 +661,23 @@ async fn push_submit(
         validate_git_arg(&remote_name, "The remote")?;
         validate_git_arg(&source, "The source branch")?;
         validate_git_arg(&target, "The target branch")?;
+        let set_upstream = bool_field(&entry, "setUpstream");
         let spec = PushSpec {
             remote: remote_name,
-            source: source.clone(),
+            source: expected.map_or_else(|| source.clone(), |target| target.head.clone()),
             target,
             force,
             tags,
             no_verify: !run_hooks,
-            set_upstream: bool_field(&entry, "setUpstream"),
+            set_upstream: expected.is_none() && set_upstream,
         };
-        let outcome = push_with_recovery(app, state, &root, &spec).await?;
+        let outcome = push_with_recovery(app, state, &root, &spec).await.map_err(|error| {
+            if expected.is_some() { invalid(format!("Committed, not pushed: {}. Retry Push or cancel to review later.", error.message)) } else { error }
+        })?;
+        if let Some(expected) = expected.filter(|_| set_upstream && outcome.is_ok()) {
+            let upstream = format!("{}/{}", spec.remote, spec.target);
+            state.executor.run(Some(Path::new(&root)), &["branch", "--set-upstream-to", &upstream, &expected.branch]).await.map_err(|error| invalid(format!("Pushed successfully, but setting upstream failed: {error}")))?;
+        }
         results.push(json!({
             "root": root,
             "source": source,
@@ -679,6 +697,37 @@ pub async fn open_push_dialog(
     state: &AppState,
     root: &str,
 ) -> Result<Option<Value>, RpcError> {
+    open_push_dialog_inner(app, state, root, None).await
+}
+
+pub async fn open_push_dialog_for_commit(
+    app: &AppHandle,
+    state: &AppState,
+    target: &rebased_core::commit::service::CommitPushTarget,
+) -> Result<Option<Value>, RpcError> {
+    verify_commit_push_target(state, target).await?;
+    open_push_dialog_inner(app, state, &target.root, Some(target.clone())).await
+}
+
+async fn verify_commit_push_target(
+    state: &AppState,
+    target: &rebased_core::commit::service::CommitPushTarget,
+) -> Result<(), RpcError> {
+    let (_, repo) = require_repo(state, Some(target.root.clone()))?;
+    repo.refresh_checked().await?;
+    let info = repo.info();
+    if info.branch.as_deref() != Some(&target.branch) || info.head_hash.as_deref() != Some(&target.head) {
+        return Err(invalid("The committed branch or HEAD changed. Open Push again to review the current target."));
+    }
+    Ok(())
+}
+
+async fn open_push_dialog_inner(
+    app: &AppHandle,
+    state: &AppState,
+    root: &str,
+    expected: Option<rebased_core::commit::service::CommitPushTarget>,
+) -> Result<Option<Value>, RpcError> {
     let (root, repo) = require_repo(state, Some(root.to_string()))?;
     let props = push_dialog_props(state, &root, &repo.info()).await?;
     let app_handle = app.clone();
@@ -686,6 +735,7 @@ pub async fn open_push_dialog(
     let methods: DialogMethods = Arc::new(move |_id, method, payload| {
         let app = app_handle.clone();
         let root = root_owned.clone();
+        let expected = expected.clone();
         Box::pin(async move {
             let state = app.state::<AppState>();
             match method.as_str() {
@@ -757,7 +807,14 @@ pub async fn open_push_dialog(
                     Ok(DialogStep::Reply(Value::Null))
                 }
                 "submit" => {
-                    let value = push_submit(&app, &state, &payload).await?;
+                    if let Some(target) = &expected {
+                        let entries = payload.get("repos").and_then(Value::as_array).ok_or_else(|| invalid("Push requires the committed repository"))?;
+                        if entries.len() != 1 || str_field(&entries[0], "root").as_deref() != Some(&target.root) || str_field(&entries[0], "source").as_deref() != Some(&target.branch) {
+                            return Err(invalid("Push target does not match the committed branch"));
+                        }
+                        verify_commit_push_target(&state, target).await?;
+                    }
+                    let value = push_submit(&app, &state, &payload, expected.as_ref()).await?;
                     Ok(DialogStep::Resolve(value))
                 }
                 _ => Ok(DialogStep::KeepOpen),
@@ -765,6 +822,77 @@ pub async fn open_push_dialog(
         })
     });
     dialog_host::show_dialog(app, &state.dialogs, "ops.push", props, Some(methods)).await
+}
+
+async fn reset_confirm_details(
+    exec: &rebased_core::exec::GitExecutor,
+    root: &str,
+    info: &rebased_types::RepoInfo,
+) -> Option<(String, String)> {
+    let branch = info.branch.as_deref()?;
+    let upstream = info.upstream.as_deref()?;
+    let out = exec
+        .run(
+            Some(Path::new(root)),
+            &["log", "--format=%h %s", "-n", "20", &format!("{upstream}..HEAD")],
+        )
+        .await
+        .ok()?;
+    let commits: Vec<String> = out
+        .stdout_utf8()
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let head_short = info
+        .head_hash
+        .as_deref()
+        .map(|h| &h[..h.len().min(8)])
+        .unwrap_or("HEAD");
+    let message = format!(
+        "Reset branch '{branch}' in '{}' to '{upstream}'? Local commits not on '{upstream}' will leave this branch.",
+        info.name
+    );
+    let mut details = vec![
+        format!("Repository: {} ({root})", info.name),
+        format!("Branch: {branch} (HEAD: {head_short})"),
+        format!("Target upstream: {upstream}"),
+        format!("Recovery: git reflog (or git reset --hard {head_short})"),
+    ];
+    if commits.is_empty() {
+        details.push("Local-only commits leaving branch: (none)".to_string());
+    } else {
+        details.push(format!("Local-only commits leaving branch ({}):", commits.len()));
+        details.extend(commits.into_iter().map(|line| format!("  {line}")));
+    }
+    Some((message, details.join("\n")))
+}
+
+async fn confirm_reset_to_remote_branch(
+    app: &AppHandle,
+    state: &AppState,
+    root: &str,
+) -> Result<bool, RpcError> {
+    let (root, repo) = require_repo(state, Some(root.to_string()))?;
+    repo.refresh_checked().await?;
+    let Some((message, details)) = reset_confirm_details(&state.executor, &root, &repo.info()).await else {
+        return Ok(true);
+    };
+    let props = dialog::confirm_props(
+        "Reset to the Remote Branch",
+        &message,
+        &[("Reset", true), ("Cancel", false)],
+        Some(&details),
+    );
+    Ok(
+        dialog_host::show_dialog(app, &state.dialogs, "confirm", props, None)
+            .await?
+            .as_ref()
+            .and_then(dialog::chosen_button)
+            .as_deref()
+            == Some("Reset"),
+    )
 }
 
 /// Opens `ops.update` (`Git > Update Project…` / the toolbar `Update`):
@@ -794,6 +922,9 @@ pub async fn open_update_project_dialog(
             let state = app.state::<AppState>();
             let root = require_open_repo(&state, &root)?;
             let value = if str_field(&payload, "button").as_deref() == Some("reset") {
+                if !confirm_reset_to_remote_branch(&app, &state, &root).await? {
+                    return Ok(json!({ "cancelled": true }));
+                }
                 let result = update::reset_to_remote_branch(
                     &state.executor,
                     Path::new(&root),
@@ -2294,6 +2425,82 @@ mod tests {
         assert_eq!(commits.len(), 1);
         assert_eq!(commits[0]["subject"], "second commit");
         test_support::assert_clean(&dir);
+    }
+
+    #[tokio::test]
+    async fn push_dialog_uses_exact_configured_remote_and_target() {
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.repo("ops-push-upstream-slash");
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let bare = cleanup.dir("ops-push-remote-slash").join("remote.git");
+        test_support::git(&dir, &["clone", "--bare", ".", bare.to_str().unwrap()]);
+        test_support::git(&dir, &["remote", "add", "team/origin", bare.to_str().unwrap()]);
+        test_support::git(&dir, &["push", "-q", "-u", "team/origin", "main:remote-branch"]);
+        let state = test_state();
+        let repo = state.repos.open(Path::new(&root)).await.unwrap().unwrap();
+        let props = push_dialog_props(&state, &root, &repo.info()).await.unwrap();
+        assert_eq!(props["repos"][0]["remote"], "team/origin");
+        assert_eq!(props["repos"][0]["target"], "remote-branch");
+    }
+
+    #[tokio::test]
+    async fn push_dialog_rejects_unavailable_configured_remote() {
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.repo("ops-push-missing-upstream");
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        test_support::git(&dir, &["remote", "add", "origin", "/tmp/unused-remote"]);
+        test_support::git(&dir, &["config", "branch.main.remote", "missing"]);
+        test_support::git(&dir, &["config", "branch.main.merge", "refs/heads/main"]);
+        let state = test_state();
+        let repo = state.repos.open(Path::new(&root)).await.unwrap().unwrap();
+        let props = push_dialog_props(&state, &root, &repo.info()).await.unwrap();
+        assert_eq!(props["repos"][0]["remote"], "");
+        assert_eq!(props["repos"][0]["problem"], "The configured upstream remote is unavailable");
+    }
+
+    #[tokio::test]
+    async fn commit_push_rejects_changed_branch_or_head() {
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.repo("ops-push-commit-identity");
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let state = test_state();
+        let repo = state.repos.open(Path::new(&root)).await.unwrap().unwrap();
+        let info = repo.info();
+        let target = rebased_core::commit::service::CommitPushTarget {
+            root, branch: info.branch.unwrap(), head: info.head_hash.unwrap(),
+        };
+        assert!(verify_commit_push_target(&state, &target).await.is_ok());
+        test_support::git(&dir, &["checkout", "-q", "-b", "other"]);
+        assert!(verify_commit_push_target(&state, &target).await.is_err());
+        test_support::git(&dir, &["checkout", "-q", &target.branch]);
+        test_support::write(&dir, "later.txt", "later\n");
+        test_support::commit_all(&dir, "later");
+        assert!(verify_commit_push_target(&state, &target).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn reset_confirm_details_lists_repo_upstream_recovery_and_local_commits() {
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.repo("ops-reset-confirm");
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let bare = cleanup.dir("ops-reset-remote").join("remote.git");
+        test_support::git(&dir, &["clone", "--bare", ".", bare.to_str().unwrap()]);
+        test_support::git(&dir, &["remote", "add", "origin", bare.to_str().unwrap()]);
+        test_support::git(&dir, &["push", "-q", "-u", "origin", "main"]);
+        test_support::write(&dir, "local.txt", "local-only\n");
+        test_support::commit_all(&dir, "local-only-commit");
+
+        let state = test_state();
+        let repo = state.repos.open(Path::new(&root)).await.unwrap().unwrap();
+        let (message, details) = reset_confirm_details(&state.executor, &root, &repo.info())
+            .await
+            .expect("reset details");
+        assert!(message.contains("main"));
+        assert!(message.contains("origin/main"));
+        assert!(details.contains(&format!("Repository: {}", repo.info().name)));
+        assert!(details.contains("Target upstream: origin/main"));
+        assert!(details.contains("git reflog"));
+        assert!(details.contains("local-only-commit"));
     }
 
     /// A repository without a remote explains the problem instead of opening
