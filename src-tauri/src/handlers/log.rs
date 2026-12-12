@@ -1650,9 +1650,31 @@ async fn worktree_action(
     Ok(Value::Null)
 }
 
+fn continue_log_root(state: &AppState, args: &Value) -> Result<String, RpcError> {
+    // The Log banner's row is scoped to its own repository, not necessarily
+    // the active one in a multi-root workbench.
+    let explicit = args
+        .get("args")
+        .and_then(|nested| nested.get("root"))
+        .or_else(|| args.get("root"));
+    let root = match explicit {
+        Some(value) => value
+            .as_str()
+            .filter(|root| !root.trim().is_empty())
+            .ok_or_else(|| invalid("Continue Git Operation requires a valid repository root"))?
+            .to_string(),
+        None => args_root(state, args)?,
+    };
+    require_open_repo(state, &root)
+}
+
 async fn host_command(app: &AppHandle, state: &AppState, args: &Value) -> Result<Value, RpcError> {
     let id = str_field(args, "id").ok_or_else(|| invalid("log.action command requires id"))?;
-    let root = args_root(state, args)?;
+    let root = if id == "ideagittool.continueOperation" {
+        continue_log_root(state, args)?
+    } else {
+        args_root(state, args)?
+    };
     match id.as_str() {
         "ideagittool.fetch" => {
             rebased_core::ops::remote::fetch(
@@ -1693,8 +1715,11 @@ async fn host_command(app: &AppHandle, state: &AppState, args: &Value) -> Result
             Ok(outcome_json(&outcome))
         }
         "ideagittool.continueOperation" => {
-            let outcome =
-                crate::handlers::continue_with_feedback(app, state, Path::new(&root)).await?;
+            let Some(outcome) =
+                crate::handlers::continue_with_feedback(app, state, Path::new(&root)).await?
+            else {
+                return Ok(Value::Null);
+            };
             dialog::open_conflicts_if_any(app, state, &root).await?;
             Ok(outcome_json(&outcome))
         }
@@ -2577,6 +2602,35 @@ mod tests {
     use crate::handlers::test_support;
     use crate::test_state;
     use rebased_types::branches::BranchRefKind;
+
+    #[tokio::test]
+    async fn continue_log_root_prefers_the_clicked_open_repo_and_rejects_bad_roots() {
+        let active = test_support::init_repo("continue-active");
+        let clicked = test_support::init_repo("continue-clicked");
+        let unopened = test_support::init_repo("continue-unopened");
+        let state = test_state();
+        let active = state.repos.open(active.as_path()).await.unwrap().unwrap();
+        let clicked = state.repos.open(clicked.as_path()).await.unwrap().unwrap();
+        let active = active.root().to_string_lossy().into_owned();
+        let clicked = clicked.root().to_string_lossy().into_owned();
+        state.set_active_root(Some(active.clone()));
+
+        assert_eq!(
+            continue_log_root(&state, &json!({"root": active, "args": {"root": clicked}})).unwrap(),
+            clicked
+        );
+        assert_eq!(
+            continue_log_root(&state, &json!({"args": {}})).unwrap(),
+            active
+        );
+        for malformed in [Value::Null, json!(" "), json!(5)] {
+            let err = continue_log_root(&state, &json!({"args": {"root": malformed}})).unwrap_err();
+            assert_eq!(err.code, "invalid");
+        }
+        let err =
+            continue_log_root(&state, &json!({"args": {"root": unopened.as_path()}})).unwrap_err();
+        assert_eq!(err.code, "notFound");
+    }
 
     #[test]
     fn open_tab_requests_map_the_frozen_modes() {

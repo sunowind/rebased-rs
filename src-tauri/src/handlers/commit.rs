@@ -1550,13 +1550,25 @@ async fn operation(app: &AppHandle, state: &AppState, params: &Value) -> Result<
     let action = str_field(params, "action")
         .ok_or_else(|| invalid("commit.operation requires an action"))?;
     let root = crate::handlers::require_root(state, str_field(params, "root"))?;
+    let root = if action == "continue" {
+        crate::handlers::require_open_repo(state, &root)?
+    } else {
+        root
+    };
     let root_path = Path::new(&root);
     let outcome = match action.as_str() {
         "abort" => {
             engine::abort_operation(&state.executor, root_path).await?;
             return Ok(Value::Null);
         }
-        "continue" => crate::handlers::continue_with_feedback(app, state, root_path).await?,
+        "continue" => {
+            let Some(outcome) =
+                crate::handlers::continue_with_feedback(app, state, root_path).await?
+            else {
+                return Ok(Value::Null);
+            };
+            outcome
+        }
         "skip" => engine::skip_commit(&state.executor, root_path).await?,
         other => return Err(invalid(format!("unknown operation action {other:?}"))),
     };

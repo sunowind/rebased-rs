@@ -31,26 +31,36 @@ use crate::errors::{invalid, not_found};
 use crate::rpc::RpcError;
 use crate::AppState;
 
-/// Continue from any UI surface, including fire-and-forget Commit and
-/// Branches callers that rely on backend toasts for rejected commands.
+/// Surface a handled Rebase refusal once, even for fire-and-forget callers.
 pub(crate) async fn continue_with_feedback(
     app: &AppHandle,
     state: &AppState,
     root: &Path,
-) -> Result<rebased_core::ops::engine::OperationOutcome, RpcError> {
-    rebased_core::ops::engine::continue_operation(&state.executor, root)
-        .await
-        .map_err(|error| {
-            let error = RpcError::from(error);
-            if error.cancelled != Some(true) {
-                crate::events::emit_error_toast(
-                    app,
-                    "Continue Git Operation",
-                    error.message.clone(),
-                );
-            }
-            error
-        })
+) -> Result<Option<rebased_core::ops::engine::OperationOutcome>, RpcError> {
+    use rebased_core::error::CoreError;
+    use rebased_core::ops::engine::{self, OperationOutcome};
+
+    let is_rebase = engine::detect_operation(&state.executor, root).await
+        == rebased_types::OngoingOperation::Rebase;
+    let result = engine::continue_operation(&state.executor, root).await;
+    if !is_rebase {
+        return result.map(Some).map_err(Into::into);
+    }
+    let message = match result {
+        Ok(OperationOutcome::Error { .. } | OperationOutcome::LocalChanges { .. }) => {
+            "Git could not continue the rebase. Check the repository status and Git Console, then retry.".into()
+        }
+        Ok(outcome) => return Ok(Some(outcome)),
+        // The core's preflight refusal is static, actionable user-facing text.
+        Err(CoreError::Invalid(message)) => message,
+        Err(CoreError::Cancelled(_)) => return Ok(None),
+        Err(_) => {
+            "Could not check the repository or continue the rebase. Check the repository status and Git Console, then retry.".into()
+        }
+    };
+    crate::events::emit_error_toast(app, "Continue Git Operation", message);
+    // The backend already notified the user; do not trigger LogStore's onError.
+    Ok(None)
 }
 
 /// Repository root from the params, falling back to the active repository.

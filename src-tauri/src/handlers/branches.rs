@@ -286,9 +286,12 @@ async fn run_top(app: &AppHandle, state: &AppState, params: &Value) -> Result<Va
             Ok(Value::Null)
         }
         "continueOperation" => {
-            let outcome =
+            let Some(outcome) =
                 crate::handlers::continue_with_feedback(app, state, std::path::Path::new(&root))
-                    .await?;
+                    .await?
+            else {
+                return Ok(Value::Null);
+            };
             dialog::open_conflicts_if_any(app, state, &root).await?;
             let _ = emit_state(app, state).await;
             Ok(crate::handlers::ops::outcome_json(&outcome))
