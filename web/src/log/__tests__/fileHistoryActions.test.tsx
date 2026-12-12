@@ -324,3 +324,28 @@ it('Annotate pins the real File History path, root and selected commit before th
     ['history-B', { command: 'commit', args: { id: 'historyAnnotate', root: roots[1], path, hashes: [hash] } }],
   ]);
 });
+
+it.each([
+  ['C04.03', 'log-B', 'Cherry-Pick', 'cherryPick'],
+  ['C04.11', 'log-B', 'Revert Commit', 'revert'],
+  ['C05.03', 'history-B', 'Cherry-Pick', 'cherryPick'],
+  ['C05.11', 'history-B', 'Revert Commit', 'revert'],
+])('%s: %s %s keeps the original row and scoped history path', async (_case, scope, label, id) => {
+  const { hash } = await mount();
+  if (scope === 'log-B') fireEvent.mouseDown(within(document.querySelector<HTMLElement>('.tabs')!).getByText('log'));
+  const original = within(log(scope)).getByText('both paths');
+  fireEvent.mouseDown(original);
+  fireEvent.contextMenu(original);
+  const command = await item(label);
+  expect(command.getAttribute('aria-disabled')).not.toBe('true');
+  const head = git(roots[1], 'rev-parse', 'HEAD');
+  act(() => rpcTransport.emitEvent('logSelectCommitEvent', { tabId: scope, hash: head, index: 0, total: 3 }));
+  await waitFor(() => expect(selected(scope)).toBe('tip B'));
+  rpcTransport.reply('logAction', () => { throw new Error('Local changes prevent the operation'); });
+  fireEvent.click(command);
+  expect(await screen.findByText('Local changes prevent the operation')).toBeTruthy();
+  const expected = { id, root: roots[1], expectedBranch: 'main', expectedHead: head, hashes: [hash] };
+  expect(rpcTransport.callsOf('logAction').map(c => [c.scope, c.params])).toEqual([
+    [scope, { command: 'commit', args: scope === 'history-B' ? { ...expected, path } : expected }],
+  ]);
+});

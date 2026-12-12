@@ -17,6 +17,16 @@ function comparisonRoot(store: LogStore, rows: RowData[]) {
   return roots.size === 1 ? [...roots][0] : undefined;
 }
 
+function replayTarget(store: LogStore, rows: RowData[]) {
+  const root = comparisonRoot(store, rows);
+  const repo = store.repos.find(r => r.root === root);
+  const path = store.init.mode === 'history' && store.filters?.paths.length === 1 ? store.filters.paths[0] : undefined;
+  if (!repo?.head.hash || (!repo.head.detached && !repo.head.branch)
+      || (store.init.mode === 'history' && !path)) return;
+  return { root: repo.root, hashes: rows.map(r => r.h), expectedHead: repo.head.hash,
+    expectedBranch: repo.head.detached ? null : repo.head.branch, path };
+}
+
 function showInLog(store: LogStore, hash: string) {
   if (store.cb.onShowInLog) store.cb.onShowInLog(hash);
   else store.sendAction('commit', { id: 'showInLog', root: store.root, hashes: [hash] });
@@ -26,6 +36,11 @@ export function runCommitAction(store: LogStore, id: string, arg?: string) {
   const rows = store.selectedRows();
   const hashes = rows.map(r => r.h);
   if (!hashes.length) return;
+  if (id === 'cherryPick' || id === 'revert') {
+    const target = replayTarget(store, rows);
+    if (!target) return store.cb.onError?.(new Error(t('Select commits from one repository')));
+    return store.sendAction('commit', { ...target, id });
+  }
   if (id === 'showInLog' && hashes.length === 1) return showInLog(store, hashes[0]);
   if (id === 'showDiff') {
     const root = comparisonRoot(store, rows);
@@ -90,6 +105,7 @@ export async function commitMenu(store: LogStore, anchor: Anchor) {
     && diffRoot === store.root && historyPath && store.filters.paths.length === 1 && store.filters.paths[0] === historyPath
     ? { root: store.root, path: historyPath, hashes: [hashes[0]] }
     : undefined;
+  const capturedReplay = replayTarget(store, rows);
   const info = await store.contextInfo(hashes);
   const compareRoot = info.mixedRoots ? undefined : diffRoot;
   const one = rows.length === 1;
@@ -101,6 +117,14 @@ export async function commitMenu(store: LogStore, anchor: Anchor) {
     label: id === 'fixup' ? t('Fixup…') : t('Squash Into…'),
     disabled: !rebase || !noMergesEditable,
     action: () => { if (rebase && noMergesEditable) store.sendAction('commit', { ...rebase, id }); },
+  });
+
+  const replay = info.mixedRoots || info.operation !== 'none' || info.hasMerges ? undefined : capturedReplay;
+  const applyCommit = (id: 'cherryPick' | 'revert'): MenuEntry => ({
+    label: id === 'cherryPick' ? t('Cherry-Pick') : rows.length > 1 ? t('Revert Commits') : t('Revert Commit'),
+    icon: id === 'cherryPick' ? 'dvcs/cherryPick' : undefined,
+    disabled: !replay,
+    action: () => { if (replay) store.sendAction('commit', { ...replay, id }); },
   });
 
   const canCheckout = !!target && !info.mixedRoots && info.operation === 'none';
@@ -134,7 +158,7 @@ export async function commitMenu(store: LogStore, anchor: Anchor) {
   const entries: MenuEntry[] = [
     { label: t('Copy Revision Number'), icon: 'general/copy', shortcut: 'Ctrl+C', action: a('copy') },
     { label: t('Create Patch…'), icon: 'vcs/patch', action: a('createPatch') },
-    { label: t('Cherry-Pick'), icon: 'dvcs/cherryPick', disabled: info.operation !== 'none', action: a('cherryPick') },
+    applyCommit('cherryPick'),
     { separator: true },
     one ? checkoutEntry : { label: t('Checkout'), disabled: true },
     { label: t('Show Repository at Revision'), disabled: !one, action: a('showRepositoryAtRevision') },
@@ -149,7 +173,7 @@ export async function commitMenu(store: LogStore, anchor: Anchor) {
     },
     { separator: true },
     { label: t('Reset Current Branch to Here…'), icon: 'vcs/revert', disabled: !canCheckout, action: rowDialog('reset') },
-    { label: rows.length > 1 ? t('Revert Commits') : t('Revert Commit'), disabled: info.operation !== 'none', action: a('revert') },
+    applyCommit('revert'),
     { label: t('Undo Commit…'), disabled: !editable || !noMergesEditable, action: a('undo') },
     { separator: true },
     { label: t('Edit Commit Message…'), shortcut: 'F2', disabled: !one || !editable || !compareRoot,
@@ -186,11 +210,11 @@ export async function commitMenu(store: LogStore, anchor: Anchor) {
     { separator: true },
     ...externalToolEntries({ root: repoRootOf(store, rows[0]), hash: one ? hashes[0] : undefined }),
   );
-  showMenu(store.init.mode === 'history' ? historyMenu(store, info, hashes, a, stagedRewrite, annotateTarget) : entries, anchor);
+  showMenu(store.init.mode === 'history' ? historyMenu(store, info, hashes, a, stagedRewrite, applyCommit, annotateTarget) : entries, anchor);
 }
 
 /** Vcs.FileHistory.ContextMenu */
-function historyMenu(store: LogStore, info: ContextInfo, hashes: string[], a: (id: string) => () => void, stagedRewrite: (id: 'fixup' | 'squashInto') => MenuEntry, annotateTarget?: { root: string, path: string, hashes: string[] }): MenuEntry[] {
+function historyMenu(store: LogStore, info: ContextInfo, hashes: string[], a: (id: string) => () => void, stagedRewrite: (id: 'fixup' | 'squashInto') => MenuEntry, applyCommit: (id: 'cherryPick' | 'revert') => MenuEntry, annotateTarget?: { root: string, path: string, hashes: string[] }): MenuEntry[] {
   const count = hashes.length;
   const one = count === 1;
   const getHash = one ? hashes[0] : undefined;
@@ -200,7 +224,7 @@ function historyMenu(store: LogStore, info: ContextInfo, hashes: string[], a: (i
       label: t('Create Patch…'), icon: 'vcs/patch', disabled: !one,
       action: () => { if (one) store.sendAction('commit', { id: 'createPatch', hashes: [hashes[0]] }); },
     },
-    { label: t('Cherry-Pick'), icon: 'dvcs/cherryPick', disabled: info.operation !== 'none', action: a('cherryPick') },
+    applyCommit('cherryPick'),
     { separator: true },
     {
       label: t('Get'), icon: 'general/download', disabled: !getHash,
@@ -217,7 +241,7 @@ function historyMenu(store: LogStore, info: ContextInfo, hashes: string[], a: (i
       action: () => { if (annotateTarget) store.sendAction('commit', { id: 'historyAnnotate', ...annotateTarget }); },
     },
     { label: t('Show in VCS Log'), icon: 'toolwindows/vcs', disabled: !one, action: () => { if (one) showInLog(store, hashes[0]); } },
-    { label: count > 1 ? t('Revert Commits') : t('Revert Commit'), disabled: info.operation !== 'none', action: a('revert') },
+    applyCommit('revert'),
     stagedRewrite('fixup'),
     stagedRewrite('squashInto'),
     { separator: true },

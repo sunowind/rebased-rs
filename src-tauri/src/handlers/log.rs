@@ -43,6 +43,7 @@ use crate::windows::{self, DiffWindowRequest, MAIN_WINDOW};
 use crate::AppState;
 
 mod checkout;
+mod apply_commits;
 pub(crate) use checkout::Target as LogResetTarget;
 
 // ---------------------------------------------------------------- namespace
@@ -477,6 +478,9 @@ async fn commit_action(
         target.open_dialog(app, state, tab_id, &id).await?;
         return Ok(Value::Null);
     }
+    if matches!(id.as_str(), "cherryPick" | "revert") {
+        return apply_commits::open(app, state, tab_id, args, &id).await;
+    }
     if matches!(id.as_str(), "checkoutBranch" | "checkoutRevision") {
         return checkout::run(app, state, tab_id, args).await;
     }
@@ -497,19 +501,6 @@ async fn commit_action(
                 .await?;
             write_clipboard(app, &patch.patch)?;
             Ok(Value::Null)
-        }
-        "cherryPick" => {
-            let mut saver = StashSaver::new(true);
-            let outcome = history::cherry_pick(
-                exec,
-                Path::new(&root),
-                &hashes,
-                SmartPolicy::Smart,
-                &mut saver,
-            )
-            .await?;
-            dialog::open_conflicts_if_any(app, state, &root).await?;
-            Ok(outcome_json(&outcome))
         }
         "showRepositoryAtRevision" => {
             let revision = hashes
@@ -569,19 +560,6 @@ async fn commit_action(
                 &DiffWindowRequest::diff(&root, &path, &format!("{hash}^"), &hash),
             )?;
             Ok(Value::Null)
-        }
-        "revert" => {
-            let mut saver = StashSaver::new(true);
-            let outcome = history::revert_commits(
-                exec,
-                Path::new(&root),
-                &hashes,
-                SmartPolicy::Smart,
-                &mut saver,
-            )
-            .await?;
-            dialog::open_conflicts_if_any(app, state, &root).await?;
-            Ok(outcome_json(&outcome))
         }
         "undo" => {
             let hash = hashes
