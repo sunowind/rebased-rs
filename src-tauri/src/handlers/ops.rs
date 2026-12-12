@@ -1069,12 +1069,16 @@ async fn open_push_dialog_inner(
 async fn reset_confirm_details(
     exec: &rebased_core::exec::GitExecutor,
     root: &str,
-    info: &rebased_types::RepoInfo,
+    name: &str,
+    preview: &update::ResetPreview,
 ) -> Option<(String, String)> {
-    let branch = info.branch.as_deref()?;
-    let upstream = info.upstream.as_deref()?;
-    let head = info.head_hash.as_deref()?;
-    let target = engine::rev_parse(exec, Path::new(root), "@{upstream}").await?;
+    let branch = preview.branch();
+    let upstream = preview
+        .upstream()
+        .strip_prefix("refs/remotes/")
+        .unwrap_or(preview.upstream());
+    let head = preview.head();
+    let target = preview.target();
     let out = exec
         .run(
             Some(Path::new(root)),
@@ -1098,12 +1102,11 @@ async fn reset_confirm_details(
         .collect();
     let head_short = &head[..head.len().min(8)];
     let message = format!(
-        "Reset branch '{branch}' in '{}' to '{upstream}'? Local commits not on '{upstream}' will leave this branch.",
-        info.name
+        "Reset branch '{branch}' in '{name}' to '{upstream}'? Local commits not on '{upstream}' will leave this branch."
     );
     let mut details = vec![
-        format!("Repository: {} ({root})", info.name),
-        format!("Branch: {branch} (HEAD: {head_short})"),
+        format!("Repository: {name} ({root})"),
+        format!("Branch: {branch} (HEAD: {head})"),
         format!("Target upstream: {upstream} (last known before fetch: {target})"),
         format!("Recovery: git reflog (or git reset --hard {head_short})"),
     ];
@@ -1127,27 +1130,44 @@ async fn confirm_reset_to_remote_branch<F>(
     state: &AppState,
     root: &str,
     confirm: impl FnOnce(Value) -> F,
-) -> Result<bool, RpcError>
+) -> Result<Option<update::ResetRemoteResult>, RpcError>
 where
     F: std::future::Future<Output = Result<Option<Value>, RpcError>>,
 {
     let (root, repo) = require_repo(state, Some(root.to_string()))?;
-    repo.load_info().await?;
-    let (message, details) = reset_confirm_details(&state.executor, &root, &repo.info())
+    let preview = update::ResetPreview::read(&state.executor, repo.root())
         .await
-        .ok_or_else(|| invalid("Cannot preview the upstream. Reset cancelled."))?;
+        .map_err(|_| invalid("Cannot preview the upstream. Reset cancelled."))?;
+    let (message, details) =
+        reset_confirm_details(&state.executor, &root, &repo.info().name, &preview)
+            .await
+            .ok_or_else(|| invalid("Cannot preview the upstream. Reset cancelled."))?;
     let props = dialog::confirm_props(
         "Reset to the Remote Branch",
         &message,
         &[("Reset", true), ("Cancel", false)],
         Some(&details),
     );
-    Ok(confirm(props)
+    if confirm(props)
         .await?
         .as_ref()
         .and_then(dialog::chosen_button)
         .as_deref()
-        == Some("Reset"))
+        != Some("Reset")
+    {
+        return Ok(None);
+    }
+    let result = update::reset_to_remote_branch(&state.executor, preview, || {
+        state
+            .repos
+            .get(&root)
+            .is_some_and(|current| Arc::ptr_eq(&repo, &current))
+    })
+    .await?;
+    if let update::UpdateOutcome::Operation(outcome) = &result.outcome {
+        require_outcome_ok(outcome)?;
+    }
+    Ok(Some(result))
 }
 
 fn update_project_preview(state: &AppState, root: &str) -> Result<(String, Value), RpcError> {
@@ -1181,19 +1201,13 @@ pub async fn open_update_project_dialog(
             let state = app.state::<AppState>();
             let root = require_open_repo(&state, &root)?;
             let value = if str_field(&payload, "button").as_deref() == Some("reset") {
-                if !confirm_reset_to_remote_branch(&state, &root, |props| {
+                let Some(result) = confirm_reset_to_remote_branch(&state, &root, |props| {
                     dialog_host::show_dialog(&app, &state.dialogs, "confirm", props, None)
                 })
                 .await?
-                {
+                else {
                     return Ok(json!({ "cancelled": true }));
-                }
-                let result = update::reset_to_remote_branch(
-                    &state.executor,
-                    Path::new(&root),
-                    bool_field(&payload, "force"),
-                )
-                .await?;
+                };
                 dialog::open_conflicts_if_any(&app, &state, &root).await?;
                 json!({
                     "outcome": update_outcome_json(&result.outcome),
@@ -3084,7 +3098,7 @@ mod tests {
             })
             .await
             .unwrap();
-            assert!(!confirmed);
+            assert!(confirmed.is_none());
             assert_eq!(snapshot(), before);
         }
         // Upstream disappeared after opening Update. A missing preview is never approval.
@@ -3103,6 +3117,172 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn update_reset_only_applies_the_confirmed_clone_branch_and_upstream_tip() {
+        use test_support::{commit_all, git, write};
+        let mut cleanup = test_support::Cleanup::new();
+        let seed = cleanup.repo("reset-reviewed");
+        let old = git(&seed, &["rev-parse", "HEAD"]).trim().to_owned();
+        git(&seed, &["branch", "same-tip"]);
+        git(&seed, &["checkout", "-qb", "incoming"]);
+        write(&seed, "a.txt", "fetched\n");
+        commit_all(&seed, "advance");
+        let incoming = git(&seed, &["rev-parse", "HEAD"]).trim().to_owned();
+        git(&seed, &["checkout", "-q", "main"]);
+        let base = cleanup.dir("reset-reviewed").canonicalize().unwrap();
+        let a = base.join("a/project");
+        let b = base.join("b/project");
+        let remote = base.join("b.git");
+        for name in ["a", "b"] {
+            let bare = base.join(format!("{name}.git"));
+            git(&seed, &["clone", "--bare", ".", bare.to_str().unwrap()]);
+            git(
+                &base,
+                &["clone", bare.to_str().unwrap(), &format!("{name}/project")],
+            );
+        }
+        git(&b, &["config", "user.name", "Fixture"]);
+        git(&b, &["config", "user.email", "fixture@example.com"]);
+        write(&b, "a.txt", "local B\n");
+        commit_all(&b, "local B");
+        git(&b, &["branch", "other"]);
+        git(&b, &["branch", "-u", "origin/main", "other"]);
+        write(&a, "a.txt", "dirty A");
+        let state = test_state();
+        state.repos.open(&a).await.unwrap().unwrap();
+        state.repos.open(&b).await.unwrap().unwrap();
+        state.set_active_root(Some(root_of(&a)));
+        let root = root_of(&b);
+        let snapshot = |dir: &Path| {
+            (
+                git(dir, &["symbolic-ref", "HEAD"]),
+                git(dir, &["show-ref", "--heads"]),
+                git(dir, &["ls-files", "--stage"]),
+                std::fs::read(dir.join(".git/config")).unwrap(),
+                std::fs::read(dir.join("a.txt")).unwrap(),
+            )
+        };
+        let peer = || {
+            (
+                snapshot(&a),
+                git(&a, &["show-ref"]),
+                git(&base.join("a.git"), &["show-ref"]),
+            )
+        };
+        let untouched = peer();
+        let yes = || async { Ok(Some(json!({"button":"Reset","checked":false}))) };
+        for change in ["branch", "tracking", "url", "head", "reopen", "fetch"] {
+            let mut expected = None;
+            let result = confirm_reset_to_remote_branch(&state, &root, |props| {
+                let details = props["details"].as_str().unwrap();
+                assert!(details.contains(&old));
+                assert!(details.contains("local B"));
+                match change {
+                    "branch" => {
+                        git(&b, &["checkout", "-q", "other"]);
+                    }
+                    "tracking" => {
+                        git(&b, &["branch", "-u", "origin/same-tip"]);
+                    }
+                    "url" => {
+                        git(
+                            &b,
+                            &[
+                                "remote",
+                                "set-url",
+                                "origin",
+                                base.join("a.git").to_str().unwrap(),
+                            ],
+                        );
+                    }
+                    "head" => {
+                        git(&b, &["commit", "--allow-empty", "-qm", "later"]);
+                    }
+                    "reopen" => {
+                        assert!(state.repos.close(&root));
+                    }
+                    "fetch" => {
+                        git(&remote, &["update-ref", "refs/heads/main", &incoming]);
+                        git(&remote, &["update-ref", "refs/heads/same-tip", &incoming]);
+                    }
+                    _ => unreachable!(),
+                }
+                expected = Some(snapshot(&b));
+                async {
+                    if change == "reopen" {
+                        state.repos.open(&b).await.unwrap().unwrap();
+                    }
+                    yes().await
+                }
+            })
+            .await;
+            assert_eq!(
+                snapshot(&b),
+                expected.unwrap(),
+                "{change} applied a different reset"
+            );
+            assert!(result.unwrap_err().message.contains("preview"), "{change}");
+            assert_eq!(peer(), untouched);
+            match change {
+                "branch" => {
+                    git(&b, &["checkout", "-q", "main"]);
+                }
+                "tracking" => {
+                    git(&b, &["branch", "-u", "origin/main"]);
+                }
+                "url" => {
+                    git(
+                        &b,
+                        &["remote", "set-url", "origin", remote.to_str().unwrap()],
+                    );
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(git(&b, &["rev-parse", "origin/main"]).trim(), incoming);
+        assert_eq!(git(&b, &["rev-parse", "origin/same-tip"]).trim(), old);
+        let other = git(&b, &["rev-parse", "other"]);
+        let local = git(&b, &["rev-parse", "HEAD"]).trim().to_owned();
+        let result = confirm_reset_to_remote_branch(&state, &root, |props| {
+            let details = props["details"].as_str().unwrap();
+            assert!(details.contains(&incoming));
+            assert!(details.contains(&local));
+            yes()
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(result.outcome.is_success());
+        assert_eq!(result.before, Some(local));
+        assert_eq!(result.after, Some(incoming.clone()));
+        assert_eq!(git(&b, &["rev-parse", "HEAD"]).trim(), incoming);
+        assert_eq!(
+            git(&b, &["rev-parse", "--symbolic-full-name", "@{upstream}"]).trim(),
+            "refs/remotes/origin/main"
+        );
+        assert_eq!(git(&b, &["rev-parse", "other"]), other);
+        assert_eq!(std::fs::read(b.join("a.txt")).unwrap(), b"fetched\n");
+        assert_eq!(git(&b, &["show", ":a.txt"]), "fetched\n");
+        assert_eq!(peer(), untouched);
+
+        // New edits made while the dialog was open must never be forced away.
+        write(&b, "a.txt", "local commit\n");
+        commit_all(&b, "local after reset");
+        let mut dirty = None;
+        let blocked = confirm_reset_to_remote_branch(&state, &root, |_| {
+            write(&b, "a.txt", "new staged\n");
+            git(&b, &["add", "a.txt"]);
+            write(&b, "a.txt", "new unstaged\n");
+            dirty = Some(snapshot(&b));
+            yes()
+        })
+        .await
+        .unwrap_err();
+        assert!(!blocked.message.is_empty());
+        assert_eq!(snapshot(&b), dirty.unwrap());
+        assert_eq!(peer(), untouched);
+    }
+
+    #[tokio::test]
     async fn reset_confirm_details_lists_repo_upstream_recovery_and_local_commits() {
         let mut cleanup = test_support::Cleanup::new();
         let dir = cleanup.repo("ops-reset-confirm");
@@ -3116,9 +3296,13 @@ mod tests {
 
         let state = test_state();
         let repo = state.repos.open(Path::new(&root)).await.unwrap().unwrap();
-        let (message, details) = reset_confirm_details(&state.executor, &root, &repo.info())
+        let preview = update::ResetPreview::read(&state.executor, repo.root())
             .await
-            .expect("reset details");
+            .unwrap();
+        let (message, details) =
+            reset_confirm_details(&state.executor, &root, &repo.info().name, &preview)
+                .await
+                .expect("reset details");
         assert!(message.contains("main"));
         assert!(message.contains("origin/main"));
         assert!(details.contains(&format!("Repository: {}", repo.info().name)));

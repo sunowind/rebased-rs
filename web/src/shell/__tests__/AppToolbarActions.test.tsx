@@ -81,7 +81,7 @@ it.each([
   expect(roots.getByRole('tab', { selected: true })).toBe(target);
 });
 
-it.each(['Cancel', 'Escape', 'unavailable'])('opens Update from the palette for the active clone and handles Reset: %s', async outcome => {
+it.each(['Cancel', 'Escape', 'unavailable', 'Reset', 'changed'])('opens Update from the palette for the active clone and handles Reset: %s', async outcome => {
   const update = deferred<void>();
   const answer = deferred<void>();
   const title = 'Reset to the Remote Branch';
@@ -110,6 +110,7 @@ it.each(['Cancel', 'Escape', 'unavailable'])('opens Update from the palette for 
       });
       await answer.promise;
       close('confirm');
+      if (outcome === 'changed') throw new Error('Reset target changed. Please preview the branch again.');
       close('update');
       update.resolve();
     },
@@ -135,25 +136,63 @@ it.each(['Cancel', 'Escape', 'unavailable'])('opens Update from the palette for 
   fireEvent.click(dialog.getByRole('radio', { name: /Rebase the current/ }));
   expect(dialog.getByRole('radio', { name: /Rebase the current/ })).toHaveProperty('checked', true);
   fireEvent.click(dialog.getByRole('button', { name: title }));
+  const confirmReset = outcome === 'Reset' || outcome === 'changed';
   if (outcome === 'unavailable') {
     expect(await dialog.findByText('Cannot preview the upstream. Reset cancelled.')).toBeTruthy();
     expect(screen.queryByRole('dialog', { name: title })).toBeNull();
     fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
   } else {
     const confirm = within(await screen.findByRole('dialog', { name: title }));
+    expect(screen.queryByRole('dialog', { name: 'Update Project' })).toBeNull();
+    expect(dialog.getByText(second.root).closest('[inert][hidden]')).toBeTruthy();
     expect(confirm.getByText(/Local B/).textContent).toBe(second.root + '\nteam/origin/integration\n' + lost + ' Local B');
     await act(async () => {
-      const cancel = confirm.getByRole('button', { name: 'Cancel' });
-      if (outcome === 'Escape') fireEvent.keyDown(cancel, { key: 'Escape' });
-      else fireEvent.click(cancel);
+      const choice = confirm.getByRole('button', { name: confirmReset ? 'Reset' : 'Cancel' });
+      if (outcome === 'Escape') fireEvent.keyDown(choice, { key: 'Escape' });
+      else if (outcome === 'changed') fireEvent.keyDown(document.body, { key: 'Enter' });
+      else fireEvent.click(choice);
     });
+    if (outcome === 'changed') {
+      expect(await dialog.findByText('Reset target changed. Please preview the branch again.')).toBeTruthy();
+      expect(dialog.getByRole('button', { name: title })).toHaveProperty('disabled', false);
+      expect(dialog.getByRole('radio', { name: /Rebase the current/ })).toHaveProperty('checked', true);
+      fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
+    }
   }
   expect(screen.queryByRole('dialog', { name: title })).toBeNull();
   expect(screen.queryByRole('dialog', { name: 'Update Project' })).toBeNull();
   const calls: unknown[] = [['update', { method: 'rebase', saveChanges: 'stash', button: 'reset' }]];
-  if (outcome === 'Cancel') calls.push(['confirm', { button: 'Cancel', checked: false }]);
+  if (outcome === 'Cancel' || confirmReset) calls.push(['confirm', { button: confirmReset ? 'Reset' : 'Cancel', checked: false }]);
   expect(rpcTransport.callsOf('dialogSubmit').map(c => c.args)).toEqual(calls);
-  expect(rpcTransport.callsOf('dialogCancel').map(c => c.scope)).toEqual(outcome === 'Cancel' ? [] : [outcome === 'Escape' ? 'confirm' : 'update']);
+  expect(rpcTransport.callsOf('dialogCancel').map(c => c.scope)).toEqual(outcome === 'Cancel' || outcome === 'Reset' ? [] : [outcome === 'Escape' ? 'confirm' : 'update']);
+});
+
+it('discards a late Reset refusal when the host closed Update and opened another clone', async () => {
+  const pending = deferred<void>();
+  rpcTransport.replies({
+    appGetState: { repos: [first, second], activeRepo: first, recentRepos: [], theme: { themeClass: 'ij-light', dark: false }, settings: {} },
+    appGetConsoleHistory: [],
+    dialogSubmit: pending.promise,
+  });
+  const open = (dialogId: string, root: string) => rpcTransport.emitEvent('appDialogOpenEvent', {
+    dialogId, kind: 'ops.update', props: { method: 'merge', saveChanges: 'stash', repos: [root], canReset: true },
+  });
+  await act(async () => { render(<App />); });
+  act(() => open('old', second.root));
+  fireEvent.click(screen.getByRole('button', { name: 'Reset to the Remote Branch' }));
+  act(() => {
+    rpcTransport.emitEvent('appDialogCloseEvent', { dialogId: 'old' });
+    open('new', first.root);
+  });
+  await act(async () => { pending.reject(new Error('Old Reset refused')); });
+  const dialog = within(screen.getByRole('dialog', { name: 'Update Project' }));
+  expect(dialog.getByText(first.root)).toBeTruthy();
+  expect(dialog.queryByText(second.root)).toBeNull();
+  expect(dialog.queryByText('Old Reset refused')).toBeNull();
+  expect(dialog.getByRole('button', { name: 'Reset to the Remote Branch' })).toHaveProperty('disabled', false);
+  expect(rpcTransport.callsOf('dialogSubmit').map(c => c.scope)).toEqual(['old']);
+  act(() => rpcTransport.emitEvent('appDialogCloseEvent', { dialogId: 'new' }));
+  expect(screen.queryByRole('dialog')).toBeNull();
 });
 
 it('disables toolbar Fetch without a repository and issues one workspace fetch while busy', async () => {

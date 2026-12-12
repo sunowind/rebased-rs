@@ -496,89 +496,190 @@ pub async fn update_project(
     Ok(results)
 }
 
-/// "Reset to the Remote Branch" (port of `resetToRemoteBranch`): fetch,
-/// then recreate the current branch from its tracked branch (`checkout -B`),
-/// dropping local commits.
+/// A host-only confirmation, never reconstructed from webview parameters.
+/// Do not log this structure: the effective fetch URL can contain credentials.
+#[derive(PartialEq, Eq)]
+pub struct ResetPreview {
+    root: PathBuf,
+    git_dir: PathBuf,
+    identity: [DirectoryId; 2],
+    branch: String,
+    head: String,
+    upstream: String,
+    target: String,
+    remote: String,
+    merge: String,
+    url: Vec<u8>,
+}
+
+#[cfg(unix)]
+type DirectoryId = (u64, u64);
+#[cfg(not(unix))]
+type DirectoryId = std::time::SystemTime;
+
+fn directory_id(path: &Path) -> std::io::Result<DirectoryId> {
+    let metadata = path.metadata()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok((metadata.dev(), metadata.ino()))
+    }
+    #[cfg(not(unix))]
+    metadata.created()
+}
+
+fn stale_reset() -> CoreError {
+    CoreError::Invalid("Reset target changed. Please preview the branch again.".into())
+}
+
+impl ResetPreview {
+    pub fn branch(&self) -> &str {
+        &self.branch
+    }
+    pub fn head(&self) -> &str {
+        &self.head
+    }
+    pub fn upstream(&self) -> &str {
+        &self.upstream
+    }
+    pub fn target(&self) -> &str {
+        &self.target
+    }
+
+    /// Resolve full names from the actual branch; short names can collide with tags.
+    pub async fn read(exec: &GitExecutor, root: &Path) -> Result<Self, CoreError> {
+        let root = root.canonicalize()?;
+        let query = async |args: &[&str]| -> Result<String, CoreError> {
+            let out = exec.run_with(Some(&root), args, quiet_allow()).await?;
+            if out.exit_code != 0 {
+                return Err(stale_reset());
+            }
+            let output = String::from_utf8(out.stdout).map_err(|_| stale_reset())?;
+            Ok(output.strip_suffix('\n').unwrap_or(&output).to_owned())
+        };
+        let dirs = query(&["rev-parse", "--show-toplevel", "--absolute-git-dir"]).await?;
+        let (top, git_dir) = dirs.split_once('\n').ok_or_else(stale_reset)?;
+        if Path::new(top).canonicalize()? != root {
+            return Err(stale_reset());
+        }
+        let git_dir = Path::new(git_dir).canonicalize()?;
+        let identity = [directory_id(&root)?, directory_id(&git_dir)?];
+        let reference = query(&["symbolic-ref", "-q", "HEAD"]).await?;
+        let branch = reference
+            .strip_prefix("refs/heads/")
+            .ok_or_else(stale_reset)?;
+        let info = query(&["for-each-ref", "--format=%(refname)%00%(objectname)%00%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)", &reference]).await?;
+        let fields = info.split('\0').collect::<Vec<_>>();
+        let [name, head, upstream, remote, merge] = fields.as_slice() else {
+            return Err(stale_reset());
+        };
+        if *name != reference || remote.is_empty() || !merge.starts_with("refs/heads/") {
+            return Err(stale_reset());
+        }
+        let url = if *remote == "." {
+            if *upstream != *merge {
+                return Err(stale_reset());
+            }
+            Vec::new()
+        } else {
+            if !upstream.starts_with("refs/remotes/") {
+                return Err(stale_reset());
+            }
+            let url = exec
+                .run_with(
+                    Some(&root),
+                    &["remote", "get-url", "--", remote],
+                    quiet_allow(),
+                )
+                .await?;
+            if url.exit_code != 0 || url.stdout.is_empty() {
+                return Err(stale_reset());
+            }
+            url.stdout
+        };
+        let tip = query(&[
+            "for-each-ref",
+            "--format=%(refname)%00%(objectname)%00%(symref)",
+            upstream,
+        ])
+        .await?;
+        let fields = tip.split('\0').collect::<Vec<_>>();
+        let [tracked, target, ""] = fields.as_slice() else {
+            return Err(stale_reset());
+        };
+        if tracked != upstream {
+            return Err(stale_reset());
+        }
+        Ok(Self {
+            root,
+            git_dir,
+            identity,
+            branch: branch.into(),
+            head: (*head).into(),
+            upstream: (*upstream).into(),
+            target: (*target).into(),
+            remote: (*remote).into(),
+            merge: (*merge).into(),
+            url,
+        })
+    }
+}
+
+/// Fetch only the reviewed ref. If it advanced, the fresh tracking ref is
+/// available for a new preview, but no local branch or worktree is reset.
 pub async fn reset_to_remote_branch(
     exec: &GitExecutor,
-    root: &Path,
-    force: bool,
+    preview: ResetPreview,
+    still_open: impl Fn() -> bool,
 ) -> Result<ResetRemoteResult, CoreError> {
-    let branch = engine::current_branch(exec, root).await;
-    let Some(branch) = branch else {
-        return Ok(ResetRemoteResult {
-            outcome: UpdateOutcome::Skipped {
-                reason: "detached HEAD".into(),
-            },
-            before: None,
-            after: None,
-        });
+    let root = &preview.root;
+    let validate = async || {
+        if ResetPreview::read(exec, root).await.ok().as_ref() != Some(&preview) || !still_open() {
+            return Err(stale_reset());
+        }
+        Ok(())
     };
-    let upstream = exec
-        .run_with(
+    validate().await?;
+    if preview.remote != "." {
+        let spec = format!("+{}:{}", preview.merge, preview.upstream);
+        exec.run(
             Some(root),
             &[
-                "rev-parse",
-                "--abbrev-ref",
-                "--symbolic-full-name",
-                "@{upstream}",
+                "fetch",
+                "--no-tags",
+                "--no-prune",
+                "--no-recurse-submodules",
+                "--no-write-fetch-head",
+                "--refmap=",
+                "--",
+                &preview.remote,
+                &spec,
             ],
-            quiet_allow(),
         )
         .await?;
-    if upstream.exit_code != 0 {
-        return Ok(ResetRemoteResult {
-            outcome: UpdateOutcome::Skipped {
-                reason: "no tracked branch".into(),
-            },
-            before: None,
-            after: None,
-        });
+        validate().await?;
     }
-    let up = upstream.stdout_utf8().trim().to_string();
-    let remote = engine::get_config(exec, root, &format!("branch.{branch}.remote")).await;
-    if let Some(remote) = remote.as_deref().filter(|r| *r != ".") {
-        let f = fetch(
-            exec,
-            root,
-            &FetchRemote::One(remote.to_string()),
-            false,
-            &RunOptions::default(),
-        )
-        .await?;
-        if !f.ok {
-            return Ok(ResetRemoteResult {
-                outcome: UpdateOutcome::Operation(OperationOutcome::Error {
-                    output: f.output.clone(),
-                    error: f.error.unwrap_or_else(|| git_error("fetch", &f.output)),
-                }),
-                before: None,
-                after: None,
-            });
-        }
-    }
-    let before = engine::rev_parse(exec, root, "HEAD").await;
-    let spec = engine::CheckoutSpec {
-        force,
-        new_branch: Some(branch.clone()),
-        overwrite: true,
-        track: None,
-        ignore_other_worktrees: false,
-    };
-    let outcome = engine::checkout(exec, root, &up, &spec, &RunOptions::default()).await?;
-    if outcome.is_success() {
-        let _ = exec
-            .run_with(
-                Some(root),
-                &["branch", "--set-upstream-to", &up, &branch],
-                quiet_allow(),
-            )
-            .await;
-    }
+    // Keep checkout's dirty-file protections and do not reconfigure tracking.
+    // An external process can still race Git after the last validation.
+    let outcome = engine::run_conflict_aware(
+        exec,
+        root,
+        &[
+            "checkout",
+            "--no-overwrite-ignore",
+            "--no-track",
+            "-B",
+            &preview.branch,
+            &preview.target,
+            "--",
+        ],
+        &RunOptions::default(),
+    )
+    .await?;
     let after = engine::rev_parse(exec, root, "HEAD").await;
     Ok(ResetRemoteResult {
         outcome: UpdateOutcome::Operation(outcome),
-        before,
+        before: Some(preview.head),
         after,
     })
 }
@@ -1015,7 +1116,9 @@ mod tests {
         sh(&exec, b.path(), &["push", "-q"]).await;
         commit_file(&exec, a.path(), "local", "local").await;
 
-        let r = reset_to_remote_branch(&exec, a.path(), false)
+        sh(&exec, a.path(), &["fetch", "origin"]).await;
+        let preview = ResetPreview::read(&exec, a.path()).await.unwrap();
+        let r = reset_to_remote_branch(&exec, preview, || true)
             .await
             .unwrap();
         assert!(r.outcome.is_success(), "{}", r.outcome.output());
@@ -1670,25 +1773,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reset_to_remote_branch_skips_without_a_tracked_branch() {
+    async fn reset_to_remote_branch_requires_a_tracked_branch() {
         let (solo, exec) = standalone_repo("reset-skip").await;
-        match reset_to_remote_branch(&exec, solo.path(), false)
-            .await
-            .unwrap()
-            .outcome
-        {
-            UpdateOutcome::Skipped { reason } => assert_eq!(reason, "no tracked branch"),
-            other => panic!("expected skip, got {other:?}"),
-        }
+        assert!(ResetPreview::read(&exec, solo.path()).await.is_err());
         sh(&exec, solo.path(), &["checkout", "-q", "--detach", "HEAD"]).await;
-        match reset_to_remote_branch(&exec, solo.path(), false)
-            .await
-            .unwrap()
-            .outcome
-        {
-            UpdateOutcome::Skipped { reason } => assert_eq!(reason, "detached HEAD"),
-            other => panic!("expected skip, got {other:?}"),
-        }
+        assert!(ResetPreview::read(&exec, solo.path()).await.is_err());
     }
 
     #[tokio::test]
