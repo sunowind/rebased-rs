@@ -5,7 +5,7 @@
 // generator is removed (docs/PLAN.md §1.2), the Branches tab moved out into <BranchesPopupContent />
 // (`branches` scope) and the VS Code `gitCommand` entries became optional shell callbacks.
 
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useMemo, useState } from 'preact/hooks';
 import { ActionButton } from '../lib/components';
 import { t } from '../lib/l10n';
 import { commands, events, fire, listenEvent, persist, persisted } from '../lib/rpc';
@@ -73,10 +73,18 @@ export function CommitSidebar(props: CommitSidebarProps) {
   const [draft, setDraft] = useState<string | undefined>(undefined);
   const [tab, setTab] = useState<TabId>(() => props.initialTab ?? persisted<TabId>('tab', 'commit', 'commit'));
 
-  const show = (id: TabId) => {
+  const [editorRequest, setEditorRequest] = useState<number>();
+  const show = (id: TabId, focusToken?: number) => {
+    setEditorRequest(focusToken);
     setTab(id);
     persist('tab', id, 'commit');
   };
+
+  // A shell Commit command targets the editor, not the last Shelf/Stash tab.
+  // Make it visible before the child receives focus; manual tabs cancel it.
+  useLayoutEffect(() => {
+    if (props.focusMessageToken) show('commit', props.focusMessageToken);
+  }, [props.focusMessageToken]);
 
   useEffect(() => {
     // A state event can arrive before ready returns the saved draft.
@@ -157,7 +165,7 @@ export function CommitSidebar(props: CommitSidebarProps) {
               key={root}
               state={state}
               activeRoot={props.activeRoot}
-              focusMessageToken={props.focusMessageToken}
+              focusMessageToken={editorRequest === props.focusMessageToken ? editorRequest : undefined}
               draft={draft}
               onPreviewDiff={props.onPreviewDiff}
               onSelectCommit={props.onSelectCommit}

@@ -222,7 +222,7 @@ export function App() {
     const saved = persisted<string>('shell.sideView', 'commit');
     return saved === 'worktrees' ? 'worktrees' : 'commit';
   });
-  const [focusMessageToken, setFocusMessageToken] = useState(0);
+  const [commitFocus, setCommitFocus] = useState<{ root: string; token: number }>();
   const [modals, setModals] = useState<ModalEntry[]>([]);
   const [branchesAnchor, setBranchesAnchor] = useState<DOMRect | null>(null);
   // Global command palette (M3.1): `null` = closed, `''` = open with an empty query (a leading `>` /
@@ -1074,8 +1074,17 @@ export function App() {
     persist('shell.sidebarVisible', true);
     setSidebarVisible(true);
     setSideView('commit');
-    setFocusMessageToken(n => n + 1);
+    const root = activeRootRef.current;
+    if (root) setCommitFocus(previous => ({ root, token: (previous?.token ?? 0) + 1 }));
   }, []);
+
+  // A request may outlive commitReady. Never replay it on another repository
+  // or an ordinary rail reopen after hiding the sidebar.
+  useEffect(() => {
+    if (commitFocus && (!sidebarVisible || sideView !== 'commit' || commitFocus.root !== activeRepo?.root)) {
+      setCommitFocus(undefined);
+    }
+  }, [commitFocus, sidebarVisible, sideView, activeRepo?.root]);
 
   /** Runs one toolbar action at most once at a time, so double-clicks never stack host calls. */
   const runToolbarAction = useCallback(async (key: keyof ToolbarBusy, task: () => Promise<unknown>) => {
@@ -1755,7 +1764,7 @@ export function App() {
                     <div class="side-view" style={{ display: sideView === 'commit' ? 'flex' : 'none' }}>
                       <CommitSidebar
                         activeRoot={activeRepo?.root}
-                        focusMessageToken={focusMessageToken}
+                        focusMessageToken={commitFocus && commitFocus.root === activeRepo?.root && sideView === 'commit' ? commitFocus.token : undefined}
                         onPreviewDiff={previewDiff}
                         onSelectCommit={selectCommit}
                         onOpenBlame={(root, path) => void openBlameTab(root, path, 'HEAD')}
