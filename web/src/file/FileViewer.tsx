@@ -79,6 +79,7 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, ini
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [conflict, setConflict] = useState(false);
+  const [reloadError, setReloadError] = useState<string>();
   const [reloadToken, setReloadToken] = useState(0);
   /** Bumped when the CodeMirror view is (re)created, so the extension effects re-run against it. */
   const [cmToken, setCmToken] = useState(0);
@@ -139,6 +140,7 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, ini
         dirtyRef.current = stillDirty;
         setDirty(stillDirty);
         setConflict(false);
+        setReloadError(undefined);
         callbacks.current.onDirtyChange?.(stillDirty);
         callbacks.current.onSaved?.(path);
         return !stillDirty;
@@ -167,19 +169,6 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, ini
 
   // ---------------------------------------------------------------- read
 
-  /** One `repo.readFile`, the single source of the loading / error / ready state. */
-  const load = useCallback(async () => {
-    try {
-      const file = await commands.repoReadFile({ root, path });
-      setState({ status: 'ready', file });
-      return file;
-    } catch (e) {
-      setState({ status: 'error', message: errorText(e) });
-      callbacks.current.onError?.(e);
-      return undefined;
-    }
-  }, [root, path]);
-
   // A new file (or an explicit refresh) always starts from the disk content.
   useLayoutEffect(() => {
     generation.current++;
@@ -188,6 +177,7 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, ini
     let live = true;
     setState({ status: 'loading' });
     setConflict(false);
+    setReloadError(undefined);
     setEditing(initialEdit);
     setMode(previewable && !initialEdit ? 'preview' : 'edit');
     dirtyRef.current = false;
@@ -373,19 +363,33 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, ini
 
   /** "Reload from Disk" of the conflict banner: drops the local edits on purpose. */
   const reloadFromDisk = useCallback(async () => {
-    const file = await load();
-    if (!file || file.kind !== 'text') return;
-    const content = file.content ?? '';
-    // Baseline first (same reason as silentReload): replacing the document is not a user edit.
-    savedContent.current = content;
-    mtime.current = file.mtimeMs;
-    dirtyRef.current = false;
-    setDirty(false);
-    setConflict(false);
-    callbacks.current.onDirtyChange?.(false);
     const v = view.current;
-    if (v) v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: content } });
-  }, [load]);
+    if (!v || savingRef.current) return;
+    const gen = generation.current;
+    const reloadGen = ++reloadGeneration.current;
+    const current = () => gen === generation.current && reloadGen === reloadGeneration.current && view.current === v;
+    setReloadError(undefined);
+    try {
+      const file = await commands.repoReadFile({ root, path });
+      if (!current()) return;
+      if (file.kind !== 'text') {
+        setReloadError(file.kind === 'binary' ? t('Binary file. No text preview is available.') : t('File is too large to show the contents.'));
+        return;
+      }
+      const content = file.content ?? '';
+      // Replace the draft only after a successful read; set the baseline before dispatch.
+      savedContent.current = content;
+      mtime.current = file.mtimeMs;
+      dirtyRef.current = false;
+      setDirty(false);
+      setConflict(false);
+      setState({ status: 'ready', file });
+      callbacks.current.onDirtyChange?.(false);
+      v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: content } });
+    } catch (error) {
+      if (current()) setReloadError(errorText(error));
+    }
+  }, [root, path]);
 
   // ---------------------------------------------------------------- render
 
@@ -443,7 +447,10 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, ini
       <>
         {conflict && (
           <div class="file-conflict-banner" role="alert">
-            <span class="file-conflict-text">{t('This file has changed on disk since you opened it.')}</span>
+            <span class="file-conflict-text">
+              {t('This file has changed on disk since you opened it.')}
+              {reloadError && <> {t('Error')}: {reloadError}</>}
+            </span>
             <span class="spacer" />
             <button type="button" class="link" onClick={() => void save(true)}>
               {t('Overwrite Disk')}
@@ -451,7 +458,7 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, ini
             <button type="button" class="link" onClick={() => void reloadFromDisk()}>
               {t('Reload from Disk')}
             </button>
-            <button type="button" class="link" onClick={() => setConflict(false)}>
+            <button type="button" class="link" onClick={() => { reloadGeneration.current++; setReloadError(undefined); setConflict(false); }}>
               {t('Close')}
             </button>
           </div>
