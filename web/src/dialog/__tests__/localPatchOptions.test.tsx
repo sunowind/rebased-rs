@@ -72,3 +72,30 @@ it.each([false, true])('cancels without submitting for toClipboard=%s', async ta
   expect(rpcTransport.callsOf('dialogSubmit')).toHaveLength(0);
   expect(rpcTransport.last('dialogCancel')?.args).toEqual(['local-patch']);
 });
+it('applies distinct native-picker response fields, preserves them on null, and never exports from Browse', async () => {
+  const { dialog, fields: [file, base] } = await open(false);
+  const fileButton = document.querySelector<HTMLButtonElement>('button[data-tip="Save Patch to"]')!;
+  const baseButton = document.querySelector<HTMLButtonElement>('button[data-tip="Select Base Directory for Patch"]')!;
+  const output = '/fixtures/outputs/proposed.patch';
+  const directory = '/fixtures/project';
+
+  rpcTransport.reply('dialogCreatePatchBrowseFile', output);
+  await act(async () => { fireEvent.click(fileButton); });
+  expect([file.value, base.value]).toEqual([output, '']);
+  expect(rpcTransport.last('dialogCreatePatchBrowseFile')?.args).toEqual(['local-patch', { path: '' }]);
+  rpcTransport.reply('dialogCreatePatchBrowseFile', null);
+  await act(async () => { fireEvent.click(fileButton); });
+  expect([file.value, base.value]).toEqual([output, '']);
+  expect(rpcTransport.last('dialogCreatePatchBrowseFile')?.args).toEqual(['local-patch', { path: output }]);
+
+  rpcTransport.reply('dialogCreatePatchBrowseDir', directory);
+  await act(async () => { fireEvent.click(baseButton); });
+  expect([file.value, base.value]).toEqual([output, directory]);
+  expect(rpcTransport.last('dialogCreatePatchBrowseDir')?.args).toEqual(['local-patch']);
+  rpcTransport.reply('dialogCreatePatchBrowseDir', null);
+  await act(async () => { fireEvent.click(baseButton); });
+  expect([file.value, base.value]).toEqual([output, directory]);
+  await act(async () => { fireEvent.click(dialog.getByRole('button', { name: 'Cancel' })); });
+  expect(rpcTransport.callsOf('dialogSubmit')).toHaveLength(0);
+  expect(rpcTransport.last('dialogCancel')?.args).toEqual(['local-patch']);
+});
