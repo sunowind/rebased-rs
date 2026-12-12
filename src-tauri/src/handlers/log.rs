@@ -42,6 +42,8 @@ use crate::rpc::RpcError;
 use crate::windows::{self, DiffWindowRequest, MAIN_WINDOW};
 use crate::AppState;
 
+mod checkout;
+
 // ---------------------------------------------------------------- namespace
 
 /// Dispatches the namespace-level `log.*` methods.
@@ -464,6 +466,9 @@ async fn commit_action(
         windows::open_diff_window(app, &request)?;
         return Ok(Value::Null);
     }
+    if matches!(id.as_str(), "checkoutBranch" | "checkoutRevision") {
+        return checkout::run(app, state, tab_id, args).await;
+    }
     let root = args_root(state, args)?;
     let root = require_open_repo(state, &root)?;
     let hashes = str_list_field(args, "hashes");
@@ -492,59 +497,6 @@ async fn commit_action(
                 &mut saver,
             )
             .await?;
-            dialog::open_conflicts_if_any(app, state, &root).await?;
-            Ok(outcome_json(&outcome))
-        }
-        "checkoutBranch" => {
-            let branch = str_field(args, "arg")
-                .or_else(|| hashes.first().cloned())
-                .ok_or_else(|| invalid("log.action checkoutBranch requires a branch"))?;
-            let outcome = engine::checkout(
-                exec,
-                Path::new(&root),
-                &branch,
-                &engine::CheckoutSpec::default(),
-                &RunOptions::default(),
-            )
-            .await?;
-            dialog::open_conflicts_if_any(app, state, &root).await?;
-            Ok(outcome_json(&outcome))
-        }
-        "checkoutRevision" => {
-            let revision = hashes
-                .first()
-                .cloned()
-                .ok_or_else(|| invalid("log.action checkoutRevision requires a hash"))?;
-            let mut saver = StashSaver::new(true);
-            let mut outcome = history::checkout_revision(
-                exec,
-                Path::new(&root),
-                &revision,
-                SmartPolicy::Fail,
-                &mut saver,
-            )
-            .await?;
-            if matches!(outcome, OperationOutcome::LocalChanges { .. }) {
-                // `ops.smartOperation`: Smart Checkout / Force / Don't.
-                match crate::handlers::ops::ask_smart_operation(
-                    app, state, &root, "checkout", &outcome,
-                )
-                .await?
-                {
-                    Some(policy) => {
-                        let mut saver = StashSaver::new(true);
-                        outcome = history::checkout_revision(
-                            exec,
-                            Path::new(&root),
-                            &revision,
-                            policy,
-                            &mut saver,
-                        )
-                        .await?;
-                    }
-                    None => return Ok(Value::Null),
-                }
-            }
             dialog::open_conflicts_if_any(app, state, &root).await?;
             Ok(outcome_json(&outcome))
         }

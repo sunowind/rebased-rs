@@ -69,12 +69,16 @@ export async function commitMenu(store: LogStore, anchor: Anchor) {
   const hashes = rows.map(r => r.h);
   const row = rows[0];
   // Capture before the context request: a popup may outlive the original selection.
-  const rebaseRepo = rows.length !== 1 ? undefined
+  const rowRepo = rows.length !== 1 ? undefined
     : row.r != null ? store.repos[row.r]
       : store.init.multi ? undefined : store.repos.find(repo => repo.root === store.root);
-  const rebase = rebaseRepo && !rebaseRepo.head.detached && rebaseRepo.head.branch && rebaseRepo.head.hash
-    ? { id: 'interactiveRebase', root: rebaseRepo.root, hashes: [row.h],
-        expectedBranch: rebaseRepo.head.branch, expectedHead: rebaseRepo.head.hash }
+  const target = rowRepo?.head.hash && (rowRepo.head.detached || rowRepo.head.branch)
+    ? { root: rowRepo.root, hashes: [row.h], expectedHead: rowRepo.head.hash,
+        expectedBranch: rowRepo.head.detached ? null : rowRepo.head.branch }
+    : undefined;
+  const rebase = rowRepo && !rowRepo.head.detached && rowRepo.head.branch && rowRepo.head.hash
+    ? { id: 'interactiveRebase', root: rowRepo.root, hashes: [row.h],
+        expectedBranch: rowRepo.head.branch, expectedHead: rowRepo.head.hash }
     : undefined;
   const pushRoot = rows.length === 1 ? repoRootOf(store, rows[0]) : undefined;
   const pushBranch = store.repos.find(repo => repo.root === pushRoot && !repo.head.detached)?.head.branch;
@@ -92,15 +96,26 @@ export async function commitMenu(store: LogStore, anchor: Anchor) {
     action: () => { if (rebase && noMergesEditable) store.sendAction('commit', { ...rebase, id }); },
   });
 
+  const canCheckout = !!target && !info.mixedRoots && info.operation === 'none';
+  const checkoutAction = (arg?: string) => () => {
+    if (canCheckout) store.sendAction('commit', { ...target, id: arg ? 'checkoutBranch' : 'checkoutRevision', arg });
+  };
   const checkout: MenuEntry[] = [];
-  if (one) {
-    const branchRefs = info.refs.filter(r => r.type === 'local' || r.type === 'remote');
-    for (const r of branchRefs) checkout.push({ label: r.name, icon: r.type === 'local' ? 'general/vcs' : undefined, disabled: r.current ?? undefined, action: a('checkoutBranch', r.name) });
+  if (one && target) {
+    const branchRefs = info.refs.filter(r => (r.type === 'local' || r.type === 'remote') && r.root === target.root && r.hash === row.h);
+    const names = new Set(branchRefs.map(r => r.name));
+    for (const r of branchRefs) checkout.push({
+      label: names.size === branchRefs.length ? r.name : r.fullName,
+      icon: r.type === 'local' ? 'general/vcs' : undefined,
+      disabled: r.current ?? undefined,
+      action: checkoutAction(r.fullName),
+    });
     if (branchRefs.length) checkout.push({ separator: true });
-    checkout.push({ label: t("Revision '{0}'", short(hashes[0])), action: a('checkoutRevision') });
+    checkout.push({ label: t("Revision '{0}'", short(hashes[0])), action: checkoutAction() });
   }
-  const checkoutEntry: MenuEntry =
-    checkout.length === 1 ? { label: t("Checkout Revision '{0}'", short(hashes[0])), action: a('checkoutRevision') } : { label: t('Checkout'), disabled: !one, children: checkout };
+  const checkoutEntry: MenuEntry = checkout.length === 1
+    ? { label: t("Checkout Revision '{0}'", short(hashes[0])), disabled: !canCheckout, action: checkoutAction() }
+    : { label: t('Checkout'), disabled: !canCheckout, children: checkout };
 
   const branchGroups: MenuEntry[] = info.refs
     .filter(r => r.type !== 'stash')

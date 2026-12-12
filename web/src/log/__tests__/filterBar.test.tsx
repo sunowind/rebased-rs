@@ -1288,7 +1288,7 @@ describe('Log table: selection, navigation and comparisons', () => {
     const onError = vi.fn();
     const s = create({
       multi: true,
-      repos: [...init().repos, { ...init().repos[0], root, name: 'selected', color: 2 }],
+      repos: [...init().repos, { ...init().repos[0], root, name: 'selected', color: 2, head: { ...init().repos[0].head, hash: hash(1) } }],
     }, { onError });
     const first = { start: 0, total: page.length + (next ? 1 : 0), done: !next, gen: 1, rows: page } satisfies RowsResult;
     reply('rows', ({ start }: Record<string, unknown>) => start === 0 ? first : next);
@@ -1457,6 +1457,45 @@ describe('Log table: selection, navigation and comparisons', () => {
     screen.getByRole('grid').focus();
     fireEvent.keyDown(document.activeElement!, key);
     expectDiff('showDiff', [hash(2)]);
+  });
+
+  it.each(['refs/heads/origin/topic', 'refs/remotes/origin/topic', 'revision'])('pins checkout %s to the exact menu row and branch state', async choice => {
+    await show();
+    select('newer');
+    const name = 'origin/topic';
+    const refs = [
+      { root, type: 'local', hash: hash(2), name, fullName: 'refs/heads/origin/topic' },
+      { root, type: 'remote', hash: hash(2), name, fullName: 'refs/remotes/origin/topic', remote: 'origin' },
+      { root: '/repo', type: 'local', hash: hash(2), name: 'foreign', fullName: 'refs/heads/foreign' },
+      { root, type: 'local', hash: hash(1), name: 'moved', fullName: 'refs/heads/moved' },
+    ];
+    reply('context', { refs, inHead: true, operation: 'none' });
+    fireEvent.click(await menuItem('newer', 'Checkout'));
+    expect(screen.queryByRole('menuitem', { name: 'foreign' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: 'moved' })).toBeNull();
+    const revision = choice === 'revision';
+    const item = screen.getByRole('menuitem', { name: revision ? /^Revision '/ : choice });
+    key('Home');
+    selected(0);
+    fireEvent.click(item);
+    expect(paramsOf('action')).toEqual({ command: 'commit', args: {
+      id: revision ? 'checkoutRevision' : 'checkoutBranch', root, hashes: [hash(2)],
+      expectedHead: hash(1), expectedBranch: 'main', ...(revision ? {} : { arg: choice }),
+    } });
+  });
+
+  it('reports a stale direct checkout instead of silently falling back to the active repo', async () => {
+    const onError = await show();
+    select('older');
+    const error = new Error('The checked-out branch changed.');
+    reply('action', () => Promise.reject(error));
+    const item = await menuItem('older', /^Checkout Revision '/);
+    key('Home');
+    fireEvent.click(item);
+    expect(paramsOf('action')).toEqual({ command: 'commit', args: {
+      id: 'checkoutRevision', root, hashes: [hash(3)], expectedHead: hash(1), expectedBranch: 'main',
+    } });
+    await waitFor(() => expect(onError).toHaveBeenCalledExactlyOnceWith(error));
   });
 
   it.each(['Compare Versions', 'Compare with Local'])('pins %s to the original menu selection and root', async name => {

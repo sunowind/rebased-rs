@@ -1,0 +1,407 @@
+//! Checkout from a commit row, not the global active repository.
+use super::*;
+use rebased_core::repo::Repository;
+
+/// An explicit row and the HEAD displayed by its repository when the menu opened.
+pub(super) struct Target {
+    pub root: String,
+    pub hash: String,
+    repo: Arc<Repository>,
+    worktree: RebaseWorktreePin,
+    head: String,
+    branch: Option<String>,
+}
+
+fn stale() -> RpcError {
+    invalid("The Log row, repository or branch changed. Refresh the Log and try again.")
+}
+
+impl Target {
+    pub async fn capture(state: &AppState, tab_id: &str, args: &Value) -> Result<Self, RpcError> {
+        let root = str_field(args, "root").ok_or_else(stale)?;
+        let [hash] = args["hashes"].as_array().ok_or_else(stale)?.as_slice() else {
+            return Err(stale());
+        };
+        let hash = hash.as_str().ok_or_else(stale)?.to_owned();
+        let head = str_field(args, "expectedHead").ok_or_else(stale)?;
+        let branch = match args.get("expectedBranch") {
+            Some(Value::Null) => None,
+            Some(Value::String(branch)) => Some(branch.clone()),
+            _ => return Err(stale()),
+        };
+        let repo = state
+            .log
+            .tab(tab_id)
+            .ok_or_else(stale)?
+            .loaded_repository(&hash)
+            .await
+            .ok_or_else(stale)?;
+        if repo.root() != Path::new(&root) {
+            return Err(stale());
+        }
+        let worktree = RebaseWorktreePin::capture(repo.root(), repo.git_dir())?;
+        Ok(Self {
+            root,
+            hash,
+            repo,
+            worktree,
+            head,
+            branch,
+        })
+    }
+
+    pub async fn verify(&self, state: &AppState, tab_id: &str) -> Result<(), RpcError> {
+        if !state
+            .repos
+            .get(&self.root)
+            .is_some_and(|r| Arc::ptr_eq(&self.repo, &r))
+            || !state
+                .log
+                .tab(tab_id)
+                .ok_or_else(stale)?
+                .loaded_repository(&self.hash)
+                .await
+                .is_some_and(|r| Arc::ptr_eq(&self.repo, &r))
+            || capture_log_rebase_worktree(state, &self.root).await? != self.worktree
+        {
+            return Err(stale());
+        }
+        self.repo.load_info().await?;
+        let info = self.repo.info();
+        if info.head_hash.as_ref() != Some(&self.head)
+            || info.branch != self.branch
+            || info.detached != self.branch.is_none()
+            || info.operation != rebased_types::OngoingOperation::None
+            || engine::rev_parse(&state.executor, self.repo.root(), &self.hash)
+                .await
+                .as_ref()
+                != Some(&self.hash)
+        {
+            return Err(stale());
+        }
+        Ok(())
+    }
+
+    async fn switch(
+        &self,
+        state: &AppState,
+        tab_id: &str,
+        args: &Value,
+        policy: SmartPolicy,
+    ) -> Result<OperationOutcome, RpcError> {
+        self.verify(state, tab_id).await?;
+        let exec = &state.executor;
+        let root = self.repo.root();
+        let mut command = vec!["switch", "--no-guess", "--no-overwrite-ignore"];
+        let full_name = args["arg"].as_str();
+        let local_name = match (args["id"].as_str(), full_name) {
+            (Some("checkoutRevision"), None) => {
+                command.extend(["--detach", "--", &self.hash]);
+                None
+            }
+            (Some("checkoutBranch"), Some(reference)) => {
+                let refs = engine::list_refs(exec, root, &Default::default()).await?;
+                if !refs
+                    .iter()
+                    .any(|r| r.full_name == reference && r.hash == self.hash)
+                {
+                    return Err(stale());
+                }
+                if let Some(local) = reference.strip_prefix("refs/heads/") {
+                    if engine::is_valid_branch_name(local).is_some() || local.starts_with("refs/") {
+                        return Err(stale());
+                    }
+                    command.extend(["--", local]);
+                    Some(local)
+                } else if let Some(remote) = reference.strip_prefix("refs/remotes/") {
+                    let (_, local) = remote.split_once('/').ok_or_else(stale)?;
+                    if engine::is_valid_branch_name(local).is_some() || local.starts_with("refs/") {
+                        return Err(stale());
+                    }
+                    if refs
+                        .iter()
+                        .any(|r| r.full_name == format!("refs/heads/{local}"))
+                    {
+                        return Err(invalid(format!(
+                            "Local branch '{local}' already exists. Check it out directly instead."
+                        )));
+                    }
+                    command.extend(["--track", "-c", local, "--", reference]);
+                    Some(local)
+                } else {
+                    return Err(stale());
+                }
+            }
+            _ => return Err(stale()),
+        };
+        let mut saver = StashSaver::new(true);
+        let outcome = engine::with_smart_operation(
+            exec,
+            root,
+            policy,
+            |force| {
+                let mut args = command.clone();
+                if force {
+                    args.insert(1, "--force");
+                }
+                async move {
+                    engine::run_conflict_aware(exec, root, &args, &RunOptions::default()).await
+                }
+            },
+            &mut saver,
+        )
+        .await?;
+        if outcome.is_success() {
+            // Never report success if an external move or hook changed what the user got.
+            let symbolic = exec
+                .run_with(
+                    Some(root),
+                    &["symbolic-ref", "--quiet", "HEAD"],
+                    rebased_core::exec::ExecOptions {
+                        quiet: true,
+                        allow_failure: true,
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            let attached = match local_name {
+                Some(local) => {
+                    symbolic.exit_code == 0
+                        && symbolic.stdout_utf8().trim_end() == format!("refs/heads/{local}")
+                }
+                None => symbolic.exit_code == 1,
+            };
+            if !attached || engine::rev_parse(exec, root, "HEAD").await.as_ref() != Some(&self.hash)
+            {
+                return Err(invalid("Checkout finished on an unexpected branch or revision. Inspect HEAD before continuing."));
+            }
+        }
+        Ok(outcome)
+    }
+}
+
+pub(super) async fn run(
+    app: &AppHandle,
+    state: &AppState,
+    tab_id: &str,
+    args: &Value,
+) -> Result<Value, RpcError> {
+    let target = Target::capture(state, tab_id, args).await?;
+    let mut outcome = target
+        .switch(state, tab_id, args, SmartPolicy::Fail)
+        .await?;
+    if args["id"] == "checkoutRevision" && matches!(outcome, OperationOutcome::LocalChanges { .. })
+    {
+        let Some(policy) = crate::handlers::ops::ask_smart_operation(
+            app,
+            state,
+            &target.root,
+            "checkout",
+            &outcome,
+        )
+        .await?
+        else {
+            return Ok(Value::Null);
+        };
+        outcome = target.switch(state, tab_id, args, policy).await?;
+    }
+    dialog::open_conflicts_if_any(app, state, &target.root).await?;
+    if !outcome.is_success() {
+        return Err(invalid(format!(
+            "Checkout did not complete: {}",
+            outcome.output()
+        )));
+    }
+    Ok(outcome_json(&outcome))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::handlers::test_support::{self, commit_all, git, write, Cleanup};
+    use std::process::Command;
+
+    // The app's GitExecutor also launches git, not just test_support::git.
+    fn isolated(name: &str) -> bool {
+        const MARK: &str = "REBASED_LOG_CHECKOUT_FIXTURE";
+        if std::env::var(MARK).as_deref() == Ok(name) {
+            for var in [
+                "GIT_DIR",
+                "GIT_WORK_TREE",
+                "GIT_INDEX_FILE",
+                "GIT_CONFIG_COUNT",
+            ] {
+                assert!(std::env::var_os(var).is_none());
+            }
+            return true;
+        }
+        let mut cleanup = Cleanup::new();
+        let home = cleanup.dir("log-checkout-home");
+        let mut runner = Command::new(std::env::current_exe().unwrap());
+        let output = test_support::clean_git_env(&mut runner)
+            .env("HOME", &home)
+            .env("GIT_ALLOW_PROTOCOL", "file")
+            .env(MARK, name)
+            .args(["--exact", name, "--nocapture"])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains(name) && stdout.contains("1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        false
+    }
+
+    fn snapshot(root: &Path) -> (String, String, String, Vec<u8>, Vec<u8>) {
+        (
+            git(root, &["show-ref", "--head"]),
+            git(root, &["ls-files", "--stage"]),
+            git(root, &["config", "--local", "--list"]),
+            std::fs::read(root.join(".git/HEAD")).unwrap(),
+            std::fs::read(root.join("a.txt")).unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    async fn log_checkout_keeps_branch_tracking_and_detached_targets_distinct() {
+        if !isolated("handlers::log::checkout::tests::log_checkout_keeps_branch_tracking_and_detached_targets_distinct") {
+            return;
+        }
+        let mut cleanup = Cleanup::new();
+        let active = cleanup.repo("checkout-active").canonicalize().unwrap();
+        let selected = cleanup.repo("checkout-selected").canonicalize().unwrap();
+        let remote = cleanup.dir("checkout-offline-remote");
+        git(&remote, &["init", "--bare", "--template="]);
+        for (repo, label) in [(&active, "A"), (&selected, "B")] {
+            git(repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
+            write(repo, "a.txt", &format!("{label}-target"));
+            commit_all(repo, &format!("{label}-target"));
+            git(repo, &["branch", "topic"]);
+            git(repo, &["update-ref", "refs/remotes/origin/tracked", "HEAD"]);
+            git(repo, &["update-ref", "refs/remotes/origin/topic", "HEAD"]);
+            write(repo, "a.txt", &format!("{label}-tip"));
+            commit_all(repo, &format!("{label}-tip"));
+            git(repo, &["tag", "topic"]);
+            git(repo, &["branch", "origin/tracked"]);
+        }
+        let state = crate::test_state();
+        state.repos.open(&active).await.unwrap().unwrap();
+        state.repos.open(&selected).await.unwrap().unwrap();
+        state.set_active_root(Some(active.to_string_lossy().into_owned()));
+        let init = open_tab(
+            &state,
+            json!({"mode":"log","repoRoots":[active],"multi":true}),
+        )
+        .await
+        .unwrap();
+        let tab = init["tabId"].as_str().unwrap();
+        let run = |args: &[&str]| git(&selected, args).trim().to_owned();
+        let tip = run(&["rev-parse", "HEAD"]);
+        let target = run(&["rev-parse", "HEAD~1"]);
+        let wrong = snapshot(&active);
+        let mut args = json!({"id":"checkoutBranch","root":selected,"hashes":[target],
+            "expectedHead":tip,"expectedBranch":"main","arg":"refs/heads/topic"});
+        let pin = Target::capture(&state, tab, &args).await.unwrap();
+        let before = snapshot(&selected);
+        for reference in [
+            "topic",
+            "refs/tags/topic",
+            "refs/heads/main",
+            "refs/remotes/origin/topic",
+        ] {
+            args["arg"] = json!(reference);
+            assert!(pin
+                .switch(&state, tab, &args, SmartPolicy::Fail)
+                .await
+                .is_err());
+            assert_eq!(snapshot(&selected), before);
+        }
+        for (key, value) in [
+            ("root", json!(active)),
+            ("root", Value::Null),
+            ("hashes", json!([tip, target])),
+        ] {
+            let mut bad = args.clone();
+            bad[key] = value;
+            assert!(Target::capture(&state, tab, &bad).await.is_err());
+        }
+        args["arg"] = json!("refs/heads/topic");
+        run(&["branch", "-f", "topic", &tip]);
+        let changed = snapshot(&selected);
+        assert!(pin
+            .switch(&state, tab, &args, SmartPolicy::Fail)
+            .await
+            .is_err());
+        assert_eq!(snapshot(&selected), changed);
+        run(&["branch", "-f", "topic", &target]);
+        let outcome = pin
+            .switch(&state, tab, &args, SmartPolicy::Fail)
+            .await
+            .unwrap();
+        assert!(outcome.is_success(), "{outcome:?}");
+        assert_eq!(run(&["symbolic-ref", "HEAD"]), "refs/heads/topic");
+        assert_eq!(run(&["rev-parse", "HEAD"]), target);
+        assert_eq!(run(&["show", ":a.txt"]), "B-target");
+        assert_eq!(std::fs::read(selected.join("a.txt")).unwrap(), b"B-target");
+        assert_eq!(snapshot(&active), wrong);
+        run(&["switch", "main"]);
+        args["arg"] = json!("refs/remotes/origin/tracked");
+        let outcome = pin
+            .switch(&state, tab, &args, SmartPolicy::Fail)
+            .await
+            .unwrap();
+        assert!(outcome.is_success(), "{outcome:?}");
+        assert_eq!(run(&["symbolic-ref", "HEAD"]), "refs/heads/tracked");
+        assert_eq!(run(&["rev-parse", "HEAD"]), target);
+        assert_eq!(
+            run(&["rev-parse", "--symbolic-full-name", "@{upstream}"]),
+            "refs/remotes/origin/tracked"
+        );
+        assert_eq!(run(&["rev-parse", "refs/heads/origin/tracked"]), tip);
+        assert_eq!(snapshot(&active), wrong);
+        run(&["switch", "main"]);
+        args["id"] = json!("checkoutRevision");
+        args["arg"] = Value::Null;
+        write(&selected, "a.txt", "staged");
+        run(&["add", "a.txt"]);
+        write(&selected, "a.txt", "working");
+        let dirty = snapshot(&selected);
+        let outcome = pin
+            .switch(&state, tab, &args, SmartPolicy::Fail)
+            .await
+            .unwrap();
+        assert!(
+            matches!(outcome, OperationOutcome::LocalChanges { .. }),
+            "{outcome:?}"
+        );
+        assert_eq!(snapshot(&selected), dirty);
+        run(&["switch", "-c", "other"]);
+        let switched = snapshot(&selected);
+        assert!(pin
+            .switch(&state, tab, &args, SmartPolicy::Force)
+            .await
+            .is_err());
+        assert_eq!(snapshot(&selected), switched);
+        run(&["switch", "main"]);
+        run(&[
+            "restore",
+            "--source=HEAD",
+            "--staged",
+            "--worktree",
+            "--",
+            "a.txt",
+        ]);
+        let outcome = pin
+            .switch(&state, tab, &args, SmartPolicy::Fail)
+            .await
+            .unwrap();
+        assert!(outcome.is_success(), "{outcome:?}");
+        assert_eq!(run(&["rev-parse", "--abbrev-ref", "HEAD"]), "HEAD");
+        assert_eq!(run(&["rev-parse", "HEAD"]), target);
+        assert_eq!(run(&["show", ":a.txt"]), "B-target");
+        assert_eq!(std::fs::read(selected.join("a.txt")).unwrap(), b"B-target");
+        assert_eq!(snapshot(&active), wrong);
+    }
+}

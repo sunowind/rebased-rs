@@ -388,6 +388,18 @@ impl LogTab {
         self.inner.lock().await.model.root_of(hash)
     }
 
+    /// A write launched from a Log row must never fall back to the primary
+    /// repository when the row disappeared or the caller chose another root.
+    pub async fn loaded_repository(&self, hash: &str) -> Option<Arc<Repository>> {
+        let inner = self.inner.lock().await;
+        let root = inner.model.root_of(hash)?;
+        inner
+            .repos
+            .iter()
+            .find(|repo| repo.root() == Path::new(&root))
+            .cloned()
+    }
+
     /// Exact file bound when opening a single-repository File History tab.
     /// If filters no longer show that single file, do not offer a write target.
     pub async fn history_file(&self) -> Option<(String, String)> {
