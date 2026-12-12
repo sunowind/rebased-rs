@@ -565,6 +565,9 @@ export class MergeController {
 
   private mergeKeymap(pane: Pane) {
     return [
+      // Apply Changes runs on document keydown. Block CodeMirror's insertBlankLine
+      // first, without stopping the event from reaching the merge window.
+      { key: 'Mod-Enter', run: () => true },
       { key: 'F7', run: () => (this.navigate(1), true) },
       { key: 'Shift-F7', run: () => (this.navigate(-1), true) },
       { key: 'Mod-Alt-ArrowDown', run: () => (this.navigate(1), true) },

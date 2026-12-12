@@ -91,14 +91,15 @@ for (const entry of ['native', 'toolbar']) {
   });
 }
 
+const twoConflicts = {
+  ...init,
+  base: 'header\nbase-1\nanchor\nbase-2',
+  left: 'header\nleft-1\nanchor\nleft-2',
+  right: 'header\nright-1\nanchor\nright-2',
+};
+
 it('keeps a dirty Result on Escape, Continue and backdrop dismissal, then saves the latest edit once', async () => {
   rpcTransport.replies({ mergeProgress: undefined, mergeFlushAndClose: undefined });
-  const twoConflicts = {
-    ...init,
-    base: 'header\nbase-1\nanchor\nbase-2',
-    left: 'header\nleft-1\nanchor\nleft-2',
-    right: 'header\nright-1\nanchor\nright-2',
-  };
   const { container } = render(<MergeApp init={twoConflicts} winId="merge-fixture" />);
   const view = EditorView.findFromDOM(container.querySelector<HTMLElement>('.mg-result .cm-editor')!)!;
   const type = (insert: string) => act(async () => view.dispatch({ changes: { from: 0, insert }, userEvent: 'input.type' }));
@@ -171,4 +172,66 @@ it.each([
       result, lines: expected.split('\n'), states: [expect.objectContaining({ resolvedLeft: true, resolvedRight: true })],
     }),
   ]);
+});
+
+function mountTwoConflicts(iterative: boolean) {
+  rpcTransport.replies({ mergeProgress: undefined, mergeFlushAndClose: undefined });
+  const { container } = render(<MergeApp init={{ ...twoConflicts, iterative }} winId="merge-apply" />);
+  return EditorView.findFromDOM(container.querySelector<HTMLElement>('.mg-result .cm-editor')!)!;
+}
+
+async function expectResolved(lines: string[]) {
+  await waitFor(() => expect(rpcTransport.callsOf('mergeFlushAndClose')).toHaveLength(1));
+  const resolved = expect.objectContaining({ resolvedLeft: true, resolvedRight: true });
+  expect(rpcTransport.last('mergeFlushAndClose')?.args).toEqual([
+    'merge-apply', expect.objectContaining({ result: 'RESOLVED', lines, states: [resolved, resolved] }),
+  ]);
+}
+
+it.each([
+  { entry: 'footer', iterative: true },
+  { entry: 'Cmd+Enter', iterative: true },
+  { entry: 'Ctrl+Enter', iterative: false },
+])('preserves the typed Result on back and applies it once from $entry', async ({ entry, iterative }) => {
+  const view = mountTwoConflicts(iterative);
+  await act(async () => view.dispatch({ changes: { from: 0, insert: 'draft-' }, userEvent: 'input.type' }));
+  const ask = () => {
+    if (entry === 'footer') {
+      fireEvent.click(screen.getByRole('button', { name: 'Apply Changes' }));
+    } else {
+      view.focus();
+      expect(fireEvent.keyDown(view.contentDOM, {
+        key: 'Enter', code: 'Enter', keyCode: 13, ctrlKey: entry === 'Ctrl+Enter', metaKey: entry === 'Cmd+Enter',
+      })).toBe(false);
+    }
+    return within(screen.getByRole('dialog', { name: iterative ? 'Unprocessed Changes' : 'Apply Changes' }));
+  };
+  fireEvent.click(ask().getByRole('button', { name: iterative ? 'Back to Resolving' : 'Continue Merge' }));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(view.state.doc.toString()).toBe('draft-header\nbase-1\nanchor\nbase-2');
+  expect(rpcTransport.callsOf('mergeFlushAndClose')).toHaveLength(0);
+  fireEvent.click(ask().getByRole('button', { name: iterative ? 'Save Current Result' : 'Apply Changes and Mark Resolved' }));
+  await expectResolved(['draft-header', 'base-1', 'anchor', 'base-2']);
+});
+
+it.each(['Apply Changes', 'Close', 'Escape'])('handles %s on the completion balloon without losing the mixed Result', async entry => {
+  const view = mountTwoConflicts(true);
+  fireEvent.click(document.querySelector('.mg-left .mg-op[data-action=apply][data-i="0"]')!, { metaKey: true });
+  fireEvent.click(document.querySelector('.mg-right .mg-op[data-action=apply][data-i="1"]')!, { metaKey: true });
+  const balloon = within(await screen.findByRole('status'));
+  const mixed = ['header', 'left-1', 'anchor', 'right-2'];
+  expect(view.state.doc.toString()).toBe(mixed.join('\n'));
+  if (entry === 'Apply Changes') {
+    fireEvent.click(balloon.getByRole('button', { name: entry }));
+    await expectResolved(mixed);
+    return;
+  }
+  if (entry === 'Escape') fireEvent.keyDown(view.contentDOM, { key: 'Escape' });
+  else fireEvent.click(balloon.getByRole('button', { name: 'Close' }));
+  expect(screen.queryByRole('status')).toBeNull();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(rpcTransport.callsOf('mergeFlushAndClose')).toHaveLength(0);
+  expect(view.state.doc.toString()).toBe(mixed.join('\n'));
+  await act(async () => view.dispatch({ changes: { from: 0, insert: 'after-' }, userEvent: 'input.type' }));
+  expect(view.state.doc.toString()).toBe('after-' + mixed.join('\n'));
 });

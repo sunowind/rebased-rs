@@ -514,7 +514,13 @@ mod tests {
     /// `Accept and Finish` button follow the merge window.
     #[tokio::test]
     async fn dialog_windows_refresh_the_conflicts_rows() {
-        let dir = test_support::init_conflicted_repo("merge-rows");
+        use test_support::{git, write};
+
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.add(test_support::init_conflicted_repo("merge-rows"));
+        write(&dir, "other.txt", "unrelated\n");
+        let heads = git(&dir, &["rev-parse", "HEAD", "MERGE_HEAD"]);
+        let index = git(&dir, &["ls-files", "--stage"]);
         let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
         let state = test_state();
         crate::handlers::app::open_repo(&state, &root)
@@ -548,14 +554,19 @@ mod tests {
 
         // The finish event keeps the same session for the dialog flow and
         // also produces the refreshed rows.
-        let finished = after_merge_event(
-            &state,
-            &entry,
-            resolved_finish(&state, &session.session_id, "a.txt").await,
-            MergeEvent::Finish,
-        )
-        .await
-        .unwrap();
+        let mut result = resolved_finish(&state, &session.session_id, "a.txt").await;
+        result.lines = vec!["typed result".into(), String::new()];
+        result.content_modified = true;
+        let finished = after_merge_event(&state, &entry, result, MergeEvent::Finish)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"typed result\n");
+        assert_eq!(
+            std::fs::read(dir.join("other.txt")).unwrap(),
+            b"unrelated\n"
+        );
+        assert_eq!(git(&dir, &["ls-files", "--stage"]), index);
+        assert_eq!(git(&dir, &["rev-parse", "HEAD", "MERGE_HEAD"]), heads);
         assert!(!finished.session_ended);
         assert!(finished.rows.is_some());
         assert!(state
@@ -569,11 +580,16 @@ mod tests {
     /// and reports no dialog rows.
     #[tokio::test]
     async fn standalone_windows_stage_the_file_and_end_the_session() {
-        check_standalone_accept(MergeResult::Left, "main side\n").await;
-        check_standalone_accept(MergeResult::Right, "feature side\n").await;
+        check_standalone_finish(MergeResult::Left, "main side\n").await;
+        check_standalone_finish(MergeResult::Right, "feature side\n").await;
     }
 
-    async fn check_standalone_accept(side: MergeResult, expected: &str) {
+    #[tokio::test]
+    async fn standalone_apply_stages_the_typed_result_instead_of_either_side() {
+        check_standalone_finish(MergeResult::Resolved, "typed result\n").await;
+    }
+
+    async fn check_standalone_finish(result: MergeResult, expected: &str) {
         use test_support::{git, write};
 
         let mut cleanup = test_support::Cleanup::new();
@@ -622,14 +638,15 @@ mod tests {
             stages
         );
 
-        let selected = if side == MergeResult::Left {
-            init.left
-        } else {
-            init.right
+        let lines = match result {
+            MergeResult::Left => init.left.split('\n').map(str::to_owned).collect(),
+            MergeResult::Right => init.right.split('\n').map(str::to_owned).collect(),
+            MergeResult::Resolved => vec!["typed result".into(), String::new()],
+            MergeResult::Cancel => unreachable!("cancellation does not stage the file"),
         };
         let finish = MergeFinish {
-            result: side,
-            lines: selected.split('\n').map(str::to_owned).collect(),
+            result,
+            lines,
             states: progress
                 .states
                 .into_iter()
@@ -657,7 +674,7 @@ mod tests {
         assert_eq!(
             test_support::git(&dir, &["show", ":0:a.txt"]),
             expected,
-            "the stage-zero blob contains the selected {side:?} side"
+            "the stage-zero blob contains the {result:?} result"
         );
         assert_eq!(
             std::fs::read(dir.join("a.txt")).unwrap(),
