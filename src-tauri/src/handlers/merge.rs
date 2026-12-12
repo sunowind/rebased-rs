@@ -1062,6 +1062,22 @@ mod tests {
             original.states.iter().map(|s| s.start).collect::<Vec<_>>(),
             [1, 3, 5, 7, 9]
         );
+        // The five distinct Apply / modified Ignore snapshots from the
+        // mounted gutter test. Ctrl and Meta intentionally produce the same wire.
+        let mut replay = Vec::new();
+        for (name, line, left, right) in [
+            ("Apply Left", "left-1", true, false),
+            ("Apply Right", "right-1", false, true),
+            ("Modified Apply Left", "left-1", true, true),
+            ("Modified Apply Right", "right-1", true, true),
+            ("Modified Ignore", "base-1", true, true),
+        ] {
+            let mut states = original.states.clone();
+            states[2].resolved_left = left;
+            states[2].resolved_right = right;
+            states[2].oneside = left != right;
+            replay.push((name.to_owned(), base.replace("base-1", line), states));
+        }
         let applied = actions.iter().find(|a| a.button == "Left").unwrap();
         actions.push(Snapshot {
             button: "manual edit".into(),
@@ -1080,10 +1096,13 @@ mod tests {
                 hunk.resolved_left = resolved;
                 hunk.resolved_right = resolved;
             }
+            replay.push((action.button, action.text, states));
+        }
+        for (button, text, states) in replay {
             let finish = MergeFinish {
                 result: MergeResult::Cancel,
-                lines: action.text.split('\n').map(String::from).collect(),
-                states,
+                lines: text.split('\n').map(String::from).collect(),
+                states: states.clone(),
                 content_modified: true,
             };
             let checkpoint = MergeEditorSnapshot {
@@ -1093,6 +1112,15 @@ mod tests {
             let updated = after_merge_event(&state, &window, checkpoint, MergeEvent::Progress)
                 .await
                 .unwrap();
+            assert!(!updated.session_ended, "{button}");
+            let progress = svc
+                .open_file_merge(&id, "a.txt")
+                .await
+                .unwrap()
+                .progress
+                .unwrap();
+            assert_eq!(progress.states, states, "{button}");
+            assert_eq!(progress.lines.join("\n"), text, "{button}");
             let (_, payload) = updated.rows.unwrap();
             let row = payload["rows"]
                 .as_array()
@@ -1100,12 +1128,9 @@ mod tests {
                 .iter()
                 .find(|r| r["path"] == "a.txt")
                 .unwrap();
-            assert_eq!(row["resolved"], false, "{}", action.button);
+            assert_eq!(row["resolved"], false, "{button}");
             assert_eq!(payload["canFinish"], false);
-            assert_eq!(
-                std::fs::read(dir.join("a.txt")).unwrap(),
-                action.text.as_bytes()
-            );
+            assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), text.as_bytes());
             assert_eq!(std::fs::read(dir.join("neighbor.txt")).unwrap(), neighbor);
             assert_eq!(git(&dir, &["ls-files", "--stage"]), index);
             assert_eq!(git(&dir, &["rev-parse", "HEAD", "MERGE_HEAD"]), heads);

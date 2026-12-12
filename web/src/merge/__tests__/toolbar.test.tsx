@@ -94,31 +94,47 @@ it('Cancel preserves manual edits and processed hunks; confirmed Revert restores
   await expectProgress(draft, [1]);
 });
 
-const gutter = (pane: 'left' | 'right' | 'result', action: 'ignore' | 'resolve', i: number) =>
+const gutter = (pane: 'left' | 'right' | 'result', action: 'apply' | 'ignore' | 'resolve', i: number) =>
   document.querySelector<HTMLButtonElement>(`.mg-${pane} .mg-ops-gutter button[data-action="${action}"][data-i="${i}"]`);
 
-it.each([
-  ['left', false], ['right', false], ['left', true], ['right', true],
-] as const)('gutter Ignore on %s (whole conflict: %s) changes only that hunk and never replaces Result text', async (pane, whole) => {
-  const result = await mount();
-  const target = gutter(pane, 'ignore', 2);
-  expect(target).not.toBeNull();
-  fireEvent.click(target!, whole ? { metaKey: true } : {});
-  expect(result.state.doc.toString()).toBe(base);
-  const expected = states([]);
-  expected[2] = { ...expected[2], resolvedLeft: whole || pane === 'left', resolvedRight: whole || pane === 'right' };
-  expect(modelValue(result.state).states).toEqual(expected);
-  expect(gutter(pane, 'ignore', 2)).toBeNull();
-  expect(!!gutter(pane === 'left' ? 'right' : 'left', 'ignore', 2)).toBe(!whole);
-  expect(gutter('left', 'ignore', 1)).not.toBeNull();
-  expect(gutter('right', 'ignore', 3)).not.toBeNull();
-  await settle();
-  expect(rpcTransport.callsOf('mergeProgress')).toHaveLength(1);
-  expect(rpcTransport.last('mergeProgress')?.args?.[1]).toEqual({
-    editorVersion: init.editorVersion, result: 'CANCEL', lines: base.split('\n'), states: expected, contentModified: true,
+// The third block is a hard conflict surrounded by two auto-resolvable
+// ones. Plain Accept keeps Append available; Ctrl/Cmd finishes just this block.
+for (const action of ['apply', 'ignore'] as const) {
+  it.each([
+    ['left', 'plain'], ['right', 'plain'],
+    ['left', 'metaKey'], ['right', 'metaKey'],
+    ['left', 'ctrlKey'], ['right', 'ctrlKey'],
+  ] as const)(`gutter ${action} on %s (%s) acts only on the clicked hunk`, async (pane, modifier) => {
+    const result = await mount();
+    const whole = modifier !== 'plain';
+    const keys = whole ? { [modifier]: true } : {};
+    const target = gutter(pane, action, 2)!;
+    expect(fireEvent.mouseDown(target, keys)).toBe(false);
+    fireEvent.click(target, keys);
+
+    const text = action === 'apply' ? base.replace('base-1', pane + '-1') : base;
+    const expected = states([]);
+    expected[2] = {
+      ...expected[2], resolvedLeft: whole || pane === 'left', resolvedRight: whole || pane === 'right',
+      oneside: action === 'apply' && !whole,
+    };
+    expect(result.state.doc.toString()).toBe(text);
+    expect(modelValue(result.state).states).toEqual(expected);
+    expect(status()).toBe(whole ? '2 changes, 2 conflicts' : '2 changes, 3 conflicts');
+    for (const op of ['apply', 'ignore'] as const) {
+      expect(gutter(pane, op, 2)).toBeNull();
+      expect(!!gutter(pane === 'left' ? 'right' : 'left', op, 2)).toBe(!whole);
+      expect(gutter('left', op, 1)).not.toBeNull();
+      expect(gutter('right', op, 3)).not.toBeNull();
+    }
+    await settle();
+    expect(rpcTransport.callsOf('mergeProgress')).toHaveLength(1);
+    expect(rpcTransport.last('mergeProgress')?.args).toEqual(['merge-toolbar', {
+      editorVersion: init.editorVersion, result: 'CANCEL', lines: text.split('\n'), states: expected, contentModified: true,
+    }]);
+    expect(rpcTransport.callsOf('mergeFlushAndClose')).toHaveLength(0);
   });
-  expect(rpcTransport.callsOf('mergeFlushAndClose')).toHaveLength(0);
-});
+}
 
 it('result gutter Resolve acts on the chosen autoable hunk only, not other easy, hard or edited hunks', async () => {
   const result = await mount();
