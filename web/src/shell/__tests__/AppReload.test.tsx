@@ -47,7 +47,7 @@ it('keeps the edited document on menu Reload cancel or an unsuccessful save, wit
     appGetState: { repos: [repo], activeRepo: repo, recentRepos: [], theme: { themeClass: 'ij-light', dark: false }, settings: {} },
     appGetConsoleHistory: [],
     repoListFiles: { root, files: [path] },
-    repoReadFile: { root, path, kind: 'text', content: 'original\n', size: 9, mtimeMs: 111, readonly: false } satisfies RepoReadFileResult,
+    repoReadFile: { root, path, kind: 'text', content: 'original\n', size: 9, mtimeMs: 111, mime: 'text/plain', readonly: false } satisfies RepoReadFileResult,
     repoWriteFile: pending.promise,
   });
 
@@ -83,7 +83,7 @@ it('does not stack another Reload prompt after the first of two files saves', as
     appGetState: { repos: [repo], activeRepo: repo, recentRepos: [], theme: { themeClass: 'ij-light', dark: false }, settings: {} },
     appGetConsoleHistory: [],
     repoListFiles: { root, files: [path, another] },
-    repoReadFile: (params: unknown) => ({ root, path: (params as { path: string }).path, kind: 'text', content: 'original\n', size: 9, mtimeMs: 111, readonly: false } satisfies RepoReadFileResult),
+    repoReadFile: (params: unknown) => ({ root, path: (params as { path: string }).path, kind: 'text', content: 'original\n', size: 9, mtimeMs: 111, mime: 'text/plain', readonly: false } satisfies RepoReadFileResult),
     repoWriteFile: (params: unknown) => (params as { path: string }).path === path ? saved : second.promise,
   });
 
@@ -100,4 +100,60 @@ it('does not stack another Reload prompt after the first of two files saves', as
   await waitFor(() => expect(confirm().getByRole('button', { name: 'Save' })).toHaveProperty('disabled', false));
   fireEvent.click(confirm().getByRole('button', { name: 'Cancel' }));
   expect(editor.state.doc.toString()).toBe('other draft');
+});
+
+/** jsdom does not navigate, but emits this diagnostic if the browser reload API is called. */
+function observeReload() {
+  const { virtualConsole } = (globalThis as unknown as {
+    jsdom: { virtualConsole: { on: (name: string, fn: (error: Error) => void) => void; removeListener: (name: string, fn: (error: Error) => void) => void } };
+  }).jsdom;
+  const reloads = vi.fn();
+  const onError = (error: Error) => {
+    if (error.message.includes('navigation to another Document')) reloads();
+  };
+  virtualConsole.on('jsdomError', onError);
+  return { reloads, stop: () => virtualConsole.removeListener('jsdomError', onError) };
+}
+
+it('reloads a clean workspace immediately without saving or prompting', async () => {
+  const { reloads, stop } = observeReload();
+  try {
+    rpcTransport.replies({
+      appGetState: { repos: [], activeRepo: null, recentRepos: [], theme: { themeClass: 'ij-light', dark: false }, settings: {} },
+      appGetConsoleHistory: [],
+    });
+    await act(() => { render(<App />); });
+    reload();
+    expect(reloads).toHaveBeenCalledOnce();
+    expect(screen.queryByText('Discard & Reload')).toBeNull();
+    expect(rpcTransport.callsOf('repoWriteFile')).toHaveLength(0);
+  } finally {
+    stop();
+  }
+});
+
+it('does not reload after Escape dismisses the confirmation with a save pending', async () => {
+  const { reloads, stop } = observeReload();
+  try {
+    const pending = deferred<RepoWriteFileResult>();
+    rpcTransport.replies({
+      appGetState: { repos: [repo], activeRepo: repo, recentRepos: [], theme: { themeClass: 'ij-light', dark: false }, settings: {} },
+      appGetConsoleHistory: [],
+      repoListFiles: { root, files: [path] },
+      repoReadFile: { root, path, kind: 'text', content: 'original\n', size: 9, mtimeMs: 111, mime: 'text/plain', readonly: false } satisfies RepoReadFileResult,
+      repoWriteFile: pending.promise,
+    });
+    await act(() => { render(<App />); });
+    const editor = await editFile(path, draft);
+    reload();
+    fireEvent.click(confirm().getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(rpcTransport.callsOf('repoWriteFile')).toHaveLength(1));
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByText('Discard & Reload')).toBeNull();
+    await act(async () => { pending.resolve({ root, path, size: draft.length, mtimeMs: 222 }); });
+    expect(reloads).not.toHaveBeenCalled();
+    expect(editor.state.doc.toString()).toBe(draft);
+  } finally {
+    stop();
+  }
 });
