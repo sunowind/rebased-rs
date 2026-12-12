@@ -155,7 +155,7 @@ fn loose_auto_merge_ref(git_dir: &Path) -> std::io::Result<Option<String>> {
     }
 }
 
-fn draft_worktree(root: &Path, path: &str) -> Result<Vec<u8>, CoreError> {
+fn conflict_file(root: &Path, path: &str) -> Result<PathBuf, CoreError> {
     crate::commit::git_ops::validate_rel_path(path)?;
     let root = root.canonicalize()?;
     let target = root.join(path);
@@ -164,8 +164,12 @@ fn draft_worktree(root: &Path, path: &str) -> Result<Vec<u8>, CoreError> {
             "Not a regular repository file: {path}"
         )));
     }
+    Ok(target)
+}
+
+fn draft_worktree(root: &Path, path: &str) -> Result<Vec<u8>, CoreError> {
     let mut bytes = Vec::new();
-    std::fs::File::open(target)?
+    std::fs::File::open(conflict_file(root, path)?)?
         .take(MAX_DRAFT_BYTES + 1)
         .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_DRAFT_BYTES {
@@ -1796,23 +1800,57 @@ impl ConflictsService {
             .into_iter()
             .map(|c| (c.path.clone(), c))
             .collect();
-        enum Plan {
-            Model,
-            GitTake,
-            GitRm,
-        }
-        let mut plan: Vec<(String, Plan)> = Vec::new();
-        for path in paths {
-            let Some(c) = live.get(*path) else {
-                continue; // Already resolved through git: not in current().
-            };
+        let mut planned = Vec::new();
+        let mut take = Vec::new();
+        let mut remove = Vec::new();
+        for &path in paths {
             let Some(kind) = read_file(&sess, path, |f| f.kind) else {
-                continue;
+                continue; // A path outside this session can never be an action target.
+            };
+            let Some(c) = live.get(path) else {
+                // Keep a no-op for a single already resolved path, but never
+                // accept a subset when a multi-row request has gone stale.
+                if paths.len() == 1 {
+                    return Ok(());
+                }
+                return Err(CoreError::Invalid(format!(
+                    "The conflict changed for {path}. Refresh the Conflicts dialog."
+                )));
             };
             if kind == ConflictKind::Text {
-                plan.push((path.to_string(), Plan::Model));
+                // Preflight all text files, even if a different path is first.
+                self.validate_manual_merge_file(session_id, path).await?;
+                let (finish, baseline) = read_file(&sess, path, |f| {
+                    if f.saved && f.was_reviewed {
+                        return None;
+                    }
+                    let mut model = f.model.clone()?;
+                    model.accept_revision_for_side(m_side(side));
+                    let finish = MergeFinish {
+                        result: side_result(side),
+                        states: merge_window::states_to_dto(&model.states),
+                        lines: model.lines,
+                        content_modified: model.content_modified,
+                    };
+                    Some((finish, f.draft_hash.clone().zip(f.draft_identity.clone())))
+                })
+                .flatten()
+                .ok_or_else(|| {
+                    CoreError::Invalid(format!("Review the saved draft for {path} in the Merge window before replacing it."))
+                })?;
+                planned.push((path, finish, baseline));
             } else {
-                // acceptInGit: `yours !== reversed ? 'ours' : 'theirs'`.
+                // These choices use Git directly, without a Merge draft. A
+                // binary result may be much larger than a text checkpoint.
+                if sess.managed_merge {
+                    let bytes = std::fs::read(conflict_file(&sess.root, path)?)?;
+                    if !self.is_pristine_conflict(&sess.repo, path, &bytes).await? {
+                        return Err(Self::preserve_worktree_error(
+                            path,
+                            "Rebased could not verify the original Git conflict",
+                        ));
+                    }
+                }
                 let git_side_is_ours =
                     merge_window::accept_git_side(side == Side::Left, sess.reverse) == "ours";
                 let xy = xy_of(c);
@@ -1821,43 +1859,24 @@ impl ConflictsService {
                 } else {
                     xy == "UD" || xy == "DD"
                 };
-                plan.push((
-                    path.to_string(),
-                    if deleted { Plan::GitRm } else { Plan::GitTake },
-                ));
+                if deleted {
+                    remove.push(path.to_owned());
+                } else {
+                    take.push(path.to_owned());
+                }
             }
         }
-        let mut take: Vec<String> = Vec::new();
-        let mut remove: Vec<String> = Vec::new();
-        for (path, p) in &plan {
-            match p {
-                Plan::Model => {
-                    // prepareModel: rebuild after a revert.
-                    if read_file(&sess, path, |f| f.model.is_none()).unwrap_or(true) {
-                        self.prepare_model(&sess, path).await?;
-                    }
-                    let applied_info = read_file(&sess, path, |f| {
-                        let model = f.model.as_ref()?;
-                        // Overwrite Changes confirmation is a UI concern;
-                        // the dialog flow reaches here only confirmed.
-                        let mut applied = model.clone();
-                        applied.accept_revision_for_side(m_side(side));
-                        applied.take_edits();
-                        Some((applied, f.crlf))
-                    });
-                    let Some(Some((applied, crlf))) = applied_info else {
-                        continue;
-                    };
-                    update_file(&sess, path, |f| {
-                        f.model = Some(applied.clone());
-                        f.was_reviewed = true;
-                        f.saved = true;
-                        f.resolution = FileResolution::Resolved(side_result(side));
-                    });
-                    std::fs::write(sess.root.join(path), join_text(&applied.lines, crlf))?;
+        for (written, (path, finish, baseline)) in planned.into_iter().enumerate() {
+            if let Err(error) = self
+                .save_file_progress_with_review(session_id, path, finish, true, baseline, None)
+                .await
+            {
+                if written == 0 {
+                    return Err(error);
                 }
-                Plan::GitTake => take.push(path.clone()),
-                Plan::GitRm => remove.push(path.clone()),
+                return Err(CoreError::Other(format!(
+                    "Accepted {written} file(s) before stopping: {error}"
+                )));
             }
         }
         if !take.is_empty() {
@@ -1868,6 +1887,7 @@ impl ConflictsService {
                 .run_with(
                     Some(&sess.root),
                     &[
+                        "--literal-pathspecs",
                         "checkout",
                         &checkout,
                         "--pathspec-from-file=-",
@@ -1886,6 +1906,7 @@ impl ConflictsService {
                 .run_with(
                     Some(&sess.root),
                     &[
+                        "--literal-pathspecs",
                         "rm",
                         "-q",
                         "-f",
@@ -2111,7 +2132,13 @@ impl ConflictsService {
         self.exec
             .run_with(
                 Some(root),
-                &["add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul"],
+                &[
+                    "--literal-pathspecs",
+                    "add",
+                    "-f",
+                    "--pathspec-from-file=-",
+                    "--pathspec-file-nul",
+                ],
                 ExecOptions {
                     input: Some(nul_list(paths)),
                     ..Default::default()

@@ -10,7 +10,7 @@ const PICK: &str = "chosen[1].txt";
 const SIMILAR: &str = "chosen1.txt";
 const KEEP: &str = "keep.txt";
 
-fn conflicts(cleanup: &mut Cleanup, label: &str, rebase: bool) -> PathBuf {
+fn conflicts(cleanup: &mut Cleanup, label: &str, rebase: bool, binary: bool) -> PathBuf {
     let dir = cleanup.repo(label).canonicalize().unwrap();
     for side in ["base", "incoming", "local"] {
         match side {
@@ -23,7 +23,8 @@ fn conflicts(cleanup: &mut Cleanup, label: &str, rebase: bool) -> PathBuf {
             _ => {}
         }
         for name in [PICK, SIMILAR, KEEP] {
-            write(&dir, name, &format!("{label} {side} {name}\n"));
+            let prefix = if binary { "\0" } else { "" };
+            write(&dir, name, &format!("{prefix}{label} {side} {name}\n"));
         }
         commit_all(&dir, side);
     }
@@ -36,8 +37,8 @@ fn conflicts(cleanup: &mut Cleanup, label: &str, rebase: bool) -> PathBuf {
 }
 
 async fn pair(cleanup: &mut Cleanup, state: &AppState, rebase: bool) -> (PathBuf, PathBuf) {
-    let a = conflicts(cleanup, "selection-a", rebase);
-    let b = conflicts(cleanup, "selection-b", false);
+    let a = conflicts(cleanup, "selection-a", rebase, false);
+    let b = conflicts(cleanup, "selection-b", false, false);
     for dir in [&a, &b] {
         crate::handlers::app::open_repo(state, dir.to_str().unwrap())
             .await
@@ -113,6 +114,300 @@ async fn merge_session_and_accept_use_exact_keys_and_logical_sides() {
         assert_eq!(git(&a, &["show", &format!(":{PICK}")]), expected);
         assert_eq!((snapshot(&a, false), snapshot(&b, true)), untouched);
     }
+}
+
+fn operation(dir: &Path) -> String {
+    git(dir, &["rev-parse", "HEAD", "MERGE_HEAD"])
+}
+
+#[tokio::test]
+async fn conflict_menu_accepts_choose_both_paths_but_only_commit_stages_them() {
+    for from_dialog in [true, false] {
+        for yours in [true, false] {
+            let mut cleanup = Cleanup::new();
+            let state = test_state();
+            let (a, b) = pair(&mut cleanup, &state, false).await;
+            let before = (operation(&a), operation(&b), snapshot(&b, true));
+            let untouched = |dir: &Path| {
+                (
+                    git(
+                        dir,
+                        &[
+                            "--literal-pathspecs",
+                            "ls-files",
+                            "--stage",
+                            "--",
+                            SIMILAR,
+                            "a.txt",
+                        ],
+                    ),
+                    fs::read(dir.join(SIMILAR)).unwrap(),
+                    fs::read(dir.join("a.txt")).unwrap(),
+                )
+            };
+            let sibling = untouched(&a);
+            let index = git(&a, &["ls-files", "--stage"]);
+            let stage = if yours { 2 } else { 3 };
+            let selected =
+                [PICK, KEEP].map(|path| (path, git(&a, &["show", &format!(":{stage}:{path}")])));
+            let keys = [key(&a, PICK), key(&a, KEEP)];
+            if from_dialog {
+                let repo = state.repos.get(a.to_str().unwrap()).unwrap();
+                let session = state.conflicts.start_session(&repo, None).await.unwrap();
+                dialog::accept_conflict_rows(
+                    &state,
+                    &session.session_id,
+                    &json!({"keys":keys, "yours":yours}),
+                )
+                .await
+                .unwrap();
+                let result = state
+                    .conflicts
+                    .session_snapshot(&session.session_id)
+                    .await
+                    .unwrap();
+                assert_eq!(result.rows.len(), 3);
+                for row in result.rows {
+                    assert_eq!(row.resolved, row.path != SIMILAR);
+                }
+                assert!(!result.can_finish);
+                assert_eq!(git(&a, &["ls-files", "--stage"]), index);
+            } else {
+                let method = if yours { "acceptYours" } else { "acceptTheirs" };
+                conflict_action(&state, method, &json!({"keys":keys}))
+                    .await
+                    .unwrap();
+                assert_eq!(git(&a, &["ls-files", "-u"]).lines().count(), 3);
+            }
+            for (path, expected) in selected {
+                assert_eq!(fs::read(a.join(path)).unwrap(), expected.as_bytes());
+                if !from_dialog {
+                    assert_eq!(git(&a, &["show", &format!(":{path}")]), expected);
+                }
+            }
+            assert_eq!(untouched(&a), sibling);
+            assert_eq!((operation(&a), operation(&b), snapshot(&b, true)), before);
+        }
+    }
+}
+
+#[tokio::test]
+async fn conflict_menu_rejects_mixed_root_or_stale_selection_before_any_accept() {
+    let mut cleanup = Cleanup::new();
+    let state = test_state();
+    let (a, b) = pair(&mut cleanup, &state, false).await;
+    let repo = state.repos.get(a.to_str().unwrap()).unwrap();
+    let session = state.conflicts.start_session(&repo, None).await.unwrap();
+    resolve(&a, KEEP);
+    let before = (
+        snapshot(&a, true),
+        snapshot(&b, true),
+        operation(&a),
+        operation(&b),
+    );
+    for invalid in [
+        key(&b, PICK),
+        key(&a, KEEP),
+        key(&a, PICK),
+        "invalid".to_string(),
+    ] {
+        let result = dialog::accept_conflict_rows(
+            &state,
+            &session.session_id,
+            &json!({"keys":[key(&a,PICK),invalid],"yours":true}),
+        )
+        .await;
+        assert_eq!(
+            (
+                snapshot(&a, true),
+                snapshot(&b, true),
+                operation(&a),
+                operation(&b)
+            ),
+            before
+        );
+        assert!(result.is_err());
+    }
+}
+
+#[tokio::test]
+async fn conflict_menu_binary_accept_uses_literal_paths_even_for_staging() {
+    let mut cleanup = Cleanup::new();
+    let state = test_state();
+    let a = conflicts(&mut cleanup, "selection-binary", false, true);
+    crate::handlers::app::open_repo(&state, a.to_str().unwrap())
+        .await
+        .unwrap();
+    let repo = state.repos.get(a.to_str().unwrap()).unwrap();
+    let session = state.conflicts.start_session(&repo, None).await.unwrap();
+    let before = (snapshot(&a, false), operation(&a));
+    dialog::accept_conflict_rows(
+        &state,
+        &session.session_id,
+        &json!({"keys":[key(&a,PICK)],"yours":false}),
+    )
+    .await
+    .unwrap();
+    assert_eq!((snapshot(&a, false), operation(&a)), before);
+    assert_eq!(
+        fs::read(a.join(PICK)).unwrap(),
+        format!("\0selection-binary incoming {PICK}\n").as_bytes()
+    );
+    assert_eq!(
+        git(&a, &["show", &format!(":{PICK}")]),
+        format!("\0selection-binary incoming {PICK}\n")
+    );
+    write(&a, KEEP, "\0external binary edits\n");
+    let before = snapshot(&a, true);
+    let result = dialog::accept_conflict_rows(
+        &state,
+        &session.session_id,
+        &json!({"keys":[key(&a,SIMILAR),key(&a,KEEP)],"yours":false}),
+    )
+    .await;
+    assert_eq!(snapshot(&a, true), before);
+    assert!(result.is_err());
+}
+
+#[tokio::test]
+async fn conflict_menu_checks_all_worktree_results_before_accepting_text() {
+    let mut cleanup = Cleanup::new();
+    let state = test_state();
+    let (a, b) = pair(&mut cleanup, &state, false).await;
+    let repo = state.repos.get(a.to_str().unwrap()).unwrap();
+    let session = state.conflicts.start_session(&repo, None).await.unwrap();
+    write(&a, KEEP, "manual work since dialog opened\n");
+    let before = (snapshot(&a, true), snapshot(&b, true), operation(&a));
+    let result = dialog::accept_conflict_rows(
+        &state,
+        &session.session_id,
+        &json!({"keys":[key(&a,PICK),key(&a,KEEP)],"yours":false}),
+    )
+    .await;
+    assert_eq!(
+        (snapshot(&a, true), snapshot(&b, true), operation(&a)),
+        before
+    );
+    assert!(result.is_err());
+}
+
+#[tokio::test]
+async fn conflict_menu_close_leaves_the_merge_and_other_dialog_untouched() {
+    let mut cleanup = Cleanup::new();
+    let state = test_state();
+    let (a, b) = pair(&mut cleanup, &state, false).await;
+    let repo = state.repos.get(a.to_str().unwrap()).unwrap();
+    let session = state.conflicts.start_session(&repo, None).await.unwrap();
+    let before = (
+        snapshot(&a, true),
+        snapshot(&b, true),
+        operation(&a),
+        operation(&b),
+    );
+    let (other, _parent_rx) = state.dialogs.open("commit.conflicts", None);
+    let (id, outcome) = state.dialogs.open("commit.conflicts", None);
+    assert_eq!(
+        dialog::call_core(&state, &id, "close", Value::Null)
+            .await
+            .unwrap(),
+        dialog::DialogCall::Resolved
+    );
+    assert!(outcome.await.unwrap().is_none());
+    assert!(state.dialogs.is_pending(&other));
+    assert!(!state.dialogs.is_pending(&id));
+    dialog::end_conflict_dialog(&state, &session.session_id);
+    assert!(state
+        .conflicts
+        .session_snapshot(&session.session_id)
+        .await
+        .is_err());
+    assert_eq!(
+        (
+            snapshot(&a, true),
+            snapshot(&b, true),
+            operation(&a),
+            operation(&b)
+        ),
+        before
+    );
+}
+
+#[tokio::test]
+async fn conflict_menu_rejects_an_open_merge_editor_even_from_another_session() {
+    let mut cleanup = Cleanup::new();
+    let state = test_state();
+    let (a, _) = pair(&mut cleanup, &state, false).await;
+    let repo = state.repos.get(a.to_str().unwrap()).unwrap();
+    let session = state.conflicts.start_session(&repo, None).await.unwrap();
+    let before = snapshot(&a, true);
+    state.merge_windows.lock().unwrap().insert(
+        "other",
+        "standalone",
+        a.to_str().unwrap(),
+        KEEP,
+        None,
+        true,
+    );
+    let result = dialog::accept_conflict_rows(
+        &state,
+        &session.session_id,
+        &json!({"keys":[key(&a,PICK),key(&a,KEEP)],"yours":false}),
+    )
+    .await;
+    assert!(result.is_err());
+    assert_eq!(snapshot(&a, true), before);
+}
+
+#[tokio::test]
+async fn conflict_menu_cannot_overwrite_a_recovered_manual_result() {
+    use rebased_types::{MergeFinish, MergeResult};
+    let mut cleanup = Cleanup::new();
+    let state = test_state();
+    let (a, _) = pair(&mut cleanup, &state, false).await;
+    let repo = state.repos.get(a.to_str().unwrap()).unwrap();
+    let id = state
+        .conflicts
+        .start_session(&repo, None)
+        .await
+        .unwrap()
+        .session_id;
+    let mut draft = state
+        .conflicts
+        .open_file_merge(&id, KEEP)
+        .await
+        .unwrap()
+        .progress
+        .unwrap();
+    draft.lines[0] = "manual change retained".into();
+    state
+        .conflicts
+        .save_file_progress(
+            &id,
+            KEEP,
+            MergeFinish {
+                result: MergeResult::Cancel,
+                lines: draft.lines,
+                states: draft.states,
+                content_modified: true,
+            },
+        )
+        .await
+        .unwrap();
+    state.conflicts.end_session(&id);
+    let fresh = state.conflicts.start_session(&repo, None).await.unwrap();
+    let before = snapshot(&a, true);
+    let result = dialog::accept_conflict_rows(
+        &state,
+        &fresh.session_id,
+        &json!({"keys":[key(&a,PICK),key(&a,KEEP)],"yours":false}),
+    )
+    .await;
+    assert!(result.is_err());
+    assert_eq!(snapshot(&a, true), before);
+    assert_eq!(
+        fs::read_to_string(a.join(KEEP)).unwrap(),
+        "manual change retained\n"
+    );
 }
 
 #[tokio::test]

@@ -8,6 +8,7 @@ import type { FunctionComponent } from 'preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Change } from '../../types/bindings';
 import { deferred, rpcTransport } from '../../test/rpcMock';
+import { closePopup } from '../../lib/menu';
 import { installDomShims } from '../../test/dom';
 import type { DialogProps } from '../registry';
 import { getDialog } from '../registry';
@@ -45,6 +46,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  closePopup();
   cleanup();
 });
 
@@ -429,6 +431,84 @@ describe('commit.conflicts', () => {
     expect(rpcTransport.paramsOf('dialogConflictsAccept')).toEqual({ keys: ['a'], yours: true });
     await act(async () => { fireEvent.click(accepts[1]); });
     expect(rpcTransport.paramsOf('dialogConflictsAccept')).toEqual({ keys: ['a'], yours: false });
+  });
+
+  const conflictRow = (path: string) => screen.getByText(path).closest('tr')!;
+  const openMenu = (item: Element) => {
+    fireEvent.mouseDown(item, { button: 2 });
+    fireEvent.contextMenu(item);
+  };
+
+  it.each([['Yours', true], ['Theirs', false]] as const)('accepts %s from the context menu for exactly two unresolved keys', async (side, yours) => {
+    const paths = ['chosen[1].txt', 'chosen1.txt', 'keep.txt'];
+    open('commit.conflicts', payload({ rows: paths.map(path => row('/repo\0' + path, path)) }));
+    fireEvent.mouseDown(conflictRow(paths[0]));
+    fireEvent.mouseDown(conflictRow(paths[2]), { metaKey: true });
+    openMenu(conflictRow(paths[0]));
+    const entry = screen.getByRole('menuitem', { name: 'Accept ‘' + side + '’' });
+    await act(async () => { fireEvent.click(entry); });
+    expect(rpcTransport.calls).toMatchObject([{ scope: 'd1', method: 'dialogConflictsAccept',
+      params: { keys: ['/repo\0chosen[1].txt', '/repo\0keep.txt'], yours } }]);
+    expect(screen.getByRole('dialog')).toBeTruthy();
+  });
+
+  it('does not offer either side on a mixed selection or hidden conflicts', () => {
+    open('commit.conflicts', payload());
+    const assertDisabled = () => {
+      for (const name of ['Accept ‘Yours’', 'Accept ‘Theirs’']) {
+        expect(screen.getByRole('menuitem', { name }).getAttribute('aria-disabled')).toBe('true');
+      }
+      closePopup();
+    };
+    fireEvent.mouseDown(conflictRow('src/other.ts'), { metaKey: true });
+    openMenu(conflictRow('src/app.ts'));
+    assertDisabled();
+    fireEvent.mouseDown(conflictRow('src/app.ts'));
+    fireEvent.click(screen.getByText('Unresolved'));
+    expect(screen.queryByText('src/app.ts')).toBeNull();
+    openMenu(screen.getByText('Unresolved'));
+    assertDisabled();
+    expect(rpcTransport.calls).toHaveLength(0);
+  });
+
+  it('guards an in-flight context accept and shows the refusal without closing', async () => {
+    const pending = deferred<void>();
+    rpcTransport.reply('dialogConflictsAccept', () => pending.promise);
+    open('commit.conflicts', payload());
+    openMenu(conflictRow('src/app.ts'));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Accept ‘Yours’' }));
+    const close = within(document.querySelector<HTMLElement>('.dialog-title')!).getByRole('button', { name: 'Close' });
+    close.click();
+    expect(rpcTransport.callsOf('dialogClose')).toHaveLength(0);
+    expect(button('Resolve Manually').disabled).toBe(true);
+    await act(async () => { pending.reject(new Error('The selected conflict changed.')); });
+    expect(await screen.findByText('The selected conflict changed.')).toBeTruthy();
+    expect(button('Resolve Manually').disabled).toBe(false);
+    expect(rpcTransport.callsOf('dialogConflictsAccept')).toHaveLength(1);
+  });
+
+  it.each(['title', 'Escape'])('dismisses only Conflicts via %s without accepting or finishing', async entry => {
+    const parent = open('commit.conflicts', payload());
+    const frame = screen.getByRole('dialog');
+    if (entry === 'title') {
+      fireEvent.click(within(frame.querySelector<HTMLElement>('.dialog-title')!).getByRole('button', { name: 'Close' }));
+    } else {
+      const container = frame.querySelector<HTMLElement>('.conflicts-box')!;
+      const outer = vi.fn();
+      frame.addEventListener('keydown', outer);
+      openMenu(conflictRow('src/app.ts'));
+      expect(screen.getByRole('menu')).toBeTruthy();
+      fireEvent.keyDown(container, { key: 'Escape' });
+      expect(screen.queryByRole('menu')).toBeNull();
+      expect(rpcTransport.calls).toHaveLength(0);
+      container.focus();
+      expect(document.activeElement).toBe(container);
+      fireEvent.keyDown(container, { key: 'Escape' });
+      expect(outer).not.toHaveBeenCalled();
+    }
+    expect(rpcTransport.calls).toMatchObject([{ method: 'dialogClose', args: ['d1', null] }]);
+    expect(parent.submit).not.toHaveBeenCalled();
+    expect(parent.cancel).not.toHaveBeenCalled();
   });
 
   it('resolves the selected files manually and closes the dialog', async () => {

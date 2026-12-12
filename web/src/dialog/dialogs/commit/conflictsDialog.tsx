@@ -121,12 +121,14 @@ registerDialog<Payload>('commit.conflicts', ({ props, cancel, dialogId }) => {
     return out;
   }, [data, groupByDir, collapsed]);
 
-  const sel = data.rows.filter(r => selected.has(r.key));
+  // Hidden selections survive re-expansion but cannot authorize an action.
+  const sel = data.rows.filter(r => selected.has(r.key) && !collapsed.has(r.resolved ? 'g:resolved' : 'g:unresolved'));
+  const completeSelection = sel.length > 0 && sel.length === selected.size;
   const disabled = data.busy || opening;
   const resolvedSelected = sel.some(r => r.resolved);
   const allSelectedResolved = sel.length > 0 && sel.every(r => r.resolved);
-  const canResolveManually = sel.length > 0 && sel.every(canOpenManually);
-  const onlyRevertable = sel.length > 0 && sel.every(r => (r.badge?.resolved ?? 0) > 0);
+  const canResolveManually = completeSelection && sel.every(canOpenManually);
+  const onlyRevertable = completeSelection && sel.every(r => (r.badge?.resolved ?? 0) > 0);
   const yoursLabel = sideLabel(data.yours, t('Yours'));
   const theirsLabel = sideLabel(data.theirs, t('Theirs'));
 
@@ -148,9 +150,9 @@ registerDialog<Payload>('commit.conflicts', ({ props, cancel, dialogId }) => {
     if (!rows.length || !rows.every(canOpenManually)) return;
     return runProtected(() => commands.dialogConflictsOpen(dialogId, { keys: rows.map(row => row.key) }));
   };
-  const accept = (keys: string[], yours: boolean) => !disabled && void commands.dialogConflictsAccept(dialogId, { keys, yours });
+  const accept = (keys: string[], yours: boolean) => void runProtected(() => commands.dialogConflictsAccept(dialogId, { keys, yours }));
   const close = () => {
-    if (!disabled) void commands.dialogClose(dialogId, null);
+    if (!disabled && !actionPending.current) void commands.dialogClose(dialogId, null);
   };
   const finish = () => {
     if (data.canFinish) void runProtected(() => commands.dialogConflictsAcceptAndFinish(dialogId));
@@ -174,8 +176,8 @@ registerDialog<Payload>('commit.conflicts', ({ props, cancel, dialogId }) => {
     e.preventDefault();
     showMenu(
       [
-        { label: t('Accept ‘{0}’', yoursLabel), disabled: disabled || resolvedSelected || !sel.length, action: () => accept([...selected], true) },
-        { label: t('Accept ‘{0}’', theirsLabel), disabled: disabled || resolvedSelected || !sel.length, action: () => accept([...selected], false) },
+        { label: t('Accept ‘{0}’', yoursLabel), disabled: disabled || resolvedSelected || !completeSelection, action: () => accept([...selected], true) },
+        { label: t('Accept ‘{0}’', theirsLabel), disabled: disabled || resolvedSelected || !completeSelection, action: () => accept([...selected], false) },
         { separator: true },
         { label: t('Revert Conflict Resolution'), icon: 'vcs/revert', disabled: disabled || !onlyRevertable, action: () => void commands.dialogConflictsRevert(dialogId, { keys: [...selected] }) },
       ],
