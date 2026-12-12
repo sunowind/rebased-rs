@@ -43,7 +43,11 @@ const details = (hash: string): DetailsResult => {
   const i = hash === fileKey(3) ? 3 : hash === fileKey(2) ? 2 : 1;
   const root = i === 3 ? B : A;
   return {
-    details: [], left: fileKey(i - 1), right: hash,
+    details: [{
+      hash, parents: [fileKey(i - 1)], subject: `Detail subject ${i}`, body: `Detail subject ${i}\n\nDetail body ${i}`,
+      authorName: `Detail author ${i}`, authorEmail: `author-${i}@example.invalid`, authorDate: 1_600_000_000 + i,
+      committerName: `Detail author ${i}`, committerEmail: `author-${i}@example.invalid`, commitDate: 1_600_000_000 + i, refs: [], root,
+    }], left: fileKey(i - 1), right: hash,
     changes: [
       { root, path: 'first.txt', status: 'M' },
       { root, path, status: 'M' },
@@ -61,6 +65,7 @@ function mockServer(delayedThird?: Promise<DetailsResult>) {
       const hash = (params as { hashes: string[] }).hashes[0];
       return hash === fileKey(3) && delayedThird ? delayedThird : details(hash);
     }
+    if (method === 'containingBranches') return [];
     if (method === 'fileDiff') {
       const { path, right, root } = params as { path: string; right: string; root: string };
       return {
@@ -108,6 +113,17 @@ it('moves the one live preview between Bottom and Right without changing selecte
   const fileRow = () => within(document.querySelector<HTMLElement>('.log-right')!).getByText('chosen.txt').closest('[role="treeitem"]')!;
   await waitFor(() => expect(fileRow()).toBeTruthy());
   fireEvent.mouseDown(fileRow());
+  const sidebar = within(document.querySelector<HTMLElement>('.log-right')!);
+  fireEvent.click(sidebar.getByRole('button', { name: 'View Options' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Configure Layout' }));
+  await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'Show Details' })); });
+  const commitDetails = () => within(document.querySelector<HTMLElement>('.details')!);
+  const assertDetails = (i: number) => {
+    expect(commitDetails().getByText(`Detail subject ${i}`)).toBeTruthy();
+    expect(commitDetails().getByText(`Detail body ${i}`)).toBeTruthy();
+    expect(commitDetails().getByText(`<author-${i}@example.invalid>`)).toBeTruthy();
+    expect(commitDetails().getByText(fileKey(i).slice(0, 8)).getAttribute('data-tip')).toBe('Copy Revision Number');
+  };
   const expectedRequest = { root: A, path, left: fileKey(1), right: fileKey(2), context: 3 };
   const assertPreview = (vertical: boolean) => {
     const viewer = document.querySelector<HTMLElement>('.diff-viewer')!;
@@ -123,6 +139,7 @@ it('moves the one live preview between Bottom and Right without changing selecte
     expect(!!split.children[0].querySelector('.log-right')).toBe(!vertical);
     expect(split.lastElementChild).toBe(pane);
     expect(last('fileDiff')).toMatchObject(expectedRequest);
+    assertDetails(2);
   };
   await waitFor(() => assertPreview(true));
   const grid = screen.getByRole('grid');
@@ -142,13 +159,25 @@ it('moves the one live preview between Bottom and Right without changing selecte
   const oldRequests = calls('fileDiff').length;
   fireEvent.mouseDown(screen.getByText('fixture commit 3'));
   await waitFor(() => expect(last('details')).toMatchObject({ hashes: [fileKey(3)] }));
+  const assertPendingDetails = () => {
+    expect(commitDetails().queryByText('Detail subject 2')).toBeNull();
+    expect(commitDetails().queryByText('Detail body 2')).toBeNull();
+    expect(commitDetails().queryByText('<author-2@example.invalid>')).toBeNull();
+    expect(document.querySelector('.details [data-tip="Copy Revision Number"]')).toBeNull();
+  };
+  assertPendingDetails();
   await layout('Right');
+  assertPendingDetails();
   expect(document.querySelector('.diff-viewer')).toBeNull();
   const panel = within(document.querySelector<HTMLElement>('.log-right')!);
   expect((panel.getByRole('button', { name: 'Show Diff' }) as HTMLButtonElement).disabled).toBe(true);
   expect(calls('fileDiff')).toHaveLength(oldRequests);
   await act(async () => { pending.resolve(details(fileKey(3))); });
   await waitFor(() => expect(last('fileDiff')).toMatchObject({ root: B, path: 'first.txt', left: fileKey(2), right: fileKey(3) }));
+  assertDetails(3);
+  const logActions = rpcTransport.callsOf('logAction').length;
+  fireEvent.click(commitDetails().getByText(fileKey(3).slice(0, 8)));
+  expect(rpcTransport.callsOf('logAction').slice(logActions)).toMatchObject([{ params: { command: 'copy', args: { text: fileKey(3) } } }]);
   expect(fileRow().getAttribute('aria-selected')).toBe('false');
   expect(screen.getByRole('grid').scrollTop).toBe(0);
 });

@@ -217,7 +217,7 @@ function ChangesTree({ onOpenFile }: { onOpenFile?: OpenFile }) {
 /** Commit details (CommitDetailsPanel): message, hash/author/date, references, containing branches. */
 function Details() {
   const s = useLogStoreSlice(['details', 'selection']);
-  const d = s.details;
+  const d = s.detailsMatchSelection ? s.details : null;
   if (!d || !d.details.length) return <div class="details" />;
   const shown = d.details;
   return (
