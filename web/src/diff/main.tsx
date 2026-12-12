@@ -13,7 +13,7 @@
 // `false` in the production build, which drops the sandbox (and its fixtures) from web/dist.
 import { useCallback, useEffect, useState } from 'preact/hooks';
 import { render } from 'preact';
-import { getCurrentWindow } from '@tauri-apps/api/window';
+import { useDiffWindowClose } from './windowClose';
 import '../lib/base.css';
 import './diff.css';
 import type { BlameLine } from '../types/bindings';
@@ -66,23 +66,31 @@ function readParams(): { params?: WindowParams; missing: string[] } {
   const after = q.get('after') ?? (mock ? mock.after : undefined);
   const revision = q.get('revision') ?? (mock ? mock.revision : undefined);
   const oldPath = q.get('oldPath') ?? undefined;
-  if (mode === 'diff' && missing.length === 0 && (!before || !after)) {
+  if (mode === 'diff' && missing.length === 0 && (before === undefined || after === undefined)) {
     // A diff needs both sides; degrade to a hint instead of a broken viewer.
-    if (!before) missing.push('before');
-    if (!after) missing.push('after');
+    if (before === undefined) missing.push('before');
+    if (after === undefined) missing.push('after');
   }
   if (missing.length) return { missing };
   return { params: { mode, repoRoot: repoRoot!, path: path!, oldPath, before, after, revision }, missing: [] };
 }
 
 /** Diff window: `diff.getDiff` with the context the viewer asks for (3 collapsed / huge expanded). */
-function DiffWindow({ repoRoot, path, oldPath, before, after }: { repoRoot: string; path: string; oldPath?: string; before: string; after: string }) {
+function DiffWindow({ repoRoot, path, oldPath, before, after, onDirtyChange, onRegisterSave, onError }: {
+  repoRoot: string; path: string; oldPath?: string; before: string; after: string;
+  onDirtyChange: (dirty: boolean) => void;
+  onRegisterSave: (save: (() => Promise<boolean>) | null) => void;
+  onError: (error: unknown) => void;
+}) {
   const fetchDiff = useCallback(
     (context: number) => commands.diffGetDiff({ repoRoot, path, before, after, context }),
     [repoRoot, path, before, after],
   );
-  // `after` empty = working-tree diff (editable); otherwise a read-only commit snapshot.
-  return <DiffViewer path={path} oldPath={oldPath} fetchDiff={fetchDiff} repoRoot={repoRoot} rev={after || undefined} editable={!after} />;
+  // Mirror the host's working-tree sentinels; historical previews keep their own revision.
+  const editable = ['', 'LOCAL', 'local', 'WORKTREE', 'worktree'].includes(after.trim());
+  return <DiffViewer path={path} oldPath={oldPath} fetchDiff={fetchDiff} repoRoot={repoRoot}
+    rev={editable ? undefined : after} editable={editable}
+    onDirtyChange={onDirtyChange} onRegisterSave={onRegisterSave} onError={onError} />;
 }
 
 /** Blame window: `blame.blameFile` for the annotation, `blame.fileContent` for the code lines. */
@@ -112,6 +120,7 @@ function BlameWindow({ repoRoot, path, revision }: { repoRoot: string; path: str
 
 function App() {
   const { params, missing } = readParams();
+  const { onDirtyChange, onRegisterSave, onError, notice, confirmation } = useDiffWindowClose(inTauriShell, params?.path);
 
   // Theme: start from the persisted system appearance, then follow the host's theme state
   // (boot snapshot + live `theme` events; the rpc dispatcher applies them to <body>).
@@ -130,17 +139,12 @@ function App() {
   // Window-level keys of the standalone window (the embedded previews keep their own shortcuts).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || document.querySelector('.diff-close-confirm[open]')) return;
       if (e.key === 'F7' && !e.altKey && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
         window.dispatchEvent(new CustomEvent<HunkNav>(HUNK_NAV_EVENT, { detail: e.shiftKey ? 'previous' : 'next' }));
         return;
       }
-      if (e.key !== 'Escape') return;
-      // An open popup (toolbar menu, completion) consumes Escape itself.
-      if (document.querySelector('.popup')) return;
-      if (!inTauriShell) return;
-      e.preventDefault();
-      void getCurrentWindow().close().catch(() => undefined);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -151,10 +155,13 @@ function App() {
 
   return (
     <div class="diff-window">
+      {notice}
+      {confirmation}
       {params.mode === 'blame' ? (
         <BlameWindow repoRoot={params.repoRoot} path={params.path} revision={params.revision} />
       ) : (
-        <DiffWindow repoRoot={params.repoRoot} path={params.path} oldPath={params.oldPath} before={params.before!} after={params.after!} />
+        <DiffWindow repoRoot={params.repoRoot} path={params.path} oldPath={params.oldPath} before={params.before!} after={params.after!}
+          onDirtyChange={onDirtyChange} onRegisterSave={onRegisterSave} onError={onError} />
       )}
     </div>
   );
