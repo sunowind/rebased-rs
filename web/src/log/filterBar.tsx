@@ -510,7 +510,7 @@ export function FilterBar({ onGoTo }: { onGoTo: () => void }) {
         <>
           <ActionButton icon="general/refresh" tip={t('Refresh')} onClick={() => s.refresh()} />
           <ActionButton icon="vcs/diff" tip={t('Show Diff')} shortcut="Ctrl+D" disabled={!s.selection.size} onClick={() => runCommitAction(s, 'historyDiff')} />
-          <ActionButton icon="vcs/changes" tip={t('Show All Affected Files')} disabled={s.selection.size !== 1} onClick={() => runCommitAction(s, 'showDiff')} />
+          <ActionButton icon="vcs/changes" tip={t('Show All Affected Files')} disabled={s.selection.size !== 1} onClick={() => { if (s.selection.size === 1) void s.showAllAffectedFiles([...s.selection][0]); }} />
           <ActionButton icon="general/show" tip={t('View Options')} menu={() => viewOptionsMenu(s)} />
           <ActionButton icon="toolwindows/vcs" tip={t('Show in VCS Log')} disabled={s.selection.size !== 1} onClick={() => runCommitAction(s, 'showInLog')} />
         </>

@@ -24,6 +24,7 @@ import type {
   Value,
 } from '../types/bindings';
 import { commands, events, fire, listenEvent, persist as persistValue, persisted as persistedValue } from '../lib/rpc';
+import { t } from '../lib/l10n';
 
 const CHUNK = 200;
 /** Chunk RPCs in flight at once; Cmd+A / large Shift+Click must not flood the bridge. */
@@ -576,6 +577,25 @@ export class LogStore {
 
   openUrl(url: string) {
     this.sendAction('openUrl', { url });
+  }
+
+  /** A history popup can outlive the selection. Query its captured revision on
+   * this tab instead of reusing the debounced (possibly stale) details pane. */
+  async showAllAffectedFiles(hash: string) {
+    if (this.init.mode !== 'history' || this.init.multi || !hash) return;
+    const root = this.root;
+    const path = this.init.filters.paths[0];
+    try {
+      const d = await this.tabCall<DetailsResult>('details', { hashes: [hash], toParents: false });
+      const commit = d.details[0];
+      if (d.details.length !== 1 || commit.hash !== hash || commit.root !== root || d.right !== hash ||
+          d.changes.some(c => c.root !== root)) return;
+      const target = d.changes.find(c => c.path === path || c.oldPath === path) ?? d.changes[0];
+      if (!target) throw new Error(t('No changes'));
+      this.openDiff(target, d.left, d.right, d.changes);
+    } catch (error) {
+      this.cb.onError?.(error);
+    }
   }
 
   /** Opens this file's diff in the shell tab strip when available, otherwise a standalone window. */

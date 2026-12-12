@@ -476,11 +476,24 @@ impl LogTab {
         let repo = &inner.repos[inner.repo_of(&ordered[0])];
         let capped: Vec<String> = ordered.iter().take(50).cloned().collect();
         let details = load_details(self.exec(), repo.root(), &capped).await?;
+        // Path-limited history rewrites graph parents, skipping commits that
+        // did not touch the path. A single revision's files must instead be
+        // compared against its actual parent from the unfiltered git show.
+        let parents_of = |hash: &str| {
+            if inner.state.mode == LogMode::History && ordered.len() == 1 {
+                details
+                    .iter()
+                    .find(|d| d.hash == hash)
+                    .map(|d| d.parents.clone())
+            } else {
+                inner.parents_of(hash)
+            }
+        };
         let (changes, left, right) =
-            load_changes(self.exec(), repo.root(), &ordered, |h| inner.parents_of(h)).await?;
+            load_changes(self.exec(), repo.root(), &ordered, parents_of).await?;
         let mut to_parents_result = None;
         if to_parents && ordered.len() == 1 {
-            if let Some(parents) = inner.parents_of(&ordered[0]) {
+            if let Some(parents) = parents_of(&ordered[0]) {
                 if parents.len() > 1 {
                     to_parents_result = Some(
                         load_changes_to_parents(self.exec(), repo.root(), &ordered[0], &parents)
@@ -1510,6 +1523,66 @@ mod tests {
         assert_eq!(r["total"], 4);
         assert_eq!(r["done"], true);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn file_history_affected_files_are_relative_to_the_real_parent() {
+        // The fixture has c.txt and d.txt commits invisible in a.txt history.
+        let (service, dir) = service_with("history-affected").await;
+        let parent = git(&dir, &["rev-parse", "HEAD"]).trim().to_owned();
+        fs::write(dir.join("a.txt"), "selected\n").unwrap();
+        fs::write(dir.join("0-sibling.txt"), "neighbor\n").unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-qm", "two paths"]);
+        let selected = git(&dir, &["rev-parse", "HEAD"]).trim().to_owned();
+        fs::write(dir.join("a.txt"), "later\n").unwrap();
+        git(&dir, &["commit", "-qam", "later"]);
+        fs::write(dir.join("a.txt"), "staged\n").unwrap();
+        git(&dir, &["add", "a.txt"]);
+        fs::write(dir.join("a.txt"), "working\n").unwrap();
+        let head = git(&dir, &["rev-parse", "HEAD"]);
+        let index = git(&dir, &["ls-files", "--stage"]);
+        let mut filters = initial_filters();
+        filters.paths = vec!["a.txt".to_owned()];
+        let tab = service
+            .open_tab(OpenTabRequest {
+                mode: LogMode::History,
+                repo_roots: vec![dir.to_string_lossy().into_owned()],
+                multi: false,
+                filters,
+                options: default_options(),
+                compare: None,
+                select: None,
+            })
+            .await
+            .unwrap();
+        let rows = service
+            .dispatch(&tab.tab_id, "rows", json!({"start":0,"count":50}))
+            .await
+            .unwrap();
+        assert_eq!(rows["rows"][1]["h"], selected);
+        let result = service
+            .dispatch(
+                &tab.tab_id,
+                "details",
+                json!({"hashes":[selected], "toParents":false}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result["left"], parent);
+        assert_eq!(result["right"], selected);
+        let changes = result["changes"].as_array().unwrap();
+        let paths: Vec<_> = changes
+            .iter()
+            .map(|c| c["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(paths, ["0-sibling.txt", "a.txt"]);
+        assert!(changes.iter().all(|c| c["root"] == tab.root));
+        assert_eq!(git(&dir, &["rev-parse", "HEAD"]), head);
+        assert_eq!(git(&dir, &["ls-files", "--stage"]), index);
+        assert_eq!(fs::read(dir.join("a.txt")).unwrap(), b"working\n");
+        assert_eq!(fs::read(dir.join("0-sibling.txt")).unwrap(), b"neighbor\n");
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

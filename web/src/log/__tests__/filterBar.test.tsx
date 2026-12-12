@@ -394,6 +394,75 @@ describe('empty log: Reset filters', () => {
 });
 
 describe('FilterBar: history mode', () => {
+  it.each(['toolbar', 'context menu'])('opens all affected files for the captured revision via %s', async entry => {
+    const onOpenDiff = vi.fn();
+    const s = create({ mode: 'history', filters: filters({ paths: ['a.txt'] }), settings: { ...settings, showOnlyAffectedChanges: true } }, { onOpenDiff });
+    const files = [
+      { root: '/repo', path: '0-sibling.txt', status: 'A' },
+      { root: '/repo', path: 'a.txt', status: 'M' },
+    ];
+    reply('rows', {
+      start: 0, total: 2, done: true, gen: 1,
+      rows: ['later', 'two paths'].map((subject, i) => ({
+        h: hash(i), p: [hash(i + 1)], s: subject, b: true, refs: [],
+        an: 'Jane', ae: 'jane@example.com', cn: 'Jane', at: 1700000000, ct: 1700000000,
+        g: { lane: 0, color: 0, edges: [], width: 1 },
+      })),
+    } satisfies RowsResult);
+    reply('context', { refs: [], inHead: true, pushed: false, hasMerges: false, isHead: false, operation: 'none' });
+    reply('details', ({ hashes }: { hashes: string[] }) => ({
+      details: [{ hash: hashes[0], parents: [hash(2)], root: '/repo' }],
+      changes: files, left: hash(2), right: hashes[0],
+    }));
+    await s.start();
+    render(
+      <LogStoreContext.Provider value={s}>
+        <FilterBar onGoTo={vi.fn()} />
+        <LogTable />
+      </LogStoreContext.Provider>,
+    );
+    const button = screen.getByRole('button', { name: 'Show All Affected Files' }) as HTMLButtonElement;
+    const selected = screen.getByText('two paths');
+    fireEvent.mouseDown(screen.getByText('later'), { ctrlKey: true });
+    expect(button.disabled).toBe(true); // Empty.
+    fireEvent.mouseDown(screen.getByText('later'));
+    fireEvent.mouseDown(selected, { ctrlKey: true });
+    expect(button.disabled).toBe(true); // Multiple.
+    if (entry === 'context menu') {
+      fireEvent.contextMenu(selected);
+      const disabled = await screen.findByRole('menuitem', { name: 'Show All Affected Files' });
+      expect(disabled.getAttribute('aria-disabled')).toBe('true');
+      closePopup();
+    }
+    fireEvent.mouseDown(selected);
+    expect(button.disabled).toBe(false);
+    if (entry === 'toolbar') {
+      fireEvent.click(button);
+    } else {
+      fireEvent.contextMenu(selected);
+      const item = await screen.findByRole('menuitem', { name: 'Show All Affected Files' });
+      await act(async () => { await s.selectIndex(0); }); // Selection changed while the menu was open.
+      fireEvent.click(item);
+    }
+    await waitFor(() => expect(onOpenDiff).toHaveBeenCalledExactlyOnceWith(files[1], hash(2), hash(1), files));
+    expect(callsOf('details').some(c => c.scope === 't1' && (c.params.params as { hashes: string[] }).hashes[0] === hash(1))).toBe(true);
+    expect(callsOf('action')).toHaveLength(0);
+    expect(s.settings.showOnlyAffectedChanges).toBe(true);
+  });
+
+  it('does not mix affected files from another repository into the history tab', async () => {
+    const onOpenDiff = vi.fn();
+    const s = create({ mode: 'history', filters: filters({ paths: ['a.txt'] }) }, { onOpenDiff });
+    reply('details', {
+      details: [{ hash: hash(1), parents: [hash(2)], root: '/repo' }],
+      changes: [{ root: '/repo', path: 'a.txt', status: 'M' }, { root: '/other', path: 'b.txt', status: 'A' }],
+      left: hash(2), right: hash(1),
+    });
+    await s.showAllAffectedFiles(hash(1));
+    expect(onOpenDiff).not.toHaveBeenCalled();
+    expect(callsOf('openDiff')).toHaveLength(0);
+  });
+
   it('hides the commit filters and shows the history actions', () => {
     const s = create({ mode: 'history' });
     renderBar(s);
