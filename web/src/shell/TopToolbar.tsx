@@ -59,6 +59,7 @@ export function TopToolbar(props: TopToolbarProps) {
             data-tip={repo.root}
             onClick={() => props.onSelectRepo(repo.root)}
             onKeyDown={e => {
+              if (e.target !== e.currentTarget) return;
               if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();
                 props.onSelectRepo(repo.root);
