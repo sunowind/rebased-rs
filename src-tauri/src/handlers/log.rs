@@ -19,7 +19,7 @@ use rebased_core::log::model::default_options;
 use rebased_core::log::service::{LogTabEvent, OpenTabRequest};
 use rebased_core::ops::engine::{self, OperationOutcome, RunOptions, SmartPolicy, StashSaver};
 use rebased_core::ops::history;
-use rebased_core::ops::rebase_editor::RebaseEntry;
+use rebased_core::ops::rebase_editor::{RebaseEntry, RebasePin, RebaseWorktreePin};
 use rebased_core::repo::relative_to_root;
 use rebased_types::ops::RebaseTodoItem;
 use rebased_types::{Change, LogCompare, LogFilters, LogMode, LogOptions};
@@ -422,6 +422,19 @@ async fn commit_action(
             return Ok(Value::Null);
         }
     }
+    if id == "interactiveRebase" {
+        let plan = plan_interactive_rebase_from_log(state, args).await?;
+        return show_interactive_rebase_dialog(
+            app,
+            state,
+            &plan.root,
+            plan.base.as_deref(),
+            &plan.commits,
+            Some(&plan.pin),
+        )
+        .await
+        .map(|()| Value::Null);
+    }
     let root = args_root(state, args)?;
     let root = require_open_repo(state, &root)?;
     let hashes = str_list_field(args, "hashes");
@@ -685,11 +698,6 @@ async fn commit_action(
             .await?;
             dialog::open_conflicts_if_any(app, state, &root).await?;
             Ok(outcome_json(&outcome))
-        }
-        "interactiveRebase" => {
-            let base = str_field(args, "arg");
-            open_interactive_rebase_dialog(app, state, &root, base.as_deref()).await?;
-            Ok(Value::Null)
         }
         "newBranch" => {
             let from = hashes.first().cloned();
@@ -2350,6 +2358,201 @@ async fn show_in_log(state: &AppState, root: &str, hash: &str) -> Result<Value, 
 
 // ---------------------------------------------------------------- interactive rebase
 
+struct LogRebasePlan {
+    root: String,
+    base: Option<String>,
+    commits: Vec<history::RebaseCommit>,
+    pin: RebasePin,
+}
+
+async fn capture_log_rebase_worktree(
+    state: &AppState,
+    root: &str,
+) -> Result<RebaseWorktreePin, RpcError> {
+    let repo = Path::new(root);
+    let output = state
+        .executor
+        .run(
+            Some(repo),
+            &["rev-parse", "--show-toplevel", "--absolute-git-dir"],
+        )
+        .await?;
+    let raw = String::from_utf8(output.stdout)
+        .map_err(|_| invalid("Could not identify the rebase worktree path"))?;
+    let paths: Vec<_> = raw.lines().collect();
+    let [top, git_dir] = paths.as_slice() else {
+        return Err(invalid("Could not identify the rebase worktree path"));
+    };
+    let same_root = std::fs::canonicalize(top)
+        .ok()
+        .zip(std::fs::canonicalize(repo).ok())
+        .is_some_and(|(actual, requested)| actual == requested);
+    if !same_root {
+        return Err(invalid(
+            "The Log repository no longer points to the same Git worktree",
+        ));
+    }
+    Ok(RebaseWorktreePin::capture(repo, Path::new(git_dir))?)
+}
+
+async fn verify_log_rebase_head(
+    state: &AppState,
+    root: &str,
+    pin: &RebasePin,
+) -> Result<(), RpcError> {
+    require_open_repo(state, root)?;
+    if capture_log_rebase_worktree(state, root).await? != pin.worktree {
+        return Err(invalid(
+            "The Git worktree changed. Reopen the Log menu to review the rebase.",
+        ));
+    }
+    let repo = Path::new(root);
+    let exec = &state.executor;
+    if engine::detect_operation(exec, repo).await != rebased_types::OngoingOperation::None {
+        return Err(invalid("Finish the current Git operation before rebasing"));
+    }
+    let branch = exec
+        .run_with(
+            Some(repo),
+            &["symbolic-ref", "--quiet", "HEAD"],
+            rebased_core::exec::ExecOptions {
+                quiet: true,
+                allow_failure: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+    if branch.exit_code != 0
+        || branch.stdout_utf8().trim_end() != pin.branch
+        || engine::rev_parse(exec, repo, "HEAD").await.as_deref() != Some(pin.head.as_str())
+    {
+        return Err(invalid(
+            "The checked-out branch or its tip changed. Reopen the Log menu to review the rebase.",
+        ));
+    }
+    Ok(())
+}
+
+async fn plan_interactive_rebase_from_log(
+    state: &AppState,
+    args: &Value,
+) -> Result<LogRebasePlan, RpcError> {
+    let root =
+        str_field(args, "root").ok_or_else(|| invalid("Select a repository for the rebase"))?;
+    let root = require_open_repo(state, &root)?;
+    let Some([selected]) = args
+        .get("hashes")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+    else {
+        return Err(invalid("Select exactly one commit to rebase from"));
+    };
+    let valid_hash =
+        |hash: &str| matches!(hash.len(), 40 | 64) && hash.bytes().all(|b| b.is_ascii_hexdigit());
+    let selected = selected
+        .as_str()
+        .filter(|value| valid_hash(value))
+        .ok_or_else(|| invalid("Select a full commit hash to rebase from"))?;
+    let head = str_field(args, "expectedHead")
+        .filter(|value| valid_hash(value))
+        .ok_or_else(|| invalid("Reopen the Log menu to capture the current branch tip"))?;
+    let branch = str_field(args, "expectedBranch")
+        .ok_or_else(|| invalid("Select an attached branch to rebase"))?;
+    let mut pin = RebasePin {
+        worktree: capture_log_rebase_worktree(state, &root).await?,
+        branch: format!("refs/heads/{branch}"),
+        head,
+        base: None,
+    };
+    verify_log_rebase_head(state, &root, &pin).await?;
+    let repo = Path::new(&root);
+    let exec = &state.executor;
+    if engine::rev_parse(exec, repo, selected).await.as_deref() != Some(selected)
+        || !engine::is_ancestor(exec, repo, selected, &pin.head).await
+    {
+        return Err(invalid("The selected commit is not on the captured branch"));
+    }
+    // The selected commit is the oldest todo item, not the exclusive upstream.
+    // Only a true root may use --root; a shallow boundary must not silently widen.
+    let raw = exec
+        .run(Some(repo), &["cat-file", "commit", selected])
+        .await?
+        .stdout_utf8();
+    let mut parents = raw
+        .lines()
+        .take_while(|line| !line.is_empty())
+        .filter_map(|line| line.strip_prefix("parent "));
+    let base = parents.next().map(str::to_owned);
+    if parents.next().is_some() {
+        return Err(invalid("Rebasing from a merge commit is not supported"));
+    }
+    if let Some(parent) = &base {
+        if engine::rev_parse(exec, repo, &format!("{selected}^"))
+            .await
+            .as_ref()
+            != Some(parent)
+        {
+            return Err(invalid(
+                "The selected commit's parent is unavailable; deepen the repository first",
+            ));
+        }
+    }
+    pin.base = base.clone();
+    let commits = history::load_rebase_commits(exec, repo, base.as_deref()).await?;
+    let mut previous = base.as_deref();
+    for commit in &commits {
+        if commit
+            .parents
+            .iter()
+            .map(String::as_str)
+            .ne(previous.into_iter())
+        {
+            return Err(invalid(
+                "Interactive Rebase from Here requires a linear range",
+            ));
+        }
+        previous = Some(&commit.hash);
+    }
+    if commits.first().map(|item| item.hash.as_str()) != Some(selected)
+        || commits.last().map(|item| item.hash.as_str()) != Some(pin.head.as_str())
+    {
+        return Err(invalid(
+            "The selected rebase range changed. Reopen the Log menu.",
+        ));
+    }
+    verify_log_rebase_head(state, &root, &pin).await?;
+    Ok(LogRebasePlan {
+        root,
+        base,
+        commits,
+        pin,
+    })
+}
+
+fn validate_log_rebase_items(items: &[RebaseTodoItem], known: &[String]) -> Result<(), RpcError> {
+    use rebased_types::ops::RebaseTodoAction::*;
+    let mut remaining: std::collections::HashSet<_> = known.iter().map(String::as_str).collect();
+    for item in items {
+        // The dialog shows these commits, not free-form commands.
+        if matches!(item.action, Exec | Break)
+            || !item
+                .hash
+                .as_deref()
+                .is_some_and(|hash| remaining.remove(hash))
+        {
+            return Err(invalid(
+                "The rebase todo does not match the commits shown in the dialog",
+            ));
+        }
+    }
+    if !remaining.is_empty() || items.iter().all(|item| item.action == Drop) {
+        return Err(invalid(
+            "Keep the reviewed commit list; use Drop for individual commits",
+        ));
+    }
+    Ok(())
+}
+
 /// Interactive Rebase dialog: loads the commits of `base..HEAD`, opens the
 /// `ops.interactiveRebase` dialog and runs the rebase with the submitted
 /// todo entries.
@@ -2360,6 +2563,17 @@ pub async fn open_interactive_rebase_dialog(
     base: Option<&str>,
 ) -> Result<(), RpcError> {
     let commits = history::load_rebase_commits(&state.executor, Path::new(root), base).await?;
+    show_interactive_rebase_dialog(app, state, root, base, &commits, None).await
+}
+
+async fn show_interactive_rebase_dialog(
+    app: &AppHandle,
+    state: &AppState,
+    root: &str,
+    base: Option<&str>,
+    commits: &[history::RebaseCommit],
+    pin: Option<&RebasePin>,
+) -> Result<(), RpcError> {
     let props = json!({
         "root": root,
         "base": base,
@@ -2375,10 +2589,14 @@ pub async fn open_interactive_rebase_dialog(
     let dialog_app = app.clone();
     let root_owned = root.to_string();
     let base_owned = base.map(str::to_string);
+    let pin = pin.cloned();
+    let known: Arc<Vec<String>> = Arc::new(commits.iter().map(|item| item.hash.clone()).collect());
     let methods: DialogMethods = Arc::new(move |_dialog_id, method, params| {
         let app = dialog_app.clone();
         let root = root_owned.clone();
         let base = base_owned.clone();
+        let pin = pin.clone();
+        let known = Arc::clone(&known);
         Box::pin(async move {
             let state = app.state::<AppState>();
             match method.as_str() {
@@ -2421,6 +2639,21 @@ pub async fn open_interactive_rebase_dialog(
                     if items.is_empty() {
                         return Ok(DialogStep::KeepOpen);
                     }
+                    let mut options = history::InteractiveRebaseOptions::default();
+                    if let Some(pin) = pin {
+                        validate_log_rebase_items(&items, &known)?;
+                        verify_log_rebase_head(&state, &root, &pin).await?;
+                        options.pin = Some(pin);
+                        options.extra_args = [
+                            "--no-update-refs",
+                            "--no-autostash",
+                            "--no-rebase-merges",
+                            "--no-fork-point",
+                        ]
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect();
+                    }
                     let entries: Vec<RebaseEntry> =
                         rebased_core::ops::rebase_editor::entries_from_todo_items(&items);
                     let outcome = history::interactive_rebase(
@@ -2428,11 +2661,19 @@ pub async fn open_interactive_rebase_dialog(
                         Path::new(&root),
                         base.as_deref(),
                         entries,
-                        &history::InteractiveRebaseOptions::default(),
+                        &options,
                     )
                     .await?;
                     if let Some(repo) = state.repos.get(&root) {
                         let _ = repo.refresh().await;
+                    }
+                    if options.pin.is_some()
+                        && matches!(
+                            outcome,
+                            OperationOutcome::Error { .. } | OperationOutcome::LocalChanges { .. }
+                        )
+                    {
+                        return Err(invalid(outcome.output().to_owned()));
                     }
                     if !matches!(outcome, engine::OperationOutcome::Success { .. }) {
                         dialog::open_conflicts_if_any(&app, &state, &root).await?;
@@ -2862,6 +3103,131 @@ mod tests {
             split_change_key(&format!("/r\u{0}a.rs")),
             Some(("/r".to_string(), "a.rs".to_string()))
         );
+    }
+
+    #[tokio::test]
+    async fn log_rebase_preview_is_selected_inclusive_and_pinned_to_the_originating_branch() {
+        use rebased_types::ops::RebaseTodoAction::{Drop, Pick};
+        let mut cleanup = test_support::Cleanup::new();
+        let selected_repo = cleanup.repo("log-rebase-selected");
+        let active_repo = cleanup.repo("log-rebase-active");
+        let initial = test_support::git(&selected_repo, &["rev-parse", "HEAD"]);
+        test_support::write(&selected_repo, "a.txt", "selected revision\n");
+        test_support::commit_all(&selected_repo, "selected revision");
+        let selected = test_support::git(&selected_repo, &["rev-parse", "HEAD"]);
+        test_support::write(&selected_repo, "a.txt", "tip revision\n");
+        test_support::commit_all(&selected_repo, "tip revision");
+        let tip = test_support::git(&selected_repo, &["rev-parse", "HEAD"]);
+        let branch = test_support::git(&selected_repo, &["symbolic-ref", "--short", "HEAD"]);
+        test_support::write(&active_repo, "a.txt", "unrelated repo revision\n");
+        test_support::commit_all(&active_repo, "unrelated repo revision");
+        let active_tip = test_support::git(&active_repo, &["rev-parse", "HEAD"]);
+        assert_eq!(
+            test_support::git(&active_repo, &["symbolic-ref", "--short", "HEAD"]),
+            branch
+        );
+        let index = std::fs::read(selected_repo.join(".git/index")).unwrap();
+        let root = selected_repo
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let active_root = active_repo
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let state = test_state();
+        crate::handlers::app::open_repo(&state, &root)
+            .await
+            .unwrap();
+        crate::handlers::app::open_repo(&state, &active_root)
+            .await
+            .unwrap();
+        crate::handlers::app::set_active_repo(&state, &active_root).unwrap();
+        assert_eq!(
+            history::load_rebase_commits(&state.executor, &selected_repo, None)
+                .await
+                .unwrap()
+                .len(),
+            3,
+            "old missing-base dialog loaded the whole history"
+        );
+
+        let args = json!({
+            "root": root, "hashes": [selected.trim()], "expectedHead": tip.trim(), "expectedBranch": branch.trim(),
+        });
+        let plan = plan_interactive_rebase_from_log(&state, &args)
+            .await
+            .unwrap();
+        assert_eq!(plan.root, root);
+        assert_eq!(plan.base.as_deref(), Some(initial.trim()));
+        let known: Vec<_> = plan.commits.iter().map(|item| item.hash.clone()).collect();
+        assert_eq!(known, vec![selected.trim(), tip.trim()]);
+        let item = |action, hash: &str| RebaseTodoItem {
+            action,
+            hash: Some(hash.into()),
+            message: None,
+        };
+        assert!(validate_log_rebase_items(
+            &[item(Pick, tip.trim()), item(Drop, selected.trim())],
+            &known
+        )
+        .is_ok());
+        assert!(validate_log_rebase_items(&[item(Pick, tip.trim())], &known).is_err());
+        assert!(validate_log_rebase_items(
+            &[item(Pick, selected.trim()), item(Pick, selected.trim())],
+            &known
+        )
+        .is_err());
+        assert!(validate_log_rebase_items(
+            &[item(Pick, selected.trim()), item(Pick, initial.trim())],
+            &known
+        )
+        .is_err());
+
+        for malformed in [
+            json!({ "hashes": [selected.trim()], "expectedHead": tip.trim(), "expectedBranch": branch.trim() }),
+            json!({ "root": active_root, "hashes": [selected.trim()], "expectedHead": tip.trim(), "expectedBranch": branch.trim() }),
+            json!({ "root": root, "hashes": [selected.trim(), tip.trim()], "expectedHead": tip.trim(), "expectedBranch": branch.trim() }),
+            json!({ "root": root, "hashes": [active_tip.trim()], "expectedHead": tip.trim(), "expectedBranch": branch.trim() }),
+        ] {
+            assert!(plan_interactive_rebase_from_log(&state, &malformed)
+                .await
+                .is_err());
+        }
+        let root_plan = plan_interactive_rebase_from_log(&state, &json!({
+            "root": root, "hashes": [initial.trim()], "expectedHead": tip.trim(), "expectedBranch": branch.trim(),
+        })).await.unwrap();
+        assert!(root_plan.base.is_none());
+        assert_eq!(root_plan.commits.len(), 3);
+        assert_eq!(
+            std::fs::read(selected_repo.join(".git/index")).unwrap(),
+            index
+        );
+        assert_eq!(
+            test_support::git(&selected_repo, &["rev-parse", "HEAD"]),
+            tip
+        );
+        assert_eq!(
+            test_support::git(&active_repo, &["rev-parse", "HEAD"]),
+            active_tip
+        );
+
+        // Same commit on another checked-out branch is still stale, not a license to rewrite it.
+        test_support::git(&selected_repo, &["checkout", "-b", "another-branch"]);
+        assert!(verify_log_rebase_head(&state, &root, &plan.pin)
+            .await
+            .is_err());
+        test_support::git(&selected_repo, &["checkout", branch.trim()]);
+        test_support::write(&selected_repo, "a.txt", "later revision\n");
+        test_support::commit_all(&selected_repo, "later revision");
+        assert!(verify_log_rebase_head(&state, &root, &plan.pin)
+            .await
+            .is_err());
+        assert!(plan_interactive_rebase_from_log(&state, &args)
+            .await
+            .is_err());
     }
 
     /// `ops.interactiveRebase` / `commitChanges`: the dialog's commits

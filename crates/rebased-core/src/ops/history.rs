@@ -258,6 +258,8 @@ pub struct InteractiveRebaseOptions {
     /// Explicit base args (`--onto x <upstream> <branch>`); default is
     /// `[base]` or `["--root"]`.
     pub base_args: Vec<String>,
+    /// Optional check of the branch/range Git will use before the todo is replaced.
+    pub pin: Option<rebase_editor::RebasePin>,
     /// Pre-built `GIT_SEQUENCE_EDITOR` command (tests inject a wrapper
     /// around the same spec format); the default re-enters the host binary
     /// through `--rebase-editor`.
@@ -281,7 +283,10 @@ pub async fn interactive_rebase(
         EditorSpec::Transform { map }
     } else {
         let todo = build_todo(entries, dir.path())?;
-        EditorSpec::Replace { todo }
+        match opts.pin.clone() {
+            Some(pin) => EditorSpec::ReplacePinned { todo, pin },
+            None => EditorSpec::Replace { todo },
+        }
     };
     let spec_path = rebase_editor::write_spec(dir.path(), &spec)?;
     let editor = match &opts.sequence_editor {
@@ -395,6 +400,7 @@ impl InteractiveRebaseOptions {
             extra_args: self.extra_args.clone(),
             base_args: self.base_args.clone(),
             sequence_editor: self.sequence_editor.clone(),
+            pin: self.pin.clone(),
         }
     }
 }
@@ -727,6 +733,7 @@ pub async fn rebase_branch(
                 extra_args,
                 base_args,
                 sequence_editor: options.sequence_editor.clone(),
+                pin: None,
             },
         )
         .await;

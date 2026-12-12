@@ -77,3 +77,36 @@ describe('File History Get menu', () => {
     });
   });
 });
+
+describe('Log Interactive Rebase from Here', () => {
+  it('sends the explicitly selected repository, commit and branch snapshot after menu refresh', async () => {
+    const selected = 'a'.repeat(40);
+    const tip = 'b'.repeat(40);
+    const other = 'c'.repeat(40);
+    let selection = [{ h: selected, r: 1 }] as RowData[];
+    let ready!: (info: ContextInfo) => void;
+    const sendAction = vi.fn();
+    const repos = [
+      { root: '/active', head: { branch: 'main', hash: other, detached: false } },
+      { root: '/selected', head: { branch: 'main', hash: tip, detached: false } },
+    ];
+    const store = {
+      init: { mode: 'log', repos }, root: '/active', repos, head: repos[0].head,
+      selectedRows: () => selection,
+      contextInfo: () => new Promise<ContextInfo>(resolve => { ready = resolve; }),
+      sendAction,
+    } as unknown as LogStore;
+    const menu = commitMenu(store, { x: 0, y: 0 });
+    selection = [{ h: other, r: 0 }] as RowData[];
+    repos[1].head.hash = other;
+    ready({ refs: [], inHead: true, pushed: false, hasMerges: false, isHead: false, operation: 'none' });
+    await menu;
+    const item = [...document.querySelectorAll<HTMLElement>('[role=menuitem]')]
+      .find(node => node.textContent?.trim() === 'Interactively Rebase from Here…');
+    expect(item).toBeDefined();
+    item!.click();
+    expect(sendAction).toHaveBeenCalledExactlyOnceWith('commit', {
+      id: 'interactiveRebase', root: '/selected', hashes: [selected], expectedBranch: 'main', expectedHead: tip,
+    });
+  });
+});

@@ -47,6 +47,14 @@ export async function commitMenu(store: LogStore, anchor: Anchor) {
   const rows = store.selectedRows();
   if (!rows.length) return;
   const hashes = rows.map(r => r.h);
+  const row = rows[0];
+  const rebaseRepo = rows.length !== 1 ? undefined
+    : row.r != null ? store.repos[row.r]
+      : store.init.multi ? undefined : store.repos.find(repo => repo.root === store.root);
+  const rebase = rebaseRepo && !rebaseRepo.head.detached && rebaseRepo.head.branch && rebaseRepo.head.hash
+    ? { id: 'interactiveRebase', root: rebaseRepo.root, hashes: [row.h],
+        expectedBranch: rebaseRepo.head.branch, expectedHead: rebaseRepo.head.hash }
+    : undefined;
   const pushRoot = rows.length === 1 ? repoRootOf(store, rows[0]) : undefined;
   const pushBranch = store.repos.find(repo => repo.root === pushRoot && !repo.head.detached)?.head.branch;
   const info = await store.contextInfo(hashes);
@@ -89,7 +97,8 @@ export async function commitMenu(store: LogStore, anchor: Anchor) {
     { label: t('Squash Into…'), disabled: !one || !noMergesEditable, action: a('squashInto') },
     { label: rows.length > 1 ? t('Drop Commits') : t('Drop Commit'), disabled: !noMergesEditable, action: a('drop') },
     { label: t('Squash Commits…'), disabled: rows.length < 2 || !noMergesEditable, action: a('squash') },
-    { label: t('Interactively Rebase from Here…'), disabled: !one || !noMergesEditable, action: a('interactiveRebase') },
+    { label: t('Interactively Rebase from Here…'), disabled: !rebase || !noMergesEditable,
+      action: () => { if (rebase && noMergesEditable) store.sendAction('commit', rebase); } },
     {
       label: t('Push All up to Here…'),
       disabled: !pushRoot || !pushBranch || !info.inHead || info.operation !== 'none',
