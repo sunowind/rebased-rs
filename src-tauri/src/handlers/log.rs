@@ -414,6 +414,11 @@ async fn commit_action(
     if id == "historyGet" {
         return history_get(state, tab_id, args).await;
     }
+    if id == "historyAnnotate" {
+        let request = history_annotation_request(state, tab_id, args).await?;
+        windows::open_diff_window(app, &request)?;
+        return Ok(Value::Null);
+    }
     if id == "createPatch" {
         let tab = state
             .log
@@ -672,7 +677,7 @@ async fn commit_action(
                 }
             }
         }
-        "compareVersionsFiles" | "historyAnnotate" => {
+        "compareVersionsFiles" => {
             let revision = hashes.first().cloned().unwrap_or_else(|| "HEAD".into());
             let path = resolve_action_path(state, &root, args, &hashes).await?;
             windows::open_diff_window(
@@ -2493,6 +2498,50 @@ async fn restore_clean_paths_from(
     args.extend(paths.iter().map(String::as_str));
     exec.run(Some(Path::new(root)), &args).await?;
     Ok(())
+}
+
+/// Annotate the file bound to the File History tab, not the first changed
+/// path of the commit or a path in a newly active repository.
+async fn history_annotation_request(
+    state: &AppState,
+    tab_id: &str,
+    args: &Value,
+) -> Result<DiffWindowRequest, RpcError> {
+    let tab = state
+        .log
+        .tab(tab_id)
+        .ok_or_else(|| not_found(format!("no log tab: {tab_id}")))?;
+    let (root, path) = tab.history_file().await.ok_or_else(|| {
+        invalid("Annotate requires a single file in its original File History tab")
+    })?;
+    let root = require_open_repo(state, &root)?;
+    if args.get("root").and_then(Value::as_str) != Some(&root)
+        || args.get("path").and_then(Value::as_str) != Some(&path)
+    {
+        return Err(invalid("Annotate does not match its File History tab"));
+    }
+    crate::handlers::validate_repo_content_path(&root, &path)?;
+    let Some([hash]) = args
+        .get("hashes")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+    else {
+        return Err(invalid("Annotate requires exactly one selected commit"));
+    };
+    let hash = hash
+        .as_str()
+        .filter(|h| matches!(h.len(), 40 | 64) && h.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(|| invalid("Annotate requires a full commit hash"))?;
+    if engine::rev_parse(&state.executor, Path::new(&root), hash)
+        .await
+        .as_deref()
+        != Some(hash)
+    {
+        return Err(invalid(
+            "The selected commit is unavailable in the File History repository",
+        ));
+    }
+    Ok(DiffWindowRequest::blame(&root, &path, Some(hash)))
 }
 
 /// File History Get may only replace the file bound to its live history tab.
@@ -4968,6 +5017,100 @@ mod tests {
             "left": rebased_core::log::EMPTY_TREE, "right": newer.trim(), "hashes": [newer.trim()],
         }), &changes).await.unwrap_err();
         assert!(error.message.contains("parent is unavailable"), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn history_annotation_uses_bound_file_and_revision_despite_active_repository() {
+        let mut cleanup = test_support::Cleanup::new();
+        let a = cleanup.repo("annotation-a");
+        let b = cleanup.repo("annotation-b");
+        for (dir, side) in [(&a, "A"), (&b, "B")] {
+            for version in ["historical", "head"] {
+                test_support::write(dir, "a/same.txt", &format!("{side} neighbor {version}\n"));
+                test_support::write(dir, "z/same.txt", &format!("{side} target {version}\n"));
+                test_support::commit_all(dir, &format!("{side} {version}"));
+            }
+            test_support::write(dir, "z/same.txt", &format!("{side} worktree\n"));
+        }
+        let a_root = a.canonicalize().unwrap().to_string_lossy().into_owned();
+        let b_root = b.canonicalize().unwrap().to_string_lossy().into_owned();
+        let hash = test_support::git(&b, &["rev-parse", "HEAD^"])
+            .trim()
+            .to_string();
+        let a_hash = test_support::git(&a, &["rev-parse", "HEAD^"])
+            .trim()
+            .to_string();
+        let state = test_state();
+        for root in [&b_root, &a_root] {
+            crate::handlers::app::open_repo(&state, root).await.unwrap();
+        }
+        crate::handlers::app::set_active_repo(&state, &a_root).unwrap();
+        let tab = open_tab(
+            &state,
+            json!({"mode":"history","repoRoot":b_root,"paths":["z/same.txt"]}),
+        )
+        .await
+        .unwrap();
+        let id = tab["tabId"].as_str().unwrap();
+        let baseline =
+            resolve_action_path(&state, &b_root, &json!({}), std::slice::from_ref(&hash))
+                .await
+                .unwrap();
+        assert_eq!(baseline, "a/same.txt");
+        let request = history_annotation_request(
+            &state,
+            id,
+            &json!({"root":b_root,"path":"z/same.txt","hashes":[hash]}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(request.mode, "blame");
+        assert_eq!(request.repo_root, b_root);
+        assert_eq!(request.path, "z/same.txt");
+        assert_eq!(request.revision.as_deref(), Some(hash.as_str()));
+        let content = state
+            .log
+            .file_content(
+                &request.repo_root,
+                &request.path,
+                request.revision.as_deref(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(content, "B target historical\n");
+        for bad in [
+            json!({"hashes":[hash]}),
+            json!({"root":a_root,"path":"z/same.txt","hashes":[hash]}),
+            json!({"root":b_root,"path":"a/same.txt","hashes":[hash]}),
+            json!({"root":b_root,"path":"z/same.txt","hashes":[a_hash]}),
+            json!({"root":b_root,"path":"z/same.txt","hashes":["HEAD"]}),
+            json!({"root":b_root,"path":"z/same.txt","hashes":[hash, a_hash]}),
+        ] {
+            assert!(
+                history_annotation_request(&state, id, &bad).await.is_err(),
+                "{bad}"
+            );
+        }
+        let mut filters = empty_filters();
+        filters.paths = vec!["a/same.txt".into()];
+        state
+            .log
+            .tab(id)
+            .unwrap()
+            .set_filters(filters)
+            .await
+            .unwrap();
+        assert!(history_annotation_request(
+            &state,
+            id,
+            &json!({"root":b_root,"path":"z/same.txt","hashes":[hash]})
+        )
+        .await
+        .is_err());
+        assert_eq!(
+            std::fs::read(b.join("z/same.txt")).unwrap(),
+            b"B worktree\n"
+        );
     }
 
     #[tokio::test]

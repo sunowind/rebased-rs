@@ -310,3 +310,17 @@ it.each([
     expect(rpcTransport.last('dialogSubmit')?.args).toEqual(['rewrite', { button: answer, checked: false }]);
   }
 });
+
+it('Annotate pins the real File History path, root and selected commit before the popup can go stale', async () => {
+  const { row, hash } = await mount();
+  fireEvent.contextMenu(row);
+  const annotate = await item('Annotate');
+  rpcTransport.emitEvent('logSelectCommitEvent', {
+    tabId: 'history-B', hash: git(roots[1], 'rev-parse', 'HEAD'), index: 0, total: 3,
+  });
+  await waitFor(() => expect(selected('history-B')).toBe('tip B'));
+  fireEvent.click(annotate);
+  expect(rpcTransport.callsOf('logAction').map(c => [c.scope, c.params])).toEqual([
+    ['history-B', { command: 'commit', args: { id: 'historyAnnotate', root: roots[1], path, hashes: [hash] } }],
+  ]);
+});

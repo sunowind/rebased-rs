@@ -83,6 +83,13 @@ export async function commitMenu(store: LogStore, anchor: Anchor) {
   const pushRoot = rows.length === 1 ? repoRootOf(store, rows[0]) : undefined;
   const pushBranch = store.repos.find(repo => repo.root === pushRoot && !repo.head.detached)?.head.branch;
   const diffRoot = comparisonRoot(store, rows);
+  const historyPaths = store.init.mode === 'history' ? store.init.filters?.paths : undefined;
+  const historyPath = historyPaths?.length === 1 ? historyPaths[0] : undefined;
+  // A history popup can remain open while rows refresh or the active repo changes.
+  const annotateTarget = store.init.mode === 'history' && !store.init.multi && rows.length === 1
+    && diffRoot === store.root && historyPath && store.filters.paths.length === 1 && store.filters.paths[0] === historyPath
+    ? { root: store.root, path: historyPath, hashes: [hashes[0]] }
+    : undefined;
   const info = await store.contextInfo(hashes);
   const compareRoot = info.mixedRoots ? undefined : diffRoot;
   const one = rows.length === 1;
@@ -179,11 +186,11 @@ export async function commitMenu(store: LogStore, anchor: Anchor) {
     { separator: true },
     ...externalToolEntries({ root: repoRootOf(store, rows[0]), hash: one ? hashes[0] : undefined }),
   );
-  showMenu(store.init.mode === 'history' ? historyMenu(store, info, hashes, a, stagedRewrite) : entries, anchor);
+  showMenu(store.init.mode === 'history' ? historyMenu(store, info, hashes, a, stagedRewrite, annotateTarget) : entries, anchor);
 }
 
 /** Vcs.FileHistory.ContextMenu */
-function historyMenu(store: LogStore, info: ContextInfo, hashes: string[], a: (id: string) => () => void, stagedRewrite: (id: 'fixup' | 'squashInto') => MenuEntry): MenuEntry[] {
+function historyMenu(store: LogStore, info: ContextInfo, hashes: string[], a: (id: string) => () => void, stagedRewrite: (id: 'fixup' | 'squashInto') => MenuEntry, annotateTarget?: { root: string, path: string, hashes: string[] }): MenuEntry[] {
   const count = hashes.length;
   const one = count === 1;
   const getHash = one ? hashes[0] : undefined;
@@ -205,7 +212,10 @@ function historyMenu(store: LogStore, info: ContextInfo, hashes: string[], a: (i
     { label: t('Show Diff'), icon: 'vcs/diff', shortcut: 'Ctrl+D', action: a('historyDiff') },
     { label: t('Show All Affected Files'), icon: 'vcs/changes', disabled: !one,
       action: () => { if (one) void store.showAllAffectedFiles(hashes[0]); } },
-    { label: t('Annotate'), icon: 'general/listFiles', disabled: !one, action: a('historyAnnotate') },
+    {
+      label: t('Annotate'), icon: 'general/listFiles', disabled: !annotateTarget,
+      action: () => { if (annotateTarget) store.sendAction('commit', { id: 'historyAnnotate', ...annotateTarget }); },
+    },
     { label: t('Show in VCS Log'), icon: 'toolwindows/vcs', disabled: !one, action: () => { if (one) showInLog(store, hashes[0]); } },
     { label: count > 1 ? t('Revert Commits') : t('Revert Commit'), disabled: info.operation !== 'none', action: a('revert') },
     stagedRewrite('fixup'),
