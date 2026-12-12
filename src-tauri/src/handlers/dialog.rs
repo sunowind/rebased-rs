@@ -299,10 +299,7 @@ pub fn conflicts_methods(app: &AppHandle, session_id: &str) -> DialogMethods {
                     refreshed?;
                     Ok(DialogStep::KeepOpen)
                 }
-                "acceptAndFinish" => {
-                    state.conflicts.accept_and_finish(&session_id).await?;
-                    Ok(DialogStep::ResolveCancel)
-                }
+                "acceptAndFinish" => finish_conflict_rows(&state, &session_id).await,
                 other => Err(unknown_method(&format!("dialog:{dialog_id}"), other)),
             }
         })
@@ -414,6 +411,23 @@ pub(super) async fn resolve_simple_rows(
     idle_conflicts(state, session_id).await?;
     state.conflicts.resolve_all_simple(session_id).await?;
     Ok(())
+}
+
+pub(super) async fn finish_conflict_rows(
+    state: &AppState,
+    session_id: &str,
+) -> Result<DialogStep, RpcError> {
+    let snapshot = idle_conflicts(state, session_id).await?;
+    if !snapshot.can_finish {
+        return Err(invalid("Resolve the remaining conflicts before finishing."));
+    }
+    let outcome = state.conflicts.accept_and_finish(session_id).await?;
+    if outcome.remaining_conflicts != 0 {
+        return Err(invalid(
+            "Some conflicts remain. Close and reopen Conflicts.",
+        ));
+    }
+    Ok(DialogStep::ResolveCancel)
 }
 
 fn validate_manual_merge_paths(rows: &[ConflictRow], paths: &[String]) -> Result<(), RpcError> {

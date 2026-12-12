@@ -726,3 +726,210 @@ async fn conflict_resolution_does_not_reuse_auto_choices_in_the_next_merge() {
     assert!(dialog::resolve_simple_rows(&state, &id).await.is_err());
     assert_eq!(snapshot(&a, true), before);
 }
+
+// Test the actual dialog outcome, not just the lower-level staging call.
+#[tokio::test]
+async fn conflict_finish_closes_only_after_a_successful_merge_and_preserves_staged_results_on_refusal(
+) {
+    for refuse in [true, false] {
+        let mut cleanup = Cleanup::new();
+        let state = test_state();
+        let a = mixed_conflicts(&mut cleanup);
+        let b = conflicts(&mut cleanup, "finish-other", false, false);
+        write(&a, "included.txt", "already staged at open\n");
+        git(&a, &["add", "included.txt"]);
+        for dir in [&a, &b] {
+            crate::handlers::app::open_repo(&state, dir.to_str().unwrap())
+                .await
+                .unwrap();
+        }
+        let other = (operation(&b), snapshot(&b, true));
+        let heads = operation(&a);
+        let repo = state.repos.get(a.to_str().unwrap()).unwrap();
+        let id = state
+            .conflicts
+            .start_session(&repo, None)
+            .await
+            .unwrap()
+            .session_id;
+        write(&a, "a.txt", "unrelated working copy\n");
+        dialog::accept_conflict_rows(
+            &state,
+            &id,
+            &json!({
+                "keys":[key(&a,PICK),key(&a,SIMILAR),key(&a,KEEP)],"yours":false
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            state
+                .conflicts
+                .session_snapshot(&id)
+                .await
+                .unwrap()
+                .all_resolved_and_reviewed
+        );
+        if refuse {
+            // Deterministic Git refusal without a hook or external tool.
+            git(&a, &["config", "commit.cleanup", "invalid-test-mode"]);
+        }
+        let result = dialog::finish_conflict_rows(&state, &id).await;
+        if refuse {
+            let err = result.unwrap_err();
+            assert!(err.message.contains("staged"), "{}", err.message);
+            assert_eq!(operation(&a), heads);
+            assert!(state.conflicts.session_snapshot(&id).await.is_ok());
+        } else {
+            assert_eq!(
+                result.unwrap(),
+                crate::dialog_host::DialogStep::ResolveCancel
+            );
+            assert_eq!(git(&a, &["rev-parse", "HEAD^1", "HEAD^2"]), heads);
+            assert!(!a.join(".git/MERGE_HEAD").exists());
+            assert_eq!(git(&a, &["show", "HEAD:a.txt"]), "hello\n");
+            assert_eq!(
+                git(&a, &["show", "HEAD:included.txt"]),
+                "already staged at open\n"
+            );
+        }
+        for p in [PICK, SIMILAR, KEEP] {
+            let expected = git(&a, &["show", &format!("incoming:{p}")]);
+            assert_eq!(git(&a, &["show", &format!(":{p}")]), expected);
+            assert_eq!(fs::read(a.join(p)).unwrap(), expected.as_bytes());
+        }
+        assert_eq!(git(&a, &["ls-files", "-u"]), "");
+        assert_eq!(
+            fs::read(a.join("a.txt")).unwrap(),
+            b"unrelated working copy\n"
+        );
+        assert_eq!((operation(&b), snapshot(&b, true)), other);
+    }
+}
+
+#[tokio::test]
+async fn conflict_finish_rejects_partial_results_without_discarding_unreviewed_work() {
+    let mut cleanup = Cleanup::new();
+    let state = test_state();
+    let a = mixed_conflicts(&mut cleanup);
+    crate::handlers::app::open_repo(&state, a.to_str().unwrap())
+        .await
+        .unwrap();
+    let repo = state.repos.get(a.to_str().unwrap()).unwrap();
+    let id = state
+        .conflicts
+        .start_session(&repo, None)
+        .await
+        .unwrap()
+        .session_id;
+    dialog::resolve_simple_rows(&state, &id).await.unwrap();
+    let before = (snapshot(&a, true), operation(&a));
+    assert!(dialog::finish_conflict_rows(&state, &id).await.is_err());
+    assert_eq!((snapshot(&a, true), operation(&a)), before);
+}
+
+#[tokio::test]
+async fn conflict_finish_reports_the_next_rebase_stop_and_never_reuses_the_first_resolution() {
+    use rebased_types::{MergeFinish, MergeResult};
+    let mut cleanup = Cleanup::new();
+    let state = test_state();
+    let a = cleanup.repo("rebase-next").canonicalize().unwrap();
+    git(&a, &["checkout", "-qb", "feature"]);
+    for step in ["one", "two"] {
+        write(&a, "a.txt", &format!("{step}\n"));
+        commit_all(&a, step);
+    }
+    git(&a, &["checkout", "-q", "main"]);
+    write(&a, "a.txt", "upstream\n");
+    commit_all(&a, "upstream");
+    git(&a, &["checkout", "-q", "feature"]);
+    git_may_fail(&a, &["rebase", "main"]);
+    crate::handlers::app::open_repo(&state, a.to_str().unwrap())
+        .await
+        .unwrap();
+    let repo = state.repos.get(a.to_str().unwrap()).unwrap();
+    let svc = &state.conflicts;
+    let id = svc.start_session(&repo, None).await.unwrap().session_id;
+    let mut progress = svc
+        .open_file_merge(&id, "a.txt")
+        .await
+        .unwrap()
+        .progress
+        .unwrap();
+    progress.lines[0] = "my first result".into();
+    progress.states[0].resolved_left = true;
+    progress.states[0].resolved_right = true;
+    svc.save_file_progress(
+        &id,
+        "a.txt",
+        MergeFinish {
+            result: MergeResult::Resolved,
+            lines: progress.lines,
+            states: progress.states,
+            content_modified: true,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(svc.session_snapshot(&id).await.unwrap().can_finish);
+    let err = dialog::finish_conflict_rows(&state, &id).await.unwrap_err();
+    assert!(err.message.contains("next conflict"), "{}", err.message);
+    assert_eq!(git(&a, &["show", "HEAD:a.txt"]), "my first result\n");
+    assert_eq!(git(&a, &["show", "REBASE_HEAD:a.txt"]), "two\n");
+    let snapshot = || {
+        (
+            git(&a, &["ls-files", "--stage"]),
+            fs::read(a.join("a.txt")).unwrap(),
+            git(&a, &["rev-parse", "HEAD", "REBASE_HEAD"]),
+        )
+    };
+    let before = snapshot();
+    assert_eq!(before.0.lines().count(), 3);
+    assert!(dialog::finish_conflict_rows(&state, &id).await.is_err());
+    assert_eq!(snapshot(), before);
+}
+
+#[tokio::test]
+async fn conflict_finish_detects_unrelated_new_and_replaced_index_bytes_before_staging() {
+    let mut cleanup = Cleanup::new();
+    let state = test_state();
+    let a = mixed_conflicts(&mut cleanup);
+    write(&a, "a.txt", "original staged\n");
+    git(&a, &["add", "a.txt"]);
+    crate::handlers::app::open_repo(&state, a.to_str().unwrap())
+        .await
+        .unwrap();
+    let repo = state.repos.get(a.to_str().unwrap()).unwrap();
+    let id = state
+        .conflicts
+        .start_session(&repo, None)
+        .await
+        .unwrap()
+        .session_id;
+    dialog::accept_conflict_rows(
+        &state,
+        &id,
+        &json!({"keys":[key(&a,PICK),key(&a,SIMILAR),key(&a,KEEP)],"yours":false}),
+    )
+    .await
+    .unwrap();
+    for path in ["a.txt", "added.txt"] {
+        write(&a, path, "late staged\n");
+        git(&a, &["add", path]);
+        write(&a, path, "unstaged neighbor\n");
+        let before = (snapshot(&a, true), operation(&a));
+        let err = dialog::finish_conflict_rows(&state, &id).await.unwrap_err();
+        assert!(
+            err.message.contains("staged") && err.message.contains("reopen"),
+            "{}",
+            err.message
+        );
+        assert_eq!((snapshot(&a, true), operation(&a)), before);
+        assert_eq!(git(&a, &["show", &format!(":{path}")]), "late staged\n");
+        assert_eq!(fs::read(a.join(path)).unwrap(), b"unstaged neighbor\n");
+        if path == "a.txt" {
+            write(&a, path, "original staged\n");
+            git(&a, &["add", path]);
+        }
+    }
+}

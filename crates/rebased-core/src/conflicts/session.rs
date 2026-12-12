@@ -308,8 +308,7 @@ pub struct ResolveSimpleSummary {
 pub struct FinishSessionOutcome {
     /// Files whose merge result was staged (`git add`).
     pub resolved_files: Vec<String>,
-    /// Partially merged files restored to the conflicted state
-    /// (`git checkout -m`).
+    /// Partially merged files restored to the original conflict bytes.
     pub restored_files: Vec<String>,
     /// Conflicted files left in the repository after finishing.
     pub remaining_conflicts: usize,
@@ -382,10 +381,12 @@ struct ConflictSource {
 }
 
 impl ConflictSource {
+    fn same_operation(&self, now: &Self) -> bool {
+        self.operation == now.operation && self.head == now.head && self.marker == now.marker
+    }
+
     fn check(&self, now: &Self, path: &str) -> Result<(), CoreError> {
-        if self.operation != now.operation
-            || self.head != now.head
-            || self.marker != now.marker
+        if !self.same_operation(now)
             || !self.stages.contains_key(path)
             || self.stages.get(path) != now.stages.get(path)
         {
@@ -417,6 +418,8 @@ pub struct ConflictSession {
     // writes fall back to the unprotected non-merge path.
     managed_merge: bool,
     source: ConflictSource,
+    // Git Continue consumes the entire index, not just the selected paths.
+    other_staged: Vec<u8>,
     // For non-persistent sessions, a quick choice can only replace the file
     // observed at session creation. No draft content is stored here.
     opening_hashes: HashMap<String, String>,
@@ -706,6 +709,54 @@ impl ConflictsService {
         })
     }
 
+    // --raw -z --no-renames gives one metadata/path pair per entry. Compare
+    // full modes and object IDs, preserving arbitrary bytes in sibling names.
+    async fn unrelated_staged(
+        &self,
+        repo: &Repository,
+        source: &ConflictSource,
+    ) -> Result<Vec<u8>, CoreError> {
+        let raw = crate::ops::history::staged_rewrite_diff(
+            &self.exec,
+            repo.root(),
+            source.head.trim(),
+            true,
+        )
+        .await?;
+        let mut fields = raw.split(|byte| *byte == 0);
+        let mut other = Vec::new();
+        while let Some(meta) = fields.next().filter(|m| !m.is_empty()) {
+            let path = fields
+                .next()
+                .filter(|p| !p.is_empty())
+                .ok_or_else(|| CoreError::Invalid("Cannot verify the staged change list".into()))?;
+            if std::str::from_utf8(path).is_ok_and(|p| source.stages.contains_key(p)) {
+                continue;
+            }
+            other.extend_from_slice(meta);
+            other.push(0);
+            other.extend_from_slice(path);
+            other.push(0);
+        }
+        Ok(other)
+    }
+
+    async fn verify_finish_scope(
+        &self,
+        sess: &ConflictSession,
+    ) -> Result<ConflictSource, CoreError> {
+        let now = self.conflict_source(&sess.repo).await?;
+        if !sess.source.same_operation(&now) {
+            return Err(CoreError::Invalid(
+                "The Git operation changed. Close and reopen Conflicts.".into(),
+            ));
+        }
+        if self.unrelated_staged(&sess.repo, &sess.source).await? != sess.other_staged {
+            return Err(CoreError::Invalid("The staged files outside this conflict set changed. Review the index, then close and reopen Conflicts.".into()));
+        }
+        Ok(now)
+    }
+
     /// Opens the iterative Conflicts session of a repository: scans every
     /// conflicted file, classifies it (text / binary / deleted-modified)
     /// and builds a `MergeModel` for each mergeable text file.
@@ -724,6 +775,7 @@ impl ConflictsService {
         }
         let source = source?;
         let operation = source.operation;
+        let other_staged = self.unrelated_staged(repo, &source).await?;
         let reverse = context.as_ref().map(|c| c.reverse).unwrap_or(false)
             || operation == OngoingOperation::Rebase;
         let managed_merge = self.store.is_some()
@@ -765,6 +817,7 @@ impl ConflictsService {
             description,
             managed_merge,
             source,
+            other_staged,
             opening_hashes,
             state: Mutex::new(SessionState {
                 files,
@@ -2212,7 +2265,7 @@ impl ConflictsService {
 
     /// "Accept and Finish" (`finishResolution`): every fully resolved file
     /// is staged with `git add`; partially merged results are discarded and
-    /// the conflicts restored with `git checkout -m`. When nothing is left
+    /// the original conflicts restored. When nothing is left
     /// and a merge / rebase / cherry-pick / revert is in progress (and the
     /// conflicts are not from a Stash / Shelf restore), the operation is
     /// continued: `git commit --no-edit` or `<op> --continue` with
@@ -2223,19 +2276,16 @@ impl ConflictsService {
     ) -> Result<FinishSessionOutcome, CoreError> {
         let sess = self.session(session_id)?;
         sess.repo.refresh().await?;
-        let live: HashMap<String, ()> = sess
-            .repo
-            .status()
-            .conflicts
-            .into_iter()
-            .map(|c| (c.path, ()))
-            .collect();
+        let source = self.verify_finish_scope(&sess).await?;
+        for path in source.stages.keys() {
+            sess.source.check(&source, path)?;
+        }
         let mut add: Vec<String> = Vec::new();
         let mut restore: Vec<String> = Vec::new();
         {
             let st = sess.state.lock().expect("conflicts session state");
             for f in &st.files {
-                if !live.contains_key(&f.path) {
+                if !source.stages.contains_key(&f.path) {
                     continue; // Already resolved through git.
                 }
                 let Some(model) = &f.model else {
@@ -2248,61 +2298,49 @@ impl ConflictsService {
                 }
             }
         }
-        // Do not stage an unknown result or restore conflict markers over
-        // out-of-band edits. Externally staged paths are not in the live set.
+        // Verify the exact working bytes even for non-persistent contexts
+        // such as a rebase. Never stage a later external edit implicitly.
         for path in add.iter().chain(&restore) {
-            let Some((pinned, accepted_side)) = read_file(&sess, path, |file| {
-                let explicitly_accepted_side = matches!(
-                    file.resolution,
-                    FileResolution::Resolved(MergeResult::Left | MergeResult::Right)
-                );
-                let accepted_side = file
-                    .model
-                    .as_ref()
-                    .filter(|_| explicitly_accepted_side)
-                    .map(|model| join_text(&model.lines, file.crlf));
-                (file.draft_identity.is_some(), accepted_side)
-            }) else {
-                continue;
-            };
-            if let Some(content) = accepted_side {
-                // Accept Yours/Theirs intentionally replaces the file. Guard
-                // the later stage against edits made after that choice.
-                if sess.managed_merge
-                    && (self.draft_identity(&sess, path).await?.is_none()
-                        || draft_worktree(&sess.root, path)? != content.as_bytes())
-                {
-                    return Err(Self::preserve_worktree_error(
-                        path,
-                        "The selected side was changed outside Rebased",
-                    ));
-                }
-            } else if pinned {
+            if read_file(&sess, path, |f| f.draft_identity.is_some()).unwrap_or(false) {
                 self.resume_draft(&sess, path).await?;
             }
-        }
-        if !add.is_empty() {
-            self.add_files(&sess.root, &add).await?;
+            let expected = read_file(&sess, path, |f| {
+                f.model.as_ref().map(|m| join_text(&m.lines, f.crlf))
+            })
+            .flatten()
+            .ok_or_else(|| CoreError::Invalid(format!("The conflict changed for {path}")))?;
+            if draft_worktree(&sess.root, path)? != expected.as_bytes() {
+                return Err(Self::preserve_worktree_error(
+                    path,
+                    "The result was changed outside Rebased",
+                ));
+            }
         }
         if !restore.is_empty() {
-            let mut args: Vec<&str> = vec!["checkout", "-m", "--"];
-            args.extend(restore.iter().map(String::as_str));
-            self.exec
-                .run_with(
-                    Some(&sess.root),
-                    &args,
-                    ExecOptions {
-                        allow_failure: true,
-                        ..Default::default()
-                    },
-                )
-                .await?;
+            self.revert_resolution(
+                session_id,
+                &restore.iter().map(String::as_str).collect::<Vec<_>>(),
+            )
+            .await?;
+        }
+        if !add.is_empty() {
+            let now = self.verify_finish_scope(&sess).await?;
+            for path in &add {
+                sess.source.check(&now, path)?;
+            }
+            self.add_files(&sess.root, &add).await?;
         }
         sess.repo.refresh().await?;
         let mut remaining = sess.repo.status().conflicts.len();
         let mut completed_operation = false;
         if remaining == 0 && sess.context.is_none() {
-            let op = sess.repo.detect_operation();
+            let now = self.verify_finish_scope(&sess).await?;
+            if !now.stages.is_empty() {
+                return Err(CoreError::Invalid(
+                    "Conflicts changed after staging. Close and reopen Conflicts.".into(),
+                ));
+            }
+            let op = now.operation;
             let args: &[&str] = match op {
                 OngoingOperation::Merge => &["commit", "--no-edit"],
                 OngoingOperation::Rebase => &["rebase", "--continue"],
@@ -2330,6 +2368,12 @@ impl ConflictsService {
                 // A rebase / cherry-pick may stop again at the next commit.
                 sess.repo.refresh().await?;
                 remaining = sess.repo.status().conflicts.len();
+                if remaining > 0 {
+                    return Err(CoreError::Invalid("Git stopped at the next conflict. Close and reopen Conflicts to review it.".into()));
+                }
+                if !completed_operation || sess.repo.detect_operation() == op {
+                    return Err(CoreError::Invalid("Git did not finish the operation. Check the staged resolutions and Git status before continuing.".into()));
+                }
             }
         }
         Ok(FinishSessionOutcome {

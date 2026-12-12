@@ -598,6 +598,25 @@ describe('commit.conflicts', () => {
     expect(cancel).not.toHaveBeenCalled();
   });
 
+  it('does not announce completion or dismiss when Git stops at the next conflict', async () => {
+    const pending = deferred<void>();
+    rpcTransport.reply('dialogConflictsAcceptAndFinish', () => pending.promise);
+    const { cancel } = open('commit.conflicts', payload({
+      rows: [row('a', 'src/app.ts', { resolved: true, reviewed: true })],
+      allResolvedAndReviewed: true, canFinish: true, canResolveAutomatically: false, status: 'All conflicts were resolved automatically',
+    }));
+    fireEvent.click(button('Accept and Finish'));
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Enter' });
+    expect(rpcTransport.callsOf('dialogConflictsAcceptAndFinish')).toHaveLength(1);
+    const message = 'Git stopped at the next conflict. Close and reopen Conflicts.';
+    await act(async () => { pending.reject({ message }); });
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(screen.queryByText('All conflicts have been resolved')).toBeNull();
+    expect(screen.queryByText('All conflicts were resolved automatically')).toBeNull();
+    expect(rpcTransport.callsOf('dialogClose')).toHaveLength(0);
+    expect(cancel).not.toHaveBeenCalled();
+  });
+
   it('disables Resolve All Simple Conflicts without simple conflicts and finishes only when allowed', async () => {
     const { submit } = open('commit.conflicts', payload({ canResolveAutomatically: false, canFinish: true, allResolvedAndReviewed: true }));
     expect(button('Resolve All Simple Conflicts').disabled).toBe(true);

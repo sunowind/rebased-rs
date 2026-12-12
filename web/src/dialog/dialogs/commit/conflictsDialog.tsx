@@ -234,7 +234,7 @@ registerDialog<Payload>('commit.conflicts', ({ props, cancel, dialogId }) => {
       }
     >
       <div class="conflicts-description" style={{ userSelect: 'text' }}>
-        {data.allResolvedAndReviewed ? (
+        {data.allResolvedAndReviewed && !openError ? (
           <>
             <Icon name="status/success" /> {t('All conflicts have been resolved')}
           </>
@@ -262,7 +262,7 @@ registerDialog<Payload>('commit.conflicts', ({ props, cancel, dialogId }) => {
             {data.busy ? t('Resolving Conflicts…') : t('Resolve All Simple Conflicts')}
           </span>
         </Button>
-        <span class="conflicts-status">{data.status}</span>
+        <span class="conflicts-status">{openError ? null : data.status}</span>
         <ActionButton
           icon="general/show"
           tip={t('View Options')}
