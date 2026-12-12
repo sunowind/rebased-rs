@@ -310,6 +310,7 @@
   "Accept and Finish": "接受并完成",
   "Review Changes": "审查更改",
   "Resolve Manually": "手动解决",
+  "Accept a side to resolve binary or deleted/modified files.": "请选择接受一侧，以解决二进制文件或删除/修改冲突。",
   "Apply all non-conflicting changes and resolve simple conflicts (ones that can be resolved through static analysis) across all files": "在所有文件中应用所有非冲突更改并解决简单冲突（可以通过静态分析解决的冲突）",
   "There are no simple conflicts to resolve": "没有要解决的简单冲突",
   "Resolving Conflicts…": "正在解决冲突…",

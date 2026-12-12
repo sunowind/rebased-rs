@@ -154,7 +154,7 @@ describe('commit.conflicts', () => {
     root: '/repo',
     repoName: 'rebased',
     path,
-    kind: 'content',
+    kind: 'text',
     yours: 'Yours',
     theirs: 'Theirs',
     resolved: false,
@@ -209,6 +209,31 @@ describe('commit.conflicts', () => {
     expect(rpcTransport.callsOf('dialogClose')).toHaveLength(1);
     // The host closes the dialog through its event.
     expect(cancel).not.toHaveBeenCalled();
+  });
+
+  it.each(['binary', 'deletedModified'])('keeps side selection usable instead of offering a text editor for %s', async kind => {
+    open('commit.conflicts', payload({ rows: [row('a', 'conflicted-file', { kind, mergeable: kind === 'binary' })] }));
+    expect(button('Resolve Manually').disabled).toBe(true);
+    expect(screen.getByText('Accept a side to resolve binary or deleted/modified files.')).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(button('Resolve Manually'));
+      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Enter' });
+      fireEvent.dblClick(screen.getByText('conflicted-file').closest('tr')!);
+    });
+    expect(rpcTransport.callsOf('dialogConflictsOpen')).toHaveLength(0);
+    await act(async () => { fireEvent.click(screen.getAllByRole('button', { name: 'Accept' })[0]); });
+    expect(rpcTransport.paramsOf('dialogConflictsAccept')).toEqual({ keys: ['a'], yours: true });
+  });
+
+  it('blocks mixed manual selection but double-click opens only the clicked text file', async () => {
+    open('commit.conflicts', payload({ rows: [row('a', 'a.bin', { kind: 'binary' }), row('b', 'b.txt')] }));
+    const text = screen.getByText('b.txt').closest('tr')!;
+    fireEvent.mouseDown(text, { metaKey: true });
+    expect(button('Resolve Manually').disabled).toBe(true);
+    await act(async () => { fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Enter' }); });
+    expect(rpcTransport.callsOf('dialogConflictsOpen')).toHaveLength(0);
+    await act(async () => { fireEvent.dblClick(text); });
+    expect(rpcTransport.paramsOf('dialogConflictsOpen')).toEqual({ keys: ['b'] });
   });
 
   it('resolves all simple conflicts when the host offers it', async () => {

@@ -348,6 +348,16 @@ pub fn open_merge_window(
     conflicts_dialog_id: Option<&str>,
     standalone_single_file: bool,
 ) -> Result<String, RpcError> {
+    if let Err(error) = state
+        .conflicts
+        .validate_manual_merge_file(conflicts_session_id, file_path)
+    {
+        if standalone_single_file {
+            state.conflicts.end_session(conflicts_session_id);
+            crate::events::emit_error_toast(app, "Merge", error.to_string());
+        }
+        return Err(error.into());
+    }
     let win_id = merge_window_id(conflicts_session_id, file_path);
     let label = merge_window_label(&win_id);
     {

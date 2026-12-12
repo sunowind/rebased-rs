@@ -251,8 +251,10 @@ pub fn conflicts_methods(app: &AppHandle, session_id: &str) -> DialogMethods {
                     Ok(DialogStep::Reply(payload))
                 }
                 "open" => {
-                    let root = state.conflicts.session_snapshot(&session_id).await?.root;
-                    for path in paths(&params) {
+                    let snapshot = state.conflicts.session_snapshot(&session_id).await?;
+                    let open_paths = paths(&params);
+                    validate_manual_merge_paths(&snapshot.rows, &open_paths)?;
+                    for path in open_paths {
                         // The window is linked to this dialog: every saved
                         // checkpoint refreshes its `rows` (resolved state and
                         // the `Accept and Finish` button).
@@ -260,7 +262,7 @@ pub fn conflicts_methods(app: &AppHandle, session_id: &str) -> DialogMethods {
                             &app,
                             &state,
                             &session_id,
-                            &root,
+                            &snapshot.root,
                             &path,
                             Some(&dialog_id),
                             false,
@@ -303,6 +305,24 @@ pub fn conflicts_methods(app: &AppHandle, session_id: &str) -> DialogMethods {
             }
         })
     })
+}
+
+fn validate_manual_merge_paths(rows: &[ConflictRow], paths: &[String]) -> Result<(), RpcError> {
+    if paths.is_empty() {
+        return Err(invalid("Select a file to resolve manually."));
+    }
+    for path in paths {
+        let row = rows
+            .iter()
+            .find(|row| row.path == *path)
+            .ok_or_else(|| invalid(format!("{path} no longer has a conflict to resolve.")))?;
+        if row.kind != ConflictKind::Text || !row.mergeable {
+            return Err(invalid(format!(
+                "Cannot resolve {path} in the three-way editor. Accept a side instead."
+            )));
+        }
+    }
+    Ok(())
 }
 
 async fn refresh_rows<F>(state: &AppState, session_id: &str, emit: &F) -> Result<(), RpcError>
@@ -778,6 +798,30 @@ mod tests {
         assert_eq!(payload["rows"][0]["repoName"], "repo");
         assert_eq!(payload["busy"], false);
         assert_eq!(payload["canResolveAutomatically"], true);
+    }
+
+    #[test]
+    fn manual_merge_preflights_all_paths_before_opening_any_window() {
+        let row = |path: &str, kind, mergeable| ConflictRow {
+            path: path.into(),
+            kind,
+            yours: SideStatus::Modified,
+            theirs: SideStatus::Modified,
+            badge: None,
+            resolved: false,
+            mergeable,
+            reviewed: false,
+        };
+        let rows = [
+            row("text.txt", ConflictKind::Text, true),
+            row("binary.dat", ConflictKind::Binary, true),
+            row("deleted.txt", ConflictKind::DeletedModified, false),
+        ];
+        assert!(validate_manual_merge_paths(&rows, &["text.txt".into()]).is_ok());
+        assert!(validate_manual_merge_paths(&rows, &[]).is_err());
+        for path in ["binary.dat", "deleted.txt", "already-resolved.txt"] {
+            assert!(validate_manual_merge_paths(&rows, &["text.txt".into(), path.into()]).is_err());
+        }
     }
 
     #[tokio::test]

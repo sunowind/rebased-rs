@@ -227,6 +227,19 @@ fn read_file<R>(
     st.files.iter().find(|x| x.path == path).map(f)
 }
 
+fn text_conflict_has_model(sess: &ConflictSession, path: &str) -> Result<bool, CoreError> {
+    match read_file(sess, path, |f| (f.kind, f.model.is_some())) {
+        None => Err(CoreError::Invalid(format!(
+            "file {path} is not part of session {}",
+            sess.id
+        ))),
+        Some((ConflictKind::Text, has_model)) => Ok(has_model),
+        Some(_) => Err(CoreError::Invalid(format!(
+            "file {path} cannot be merged in the three-pane window (binary or deleted/modified); accept a side instead"
+        ))),
+    }
+}
+
 fn update_file<R>(
     sess: &ConflictSession,
     path: &str,
@@ -557,6 +570,16 @@ impl ConflictsService {
 
     // ------------------------------------------------------------ merge window
 
+    /// Preflight before creating a native window, whose close protocol needs a loaded editor.
+    pub fn validate_manual_merge_file(
+        &self,
+        session_id: &str,
+        path: &str,
+    ) -> Result<(), CoreError> {
+        let sess = self.session(session_id)?;
+        text_conflict_has_model(&sess, path).map(|_| ())
+    }
+
     /// `openMerge` for one file: the `MergeInit` payload with the latest
     /// `MergeProgress` (`Save and Close` continuation). Binary and
     /// deleted/modified files are not mergeable — they go through
@@ -567,23 +590,8 @@ impl ConflictsService {
         path: &str,
     ) -> Result<MergeInit, CoreError> {
         let sess = self.session(session_id)?;
-        match read_file(&sess, path, |f| (f.kind, f.model.is_some())) {
-            None => {
-                return Err(CoreError::Invalid(format!(
-                    "file {path} is not part of session {session_id}"
-                )))
-            }
-            Some((ConflictKind::Text, has_model)) => {
-                if !has_model {
-                    // Rebuilt after a revert.
-                    self.prepare_model(&sess, path).await?;
-                }
-            }
-            Some(_) => {
-                return Err(CoreError::Invalid(format!(
-                    "file {path} cannot be merged in the three-pane window (binary or deleted/modified); accept a side instead"
-                )))
-            }
+        if !text_conflict_has_model(&sess, path)? {
+            self.prepare_model(&sess, path).await?;
         }
         let (base, yours, theirs) = self.read_stages(&sess.repo, path, sess.reverse).await?;
         let base = String::from_utf8_lossy(&base).into_owned();
@@ -1733,7 +1741,15 @@ mod tests {
         assert!(row("bin.dat").mergeable);
 
         // Binary files and deleted/modified files are not mergeable
-        // in the window.
+        // in the window. The native preflight must fail before creating it.
+        assert!(svc
+            .validate_manual_merge_file(&snapshot.session_id, "t.txt")
+            .is_ok());
+        for path in ["bin.dat", "del.txt", "absent.txt"] {
+            assert!(svc
+                .validate_manual_merge_file(&snapshot.session_id, path)
+                .is_err());
+        }
         let err = svc
             .open_file_merge(&snapshot.session_id, "bin.dat")
             .await
