@@ -354,6 +354,52 @@ describe('FilterBar: branch identities in a filtered multi-root log', () => {
     expect(s.persisted('recent:branch', [])[0]).toEqual(['refs/heads/main']);
   });
 
+  it('preselects a unique old short value once without rewriting the filter until OK', () => {
+    const s = create({ filters: filters({ branches: ['main', 'refs/heads/main'] }) });
+    renderBar(s);
+    const list = custom();
+    expect(list.getByRole('option', { name: /^main.*local/ }).getAttribute('aria-selected')).toBe('true');
+    expect(s.filters.branches).toEqual(['main', 'refs/heads/main']);
+    fireEvent.click(chip('OK'));
+    expect(applied().branches).toEqual(['refs/heads/main']);
+    expect(s.persisted('recent:branch', [])).toEqual([['refs/heads/main']]);
+  });
+
+  it('keeps a preselected HEAD visible and removable when it is not in the ref list', () => {
+    open(['HEAD', local]);
+    const list = custom();
+    const head = list.getByRole('option', { name: 'HEAD' });
+    expect(head.getAttribute('aria-selected')).toBe('true');
+    fireEvent.click(head);
+    fireEvent.click(chip('OK'));
+    expect(applied()).toEqual(filters({ ...scope, branches: [local] }));
+  });
+
+  it('blocks ambiguous or missing saved values until explicitly cleared, and Cancel does not migrate them', () => {
+    const saved = ['feature/x', 'gone', 'refs/heads/deleted', remote];
+    const s = open(saved, []);
+    const list = custom();
+    expect(list.getByRole('option', { name: /^feature\/x.*local/ }).getAttribute('aria-selected')).toBe('false');
+    expect(list.getByRole('option', { name: /^feature\/x.*tag/ }).getAttribute('aria-selected')).toBe('false');
+    expect(list.getByRole('option', { name: /^origin\/feature\/x.*remote/ }).getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByRole('alert').textContent).toContain('feature/x, gone, refs/heads/deleted');
+    fireEvent.click(list.getByRole('option', { name: /^feature\/x.*local/ }));
+    expect(chip('OK').hasAttribute('disabled')).toBe(true);
+    fireEvent.keyDown(document.querySelector('.filter-popup-search')!, { key: 'Enter' });
+    fireEvent.click(chip('Cancel'));
+    expect(callsOf('setFilters')).toHaveLength(0);
+    expect(s.filters.branches).toEqual(saved);
+    expect(s.persisted('recent:branch', [])).toEqual([]);
+
+    const reopened = custom();
+    fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: 'Clear' }));
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.click(reopened.getByRole('option', { name: /^feature\/x.*tag/ }));
+    fireEvent.click(chip('OK'));
+    expect(applied()).toEqual(filters({ ...scope, roots: [], branches: [remote, tag] }));
+    expect(s.persisted('recent:branch', [])).toEqual([[remote, tag]]);
+  });
+
   it('keeps checkbox edits pending, removes just one candidate, and cancels without saving', () => {
     const s = open([local, remote]);
     const picker = custom();

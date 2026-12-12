@@ -48,13 +48,13 @@ function setFilter(store: LogStore, patch: Partial<LogFilters>) {
 // frame, the outside-click close and Escape handling).
 
 /** Cancel / OK row of a filter popover. */
-function PopupActions({ onCancel, onOk }: { onCancel: () => void; onOk: () => void }) {
+function PopupActions({ onCancel, onOk, disabled }: { onCancel: () => void; onOk: () => void; disabled?: boolean }) {
   return (
     <div class="filter-popup-actions">
       <button type="button" class="filter-popup-button" onClick={onCancel}>
         {t('Cancel')}
       </button>
-      <button type="button" class="filter-popup-button primary" onClick={onOk}>
+      <button type="button" class="filter-popup-button primary" disabled={disabled} onClick={onOk}>
         {t('OK')}
       </button>
     </div>
@@ -67,15 +67,39 @@ function branchChoices(store: LogStore) {
   return mergeByName(roots?.length ? store.refs.filter(r => roots.includes(r.root ?? store.root)) : store.refs);
 }
 
+/** Resolve old quick-filter values only when the active roots identify a single ref. */
+function branchResolver(refs: ReturnType<typeof branchChoices>) {
+  const known = new Set(refs.map(r => r.fullName));
+  const aliases = new Map<string, string | null>();
+  for (const r of refs) aliases.set(r.name, aliases.has(r.name) ? null : r.fullName);
+  return (values: string[]) => {
+    const selected = new Set<string>();
+    const unresolved: string[] = [];
+    for (const value of values) {
+      const exact = value === 'HEAD' || known.has(value) ? value : value.startsWith('refs/') ? null : aliases.get(value);
+      if (exact) selected.add(exact);
+      else unresolved.push(value);
+    }
+    return { selected: [...selected], unresolved };
+  };
+}
+
 /** Multi-select of the loaded refs, replacing the host `pickBranches` prompt. */
 function BranchPicker({ store, close }: { store: LogStore; close: () => void }) {
-  const [sel, setSel] = useState<string[]>(store.filters.branches);
+  const [refs] = useState(() => branchChoices(store));
+  const [initial] = useState(() => branchResolver(refs)(store.filters.branches));
+  const [sel, setSel] = useState(initial.selected);
+  const [unresolved, setUnresolved] = useState(initial.unresolved);
   const [query, setQuery] = useState('');
   const q = query.trim().toLowerCase();
-  const [refs] = useState(() => branchChoices(store));
-  const matches = q ? refs.filter(r => r.name.toLowerCase().includes(q)) : refs;
+  // HEAD is a quick choice but need not appear in for-each-ref. Never silently
+  // keep it when the user opens the picker to replace it with another branch.
+  const choices = initial.selected.includes('HEAD') && !refs.some(r => r.fullName === 'HEAD')
+    ? [{ name: 'HEAD', fullName: 'HEAD', type: '' }, ...refs] : refs;
+  const matches = q ? choices.filter(r => r.name.toLowerCase().includes(q)) : choices;
   const shown = matches.slice(0, MENU_LIMIT);
   const apply = () => {
+    if (unresolved.length) return;
     remember(store, 'branch', sel);
     setFilter(store, { branches: sel });
     close();
@@ -98,7 +122,7 @@ function BranchPicker({ store, close }: { store: LogStore; close: () => void }) 
       />
       <div class="filter-popup-list" role="listbox" aria-multiselectable="true" aria-label={t('Filter by Branch')}>
         {shown.map(r => {
-          const on = sel.includes(r.name) || sel.includes(r.fullName);
+          const on = sel.includes(r.fullName);
           return (
             <button
               key={r.fullName}
@@ -106,7 +130,7 @@ function BranchPicker({ store, close }: { store: LogStore; close: () => void }) 
               class={`filter-popup-row ${on ? 'selected' : ''}`}
               role="option"
               aria-selected={on}
-              onClick={() => setSel(prev => (on ? prev.filter(x => x !== r.name && x !== r.fullName) : [...prev, r.fullName]))}
+              onClick={() => setSel(prev => (on ? prev.filter(x => x !== r.fullName) : [...prev, r.fullName]))}
             >
               <span class="filter-popup-check">{on && <Icon name="general/greenCheckmark" size={12} />}</span>
               <span class="filter-popup-name">{r.name}</span>
@@ -117,7 +141,13 @@ function BranchPicker({ store, close }: { store: LogStore; close: () => void }) 
         {shown.length === 0 && <div class="empty-text">{t('Nothing found')}</div>}
       </div>
       {matches.length > shown.length && <div class="filter-popup-more">{t('{0} more…', matches.length - shown.length)}</div>}
-      <PopupActions onCancel={close} onOk={apply} />
+      {unresolved.length > 0 && (
+        <div class="filter-popup-error" role="alert">
+          {t('Missing or ambiguous refs: {0}', unresolved.join(', '))}{' '}
+          <button type="button" class="filter-popup-button" onClick={() => setUnresolved([])}>{t('Clear')}</button>
+        </div>
+      )}
+      <PopupActions onCancel={close} onOk={apply} disabled={unresolved.length > 0} />
     </div>
   );
 }
@@ -339,15 +369,11 @@ function branchMenu(store: LogStore, anchor: Anchor): MenuEntry[] {
   }
   if (rec.length) {
     entries.push({ separator: true, label: t('Recent') });
-    // Old quick filters stored only a short name. Keep the label, but require a
-    // fresh choice through Local / Tags when multiple refs would match.
-    const aliases = new Map<string, string | null>();
-    for (const r of refs) aliases.set(r.name, aliases.has(r.name) ? null : r.fullName);
+    const resolve = branchResolver(refs);
     for (const r of rec) {
-      const exact = r.map(name => name === 'HEAD' || name.startsWith('refs/') ? name : aliases.get(name));
+      const { selected, unresolved } = resolve(r);
       const label = r.join(', ');
-      if (exact.every((name): name is string => !!name)) entries.push({ label, action: pick(exact) });
-      else entries.push({ label, disabled: true });
+      entries.push(unresolved.length ? { label, disabled: true } : { label, action: pick(selected) });
     }
   }
   entries.push({ separator: true });
