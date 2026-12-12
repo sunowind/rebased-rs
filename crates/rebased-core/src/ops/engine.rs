@@ -1376,6 +1376,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rebase_continue_commits_the_staged_resolution_onto_the_upstream() {
+        let (dir, exec) = conflicting_branches("rebase-continue-staged").await;
+        let root = dir.path();
+        let upstream = sh(&exec, root, &["rev-parse", "master"]).await;
+        sh(&exec, root, &["checkout", "-q", "feat"]).await;
+        let conflict =
+            run_conflict_aware(&exec, root, &["rebase", "master"], &RunOptions::default())
+                .await
+                .unwrap();
+        assert!(matches!(conflict, OperationOutcome::Conflicts { .. }));
+
+        std::fs::write(root.join("a.txt"), "resolved\n").unwrap();
+        sh(&exec, root, &["add", "--", "a.txt"]).await;
+
+        let outcome = continue_operation(&exec, root).await.unwrap();
+        assert!(outcome.is_success(), "{}", outcome.output());
+        assert_eq!(detect_operation(&exec, root).await, OngoingOperation::None);
+        assert_eq!(current_branch(&exec, root).await.as_deref(), Some("feat"));
+        assert_eq!(sh(&exec, root, &["rev-parse", "HEAD^"]).await, upstream);
+        assert_eq!(sh(&exec, root, &["rev-parse", "master"]).await, upstream);
+        assert_eq!(sh(&exec, root, &["show", "HEAD:a.txt"]).await, "resolved");
+        assert!(sh(&exec, root, &["status", "--porcelain"]).await.is_empty());
+    }
+
+    #[tokio::test]
     async fn continue_operation_stages_unstaged_changes_before_retrying() {
         // A rebase --continue refuses to run while the resolution is not
         // staged; the retry stages it with `git add -u`.
