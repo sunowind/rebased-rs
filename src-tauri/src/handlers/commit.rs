@@ -215,25 +215,26 @@ pub async fn dispatch(
         "stashApply" => {
             let root = str_field(&params, "root")
                 .ok_or_else(|| invalid("commit.stashApply requires a root"))?;
-            let ref_name = str_field(&params, "ref")
-                .ok_or_else(|| invalid("commit.stashApply requires a ref"))?;
+            let hash = str_field(&params, "ref")
+                .ok_or_else(|| invalid("commit.stashApply requires a stash hash"))?;
             let pop = bool_field(&params, "pop");
             let title = if pop {
                 "Could not pop stash"
             } else {
                 "Could not apply stash"
             };
-            let outcome = state
-                .commit
-                .lock()
-                .await
-                .stash_apply(&root, &ref_name, pop, bool_field(&params, "reinstateIndex"))
-                .await
-                .map_err(|e| {
-                    let error = RpcError::from(e);
-                    crate::events::emit_error_toast(app, title, error.message.clone());
-                    error
-                })?;
+            let outcome = apply_stash_row(
+                state,
+                &root,
+                &hash,
+                pop,
+                bool_field(&params, "reinstateIndex"),
+            )
+            .await
+            .map_err(|error| {
+                crate::events::emit_error_toast(app, title, error.message.clone());
+                error
+            })?;
             if let Some(repo) = state.repos.get(&root) {
                 let _ = repo.refresh().await;
             }
@@ -1389,6 +1390,85 @@ pub fn stash_view_request(
         .first()
         .map(|file| stash_file_diff_request(root, file, None))
         .transpose()
+}
+
+/// The Stash tab sends the selected immutable commit, never a reflog index.
+async fn apply_stash_row(
+    state: &AppState,
+    root: &str,
+    hash: &str,
+    pop: bool,
+    reinstate_index: bool,
+) -> Result<StashApplyOutcome, RpcError> {
+    if !matches!(hash.len(), 40 | 64) || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(invalid(
+            "Select a stash by its full commit hash, not its changing position",
+        ));
+    }
+    let root = require_open_repo(state, root)?;
+    let commit = state.commit.lock().await;
+    let repo = state
+        .repos
+        .get(&root)
+        .ok_or_else(|| not_found("repository is not open"))?;
+    repo.refresh_checked().await?;
+    let before = repo.stashes();
+    let mut selected = before.iter().filter(|item| item.hash == hash);
+    let row = selected
+        .next()
+        .ok_or_else(|| not_found("The selected stash is no longer available in this repository"))?;
+    if selected.next().is_some() {
+        return Err(invalid(
+            "The same stash commit appears more than once; the selection is ambiguous",
+        ));
+    }
+
+    // `git stash apply` accepts an OID; `git stash pop` requires a mutable
+    // reflog selector. Apply the exact object before considering deletion.
+    let outcome = commit
+        .stash_apply(&root, hash, false, reinstate_index)
+        .await?;
+    if !pop || !outcome.ok {
+        return Ok(outcome);
+    }
+    Ok(finish_applied_stash_pop(&commit, &repo, &root, &before, &row.ref_name, outcome).await)
+}
+
+/// Finish only the drop portion of an already successful Apply. Never retry
+/// Apply after this point, even when the stack changed or Git refused Drop.
+async fn finish_applied_stash_pop(
+    commit: &rebased_core::commit::service::CommitService,
+    repo: &rebased_core::repo::Repository,
+    root: &str,
+    before: &[rebased_types::Stash],
+    reference: &str,
+    outcome: StashApplyOutcome,
+) -> StashApplyOutcome {
+    let finish = async {
+        repo.refresh_checked().await?;
+        let after = repo.stashes();
+        if before
+            .iter()
+            .map(|stash| (&stash.ref_name, &stash.hash))
+            .ne(after.iter().map(|stash| (&stash.ref_name, &stash.hash)))
+        {
+            return Err(invalid("The stash list changed during Apply"));
+        }
+        commit.stash_drop(root, reference).await?;
+        Ok::<(), RpcError>(())
+    }
+    .await;
+    match finish {
+        Ok(()) => outcome,
+        Err(error) => StashApplyOutcome {
+            ok: false,
+            conflicts: false,
+            error: Some(format!(
+                "Changes were applied, but this operation did not remove the stash. Do not retry Pop; review the changes and use Drop if needed. {}",
+                error.message
+            )),
+        },
+    }
 }
 
 fn require_stash_applied(outcome: &StashApplyOutcome) -> Result<(), RpcError> {
@@ -4778,6 +4858,120 @@ mod tests {
             .await
             .is_err());
         assert_eq!(order(&a), duplicated);
+    }
+
+    #[tokio::test]
+    async fn stash_row_apply_and_pop_use_immutable_targets_in_two_repos() {
+        use crate::handlers::test_support as fixture;
+        let mut cleanup = fixture::Cleanup::new();
+        let a = cleanup.repo("stash-row-a");
+        let b = cleanup.repo("stash-row-b");
+        let stash = |repo: &Path, marker: &str| {
+            fixture::write(repo, "a.txt", &format!("{marker}\n"));
+            fixture::git(repo, &["stash", "push", "-q", "-m", "same title"]);
+            fixture::git(repo, &["rev-parse", "stash@{0}"])
+                .trim()
+                .to_owned()
+        };
+        let order = |repo: &Path| {
+            fixture::git(repo, &["stash", "list", "--format=%H"])
+                .lines()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let selected = stash(&a, "A ORIGINAL SELECTED");
+        let newer = stash(&a, "A OTHER STASH NOW AT THE SELECTED ORDINAL");
+        let b_selected = stash(&b, "B OTHER REPOSITORY STASH");
+        fixture::write(&b, "a.txt", "B INDEPENDENT WORKTREE\n");
+        let root = a.canonicalize().unwrap().to_string_lossy().into_owned();
+        let other = b.canonicalize().unwrap().to_string_lossy().into_owned();
+        let state = test_state();
+        crate::handlers::app::open_repo(&state, &root)
+            .await
+            .unwrap();
+        crate::handlers::app::open_repo(&state, &other)
+            .await
+            .unwrap();
+        crate::handlers::app::set_active_repo(&state, &other).unwrap();
+        let refs = order(&a);
+        assert!(apply_stash_row(&state, &root, "stash@{0}", false, false)
+            .await
+            .is_err());
+        assert!(apply_stash_row(&state, &other, &selected, false, false)
+            .await
+            .is_err());
+        assert_eq!(order(&a), refs);
+        let outcome = apply_stash_row(&state, &root, &selected, false, false)
+            .await
+            .unwrap();
+        assert!(outcome.ok, "{outcome:?}");
+        assert_eq!(order(&a), refs);
+        assert_eq!(
+            std::fs::read(a.join("a.txt")).unwrap(),
+            b"A ORIGINAL SELECTED\n"
+        );
+
+        // Simulate a changed stack after Apply completed, without modifying
+        // the worktree. The finish path must only attempt a drop, never
+        // re-apply the already landed changes or delete from a changed list.
+        let repo = state.repos.get(&root).unwrap();
+        repo.refresh_checked().await.unwrap();
+        let snapshot = repo.stashes();
+        let reference = snapshot
+            .iter()
+            .find(|item| item.hash == selected)
+            .unwrap()
+            .ref_name
+            .clone();
+        fixture::git(&a, &["stash", "store", "-m", "same title", &selected]);
+        let stacked = order(&a);
+        assert_eq!(stacked.iter().filter(|hash| *hash == &selected).count(), 2);
+        let partial = {
+            let commit = state.commit.lock().await;
+            finish_applied_stash_pop(&commit, &repo, &root, &snapshot, &reference, outcome).await
+        };
+        let message = require_stash_applied(&partial).unwrap_err().message;
+        assert!(
+            message.contains("Changes were applied") && message.contains("Do not retry Pop"),
+            "{message}"
+        );
+        assert_eq!(order(&a), stacked);
+        assert_eq!(
+            std::fs::read(a.join("a.txt")).unwrap(),
+            b"A ORIGINAL SELECTED\n"
+        );
+        assert!(apply_stash_row(&state, &root, &selected, true, false)
+            .await
+            .is_err());
+        fixture::git(&a, &["stash", "drop", "--quiet", "stash@{0}"]);
+        assert_eq!(order(&a), refs);
+
+        fixture::write(&a, "a.txt", "A INDEPENDENT LOCAL BLOCKER\n");
+        let outcome = apply_stash_row(&state, &root, &selected, true, false)
+            .await
+            .unwrap();
+        assert!(require_stash_applied(&outcome).is_err(), "{outcome:?}");
+        assert_eq!(order(&a), refs);
+        assert_eq!(
+            std::fs::read(a.join("a.txt")).unwrap(),
+            b"A INDEPENDENT LOCAL BLOCKER\n"
+        );
+        fixture::git(&a, &["restore", "--worktree", "--", "a.txt"]);
+
+        let outcome = apply_stash_row(&state, &root, &selected, true, false)
+            .await
+            .unwrap();
+        assert!(outcome.ok, "{outcome:?}");
+        assert_eq!(order(&a), [newer]);
+        assert_eq!(order(&b), [b_selected]);
+        assert_eq!(
+            std::fs::read(a.join("a.txt")).unwrap(),
+            b"A ORIGINAL SELECTED\n"
+        );
+        assert_eq!(
+            std::fs::read(b.join("a.txt")).unwrap(),
+            b"B INDEPENDENT WORKTREE\n"
+        );
     }
 
     /// The Unstash dialog's `list` / `drop` / `clear` / `view` methods run

@@ -132,8 +132,8 @@ export function StashTab({ state, activeRoot, onOpenFile }: StashTabProps) {
   useEffect(() => setFileExpanded(new Set(allGroupKeys(fileNodes))), [fileNodes]);
 
   const stashMenu = (s: StashInfo | undefined): MenuEntry[] => [
-    { label: t('Pop'), disabled: !s, action: () => s && fire(commands.commitStashApply({ root: s.root, ref: s.ref, pop: true })) },
-    { label: t('Apply'), disabled: !s, action: () => s && fire(commands.commitStashApply({ root: s.root, ref: s.ref, pop: false })) },
+    { label: t('Pop'), disabled: !s, action: () => s && fire(commands.commitStashApply({ root: s.root, ref: s.hash, pop: true })) },
+    { label: t('Apply'), disabled: !s, action: () => s && fire(commands.commitStashApply({ root: s.root, ref: s.hash, pop: false })) },
     { label: t('Unstash…'), disabled: !s, action: () => s && fire(commands.commitUnstashAs({ root: s.root, ref: s.ref })) },
     { label: t('Drop'), disabled: !s, action: () => s && fire(commands.commitStashDrop({ root: s.root, ref: s.hash })) },
     { label: multi && s ? t('Clear Stashes in {0}', String(state.repos.find(r => r.root === s.root)?.name)) : t('Clear'), disabled: !s, action: () => s && fire(commands.commitStashClear({ root: s.root })) },
@@ -200,7 +200,7 @@ export function StashTab({ state, activeRoot, onOpenFile }: StashTabProps) {
           const s = sel.map(n => stashOf(n.key)).find(Boolean);
           if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && s) return void openFirstDiff(s), true;
           if ((e.key === 'Delete' || (isMac && e.key === 'Backspace' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey)) && s) return void fire(commands.commitStashDrop({ root: s.root, ref: s.hash })), true;
-          if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && s) return void fire(commands.commitStashApply({ root: s.root, ref: s.ref, pop: false })), true;
+          if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && s) return void fire(commands.commitStashApply({ root: s.root, ref: s.hash, pop: false })), true;
           return false;
         }}
       />
@@ -227,14 +227,14 @@ export function StashTab({ state, activeRoot, onOpenFile }: StashTabProps) {
           <Button
             disabled={!selectedStash}
             tip={t('Apply — apply and keep the stash in the list.')}
-            onClick={() => selectedStash && fire(commands.commitStashApply({ root: selectedStash.root, ref: selectedStash.ref, pop: false }))}
+            onClick={() => selectedStash && fire(commands.commitStashApply({ root: selectedStash.root, ref: selectedStash.hash, pop: false }))}
           >
             {t('Apply')}
           </Button>
           <Button
             disabled={!selectedStash}
             tip={t('Pop — apply and remove the stash from the list.')}
-            onClick={() => selectedStash && fire(commands.commitStashApply({ root: selectedStash.root, ref: selectedStash.ref, pop: true }))}
+            onClick={() => selectedStash && fire(commands.commitStashApply({ root: selectedStash.root, ref: selectedStash.hash, pop: true }))}
           >
             {t('Pop')}
           </Button>

@@ -353,9 +353,9 @@ describe('StashTab', () => {
   it('applies and pops the selected stash from the buttons', async () => {
     renderStash(commitState({ stashes: [stash()] }));
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Apply' })); });
-    expect(rpcTransport.paramsOf('commitStashApply')).toEqual({ root: '/repo', ref: 'stash@{0}', pop: false });
+    expect(rpcTransport.paramsOf('commitStashApply')).toEqual({ root: '/repo', ref: hash(9), pop: false });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Pop' })); });
-    expect(rpcTransport.paramsOf('commitStashApply')).toEqual({ root: '/repo', ref: 'stash@{0}', pop: true });
+    expect(rpcTransport.paramsOf('commitStashApply')).toEqual({ root: '/repo', ref: hash(9), pop: true });
   });
 
   it('drops a stash with the Delete key and applies it with Cmd+Enter', async () => {
@@ -367,8 +367,28 @@ describe('StashTab', () => {
 
     fireEvent.keyDown(screen.getAllByRole('tree')[0], { key: 'Enter', metaKey: true });
     await waitFor(() => expect(rpcTransport.callsOf('commitStashApply')).toHaveLength(1));
-    expect(rpcTransport.paramsOf('commitStashApply')).toEqual({ root: '/repo', ref: 'stash@{0}', pop: false });
+    expect(rpcTransport.paramsOf('commitStashApply')).toEqual({ root: '/repo', ref: hash(9), pop: false });
   });
+
+  it.each(['Ctrl+Enter', 'context Pop', 'context Apply'] as const)(
+    'binds %s to the selected stash OID and originating repository',
+    async entry => {
+      const a = stash({ root: '/a', message: 'target stash' });
+      const b = stash({ root: '/b', message: 'same ordinal in other repo', hash: hash(8) });
+      const state = commitState({ repos: [repoInfo('/a', 'alpha'), repoInfo('/b', 'beta')], stashes: [a, b] });
+      const { rerender } = render(<StashTab state={state} activeRoot="/b" />);
+      if (entry === 'Ctrl+Enter') {
+        fireEvent.mouseDown(treeItem(a.message));
+        fireEvent.keyDown(screen.getAllByRole('tree')[0], { key: 'Enter', ctrlKey: true });
+      } else {
+        fireEvent.contextMenu(treeItem(a.message));
+        const newer = { ...a, hash: hash(7), message: 'new stash occupies old position' };
+        rerender(<StashTab state={{ ...state, stashes: [newer, { ...a, ref: 'stash@{1}', index: 1 }, b] }} activeRoot="/b" />);
+        await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: entry === 'context Pop' ? 'Pop' : 'Apply' })); });
+      }
+      expect(rpcTransport.paramsOf('commitStashApply')).toEqual({ root: a.root, ref: a.hash, pop: entry === 'context Pop' });
+    },
+  );
 
   it('shows the diff of a stash file and edits it in the built-in viewer on F4', async () => {
     const onOpenFile = vi.fn();
