@@ -42,9 +42,9 @@ pnpm dev
 
 运行 `pnpm build`，ARM64 安装包会生成到 `target/aarch64-apple-darwin/release/bundle/dmg/`。使用当前版本号运行 `bash scripts/verify-dmg.sh 0.3.1` 可验证临时安装并生成校验文件。可选运行 `bash scripts/install-cli.sh` 安装启动器，之后用 `rebased .` 打开仓库。
 
-在根目录运行 `pnpm install` 会启用 Husky。首次检查类型前先构建 WASM。每次提交前，Husky 会检查整个工作区的 Rust 格式、TypeScript 类型和翻译。未暂存的改动也可能阻止提交，钩子不会改写文件或暂存区。在 [Checks](.github/workflows/checks.yml) 首次自动运行成功前，推送前的钩子还会检查绑定、运行两项 Python 测试工具自测和完整测试套件。
+在根目录运行 `pnpm install` 会启用 Husky。首次检查类型前先构建 WASM。每次提交前，Husky 会检查整个工作区的 Rust 格式、TypeScript 类型和翻译。未暂存的改动也可能阻止提交，钩子不会改写文件或暂存区。推送时不运行本地检查。
 
-向 main 推送代码、向 main 提交 PR 或手动触发 Checks 时，都会构建生产版前端。标签构建由 Tauri 在打包 DMG 时调用 Vite。可在本地运行以下检查。
+向 main 推送代码、向 main 提交 PR 或手动触发 [Checks](.github/workflows/checks.yml) 时，CI 会构建生产版前端、检查绑定、运行两项 Python 测试工具自测以及完整的 Rust 和前端测试。标签构建由 Tauri 在打包 DMG 时调用 Vite。可在本地运行以下检查。
 
 ```sh
 cargo fmt --all -- --check
