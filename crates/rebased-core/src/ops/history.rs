@@ -844,47 +844,12 @@ pub async fn rebase_branch(
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let _ = saver;
     // Save only tracked + staged changes (never untracked files) and restore
-    // with `git stash pop --index`, because `git rebase --autostash` drops
+    // with `git stash apply --index`, because `git rebase --autostash` drops
     // staged index status when restoring after an untracked-file failure.
     let mut tracked_saver = engine::StashSaver::new(false);
     let saved = engine::ChangesSaver::save(&mut tracked_saver, exec, root, "rebase").await?;
-    let mut result = match run_conflict_aware(exec, root, &arg_refs, &RunOptions::default()).await {
-        Ok(res) => res,
-        Err(err) => {
-            if saved {
-                let _ = engine::ChangesSaver::restore(&mut tracked_saver, exec, root).await;
-            }
-            return Err(err);
-        }
-    };
-    if !saved {
-        return Ok(result);
-    }
-    if matches!(
-        result,
-        OperationOutcome::Error { .. } | OperationOutcome::LocalChanges { .. }
-    ) {
-        let _ = engine::ChangesSaver::restore(&mut tracked_saver, exec, root).await;
-        return Ok(result);
-    }
-    if matches!(
-        result,
-        OperationOutcome::Conflicts { .. } | OperationOutcome::Stopped { .. }
-    ) && engine::detect_operation(exec, root).await != OngoingOperation::None
-    {
-        if let OperationOutcome::Conflicts {
-            saved_changes_kept, ..
-        } = &mut result
-        {
-            *saved_changes_kept = true;
-        }
-        return Ok(result);
-    }
-    let restored = engine::ChangesSaver::restore(&mut tracked_saver, exec, root).await?;
-    if !restored.is_success() {
-        return Ok(restored);
-    }
-    Ok(result)
+    let result = run_conflict_aware(exec, root, &arg_refs, &RunOptions::default()).await;
+    engine::finish_saved_operation(exec, root, &mut tracked_saver, saved, result).await
 }
 
 /// `git merge-base HEAD <ref>`.

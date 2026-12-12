@@ -579,7 +579,8 @@ pub trait ChangesSaver: Send {
     ) -> BoxFuture<'a, Result<OperationOutcome, CoreError>>;
 }
 
-/// Stash-based saver (`git stash push` / `stash pop --index`).
+/// Restore by immutable OID and retain the recovery entry. Git's stash drop
+/// requires a mutable ordinal, even if a list just before it matched.
 pub struct StashSaver {
     include_untracked: bool,
     hash: Option<String>,
@@ -594,6 +595,48 @@ impl StashSaver {
     }
 }
 
+/// Never infer ownership from the top of the stack. A concurrent push can
+/// already occupy that position when our stash push returns.
+async fn unique_checkpoint(
+    exec: &GitExecutor,
+    root: &Path,
+    identity: &str,
+    selected: impl Fn(&str, &str) -> bool,
+) -> Result<String, CoreError> {
+    let failure = |why: &str| {
+        CoreError::Other(format!(
+            "Cannot verify recovery stash {identity}: {why}. No restore attempted; \
+             inspect Stash and the working tree before continuing."
+        ))
+    };
+    let options = ExecOptions {
+        quiet: true,
+        env: HashMap::from([("GIT_NO_REPLACE_OBJECTS".into(), "1".into())]),
+        ..Default::default()
+    };
+    let list = exec
+        .run_with(
+            Some(root),
+            &["stash", "list", "--no-notes", "--format=%H%x09%s"],
+            options,
+        )
+        .await
+        .map_err(|e| failure(&e.to_string()))?
+        .stdout_utf8();
+    let mut matches = list.lines().filter_map(|line| {
+        let (hash, subject) = line.split_once('\t')?;
+        selected(hash, subject).then_some(hash)
+    });
+    let hash = matches.next().ok_or_else(|| failure("not found"))?;
+    if matches.next().is_some()
+        || !matches!(hash.len(), 40 | 64)
+        || !hash.bytes().all(|c| c.is_ascii_hexdigit())
+    {
+        return Err(failure("ambiguous or invalid identity"));
+    }
+    Ok(hash.to_string())
+}
+
 impl ChangesSaver for StashSaver {
     fn method(&self) -> SaverMethod {
         SaverMethod::Stash
@@ -606,13 +649,17 @@ impl ChangesSaver for StashSaver {
         reason: &'a str,
     ) -> BoxFuture<'a, Result<bool, CoreError>> {
         Box::pin(async move {
-            let msg = format!("Uncommitted changes before {reason}");
+            use std::hash::{BuildHasher, RandomState};
+            self.hash = None;
+            let token = RandomState::new().hash_one(reason);
+            let msg =
+                format!("Uncommitted changes before {reason} [Rebased recovery {token:016x}]");
             let mut args: Vec<String> = vec!["stash".into(), "push".into()];
             if self.include_untracked {
                 args.push("--include-untracked".into());
             }
             args.push("-m".into());
-            args.push(msg);
+            args.push(msg.clone());
             let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
             let r = run_args(exec, root, &arg_refs, &RunOptions::default()).await?;
             if r.exit_code != 0 {
@@ -629,10 +676,12 @@ impl ChangesSaver for StashSaver {
                     },
                 }));
             }
-            if (r.stdout_utf8() + &r.stderr).contains("No local changes to save") {
+            if r.stdout_utf8().trim() == "No local changes to save" {
                 return Ok(false);
             }
-            self.hash = rev_parse(exec, root, "refs/stash").await;
+            self.hash = Some(
+                unique_checkpoint(exec, root, &msg, |_, subject| subject.ends_with(&msg)).await?,
+            );
             Ok(true)
         })
     }
@@ -643,43 +692,43 @@ impl ChangesSaver for StashSaver {
         root: &'a Path,
     ) -> BoxFuture<'a, Result<OperationOutcome, CoreError>> {
         Box::pin(async move {
-            // Find our entry: other stashes could have been created meanwhile.
-            let mut reference = "stash@{0}".to_string();
-            if let Some(hash) = self.hash.clone() {
-                let out = exec
-                    .run_with(
-                        Some(root),
-                        &["stash", "list", "--format=%gd %H"],
-                        quiet_allow_opts(),
-                    )
-                    .await;
-                if let Ok(o) = out {
-                    if let Some(line) = o.stdout_utf8().lines().find(|l| l.ends_with(hash.as_str()))
-                    {
-                        if let Some((name, _)) = line.split_once(' ') {
-                            reference = name.to_string();
-                        }
-                    }
+            let hash = self.hash.as_deref().ok_or_else(|| {
+                CoreError::Invalid("No saved stash identity; no restore attempted".into())
+            })?;
+            unique_checkpoint(exec, root, hash, |oid, _| oid == hash).await?;
+            // One attempt only. Even a non-zero exit may have written files.
+            let hash = self.hash.take().expect("verified above");
+            let opts = RunOptions {
+                env: HashMap::from([("GIT_NO_REPLACE_OBJECTS".into(), "1".into())]),
+                ..Default::default()
+            };
+            let failure = |reason: &str| {
+                CoreError::Other(format!(
+                    "Could not fully restore stash {hash}. No automatic drop or retry; \
+                     inspect the index and working tree before recovery. {reason}"
+                ))
+            };
+            match run_conflict_aware(exec, root, &["stash", "apply", "--index", &hash], &opts)
+                .await
+                .map_err(|err| failure(&err.to_string()))?
+            {
+                OperationOutcome::Success { .. } => {
+                    let output = format!(
+                        "Local changes restored. Recovery stash {hash} retained; \
+                         verify the changes before using Drop. Do not apply it again."
+                    );
+                    exec.console_note(root, &output);
+                    Ok(OperationOutcome::Success { output })
                 }
+                OperationOutcome::Conflicts { output, files, .. } => {
+                    Ok(OperationOutcome::Conflicts {
+                        output: failure(&output).to_string(),
+                        files,
+                        saved_changes_kept: true,
+                    })
+                }
+                other => Err(failure(other.output())),
             }
-            let pop = run_conflict_aware(
-                exec,
-                root,
-                &["stash", "pop", "--index", &reference],
-                &RunOptions::default(),
-            )
-            .await?;
-            // --index fails when the index cannot be restored: retry without it.
-            if matches!(pop, OperationOutcome::Error { .. }) {
-                return run_conflict_aware(
-                    exec,
-                    root,
-                    &["stash", "pop", &reference],
-                    &RunOptions::default(),
-                )
-                .await;
-            }
-            Ok(pop)
         })
     }
 }
@@ -746,35 +795,82 @@ where
         }
         Err(e) => return Err(e),
     };
-    let mut result = op().await?;
+    finish_saved_operation(exec, root, saver, saved, op().await).await
+}
+
+/// Common to smart checkout/merge and the tracked-only rebase path. A
+/// failed Git operation does not mean restoring the checkpoint succeeded.
+pub(super) async fn finish_saved_operation(
+    exec: &GitExecutor,
+    root: &Path,
+    saver: &mut dyn ChangesSaver,
+    saved: bool,
+    mut result: Result<OperationOutcome, CoreError>,
+) -> Result<OperationOutcome, CoreError> {
     if !saved {
-        return Ok(result);
+        return result;
     }
-    if matches!(
-        result,
-        OperationOutcome::Error { .. } | OperationOutcome::LocalChanges { .. }
-    ) {
-        let _ = saver.restore(exec, root).await;
-        return Ok(result);
-    }
-    // Git cannot apply the saved changes in the middle of a merge, rebase,
-    // cherry-pick or revert: they stay saved, like GitPreservingProcess.
-    if matches!(result, OperationOutcome::Conflicts { .. })
-        && detect_operation(exec, root).await != OngoingOperation::None
-    {
-        if let OperationOutcome::Conflicts {
-            saved_changes_kept, ..
-        } = &mut result
-        {
-            *saved_changes_kept = true;
+    let original = |result: &Result<OperationOutcome, CoreError>| match result {
+        Ok(OperationOutcome::Success { .. }) => "Git operation completed.".to_string(),
+        Ok(other) => other.output().to_string(),
+        Err(err) => err.to_string(),
+    };
+    if detect_operation(exec, root).await != OngoingOperation::None {
+        let method = saver.method().name();
+        match &mut result {
+            Ok(OperationOutcome::Conflicts {
+                saved_changes_kept, ..
+            }) => {
+                *saved_changes_kept = true;
+            }
+            Ok(OperationOutcome::Stopped { output }) => {
+                output.push_str(&format!(
+                    "\nLocal changes left in {method} until the operation finishes."
+                ));
+            }
+            _ => {
+                return Err(CoreError::Other(format!(
+                    "{}\nOperation still in progress; local changes left in {method}. \
+                     Inspect the repository before continuing.",
+                    original(&result)
+                )))
+            }
         }
-        return Ok(result);
+        return result;
     }
-    let restored = saver.restore(exec, root).await?;
-    if !restored.is_success() {
-        return Ok(restored);
+    let restored = saver.restore(exec, root).await;
+    let recovery_error = |why: &str| {
+        CoreError::Other(format!(
+            "{}\nLocal changes were not fully restored ({}). {why}",
+            original(&result),
+            saver.method().name()
+        ))
+    };
+    match restored {
+        Err(e) => Err(recovery_error(&e.to_string())),
+        Ok(OperationOutcome::Success { output }) => {
+            if !output.is_empty() {
+                match &mut result {
+                    Ok(OperationOutcome::Success { output: prior })
+                    | Ok(OperationOutcome::LocalChanges { output: prior, .. }) => {
+                        prior.push_str(&format!("\n{output}"))
+                    }
+                    Ok(OperationOutcome::Error {
+                        error,
+                        output: prior,
+                    }) => {
+                        prior.push_str(&format!("\n{output}"));
+                        error.message.push_str(&format!("\n{output}"));
+                    }
+                    Err(e) => return Err(CoreError::Other(format!("{e}\n{output}"))),
+                    _ => {}
+                }
+            }
+            result
+        }
+        Ok(other) if matches!(result, Ok(OperationOutcome::Success { .. })) => Ok(other),
+        Ok(other) => Err(recovery_error(other.output())),
     }
-    Ok(result)
 }
 
 // ------------------------------------------------------------------ conflict contexts
@@ -1300,7 +1396,9 @@ mod tests {
             std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
             "dirty\n"
         );
-        assert_eq!(sh(&exec, dir.path(), &["stash", "list"]).await, "");
+        assert!(sh(&exec, dir.path(), &["stash", "list"])
+            .await
+            .contains("Rebased recovery"));
 
         // The restored modification is a local change again; reverting it,
         // there is nothing left to save.
@@ -1681,6 +1779,108 @@ mod tests {
     // ---------------------------------------------------------- smart operations
 
     #[tokio::test]
+    async fn smart_stash_missing_on_failed_operation_never_pops_the_user_stash() {
+        let (dir, exec) = make_repo("missing-smart-stash", &["a", "b"]).await;
+        let root = dir.path();
+        std::fs::write(root.join("a.txt"), b"user bytes\n").unwrap();
+        sh(&exec, root, &["stash", "push", "-m", "user"]).await;
+        let user = sh(&exec, root, &["rev-parse", "refs/stash"]).await;
+        let index = sh(&exec, root, &["ls-files", "-s"]).await;
+        let head = sh(&exec, root, &["rev-parse", "HEAD"]).await;
+        std::fs::write(root.join("b.txt"), b"own bytes\n").unwrap();
+        let mut saver = StashSaver::new(true);
+        let outcome = smart_operation(
+            &exec,
+            root,
+            || async {
+                // A peer removes our entry, promoting an unrelated stash to @{0}.
+                sh(&exec, root, &["stash", "drop", "stash@{0}"]).await;
+                checkout(
+                    &exec,
+                    root,
+                    "no/such/branch",
+                    &CheckoutSpec::default(),
+                    &RunOptions::default(),
+                )
+                .await
+            },
+            &mut saver,
+        )
+        .await;
+        assert_eq!(
+            sh(&exec, root, &["stash", "list", "--format=%H"]).await,
+            user
+        );
+        assert_eq!(sh(&exec, root, &["ls-files", "-s"]).await, index);
+        assert_eq!(sh(&exec, root, &["rev-parse", "HEAD"]).await, head);
+        assert_eq!(std::fs::read(root.join("a.txt")).unwrap(), b"a\n");
+        assert_eq!(std::fs::read(root.join("b.txt")).unwrap(), b"b\n");
+        let message = outcome.unwrap_err().to_string();
+        assert!(
+            message.contains("no/such/branch")
+                && message.contains("stash")
+                && message.contains(saver.hash.as_deref().unwrap()),
+            "{message}"
+        );
+    }
+
+    #[tokio::test]
+    async fn smart_stash_reshuffle_applies_only_own_exact_index_and_keeps_both() {
+        let (dir, exec) = make_repo("moved-smart-stash", &["a", "b"]).await;
+        let root = dir.path();
+        std::fs::write(root.join("a.txt"), b"index\n").unwrap();
+        sh(&exec, root, &["add", "a.txt"]).await;
+        std::fs::write(root.join("a.txt"), b"own bytes\n").unwrap();
+        let mut saver = StashSaver::new(true);
+        assert!(saver.save(&exec, root, "test").await.unwrap());
+        std::fs::write(root.join("b.txt"), b"other bytes\n").unwrap();
+        sh(&exec, root, &["stash", "push", "-m", "other"]).await;
+        let stashes = sh(&exec, root, &["stash", "list", "--format=%H"]).await;
+        let restored = saver.restore(&exec, root).await.unwrap();
+        assert!(restored.is_success(), "{restored:?}");
+        assert_eq!(std::fs::read(root.join("a.txt")).unwrap(), b"own bytes\n");
+        assert_eq!(std::fs::read(root.join("b.txt")).unwrap(), b"b\n");
+        assert_eq!(sh(&exec, root, &["show", ":a.txt"]).await, "index");
+        assert_eq!(
+            sh(&exec, root, &["stash", "list", "--format=%H"]).await,
+            stashes
+        );
+        assert!(restored.output().contains("retained"), "{restored:?}");
+        assert!(exec.console_history().iter().any(
+            |line| line.text == restored.output() && line.repo_root.as_deref() == root.to_str()
+        ));
+    }
+
+    #[tokio::test]
+    async fn smart_stash_failed_index_restore_is_never_retried_without_index() {
+        let (dir, exec) = make_repo("failed-smart-index", &["a"]).await;
+        let root = dir.path();
+        std::fs::write(root.join("a.txt"), b"staged change\n").unwrap();
+        sh(&exec, root, &["add", "a.txt"]).await;
+        let mut saver = StashSaver::new(false);
+        assert!(saver.save(&exec, root, "test").await.unwrap());
+        let hash = sh(&exec, root, &["rev-parse", "refs/stash"]).await;
+
+        // Incompatible index patch: a second, non-index Apply would write
+        // conflict markers over the file even though the first one failed.
+        std::fs::write(root.join("a.txt"), b"new base\n").unwrap();
+        commit_all(&exec, root, "incompatible base").await;
+        let err = saver.restore(&exec, root).await.unwrap_err().to_string();
+        assert!(err.contains(&hash), "{err}");
+        assert!(
+            saver.restore(&exec, root).await.is_err(),
+            "consumed identity"
+        );
+        assert_eq!(
+            sh(&exec, root, &["stash", "list", "--format=%H"]).await,
+            hash
+        );
+        assert_eq!(sh(&exec, root, &["show", ":a.txt"]).await, "new base");
+        assert_eq!(std::fs::read(root.join("a.txt")).unwrap(), b"new base\n");
+        assert_eq!(sh(&exec, root, &["status", "--porcelain"]).await, "");
+    }
+
+    #[tokio::test]
     async fn smart_operation_without_local_changes_creates_no_stash() {
         let (dir, exec) = make_repo("smart-clean", &["a"]).await;
         let mut saver = StashSaver::new(true);
@@ -1749,7 +1949,9 @@ mod tests {
             std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
             "local\n"
         );
-        assert_eq!(sh(&exec, dir.path(), &["stash", "list"]).await, "");
+        assert!(sh(&exec, dir.path(), &["stash", "list"])
+            .await
+            .contains("Rebased recovery"));
         assert_eq!(
             sh(&exec, dir.path(), &["status", "--porcelain"]).await,
             "M a.txt"
@@ -2037,7 +2239,10 @@ mod tests {
                 .lines()
                 .map(str::to_string)
                 .collect();
-        assert_eq!(stashes_after_err, vec![user_stash_hash.clone()]);
+        assert_eq!(stashes_after_err.len(), 2);
+        assert_eq!(stashes_after_err.last(), Some(&user_stash_hash));
+        assert!(err_outcome.output().contains(&stashes_after_err[0]));
+        assert!(err_outcome.output().contains("retained"));
 
         // 2) Conflicted smart_operation keeps both smart stash and user's stash;
         //    aborting the merge keeps user's stash intact and recoverable.
@@ -2063,7 +2268,7 @@ mod tests {
                 .lines()
                 .map(str::to_string)
                 .collect();
-        assert_eq!(stashes_after_conflict.len(), 2);
+        assert_eq!(&stashes_after_conflict[1..], &stashes_after_err);
         assert_eq!(stashes_after_conflict.last(), Some(&user_stash_hash));
 
         abort_operation(&exec, dir.path()).await.unwrap();

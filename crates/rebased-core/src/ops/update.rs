@@ -40,7 +40,7 @@ pub enum UpdateMethodChoice {
 pub enum CleanWorkingTreePolicy {
     /// No saver: `--autostash` handles the local changes.
     AutoStash,
-    /// `git stash push` / `stash pop --index` around the update.
+    /// `git stash push` / `stash apply --index` around the update.
     Stash,
     /// The host-provided [`ShelfBackend`]; falls back to the stash when the
     /// shelf is unavailable.
@@ -228,8 +228,8 @@ pub struct UpdateResult {
     /// Result of restoring the saved local changes, when they were saved
     /// and restored.
     pub restore: Option<OperationOutcome>,
-    /// The saved changes are still in the stash / shelf (the update
-    /// stopped, or restoring failed).
+    /// A recovery checkpoint remains, including after a successful stash
+    /// apply. Inspect restore separately to see if local edits were restored.
     pub saved_changes_kept: bool,
     pub force_pushed: Option<ForcePushed>,
 }
@@ -418,7 +418,7 @@ pub async fn update_repository(
                 }
                 _ => {
                     let r = saver.restore(exec, root).await?;
-                    saved_changes_kept = matches!(r, OperationOutcome::Error { .. });
+                    saved_changes_kept = saver.method() == SaverMethod::Stash || !r.is_success();
                     restore = Some(r);
                 }
             }
@@ -1400,7 +1400,7 @@ mod tests {
         let result = &results[0].result;
         assert!(result.outcome.is_success(), "{}", result.outcome.output());
         assert_eq!(result.commits, 1);
-        assert!(!result.saved_changes_kept);
+        assert!(result.saved_changes_kept);
         assert!(matches!(
             result.restore,
             Some(OperationOutcome::Success { .. })
@@ -1411,7 +1411,9 @@ mod tests {
                 .contains("dirty"),
             "the stashed change was restored"
         );
-        assert_eq!(sh(&exec, a.path(), &["stash", "list"]).await, "");
+        assert!(sh(&exec, a.path(), &["stash", "list"])
+            .await
+            .contains("Rebased recovery"));
         assert!(sh(&exec, a.path(), &["status", "--porcelain"])
             .await
             .contains("M base.txt"));
@@ -1439,12 +1441,12 @@ mod tests {
             result.restore,
             Some(OperationOutcome::Success { .. })
         ));
-        assert!(!result.saved_changes_kept);
+        assert!(result.saved_changes_kept);
         assert_eq!(
             subjects(&exec, a.path()).await,
             vec!["mine", "remote", "base"]
         );
-        assert_eq!(sh(&exec, a.path(), &["rev-parse", "refs/stash"]).await, old);
+        assert_eq!(sh(&exec, a.path(), &["rev-parse", "stash@{1}"]).await, old);
         assert_eq!(
             exec.run(Some(a.path()), &["show", ":base.txt"])
                 .await
@@ -1479,8 +1481,7 @@ mod tests {
             "{:?}",
             result.restore
         );
-        // Current implementation only marks Error, not Conflicts, as kept.
-        assert!(!result.saved_changes_kept);
+        assert!(result.saved_changes_kept);
         assert_eq!(
             exec.run(Some(a.path()), &["show", "refs/stash:base.txt"])
                 .await

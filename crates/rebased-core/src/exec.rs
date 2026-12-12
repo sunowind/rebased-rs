@@ -158,6 +158,20 @@ impl GitExecutor {
         self.inner.console_tx.subscribe()
     }
 
+    /// Publish an operation note even when a caller ignores Git stdout.
+    pub(crate) fn console_note(&self, root: &Path, text: &str) {
+        emit_console(
+            &self.inner,
+            ConsoleLineEvent {
+                kind: ConsoleLineKind::Out,
+                text: text.to_owned(),
+                repo_root: Some(path_to_string(root)),
+                exit_code: None,
+                ts: now_ms(),
+            },
+        );
+    }
+
     /// Returns the console history, oldest line first.
     pub fn console_history(&self) -> Vec<ConsoleLineEvent> {
         self.inner
