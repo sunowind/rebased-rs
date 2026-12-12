@@ -448,8 +448,18 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
       return true;
     }
     if (e.key === 'Delete' || (isMac && e.key === 'Backspace' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey)) return void fire(commands.commitDeleteFiles({ keys: keysOf(files) })), true;
-    if (ctrl && e.altKey && shortcutKey(e) === 'z') return void rollback(), true;
-    if (ctrl && e.altKey && shortcutKey(e) === 'a') return void fire(commands.commitAddToVcs({ keys: keysOf(files.filter(f => f.status === '?')) })), true;
+    if (e.ctrlKey !== e.metaKey && e.altKey && !e.shiftKey) {
+      const letter = shortcutKey(e);
+      if (letter === 'a' || letter === 'z') {
+        if (e.defaultPrevented || e.repeat || document.querySelector('.modal-backdrop, .palette-backdrop, .popup')) return true;
+        if (letter === 'z') rollback();
+        else {
+          const keys = keysOf(files.filter(f => f.status === '?'));
+          if (keys.length) fire(commands.commitAddToVcs({ keys }));
+        }
+        return true;
+      }
+    }
     if (!ctrl && e.altKey && e.shiftKey && shortcutKey(e) === 'm') {
       const targets = moveTargets(files);
       if (targets.length) {

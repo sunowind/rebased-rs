@@ -100,7 +100,10 @@ pub async fn dispatch(
         "rollback" => rollback(app, state, &params).await?,
         "addToVcs" => {
             let keys = str_list_field(&params, "keys");
-            state.commit.lock().await.add_to_vcs(&keys).await?;
+            add_untracked(state, &keys).await.map_err(|error| {
+                crate::events::emit_error_toast(app, "Add to VCS", error.message.clone());
+                error
+            })?;
             Value::Null
         }
         "removeFromVcs" => {
@@ -350,6 +353,24 @@ fn delete_file_version(change: &Change) -> Result<impl Eq, RpcError> {
         ));
     }
     Err(changed())
+}
+
+async fn add_untracked(state: &AppState, keys: &[String]) -> Result<(), RpcError> {
+    let mut commit = state.commit.lock().await;
+    let root = state
+        .active_root()
+        .ok_or_else(|| invalid("No active repository"))?;
+    if keys.is_empty()
+        || !keys
+            .iter()
+            .all(|key| key.split_once('\0').is_some_and(|(r, _)| r == root))
+    {
+        return Err(invalid(
+            "The selection or repository changed. Refresh and try again.",
+        ));
+    }
+    commit.add_to_vcs(keys).await?;
+    Ok(())
 }
 
 async fn confirmed_delete_files<F>(
@@ -6637,6 +6658,8 @@ mod typed_wire_tests {
     }
 }
 
+#[cfg(test)]
+mod add_scope_tests;
 #[cfg(test)]
 mod changelist_dialog_tests;
 #[cfg(test)]

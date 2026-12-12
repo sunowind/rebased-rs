@@ -348,6 +348,99 @@ describe('CommitTab: changes tree', () => {
   });
 });
 
+describe('Commit tree: Add and Rollback with a mixed selection', () => {
+  const roots = ['/a/project', '/b/project'];
+  const pick = 'dir/[x] note.txt';
+  const also = ':(glob)star*.txt';
+  const key = (path: string) => roots[1] + '\0' + path;
+
+  async function open() {
+    const changes = roots.map(root => change('a.txt', { root }));
+    const state = commitState({
+      repos: roots.map(root => ({ ...repoInfo, root, name: 'project' })),
+      changelists: [{ id: 'default', name: 'Changes', isDefault: true, changes, files: changes.map(changeKey) }],
+      unversioned: roots.flatMap(root => [pick, also, 'dir/x note.txt'].map(path => change(path, { root, status: '?' }))),
+    });
+    rpcTransport.replies({ commitReady: { state, draft: '' }, commitAddToVcs: null, commitRollback: deferred().promise });
+    const { rerender } = render(<CommitSidebar activeRoot={roots[1]} />);
+    await screen.findByText('a.txt');
+    fireEvent.click(await screen.findByRole('button', { name: 'Expand All' }));
+    const tree = screen.getByRole('tree');
+    tree.focus();
+    expect(document.activeElement).toBe(tree);
+    return rerender;
+  }
+
+  function chord(code: 'KeyA' | 'KeyZ', modifier: string, extra: KeyboardEventInit = {}) {
+    fireEvent.keyDown(document.activeElement!, { key: code === 'KeyA' ? 'å' : 'Ω', code, altKey: true, [modifier]: true, ...extra });
+  }
+
+  function selectMixed() {
+    fireEvent.mouseDown(treeItem('a.txt'));
+    fireEvent.mouseDown(treeItem('[x] note.txt'), { metaKey: true });
+    fireEvent.mouseDown(treeItem(also), { metaKey: true });
+    expect(screen.getAllByRole('treeitem', { selected: true })).toHaveLength(3);
+  }
+
+  function addItem() {
+    fireEvent.contextMenu(treeItem('[x] note.txt'));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Git' }));
+    return within(screen.getAllByRole('menu')[1]).getByText('Add');
+  }
+
+  it.each(['ctrlKey', 'metaKey', 'Git Add'])('B032/B084: %s sends only selected untracked keys', async entry => {
+    await open();
+    selectMixed();
+    if (entry === 'Git Add') fireEvent.click(addItem());
+    else {
+      chord('KeyA', entry, { isComposing: true });
+      chord('KeyA', entry, { shiftKey: true });
+      chord('KeyA', entry, { ctrlKey: true, metaKey: true });
+      chord('KeyA', entry, { repeat: true });
+      chord('KeyA', entry);
+    }
+    expect(rpcTransport.callsOf('commitAddToVcs')).toHaveLength(1);
+    const keys = rpcTransport.paramsOf('commitAddToVcs').keys as string[];
+    expect([...keys].sort()).toEqual([key(also), key(pick)].sort());
+    expect(rpcTransport.callsOf('commitRollback')).toHaveLength(0);
+    expect(rpcTransport.callsOf('commitSetIncluded')).toHaveLength(0);
+  });
+
+  it('does not send empty Add requests or retain a stale Git submenu on repository switch', async () => {
+    const rerender = await open();
+    chord('KeyA', 'ctrlKey');
+    fireEvent.mouseDown(treeItem('a.txt'));
+    chord('KeyA', 'metaKey');
+    selectMixed();
+    addItem();
+    fireEvent.keyDown(screen.getByRole('tree'), { key: 'a', code: 'KeyA', altKey: true, ctrlKey: true });
+    rerender(<CommitSidebar activeRoot={roots[0]} />);
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(rpcTransport.callsOf('commitAddToVcs')).toHaveLength(0);
+  });
+
+  it.each(['ctrlKey', 'metaKey', 'toolbar'])('B031/B042: %s requests one rollback dialog for tracked files only', async entry => {
+    await open();
+    const button = screen.getByRole('button', { name: 'Rollback…' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    fireEvent.mouseDown(treeItem('[x] note.txt'));
+    expect(button.disabled).toBe(true);
+    chord('KeyZ', 'ctrlKey');
+    expect(rpcTransport.callsOf('commitRollback')).toHaveLength(0);
+    selectMixed();
+    expect(button.disabled).toBe(false);
+    if (entry === 'toolbar') fireEvent.click(button);
+    else {
+      chord('KeyZ', entry, { shiftKey: true });
+      chord('KeyZ', entry, { repeat: true });
+      chord('KeyZ', entry);
+    }
+    expect(rpcTransport.callsOf('commitRollback').map(c => c.params)).toEqual([{ keys: [key('a.txt')] }]);
+    expect(rpcTransport.callsOf('dialogSubmit')).toHaveLength(0);
+    expect(rpcTransport.callsOf('commitAddToVcs')).toHaveLength(0);
+  });
+});
+
 describe('Commit tree: Copy Path/Reference', () => {
   const path = 'module A/src/[draft] 笔记.txt';
   const variants = [

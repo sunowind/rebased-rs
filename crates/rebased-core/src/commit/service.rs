@@ -951,20 +951,54 @@ impl CommitService {
         Ok(())
     }
 
-    /// `addToVcs`.
+    /// Commit-tree Add is for untracked files, not a general-purpose stage
+    /// action. Validate the whole live selection before one non-forced add.
     pub async fn add_to_vcs(&mut self, keys: &[String]) -> Result<(), CoreError> {
-        for (root, list) in group_by_root(&self.changes_for_keys(keys)) {
-            if let Some(repo) = self.manager.get(&root) {
-                let paths: Vec<String> = list.iter().map(|c| c.path.clone()).collect();
-                let exec = self.exec.clone();
-                let repo_in_batch = Arc::clone(&repo);
-                repo.batch(
-                    async move { git_ops::add_files(&exec, &repo_in_batch, &paths, true).await },
-                )
-                .await?;
+        let stale =
+            || CoreError::Invalid("The selected files changed. Refresh and try again.".into());
+        let (root, _) = keys
+            .first()
+            .and_then(|key| key.split_once('\0'))
+            .ok_or_else(stale)?;
+        let repo = self.manager.get(root).ok_or_else(stale)?;
+        repo.load_status().await?;
+        let status = repo.status();
+        let mut available: HashMap<_, _> = status
+            .unversioned
+            .into_iter()
+            .map(|c| (change_key_of(&c), c.path))
+            .collect();
+        // A staged deletion and a new file at the same name share a tree key.
+        for c in status.changes {
+            available.remove(&change_key_of(&c));
+        }
+        let paths = keys
+            .iter()
+            .map(|key| available.remove(key).ok_or_else(stale))
+            .collect::<Result<Vec<_>, _>>()?;
+        // Literal pathspecs still descend into directories. Conversely, adding
+        // a nested file can silently remove its indexed parent (ls-files -k).
+        if !git_ops::require_file_targets(&self.exec, &repo, &paths, false)
+            .await?
+            .is_empty()
+        {
+            return Err(stale());
+        }
+        for chunk in paths.chunks(64) {
+            let mut args = vec!["--literal-pathspecs", "ls-files", "--killed", "-z", "--"];
+            args.extend(super::arg_refs(chunk));
+            if !self
+                .exec
+                .run(Some(repo.root()), &args)
+                .await?
+                .stdout
+                .is_empty()
+            {
+                return Err(stale());
             }
         }
-        Ok(())
+        repo.batch(git_ops::add_files(&self.exec, &repo, &paths, false))
+            .await
     }
 
     /// `ignore` — adds the selected files to `.gitignore`.

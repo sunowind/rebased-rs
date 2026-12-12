@@ -76,6 +76,10 @@ async fn rollback_cancel_and_narrow_submit_preserve_unselected_entries() {
     let (a, b) = pair(&mut cleanup, &state).await;
     let before = (snapshot(&a, &[]), snapshot(&b, &[]));
     let id = open(&state, &a).await;
+    // B031/B042: while the dialog is still waiting, preparing Rollback
+    // may inspect the selected files, but must not change either repository.
+    assert!(state.dialogs.is_pending(&id));
+    assert_eq!((snapshot(&a, &[]), snapshot(&b, &[])), before);
     dialog::call_core(&state, &id, "cancel", Value::Null)
         .await
         .unwrap();
