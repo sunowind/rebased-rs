@@ -635,6 +635,141 @@ mod tests {
         assert_eq!(git(&dir, &["rev-parse", "HEAD", "MERGE_HEAD"]), heads);
     }
 
+    #[tokio::test]
+    async fn clean_restart_reopens_with_new_policy_without_rewriting_a_saved_result() {
+        use rebased_types::IgnorePolicy::{None as All, Trim, Whitespace};
+        use test_support::{commit_all, git, git_may_fail, write};
+        use MergeEvent::{Finish, Progress};
+
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.add(test_support::init_repo("merge-restart-policy"));
+        let path = dir.join("a.txt");
+        write(&dir, "a.txt", "edge\nsame\ninner space\nsame\nbase\n");
+        commit_all(&dir, "base");
+        git(&dir, &["checkout", "-b", "feature"]);
+        write(&dir, "a.txt", "  edge\nsame\ninner   space\nsame\nright\n");
+        commit_all(&dir, "feature");
+        git(&dir, &["checkout", "main"]);
+        write(&dir, "a.txt", " edge\nsame\ninner  space\nsame\nleft\n");
+        commit_all(&dir, "main");
+        assert!(git_may_fail(&dir, &["merge", "feature"]).contains("CONFLICT"));
+        let heads = git(&dir, &["rev-parse", "HEAD", "MERGE_HEAD"]);
+        let index = git(&dir, &["ls-files", "--stage"]);
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let state = test_state();
+        crate::handlers::app::open_repo(&state, &root)
+            .await
+            .unwrap();
+        let repo = state.repos.get(&root).unwrap();
+        let svc = &state.conflicts;
+        let mut id = svc.start_session(&repo, None).await.unwrap().session_id;
+        let (init, mut version) = svc.open_editor(&id, "a.txt").await.unwrap();
+        let mut settings = init.settings;
+        let original = init.progress.unwrap();
+        assert_eq!(original.states.len(), 3);
+        let snapshot = |editor_version, count, dirty| {
+            let mut lines = original.lines.clone();
+            if dirty {
+                lines[0] = "discarded".into();
+            }
+            MergeEditorSnapshot {
+                editor_version,
+                finish: MergeFinish {
+                    result: MergeResult::Cancel,
+                    lines,
+                    states: original.states[3 - count..].to_vec(),
+                    content_modified: dirty,
+                },
+            }
+        };
+        let standalone = |id: &str| entry(id, &root, "a.txt", None, true);
+        // First confirm discarding a typed draft. This saves base bytes under Trim.
+        after_merge_event(
+            &state,
+            &standalone(&id),
+            snapshot(version, 3, true),
+            MergeEvent::Progress,
+        )
+        .await
+        .unwrap();
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .starts_with("discarded"));
+        let timestamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_234_567_890);
+        let mut first = true;
+        for (policy, count, debounce) in [(Trim, 2, true), (All, 3, false), (Trim, 2, true)] {
+            let window = standalone(&id);
+            let run = |payload, event| after_merge_event(&state, &window, payload, event);
+            if policy == All {
+                // A clean transition has already been acknowledged before Save and Close.
+                settings.ignore = Whitespace;
+                version = svc
+                    .save_editor_settings(&id, "a.txt", version, &settings)
+                    .unwrap();
+                run(snapshot(version, 1, false), Progress).await.unwrap();
+            }
+            settings.ignore = policy;
+            let next = svc
+                .save_editor_settings(&id, "a.txt", version, &settings)
+                .unwrap();
+            assert!(run(snapshot(version, 3, true), Finish).await.is_err());
+            if debounce {
+                run(snapshot(next, count, false), Progress).await.unwrap();
+            }
+            assert!(
+                run(snapshot(next, count, false), Finish)
+                    .await
+                    .unwrap()
+                    .session_ended
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), init.base.as_bytes());
+            if first {
+                std::fs::File::options()
+                    .write(true)
+                    .open(&path)
+                    .unwrap()
+                    .set_modified(timestamp)
+                    .unwrap();
+                first = false;
+            } else {
+                assert_eq!(
+                    std::fs::metadata(&path).unwrap().modified().unwrap(),
+                    timestamp
+                );
+            }
+            // A new session must read the durable checkpoint, not in-memory state
+            // or the global default left by the last window.
+            settings.ignore = Whitespace;
+            svc.save_merge_settings(&settings).unwrap();
+            id = svc.start_session(&repo, None).await.unwrap().session_id;
+            let (reopened, fresh) = svc.open_editor(&id, "a.txt").await.unwrap();
+            assert_eq!(reopened.settings.ignore, policy);
+            let resumed = reopened.progress.unwrap();
+            assert_eq!(resumed.lines, original.lines);
+            assert_eq!(resumed.states, original.states[3 - count..]);
+            assert!(!resumed.content_modified);
+            version = fresh;
+        }
+        // Even a metadata-only transition must reject a changed worktree without closing.
+        settings.ignore = All;
+        let pending = svc
+            .save_editor_settings(&id, "a.txt", version, &settings)
+            .unwrap();
+        write(&dir, "a.txt", "external edit\n");
+        assert!(after_merge_event(
+            &state,
+            &standalone(&id),
+            snapshot(pending, 3, false),
+            Finish
+        )
+        .await
+        .is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"external edit\n");
+        assert!(svc.session_snapshot(&id).await.is_ok());
+        assert_eq!(git(&dir, &["ls-files", "--stage"]), index);
+        assert_eq!(git(&dir, &["rev-parse", "HEAD", "MERGE_HEAD"]), heads);
+    }
+
     /// A merge window opened from the Conflicts dialog refreshes its `rows`
     /// payload after every checkpoint, so the resolved state and the
     /// `Accept and Finish` button follow the merge window.

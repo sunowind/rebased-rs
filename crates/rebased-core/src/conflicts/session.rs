@@ -1268,12 +1268,13 @@ impl ConflictsService {
             })
             .unwrap_or(false);
         let should_write = finish.result != MergeResult::Cancel || modified;
-        let draft = if let Some((expected, open_identity, ignore)) =
+        let draft = if let Some((expected, open_identity, ignore, rebind)) =
             read_file(&sess, path, |file| {
                 Some((
                     file.draft_hash.clone()?,
                     file.draft_identity.clone()?,
                     policy?,
+                    file.saved && file.pending_ignore.is_some(),
                 ))
             })
             .flatten()
@@ -1297,7 +1298,11 @@ impl ConflictsService {
                     "The merge result for {path} or its index was changed outside Rebased; copy any edits before closing"
                 )));
             }
-            let next = if should_write {
+            // Reopening uses the policy and hunk states of the checkpoint
+            // matching the worktree, even if global settings have changed.
+            // A clean restart must rebind an existing draft, not create one
+            // from untouched conflict markers or rewrite unchanged bytes.
+            let next = if should_write || rebind {
                 let crlf = model_info.expect("merge model checked").0;
                 let bytes = join_text(&finish.lines, crlf).into_bytes();
                 if finish.lines.is_empty()
@@ -1308,7 +1313,16 @@ impl ConflictsService {
                         "Merge draft is too large or empty: {path}"
                     )));
                 }
-                let hash = self.draft_hash(&sess.root, bytes).await?;
+                let hash = if should_write {
+                    self.draft_hash(&sess.root, bytes).await?
+                } else if bytes == bytes_on_disk {
+                    expected.clone()
+                } else {
+                    return Err(Self::preserve_worktree_error(
+                        path,
+                        "Saved merge draft content does not match the editor",
+                    ));
+                };
                 Some(DraftVersion {
                     hash,
                     ignore,
@@ -1384,7 +1398,49 @@ impl ConflictsService {
             {
                 return Err(CoreError::Invalid(format!("Merge hunks no longer match the editor settings for {path}; copy your edits before reopening")));
             }
-            if finish.result != MergeResult::Cancel || modified {
+            if let Some((expected, before, identity, Some(next))) = draft {
+                let store = self.store.as_ref().expect("managed draft has store");
+                let key = draft_key(&sess.root, path);
+                let previous = store
+                    .get_kv(&key)?
+                    .and_then(|value| serde_json::from_value::<DraftCheckpoint>(value).ok())
+                    .filter(|record| record.identity == identity)
+                    .and_then(|record| record.versions.into_iter().find(|v| v.hash == expected));
+                if !should_write
+                    && !previous
+                        .as_ref()
+                        .is_some_and(|v| v.states.is_some() && Some(v.ignore) == f.editor_ignore)
+                {
+                    return Err(Self::preserve_worktree_error(
+                        path,
+                        "Saved merge draft metadata changed",
+                    ));
+                }
+                let hash = next.hash.clone();
+                // Persist both possibilities before writing. On interruption the
+                // working-tree hash selects the previous or next checkpoint.
+                let mut versions = vec![next];
+                if hash != expected {
+                    versions.push(previous.unwrap_or(DraftVersion {
+                        hash: expected,
+                        ignore: versions[0].ignore,
+                        states: None,
+                        content_modified: false,
+                        reviewed: false,
+                    }));
+                }
+                store.set_kv(
+                    &key,
+                    serde_json::to_value(DraftCheckpoint { identity, versions })
+                        .map_err(|error| CoreError::Other(error.to_string()))?,
+                )?;
+                if should_write {
+                    let content = join_text(&finish.lines, f.crlf);
+                    replace_draft(&sess.root, &f.path, &before, content.as_bytes())?;
+                }
+                f.draft_hash = Some(hash);
+                f.saved = true;
+            } else if should_write {
                 let content = join_text(
                     if finish.lines.is_empty() {
                         &model.lines
@@ -1393,39 +1449,7 @@ impl ConflictsService {
                     },
                     f.crlf,
                 );
-                if let Some((expected, before, identity, Some(next))) = draft {
-                    let store = self.store.as_ref().expect("managed draft has store");
-                    let key = draft_key(&sess.root, path);
-                    let previous = store
-                        .get_kv(&key)?
-                        .and_then(|value| serde_json::from_value::<DraftCheckpoint>(value).ok())
-                        .filter(|record| record.identity == identity)
-                        .and_then(|record| {
-                            record.versions.into_iter().find(|v| v.hash == expected)
-                        });
-                    let hash = next.hash.clone();
-                    // Persist both possibilities before writing. On interruption the
-                    // working-tree hash selects the previous or next checkpoint.
-                    let mut versions = vec![next];
-                    if hash != expected {
-                        versions.push(previous.unwrap_or(DraftVersion {
-                            hash: expected,
-                            ignore: versions[0].ignore,
-                            states: None,
-                            content_modified: false,
-                            reviewed: false,
-                        }));
-                    }
-                    store.set_kv(
-                        &key,
-                        serde_json::to_value(DraftCheckpoint { identity, versions })
-                            .map_err(|error| CoreError::Other(error.to_string()))?,
-                    )?;
-                    replace_draft(&sess.root, &f.path, &before, content.as_bytes())?;
-                    f.draft_hash = Some(hash);
-                } else {
-                    std::fs::write(sess.root.join(&f.path), content)?;
-                }
+                std::fs::write(sess.root.join(&f.path), content)?;
                 f.saved = true;
             }
             if !finish.lines.is_empty() {
