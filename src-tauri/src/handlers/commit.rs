@@ -716,9 +716,26 @@ async fn unshelve(app: &AppHandle, state: &AppState, params: &Value) -> Result<V
         .iter()
         .find(|s| s.id == id)
         .ok_or_else(|| not_found(format!("shelf not found: {id}")))?;
+    let available = shelf
+        .files
+        .iter()
+        .map(|file| file.path.clone())
+        .collect::<Vec<_>>();
+    let selected = match params.get("paths") {
+        Some(paths) => scoped_unshelve_paths(Some(paths), &available)?,
+        None => available,
+    };
+    if selected.is_empty() {
+        return Err(invalid("Select at least one shelved file"));
+    }
+    // A file-scoped entry can narrow further in the dialog, never widen to sibling files.
+    let mut dialog_shelf = shelf.clone();
+    dialog_shelf
+        .files
+        .retain(|file| selected.contains(&file.path));
     let props = json!({
-        "shelf": to_json(shelf)?,
-        "selected": shelf.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(),
+        "shelf": to_json(&dialog_shelf)?,
+        "selected": selected,
         "changelists": view.changelists.iter().map(|l| l.name.clone()).collect::<Vec<_>>(),
         "changelist": "",
     });
@@ -727,19 +744,30 @@ async fn unshelve(app: &AppHandle, state: &AppState, params: &Value) -> Result<V
     let methods = dialog::submit_operation(move |payload: Value| {
         let app = app_handle.clone();
         let id = shelf_id.clone();
+        let selected = selected.clone();
         async move {
-            let paths = non_empty_list(&payload, "paths");
+            let paths = scoped_unshelve_paths(payload.get("paths"), &selected)?;
             let remove_applied = payload
                 .get("removeApplied")
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
             let state = app.state::<AppState>();
-            state
-                .commit
-                .lock()
-                .await
-                .unshelve(&id, paths.as_deref(), remove_applied)
-                .await?;
+            let mut commit = state.commit.lock().await;
+            let current = commit.build_state().await?;
+            let shelf = current
+                .shelves
+                .iter()
+                .find(|shelf| shelf.id == id)
+                .ok_or_else(|| not_found(format!("shelf not found: {id}")))?;
+            if paths
+                .iter()
+                .any(|path| !shelf.files.iter().any(|file| file.path == *path))
+            {
+                return Err(invalid(
+                    "The shelf changed. Reopen Unshelve Changes and select the files again.",
+                ));
+            }
+            commit.unshelve(&id, Some(&paths), remove_applied).await?;
             Ok(Value::Null)
         }
     });
@@ -1463,6 +1491,25 @@ fn require_id(params: &Value, context: &str) -> Result<String, RpcError> {
     str_field(params, "id").ok_or_else(|| invalid(format!("{context} requires an id")))
 }
 
+fn scoped_unshelve_paths(
+    paths: Option<&Value>,
+    allowed: &[String],
+) -> Result<Vec<String>, RpcError> {
+    let paths: Vec<String> = paths
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
+        .ok_or_else(|| invalid("Select at least one shelved file"))?;
+    if paths.is_empty() {
+        return Err(invalid("Select at least one shelved file"));
+    }
+    if paths
+        .iter()
+        .any(|path| path.is_empty() || !allowed.contains(path))
+    {
+        return Err(invalid("Only the selected shelved files may be unshelved"));
+    }
+    Ok(paths)
+}
+
 fn non_empty_list(params: &Value, key: &str) -> Option<Vec<String>> {
     let list = str_list_field(params, key);
     if list.is_empty() {
@@ -1645,6 +1692,15 @@ pub struct CommitMoveToChangelistParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub list_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitUnshelveParams {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub paths: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
@@ -2099,7 +2155,7 @@ pub async fn commit_shelve_silently(
 pub async fn commit_unshelve(
     app: AppHandle,
     state: State<'_, AppState>,
-    params: CommitIdParams,
+    params: CommitUnshelveParams,
 ) -> Result<(), RpcError> {
     call(&app, state.inner(), "unshelve", &params)
         .await
@@ -2538,6 +2594,35 @@ mod tests {
             require_id(&json!({ "id": "shelf-1" }), "x").unwrap(),
             "shelf-1"
         );
+    }
+
+    #[test]
+    fn unshelve_scope_is_preserved_and_cannot_expand() {
+        let params: CommitUnshelveParams =
+            serde_json::from_value(json!({ "id": "shelf-1", "paths": ["a.txt"] })).unwrap();
+        let payload = serde_json::to_value(params).unwrap();
+        let available = vec!["a.txt".to_string(), "b.txt".to_string()];
+        let selected = scoped_unshelve_paths(payload.get("paths"), &available).unwrap();
+        assert_eq!(selected, ["a.txt"]);
+        assert_eq!(
+            scoped_unshelve_paths(Some(&json!(["a.txt"])), &selected).unwrap(),
+            ["a.txt"]
+        );
+        for invalid_selection in [
+            json!([]),
+            json!(["b.txt"]),
+            json!(["a.txt", "b.txt"]),
+            json!([""]),
+            json!(null),
+            json!("a.txt"),
+            json!([1]),
+        ] {
+            assert!(scoped_unshelve_paths(Some(&invalid_selection), &selected).is_err());
+        }
+        assert!(scoped_unshelve_paths(None, &selected).is_err());
+        let whole: CommitUnshelveParams =
+            serde_json::from_value(json!({ "id": "shelf-1" })).unwrap();
+        assert!(serde_json::to_value(whole).unwrap().get("paths").is_none());
     }
 
     #[test]

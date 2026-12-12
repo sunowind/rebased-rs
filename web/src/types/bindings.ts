@@ -61,7 +61,7 @@ export const commands = {
 	commitMoveToChangelist: (params: CommitMoveToChangelistParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_move_to_changelist", { params }, options),
 	commitShelve: (params: CommitKeysParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_shelve", { params }, options),
 	commitShelveSilently: (params: CommitKeysParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_shelve_silently", { params }, options),
-	commitUnshelve: (params: CommitIdParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_unshelve", { params }, options),
+	commitUnshelve: (params: CommitUnshelveParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_unshelve", { params }, options),
 	commitUnshelveSilently: (params: CommitUnshelveSilentlyParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_unshelve_silently", { params }, options),
 	commitDeleteShelves: (params: CommitIdsParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_delete_shelves", { params }, options),
 	commitDeleteShelfFiles: (params: CommitDeleteShelfFilesParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_delete_shelf_files", { params }, options),
@@ -732,6 +732,11 @@ export type CommitStashRefParams = {
 /**  Typed Stage-2 counterpart of the `commit` / `state` event. */
 export type CommitStateEvent = {
 	state: CommitViewState,
+};
+
+export type CommitUnshelveParams = {
+	id: string,
+	paths?: string[] | null,
 };
 
 export type CommitUnshelveSilentlyParams = {

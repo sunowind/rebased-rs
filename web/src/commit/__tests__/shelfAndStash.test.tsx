@@ -143,6 +143,19 @@ describe('ShelfTab', () => {
     expect(rpcTransport.paramsOf('commitUnshelveSilently')).toEqual({ ids: ['shelf-1'], paths: ['src/app.ts'] });
   });
 
+  it('opens Unshelve with only the selected shelf file from the context menu or shortcut', async () => {
+    expandShelves('shelf:shelf-1');
+    renderShelf(commitState({ shelves: [shelf()] }));
+    fireEvent.contextMenu(treeItem('app.ts'));
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: /^Unshelve…/ })); });
+    expect(rpcTransport.paramsOf('commitUnshelve')).toEqual({ id: 'shelf-1', paths: ['src/app.ts'] });
+
+    fireEvent.mouseDown(treeItem('login.ts'));
+    fireEvent.keyDown(screen.getByRole('tree'), { key: 'u', metaKey: true, shiftKey: true });
+    await waitFor(() => expect(rpcTransport.callsOf('commitUnshelve')).toHaveLength(2));
+    expect(rpcTransport.last('commitUnshelve')?.params).toEqual({ id: 'shelf-1', paths: ['src/login.ts'] });
+  });
+
   it('shows the diff of the first selected file', async () => {
     expandShelves('shelf:shelf-1');
     renderShelf(commitState({ shelves: [shelf()] }));

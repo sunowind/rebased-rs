@@ -8,7 +8,7 @@ import { ActionButton, Toolbar, Tree, TreeNode } from '../lib/components';
 import { shortcutKey, isMac } from '../lib/keys';
 import { anchorAt, MenuEntry, showMenu } from '../lib/menu';
 import { t } from '../lib/l10n';
-import type { CommitIdParams, CommitViewState, ShelfInfo } from '../types/bindings';
+import type { CommitViewState, ShelfInfo } from '../types/bindings';
 import { allGroupKeys, countText, groupFiles, NodeData } from './changesTree';
 import { formatDate } from './format';
 
@@ -115,7 +115,7 @@ export function ShelfTab({ state }: ShelfTabProps) {
     const paths = one && !shelves.length ? files.get(one) : undefined;
     const f = firstFile(sel);
     const entries: MenuEntry[] = [
-      { label: t('Unshelve…'), icon: 'vcs/unshelve', shortcut: 'Ctrl+Shift+U', disabled: !one, action: () => fire(commands.commitUnshelve({ id: one!, paths } as CommitIdParams)) },
+      { label: t('Unshelve…'), icon: 'vcs/unshelve', shortcut: 'Ctrl+Shift+U', disabled: !one, action: () => fire(commands.commitUnshelve({ id: one!, paths })) },
       { label: t('Unshelve Silently'), icon: 'vcs/unshelve', shortcut: 'Ctrl+Alt+U', disabled: !ids.length, action: () => unshelveSilently(sel) },
       ...(isDeleted ? [{ label: t('Restore'), action: () => fire(commands.commitRestoreShelves({ ids })) }] : []),
       { label: t('Show Diff'), icon: 'vcs/diff', shortcut: 'Ctrl+D', disabled: !f, action: () => showDiff(sel) },
@@ -139,8 +139,11 @@ export function ShelfTab({ state }: ShelfTabProps) {
     if (ctrl && e.altKey && shortcutKey(e) === 'u') return void unshelveSilently(sel), true;
     if (ctrl && e.shiftKey && e.key.toLowerCase() === 'u') {
       const { shelves, files } = selected(sel);
-      const id = shelves[0] ?? [...files.keys()][0];
-      if (id) fire(commands.commitUnshelve({ id, paths: shelves.length ? undefined : files.get(id) } as CommitIdParams));
+      const ids = [...new Set([...shelves, ...files.keys()])];
+      if (ids.length === 1) {
+        const id = ids[0];
+        fire(commands.commitUnshelve({ id, paths: shelves.includes(id) ? undefined : files.get(id) }));
+      }
       return true;
     }
     if (e.key === 'F2') {
