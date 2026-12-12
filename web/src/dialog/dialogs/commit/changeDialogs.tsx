@@ -66,7 +66,9 @@ registerDialog<{ files: Change[]; selected: string[]; name: string; groupByDirec
   const [included, setIncluded] = useState(new Set(props.selected));
   const [name, setName] = useState(props.name);
   const [error, setError] = useState<string>();
-  const ok = async () => setError(await submit({ keys: [...included], name }));
+  const ok = async () => {
+    if (included.size) setError(await submit({ keys: [...included], name }));
+  };
   return (
     <DialogFrame
       title={t('Shelve Changes')}

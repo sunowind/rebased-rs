@@ -837,51 +837,83 @@ async fn move_to_changelist(state: &AppState, params: &Value) -> Result<Value, R
 async fn shelve(app: &AppHandle, state: &AppState, params: &Value) -> Result<Value, RpcError> {
     let keys = crate::handlers::dialog::require_keys(params, "commit.shelve")?;
     let view = state.commit.lock().await.build_state().await?;
-    let files = changes_for_keys(&view, &keys);
+    let offered = changes_for_keys(&view, &keys);
+    if offered.len() != keys.len() {
+        return Err(invalid(
+            "The selected changes are no longer available. Refresh and try again.",
+        ));
+    }
     let props = json!({
-        "files": to_json(&files)?,
+        "files": to_json(&offered)?,
         "selected": keys,
         "name": "",
         "groupByDirectory": view.settings.group_by_directory,
     });
     let app_handle = app.clone();
-    let fallback_keys = keys.clone();
-    let fallback_files = files.clone();
     let methods = dialog::submit_operation(move |payload: Value| {
         let app = app_handle.clone();
-        let fallback_keys = fallback_keys.clone();
-        let fallback_files = fallback_files.clone();
-        async move {
-            let keys = non_empty_list(&payload, "keys").unwrap_or(fallback_keys);
-            let name = str_field(&payload, "name").unwrap_or_default();
-            let changes = {
-                let view = app
-                    .state::<AppState>()
-                    .commit
-                    .lock()
-                    .await
-                    .build_state()
-                    .await?;
-                let resolved = changes_for_keys(&view, &keys);
-                if resolved.is_empty() {
-                    fallback_files
-                } else {
-                    resolved
-                }
-            };
-            if changes.is_empty() {
-                return Err(invalid("commit.shelve: no files to shelve"));
-            }
-            app.state::<AppState>()
-                .commit
-                .lock()
-                .await
-                .shelve_changes(&changes, &name, true)
-                .await?;
-            Ok(Value::Null)
-        }
+        let offered = offered.clone();
+        async move { shelve_submit(&app.state::<AppState>(), &offered, &payload).await }
     });
     show_dialog(app, &state.dialogs, "commit.shelve", props, Some(methods)).await?;
+    Ok(Value::Null)
+}
+
+async fn shelve_submit(
+    state: &AppState,
+    offered: &[Change],
+    payload: &Value,
+) -> Result<Value, RpcError> {
+    let invalid_selection =
+        || invalid("Select at least one of the files shown in this Shelve dialog.");
+    let stale = || {
+        invalid(
+            "The selected changes are no longer available or changed type. Refresh and try again.",
+        )
+    };
+    let input = payload
+        .get("keys")
+        .and_then(Value::as_array)
+        .filter(|keys| !keys.is_empty())
+        .ok_or_else(invalid_selection)?;
+    let mut keys = Vec::with_capacity(input.len());
+    let mut shown = Vec::with_capacity(input.len());
+    let mut seen = std::collections::HashSet::new();
+    let mut roots = std::collections::HashSet::new();
+    for value in input {
+        let key = value
+            .as_str()
+            .filter(|key| seen.insert(*key))
+            .ok_or_else(invalid_selection)?;
+        let row = offered
+            .iter()
+            .find(|row| rebased_core::commit::change_key_of(row) == key)
+            .ok_or_else(invalid_selection)?;
+        keys.push(key.to_string());
+        shown.push(row);
+        roots.insert(row.root.as_str());
+    }
+    let mut commit = state.commit.lock().await;
+    for root in roots {
+        let repo = state.repos.get(root).ok_or_else(stale)?;
+        repo.refresh_checked().await?;
+    }
+    let view = commit.build_state().await?;
+    let current = changes_for_keys(&view, &keys);
+    if current.len() != shown.len()
+        || current.iter().zip(shown).any(|(now, then)| {
+            now.root != then.root
+                || now.path != then.path
+                || now.old_path != then.old_path
+                || now.status != then.status
+                || now.index != then.index
+                || now.work_tree != then.work_tree
+        })
+    {
+        return Err(stale());
+    }
+    let name = str_field(payload, "name").unwrap_or_default();
+    commit.shelve_changes(&current, &name, true).await?;
     Ok(Value::Null)
 }
 
@@ -3647,6 +3679,177 @@ mod tests {
             std::fs::read(other.join("a.txt")).unwrap(),
             b"different-repository-shelf\n"
         );
+    }
+
+    mod shelve_dialog_selection {
+        use super::*;
+        use crate::handlers::test_support::{commit_all, git, write, Cleanup};
+        use rebased_core::commit::change_key;
+        use std::fs;
+
+        #[tokio::test]
+        async fn shelve_dialog_cancel_and_submit_preserve_exact_offered_scope() {
+            let mut cleanup = Cleanup::new();
+            let a = cleanup.repo("shelve-dialog-a").canonicalize().unwrap();
+            let b = cleanup.repo("shelve-dialog-b").canonicalize().unwrap();
+            for repo in [&a, &b] {
+                for path in ["a*.txt", "alpha.txt", "scope/held.txt"] {
+                    write(repo, path, "base\n");
+                }
+                commit_all(repo, "add scope fixtures");
+            }
+            write(&a, "a*.txt", "selected A\n");
+            write(&a, "alpha.txt", "unselected A glob neighbor\n");
+            write(&a, "scope/held.txt", "unselected A subgroup\n");
+            write(&b, "a*.txt", "unselected B same path\n");
+            write(&b, "scope/held.txt", "offered B subgroup\n");
+            let state = Arc::new(test_state());
+            let ra = a.to_str().unwrap();
+            let rb = b.to_str().unwrap();
+            for root in [ra, rb] {
+                crate::handlers::app::open_repo(&state, root).await.unwrap();
+            }
+            crate::handlers::app::set_active_repo(&state, rb).unwrap();
+            let target = change_key(ra, "a*.txt");
+            let neighbor = change_key(ra, "alpha.txt");
+            let subgroup = change_key(rb, "scope/held.txt");
+            let foreign = change_key(rb, "a*.txt");
+            let keys = vec![target.clone(), neighbor, subgroup.clone()];
+            let view = state.commit.lock().await.build_state().await.unwrap();
+            let offered = changes_for_keys(&view, &keys);
+            assert_eq!(offered.len(), 3);
+            let open = || {
+                let offered = offered.clone();
+                let state2 = Arc::clone(&state);
+                let methods = dialog::submit_operation(move |payload| {
+                    let offered = offered.clone();
+                    let state = Arc::clone(&state2);
+                    async move { shelve_submit(&state, &offered, &payload).await }
+                });
+                state.dialogs.open("commit.shelve", Some(methods))
+            };
+            let capture = |dir: &Path| {
+                (
+                    git(dir, &["rev-parse", "HEAD"]),
+                    git(dir, &["ls-files", "--stage"]),
+                    ["a*.txt", "alpha.txt", "scope/held.txt"]
+                        .map(|path| fs::read(dir.join(path)).unwrap()),
+                )
+            };
+            let before_a = capture(&a);
+            let before_b = capture(&b);
+            let (cancelled, cancelled_result) = open();
+            assert_eq!(
+                dialog::call_core(&state, &cancelled, "cancel", Value::Null)
+                    .await
+                    .unwrap(),
+                dialog::DialogCall::Resolved
+            );
+            assert_eq!(cancelled_result.await.unwrap(), None);
+            assert!(dialog::call_core(
+                &state,
+                &cancelled,
+                "submit",
+                json!({"keys":[&target],"name":"cancelled"})
+            )
+            .await
+            .is_err());
+            assert!(state.commit.lock().await.shelf().list().is_empty());
+            assert_eq!(capture(&a), before_a);
+            assert_eq!(capture(&b), before_b);
+
+            let (id, result) = open();
+            for invalid_scope in [
+                json!([]),
+                json!([&target, 42]),
+                json!([&target, &foreign]),
+                json!([&target, &target]),
+                Value::Null,
+            ] {
+                let bad = json!({"keys": invalid_scope, "name":"must not exist"});
+                assert!(dialog::call_core(&state, &id, "submit", bad).await.is_err());
+                assert!(state.dialogs.is_pending(&id));
+                assert!(state.commit.lock().await.shelf().list().is_empty());
+                assert_eq!(capture(&a), before_a);
+                assert_eq!(capture(&b), before_b);
+            }
+            git(&b, &["restore", "--worktree", "--", "scope/held.txt"]);
+            assert!(dialog::call_core(
+                &state,
+                &id,
+                "submit",
+                json!({"keys":[&subgroup],"name":"stale-only selection"})
+            )
+            .await
+            .is_err());
+            assert!(state.commit.lock().await.shelf().list().is_empty());
+            assert_eq!(capture(&a), before_a);
+            fs::remove_file(b.join("scope/held.txt")).unwrap();
+            write(
+                &b,
+                "scope/held.txt/new-descendant.txt",
+                "unselected replacement directory\n",
+            );
+            assert!(dialog::call_core(
+                &state,
+                &id,
+                "submit",
+                json!({"keys":[&target,&subgroup],"name":"stale mixed selection"})
+            )
+            .await
+            .is_err());
+            assert!(state.commit.lock().await.shelf().list().is_empty());
+            assert_eq!(capture(&a), before_a);
+            assert_eq!(
+                fs::read(b.join("scope/held.txt/new-descendant.txt")).unwrap(),
+                b"unselected replacement directory\n"
+            );
+            fs::remove_dir_all(b.join("scope/held.txt")).unwrap();
+            write(&b, "scope/held.txt", "offered B subgroup\n");
+            assert_eq!(capture(&b), before_b);
+            assert_eq!(capture(&a), before_a);
+
+            assert_eq!(
+                dialog::call_core(
+                    &state,
+                    &id,
+                    "submit",
+                    json!({"keys":[target],"name":"  Typed shelf name  "})
+                )
+                .await
+                .unwrap(),
+                dialog::DialogCall::Resolved
+            );
+            assert_eq!(result.await.unwrap(), Some(Value::Null));
+            let commit = state.commit.lock().await;
+            let list = commit.shelf().list();
+            assert_eq!(list.len(), 1);
+            assert_eq!(list[0].name, "Typed shelf name");
+            assert_eq!(list[0].root, ra);
+            let (_, patch) = commit.shelf_patch_snapshot(&list[0].id).unwrap();
+            assert!(patch.contains("+selected A"));
+            assert!(!patch.contains("alpha.txt") && !patch.contains("unselected"));
+            assert_eq!(
+                list[0]
+                    .files
+                    .iter()
+                    .map(|f| f.path.as_str())
+                    .collect::<Vec<_>>(),
+                ["a*.txt"]
+            );
+            let after_a = capture(&a);
+            assert_eq!(after_a.0, before_a.0);
+            assert_eq!(after_a.1, before_a.1);
+            assert_eq!(
+                after_a.2,
+                [
+                    b"base\n".to_vec(),
+                    before_a.2[1].clone(),
+                    before_a.2[2].clone()
+                ]
+            );
+            assert_eq!(capture(&b), before_b);
+        }
     }
 
     mod shelf_compare {

@@ -1224,11 +1224,25 @@ impl CommitService {
         rollback: bool,
     ) -> Result<Vec<ShelfInfo>, CoreError> {
         self.refresh().await?;
-        let mut created: Vec<ShelfInfo> = Vec::new();
+        let mut targets = Vec::new();
         for (root, list) in group_by_root(changes) {
-            let Some(repo) = self.manager.get(&root) else {
-                continue;
-            };
+            let repo = self.manager.get(&root).ok_or_else(|| {
+                CoreError::NotFound(format!("Repository {root} is not available"))
+            })?;
+            if rollback {
+                let head = git_ops::has_head(&self.exec, &repo).await?;
+                git_ops::require_file_targets(
+                    &self.exec,
+                    &repo,
+                    &crate::commit::change_paths(&list),
+                    head,
+                )
+                .await?;
+            }
+            targets.push((repo, list));
+        }
+        let mut created = Vec::new();
+        for (repo, list) in targets {
             let item = self
                 .shelf
                 .shelve(&self.exec, &repo, &list, name, rollback)

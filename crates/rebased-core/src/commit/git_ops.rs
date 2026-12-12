@@ -103,7 +103,7 @@ fn quiet_allow_failure() -> ExecOptions {
     }
 }
 
-async fn has_head(exec: &GitExecutor, repo: &Repository) -> Result<bool, CoreError> {
+pub(super) async fn has_head(exec: &GitExecutor, repo: &Repository) -> Result<bool, CoreError> {
     let out = exec
         .run_with(
             Some(repo.root()),

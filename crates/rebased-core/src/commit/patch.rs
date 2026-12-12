@@ -156,6 +156,7 @@ pub async fn create_patch_from_changes(
     exec.run_with(
         Some(repo.root()),
         &[
+            "--literal-pathspecs",
             "add",
             "-A",
             "-f",
@@ -171,7 +172,11 @@ pub async fn create_patch_from_changes(
     )
     .await?;
 
-    let mut diff_args: Vec<String> = vec!["diff".into(), "--cached".into()];
+    let mut diff_args: Vec<String> = vec![
+        "--literal-pathspecs".into(),
+        "diff".into(),
+        "--cached".into(),
+    ];
     if opts.binary {
         diff_args.push("--binary".into());
     }
@@ -194,6 +199,7 @@ pub async fn create_patch_from_changes(
     )?;
 
     let mut raw_args: Vec<String> = vec![
+        "--literal-pathspecs".into(),
         "diff".into(),
         "--cached".into(),
         "-M".into(),

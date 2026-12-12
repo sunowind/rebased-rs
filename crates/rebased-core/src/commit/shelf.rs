@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use rebased_types::{Change, ChangeStatus, ShelfFileInfo, ShelfInfo};
 use serde::{Deserialize, Serialize};
 
-use crate::commit::git_ops::{delete_paths, rollback_changes};
+use crate::commit::git_ops::{delete_files_only, rollback_changes};
 use crate::commit::patch::{
     apply_patch, create_patch_from_changes, read_patch_utf8, split_patch, CreatePatchOptions,
     PatchFile,
@@ -231,7 +231,7 @@ impl Shelf {
                 .filter(|c| c.status == ChangeStatus::Unversioned)
                 .map(|c| c.path.clone())
                 .collect();
-            delete_paths(repo, &unversioned)?;
+            delete_files_only(repo, &unversioned)?;
         }
         Ok(self
             .list()
@@ -825,7 +825,7 @@ mod tests {
         rollback_changes(&exec, &repo, &changes, true)
             .await
             .unwrap();
-        delete_paths(&repo, &["extra.txt".to_string()]).unwrap();
+        crate::commit::git_ops::delete_paths(&repo, &["extra.txt".to_string()]).unwrap();
         assert_eq!(out(&exec, dir.path(), &["status", "--porcelain"]).await, "");
 
         let mut shelf = Shelf::new(storage.path().join("shelf").to_path_buf()).unwrap();
