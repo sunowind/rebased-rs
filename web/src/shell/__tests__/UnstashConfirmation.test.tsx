@@ -76,3 +76,57 @@ it.each([
   expect((unstash().getByRole('button', { name: 'Apply Stash' }) as HTMLButtonElement).disabled).toBe(!remaining.length);
   expect(rpcTransport.callsOf(method)).toHaveLength(1);
 });
+
+it('pins Unstash details and both View triggers to the selected hash through refresh and repository switches', async () => {
+  const oldA = deferred<typeof alpha[]>();
+  const currentB = deferred<typeof beta[]>();
+  const delayedView = deferred<unknown>();
+  const newest = { ...beta, hash: 'd'.repeat(40), message: 'newer beta work' };
+  const movedBeta = { ...beta, ref: 'stash@{1}', index: 1 };
+  const movedOlder = { ...older, ref: 'stash@{2}', index: 2 };
+  const props = { repos: [{ root: '/a/project', name: 'project' }, { root: '/b/project', name: 'project' }], root: '/b/project', stashes: [beta, older] };
+  const open = () => rpcTransport.emitEvent('appDialogOpenEvent', { dialogId: 'parent', kind: 'commit.unstash', props });
+  rpcTransport.replies({
+    appGetState: { repos: [], recentRepos: [], activeRepo: null, theme: { themeClass: 'ij-light', dark: false }, settings: {} },
+    appGetConsoleHistory: [], dialogStashList: currentB.promise, dialogStashView: delayedView.promise,
+  });
+  await act(() => { render(<App />); });
+  act(open);
+  const row = (message: string) => unstash().getByText(message).closest('tr')!;
+  const view = () => unstash().getByRole('button', { name: 'View' }) as HTMLButtonElement;
+  fireEvent.mouseDown(row(older.message));
+  expect(row(older.message).classList.contains('selected')).toBe(true);
+  expect(row(beta.message).classList.contains('selected')).toBe(false);
+  act(open);
+  expect(view().disabled).toBe(true);
+  await act(async () => { currentB.resolve([newest, movedBeta, movedOlder]); });
+  expect(row(older.message).textContent).toContain('stash@{2}');
+  expect(row(older.message).classList.contains('selected')).toBe(true);
+  expect(row(beta.message).classList.contains('selected')).toBe(false);
+  fireEvent.click(view());
+  expect(rpcTransport.last('dialogStashView')?.args).toEqual(['parent', { root: '/b/project', hash: older.hash }]);
+  rpcTransport.reply('dialogStashList', oldA.promise);
+  const root = unstash().getByRole('combobox');
+  fireEvent.change(root, { target: { value: '/a/project' } });
+  expect(view().disabled).toBe(true);
+  rpcTransport.reply('dialogStashList', [beta, older]);
+  fireEvent.change(root, { target: { value: '/b/project' } });
+  await unstash().findByText(beta.message);
+  await act(async () => { oldA.resolve([alpha]); });
+  expect(unstash().queryByText(alpha.message)).toBeNull();
+  rpcTransport.reply('dialogStashView', []);
+  fireEvent.dblClick(row(older.message));
+  expect(rpcTransport.last('dialogStashView')?.args).toEqual(['parent', { root: '/b/project', hash: older.hash }]);
+  await act(async () => { delayedView.reject({ message: 'old View error' }); });
+  expect(unstash().queryByText('old View error')).toBeNull();
+  rpcTransport.reply('dialogStashView', () => Promise.reject({ message: 'selected stash is gone' }));
+  fireEvent.click(view());
+  expect(await unstash().findByText('selected stash is gone')).toBeTruthy();
+  fireEvent.mouseDown(row(older.message));
+  rpcTransport.reply('dialogStashList', [beta]);
+  await act(async () => { open(); });
+  expect(unstash().queryByText(older.message)).toBeNull();
+  expect(row(beta.message).classList.contains('selected')).toBe(false);
+  expect(view().disabled).toBe(true);
+  expect(rpcTransport.callsOf('dialogSubmit')).toHaveLength(0);
+});

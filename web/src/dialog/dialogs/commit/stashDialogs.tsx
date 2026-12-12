@@ -74,18 +74,21 @@ registerDialog<{ repos: RepoChoice[]; root: string }>('commit.stash', ({ props, 
 registerDialog<{ repos: RepoChoice[]; root: string; ref?: string; stashes: Stash[] }>('commit.unstash', ({ props, submit, cancel, dialogId }) => {
   const [root, setRoot] = useState(props.root);
   const [stashes, setStashes] = useState<Stash[]>(props.stashes);
-  const [selected, setSelected] = useState<string | undefined>(props.ref ?? props.stashes[0]?.ref);
+  const [selected, setSelected] = useState<Stash | null | undefined>(() =>
+    props.ref ? props.stashes.find(s => s.ref === props.ref) ?? null : props.stashes[0],
+  );
   const [branch, setBranch] = useState('');
   const [pop, setPop] = useState(false);
   const [reinstate, setReinstate] = useState(false);
   const [error, setError] = useState<string>();
 
-  // Refs such as stash@{0} are local to one repository. Invalidate the rows
-  // immediately and accept only the latest request, even after A → B → A.
+  // Invalidate rows immediately and accept only the latest root request,
+  // even after A → B → A. An ordinal is only the row's current label.
   const generation = useRef(0);
   const currentRoot = useRef(props.root);
+  const viewGeneration = useRef(0);
   const [loading, setLoading] = useState(false);
-  const refresh = useCallback(async (request: Promise<unknown>) => {
+  const refresh = useCallback(async (request: Promise<unknown>, afterDelete = false) => {
     const token = ++generation.current;
     setStashes([]);
     setLoading(true);
@@ -94,7 +97,12 @@ registerDialog<{ repos: RepoChoice[]; root: string; ref?: string; stashes: Stash
       const list = (await request) as Stash[];
       if (token !== generation.current) return;
       setStashes(list);
-      setSelected(previous => list.some(s => s.ref === previous) ? previous : list[0]?.ref);
+      setSelected(previous => {
+        if (previous === undefined) return list[0];
+        const same = previous && (list.find(s => s.hash === previous.hash && s.ref === previous.ref)
+          ?? list.find(s => s.hash === previous.hash));
+        return same || (afterDelete ? list[0] : null);
+      });
     } catch (err) {
       if (token === generation.current) setError(typeof err === 'object' && err && 'message' in err ? String(err.message) : String(err));
     } finally {
@@ -107,7 +115,7 @@ registerDialog<{ repos: RepoChoice[]; root: string; ref?: string; stashes: Stash
   const remove = async (request: Promise<unknown>) => {
     deleting.current.set(root, request);
     try {
-      await refresh(request);
+      await refresh(request, true);
     } finally {
       deleting.current.delete(root);
     }
@@ -122,10 +130,24 @@ registerDialog<{ repos: RepoChoice[]; root: string; ref?: string; stashes: Stash
 
   const submitLock = useRef(false);
   const [submitting, setSubmitting] = useState(false);
-  const stash = submitting ? undefined : stashes.find(s => s.ref === selected);
+  const stash = submitting ? undefined : stashes.find(s => s.ref === selected?.ref && s.hash === selected.hash);
+  const view = async (row: Stash) => {
+    if (submitLock.current || currentRoot.current !== root) return;
+    const token = ++viewGeneration.current;
+    const listToken = generation.current;
+    setError(undefined);
+    try {
+      await commands.dialogStashView(dialogId, { root, hash: row.hash });
+    } catch (err) {
+      if (token === viewGeneration.current && listToken === generation.current && !submitLock.current) {
+        setError(typeof err === 'object' && err && 'message' in err ? String(err.message) : String(err));
+      }
+    }
+  };
   const buttonText = branch.trim() ? t('Branch') : pop ? t('Pop Stash') : t('Apply Stash');
   const ok = async () => {
     if (!stash || submitLock.current) return;
+    ++viewGeneration.current;
     submitLock.current = true;
     setSubmitting(true);
     try {
@@ -170,7 +192,12 @@ registerDialog<{ repos: RepoChoice[]; root: string; ref?: string; stashes: Stash
             <table class="table">
               <tbody>
                 {stashes.map(s => (
-                  <tr key={s.ref} class={s.ref === selected ? 'selected' : ''} onMouseDown={() => !submitting && setSelected(s.ref)} onDblClick={() => !submitting && void commands.dialogStashView(dialogId, { root, hash: s.hash })}>
+                  <tr key={s.ref} class={s.ref === selected?.ref && s.hash === selected.hash ? 'selected' : ''} onMouseDown={() => {
+                    if (!submitLock.current && currentRoot.current === root) {
+                      ++viewGeneration.current;
+                      setSelected(s);
+                    }
+                  }} onDblClick={() => void view(s)}>
                     <td class="mono" style={{ width: '1%' }}>
                       {s.ref}
                     </td>
@@ -185,7 +212,7 @@ registerDialog<{ repos: RepoChoice[]; root: string; ref?: string; stashes: Stash
             {!stashes.length && !error && <div class="empty-text">{loading ? t('Loading…') : t('No stashes')}</div>}
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', alignSelf: 'flex-start' }}>
-            <Button disabled={!stash} tip={t('View selected stash')} onClick={() => stash && void commands.dialogStashView(dialogId, { root, hash: stash.hash })}>
+            <Button disabled={!stash} tip={t('View selected stash')} onClick={() => stash && void view(stash)}>
               {t('View')}
             </Button>
             <Button

@@ -1371,6 +1371,30 @@ async fn stash_clear_all(state: &AppState, root: &str) -> Result<Value, RpcError
     Ok(json!([]))
 }
 
+/// Load a View target by its full object ID in the explicitly opened repository.
+async fn unstash_view_files(
+    state: &AppState,
+    root: &str,
+    hash: &str,
+) -> Result<Vec<StashFile>, RpcError> {
+    if !matches!(hash.len(), 40 | 64) || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(invalid("Select a stash by its full commit hash"));
+    }
+    let root = require_open_repo(state, root)?;
+    let commit = state.commit.lock().await;
+    let repo = state
+        .repos
+        .get(&root)
+        .ok_or_else(|| not_found("repository is not open"))?;
+    repo.refresh_checked().await?;
+    if !repo.stashes().iter().any(|stash| stash.hash == hash) {
+        return Err(not_found(
+            "The selected stash is no longer available in this repository",
+        ));
+    }
+    Ok(commit.stash_files(&root, hash).await?)
+}
+
 /// `view`: the stash's files, plus a diff window of the first one.
 pub async fn stash_view(
     app: &AppHandle,
@@ -1378,7 +1402,7 @@ pub async fn stash_view(
     root: &str,
     hash: &str,
 ) -> Result<Value, RpcError> {
-    let files = state.commit.lock().await.stash_files(root, hash).await?;
+    let files = unstash_view_files(state, root, hash).await?;
     if let Some(request) = stash_view_request(root, &files)? {
         windows::open_diff_window(app, &request)?;
     }
@@ -4982,6 +5006,73 @@ mod tests {
             std::fs::read(b.join("a.txt")).unwrap(),
             b"B INDEPENDENT WORKTREE\n"
         );
+    }
+
+    #[tokio::test]
+    async fn unstash_view_pins_selected_hash_and_repo_after_the_stack_changes() {
+        use crate::handlers::test_support as fixture;
+        let a = fixture::init_repo("unstash-view-a");
+        let b = fixture::init_repo("unstash-view-b");
+        let root_a = a.canonicalize().unwrap().to_string_lossy().into_owned();
+        let root_b = b.canonicalize().unwrap().to_string_lossy().into_owned();
+        let stash = |repo: &std::path::Path, bytes: &str| {
+            fixture::write(repo, "a.txt", bytes);
+            fixture::git(repo, &["stash", "push", "-q", "-m", "identical title"]);
+            fixture::git(repo, &["rev-parse", "stash@{0}"])
+                .trim()
+                .to_owned()
+        };
+        let target = stash(&a, "A selected change\n");
+        let other = stash(&b, "B different change\n");
+        let newest = stash(&a, "A new ordinal zero\n");
+        assert_ne!(target, newest);
+        assert_ne!(target, other);
+        assert_eq!(fixture::git(&a, &["rev-parse", "stash@{0}"]).trim(), newest);
+
+        let state = test_state();
+        for root in [&root_a, &root_b] {
+            crate::handlers::app::open_repo(&state, root).await.unwrap();
+        }
+        crate::handlers::app::set_active_repo(&state, &root_b).unwrap();
+        let head = fixture::git(&a, &["rev-parse", "HEAD"]);
+        let stack_a = fixture::git(&a, &["stash", "list", "--format=%H"]);
+        let stack_b = fixture::git(&b, &["stash", "list", "--format=%H"]);
+        let index_a = fixture::git(&a, &["ls-files", "-s"]);
+        let index_b = fixture::git(&b, &["ls-files", "-s"]);
+        let bytes_a = std::fs::read(a.join("a.txt")).unwrap();
+        let bytes_b = std::fs::read(b.join("a.txt")).unwrap();
+
+        let files = unstash_view_files(&state, &root_a, &target).await.unwrap();
+        let request = stash_view_request(&root_a, &files).unwrap().unwrap();
+        assert_eq!(request.repo_root, root_a);
+        assert_eq!(request.path, "a.txt");
+        assert_eq!(request.after.as_deref(), Some(target.as_str()));
+        assert_eq!(
+            request.before.as_deref(),
+            Some(format!("{target}^1").as_str())
+        );
+        assert_eq!(
+            fixture::git(&a, &["rev-parse", request.before.as_deref().unwrap()]),
+            head
+        );
+        assert_eq!(
+            fixture::git(&a, &["show", &format!("{target}:a.txt")]).trim(),
+            "A selected change"
+        );
+
+        for (root, value) in [
+            (&root_a, "stash@{0}"),
+            (&root_a, "HEAD"),
+            (&root_b, target.as_str()),
+        ] {
+            assert!(unstash_view_files(&state, root, value).await.is_err());
+        }
+        assert_eq!(fixture::git(&a, &["stash", "list", "--format=%H"]), stack_a);
+        assert_eq!(fixture::git(&b, &["stash", "list", "--format=%H"]), stack_b);
+        assert_eq!(fixture::git(&a, &["ls-files", "-s"]), index_a);
+        assert_eq!(fixture::git(&b, &["ls-files", "-s"]), index_b);
+        assert_eq!(std::fs::read(a.join("a.txt")).unwrap(), bytes_a);
+        assert_eq!(std::fs::read(b.join("a.txt")).unwrap(), bytes_b);
     }
 
     /// The Unstash dialog's `list` / `drop` / `clear` / `view` methods run
