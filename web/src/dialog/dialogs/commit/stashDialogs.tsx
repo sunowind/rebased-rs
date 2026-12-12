@@ -191,7 +191,7 @@ registerDialog<{ repos: RepoChoice[]; root: string; ref?: string; stashes: Stash
             <Button
               disabled={!stash}
               tip={t('Delete selected stash')}
-              onClick={() => stash && void remove(commands.dialogStashDrop(dialogId, { root, ref: stash.ref }))}
+              onClick={() => stash && void remove(commands.dialogStashDrop(dialogId, { root, ref: stash.hash }))}
             >
               {t('Drop')}
             </Button>

@@ -135,7 +135,7 @@ export function StashTab({ state, activeRoot, onOpenFile }: StashTabProps) {
     { label: t('Pop'), disabled: !s, action: () => s && fire(commands.commitStashApply({ root: s.root, ref: s.ref, pop: true })) },
     { label: t('Apply'), disabled: !s, action: () => s && fire(commands.commitStashApply({ root: s.root, ref: s.ref, pop: false })) },
     { label: t('Unstash…'), disabled: !s, action: () => s && fire(commands.commitUnstashAs({ root: s.root, ref: s.ref })) },
-    { label: t('Drop'), disabled: !s, action: () => s && fire(commands.commitStashDrop({ root: s.root, ref: s.ref })) },
+    { label: t('Drop'), disabled: !s, action: () => s && fire(commands.commitStashDrop({ root: s.root, ref: s.hash })) },
     { label: multi && s ? t('Clear Stashes in {0}', String(state.repos.find(r => r.root === s.root)?.name)) : t('Clear'), disabled: !s, action: () => s && fire(commands.commitStashClear({ root: s.root })) },
     { separator: true },
     { label: t('Show Diff'), icon: 'vcs/diff', shortcut: 'Ctrl+D', disabled: !canOpenFirst(s), action: () => openFirstDiff(s) },
@@ -199,7 +199,7 @@ export function StashTab({ state, activeRoot, onOpenFile }: StashTabProps) {
         onKeyDown={(e, sel) => {
           const s = sel.map(n => stashOf(n.key)).find(Boolean);
           if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && s) return void openFirstDiff(s), true;
-          if ((e.key === 'Delete' || (isMac && e.key === 'Backspace' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey)) && s) return void fire(commands.commitStashDrop({ root: s.root, ref: s.ref })), true;
+          if ((e.key === 'Delete' || (isMac && e.key === 'Backspace' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey)) && s) return void fire(commands.commitStashDrop({ root: s.root, ref: s.hash })), true;
           if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && s) return void fire(commands.commitStashApply({ root: s.root, ref: s.ref, pop: false })), true;
           return false;
         }}

@@ -226,6 +226,19 @@ describe('commit.unstash', () => {
   const props = { repos: [{ root: '/a', name: 'alpha' }, { root: '/b', name: 'beta' }], root: '/a', stashes: [alpha] };
   const switchTo = (root: string) => fireEvent.change(screen.getByRole('combobox'), { target: { value: root } });
 
+  it('sends the same immutable stash identity from the legacy Unstash Drop dialog', async () => {
+    const stash = { ref: 'stash@{0}', hash: 'd'.repeat(40), message: 'same title' };
+    rpcTransport.reply('dialogStashList', [stash]);
+    rpcTransport.reply('dialogStashDrop', [stash]);
+    open('commit.unstash', {
+      repos: [{ root: '/repo', name: 'repo' }], root: '/repo', stashes: [stash],
+    });
+    await waitFor(() => expect(button('Drop').disabled).toBe(false));
+    fireEvent.click(button('Drop'));
+    await waitFor(() => expect(rpcTransport.callsOf('dialogStashDrop')).toHaveLength(1));
+    expect(rpcTransport.paramsOf('dialogStashDrop')).toEqual({ root: '/repo', ref: stash.hash });
+  });
+
   it('blocks actions on the previous repository until the selected stash list arrives', async () => {
     const pending = deferred<typeof beta[]>();
     rpcTransport.reply('dialogStashList', pending.promise);
@@ -248,7 +261,7 @@ describe('commit.unstash', () => {
     rpcTransport.reply(command, pending.promise).reply('dialogStashList', [beta]);
     open('commit.unstash', props);
     fireEvent.click(button(action));
-    expect(rpcTransport.paramsOf(command)).toEqual(action === 'Drop' ? { root: '/a', ref: alpha.ref } : { root: '/a' });
+    expect(rpcTransport.paramsOf(command)).toEqual(action === 'Drop' ? { root: '/a', ref: alpha.hash } : { root: '/a' });
     switchTo('/b');
     await screen.findByText(beta.message);
     await act(async () => { pending.resolve([]); });

@@ -246,15 +246,19 @@ pub async fn dispatch(
         "stashDrop" => {
             let root = str_field(&params, "root")
                 .ok_or_else(|| invalid("commit.stashDrop requires a root"))?;
-            let ref_name = str_field(&params, "ref")
-                .ok_or_else(|| invalid("commit.stashDrop requires a ref"))?;
-            confirmed_stash_delete(app, state, &root, Some(&ref_name)).await?;
+            let hash = str_field(&params, "ref")
+                .ok_or_else(|| invalid("commit.stashDrop requires a stash hash"))?;
+            confirmed_stash_delete(app, state, &root, Some(&hash))
+                .await
+                .map_err(|error| report_stash_delete_error(app, error))?;
             Value::Null
         }
         "stashClear" => {
             let root = str_field(&params, "root")
                 .ok_or_else(|| invalid("commit.stashClear requires a root"))?;
-            confirmed_stash_delete(app, state, &root, None).await?;
+            confirmed_stash_delete(app, state, &root, None)
+                .await
+                .map_err(|error| report_stash_delete_error(app, error))?;
             Value::Null
         }
         "stashDiff" => stash_diff(app, state, &params).await?,
@@ -1229,12 +1233,25 @@ pub async fn stash_list(state: &AppState, root: &str) -> Result<Value, RpcError>
     to_json(&repo.stashes())
 }
 
-async fn confirmed_stash_delete(
-    app: &AppHandle,
+struct StashDeletePlan {
+    root: String,
+    before: Vec<rebased_types::Stash>,
+    reference: Option<String>,
+    props: Value,
+}
+
+async fn prepare_stash_delete(
     state: &AppState,
     root: &str,
-    reference: Option<&str>,
-) -> Result<bool, RpcError> {
+    requested_hash: Option<&str>,
+) -> Result<StashDeletePlan, RpcError> {
+    if requested_hash.is_some_and(|hash| {
+        !matches!(hash.len(), 40 | 64) || !hash.bytes().all(|b| b.is_ascii_hexdigit())
+    }) {
+        return Err(invalid(
+            "Select a stash by its full commit hash, not its changing position",
+        ));
+    }
     let root = require_open_repo(state, root)?;
     let repo = state
         .repos
@@ -1244,14 +1261,20 @@ async fn confirmed_stash_delete(
     let before = repo.stashes();
     let selected: Vec<_> = before
         .iter()
-        .filter(|stash| reference.is_none_or(|value| stash.ref_name == value))
+        .filter(|stash| requested_hash.is_none_or(|hash| stash.hash == hash))
         .collect();
     if selected.is_empty() {
         return Err(not_found("stash is no longer available"));
     }
+    if requested_hash.is_some() && selected.len() != 1 {
+        return Err(invalid(
+            "The same stash commit appears more than once; deletion is ambiguous",
+        ));
+    }
+    let reference = requested_hash.map(|_| selected[0].ref_name.clone());
     let details = selected
         .iter()
-        .map(|stash| format!("{}: {}", stash.ref_name, stash.message))
+        .map(|stash| format!("{}: {} ({})", stash.ref_name, stash.message, stash.hash))
         .collect::<Vec<_>>()
         .join("\n");
     let props = confirm_props(
@@ -1264,18 +1287,33 @@ async fn confirmed_stash_delete(
         &[("Delete", true), ("Cancel", false)],
         Some(&details),
     );
-    if show_dialog(app, &state.dialogs, "confirm", props, None)
-        .await?
-        .as_ref()
-        .and_then(dialog::chosen_button)
-        .as_deref()
-        != Some("Delete")
-    {
+    Ok(StashDeletePlan {
+        root,
+        before,
+        reference,
+        props,
+    })
+}
+
+async fn finish_stash_delete(
+    state: &AppState,
+    plan: &StashDeletePlan,
+    button: Option<&Value>,
+) -> Result<bool, RpcError> {
+    if button.and_then(dialog::chosen_button).as_deref() != Some("Delete") {
         return Ok(false);
     }
+    // Serialize the final snapshot probe and mutation against other app
+    // stash operations, rather than awaiting the Commit lock after checking.
+    let commit = state.commit.lock().await;
+    let repo = state
+        .repos
+        .get(&plan.root)
+        .ok_or_else(|| not_found("repository is not open"))?;
     repo.refresh_checked().await?;
     let after = repo.stashes();
-    if before
+    if plan
+        .before
         .iter()
         .map(|s| (&s.ref_name, &s.hash))
         .ne(after.iter().map(|s| (&s.ref_name, &s.hash)))
@@ -1284,12 +1322,30 @@ async fn confirmed_stash_delete(
             "Stashes changed while confirming; review them and try again",
         ));
     }
-    if let Some(reference) = reference {
-        stash_drop_and_list(state, &root, reference).await?;
+    // Git exposes only an ordinal for a single stash drop; the immediately
+    // preceding full ref/OID comparison protects against a stale confirmation.
+    if let Some(reference) = &plan.reference {
+        commit.stash_drop(&plan.root, reference).await?;
     } else {
-        stash_clear_all(state, &root).await?;
+        commit.stash_clear(&plan.root).await?;
     }
     Ok(true)
+}
+
+async fn confirmed_stash_delete(
+    app: &AppHandle,
+    state: &AppState,
+    root: &str,
+    reference: Option<&str>,
+) -> Result<bool, RpcError> {
+    let plan = prepare_stash_delete(state, root, reference).await?;
+    let button = show_dialog(app, &state.dialogs, "confirm", plan.props.clone(), None).await?;
+    finish_stash_delete(state, &plan, button.as_ref()).await
+}
+
+fn report_stash_delete_error(app: &AppHandle, error: RpcError) -> RpcError {
+    crate::events::emit_error_toast(app, "Delete Stashes", error.message.clone());
+    error
 }
 
 /// `drop`: drops one stash and returns the refreshed stash list.
@@ -1383,9 +1439,9 @@ async fn unstash_as(app: &AppHandle, state: &AppState, params: &Value) -> Result
                     let root = str_field(&payload, "root")
                         .ok_or_else(|| invalid("drop requires a repository"))?;
                     let root = require_open_repo(&state, &root)?;
-                    let ref_name = str_field(&payload, "ref")
-                        .ok_or_else(|| invalid("drop requires a stash"))?;
-                    confirmed_stash_delete(&app, &state, &root, Some(&ref_name)).await?;
+                    let hash = str_field(&payload, "ref")
+                        .ok_or_else(|| invalid("drop requires a stash hash"))?;
+                    confirmed_stash_delete(&app, &state, &root, Some(&hash)).await?;
                     Ok(DialogStep::Reply(stash_list(&state, &root).await?))
                 }
                 "clear" => {
@@ -4603,6 +4659,123 @@ mod tests {
             std::fs::read(dir.join("a.txt")).unwrap(),
             b"UNRELATED-OLD-PATH\n"
         );
+    }
+
+    #[tokio::test]
+    async fn stash_delete_confirms_immutable_target_and_rejects_stale_scopes() {
+        use crate::handlers::test_support as fixture;
+        let mut cleanup = fixture::Cleanup::new();
+        let a = cleanup.repo("stash-delete-a");
+        let b = cleanup.repo("stash-delete-b");
+        let stash = |repo: &Path, marker: &str| {
+            fixture::write(repo, "a.txt", &format!("{marker}\n"));
+            fixture::git(repo, &["stash", "push", "-q", "-m", "same title"]);
+            fixture::git(repo, &["rev-parse", "stash@{0}"])
+                .trim()
+                .to_owned()
+        };
+        let order = |repo: &Path| {
+            fixture::git(repo, &["stash", "list", "--format=%H"])
+                .lines()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let state = test_state();
+        let ar = a.canonicalize().unwrap().to_string_lossy().into_owned();
+        let br = b.canonicalize().unwrap().to_string_lossy().into_owned();
+        crate::handlers::app::open_repo(&state, &ar).await.unwrap();
+        crate::handlers::app::open_repo(&state, &br).await.unwrap();
+        crate::handlers::app::set_active_repo(&state, &br).unwrap();
+        let _b_old = stash(&b, "B oldest");
+        let _b_tip = stash(&b, "B newest");
+        let clicked = stash(&a, "A clicked");
+        let shifted = stash(&a, "A pushed while menu was stale");
+        assert_eq!(
+            fixture::git(&a, &["rev-parse", "stash@{0}"]).trim(),
+            shifted
+        );
+        assert_ne!(shifted, clicked);
+        let drop = prepare_stash_delete(&state, &ar, Some(&clicked))
+            .await
+            .unwrap();
+        assert_eq!(drop.root, ar);
+        assert_eq!(drop.reference.as_deref(), Some("stash@{1}"));
+        let details = drop.props["details"].as_str().unwrap();
+        assert!(details.contains(&clicked));
+        assert!(!details.contains(&shifted));
+        assert!(drop.props["message"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("1 stash(es) from {ar}")));
+        assert!(prepare_stash_delete(&state, &ar, Some("stash@{0}"))
+            .await
+            .is_err());
+        assert!(prepare_stash_delete(&state, &br, Some(&clicked))
+            .await
+            .is_err());
+
+        let a_before = order(&a);
+        let b_before = order(&b);
+        let cancel = json!({ "button": "Cancel" });
+        let yes = json!({ "button": "Delete" });
+        assert!(!finish_stash_delete(&state, &drop, Some(&cancel))
+            .await
+            .unwrap());
+        assert!(!finish_stash_delete(&state, &drop, None).await.unwrap());
+        assert_eq!(order(&a), a_before);
+        assert_eq!(order(&b), b_before);
+
+        let newly_added = stash(&a, "A changed after confirmation was shown");
+        let after_external = order(&a);
+        assert!(finish_stash_delete(&state, &drop, Some(&yes))
+            .await
+            .is_err());
+        assert_eq!(order(&a), after_external);
+        assert_eq!(order(&b), b_before);
+
+        let drop = prepare_stash_delete(&state, &ar, Some(&clicked))
+            .await
+            .unwrap();
+        assert!(finish_stash_delete(&state, &drop, Some(&yes))
+            .await
+            .unwrap());
+        assert_eq!(order(&a), [newly_added, shifted.clone()]);
+        assert_eq!(order(&b), b_before);
+
+        crate::handlers::app::set_active_repo(&state, &ar).unwrap();
+        let clear = prepare_stash_delete(&state, &br, None).await.unwrap();
+        assert!(clear.props["message"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("2 stash(es) from {br}")));
+        assert!(!finish_stash_delete(&state, &clear, Some(&cancel))
+            .await
+            .unwrap());
+        assert_eq!(order(&b), b_before);
+        let a_final = order(&a);
+        stash(&b, "B changed after confirm opened");
+        let b_changed = order(&b);
+        assert!(finish_stash_delete(&state, &clear, Some(&yes))
+            .await
+            .is_err());
+        assert_eq!(order(&b), b_changed);
+        let clear = prepare_stash_delete(&state, &br, None).await.unwrap();
+        assert!(finish_stash_delete(&state, &clear, Some(&yes))
+            .await
+            .unwrap());
+        assert!(order(&b).is_empty());
+        assert_eq!(order(&a), a_final);
+
+        fixture::git(&a, &["stash", "store", "-m", "same title", &shifted]);
+        let duplicated = order(&a);
+        assert_eq!(
+            duplicated.iter().filter(|hash| *hash == &shifted).count(),
+            2
+        );
+        assert!(prepare_stash_delete(&state, &ar, Some(&shifted))
+            .await
+            .is_err());
+        assert_eq!(order(&a), duplicated);
     }
 
     /// The Unstash dialog's `list` / `drop` / `clear` / `view` methods run

@@ -15,6 +15,10 @@ import { StashTab, type StashFile } from '../stashTab';
 
 vi.mock('../../lib/rpc', async () => (await import('../../test/rpcMock')).rpcModule());
 
+vi.mock('../../lib/keys', async importOriginal => ({
+  ...await importOriginal<typeof import('../../lib/keys')>(), isMac: true,
+}));
+
 installDomShims();
 
 const hash = (i: number) => `${i.toString(16).padStart(4, '0')}${'f'.repeat(36)}`;
@@ -359,7 +363,7 @@ describe('StashTab', () => {
     fireEvent.mouseDown(treeItem('WIP login'));
     fireEvent.keyDown(screen.getAllByRole('tree')[0], { key: 'Delete' });
     await waitFor(() => expect(rpcTransport.callsOf('commitStashDrop')).toHaveLength(1));
-    expect(rpcTransport.paramsOf('commitStashDrop')).toEqual({ root: '/repo', ref: 'stash@{0}' });
+    expect(rpcTransport.paramsOf('commitStashDrop')).toEqual({ root: '/repo', ref: hash(9) });
 
     fireEvent.keyDown(screen.getAllByRole('tree')[0], { key: 'Enter', metaKey: true });
     await waitFor(() => expect(rpcTransport.callsOf('commitStashApply')).toHaveLength(1));
@@ -397,11 +401,33 @@ describe('StashTab', () => {
     expect(within(treeItem('beta')).getByText('beta')).toBeTruthy();
   });
 
+  it('routes macOS Backspace to the selected immutable stash in its actual repository', async () => {
+    const a = stash({ root: '/a', message: 'selected stash' });
+    const b = stash({ root: '/b', message: 'other stash', hash: hash(8) });
+    render(<StashTab activeRoot="/b" state={commitState({
+      repos: [repoInfo('/a', 'alpha'), repoInfo('/b', 'beta')], stashes: [a, b],
+    })} />);
+    fireEvent.mouseDown(treeItem(a.message));
+    await act(async () => { fireEvent.keyDown(screen.getAllByRole('tree')[0], { key: 'Backspace' }); });
+    expect(rpcTransport.paramsOf('commitStashDrop')).toEqual({ root: '/a', ref: a.hash });
+  });
+
+  it('uses the context row root for Clear instead of the active repository', async () => {
+    const a = stash({ root: '/a', message: 'selected stash' });
+    const b = stash({ root: '/b', message: 'other stash', hash: hash(8) });
+    render(<StashTab activeRoot="/b" state={commitState({
+      repos: [repoInfo('/a', 'alpha'), repoInfo('/b', 'beta')], stashes: [a, b],
+    })} />);
+    fireEvent.contextMenu(treeItem(a.message));
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'Clear Stashes in alpha' })); });
+    expect(rpcTransport.paramsOf('commitStashClear')).toEqual({ root: '/a' });
+  });
+
   it('offers Pop / Apply / Drop from the stash context menu', async () => {
     renderStash(commitState({ stashes: [stash()] }));
     fireEvent.contextMenu(treeItem('WIP login'));
     await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'Drop' })); });
-    expect(rpcTransport.paramsOf('commitStashDrop')).toEqual({ root: '/repo', ref: 'stash@{0}' });
+    expect(rpcTransport.paramsOf('commitStashDrop')).toEqual({ root: '/repo', ref: hash(9) });
   });
 });
 
