@@ -183,3 +183,42 @@ it('reports an unavailable palette recent without replacing or duplicating eithe
   expect(roots.getByRole('tab', { name: /project/, selected: false })).toBeTruthy();
   expect(roots.getByRole('tab', { name: /other/, selected: true })).toBeTruthy();
 });
+
+it('retries only the unavailable repository and keeps a late refresh error off the other root', async () => {
+  const failed = { ...repo, refreshError: 'git status failed' };
+  const unavailable = { ...state([], [other, failed]), activeRepo: failed };
+  const pending = deferred<void>();
+  rpcTransport.replies({
+    appGetState: unavailable,
+    appGetConsoleHistory: [],
+    appSetActiveRepo: (params: unknown) => params,
+    appRefreshRepo: () => pending.promise,
+  });
+  await act(() => { render(<App />); });
+  const roots = within(screen.getByRole('tablist', { name: 'Open repositories' }));
+  const warning = 'Repository refresh failed. Displayed status may be out of date.';
+  const refresh = () => fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: 'Refresh' }));
+
+  expect((await screen.findByRole('alert')).textContent).toContain(warning);
+  refresh();
+  expect(rpcTransport.callsOf('appRefreshRepo').map(c => c.args)).toEqual([[repo.root]]);
+  fireEvent.click(roots.getByRole('tab', { name: /other/ }));
+  await act(async () => {
+    pending.reject(new Error('git status failed'));
+    rpcTransport.emitEvent('appReposEvent', { repos: unavailable.repos });
+  });
+  expect(roots.getByRole('tab', { name: /other/, selected: true })).toBeTruthy();
+  expect(screen.queryByRole('alert')).toBeNull();
+
+  fireEvent.click(roots.getByRole('tab', { name: /project/ }));
+  expect(screen.getByRole('alert').textContent).toContain(warning);
+  rpcTransport.reply('appRefreshRepo', null);
+  await act(async () => { refresh(); });
+  expect(screen.getByRole('alert').textContent).toContain(warning);
+  await act(async () => { rpcTransport.emitEvent('appReposEvent', { repos: [other, repo] }); });
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(roots.getByRole('tab', { name: /project/, selected: true })).toBeTruthy();
+  expect(roots.getAllByRole('tab')).toHaveLength(2);
+  expect(rpcTransport.callsOf('appRefreshRepo').map(c => c.args)).toEqual([[repo.root], [repo.root]]);
+  expect(rpcTransport.callsOf('appSetActiveRepo').map(c => c.params)).toEqual([{ root: other.root }, { root: repo.root }]);
+});
