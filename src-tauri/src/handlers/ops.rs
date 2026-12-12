@@ -351,29 +351,134 @@ async fn remote_branch_names(
     Ok(names)
 }
 
-/// Commits of `source` that the remote branch lacks, plus whether the target
-/// branch does not exist on the remote yet.
-async fn push_commits(
+// Never serialize or Debug the destination URLs: they may contain credentials.
+#[derive(Clone)]
+struct ReviewedPush {
+    repository: Arc<rebased_core::repo::Repository>,
+    root: String,
+    source: String,
+    tip: String,
+    remote: String,
+    target: String,
+    tracking: Option<String>,
+    url: Vec<u8>,
+}
+
+type PushPreviews = std::collections::HashMap<String, tokio::sync::Mutex<PushPreview>>;
+
+fn stale_push() -> RpcError {
+    invalid("The Push target changed. Reopen Push to review it.")
+}
+
+async fn push_url(
+    state: &AppState,
+    root: &str,
+    remote: &str,
+    fetch: bool,
+) -> Result<Vec<u8>, RpcError> {
+    let mut args = vec!["remote", "get-url", "--all"];
+    if !fetch {
+        args.push("--push");
+    }
+    args.extend(["--", remote]);
+    let raw = state
+        .executor
+        .run_with(
+            Some(Path::new(root)),
+            &args,
+            ExecOptions {
+                quiet: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(|_| stale_push())?
+        .stdout;
+    if !raw
+        .strip_suffix(b"\n")
+        .is_some_and(|url| !url.is_empty() && !url.contains(&b'\n'))
+    {
+        return Err(invalid("Select a remote with one unambiguous destination."));
+    }
+    Ok(raw)
+}
+
+/// Resolve literal refs only. A tag named refs/remotes/... or a symbolic
+/// tracking alias must never supply a lease for a missing branch.
+async fn push_oid(
+    state: &AppState,
+    root: &Path,
+    reference: &str,
+) -> Result<Option<String>, RpcError> {
+    let output = state
+        .executor
+        .run_with(
+            Some(root),
+            &[
+                "for-each-ref",
+                "--format=%(refname)%00%(objectname)%00%(objecttype)%00%(symref)",
+                reference,
+            ],
+            ExecOptions {
+                quiet: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+    for line in output.stdout.split(|byte| *byte == b'\n') {
+        let mut parts = line.split(|byte| *byte == 0);
+        if parts.next() != Some(reference.as_bytes()) {
+            continue;
+        }
+        let oid = parts.next().ok_or_else(stale_push)?;
+        if !matches!(oid.len(), 40 | 64)
+            || !oid.iter().all(u8::is_ascii_hexdigit)
+            || parts.next() != Some(b"commit".as_slice())
+            || parts.next() != Some(b"".as_slice())
+        {
+            return Err(stale_push());
+        }
+        return Ok(Some(
+            String::from_utf8(oid.to_vec()).map_err(|_| stale_push())?,
+        ));
+    }
+    Ok(None)
+}
+
+async fn push_range(
     state: &AppState,
     root: &str,
     remote_name: &str,
     target: &str,
     source: &str,
-) -> Result<(Vec<Value>, bool), RpcError> {
-    if remote_name.is_empty() || target.is_empty() || source.is_empty() {
-        return Ok((Vec::new(), false));
-    }
+) -> Result<(Vec<Value>, ReviewedPush), RpcError> {
     validate_git_arg(remote_name, "The remote name")?;
     validate_git_arg(target, "The target branch")?;
     validate_git_arg(source, "The source ref")?;
-    let branches = remote_branch_names(state, root, remote_name).await?;
-    let is_new = !branches.iter().any(|branch| branch == target);
-    // Push rows always represent local branches, not same-named tags.
-    let source = format!("refs/heads/{source}");
-    let range = if is_new {
-        source
-    } else {
-        format!("refs/remotes/{remote_name}/{target}..{source}")
+    if target.starts_with("refs/") || target == "HEAD" {
+        return Err(invalid("Select a branch name, not a full ref"));
+    }
+    let path = Path::new(root);
+    state
+        .executor
+        .run_with(
+            Some(path),
+            &["check-ref-format", &format!("refs/heads/{target}")],
+            ExecOptions {
+                quiet: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(|_| stale_push())?;
+    let url = push_url(state, root, remote_name, false).await?;
+    let tip = push_oid(state, path, &format!("refs/heads/{source}"))
+        .await?
+        .ok_or_else(stale_push)?;
+    let tracking = push_oid(state, path, &format!("refs/remotes/{remote_name}/{target}")).await?;
+    let range = match &tracking {
+        Some(oid) => format!("{oid}..{tip}"),
+        None => tip.clone(),
     };
     let out = state
         .executor
@@ -394,7 +499,31 @@ async fn push_commits(
         )
         .await?;
     let commits = parse_push_log(&out.stdout_utf8());
-    Ok((commits, is_new))
+    Ok((
+        commits,
+        ReviewedPush {
+            repository: state.repos.get(root).ok_or_else(stale_push)?,
+            root: root.into(),
+            source: source.into(),
+            remote: remote_name.into(),
+            target: target.into(),
+            tip,
+            tracking,
+            url,
+        },
+    ))
+}
+
+#[cfg(test)]
+async fn push_commits(
+    state: &AppState,
+    root: &str,
+    remote_name: &str,
+    target: &str,
+    source: &str,
+) -> Result<(Vec<Value>, bool), RpcError> {
+    let (commits, review) = push_range(state, root, remote_name, target, source).await?;
+    Ok((commits, review.tracking.is_none()))
 }
 
 /// Human readable failure of a push (stderr first, then stdout).
@@ -470,7 +599,7 @@ async fn push_dialog_repo_entry(
     root: &str,
     info: &rebased_types::RepoInfo,
     branch_override: Option<&str>,
-) -> Result<(Value, bool), RpcError> {
+) -> Result<(Value, bool, Option<ReviewedPush>), RpcError> {
     let remotes = remote::list_remotes(&state.executor, Path::new(root)).await?;
     let names: Vec<String> = remotes.iter().map(|r| r.name.clone()).collect();
     let mut remote_branches = serde_json::Map::new();
@@ -520,19 +649,20 @@ async fn push_dialog_repo_entry(
     } else {
         None
     };
-    let (commits, is_new) = match problem {
-        Some(_) => (Vec::new(), false),
-        None => {
-            push_commits(
-                state,
-                root,
-                &remote_name,
-                &target,
-                branch.as_deref().unwrap_or("HEAD"),
-            )
-            .await?
-        }
+    let (commits, review) = if problem.is_some() {
+        (Vec::new(), None)
+    } else {
+        let (commits, review) = push_range(
+            state,
+            root,
+            &remote_name,
+            &target,
+            branch.as_deref().unwrap_or("HEAD"),
+        )
+        .await?;
+        (commits, Some(review))
     };
+    let is_new = review.as_ref().is_some_and(|plan| plan.tracking.is_none());
     let force_allowed = branch.is_some();
     let entry = json!({
         "root": root,
@@ -548,7 +678,7 @@ async fn push_dialog_repo_entry(
         "checked": true,
         "problem": problem,
     });
-    Ok((entry, force_allowed))
+    Ok((entry, force_allowed, review))
 }
 
 /// `ops.push` dialog props (`web/src/dialog/dialogs/ops/push.tsx`).
@@ -558,7 +688,7 @@ pub async fn push_dialog_props(
     root: &str,
     info: &rebased_types::RepoInfo,
 ) -> Result<Value, RpcError> {
-    let (entry, force_allowed) = push_dialog_repo_entry(state, root, info, None).await?;
+    let (entry, force_allowed, _) = push_dialog_repo_entry(state, root, info, None).await?;
     Ok(json!({
         "title": format!("Push — {}", info.name),
         "repos": [entry],
@@ -569,10 +699,19 @@ pub async fn push_dialog_props(
 }
 
 /// `ops.push` dialog props for one or more repositories targeting a specific branch.
+#[cfg(test)]
 pub async fn push_dialog_props_for_branches(
     state: &AppState,
     targets: &[(String, Option<String>)],
 ) -> Result<Value, RpcError> {
+    Ok(prepare_push_dialog(state, targets).await?.0)
+}
+
+async fn prepare_push_dialog(
+    state: &AppState,
+    targets: &[(String, Option<String>)],
+) -> Result<(Value, PushPreviews), RpcError> {
+    let mut previews = PushPreviews::new();
     let mut entries = Vec::with_capacity(targets.len());
     let mut single_name: Option<String> = None;
     let mut force_allowed = false;
@@ -582,8 +721,11 @@ pub async fn push_dialog_props_for_branches(
         if single_name.is_none() {
             single_name = Some(info.name.clone());
         }
-        let (entry, allowed) =
+        let (entry, allowed, review) =
             push_dialog_repo_entry(state, &root, &info, branch_override.as_deref()).await?;
+        let mut preview = PushPreview::new(&entry);
+        preview.review = review;
+        previews.insert(root, tokio::sync::Mutex::new(preview));
         force_allowed |= allowed;
         entries.push(entry);
     }
@@ -592,95 +734,242 @@ pub async fn push_dialog_props_for_branches(
     } else {
         "Push".to_string()
     };
-    Ok(json!({
-        "title": title,
-        "repos": entries,
-        "tagsMode": "none",
-        "runHooks": true,
-        "forceAllowed": force_allowed,
-    }))
+    Ok((
+        json!({
+            "title": title,
+            "repos": entries,
+            "tagsMode": "none",
+            "runHooks": true,
+            "forceAllowed": force_allowed,
+        }),
+        previews,
+    ))
 }
 
-/// Pushes `spec`, and on a rejected (non-fast-forward) push asks
-/// `ops.pushRejected` whether to merge / rebase the remote branch in and
-/// retry once.
-pub(crate) async fn push_with_recovery(
-    app: &AppHandle,
-    state: &AppState,
-    root: &str,
-    spec: &PushSpec,
-) -> Result<remote::PushOutcome, RpcError> {
-    let first = remote::push(
-        &state.executor,
-        Path::new(root),
-        spec,
-        &RunOptions::default(),
-    )
-    .await?;
-    if first.is_ok() {
-        after_dialog_operation(app, state, root).await;
-        return Ok(first);
+impl ReviewedPush {
+    async fn verify_endpoint(&self, state: &AppState, recovery: bool) -> Result<(), RpcError> {
+        if !state
+            .repos
+            .get(&self.root)
+            .is_some_and(|repo| Arc::ptr_eq(&repo, &self.repository))
+        {
+            return Err(stale_push());
+        }
+        if push_url(state, &self.root, &self.remote, false).await? != self.url
+            || (recovery && push_url(state, &self.root, &self.remote, true).await? != self.url)
+        {
+            return Err(stale_push());
+        }
+        Ok(())
     }
-    let current_branch = state.repos.get(root).and_then(|repo| repo.info().branch);
-    if !first.needs_update || current_branch.as_deref() != Some(spec.source.as_str()) {
-        return Err(invalid(push_error_message(&first)));
+
+    async fn start(
+        &self,
+        state: &AppState,
+        spec: &PushSpec,
+    ) -> Result<remote::PushOutcome, RpcError> {
+        self.verify_endpoint(state, spec.force.is_some()).await?;
+        let path = Path::new(&self.root);
+        let live = push_oid(state, path, &format!("refs/heads/{}", self.source)).await?;
+        if live.as_ref() != Some(&self.tip) {
+            return Err(stale_push());
+        }
+        let lease = if spec.force == Some(PushForce::Lease) {
+            let expected = self.tracking.as_deref().ok_or_else(|| {
+                invalid("No reviewed remote tip. Fetch and review the branch before Force Push.")
+            })?;
+            let map = state
+                .executor
+                .run_with(
+                    Some(path),
+                    &[
+                        "config",
+                        "--get-all",
+                        &format!("remote.{}.fetch", self.remote),
+                    ],
+                    ExecOptions {
+                        quiet: true,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map_err(|_| stale_push())?;
+            if map.stdout != format!("+refs/heads/*:refs/remotes/{}/*\n", self.remote).as_bytes() {
+                return Err(invalid(
+                    "Cannot verify a force lease with custom tracking mappings.",
+                ));
+            }
+            Some(expected)
+        } else {
+            None
+        };
+        remote::push_with_lease(&state.executor, path, spec, &RunOptions::default(), lease)
+            .await
+            .map_err(Into::into)
     }
-    let range = format!(
-        "refs/remotes/{}/{}..{}",
-        spec.remote, spec.target, spec.source
-    );
-    let has_merges = state
-        .executor
-        .run_with(
-            Some(Path::new(root)),
-            &["rev-list", "--merges", "--count", &range],
-            ExecOptions {
-                quiet: true,
-                allow_failure: true,
+
+    async fn verify_checkout(&self, state: &AppState, oid: &str) -> Result<(), RpcError> {
+        self.verify_endpoint(state, true).await?;
+        let live = PullDestination::read(state, &self.root).await?;
+        if live.branch != self.source || live.head != oid {
+            return Err(stale_push());
+        }
+        Ok(())
+    }
+
+    async fn rejection(
+        &self,
+        state: &AppState,
+        first: &remote::PushOutcome,
+    ) -> Result<Value, RpcError> {
+        if !first.needs_update {
+            return Err(invalid(push_error_message(first)));
+        }
+        self.verify_checkout(state, &self.tip).await?;
+        let range = self
+            .tracking
+            .as_ref()
+            .map_or_else(|| self.tip.clone(), |oid| format!("{oid}..{}", self.tip));
+        let has_merges = state
+            .executor
+            .run_with(
+                Some(Path::new(&self.root)),
+                &["rev-list", "--merges", "--count", &range],
+                ExecOptions {
+                    quiet: true,
+                    ..Default::default()
+                },
+            )
+            .await?
+            .stdout_utf8()
+            .trim()
+            != "0";
+        Ok(
+            json!({"root": self.root, "branch": self.source, "remote": self.remote,
+            "target": self.target, "hasMerges": has_merges}),
+        )
+    }
+
+    async fn recover(
+        &self,
+        state: &AppState,
+        spec: &PushSpec,
+        choice: Option<&Value>,
+    ) -> Result<remote::PushOutcome, RpcError> {
+        let rebase = match choice.and_then(|v| v["button"].as_str()) {
+            Some("merge") => false,
+            Some("rebase") => true,
+            _ => return Err(invalid("Push rejected. No recovery was requested.")),
+        };
+        self.verify_checkout(state, &self.tip).await?;
+        let path = Path::new(&self.root);
+        let pulled = remote::pull(
+            &state.executor,
+            path,
+            &self.remote,
+            &format!("refs/heads/{}", self.target),
+            &PullOptions {
+                rebase,
+                autostash: true,
                 ..Default::default()
             },
+            &RunOptions::default(),
         )
-        .await
-        .ok()
-        .and_then(|out| out.stdout_utf8().trim().parse::<u32>().ok())
-        .map(|count| count > 0)
-        .unwrap_or(false);
-    let props = json!({ "branch": spec.source, "hasMerges": has_merges });
+        .await?;
+        if !pulled.outcome.is_success() {
+            return Err(invalid(outcome_error_message(&pulled.outcome)));
+        }
+        let source = pulled.after.ok_or_else(stale_push)?;
+        self.verify_checkout(state, &source).await?;
+        // Recovery grants one ordinary fast-forward retry only. Never reuse
+        // the force flag or re-send tags already handled by the first Push.
+        let retry = PushSpec {
+            source,
+            force: None,
+            tags: None,
+            ..spec.clone()
+        };
+        let outcome = remote::push(&state.executor, path, &retry, &RunOptions::default()).await?;
+        if !outcome.is_ok() {
+            return Err(invalid(push_error_message(&outcome)));
+        }
+        Ok(outcome)
+    }
+}
+
+async fn push_with_recovery(
+    app: &AppHandle,
+    state: &AppState,
+    review: &ReviewedPush,
+    spec: &PushSpec,
+    committed: bool,
+) -> Result<remote::PushOutcome, RpcError> {
+    let first = review.start(state, spec).await?;
+    if first.is_ok() {
+        return Ok(first);
+    }
+    if committed {
+        return Err(invalid(push_error_message(&first)));
+    }
+    let props = review.rejection(state, &first).await?;
     let choice =
         dialog_host::show_dialog(app, &state.dialogs, "ops.pushRejected", props, None).await?;
-    let Some(button) = choice.and_then(|value| str_field(&value, "button")) else {
-        return Err(invalid(push_error_message(&first)));
-    };
-    let options = PullOptions {
-        rebase: button == "rebase",
-        autostash: true,
-        ..Default::default()
-    };
-    let pulled = remote::pull(
-        &state.executor,
-        Path::new(root),
-        &spec.remote,
-        &spec.target,
-        &options,
-        &RunOptions::default(),
-    )
-    .await?;
-    dialog::open_conflicts_if_any(app, state, root).await?;
-    if !pulled.outcome.is_success() {
-        return Err(invalid(outcome_error_message(&pulled.outcome)));
+    let result = review.recover(state, spec, choice.as_ref()).await;
+    if result.is_err() && choice.is_some() {
+        dialog::open_conflicts_if_any(app, state, &review.root).await?;
     }
-    let retry = remote::push(
-        &state.executor,
-        Path::new(root),
-        spec,
-        &RunOptions::default(),
-    )
-    .await?;
-    after_dialog_operation(app, state, root).await;
-    if !retry.is_ok() {
-        return Err(invalid(push_error_message(&retry)));
+    result
+}
+
+async fn reviewed_pushes(
+    previews: &PushPreviews,
+    payload: &Value,
+) -> Result<Vec<(ReviewedPush, PushSpec, bool, u32)>, RpcError> {
+    let entries = payload["repos"]
+        .as_array()
+        .filter(|e| !e.is_empty())
+        .ok_or_else(stale_push)?;
+    let force = match &payload["force"] {
+        Value::Null => None,
+        v if v == "lease" => Some(PushForce::Lease),
+        _ => return Err(invalid("Only Force Push with lease is supported.")),
+    };
+    let tags = match str_field(payload, "tags").as_deref() {
+        Some("all") => Some(PushTags::All),
+        Some("current") => Some(PushTags::Current),
+        _ => None,
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut requests = Vec::new();
+    for entry in entries {
+        let root = entry["root"].as_str().ok_or_else(stale_push)?;
+        let preview = previews.get(root).ok_or_else(stale_push)?.lock().await;
+        let plan = preview.review.as_ref().ok_or_else(stale_push)?;
+        if !seen.insert(root)
+            || entry["source"] != plan.source
+            || entry["target"] != plan.target
+            || entry["remote"] != plan.remote
+            || plan.root != root
+        {
+            return Err(stale_push());
+        }
+        let spec = PushSpec {
+            remote: plan.remote.clone(),
+            source: plan.tip.clone(),
+            target: plan.target.clone(),
+            force,
+            tags,
+            no_verify: !payload["runHooks"].as_bool().unwrap_or(true),
+            set_upstream: false,
+        };
+        requests.push((
+            plan.clone(),
+            spec,
+            bool_field(entry, "setUpstream"),
+            preview.outgoing.len() as u32,
+        ));
     }
-    Ok(retry)
+    Ok(requests)
 }
 
 /// Runs the submitted `ops.push` payload.
@@ -689,76 +978,37 @@ async fn push_submit(
     state: &AppState,
     payload: &Value,
     expected: Option<&rebased_core::commit::service::CommitPushTarget>,
+    previews: &PushPreviews,
 ) -> Result<Value, RpcError> {
-    let entries: Vec<Value> = payload
-        .get("repos")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    if entries.is_empty() {
-        return Err(invalid("ops.push: select a repository to push"));
-    }
-    let force = match str_field(payload, "force").as_deref() {
-        Some("force") => Some(PushForce::Force),
-        Some("lease") => Some(PushForce::Lease),
-        _ => None,
-    };
-    let tags = match str_field(payload, "tags").as_deref() {
-        Some("all") => Some(PushTags::All),
-        Some("current") => Some(PushTags::Current),
-        _ => None,
-    };
-    let run_hooks = payload
-        .get("runHooks")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-    let multi = entries.len() > 1;
+    let requests = reviewed_pushes(previews, payload).await?;
+    let multi = requests.len() > 1;
     let mut results = Vec::new();
-    for entry in entries {
-        let root = require_open_repo(state, &str_field(&entry, "root").unwrap_or_default())?;
-        let remote_name = str_field(&entry, "remote")
-            .filter(|name| !name.trim().is_empty())
-            .ok_or_else(|| invalid("ops.push: select a remote"))?;
-        let source = str_field(&entry, "source")
-            .filter(|source| !source.trim().is_empty())
-            .ok_or_else(|| invalid("ops.push: select a branch to push"))?;
-        let target = str_field(&entry, "target")
-            .filter(|target| !target.trim().is_empty())
-            .unwrap_or_else(|| source.clone());
-        validate_git_arg(&remote_name, "The remote")?;
-        validate_git_arg(&source, "The source branch")?;
-        validate_git_arg(&target, "The target branch")?;
-        let set_upstream = bool_field(&entry, "setUpstream");
-        let is_new = bool_field(&entry, "isNew");
-        let count = entry.get("count").and_then(Value::as_u64).unwrap_or(0) as u32;
-        let spec = PushSpec {
-            remote: remote_name,
-            source: expected.map_or_else(|| source.clone(), |target| target.head.clone()),
-            target,
-            force,
-            tags,
-            no_verify: !run_hooks,
-            set_upstream: expected.is_none() && set_upstream,
-        };
-        let outcome = push_with_recovery(app, state, &root, &spec)
-            .await
-            .map_err(|error| {
-                if expected.is_some() {
-                    invalid(format!(
-                        "Committed, not pushed: {}. Retry Push or cancel to review later.",
-                        error.message
-                    ))
-                } else {
-                    error
-                }
-            })?;
-        if let Some(expected) = expected.filter(|_| set_upstream && outcome.is_ok()) {
-            let upstream = format!("{}/{}", spec.remote, spec.target);
+    for (plan, spec, set_upstream, count) in requests {
+        if expected.is_some_and(|target| target.head != plan.tip) {
+            return Err(stale_push());
+        }
+        let root = &plan.root;
+        let source = &plan.source;
+        let is_new = plan.tracking.is_none();
+        let attempt = push_with_recovery(app, state, &plan, &spec, expected.is_some()).await;
+        after_dialog_operation(app, state, root).await;
+        let outcome = attempt.map_err(|error| {
+            if expected.is_some() {
+                invalid(format!(
+                    "Committed, not pushed: {}. Retry Push or cancel to review later.",
+                    error.message
+                ))
+            } else {
+                error
+            }
+        })?;
+        if set_upstream && outcome.is_ok() {
+            let upstream = format!("refs/remotes/{}/{}", spec.remote, spec.target);
             state
                 .executor
                 .run(
-                    Some(Path::new(&root)),
-                    &["branch", "--set-upstream-to", &upstream, &expected.branch],
+                    Some(Path::new(root)),
+                    &["branch", "--set-upstream-to", &upstream, &plan.source],
                 )
                 .await
                 .map_err(|error| {
@@ -770,7 +1020,7 @@ async fn push_submit(
         if outcome.is_ok() {
             let repo_label = state
                 .repos
-                .get(&root)
+                .get(root)
                 .map(|r| r.info().name)
                 .unwrap_or_else(|| root.clone());
             let title = if multi {
@@ -781,7 +1031,15 @@ async fn push_submit(
             events::emit_info_toast(
                 app,
                 &title,
-                remote::push_success_message(&spec, count, is_new, force.is_some()),
+                remote::push_success_message(
+                    &PushSpec {
+                        source: source.clone(),
+                        ..spec
+                    },
+                    count,
+                    is_new,
+                    outcome.refs.iter().any(|row| row.flag == "+"),
+                ),
             );
         }
         results.push(json!({
@@ -854,6 +1112,7 @@ async fn verify_commit_push_target(
 /// One per open Push dialog and root. Only paths and revisions from a reviewed
 /// outgoing range can be opened; never infer newest^ or trust client endpoints.
 struct PushPreview {
+    review: Option<ReviewedPush>,
     root: String,
     source: String,
     remotes: Vec<String>,
@@ -865,6 +1124,7 @@ struct PushPreview {
 impl PushPreview {
     fn new(row: &Value) -> Self {
         Self {
+            review: None,
             root: str_field(row, "root").unwrap_or_default(),
             source: str_field(row, "source").unwrap_or_default(),
             remotes: str_list_field(row, "remotes"),
@@ -893,6 +1153,7 @@ impl PushPreview {
         };
         self.files = None;
         self.outgoing.clear();
+        self.review = None;
         let remote = str_field(payload, "remote").unwrap_or_default();
         let target = str_field(payload, "target").unwrap_or_default();
         if payload["root"] != self.root
@@ -902,8 +1163,10 @@ impl PushPreview {
         {
             return Err(invalid("Select a valid Push target in this repository"));
         }
-        let (commits, is_new) =
-            push_commits(state, &self.root, &remote, &target, &self.source).await?;
+        let (commits, review) =
+            push_range(state, &self.root, &remote, &target, &self.source).await?;
+        let is_new = review.tracking.is_none();
+        self.review = Some(review);
         self.outgoing = commits
             .iter()
             .filter_map(|c| str_field(c, "hash"))
@@ -994,18 +1257,8 @@ async fn open_push_dialog_inner(
     if targets.is_empty() {
         return Err(invalid("ops.push: select a repository to push"));
     }
-    let props = push_dialog_props_for_branches(state, &targets).await?;
-    let previews = Arc::new(
-        props["repos"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|row| {
-                let preview = PushPreview::new(row);
-                (preview.root.clone(), tokio::sync::Mutex::new(preview))
-            })
-            .collect::<std::collections::HashMap<_, _>>(),
-    );
+    let (props, previews) = prepare_push_dialog(state, &targets).await?;
+    let previews = Arc::new(previews);
     let app_handle = app.clone();
     let methods: DialogMethods = Arc::new(move |id, method, payload| {
         let app = app_handle.clone();
@@ -1054,7 +1307,8 @@ async fn open_push_dialog_inner(
                         }
                         verify_commit_push_target(&state, target).await?;
                     }
-                    let value = push_submit(&app, &state, &payload, expected.as_ref()).await?;
+                    let value =
+                        push_submit(&app, &state, &payload, expected.as_ref(), &previews).await?;
                     Ok(DialogStep::Resolve(value))
                 }
                 _ => Ok(DialogStep::KeepOpen),
@@ -4788,6 +5042,290 @@ mod tests {
         assert_eq!(snapshot(), before);
     }
 
+    // Both repositories are called project; both publish main -> team/release
+    // to their own local bare. The active shell is deliberately A, never B.
+    struct PushPair {
+        _cleanup: test_support::Cleanup,
+        state: AppState,
+        a: PathBuf,
+        b: PathBuf,
+        bare_a: PathBuf,
+        bare_b: PathBuf,
+        writer: PathBuf,
+    }
+    impl PushPair {
+        async fn new() -> Self {
+            use test_support::{commit_all, git, write};
+            let mut cleanup = test_support::Cleanup::new();
+            let writer = cleanup.repo("push-writer");
+            let base = cleanup.dir("push-pair").canonicalize().unwrap();
+            let a = base.join("a/project");
+            let b = base.join("b/project");
+            let bare_a = base.join("a.git");
+            let bare_b = base.join("b.git");
+            let state = test_state();
+            git(&writer, &["branch", "release"]);
+            for (repo, bare, text) in [(&a, &bare_a, "neighbor"), (&b, &bare_b, "chosen")] {
+                git(&writer, &["clone", "--bare", ".", bare.to_str().unwrap()]);
+                git(
+                    &base,
+                    &[
+                        "clone",
+                        "-o",
+                        "team",
+                        bare.to_str().unwrap(),
+                        repo.to_str().unwrap(),
+                    ],
+                );
+                git(repo, &["config", "user.name", "Fixture"]);
+                git(repo, &["config", "user.email", "fixture@example.com"]);
+                git(repo, &["branch", "--set-upstream-to=team/release", "main"]);
+                write(repo, "local.txt", text);
+                commit_all(repo, "local");
+                state.repos.open(repo).await.unwrap().unwrap();
+            }
+            state.set_active_root(Some(root_of(&a)));
+            Self {
+                _cleanup: cleanup,
+                state,
+                a,
+                b,
+                bare_a,
+                bare_b,
+                writer,
+            }
+        }
+
+        fn diverge(&self) -> String {
+            use test_support::{commit_all, git, write};
+            write(&self.writer, "peer.txt", "remote work");
+            commit_all(&self.writer, "peer");
+            git(
+                &self.writer,
+                &[
+                    "push",
+                    self.bare_b.to_str().unwrap(),
+                    "HEAD:refs/heads/release",
+                ],
+            );
+            git(&self.writer, &["rev-parse", "HEAD"])
+        }
+        async fn plan(&self, force: bool) -> (ReviewedPush, PushSpec) {
+            let root = root_of(&self.b);
+            let (props, previews) = prepare_push_dialog(
+                &self.state,
+                &[(root_of(&self.a), None), (root.clone(), None)],
+            )
+            .await
+            .unwrap();
+            let mut payload = json!({
+                "repos":[{"root":root,"remote":"team","source":"main","target":"release","setUpstream":false}],
+                "tags":"none", "runHooks":true
+            });
+            if force {
+                payload["force"] = json!("lease");
+            }
+            let requests = reviewed_pushes(&previews, &payload).await.unwrap();
+            assert_eq!(requests.len(), 1);
+            let (review, spec, set_upstream, _) = requests.into_iter().next().unwrap();
+            assert_eq!(props["repos"][1]["commits"][0]["hash"], spec.source);
+            assert_eq!(spec.remote, "team");
+            assert_eq!(spec.target, "release");
+            assert_eq!(spec.force, force.then_some(PushForce::Lease));
+            assert!(!spec.no_verify && !set_upstream && spec.tags.is_none());
+            for (key, value) in [
+                ("root", root_of(&self.writer)),
+                ("source", "other".into()),
+                ("target", "main".into()),
+                ("remote", "origin".into()),
+            ] {
+                let mut bad = payload.clone();
+                bad["repos"][0][key] = json!(value);
+                assert!(reviewed_pushes(&previews, &bad).await.is_err());
+            }
+            payload["force"] = json!("force");
+            assert!(reviewed_pushes(&previews, &payload).await.is_err());
+            (review, spec)
+        }
+
+        fn neighbors(&self) -> (String, String, String, String, Vec<u8>, Vec<u8>) {
+            use test_support::git;
+            (
+                git(&self.a, &["show-ref", "--head"]),
+                git(&self.bare_a, &["show-ref", "--head"]),
+                git(&self.bare_b, &["rev-parse", "refs/heads/main"]),
+                git(&self.a, &["ls-files", "--stage"]),
+                std::fs::read(self.a.join("local.txt")).unwrap(),
+                std::fs::read(self.b.join(".git/config")).unwrap(),
+            )
+        }
+
+        fn snapshot(&self) -> (String, String, String, String) {
+            use test_support::git;
+            (
+                git(&self.b, &["show-ref", "--head"]),
+                git(&self.bare_b, &["show-ref", "--head"]),
+                git(&self.b, &["ls-files", "--stage"]),
+                git(&self.b, &["status", "--porcelain"]),
+            )
+        }
+    }
+
+    #[tokio::test]
+    async fn push_dialog_primary_and_lease_publish_only_the_reviewed_sha_and_ref() {
+        use test_support::git;
+        for force in [false, true] {
+            let f = PushPair::new().await;
+            if force {
+                f.diverge();
+                git(&f.b, &["fetch", "team"]);
+            }
+            let (review, spec) = f.plan(force).await;
+            let before = f.neighbors();
+            let oid = git(&f.b, &["rev-parse", "HEAD"]);
+            let index = git(&f.b, &["ls-files", "--stage"]);
+            let outcome = review.start(&f.state, &spec).await.unwrap();
+            assert!(outcome.is_ok(), "{}", outcome.output);
+            assert_eq!(git(&f.bare_b, &["rev-parse", "refs/heads/release"]), oid);
+            assert_eq!(git(&f.b, &["rev-parse", "HEAD"]), oid);
+            assert_eq!(git(&f.b, &["ls-files", "--stage"]), index);
+            assert_eq!(git(&f.b, &["status", "--porcelain"]), "");
+            assert_eq!(before, f.neighbors());
+        }
+    }
+
+    #[tokio::test]
+    async fn push_rejected_requires_an_explicit_choice_and_unchanged_checkout() {
+        use test_support::git;
+        let f = PushPair::new().await;
+        let (review, spec) = f.plan(false).await;
+        f.diverge();
+        let before = f.snapshot();
+        let neighbors = f.neighbors();
+        let first = review.start(&f.state, &spec).await.unwrap();
+        let props = review.rejection(&f.state, &first).await.unwrap();
+        assert_eq!(
+            props,
+            json!({"root":root_of(&f.b),"branch":"main","remote":"team","target":"release","hasMerges":false})
+        );
+        for choice in [None, Some(json!({"button":"other"}))] {
+            assert!(review
+                .recover(&f.state, &spec, choice.as_ref())
+                .await
+                .is_err());
+            assert_eq!(f.snapshot(), before);
+        }
+        git(&f.b, &["switch", "-c", "other"]);
+        let switched = f.snapshot();
+        for button in ["merge", "rebase"] {
+            assert!(review
+                .recover(&f.state, &spec, Some(&json!({"button":button})))
+                .await
+                .is_err());
+            assert_eq!(f.snapshot(), switched);
+        }
+        assert_eq!(f.neighbors(), neighbors);
+        assert!(!f.b.join(".git/FETCH_HEAD").exists());
+    }
+
+    #[tokio::test]
+    async fn push_rejected_integrates_only_the_reviewed_branch_then_retries_without_force() {
+        use test_support::git;
+        for button in ["merge", "rebase"] {
+            let f = PushPair::new().await;
+            let (review, spec) = f.plan(button == "rebase").await;
+            let peer = f.diverge();
+            let neighbors = f.neighbors();
+            let first = review.start(&f.state, &spec).await.unwrap();
+            review.rejection(&f.state, &first).await.unwrap();
+            f.state.executor.clear_console();
+            let outcome = review
+                .recover(&f.state, &spec, Some(&json!({"button":button})))
+                .await
+                .unwrap();
+            assert!(outcome.is_ok());
+            let head = git(&f.b, &["rev-parse", "HEAD"]);
+            assert_eq!(git(&f.b, &["branch", "--show-current"]).trim(), "main");
+            assert_eq!(git(&f.bare_b, &["rev-parse", "refs/heads/release"]), head);
+            let parents = git(&f.b, &["show", "-s", "--format=%P", "HEAD"]);
+            if button == "merge" {
+                assert_eq!(parents.trim(), format!("{} {}", review.tip, peer.trim()));
+            } else {
+                assert_eq!(parents, peer);
+            }
+            assert_eq!(std::fs::read(f.b.join("peer.txt")).unwrap(), b"remote work");
+            assert_eq!(std::fs::read(f.b.join("local.txt")).unwrap(), b"chosen");
+            assert_eq!(git(&f.b, &["status", "--porcelain"]), "");
+            assert_eq!(f.neighbors(), neighbors);
+            let pushes: Vec<_> = f
+                .state
+                .executor
+                .console_history()
+                .into_iter()
+                .filter(|l| l.text.contains("git push "))
+                .collect();
+            assert_eq!(pushes.len(), 1);
+            assert!(!pushes[0].text.contains("--force"));
+        }
+    }
+    #[tokio::test]
+    async fn push_dialog_refuses_unreviewed_lease_source_drift_and_redirected_remote() {
+        use test_support::{commit_all, git, write};
+        let f = PushPair::new().await;
+        let root = root_of(&f.b);
+        let (_, previews) = prepare_push_dialog(&f.state, &[(root.clone(), None)])
+            .await
+            .unwrap();
+        let mut preview = previews.get(&root).unwrap().lock().await;
+        let row = json!({"root":root,"source":"main","remote":"team","target":"new-target","targetGeneration":1});
+        assert_eq!(
+            preview.retarget(&f.state, &row).await.unwrap()["isNew"],
+            true
+        );
+        drop(preview);
+        let requests = reviewed_pushes(&previews, &json!({"repos":[row],"force":"lease"}))
+            .await
+            .unwrap();
+        let (plan, spec, _, _) = &requests[0];
+        let before = f.snapshot();
+        assert!(plan.start(&f.state, spec).await.is_err());
+        assert_eq!(f.snapshot(), before);
+        let (plan, spec) = f.plan(false).await;
+        write(&f.b, "new.txt", "later");
+        commit_all(&f.b, "later");
+        let advanced = f.snapshot();
+        assert!(plan.start(&f.state, &spec).await.is_err());
+        assert_eq!(f.snapshot(), advanced);
+        let (plan, spec) = f.plan(false).await;
+        git(
+            &f.b,
+            &[
+                "remote",
+                "set-url",
+                "--push",
+                "team",
+                f.bare_a.to_str().unwrap(),
+            ],
+        );
+        let neighbors = f.neighbors();
+        assert!(plan.start(&f.state, &spec).await.is_err());
+        assert_eq!(f.neighbors(), neighbors);
+        assert_eq!(f.snapshot(), advanced);
+    }
+
+    #[tokio::test]
+    async fn push_dialog_keeps_the_reviewed_lease_across_background_fetch() {
+        use test_support::git;
+        let f = PushPair::new().await;
+        let (review, spec) = f.plan(true).await;
+        let earlier = git(&f.b, &["rev-parse", "team/release"]);
+        let remote = f.diverge();
+        assert_ne!(remote, earlier);
+        git(&f.b, &["fetch", "team"]);
+        let outcome = review.start(&f.state, &spec).await.unwrap();
+        assert_eq!(git(&f.bare_b, &["rev-parse", "refs/heads/release"]), remote);
+        assert!(!outcome.is_ok());
+    }
     #[tokio::test]
     async fn push_commits_validates_args_and_formats_rejection_errors() {
         let mut cleanup = test_support::Cleanup::new();
@@ -4806,6 +5344,7 @@ mod tests {
         let state = test_state();
         let root = dir.to_string_lossy().into_owned();
 
+        state.repos.open(&dir).await.unwrap().unwrap();
         // Flag-like arguments are rejected before running git.
         for (remote, target, source) in [
             ("-upload-pack=evil", "main", "main"),

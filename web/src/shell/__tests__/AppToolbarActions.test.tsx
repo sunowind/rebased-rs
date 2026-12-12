@@ -33,6 +33,43 @@ const push: PushProps = {
   }],
 };
 
+it('C12.19 returns Cancel to the same Push instance without rechecking the neighboring root', async () => {
+  const pending = deferred<{ ok: boolean; error: string }>();
+  const row = push.repos[0];
+  rpcTransport.replies({
+    appGetState: { repos: [first, second], activeRepo: first, recentRepos: [], theme: { themeClass: 'ij-light', dark: false }, settings: {} },
+    appGetConsoleHistory: [], dialogRebaseCommitChanges: [], dialogCancel: undefined,
+    dialogSubmit: pending.promise,
+  });
+  await act(async () => { render(<App />); });
+  act(() => rpcTransport.emitEvent('appDialogOpenEvent', {
+    dialogId: 'selected-push', kind: 'ops.push',
+    props: { ...push, repos: [{ ...row, root: first.root }, row] },
+  }));
+  const checks = () => [...document.querySelectorAll<HTMLInputElement>('.push-row .tree-check')];
+  const original = checks()[0];
+  fireEvent.click(original);
+  fireEvent.click(within(screen.getByRole('dialog', { name: push.title })).getByRole('button', { name: 'Push' }));
+  const call = rpcTransport.last('dialogSubmit')!;
+  expect(call.args?.[0]).toBe('selected-push');
+  expect(call.params.repos).toEqual([expect.objectContaining({ root: second.root, remote: row.remote, target: row.target })]);
+  act(() => rpcTransport.emitEvent('appDialogOpenEvent', {
+    dialogId: 'rejection', kind: 'ops.pushRejected',
+    props: { root: second.root, branch: row.source, remote: row.remote, target: row.target },
+  }));
+  const prompt = within(screen.getByRole('dialog', { name: 'Push Rejected' }));
+  expect(prompt.getByText(second.root)).toBeTruthy();
+  expect(original.closest('[inert][hidden]')).toBeTruthy();
+  fireEvent.click(prompt.getByRole('button', { name: 'Cancel' }));
+  expect(rpcTransport.last('dialogCancel')?.args).toEqual(['rejection']);
+  await act(async () => pending.resolve({ ok: false, error: 'No recovery requested.' }));
+  expect(checks()[0]).toBe(original);
+  expect(document.activeElement === original).toBe(true);
+  expect(checks().map(check => check.checked)).toEqual([false, true]);
+  expect(await screen.findByText('No recovery requested.')).toBeTruthy();
+  expect(rpcTransport.callsOf('dialogSubmit')).toHaveLength(1);
+});
+
 it.each([
   { button: 'Update Project', action: 'updateProject', kind: 'ops.update', title: 'Update Project',
     props: { method: 'merge', saveChanges: 'stash', repos: [second.root], canReset: true } },

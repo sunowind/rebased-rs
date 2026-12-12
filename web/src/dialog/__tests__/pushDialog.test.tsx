@@ -6,6 +6,7 @@ import { installDomShims } from '../../test/dom';
 import { getDialog, type DialogProps } from '../registry';
 import type { PushProps, PushRepo } from '../dialogs/ops/push';
 import '../dialogs/ops/push';
+import '../dialogs/ops/simple';
 
 vi.mock('../../lib/rpc', async () => (await import('../../test/rpcMock')).rpcModule());
 installDomShims();
@@ -86,6 +87,45 @@ describe('Push preview owns its repository, destination and files', () => {
       repos: [{ root: b, source: 'main', remote: 'team', target: 'release', setUpstream: false, isNew: false, count: 1 }],
       force: undefined, tags: 'none', runHooks: true,
     });
+  });
+
+  it.each(['Push', 'Force Push'])('C12.16/.17 sends only the checked root and visible destination for %s', async action => {
+    rpcTransport.reply('dialogMethod', { commits: [commit('b')], isNew: false });
+    const { submit } = open();
+    fireEvent.click(group(0).getByRole('checkbox'));
+    chooseTeam();
+    editTarget('release');
+    await screen.findByText('outgoing b');
+    expect(group(1).getByText(b + ':')).toBeTruthy();
+    expect(group(1).getByText('team')).toBeTruthy();
+    expect(group(1).getByText('release')).toBeTruthy();
+    if (action === 'Force Push') {
+      fireEvent.click(button('More options'));
+      expect(submit).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('menuitem', { name: action }));
+    } else fireEvent.click(button('Push'));
+    expect(submit).toHaveBeenCalledExactlyOnceWith({
+      repos: [{ root: b, source: 'main', remote: 'team', target: 'release', setUpstream: false, isNew: false, count: 1 }],
+      force: action === 'Force Push' ? 'lease' : undefined, tags: 'none', runHooks: true,
+    });
+  });
+
+  it.each(['Cancel', 'Merge', 'Rebase'])('C12.19/.20 shows the rejected route before explicit %s', async action => {
+    const Dialog = getDialog('ops.pushRejected')!;
+    const submit = vi.fn(async () => undefined);
+    const cancel = vi.fn();
+    render(<Dialog dialogId="rejected" props={{ root: b, branch: 'main', remote: 'team', target: 'release' }} submit={submit} cancel={cancel} />);
+    expect(screen.getByText(b)).toBeTruthy();
+    expect(screen.getByText('main → team/release')).toBeTruthy();
+    expect(submit).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(button(action)); });
+    if (action === 'Cancel') {
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(submit).not.toHaveBeenCalled();
+    } else {
+      expect(cancel).not.toHaveBeenCalled();
+      expect(submit).toHaveBeenCalledExactlyOnceWith({ button: action.toLowerCase(), remember: false });
+    }
   });
 
   it.each([true, false])('C12.15 scopes the Run Git hooks setting to the checked push: %s', runHooks => {

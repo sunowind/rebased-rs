@@ -321,7 +321,7 @@ registerDialog<{ commits: { hash: string; subject: string; author: string; repo:
 
 // ------------------------------------------------------------------ Push Rejected (GitRejectedPushUpdateDialog)
 
-registerDialog<{ branch: string; hasMerges?: boolean }>('ops.pushRejected', ({ props, submit, cancel }) => {
+registerDialog<{ root: string; branch: string; remote: string; target: string; hasMerges?: boolean }>('ops.pushRejected', ({ props, submit, cancel }) => {
   const [remember, setRemember] = useState(false);
   const [busy, setBusy] = useState(false);
   const submitChoice = async (button: 'merge' | 'rebase') => {
@@ -357,6 +357,8 @@ registerDialog<{ branch: string; hasMerges?: boolean }>('ops.pushRejected', ({ p
         <div>
           {t('Push of the current branch "{0}" was rejected.', props.branch)}
           <br />
+          <div style={{ overflowWrap: 'anywhere' }}>{props.root}</div>
+          <div style={{ overflowWrap: 'anywhere' }}>{props.branch} → {props.remote}/{props.target}</div>
           {t('Remote changes need to be merged before pushing.')}
           {props.hasMerges && (
             <>

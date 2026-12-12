@@ -125,9 +125,27 @@ pub async fn push(
     spec: &PushSpec,
     opts: &RunOptions,
 ) -> Result<PushOutcome, CoreError> {
+    push_with_lease(exec, root, spec, opts, None).await
+}
+
+/// A dialog may pass the tracking OID it actually previewed. A later fetch
+/// must never expand the user's authorization to replace a newer tip.
+pub async fn push_with_lease(
+    exec: &GitExecutor,
+    root: &Path,
+    spec: &PushSpec,
+    opts: &RunOptions,
+    reviewed: Option<&str>,
+) -> Result<PushOutcome, CoreError> {
     let mut args: Vec<String> = vec!["push".into(), "--porcelain".into(), "--progress".into()];
     match spec.force {
-        Some(PushForce::Lease) => args.push("--force-with-lease".into()),
+        Some(PushForce::Lease) => match reviewed {
+            Some(oid) => args.push(format!(
+                "--force-with-lease=refs/heads/{}:{oid}",
+                spec.target
+            )),
+            None => args.push("--force-with-lease".into()),
+        },
         Some(PushForce::Force) => args.push("--force".into()),
         None => {}
     }

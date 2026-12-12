@@ -689,8 +689,9 @@ export function App() {
             {
               key,
               kind,
-              // Return Drop/Clear results and Reset refusals to the submitting instance.
-              keepMountedUnder: kind === 'commit.unstash' || kind === 'ops.update' ? 'confirm' : undefined,
+              // Keep the submitting instance (including checked Push roots) across its own prompt.
+              keepMountedUnder: kind === 'ops.push' ? 'ops.pushRejected'
+                : kind === 'commit.unstash' || kind === 'ops.update' ? 'confirm' : undefined,
               render: close => (
                 <DialogView
                   kind={kind}
