@@ -860,8 +860,8 @@ describe('CommitPanel', () => {
     const signOff = () => screen.getByRole('checkbox', { name: 'Sign-off commit' }) as HTMLInputElement;
     const moves = () => screen.getByRole('checkbox', { name: 'Create extra commit with file movements' }) as HTMLInputElement;
     const press = (key: string, extra: KeyboardEventInit = {}) => fireEvent.keyDown(document.activeElement!, { key, ...extra });
-    const setup = async () => {
-      rpcTransport.reply('commitReady', { state: commitState({ repos: [repoInfo, peer] }), draft: 'keep me' })
+    const setup = async (included: string[] = []) => {
+      rpcTransport.reply('commitReady', { state: commitState({ repos: [repoInfo, peer], included }), draft: 'keep me' })
         .reply('commitIdentity', ({ root }: Record<string, unknown>) => root === peer.root
           ? { name: 'Bob', email: 'bob@example.com', signingEnabled: false }
           : { name: 'Alice', email: 'alice@example.com', signingEnabled: false })
@@ -941,6 +941,55 @@ describe('CommitPanel', () => {
       expect((await screen.findByRole('alert')).textContent).toContain('Could not save commit options');
       expect(messageBox().value).toBe('keep me');
       expect(rpcTransport.callsOf('commitCommit')).toHaveLength(0);
+    });
+
+    it.each(['switch root', 'reopen sidebar'])('B113: %s keeps shared author writes ordered and blocks both commit routes until drained', async mode => {
+      const view = await setup(['/repo\0src/app.ts']);
+      const first = deferred<null>();
+      const second = deferred<null>();
+      let writes = 0;
+      rpcTransport.reply('commitSetOptions', () => ++writes === 1 ? first.promise : second.promise);
+      const edit = (value: string) => {
+        fireEvent.click(gear());
+        fireEvent.input(author(), { target: { value } });
+        press('Enter');
+      };
+      const buttons = () => Array.from(document.querySelectorAll<HTMLButtonElement>('.commit-buttons button.btn'));
+      const expectBlocked = () => {
+        expect(buttons().map(button => button.disabled)).toEqual([true, true]);
+        for (const button of buttons()) button.click();
+        messageBox().focus();
+        press('Enter', { metaKey: true });
+        press('K', { code: 'KeyK', ctrlKey: true, shiftKey: true });
+        expect(rpcTransport.callsOf('commitCommit')).toHaveLength(0);
+      };
+      edit('Older author');
+      await waitFor(() => expect(writes).toBe(1));
+      if (mode === 'switch root') view.rerender(<CommitSidebar activeRoot="/repo" />);
+      else {
+        view.unmount();
+        render(<CommitSidebar activeRoot="/repo" />);
+        await screen.findByLabelText('Commit Message');
+      }
+      fireEvent.input(messageBox(), { target: { value: 'Target draft' } });
+      expect(checkbox('app.ts').checked).toBe(true);
+      expectBlocked();
+      edit('Newer author');
+      await act(async () => {});
+      expect(writes).toBe(1);
+      if (mode === 'reopen sidebar') await act(async () => first.reject(new Error('old write rejected')));
+      else await act(async () => first.resolve(null));
+      await waitFor(() => expect(writes).toBe(2));
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(rpcTransport.callsOf('commitSetOptions').map(call => call.params))
+        .toEqual([{ author: 'Older author' }, { author: 'Newer author' }]);
+      expectBlocked();
+      await act(async () => second.resolve(null));
+      await waitFor(() => expect(buttons().map(button => button.disabled)).toEqual([false, false]));
+      const push = mode === 'reopen sidebar';
+      fireEvent.click(buttons()[push ? 1 : 0]);
+      expect(rpcTransport.callsOf('commitCommit')).toHaveLength(1);
+      expect(rpcTransport.paramsOf('commitCommit')).toMatchObject({ message: 'Target draft', keys: ['/repo\0src/app.ts'], push });
     });
 
     it('B113–115: sends only edited fields, reflects shared persistence, and retires the old popup on a root switch', async () => {

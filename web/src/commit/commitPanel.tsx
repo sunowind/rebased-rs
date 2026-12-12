@@ -4,7 +4,7 @@
 // message generator (sparkle button, aiGenerate call, aiStart/aiProgress/aiEnd events) is removed
 // per docs/PLAN.md §1.2, and the state comes from the typed `commands.*` contract.
 
-import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { ActionButton, Button, Checkbox } from '../lib/components';
 import { Icon } from '../lib/icons';
 import { formatHint, shortcutKey } from '../lib/keys';
@@ -59,6 +59,28 @@ export function commitShortcut(e: KeyboardEvent, source: 'tree' | 'editor') {
   return e.shiftKey || e.altKey ? 'push' : 'commit';
 }
 
+// Commit options are shared by every repository. Keep only in-flight work at
+// WebView scope: both switching roots and hiding the sidebar unmount the panel.
+let optionWrite: Promise<void> | undefined;
+type OptionListener = (failed: boolean) => void;
+const optionListeners = new Set<OptionListener>();
+
+function enqueueOptions(patch: Partial<CommitOptionsState>, owner: OptionListener) {
+  const pending = (optionWrite ?? Promise.resolve())
+    .then(() => commands.commitSetOptions(patch))
+    .then(() => undefined, () => {
+      // Busy is shared; an old popup's failed edit does not belong to its successor.
+      if (optionListeners.has(owner)) owner(true);
+    });
+  optionWrite = pending;
+  for (const listener of optionListeners) listener(false);
+  void pending.then(() => {
+    if (optionWrite !== pending) return;
+    optionWrite = undefined;
+    for (const listener of optionListeners) listener(false);
+  });
+}
+
 /**
  * The commit message panel of the Commit tool window: Amend checkbox with the commit to amend,
  * commit message history, the message editor and the Commit / Commit and Push… buttons with options.
@@ -83,8 +105,15 @@ export function CommitPanel({ state, activeRoot, included, commitTrigger, focusT
   const [loadingAmend, setLoadingAmend] = useState(false);
   const [error, setError] = useState<string | undefined>();
   const [busy, setBusy] = useState(false);
-  const [savingOptions, setSavingOptions] = useState(false);
-  const optionWrite = useRef<Promise<void>>();
+  const [savingOptions, setSavingOptions] = useState(Boolean(optionWrite));
+  const syncOptions = useCallback((failed: boolean) => {
+    setSavingOptions(Boolean(optionWrite));
+    if (failed) setError(t('Could not save commit options. Reopen them to review.'));
+  }, []);
+  useLayoutEffect(() => {
+    optionListeners.add(syncOptions);
+    return () => { optionListeners.delete(syncOptions); };
+  }, [syncOptions]);
   const [retry, setRetry] = useState<{ snapshot: string; push: boolean; token: string }>();
   // Identity / signing configuration of the open repositories (shown above the editor).
   const [identity, setIdentity] = useState<CommitIdentity>();
@@ -213,7 +242,7 @@ export function CommitPanel({ state, activeRoot, included, commitTrigger, focusT
   }, [retry, canRetry]);
 
   const doCommit = async (push: boolean, noVerify = false) => {
-    if (committing.current || optionWrite.current || loadingAmend || (noVerify && (!canRetry || retry?.push !== push))) return;
+    if (committing.current || optionWrite || loadingAmend || (noVerify && (!canRetry || retry?.push !== push))) return;
     if (amend && (!amendTarget || amendDisabled || amendTarget.root !== amendRoot ||
         amendTarget.expectedHead !== amendRepo?.headHash || amendTarget.expectedBranch !== (amendRepo?.branch ?? undefined))) {
       setError(t('Repository changed. Choose the commit to amend again.'));
@@ -287,19 +316,9 @@ export function CommitPanel({ state, activeRoot, included, commitTrigger, focusT
     closeMenu.current = showMenu(entries.length ? entries : [{ label: t('No commits'), disabled: true }], anchorBelow(anchor), { title: t('Commit to Amend') });
   };
 
-  // Each input event sends a patch. Keep writes ordered and prevent a commit racing the final edit.
   const saveOptions = (patch: Partial<CommitOptionsState>) => {
-    setSavingOptions(true);
     setRetry(undefined);
-    const pending = (optionWrite.current ?? Promise.resolve())
-      .then(() => commands.commitSetOptions(patch))
-      .then(() => undefined, () => { setError(t('Could not save commit options. Reopen them to review.')); });
-    optionWrite.current = pending;
-    void pending.then(() => {
-      if (optionWrite.current !== pending) return;
-      optionWrite.current = undefined;
-      setSavingOptions(false);
-    });
+    enqueueOptions(patch, syncOptions);
   };
 
   const showOptions = (anchor: Element, opener = anchor as HTMLElement) => {
