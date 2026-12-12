@@ -294,8 +294,12 @@ pub fn conflicts_methods(app: &AppHandle, session_id: &str) -> DialogMethods {
                     Ok(DialogStep::KeepOpen)
                 }
                 "resolveAutomatically" => {
-                    state.conflicts.resolve_all_simple(&session_id).await?;
-                    refresh_rows(&state, &session_id, &emit_rows).await?;
+                    let result = state.conflicts.resolve_all_simple(&session_id).await;
+                    // A concurrent edit may stop a later guarded write after
+                    // an earlier file was saved. Refresh without masking the error.
+                    let refreshed = refresh_rows(&state, &session_id, &emit_rows).await;
+                    result?;
+                    refreshed?;
                     Ok(DialogStep::KeepOpen)
                 }
                 "acceptAndFinish" => {

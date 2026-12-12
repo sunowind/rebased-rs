@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { ActionButton, Button } from '../../../lib/components';
 import { FileIcon, Icon } from '../../../lib/icons';
 import { t } from '../../../lib/l10n';
@@ -72,6 +72,7 @@ registerDialog<Payload>('commit.conflicts', ({ props, cancel, dialogId }) => {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [opening, setOpening] = useState(false);
   const [openError, setOpenError] = useState<string>();
+  const actionPending = useRef(false);
   useEffect(
     () =>
       listenEvent(events.dialogRowsEvent, p => {
@@ -129,24 +130,30 @@ registerDialog<Payload>('commit.conflicts', ({ props, cancel, dialogId }) => {
   const yoursLabel = sideLabel(data.yours, t('Yours'));
   const theirsLabel = sideLabel(data.theirs, t('Theirs'));
 
-  const resolveManually = async (rows: ConflictRow[]) => {
-    if (disabled || !rows.length || !rows.every(canOpenManually)) return;
+  const runProtected = async (action: () => Promise<unknown>) => {
+    if (disabled || actionPending.current) return;
+    actionPending.current = true;
     setOpenError(undefined);
     setOpening(true);
     try {
-      await commands.dialogConflictsOpen(dialogId, { keys: rows.map(row => row.key) });
+      await action();
     } catch (error) {
       setOpenError(typeof error === 'object' && error && 'message' in error ? String(error.message) : String(error));
     } finally {
+      actionPending.current = false;
       setOpening(false);
     }
+  };
+  const resolveManually = (rows: ConflictRow[]) => {
+    if (!rows.length || !rows.every(canOpenManually)) return;
+    return runProtected(() => commands.dialogConflictsOpen(dialogId, { keys: rows.map(row => row.key) }));
   };
   const accept = (keys: string[], yours: boolean) => !disabled && void commands.dialogConflictsAccept(dialogId, { keys, yours });
   const close = () => {
     if (!disabled) void commands.dialogClose(dialogId, null);
   };
   const finish = () => {
-    if (!disabled && data.canFinish) void commands.dialogConflictsAcceptAndFinish(dialogId);
+    if (data.canFinish) void runProtected(() => commands.dialogConflictsAcceptAndFinish(dialogId));
   };
 
   const click = (e: MouseEvent, key: string) => {
@@ -238,7 +245,7 @@ registerDialog<Payload>('commit.conflicts', ({ props, cancel, dialogId }) => {
       )}
       <div class="conflicts-actions">
         <Button
-          disabled={!data.canResolveAutomatically}
+          disabled={disabled || !data.canResolveAutomatically}
           tip={
             data.busy
               ? undefined
@@ -246,7 +253,7 @@ registerDialog<Payload>('commit.conflicts', ({ props, cancel, dialogId }) => {
                 ? t('Apply all non-conflicting changes and resolve simple conflicts (ones that can be resolved through static analysis) across all files')
                 : t('There are no simple conflicts to resolve')
           }
-          onClick={() => void commands.dialogConflictsResolveAutomatically(dialogId)}
+          onClick={() => void runProtected(() => commands.dialogConflictsResolveAutomatically(dialogId))}
         >
           <span class="conflicts-magic">
             {data.busy ? <span class="spinner" /> : <Icon name="diff/magicResolve@14x14" />}

@@ -257,6 +257,19 @@ describe('commit.conflicts', () => {
     expect(rpcTransport.callsOf('dialogConflictsResolveAutomatically')).toHaveLength(1);
   });
 
+  it.each([
+    ['dialogConflictsResolveAutomatically', 'Resolve All Simple Conflicts'],
+    ['dialogConflictsAcceptAndFinish', 'Accept and Finish'],
+  ] as const)('shows a guarded Git refusal from %s and keeps the dialog open', async (command, name) => {
+    const reason = 'The file changed outside Rebased; stage only this file, then use Continue Merge.';
+    rpcTransport.reply(command, () => Promise.reject({ message: reason }));
+    const { cancel } = open('commit.conflicts', payload({ canFinish: true }));
+    await act(async () => { fireEvent.click(button(name)); });
+    expect(await screen.findByText(reason)).toBeTruthy();
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(cancel).not.toHaveBeenCalled();
+  });
+
   it('disables Resolve All Simple Conflicts without simple conflicts and finishes only when allowed', async () => {
     const { submit } = open('commit.conflicts', payload({ canResolveAutomatically: false, canFinish: true, allResolvedAndReviewed: true }));
     expect(button('Resolve All Simple Conflicts').disabled).toBe(true);
