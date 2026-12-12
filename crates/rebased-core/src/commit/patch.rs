@@ -410,6 +410,13 @@ pub async fn apply_patch(
         .await?;
     let mut conflicts = false;
     if r.exit_code != 0 {
+        let staged_before = exec
+            .run(
+                Some(repo.root()),
+                &["diff", "--cached", "--name-only", "--no-renames", "-z"],
+            )
+            .await?
+            .stdout;
         let three_way = ExecOptions {
             input,
             allow_failure: true,
@@ -437,12 +444,18 @@ pub async fn apply_patch(
             let clean: Vec<String> = files
                 .iter()
                 .filter(|f| f.status != ChangeStatus::Added)
+                .filter(|f| {
+                    !staged_before
+                        .split(|&b| b == 0)
+                        .any(|p| p == f.path.as_bytes())
+                })
                 .map(|f| f.path.clone())
                 .collect();
             if !clean.is_empty() {
                 exec.run_with(
                     Some(repo.root()),
                     &[
+                        "--literal-pathspecs",
                         "reset",
                         "-q",
                         "--pathspec-from-file=-",
@@ -457,6 +470,11 @@ pub async fn apply_patch(
                 .await?;
             }
         }
+    }
+    // Three-way apply already updates the index. In particular, do not
+    // stage conflict-marker files and accidentally resolve their index stages.
+    if conflicts {
+        return Ok(true);
     }
     let added: Vec<String> = files
         .iter()

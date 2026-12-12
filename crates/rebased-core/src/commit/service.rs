@@ -22,7 +22,7 @@ use crate::commit::change_key_of;
 use crate::commit::changelists::{ChangeLists, DEFAULT_CHANGELIST_NAME};
 use crate::commit::git_ops::{self, AmendCandidate, CommitOptions, Side};
 use crate::commit::patch::{self, CreatePatchOptions};
-use crate::commit::shelf::{import_patch_files, Shelf};
+use crate::commit::shelf::{import_patch_files, Shelf, ShelfApplyOutcome};
 use crate::commit::stash::{self, StashApplyOutcome, StashFile, StashPushOptions};
 use crate::error::CoreError;
 use crate::exec::GitExecutor;
@@ -1090,6 +1090,18 @@ impl CommitService {
         paths: Option<&[String]>,
         remove_applied: bool,
     ) -> Result<bool, CoreError> {
+        Ok(self
+            .unshelve_with_outcome(id, paths, remove_applied)
+            .await?
+            .conflicts)
+    }
+
+    async fn unshelve_with_outcome(
+        &mut self,
+        id: &str,
+        paths: Option<&[String]>,
+        remove_applied: bool,
+    ) -> Result<ShelfApplyOutcome, CoreError> {
         let Some(root) = self.shelf.root_of(id).map(str::to_string) else {
             return Err(CoreError::NotFound(format!(
                 "Shelved changeList {id} not found"
@@ -1105,7 +1117,7 @@ impl CommitService {
         let shelf = &mut self.shelf;
         repo.batch(async move {
             shelf
-                .unshelve(&exec, &repo_in_batch, id, paths, remove_applied)
+                .unshelve_with_outcome(&exec, &repo_in_batch, id, paths, remove_applied)
                 .await
         })
         .await
@@ -1127,23 +1139,16 @@ impl CommitService {
             .root_of(id)
             .map(str::to_owned)
             .ok_or_else(|| CoreError::NotFound(format!("Shelved changeList {id} not found")))?;
-        self.unshelve(id, Some(paths), remove_applied).await?;
-
-        // Unshelve refreshes this repository when its Git batch completes.
-        // Keep unresolved conflicts and unchanged paths out of the destination.
-        if let Some(repo) = self.manager.get(&root) {
-            let snapshot = repo.status();
-            let keys: Vec<_> = snapshot
-                .changes
-                .iter()
-                .filter(|change| {
-                    change.status != ChangeStatus::Unmerged && paths.contains(&change.path)
-                })
-                .map(change_key_of)
-                .collect();
-            if !keys.is_empty() {
-                self.changelists.move_to(&keys, list_id)?;
-            }
+        let outcome = self
+            .unshelve_with_outcome(id, Some(paths), remove_applied)
+            .await?;
+        let keys: Vec<_> = outcome
+            .applied_paths
+            .iter()
+            .map(|path| crate::commit::change_key(&root, path))
+            .collect();
+        if !keys.is_empty() {
+            self.changelists.move_to(&keys, list_id)?;
         }
         Ok(())
     }
@@ -1368,6 +1373,83 @@ mod tests {
             "test",
         )
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn unshelve_noop_keeps_shelf_and_existing_changelist() {
+        for remove_applied in [false, true] {
+            let dir = TempDir::new("unshelve-noop");
+            let storage = TempDir::new("unshelve-noop-storage");
+            let exec = test_executor();
+            init_repo(&exec, dir.path()).await;
+            let file = dir.path().join("file");
+            fs::write(&file, "base\n").unwrap();
+            commit_all(&exec, dir.path(), "base").await;
+            let mut service = service_with_repo(&exec, dir.path(), storage.path()).await;
+            let source = service
+                .new_changelist("Existing", None, false, None)
+                .unwrap();
+            let dest = service.new_changelist("Target", None, false, None).unwrap();
+            let key = change_key(&dir.path().to_string_lossy(), "file");
+
+            fs::write(&file, "shelved\n").unwrap();
+            service.refresh().await.unwrap();
+            let changes = service.changes_for_keys(&[key.clone()]);
+            let shelf = service
+                .shelve_changes(&changes, "patch", true)
+                .await
+                .unwrap()
+                .remove(0);
+
+            // The worktree/index already contain exactly the shelved side.
+            fs::write(&file, "shelved\n").unwrap();
+            exec.run(Some(dir.path()), &["add", "--", "file"])
+                .await
+                .unwrap();
+            service.refresh().await.unwrap();
+            service
+                .changelists
+                .move_to(&[key.clone()], &source)
+                .unwrap();
+            service
+                .unshelve_into_changelist(&shelf.id, &["file".into()], remove_applied, &dest)
+                .await
+                .unwrap();
+
+            let state = service.build_state().await.unwrap();
+            assert_eq!(
+                state
+                    .changelists
+                    .iter()
+                    .find(|list| list.id == source)
+                    .unwrap()
+                    .files,
+                [key]
+            );
+            assert!(state
+                .changelists
+                .iter()
+                .find(|list| list.id == dest)
+                .unwrap()
+                .files
+                .is_empty());
+            assert_eq!(
+                service
+                    .shelf()
+                    .list()
+                    .into_iter()
+                    .find(|entry| entry.id == shelf.id)
+                    .unwrap()
+                    .deleted,
+                None
+            );
+            assert_eq!(fs::read_to_string(&file).unwrap(), "shelved\n");
+            let index = exec
+                .run(Some(dir.path()), &["show", ":file"])
+                .await
+                .unwrap();
+            assert_eq!(index.stdout_utf8(), "shelved\n");
+        }
     }
 
     #[tokio::test]

@@ -6,6 +6,7 @@
 //! blobs are recorded). The storage directory is injectable (production:
 //! app data dir; tests: a temp dir).
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use rebased_types::{Change, ChangeStatus, ShelfFileInfo, ShelfInfo};
@@ -18,7 +19,35 @@ use crate::commit::patch::{
 use crate::commit::{new_id, unix_now_secs};
 use crate::error::CoreError;
 use crate::exec::GitExecutor;
-use crate::repo::Repository;
+use crate::repo::{parse_status_v2, Repository, StatusSnapshot};
+
+#[derive(Default)]
+pub(crate) struct ShelfApplyOutcome {
+    pub conflicts: bool,
+    pub applied_paths: Vec<String>,
+}
+
+async fn read_worktree_status(
+    exec: &GitExecutor,
+    repo: &Repository,
+) -> Result<StatusSnapshot, CoreError> {
+    let output = exec
+        .run(
+            Some(repo.root()),
+            &[
+                "--no-optional-locks",
+                "status",
+                "--porcelain=v2",
+                "-z",
+                "--untracked-files=all",
+            ],
+        )
+        .await?;
+    let status = std::str::from_utf8(&output.stdout).map_err(|_| {
+        CoreError::Invalid("Cannot determine which shelf paths were applied".into())
+    })?;
+    Ok(parse_status_v2(&repo.root().to_string_lossy(), status))
+}
 
 /// Metadata record persisted in `shelf.json` (camelCase, mirrors the
 /// reference `StoredShelf`).
@@ -209,17 +238,37 @@ impl Shelf {
         paths: Option<&[String]>,
         remove_applied: bool,
     ) -> Result<bool, CoreError> {
+        Ok(self
+            .unshelve_with_outcome(exec, repo, id, paths, remove_applied)
+            .await?
+            .conflicts)
+    }
+
+    pub(crate) async fn unshelve_with_outcome(
+        &mut self,
+        exec: &GitExecutor,
+        repo: &Repository,
+        id: &str,
+        paths: Option<&[String]>,
+        remove_applied: bool,
+    ) -> Result<ShelfApplyOutcome, CoreError> {
         validate_shelf_id(id)?;
         let Some(idx) = self.items.iter().position(|s| s.id == id) else {
             return Err(CoreError::NotFound(format!(
                 "Shelved changeList {id} not found"
             )));
         };
+        if self.items[idx].root != repo.root().to_string_lossy() {
+            return Err(CoreError::Invalid(
+                "Shelf belongs to another repository".into(),
+            ));
+        }
         let sections = split_patch(&self.read_patch(id));
         let files: Vec<PatchFile> = self.items[idx]
             .files
             .iter()
             .filter(|f| paths.is_none_or(|ps| ps.contains(&f.path)))
+            .filter(|f| sections.iter().any(|(path, _)| path == &f.path))
             .cloned()
             .collect();
         let patch = files
@@ -233,16 +282,46 @@ impl Shelf {
             })
             .collect::<Vec<_>>()
             .join("");
+        if patch.trim().is_empty() {
+            return Ok(ShelfApplyOutcome::default());
+        }
+        let before = read_worktree_status(exec, repo).await?;
+        let dirty: HashSet<&str> = before
+            .changes
+            .iter()
+            .chain(&before.unversioned)
+            .flat_map(|change| [Some(change.path.as_str()), change.old_path.as_deref()])
+            .flatten()
+            .collect();
         let conflicts = apply_patch(exec, repo, &patch, &files).await?;
-        if remove_applied {
+        let after = read_worktree_status(exec, repo).await?;
+        // A selected name alone is not evidence of an applied change. Keep
+        // no-op, conflicted and preexisting dirty paths on the original shelf.
+        let files: Vec<_> = files
+            .into_iter()
+            .filter(|f| {
+                !dirty.contains(f.path.as_str())
+                    && f.old_path.as_deref().is_none_or(|old| !dirty.contains(old))
+                    && !after.conflicts.iter().any(|change| {
+                        change.path == f.path || f.old_path.as_deref() == Some(&change.path)
+                    })
+                    && after.changes.iter().any(|change| change.path == f.path)
+            })
+            .collect();
+        if remove_applied && !files.is_empty() {
             if files.len() == self.items[idx].files.len() {
                 // The whole shelf was applied.
                 self.items[idx].deleted = Some(true);
             } else {
                 // Applied files move to a new entry in Recently Deleted,
                 // the rest stays.
-                let applied_id = format!("{id}-a{}", unix_now_secs());
-                std::fs::write(self.patch_path(&applied_id)?, &patch)?;
+                let applied_id = new_id("shelf-applied");
+                let applied_patch: String = sections
+                    .iter()
+                    .filter(|(path, _)| files.iter().any(|file| &file.path == path))
+                    .map(|(_, section)| section.as_str())
+                    .collect();
+                std::fs::write(self.patch_path(&applied_id)?, applied_patch)?;
                 let (root, name, date) = {
                     let item = &self.items[idx];
                     (item.root.clone(), item.name.clone(), item.date)
@@ -277,7 +356,10 @@ impl Shelf {
             }
         }
         self.save()?;
-        Ok(conflicts)
+        Ok(ShelfApplyOutcome {
+            conflicts,
+            applied_paths: files.into_iter().map(|file| file.path).collect(),
+        })
     }
 
     /// Renames a shelved changelist.
@@ -844,17 +926,19 @@ mod tests {
             assert!(matches!(err, CoreError::Invalid(_)), "{bad:?} → {err:?}");
         }
     }
-    // Three-way conflict moves the patch to trash, but after reload it must
-    // still be restorable and reproduce the original shelved bytes.
+    // A partial 3-way result archives only the clean file and keeps the
+    // conflict's original patch available after reopening Shelf.
     #[tokio::test]
-    async fn conflicted_shelf_survives_trash_reload_and_reapplication() {
+    async fn mixed_unshelve_archives_only_clean_apply_and_keeps_conflict_on_reload() {
         let dir = TempDir::new("shelf-conflict-recovery");
         let storage = TempDir::new("shelf-conflict-storage");
         let exec = test_executor();
         init_repo(&exec, dir.path()).await;
         fs::write(dir.path().join("a"), b"base\n").unwrap();
+        fs::write(dir.path().join("b"), b"base b\n").unwrap();
         commit_all(&exec, dir.path(), "base").await;
         fs::write(dir.path().join("a"), b"shelved\n").unwrap();
+        fs::write(dir.path().join("b"), b"shelved b\n").unwrap();
         let repo = open_repo(&exec, dir.path());
         repo.refresh().await.unwrap();
         let mut shelf = Shelf::new(storage.path().to_path_buf()).unwrap();
@@ -863,12 +947,16 @@ mod tests {
             .await
             .unwrap();
         let original_patch = shelf.read_patch(&item.id);
+        let sections = split_patch(&original_patch);
         fs::write(dir.path().join("a"), b"current\n").unwrap();
         exec.run(Some(dir.path()), &["add", "a"]).await.unwrap();
-        assert!(shelf
-            .unshelve(&exec, &repo, &item.id, None, true)
+        let outcome = shelf
+            .unshelve_with_outcome(&exec, &repo, &item.id, None, true)
             .await
-            .unwrap());
+            .unwrap();
+        assert!(outcome.conflicts);
+        assert_eq!(outcome.applied_paths, ["b"]);
+        assert_eq!(fs::read(dir.path().join("b")).unwrap(), b"shelved b\n");
         assert_eq!(
             out(&exec, dir.path(), &["ls-files", "-u", "--", "a"])
                 .await
@@ -877,9 +965,22 @@ mod tests {
             3
         );
         let mut reloaded = Shelf::new(storage.path().to_path_buf()).unwrap();
-        assert_eq!(reloaded.get(&item.id).unwrap().deleted, Some(true));
-        assert_eq!(reloaded.read_patch(&item.id), original_patch);
-        reloaded.restore(&[item.id.clone()]).unwrap();
+        assert_ne!(reloaded.get(&item.id).unwrap().deleted, Some(true));
+        assert_eq!(
+            reloaded.read_patch(&item.id),
+            sections.iter().find(|(path, _)| path == "a").unwrap().1
+        );
+        let archive = reloaded
+            .list()
+            .into_iter()
+            .find(|entry| entry.deleted == Some(true))
+            .unwrap();
+        assert_eq!(archive.files.len(), 1);
+        assert_eq!(archive.files[0].path, "b");
+        assert_eq!(
+            reloaded.read_patch(&archive.id),
+            sections.iter().find(|(path, _)| path == "b").unwrap().1
+        );
         exec.run(Some(dir.path()), &["reset", "--hard", "HEAD"])
             .await
             .unwrap();
