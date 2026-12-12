@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
-import type { Change } from '../../../types/bindings';
+import type { Change, PushPreviewGeneration } from '../../../types/bindings';
 import { buildDirectoryTree, Button, Checkbox, SplitButton, Tree, TreeNode, walkTree } from '../../../lib/components';
 import { fileIconName, Icon } from '../../../lib/icons';
 import { t } from '../../../lib/l10n';
@@ -50,11 +50,12 @@ export interface PushProps {
  * scoped RPC: `commits` (after a target change), `commitChanges` (files of the selected commits),
  * `showDiff` (double clicked file).
  */
-type PreviewRepo = PushRepo & { previewPending?: boolean; previewError?: string };
+type PreviewRepo = PushRepo & { targetGeneration?: number; previewPending?: boolean; previewError?: string };
 
 registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
   const [repos, setRepos] = useState<PreviewRepo[]>(props.repos);
-  const previews = useRef(new Map<string, symbol>());
+  const previews = useRef(new Map<string, number>());
+  const selectionGeneration = useRef(0);
   useLayoutEffect(() => () => previews.current.clear(), [dialogId]);
   const [selected, setSelected] = useState<string>(() => (props.repos[0]?.commits[0] ? `${props.repos[0].root}|${props.repos[0].commits[0].hash}` : props.repos[0]?.root ?? ''));
   const [multiSel, setMultiSel] = useState<Set<string>>(new Set([selected]));
@@ -87,10 +88,11 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
   useLayoutEffect(() => {
     setChanges([]);
     setFileSel(new Set());
-    const byRoot = new Map<string, string[]>();
+    const byRoot = new Map<string, { hashes: string[]; pushPreview: PushPreviewGeneration }>();
+    const selection = ++selectionGeneration.current;
     for (const repo of repos) {
       const hashes = repo.commits.filter(c => multiSel.has(repo.root) || multiSel.has(`${repo.root}|${c.hash}`)).map(c => c.hash);
-      if (hashes.length) byRoot.set(repo.root, hashes);
+      if (hashes.length) byRoot.set(repo.root, { hashes, pushPreview: { target: repo.targetGeneration ?? 0, selection } });
     }
     if (!byRoot.size) {
       setLoadingChanges(false);
@@ -98,7 +100,12 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
     }
     let stale = false;
     setLoadingChanges(true);
-    Promise.all([...byRoot].map(([root, hashes]) => commands.dialogRebaseCommitChanges(dialogId, { root, hashes }).then(v => v as unknown as Change[])))
+    Promise.all([...byRoot].map(async ([root, { hashes, pushPreview }]) => {
+      const files = await commands.dialogRebaseCommitChanges(dialogId, { root, hashes, pushPreview });
+      // Keep the generation on each returned row, not the current render: a
+      // superseded row can have the same path and right SHA but another base.
+      return (files as unknown as (Change & { hash: string })[]).map(file => ({ ...file, pushPreview }));
+    }))
       .then(res => {
         if (stale) return;
         const all = res.flat();
@@ -123,11 +130,11 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
     setEditing(null);
     setSelected(r.root);
     setMultiSel(new Set([r.root]));
-    const request = Symbol();
+    const request = (previews.current.get(r.root) ?? 0) + 1;
     previews.current.set(r.root, request);
-    update(r.root, { remote, target, commits: [], isNew: false, previewPending: true, previewError: undefined });
+    update(r.root, { remote, target, targetGeneration: request, commits: [], isNew: false, previewPending: true, previewError: undefined });
     try {
-      const res = (await commands.dialogMethod(dialogId, 'commits', { root: r.root, remote, target, source: r.source })) as unknown as { commits: PushCommit[]; isNew: boolean };
+      const res = (await commands.dialogMethod(dialogId, 'commits', { root: r.root, remote, target, source: r.source, targetGeneration: request })) as unknown as { commits: PushCommit[]; isNew: boolean };
       if (previews.current.get(r.root) !== request) return;
       update(r.root, { commits: res.commits, isNew: res.isNew, previewPending: false });
     } catch (e) {
@@ -358,7 +365,8 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
   }
 
   function showDiff(ch: PushChange) {
-    void commands.dialogRebaseShowDiff(dialogId, { change: ch, hash: ch.hash })
+    const { pushPreview, ...change } = ch;
+    void commands.dialogRebaseShowDiff(dialogId, { change, hash: ch.hash, pushPreview })
       .catch(e => setError(e instanceof Error ? e.message : String(e)));
   }
 
@@ -415,13 +423,13 @@ function TargetEditor({ initial, options, onDone }: { initial: string; options: 
   );
 }
 
-type PushChange = Change & { hash: string };
+type PushChange = Change & { hash: string; pushPreview: PushPreviewGeneration };
 
 function buildTree(changes: Change[]): TreeNode[] {
   return buildDirectoryTree(
     changes as PushChange[],
     c => ({
-      key: `file:${c.root}:${c.hash}:${c.path}`,
+      key: `file:${c.root}:${c.pushPreview.target}:${c.pushPreview.selection}:${c.hash}:${c.path}`,
       label: c.path.slice(c.path.lastIndexOf('/') + 1),
       text: c.path,
       icon: fileIconName(c.path),

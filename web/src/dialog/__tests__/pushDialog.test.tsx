@@ -49,7 +49,7 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('Push preview owns its repository, destination and files', () => {
-  it('disambiguates the roots; only the checked repository can submit its latest reviewed target', async () => {
+  it.each(['latest first', 'original first'])('only the checked root can submit its latest reviewed target: %s', async order => {
     const first = deferred<unknown>();
     const latest = deferred<unknown>();
     rpcTransport.reply('dialogMethod', (_params: unknown, call: { args: unknown[] }) =>
@@ -64,10 +64,19 @@ describe('Push preview owns its repository, destination and files', () => {
     fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Enter' });
     expect(submit).not.toHaveBeenCalled();
     editTarget('release');
-    expect(rpcTransport.callsOf('dialogMethod').map(c => c.args)).toEqual(['main', 'release'].map(target =>
-      ['push', 'commits', { root: b, source: 'main', remote: 'team', target }]));
+    expect(rpcTransport.callsOf('dialogMethod').map(c => c.args)).toEqual(['main', 'release'].map((target, index) =>
+      ['push', 'commits', { root: b, source: 'main', remote: 'team', target, targetGeneration: index + 1 }]));
+    const original = () => first.resolve({ commits: [commit('e'), commit('f')], isNew: true });
+    if (order === 'original first') {
+      await act(async () => original());
+      expect(button('Push').disabled).toBe(true);
+      expect(screen.queryByText('outgoing e')).toBeNull();
+    }
     await act(async () => latest.resolve({ commits: [commit('d')], isNew: false }));
-    await act(async () => first.resolve({ commits: [commit('e'), commit('f')], isNew: true }));
+    if (order === 'latest first') await act(async () => original());
+    expect(rpcTransport.last('dialogRebaseCommitChanges')?.params).toMatchObject({
+      root: b, hashes: [commit('d').hash], pushPreview: { target: 2 },
+    });
     expect(group(1).getByText('release')).toBeTruthy();
     expect(group(1).getByText(b + ':')).toBeTruthy();
     expect(screen.getByText('outgoing d')).toBeTruthy();
@@ -111,13 +120,29 @@ describe('Push preview owns its repository, destination and files', () => {
     expect(diff().disabled).toBe(true);
     fireEvent.mouseDown(document.querySelectorAll('.push-left .subject')[2]);
     expect(document.querySelector('.details-pane')?.textContent).toContain('cccccccc');
-    expect(rpcTransport.last('dialogRebaseCommitChanges')?.args).toEqual(['push', { root: b, hashes: [commit('c').hash] }]);
+    const pushPreview = { target: 0, selection: 3 };
+    expect(rpcTransport.last('dialogRebaseCommitChanges')?.args).toEqual(['push', { root: b, hashes: [commit('c').hash], pushPreview }]);
     await act(async () => last.resolve([change(b, 'c', 'src/first.txt'), file]));
     await act(async () => first.resolve([change(b, 'b', 'stale.txt')]));
     expect(screen.queryByText('stale.txt')).toBeNull();
     fireEvent.mouseDown(await screen.findByText('second.txt'));
     fireEvent.click(diff());
-    expect(rpcTransport.callsOf('dialogRebaseShowDiff').map(c => c.args)).toEqual([['push', { change: file, hash: file.hash }]]);
+    expect(rpcTransport.callsOf('dialogRebaseShowDiff').map(c => c.args)).toEqual([['push', { change: file, hash: file.hash, pushPreview }]]);
+  });
+
+  it('binds the file to its selection generation even when the right SHA and path stay the same', async () => {
+    const same = change(b, 'b', 'shared.txt');
+    rpcTransport.reply('dialogRebaseCommitChanges', [same]);
+    open();
+    const commits = document.querySelectorAll('.push-left .subject');
+    fireEvent.mouseDown(commits[1]);
+    fireEvent.mouseDown(await screen.findByText('shared.txt'));
+    fireEvent.click(diff());
+    fireEvent.mouseDown(commits[2], { metaKey: true });
+    fireEvent.mouseDown(await screen.findByText('shared.txt'));
+    fireEvent.click(diff());
+    expect(rpcTransport.callsOf('dialogRebaseShowDiff').map(c => c.args)).toEqual([2, 3].map(selection =>
+      ['push', { change: same, hash: same.hash, pushPreview: { target: 0, selection } }]));
   });
 
   it('cancels while recomputing without submitting or continuing to load changed files', async () => {

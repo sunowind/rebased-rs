@@ -865,12 +865,14 @@ export type DialogCreatePatchBrowseFileParams = {
 export type DialogRebaseCommitChangesParams = {
 	root?: string | null,
 	hashes: string[],
+	pushPreview?: PushPreviewGeneration | null,
 };
 
 export type DialogRebaseShowDiffParams = {
 	root?: string | null,
 	change: Change,
 	hash: string,
+	pushPreview?: PushPreviewGeneration | null,
 };
 
 /**
@@ -1450,6 +1452,12 @@ export type PushPlan = {
 	behind: number,
 	/**  Whether the push requires `--force` / `--force-with-lease`. */
 	force: boolean,
+};
+
+/**  Required only for the Push dialog, which shares the rebase file commands. */
+export type PushPreviewGeneration = {
+	target: number,
+	selection: number,
 };
 
 export type QuitRequestedEvent = {

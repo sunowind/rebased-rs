@@ -64,7 +64,7 @@ it.each([
     expect(dialog.getByText('main')).toBeTruthy();
     expect(dialog.getByText('team/origin')).toBeTruthy();
     expect(dialog.getByText('integration')).toBeTruthy();
-    expect(rpcTransport.last('dialogRebaseCommitChanges')?.args).toEqual([dialogId, { root: second.root, hashes: [hash] }]);
+    expect(rpcTransport.last('dialogRebaseCommitChanges')?.args).toEqual([dialogId, { root: second.root, hashes: [hash], pushPreview: { target: 0, selection: 1 } }]);
   } else {
     expect(dialog.getByRole('button', { name: 'Reset to the Remote Branch' })).toBeTruthy();
   }

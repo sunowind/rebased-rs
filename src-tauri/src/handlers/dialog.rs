@@ -530,6 +530,13 @@ pub struct DialogCreatePatchBrowseFileParams {
     pub path: Option<String>,
 }
 
+/// Required only for the Push dialog, which shares the rebase file commands.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct PushPreviewGeneration {
+    pub target: u32,
+    pub selection: u32,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DialogRebaseCommitChangesParams {
@@ -537,6 +544,9 @@ pub struct DialogRebaseCommitChangesParams {
     #[specta(optional)]
     pub root: Option<String>,
     pub hashes: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub push_preview: Option<PushPreviewGeneration>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
@@ -547,6 +557,9 @@ pub struct DialogRebaseShowDiffParams {
     pub root: Option<String>,
     pub change: rebased_types::Change,
     pub hash: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub push_preview: Option<PushPreviewGeneration>,
 }
 
 /// Generic `dialog:<dialogId>` resolver — Esc / the window's close button.

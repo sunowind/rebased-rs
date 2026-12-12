@@ -25,7 +25,7 @@ use crate::dialog_host::{self, DialogMethods, DialogStep};
 use crate::errors::{bool_field, invalid, str_field, str_list_field, to_json, unknown_method};
 use crate::events;
 use crate::handlers::app::{typed_params, typed_result};
-use crate::handlers::dialog;
+use crate::handlers::dialog::{self, PushPreviewGeneration};
 use crate::handlers::{require_open_repo, require_repo};
 use crate::rpc::RpcError;
 use crate::AppState;
@@ -860,6 +860,7 @@ struct PushPreview {
     source: String,
     remotes: Vec<String>,
     outgoing: Vec<String>,
+    generation: PushPreviewGeneration,
     files: Option<(Vec<rebased_types::Change>, String, String)>,
 }
 
@@ -875,11 +876,23 @@ impl PushPreview {
                 .flatten()
                 .filter_map(|c| str_field(c, "hash"))
                 .collect(),
+            generation: PushPreviewGeneration::default(),
             files: None,
         }
     }
 
     async fn retarget(&mut self, state: &AppState, payload: &Value) -> Result<Value, RpcError> {
+        // IPC order need not match the order of user gestures. An old request
+        // arriving late must not invalidate a newer, already reviewed file list.
+        let target_generation: u32 = serde_json::from_value(payload["targetGeneration"].clone())
+            .map_err(|_| invalid("Missing Push target generation"))?;
+        if target_generation <= self.generation.target {
+            return Err(invalid("The Push target has changed"));
+        }
+        self.generation = PushPreviewGeneration {
+            target: target_generation,
+            selection: 0,
+        };
         self.files = None;
         self.outgoing.clear();
         let remote = str_field(payload, "remote").unwrap_or_default();
@@ -900,8 +913,18 @@ impl PushPreview {
         Ok(json!({ "commits": commits, "isNew": is_new }))
     }
 
-    async fn changes(&mut self, state: &AppState, hashes: &[String]) -> Result<Value, RpcError> {
+    async fn changes(&mut self, state: &AppState, payload: &Value) -> Result<Value, RpcError> {
+        let generation: PushPreviewGeneration =
+            serde_json::from_value(payload["pushPreview"].clone())
+                .map_err(|_| invalid("Missing Push file generation"))?;
+        if generation.target != self.generation.target
+            || generation.selection <= self.generation.selection
+        {
+            return Err(invalid("The Push selection has changed"));
+        }
+        self.generation = generation;
         self.files = None;
+        let hashes = str_list_field(payload, "hashes");
         let mut outgoing = self.outgoing.iter();
         if hashes.is_empty()
             || !hashes
@@ -912,7 +935,7 @@ impl PushPreview {
         }
         let repo = Path::new(&self.root);
         let (changes, left, right) =
-            rebased_core::log::load_changes(&state.executor, repo, hashes, |_| None).await?;
+            rebased_core::log::load_changes(&state.executor, repo, &hashes, |_| None).await?;
         if left == rebased_core::log::EMPTY_TREE {
             let oldest = hashes.last().expect("non-empty selection");
             let raw = state
@@ -939,6 +962,9 @@ impl PushPreview {
     }
 
     fn diff(&self, payload: &Value) -> Result<crate::windows::DiffWindowRequest, RpcError> {
+        if payload["pushPreview"] != json!(self.generation) {
+            return Err(invalid("The Push selection has changed"));
+        }
         let (changes, left, right) = self
             .files
             .as_ref()
@@ -1008,11 +1034,7 @@ async fn open_push_dialog_inner(
                     }
                     let reply = match method.as_str() {
                         "commits" => preview.retarget(&state, &payload).await?,
-                        "commitChanges" => {
-                            preview
-                                .changes(&state, &str_list_field(&payload, "hashes"))
-                                .await?
-                        }
+                        "commitChanges" => preview.changes(&state, &payload).await?,
                         _ => {
                             crate::windows::open_diff_window(&app, &preview.diff(&payload)?)?;
                             Value::Null
@@ -3589,17 +3611,27 @@ mod tests {
         assert_eq!(row["root"], root);
         assert_eq!(row["commits"][1]["hash"], first);
         let mut preview = PushPreview::new(row);
-        assert!(preview.changes(&state, &[oid(&a, "main")]).await.is_err());
+        let select = |target: u32, selection: u32, hashes: &[String]| {
+            json!({
+                "root": root, "hashes": hashes, "pushPreview": PushPreviewGeneration { target, selection }
+            })
+        };
         assert!(preview
-            .changes(&state, std::slice::from_ref(&parent))
+            .changes(&state, &json!({ "hashes": [first] }))
             .await
             .is_err());
-        let files = preview
-            .changes(&state, std::slice::from_ref(&first))
+        assert!(preview
+            .changes(&state, &select(0, 1, &[oid(&a, "main")]))
             .await
-            .unwrap();
+            .is_err());
+        assert!(preview
+            .changes(&state, &select(0, 2, std::slice::from_ref(&parent)))
+            .await
+            .is_err());
+        let first_selection = select(0, 3, std::slice::from_ref(&first));
+        let files = preview.changes(&state, &first_selection).await.unwrap();
         assert_eq!(files[1]["path"], "b.txt");
-        let selected = json!({ "change": files[1], "hash": first });
+        let selected = json!({ "change": files[1], "hash": first, "pushPreview": first_selection["pushPreview"] });
         let req = preview.diff(&selected).unwrap();
         assert_eq!(req.repo_root, root);
         assert_eq!(req.before.as_ref(), Some(&parent));
@@ -3625,30 +3657,42 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["base-b", "chosen"]
         );
-        for bogus in [
+        assert!(preview
+            .diff(&json!({"hash": first, "change": files[1]}))
+            .is_err());
+        for mut bogus in [
             json!({ "hash": first, "change": { "root": root, "path": "safe.txt" } }),
             json!({ "hash": first, "change": { "root": root_of(&a), "path": "b.txt" } }),
             json!({ "hash": latest, "change": files[1] }),
         ] {
+            bogus["pushPreview"] = first_selection["pushPreview"].clone();
             assert!(preview.diff(&bogus).is_err());
         }
-        let range = preview
-            .changes(&state, &[latest.clone(), first.clone()])
-            .await
-            .unwrap();
-        let request = preview
-            .diff(&json!({ "change": range[1], "hash": latest }))
-            .unwrap();
-        assert_eq!(request.before, Some(parent.clone()));
-        assert_eq!(request.after, Some(latest.clone()));
-        assert!(preview.diff(&selected).is_err());
-        let previous = json!({ "change": range[1], "hash": latest });
-        for (target, expected) in [("main", 3), ("release", 4), ("new", 5)] {
+        // Both selections have the same root, right SHA and path, but different bases.
+        let single_selection = select(0, 4, std::slice::from_ref(&latest));
+        let single = preview.changes(&state, &single_selection).await.unwrap();
+        let superseded = json!({ "change": single[0], "hash": latest, "pushPreview": single_selection["pushPreview"] });
+        assert_eq!(
+            preview.diff(&superseded).unwrap().before.as_ref(),
+            Some(&first)
+        );
+        let range_selection = select(0, 5, &[latest.clone(), first.clone()]);
+        let range = preview.changes(&state, &range_selection).await.unwrap();
+        assert_eq!(single[0]["path"], range[0]["path"]);
+        assert!(preview.diff(&superseded).is_err());
+        assert!(preview.changes(&state, &single_selection).await.is_err());
+        let previous = json!({ "change": range[0], "hash": latest, "pushPreview": range_selection["pushPreview"] });
+        let request = preview.diff(&previous).unwrap();
+        assert_eq!(request.before.as_ref(), Some(&parent));
+        assert_eq!(request.after.as_ref(), Some(&latest));
+        let retarget = |generation: u32, target: &str| {
+            json!({
+                "root": root, "source": "main", "remote": "team", "target": target, "targetGeneration": generation
+            })
+        };
+        for (generation, target, expected) in [(1, "main", 3), (3, "release", 4), (5, "new", 5)] {
             let changed = preview
-                .retarget(
-                    &state,
-                    &json!({ "root": root, "source": "main", "remote": "team", "target": target }),
-                )
+                .retarget(&state, &retarget(generation, target))
                 .await
                 .unwrap();
             assert_eq!(changed["commits"].as_array().unwrap().len(), expected);
@@ -3656,17 +3700,19 @@ mod tests {
             assert_eq!(changed["commits"][0]["hash"], latest);
             assert!(preview.diff(&previous).is_err());
         }
-        let files = preview
-            .changes(&state, std::slice::from_ref(&initial))
-            .await
-            .unwrap();
-        let request = preview
-            .diff(&json!({ "change": files[0], "hash": initial }))
-            .unwrap();
-        assert_eq!(
-            request.before.as_deref(),
-            Some(rebased_core::log::EMPTY_TREE)
-        );
+        let fresh = select(5, 1, std::slice::from_ref(&initial));
+        let files = preview.changes(&state, &fresh).await.unwrap();
+        let current =
+            json!({ "change": files[0], "hash": initial, "pushPreview": fresh["pushPreview"] });
+        // Superseded requests arriving in reverse order must not replace or clear the snapshot.
+        for old in [retarget(4, "main"), retarget(2, "release")] {
+            assert!(preview.retarget(&state, &old).await.is_err());
+            assert!(preview.changes(&state, &range_selection).await.is_err());
+            assert_eq!(
+                preview.diff(&current).unwrap().before.as_deref(),
+                Some(rebased_core::log::EMPTY_TREE)
+            );
+        }
         let (id, result) = state.dialogs.open(
             "ops.push",
             Some(dialog::submit_operation(|_| async {
