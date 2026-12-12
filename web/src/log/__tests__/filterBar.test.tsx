@@ -89,6 +89,9 @@ const filters = (patch: Partial<LogFilters> = {}): LogFilters => ({
   ...patch,
 });
 
+// Matching author, path and branch from the real Git date/text query fixture.
+const filtered = { branches: ['main'], users: ['Test'], paths: ['a.txt'] };
+
 const init = (patch: Partial<LogInit> = {}): LogInit => ({
   tabId: 't1',
   mode: 'log',
@@ -166,16 +169,19 @@ describe('FilterBar: text filter', () => {
   });
 
   it('toggles Regex and Match Case through the inline buttons', async () => {
-    const s = create();
+    const before = filters({ ...filtered, text: '^Fix [0-9]+$', since: 1_704_067_200, until: 1_704_585_599 });
+    const s = create({ filters: before });
     renderBar(s);
     fireEvent.click(screen.getByRole('button', { name: 'Regex' }));
     await waitFor(() => expect(callsOf('setFilters')).toHaveLength(1));
-    expect(applied().regex).toBe(true);
+    expect(applied()).toEqual({ ...before, regex: true });
     expect(screen.getByRole('button', { name: 'Regex' }).getAttribute('aria-pressed')).toBe('true');
 
     fireEvent.click(screen.getByRole('button', { name: 'Match Case' }));
     await waitFor(() => expect(callsOf('setFilters')).toHaveLength(2));
-    expect(applied()).toMatchObject({ regex: true, matchCase: true });
+    expect(applied()).toEqual({ ...before, regex: true, matchCase: true });
+    expect(screen.getByRole('button', { name: 'Match Case' }).getAttribute('aria-pressed')).toBe('true');
+    expect(searchInput().value).toBe('^Fix [0-9]+$');
   });
 
   it('Escape clears an applied query and moves the focus to the table otherwise', async () => {
@@ -282,45 +288,74 @@ describe('FilterBar: user chip', () => {
 });
 
 describe('FilterBar: date chip', () => {
-  it('applies a relative range from the menu', async () => {
-    const s = create();
-    renderBar(s);
-    const before = Math.floor(Date.now() / 1000);
-    await act(async () => { fireEvent.click(chip('Date')); });
-    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'Last 7 days' })); });
-    await waitFor(() => expect(callsOf('setFilters')).toHaveLength(1));
-    const since = applied().since!;
-    expect(Math.abs(since - (before - 7 * 86400))).toBeLessThan(5);
-    expect(applied().until).toBeUndefined();
+  it.each([
+    ['Last 24 hours', 1_704_585_600],
+    ['Last 7 days', 1_704_067_200],
+  ] as const)('applies the exact %s boundary and drops an old end date', async (label, since) => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1_704_672_000_999);
+    try {
+      renderBar(create({ filters: filters({ ...filtered, until: 1_700_000_000 }) }));
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Date:/ })); });
+      await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: label })); });
+      expect(callsOf('setFilters')).toHaveLength(1);
+      expect(applied()).toEqual(filters({ ...filtered, since }));
+      expect(screen.getByText(label)).toBeTruthy();
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('applies a since / until range and rejects an inverted one', async () => {
-    const s = create();
+    const s = create({ filters: filters(filtered) });
     renderBar(s);
     await act(async () => { fireEvent.click(chip('Date')); });
     await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'Select…' })); });
 
     const [since, until] = screen.getAllByDisplayValue('') as HTMLInputElement[];
-    fireEvent.input(since, { target: { value: '2024-05-02' } });
-    fireEvent.input(until, { target: { value: '2024-05-01' } });
+    fireEvent.input(since, { target: { value: '2024-01-01' } });
+    fireEvent.input(until, { target: { value: '2023-12-31' } });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'OK' })); });
     expect(screen.getByText('The start date is after the end date')).toBeTruthy();
     expect(callsOf('setFilters')).toHaveLength(0);
 
-    fireEvent.input(until, { target: { value: '2024-05-03' } });
+    fireEvent.input(until, { target: { value: '2024-01-06' } });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'OK' })); });
     await waitFor(() => expect(callsOf('setFilters')).toHaveLength(1));
-    const expectedSince = Math.floor(new Date(2024, 4, 2).getTime() / 1000);
-    const expectedUntil = Math.floor(new Date(2024, 4, 3, 23, 59, 59).getTime() / 1000);
-    expect(applied()).toMatchObject({ since: expectedSince, until: expectedUntil });
+    const expectedSince = Math.floor(new Date(2024, 0, 1).getTime() / 1000);
+    const expectedUntil = Math.floor(new Date(2024, 0, 6, 23, 59, 59).getTime() / 1000);
+    expect(applied()).toEqual(filters({ ...filtered, since: expectedSince, until: expectedUntil }));
   });
 
-  it('clears the range from the chip', async () => {
-    const s = create({ filters: filters({ since: 1_700_000_000, until: 1_700_100_000 }) });
-    const { container } = renderBar(s);
-    const active = container.querySelector('.filter-chip.active')!;
-    await act(async () => { fireEvent.click(within(active as HTMLElement).getByRole('button', { name: 'Clear' })); });
-    await waitFor(() => expect(applied()).toMatchObject({ since: undefined, until: undefined }));
+  it('discards both custom date edits on Cancel without reloading or changing the chip', async () => {
+    const before = filters({
+      ...filtered,
+      since: new Date(2024, 0, 1).getTime() / 1000,
+      until: new Date(2024, 0, 6, 23, 59, 59).getTime() / 1000,
+    });
+    const s = create({ filters: before });
+    renderBar(s);
+    const dateChip = () => screen.getByRole('button', { name: /^Date:/ });
+    const label = dateChip().textContent;
+    fireEvent.click(dateChip());
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Select…' }));
+    fireEvent.input(screen.getByDisplayValue('2024-01-01'), { target: { value: '2024-05-02' } });
+    fireEvent.input(screen.getByDisplayValue('2024-01-06'), { target: { value: '2024-05-03' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByDisplayValue('2024-05-02')).toBeNull();
+    expect(callsOf('setFilters')).toHaveLength(0);
+    expect(callsOf('rows')).toHaveLength(0);
+    expect(s.filters).toEqual(before);
+    expect(dateChip().textContent).toBe(label);
+  });
+
+  it('clears only the date range, leaving all other active chips in place', async () => {
+    const s = create({ filters: filters({ ...filtered, since: 1_704_067_200, until: 1_704_585_599 }) });
+    renderBar(s);
+    const dateChip = screen.getByRole('button', { name: /^Date:/ });
+    await act(async () => { fireEvent.click(within(dateChip).getByRole('button', { name: 'Clear' })); });
+    expect(applied()).toEqual(filters(filtered));
+    expect(activeChip(chip('Date'))).toBe(false);
+    for (const value of ['main', 'Test', 'a.txt']) expect(activeChip(screen.getByText(value))).toBe(true);
   });
 });
 

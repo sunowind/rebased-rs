@@ -1379,12 +1379,16 @@ mod tests {
     }
 
     async fn service_with(tag: &str) -> (LogService, PathBuf) {
+        let dir = temp_repo(tag);
+        (service_for(&dir).await, dir)
+    }
+
+    async fn service_for(dir: &Path) -> LogService {
         let exec = test_exec();
         let store = Store::open_in_memory().expect("store");
         let manager = Arc::new(RepositoryManager::new(exec.clone(), Some(Arc::new(store))));
-        let dir = temp_repo(tag);
-        manager.open(&dir).await.expect("open repo");
-        let service = LogService::new(
+        manager.open(dir).await.expect("open repo");
+        LogService::new(
             exec,
             manager,
             None,
@@ -1394,8 +1398,7 @@ mod tests {
                 ssh_auth_sock: None,
                 gnupg_home: None,
             },
-        );
-        (service, dir)
+        )
     }
 
     async fn open(service: &LogService, dir: &Path) -> LogInit {
@@ -1481,6 +1484,98 @@ mod tests {
         assert_eq!(first["rows"][0]["b"], true, "HEAD commit is in HEAD");
         assert!(first["rows"][0]["g"].is_object(), "graph row attached");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn text_and_date_filters_keep_exact_commits_at_inclusive_boundaries() {
+        // 2024-01-08 00:00 UTC, matching the FilterBar test clock.
+        const WEEK: i64 = 1_704_067_200;
+        const DAY: i64 = 1_704_585_600;
+        let dir = temp_dir("dated-log");
+        git(&dir, &["init", "-q", "-b", "main"]);
+        git(&dir, &["config", "user.name", "Test"]);
+        git(&dir, &["config", "user.email", "test@example.com"]);
+        let dated_git = |time: i64, author: &str, args: &[&str]| {
+            let date = format!("@{time} +0000");
+            let result = std::process::Command::new("git")
+                .current_dir(&dir)
+                .env("GIT_COMMITTER_DATE", &date)
+                .env("GIT_AUTHOR_DATE", &date)
+                .env("GIT_AUTHOR_NAME", author)
+                .env("GIT_AUTHOR_EMAIL", "fixture@example.org")
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{result:?}");
+            String::from_utf8(result.stdout).unwrap()
+        };
+        let mut hashes = Vec::new();
+        for (time, subject, author, path) in [
+            (WEEK - 1, "Fix 0", "Test", "a.txt"),
+            (WEEK, "Fix 1", "Test", "a.txt"),
+            (WEEK + 1, "fix 1", "Test", "a.txt"),
+            (WEEK + 2, "Fix 2", "Test", "other.txt"),
+            (WEEK + 3, "Fix 3", "Else", "a.txt"),
+            (WEEK + 4, "other", "Test", "a.txt"),
+            (DAY - 1, "Fix 4", "Test", "a.txt"),
+            (DAY, "Fix 5", "Test", "a.txt"),
+            (DAY + 1, "fix 5", "Test", "a.txt"),
+        ] {
+            fs::write(dir.join(path), subject).unwrap();
+            git(&dir, &["add", path]);
+            dated_git(time, author, &["commit", "-qm", subject]);
+            hashes.push(git(&dir, &["rev-parse", "HEAD"]).trim().to_owned());
+        }
+        // Also expose a matching commit outside main without changing HEAD.
+        let sibling = dated_git(
+            DAY - 1,
+            "Test",
+            &["commit-tree", "HEAD^{tree}", "-m", "Fix 9"],
+        );
+        git(&dir, &["branch", "sibling", sibling.trim()]);
+        let service = service_for(&dir).await;
+        let init = open(&service, &dir).await;
+        let tab = service.tab(&init.tab_id).unwrap();
+        let query = "^Fix [0-9]+$";
+        for (since, until, text, regex, match_case, expected) in [
+            (Some(DAY), None, "", false, false, vec![8, 7]),
+            (Some(WEEK), None, "", false, false, vec![8, 7, 6, 5, 2, 1]),
+            (
+                Some(WEEK),
+                Some(DAY - 1),
+                "",
+                false,
+                false,
+                vec![6, 5, 2, 1],
+            ),
+            (Some(WEEK), Some(DAY - 1), query, false, false, vec![]),
+            (Some(WEEK), Some(DAY - 1), query, true, false, vec![6, 2, 1]),
+            (Some(WEEK), Some(DAY - 1), query, true, true, vec![6, 1]),
+            (None, None, "", false, false, vec![8, 7, 6, 5, 2, 1, 0]),
+        ] {
+            tab.set_filters(LogFilters {
+                branches: vec!["main".into()],
+                users: vec!["Test".into()],
+                paths: vec!["a.txt".into()],
+                since,
+                until,
+                text: text.into(),
+                regex,
+                match_case,
+                ..initial_filters()
+            })
+            .await
+            .unwrap();
+            let page = tab.rows(0, 50).await;
+            assert!(page.done && page.error.is_none(), "{page:?}");
+            let actual: Vec<_> = page.rows.iter().map(|r| &r.h).collect();
+            let wanted: Vec<_> = expected.into_iter().map(|i: usize| &hashes[i]).collect();
+            assert_eq!(
+                actual, wanted,
+                "{since:?} {until:?} {text} {regex} {match_case}"
+            );
+        }
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
