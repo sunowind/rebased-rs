@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'preact/hooks';
+import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { Button, Checkbox } from '../../../lib/components';
 import { t } from '../../../lib/l10n';
 import type { Stash } from '../../../types/bindings';
@@ -80,14 +80,28 @@ registerDialog<{ repos: RepoChoice[]; root: string; ref?: string; stashes: Stash
   const [reinstate, setReinstate] = useState(false);
   const [error, setError] = useState<string>();
 
-  const reload = useCallback(
-    async (r = root) => {
-      const list = (await commands.dialogStashList(dialogId, { root: r })) as unknown as Stash[];
+  // Refs such as stash@{0} are local to one repository. Invalidate the rows
+  // immediately and accept only the latest request, even after A → B → A.
+  const generation = useRef(0);
+  const currentRoot = useRef(props.root);
+  const [loading, setLoading] = useState(false);
+  const refresh = useCallback(async (request: Promise<unknown>) => {
+    const token = ++generation.current;
+    setStashes([]);
+    setLoading(true);
+    setError(undefined);
+    try {
+      const list = (await request) as Stash[];
+      if (token !== generation.current) return;
       setStashes(list);
-      if (!list.some(s => s.ref === selected)) setSelected(list[0]?.ref);
-    },
-    [dialogId, root, selected],
-  );
+      setSelected(previous => list.some(s => s.ref === previous) ? previous : list[0]?.ref);
+    } catch (err) {
+      if (token === generation.current) setError(typeof err === 'object' && err && 'message' in err ? String(err.message) : String(err));
+    } finally {
+      if (token === generation.current) setLoading(false);
+    }
+  }, []);
+  const reload = useCallback(() => refresh(commands.dialogStashList(dialogId, { root: currentRoot.current })), [dialogId, refresh]);
   useEffect(() => listenEvent(events.appDialogOpenEvent, p => { if (p.dialogId === dialogId) void reload(); }), [dialogId, reload]);
 
   const stash = stashes.find(s => s.ref === selected);
@@ -118,8 +132,10 @@ registerDialog<{ repos: RepoChoice[]; root: string; ref?: string; stashes: Stash
           repos={props.repos}
           root={root}
           setRoot={r => {
+            currentRoot.current = r;
             setRoot(r);
-            void reload(r);
+            setSelected(undefined);
+            void reload();
           }}
         />
         <Row label={t('Stashes:')} top>
@@ -139,7 +155,7 @@ registerDialog<{ repos: RepoChoice[]; root: string; ref?: string; stashes: Stash
                 ))}
               </tbody>
             </table>
-            {!stashes.length && <div class="empty-text">{t('No stashes')}</div>}
+            {!stashes.length && !error && <div class="empty-text">{loading ? t('Loading…') : t('No stashes')}</div>}
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', alignSelf: 'flex-start' }}>
             <Button disabled={!stash} tip={t('View selected stash')} onClick={() => stash && void commands.dialogStashView(dialogId, { root, hash: stash.hash })}>
@@ -148,11 +164,11 @@ registerDialog<{ repos: RepoChoice[]; root: string; ref?: string; stashes: Stash
             <Button
               disabled={!stash}
               tip={t('Delete selected stash')}
-              onClick={async () => stash && setStashes((await commands.dialogStashDrop(dialogId, { root, ref: stash.ref })) as unknown as Stash[])}
+              onClick={() => stash && void refresh(commands.dialogStashDrop(dialogId, { root, ref: stash.ref }))}
             >
               {t('Drop')}
             </Button>
-            <Button disabled={!stashes.length} tip={t('Delete all stashes in the repository')} onClick={async () => setStashes((await commands.dialogStashClear(dialogId, { root })) as unknown as Stash[])}>
+            <Button disabled={!stashes.length} tip={t('Delete all stashes in the repository')} onClick={() => void refresh(commands.dialogStashClear(dialogId, { root }))}>
               {t('Clear')}
             </Button>
           </div>

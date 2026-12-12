@@ -7,7 +7,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import type { FunctionComponent } from 'preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Change } from '../../types/bindings';
-import { rpcTransport } from '../../test/rpcMock';
+import { deferred, rpcTransport } from '../../test/rpcMock';
 import { installDomShims } from '../../test/dom';
 import type { DialogProps } from '../registry';
 import { getDialog } from '../registry';
@@ -160,6 +160,74 @@ describe('commit.stash', () => {
     await waitFor(() => expect(screen.getByText('dev')).toBeTruthy());
     fireEvent.click(button('Create Stash'));
     await waitFor(() => expect(submit).toHaveBeenCalledWith({ root: '/b', message: '', keepIndex: false, includeUntracked: false }));
+  });
+});
+
+describe('commit.unstash', () => {
+  const alpha = { ref: 'stash@{0}', hash: 'a'.repeat(40), index: 0, message: 'alpha work', date: 1 };
+  const beta = { ...alpha, hash: 'b'.repeat(40), message: 'beta work' };
+  const props = { repos: [{ root: '/a', name: 'alpha' }, { root: '/b', name: 'beta' }], root: '/a', stashes: [alpha] };
+  const switchTo = (root: string) => fireEvent.change(screen.getByRole('combobox'), { target: { value: root } });
+
+  it('blocks actions on the previous repository until the selected stash list arrives', async () => {
+    const pending = deferred<typeof beta[]>();
+    rpcTransport.reply('dialogStashList', pending.promise);
+    const { submit } = open('commit.unstash', props);
+    switchTo('/b');
+    button('Apply Stash').click();
+    expect(submit).not.toHaveBeenCalled();
+    expect(screen.queryByText(alpha.message)).toBeNull();
+    for (const action of ['Apply Stash', 'View', 'Drop', 'Clear']) expect(button(action).disabled).toBe(true);
+
+    await act(async () => { pending.resolve([beta]); });
+    expect(screen.getByText(beta.message)).toBeTruthy();
+    fireEvent.click(button('Apply Stash'));
+    expect(submit).toHaveBeenCalledWith({ root: '/b', ref: 'stash@{0}', branch: '', pop: false, reinstateIndex: false });
+  });
+
+  it.each(['Drop', 'Clear'])('ignores a late %s result after switching repositories', async action => {
+    const pending = deferred<typeof alpha[]>();
+    const command = 'dialogStash' + action;
+    rpcTransport.reply(command, pending.promise).reply('dialogStashList', [beta]);
+    open('commit.unstash', props);
+    fireEvent.click(button(action));
+    expect(rpcTransport.paramsOf(command)).toEqual(action === 'Drop' ? { root: '/a', ref: alpha.ref } : { root: '/a' });
+    switchTo('/b');
+    await screen.findByText(beta.message);
+    await act(async () => { pending.resolve([]); });
+    expect(screen.getByText(beta.message)).toBeTruthy();
+  });
+
+  it('leaves actions disabled on a failed switch and recovers when switching back', async () => {
+    rpcTransport.reply('dialogStashList', () => { throw new Error('Cannot load beta'); });
+    open('commit.unstash', props);
+    switchTo('/b');
+    await screen.findByText('Cannot load beta');
+    expect(button('Apply Stash').disabled).toBe(true);
+    expect(screen.queryByText(alpha.message)).toBeNull();
+    rpcTransport.reply('dialogStashList', [alpha]);
+    switchTo('/a');
+    await screen.findByText(alpha.message);
+    expect(screen.queryByText('Cannot load beta')).toBeNull();
+    expect(button('Apply Stash').disabled).toBe(false);
+  });
+
+  it('ignores late lists from both previous selections after A → B → A', async () => {
+    const first = deferred<typeof alpha[]>();
+    const second = deferred<typeof beta[]>();
+    rpcTransport.reply('dialogStashList', first.promise);
+    open('commit.unstash', props);
+    act(() => rpcTransport.emitEvent('appDialogOpenEvent', { dialogId: 'd1' }));
+    rpcTransport.reply('dialogStashList', second.promise);
+    switchTo('/b');
+    rpcTransport.reply('dialogStashList', [{ ...alpha, message: 'new alpha work' }]);
+    switchTo('/a');
+    await screen.findByText('new alpha work');
+    await act(async () => { second.resolve([beta]); });
+    expect(screen.queryByText(beta.message)).toBeNull();
+    await act(async () => { first.resolve([alpha]); });
+    expect(screen.getByText('new alpha work')).toBeTruthy();
+    expect(rpcTransport.callsOf('dialogStashList').map(c => c.params.root)).toEqual(['/a', '/b', '/a']);
   });
 });
 
