@@ -172,16 +172,23 @@ registerDialog<PullProps>('ops.pull', ({ props, submit, cancel }) => {
         <span style={{ flex: 1 }} />
         <OptionsLink title={t('Add Pull Options')} options={PULL_OPTIONS} selected={options} onChange={setOptions} />
       </div>
-      <RepoRow repos={props.repos} root={root} setRoot={r => (setRoot(r), setRemote(props.defaultRemote[r] ?? ''), setBranch(props.defaultBranch[r] ?? ''))} />
+      {props.repos.length === 1
+        ? <div class="mono secondary" style={{ overflowWrap: 'anywhere' }}>{root}</div>
+        : <RepoRow repos={props.repos} root={root} setRoot={r => (setRoot(r), setRemote(props.defaultRemote[r] ?? ''), setBranch(props.defaultBranch[r] ?? ''))} />}
       <Row label={<span class="mono">pull</span>}>
-        <select class="combo" style={{ flex: 'none', width: '140px' }} value={remote} onChange={e => setRemote((e.currentTarget as HTMLSelectElement).value)}>
+        <select class="combo" style={{ flex: 'none', width: '140px' }} value={remote} onChange={e => {
+          setRemote((e.currentTarget as HTMLSelectElement).value);
+          setBranch('');
+          setError(undefined);
+        }}>
+          {!remote && <option value="" disabled>{t('Select a remote')}</option>}
           {remotes.map(r => (
             <option value={r} key={r}>
               {r}
             </option>
           ))}
         </select>
-        <ComboField value={branch} onChange={setBranch} items={items} placeholder={t('Branch')} autofocus />
+        <ComboField key={remote} value={branch} onChange={setBranch} items={items} placeholder={t('Branch')} autofocus />
       </Row>
       <OptionChips options={PULL_OPTIONS} selected={options} onRemove={id => setOptions(options.filter(o => o !== id))} />
     </DialogFrame>

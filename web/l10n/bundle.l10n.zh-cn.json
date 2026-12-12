@@ -395,6 +395,7 @@
   "Rebase the current branch on top of incoming changes": "将当前分支变基到传入更改之上",
   "Create a single commit for all pulled changes": "为所有拉取的更改创建单个提交",
   "Merge, but do not commit the result": "合并，但不提交结果",
+  "Select a remote": "选择远程仓库",
   "Select a branch to pull": "选择要拉取的分支",
   "Pull": "拉取",
   "Pull…": "拉取…",

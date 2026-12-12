@@ -376,3 +376,101 @@ it('disables toolbar Fetch without a repository and issues one workspace fetch w
   expect(rpcTransport.callsOf('branchesFetch').map(c => c.args)).toEqual([[], []]);
   expect(rpcTransport.callsOf('branchesRunTop')).toHaveLength(0);
 });
+
+async function paletteOperation(action: 'pull' | 'manageRemotes', kind: string, props: unknown) {
+  const pending = deferred<void>();
+  const label = action === 'pull' ? 'Pull' : 'Manage Remotes';
+  rpcTransport.replies({
+    appGetState: { repos: [first, second], activeRepo: first, recentRepos: [], theme: { themeClass: 'ij-light', dark: false }, settings: {} },
+    appGetConsoleHistory: [], appSetActiveRepo: deferred().promise, logOpenTab: deferred().promise,
+    branchesRunTop: () => {
+      rpcTransport.emitEvent('appDialogOpenEvent', { dialogId: action, kind, props });
+      return pending.promise;
+    },
+    dialogSubmit: () => { pending.resolve(); return { ok: true }; },
+    dialogCancel: () => pending.resolve(),
+  });
+  await act(async () => { render(<App />); });
+  const roots = within(screen.getByRole('tablist', { name: 'Open repositories' }));
+  fireEvent.click(await roots.findByRole('tab', { selected: false }));
+  act(() => rpcTransport.emitEvent('appMenuEvent', { name: 'menu:openCommandPalette' }));
+  const palette = within(screen.getByRole('dialog', { name: 'Command Palette' }));
+  fireEvent.input(palette.getByRole('combobox'), { target: { value: label } });
+  const option = palette.getByRole('option', { name: new RegExp('^Git *' + label + '…') });
+  expect(option.textContent).toContain(second.root);
+  fireEvent.click(option);
+  const dialog = await screen.findByRole('dialog', { name: action === 'pull' ? 'Pull to main' : 'Git Remotes' });
+  expect(rpcTransport.callsOf('branchesRunTop').map(c => c.params)).toEqual([{ action, root: second.root }]);
+  return within(dialog);
+}
+
+it('C11.02: Manage Remotes selects and edits the active clone’s origin only', async () => {
+  const repos = [first, second];
+  const remotes = repos.map(({ name, root }) => ({ root, repo: name, name: 'origin', url: root + '.git' }));
+  const root = second.root;
+  const url = '/fixture/b/new.git';
+  rpcTransport.replies({ dialogMethod: [remotes[0], { ...remotes[1], url }] });
+  const dialog = await paletteOperation('manageRemotes', 'ops.remotes', { repos, initialRoot: root, remotes });
+  const selected = () => document.querySelector('.remote-table tr.selected')?.textContent;
+  expect(selected()).toBe(root + 'origin' + remotes[1].url);
+  fireEvent.click(dialog.getByRole('button', { name: 'Edit' }));
+  const edit = within(await screen.findByRole('dialog', { name: 'Edit Remote' }));
+  expect(edit.getByText(root)).toBeTruthy();
+  fireEvent.input(edit.getByDisplayValue(remotes[1].url), { target: { value: url } });
+  await act(async () => { fireEvent.click(edit.getByRole('button', { name: 'OK' })); });
+  expect(rpcTransport.callsOf('dialogMethod').map(c => c.args)).toEqual([
+    ['manageRemotes', 'editRemote', { root, oldName: 'origin', name: 'origin', url }],
+  ]);
+  expect(selected()).toBe(root + 'origin' + url);
+  const manager = within(await screen.findByRole('dialog', { name: 'Git Remotes' }));
+  expect(manager.getByText(remotes[0].url)).toBeTruthy();
+  await act(async () => { fireEvent.click(manager.getByRole('button', { name: 'OK' })); });
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it.each(['Cancel', 'Pull'])('C12.22–25/27: Palette Pull keeps the displayed root, remote, branch and flag on %s', async choice => {
+  const root = second.root;
+  const dialog = await paletteOperation('pull', 'ops.pull', {
+    root, repos: [{ root, name: second.name, branch: 'main' }],
+    remotes: { [root]: ['origin', 'team/origin'] }, defaultRemote: { [root]: 'team/origin' }, defaultBranch: { [root]: 'review' },
+    remoteBranches: { [root]: { origin: ['topic/nested', 'origin-only'], 'team/origin': ['review', 'topic/nested', 'team-only'] } },
+  });
+  const remote = dialog.getByRole('combobox');
+  expect(remote).toHaveProperty('value', 'team/origin');
+  expect(dialog.getByPlaceholderText('Branch')).toHaveProperty('value', 'review');
+  fireEvent.change(remote, { target: { value: 'origin' } });
+  const branch = dialog.getByPlaceholderText('Branch');
+  expect(branch).toHaveProperty('value', '');
+  expect(dialog.getByRole('button', { name: 'Pull' })).toHaveProperty('disabled', true);
+  fireEvent.keyDown(branch, { key: 'ArrowDown' });
+  expect(await screen.findByText('origin-only', { selector: '.combo-popup .menu-text' })).toBeTruthy();
+  expect(screen.queryByText('team-only', { selector: '.combo-popup .menu-text' })).toBeNull();
+  fireEvent.input(branch, { target: { value: 'topic/' } });
+  fireEvent.click(await screen.findByText('topic/nested', { selector: '.combo-popup .menu-text' }));
+  expect(branch).toHaveProperty('value', 'topic/nested');
+  fireEvent.click(dialog.getByText('Modify options'));
+  fireEvent.click(await screen.findByText('--ff-only', { selector: '.menu-text' }));
+  fireEvent.click(dialog.getByText('Modify options'));
+  const incompatible = await screen.findByText('--rebase', { selector: '.menu-text' });
+  expect(incompatible.closest('[role=menuitem]')?.getAttribute('aria-disabled')).toBe('true');
+  fireEvent.keyDown(document.body, { key: 'Escape' });
+  expect(dialog.getByText(root)).toBeTruthy();
+  await act(async () => { fireEvent.click(dialog.getByRole('button', { name: choice })); });
+  expect(rpcTransport.callsOf('dialogSubmit').map(c => c.args)).toEqual(choice === 'Pull'
+    ? [['pull', { root, remote: 'origin', branch: 'topic/nested', options: ['ff-only'] }]] : []);
+  expect(rpcTransport.callsOf('dialogCancel').map(c => c.scope)).toEqual(choice === 'Cancel' ? ['pull'] : []);
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('does not present a missing upstream as another clone of the branch on origin', async () => {
+  const root = second.root;
+  const dialog = await paletteOperation('pull', 'ops.pull', {
+    root, repos: [{ root, name: second.name, branch: 'main' }],
+    remotes: { [root]: ['origin'] }, defaultRemote: { [root]: '' }, defaultBranch: { [root]: 'review' },
+    remoteBranches: { [root]: { origin: ['review'] } },
+  });
+  expect(dialog.getByRole('combobox')).toHaveProperty('value', '');
+  expect(dialog.getByRole('button', { name: 'Pull' })).toHaveProperty('disabled', true);
+  await act(async () => { fireEvent.click(dialog.getByRole('button', { name: 'Cancel' })); });
+  expect(rpcTransport.callsOf('dialogSubmit')).toHaveLength(0);
+});
