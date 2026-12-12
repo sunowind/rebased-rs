@@ -26,6 +26,10 @@ pub struct CommitRepoInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub operation_target: Option<String>,
+    /// Opaque Commit-banner identity; never derived from the abbreviated target.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub rebase_abort_token: Option<String>,
 }
 
 /// Commit message author / sign-off options.

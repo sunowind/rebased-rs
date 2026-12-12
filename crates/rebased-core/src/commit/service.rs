@@ -287,10 +287,9 @@ impl CommitService {
                 .ok()
                 .map(|s| s.trim().to_string())
         };
+        let (onto, rebase_abort_token) = super::rebase::snapshot(repo, &info).unzip();
         let target = match info.operation {
-            OngoingOperation::Rebase => {
-                read("rebase-merge/onto").or_else(|| read("rebase-apply/onto"))
-            }
+            OngoingOperation::Rebase => onto,
             OngoingOperation::Merge => read("MERGE_MSG")
                 .and_then(|msg| merge_msg_branch(&msg))
                 .or_else(|| read("MERGE_HEAD")),
@@ -306,7 +305,65 @@ impl CommitService {
             operation: info.operation,
             rebase_head_name: info.rebase_head_name,
             operation_target: target.map(|t| t.chars().take(8).collect()),
+            rebase_abort_token,
         }
+    }
+
+    /// Commit-banner abort. The host holds its CommitService lock through validation and Git.
+    pub async fn abort_operation(
+        &self,
+        root: &str,
+        expected: OngoingOperation,
+        token: Option<&str>,
+    ) -> Result<(), CoreError> {
+        let stale = || {
+            CoreError::Invalid(
+                "The operation changed or cannot be verified. Refresh and confirm again.".into(),
+            )
+        };
+        let repo = self
+            .manager
+            .get(root)
+            .filter(|r| r.root().to_str() == Some(root))
+            .ok_or_else(stale)?;
+        let paths = self
+            .exec
+            .run(
+                Some(repo.root()),
+                &["rev-parse", "--show-toplevel", "--absolute-git-dir"],
+            )
+            .await?;
+        let current = paths.stdout_utf8();
+        let mut lines = current.lines();
+        if lines.next() != Some(root)
+            || lines.next() != repo.git_dir().to_str()
+            || lines.next().is_some()
+            || !self
+                .manager
+                .get(root)
+                .is_some_and(|r| Arc::ptr_eq(&repo, &r))
+            || expected == OngoingOperation::None
+            || repo.detect_operation() != expected
+        {
+            return Err(stale());
+        }
+        if expected == OngoingOperation::Rebase {
+            let (_, live) = super::rebase::snapshot(&repo, &repo.info()).ok_or_else(stale)?;
+            if token != Some(live.as_str()) {
+                return Err(stale());
+            }
+        } else if token.is_some() {
+            return Err(stale());
+        }
+        // Do not re-detect and silently abort a different kind. An external CLI can
+        // still race this last check; Git provides no compare-and-abort primitive.
+        let args = if expected == OngoingOperation::Bisect {
+            ["bisect", "reset"]
+        } else {
+            [crate::ops::engine::operation_word(expected), "--abort"]
+        };
+        repo.batch(async { self.exec.run(Some(repo.root()), &args).await.map(|_| ()) })
+            .await
     }
 
     /// `ready`: the initial state plus the persisted message draft.

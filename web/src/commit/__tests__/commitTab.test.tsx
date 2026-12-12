@@ -6,9 +6,10 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Change, CommitViewSettings, CommitViewState } from '../../types/bindings';
-import { rpcTransport } from '../../test/rpcMock';
+import { deferred, rpcTransport } from '../../test/rpcMock';
 import { installDomShims } from '../../test/dom';
 import { CommitTab } from '../commitTab';
+import { CommitSidebar } from '../commitSidebar';
 import { changeKey } from '../changesTree';
 
 vi.mock('../../lib/rpc', async () => (await import('../../test/rpcMock')).rpcModule());
@@ -236,7 +237,7 @@ describe('CommitTab: changes tree', () => {
   it('shows the ongoing operation banner with continue / skip / abort links', async () => {
     renderTab(
       commitState({
-        repos: [{ ...repoInfo, operation: 'rebase', rebaseHeadName: 'feature/x', operationTarget: 'main' }],
+        repos: [{ ...repoInfo, operation: 'rebase', rebaseAbortToken: 'a', rebaseHeadName: 'feature/x', operationTarget: 'main' }],
       }),
     );
     expect(screen.getByText('Rebasing feature/x onto main')).toBeTruthy();
@@ -245,7 +246,66 @@ describe('CommitTab: changes tree', () => {
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Skip Commit' })); });
     expect(rpcTransport.paramsOf('commitOperation')).toEqual({ action: 'skip', root: '/repo' });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Abort Rebase' })); });
-    expect(rpcTransport.paramsOf('commitOperation')).toEqual({ action: 'abort', root: '/repo' });
+    const warning = screen.getByRole('alertdialog', { name: 'Abort Rebase' });
+    expect(warning.textContent).toContain('/repo');
+    fireEvent.click(within(warning).getByRole('button', { name: 'Abort' }));
+    expect(rpcTransport.paramsOf('commitOperation')).toEqual({ action: 'abort', root: '/repo', expectedOperation: 'rebase', rebaseAbortToken: 'a' });
+  });
+
+  it('B095: cancels without IPC and only aborts the confirmed repository', async () => {
+    const a = { ...repoInfo, operation: 'rebase' as const, rebaseAbortToken: 'a' };
+    const b = { ...a, root: '/other', rebaseAbortToken: 'b' };
+    const response = deferred<null>();
+    rpcTransport.reply('commitReady', { state: commitState({ repos: [a, b] }), draft: '' }).reply('commitOperation', response.promise);
+    const { rerender } = render(<CommitSidebar activeRoot={b.root} />);
+    const request = () => fireEvent.click(screen.getByRole('button', { name: 'Abort Rebase' }));
+    await screen.findByRole('button', { name: 'Abort Rebase' });
+    request();
+    expect(rpcTransport.callsOf('commitOperation')).toHaveLength(0);
+    const warning = screen.getByRole('alertdialog', { name: 'Abort Rebase' });
+    expect(warning.textContent).toContain('/other');
+    const cancel = within(warning).getByRole('button', { name: 'Cancel' });
+    expect(document.activeElement).toBe(cancel);
+    fireEvent.click(cancel);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Abort Rebase' }));
+    request();
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    request();
+    rerender(<CommitSidebar activeRoot={a.root} />);
+    rerender(<CommitSidebar activeRoot={b.root} />);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(rpcTransport.callsOf('commitOperation')).toHaveLength(0);
+    request();
+    const abort = within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Abort' });
+    act(() => { abort.click(); abort.click(); });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Abort Rebase' })).toHaveProperty('disabled', true);
+    await act(async () => { response.resolve(null); });
+    expect(screen.getByRole('button', { name: 'Abort Rebase' })).toHaveProperty('disabled', false);
+    expect(rpcTransport.callsOf('commitOperation')).toHaveLength(1);
+    expect(rpcTransport.paramsOf('commitOperation')).toEqual({ action: 'abort', root: '/other', expectedOperation: 'rebase', rebaseAbortToken: 'b' });
+  });
+
+  it('B095: drops stale confirmation for a new rebase with the same visible target', () => {
+    const a = { ...repoInfo, operation: 'rebase' as const, operationTarget: 'main', rebaseAbortToken: 'old' };
+    const { rerender } = renderTab(commitState({ repos: [a] }));
+    fireEvent.click(screen.getByRole('button', { name: 'Abort Rebase' }));
+    expect(screen.getByRole('alertdialog')).toBeTruthy();
+    rerender(<CommitTab state={commitState({ repos: [{ ...a, rebaseAbortToken: 'new' }] })} />);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(rpcTransport.callsOf('commitOperation')).toHaveLength(0);
+  });
+
+  it('B095: refuses unverified rebase and leaves the Merge entry direct', () => {
+    const { rerender } = renderTab(commitState({ repos: [{ ...repoInfo, operation: 'rebase' }] }));
+    expect(screen.getByRole('button', { name: 'Abort Rebase' })).toHaveProperty('disabled', true);
+    expect(screen.getByText('Cannot verify this rebase. Refresh before aborting.')).toBeTruthy();
+    expect(rpcTransport.callsOf('commitOperation')).toHaveLength(0);
+    rerender(<CommitTab state={commitState({ repos: [{ ...repoInfo, operation: 'merge' }] })} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Abort Merge' }));
+    expect(rpcTransport.paramsOf('commitOperation')).toEqual({ action: 'abort', root: '/repo', expectedOperation: 'merge' });
   });
 
   it('warns that merge conflicts block the commit and offers to resolve them', async () => {

@@ -1542,9 +1542,32 @@ async fn merge_conflict(
     Ok(json!({ "sessionId": snapshot.session_id }))
 }
 
+async fn abort_banner_operation(state: &AppState, params: &Value) -> Result<(), RpcError> {
+    let root = params["root"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| invalid("Abort requires an explicit repository"))?;
+    let expected = serde_json::from_value(params["expectedOperation"].clone())
+        .map_err(|_| invalid("Abort requires an operation"))?;
+    state
+        .commit
+        .lock()
+        .await
+        .abort_operation(root, expected, params["rebaseAbortToken"].as_str())
+        .await?;
+    Ok(())
+}
+
 async fn operation(app: &AppHandle, state: &AppState, params: &Value) -> Result<Value, RpcError> {
     let action = str_field(params, "action")
         .ok_or_else(|| invalid("commit.operation requires an action"))?;
+    if action == "abort" {
+        if let Err(error) = abort_banner_operation(state, params).await {
+            crate::events::emit_error_toast(app, "Abort", error.message.clone());
+            return Err(error);
+        }
+        return Ok(Value::Null);
+    }
     let root = crate::handlers::require_root(state, str_field(params, "root"))?;
     let root = if action == "continue" {
         crate::handlers::require_open_repo(state, &root)?
@@ -1553,10 +1576,6 @@ async fn operation(app: &AppHandle, state: &AppState, params: &Value) -> Result<
     };
     let root_path = Path::new(&root);
     let outcome = match action.as_str() {
-        "abort" => {
-            engine::abort_operation(&state.executor, root_path).await?;
-            return Ok(Value::Null);
-        }
         "continue" => {
             let Some(outcome) =
                 crate::handlers::continue_with_feedback(app, state, root_path).await?
@@ -1926,6 +1945,12 @@ pub struct CommitKeyParams {
 #[serde(rename_all = "camelCase")]
 pub struct CommitOperationParams {
     pub action: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub expected_operation: Option<rebased_types::OngoingOperation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub rebase_abort_token: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub root: Option<String>,
@@ -2616,6 +2641,159 @@ pub async fn commit_operation(
 mod tests {
     use super::*;
     use crate::test_state;
+
+    mod banner_abort {
+        use super::*;
+        use crate::handlers::test_support::{commit_all, git, git_may_fail, write, Cleanup};
+        use rebased_types::OngoingOperation;
+        use std::fs;
+
+        fn fixture(cleanup: &mut Cleanup, linked: bool) -> PathBuf {
+            let repo = cleanup.repo("abort-banner");
+            git(&repo, &["checkout", "-qb", "feat"]);
+            write(&repo, "a.txt", "feature\n");
+            commit_all(&repo, "feat");
+            git(&repo, &["checkout", "-q", "main"]);
+            write(&repo, "a.txt", "main\n");
+            commit_all(&repo, "main");
+            let root = if linked {
+                let path = cleanup.dir("abort-linked").join("checkout");
+                git(
+                    &repo,
+                    &["worktree", "add", "-q", path.to_str().unwrap(), "feat"],
+                );
+                path
+            } else {
+                git(&repo, &["checkout", "-q", "feat"]);
+                repo
+            };
+            fs::write(root.join("keep"), b"keep\0bytes").unwrap();
+            root.canonicalize().unwrap()
+        }
+
+        fn conflict(root: &Path, mode: &str) {
+            git_may_fail(root, &["rebase", mode, "main"]);
+            assert!(!git(root, &["ls-files", "-u"]).is_empty());
+            write(root, "a.txt", "partial resolution\n");
+        }
+
+        fn snapshot(root: &Path) -> (String, String, Vec<u8>, Vec<u8>) {
+            (
+                git(root, &["rev-parse", "HEAD"]),
+                git(root, &["ls-files", "--stage"]),
+                fs::read(root.join("a.txt")).unwrap(),
+                fs::read(root.join("keep")).unwrap(),
+            )
+        }
+
+        async fn request(state: &AppState, root: &Path) -> Value {
+            let root = root.to_str().unwrap();
+            crate::handlers::app::open_repo(state, root).await.unwrap();
+            let view = ready_state(state).await.unwrap();
+            let row = view["state"]["repos"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["root"] == root)
+                .unwrap();
+            assert_eq!(row["operation"], "rebase");
+            assert!(row["rebaseAbortToken"].is_string(), "{row}");
+            json!({"action":"abort", "root": root, "expectedOperation": row["operation"], "rebaseAbortToken": row["rebaseAbortToken"]})
+        }
+
+        #[tokio::test]
+        async fn only_the_confirmed_worktree_aborts_even_if_another_repo_is_active() {
+            let mut cleanup = Cleanup::new();
+            let state = test_state();
+            let a = fixture(&mut cleanup, true);
+            let b = fixture(&mut cleanup, false);
+            let initial = snapshot(&a);
+            conflict(&a, "--merge");
+            conflict(&b, "--apply");
+            let confirm = request(&state, &a).await;
+            let other = request(&state, &b).await;
+            let conflicted = snapshot(&a);
+            let untouched = snapshot(&b);
+            for field in ["root", "expectedOperation", "rebaseAbortToken"] {
+                let mut missing = confirm.clone();
+                missing.as_object_mut().unwrap().remove(field);
+                assert!(abort_banner_operation(&state, &missing).await.is_err());
+            }
+            let mut swapped = confirm.clone();
+            swapped["root"] = other["root"].clone();
+            assert!(abort_banner_operation(&state, &swapped).await.is_err());
+            assert_eq!(snapshot(&a), conflicted);
+            assert_eq!(snapshot(&b), untouched);
+
+            abort_banner_operation(&state, &confirm).await.unwrap();
+            assert_eq!(git(&a, &["branch", "--show-current"]).trim(), "feat");
+            assert_eq!(snapshot(&a), initial);
+            assert_eq!(
+                state
+                    .repos
+                    .get(a.to_str().unwrap())
+                    .unwrap()
+                    .detect_operation(),
+                OngoingOperation::None
+            );
+            assert_eq!(snapshot(&b), untouched);
+            assert_eq!(
+                state
+                    .repos
+                    .get(b.to_str().unwrap())
+                    .unwrap()
+                    .detect_operation(),
+                OngoingOperation::Rebase
+            );
+            assert!(abort_banner_operation(&state, &confirm).await.is_err());
+            abort_banner_operation(&state, &other).await.unwrap();
+            assert_eq!(git(&b, &["branch", "--show-current"]).trim(), "feat");
+        }
+
+        #[tokio::test]
+        async fn old_confirmation_cannot_abort_identical_restart_or_replacement_merge() {
+            for mode in ["--merge", "--apply"] {
+                let mut cleanup = Cleanup::new();
+                let state = test_state();
+                let root = fixture(&mut cleanup, false);
+                conflict(&root, mode);
+                let old = request(&state, &root).await;
+                let before = snapshot(&root);
+                git(&root, &["rebase", "--abort"]);
+                conflict(&root, mode);
+                assert_eq!(snapshot(&root), before);
+                assert!(abort_banner_operation(&state, &old).await.is_err());
+                assert_eq!(snapshot(&root), before);
+                let new = request(&state, &root).await;
+                assert_ne!(old["rebaseAbortToken"], new["rebaseAbortToken"]);
+                git(&root, &["rebase", "--abort"]);
+                git_may_fail(&root, &["merge", "main"]);
+                let merge = snapshot(&root);
+                assert!(abort_banner_operation(&state, &new).await.is_err());
+                assert!(root.join(".git/MERGE_HEAD").is_file());
+                assert_eq!(snapshot(&root), merge);
+            }
+        }
+
+        #[tokio::test]
+        async fn git_refusal_is_not_reported_as_success() {
+            let mut cleanup = Cleanup::new();
+            let state = test_state();
+            let root = fixture(&mut cleanup, false);
+            conflict(&root, "--merge");
+            let confirm = request(&state, &root).await;
+            let before = snapshot(&root);
+            fs::write(root.join(".git/index.lock"), b"busy").unwrap();
+            assert_eq!(
+                abort_banner_operation(&state, &confirm)
+                    .await
+                    .unwrap_err()
+                    .code,
+                "git.failed"
+            );
+            assert_eq!(snapshot(&root), before);
+        }
+    }
 
     #[test]
     fn view_settings_patch_is_partial() {

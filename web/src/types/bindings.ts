@@ -599,6 +599,8 @@ export type CommitMoveToChangelistParams = {
 
 export type CommitOperationParams = {
 	action: string,
+	expectedOperation?: OngoingOperation | null,
+	rebaseAbortToken?: string | null,
 	root?: string | null,
 };
 
@@ -649,6 +651,8 @@ export type CommitRepoInfo = {
 	rebaseHeadName?: string | null,
 	/**  Short hash (or branch) being rebased onto / merged / cherry-picked. */
 	operationTarget?: string | null,
+	/**  Opaque Commit-banner identity; never derived from the abbreviated target. */
+	rebaseAbortToken?: string | null,
 };
 
 export type CommitResult = {
