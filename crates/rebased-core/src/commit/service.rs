@@ -1327,7 +1327,7 @@ impl CommitService {
     }
 
     /// `shelveSilently` — shelves exactly the selected changes under the
-    /// name of their changelist, without falling back to checked files.
+    /// name of their changelist, in one explicit source repository.
     pub async fn shelve_silently(
         &mut self,
         keys: &[String],
@@ -1341,17 +1341,31 @@ impl CommitService {
                     .into(),
             )
         };
-        let mut roots = std::collections::HashSet::new();
+        let mut source = None;
+        let mut unique_keys = std::collections::HashSet::new();
         for key in keys {
+            if !unique_keys.insert(key) {
+                return Err(CoreError::Invalid(
+                    "The same file was selected more than once. Select it only once and try again."
+                        .into(),
+                ));
+            }
             let (root, _) = key
                 .split_once('\0')
                 .filter(|(root, path)| !root.is_empty() && !path.is_empty())
                 .ok_or_else(stale)?;
-            if roots.insert(root) {
-                let repo = self.manager.get(root).ok_or_else(stale)?;
-                repo.refresh_checked().await?;
+            if source.is_some_and(|source| source != root) {
+                return Err(CoreError::Invalid(
+                    "Select changes from one repository to shelve silently.".into(),
+                ));
             }
+            source = Some(root);
         }
+        let repo = self
+            .manager
+            .get(source.ok_or_else(stale)?)
+            .ok_or_else(stale)?;
+        repo.refresh_checked().await?;
         let changes = self.changes_for_keys(keys);
         if changes.len() != keys.len() {
             return Err(stale());

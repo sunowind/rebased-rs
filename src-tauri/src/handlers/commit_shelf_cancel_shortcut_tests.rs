@@ -64,7 +64,7 @@ async fn exact_silent_shelve_and_unshelve_cancel_keep_unrelated_work_and_shelves
         .commit
         .lock()
         .await
-        .set_included_exactly(&[checked_decoy])
+        .set_included_exactly(std::slice::from_ref(&checked_decoy))
         .unwrap();
     let snapshot = |repo: &Path| {
         (
@@ -137,6 +137,25 @@ async fn exact_silent_shelve_and_unshelve_cancel_keep_unrelated_work_and_shelves
             fs::read(state.data_dir.join("shelf.json")).unwrap(),
             original_metadata
         );
+    }
+
+    // Both requested keys still exist, but a silent action may not span roots
+    // or obtain two authorizations by repeating the same selected file.
+    for (requested, message) in [
+        (vec![specified.clone(), checked_decoy], "one repository"),
+        (vec![specified.clone(), specified.clone()], "more than once"),
+    ] {
+        let response = state.commit.lock().await.shelve_silently(&requested).await;
+        assert_eq!(read().list(), stored_before);
+        assert_eq!([snapshot(&a), snapshot(&b)], before);
+        assert_eq!(
+            fs::read(state.data_dir.join("shelf.json")).unwrap(),
+            original_metadata
+        );
+        for (shelf, expected) in shelves.iter().zip(&previous_patch_bytes) {
+            assert_eq!(fs::read(byte_path(shelf)).unwrap(), *expected);
+        }
+        assert!(response.unwrap_err().to_string().contains(message));
     }
 
     let created = state

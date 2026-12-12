@@ -50,6 +50,19 @@ it.each(['ctrlKey', 'metaKey'] as const)('tree %s+Shift+H shelves only the actua
   expect(rpcTransport.callsOf('commitShelveSilently')).toHaveLength(1);
 });
 
+it('Shelve Silently toolbar also uses the highlighted file, not the checked file in the active repository', async () => {
+  rpcTransport.replies({ commitShelveSilently: undefined, commitIdentity: { name: 'Test', email: 'qa@example.invalid' } });
+  render(<CommitTab state={state} activeRoot={B} />);
+  const toolbar = screen.getByRole('button', { name: 'Shelve Silently' }) as HTMLButtonElement;
+  expect(toolbar.disabled).toBe(true);
+  const selected = screen.getAllByText('same.txt', { exact: true })[0].closest('[role="treeitem"]')!;
+  fireEvent.mouseDown(selected);
+  expect(toolbar.disabled).toBe(false);
+  await act(async () => { fireEvent.click(toolbar); });
+  expect(rpcTransport.callsOf('commitShelveSilently').map(call => call.params)).toEqual([{ keys: [changeKey(files[0])] }]);
+  expect(rpcTransport.callsOf('commitShelve')).toHaveLength(0);
+});
+
 it.each(['Cancel', 'Escape'])('Unshelve %s discards edits to files, destination and remove policy without submitting', async choice => {
   rpcTransport.replies({
     appGetState: { repos: [], recentRepos: [], activeRepo: null, theme: { themeClass: 'ij-light', dark: false }, settings: {} },
