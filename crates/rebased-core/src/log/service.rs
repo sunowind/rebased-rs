@@ -1487,6 +1487,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn log_me_prefers_the_configured_email_over_a_shared_name() {
+        let dir = temp_repo("log-me");
+        for (author, subject) in [
+            ("Alias <test@example.com>", "same address"),
+            ("Test <another@example.com>", "namesake"),
+            ("Test <Test@example.com>", "different case"),
+        ] {
+            git(
+                &dir,
+                &[
+                    "commit",
+                    "-qm",
+                    subject,
+                    "--allow-empty",
+                    "--author",
+                    author,
+                ],
+            );
+        }
+        git(&dir, &["config", "user.email", " test@example.com "]);
+        let service = service_for(&dir).await;
+        let init = open(&service, &dir).await;
+        assert_eq!(init.me.email, "test@example.com");
+        let tab = service.tab(&init.tab_id).unwrap();
+        let all = tab.rows(0, 10).await;
+        assert_eq!(all.rows[1].an, init.me.name);
+        assert_ne!(all.rows[1].ae, init.me.email);
+        assert_ne!(all.rows[2].an, init.me.name);
+        assert_eq!(all.rows[2].ae, init.me.email);
+
+        tab.set_filters(LogFilters {
+            users: vec!["me".into()],
+            ..initial_filters()
+        })
+        .await
+        .unwrap();
+        let page = tab.rows(0, 10).await;
+        assert!(page.done && page.error.is_none(), "{page:?}");
+        assert_eq!(page.rows.len(), 5);
+        assert_eq!(page.rows[0].h, all.rows[2].h);
+        assert!(page.rows.iter().all(|row| row.ae == init.me.email));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn text_and_date_filters_keep_exact_commits_at_inclusive_boundaries() {
         // 2024-01-08 00:00 UTC, matching the FilterBar test clock.
         const WEEK: i64 = 1_704_067_200;

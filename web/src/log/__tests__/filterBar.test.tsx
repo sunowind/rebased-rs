@@ -562,3 +562,142 @@ describe('FilterBar: toolbar actions', () => {
     expect(callsOf('refresh')).toHaveLength(1);
   });
 });
+
+describe('View Options: log table', () => {
+  // The alias and the namesake mirror log_me_prefers_the_configured_email_over_a_shared_name.
+  const rows = [
+    ['merge', 'Dev', 'dev@example.com'],
+    ['namesake', 'Test', 'another@example.com'],
+    ['alias', 'Alias', 'test@example.com'],
+    ['side', 'Test', 'Test@example.com'],
+  ].map(([s, an, ae], i) => ({
+    h: hash(i), p: i === 0 ? [hash(1), hash(2)] : [], s, b: i !== 3, refs: i === 0 ? ['refs/tags/v1'] : [],
+    an, ae, cn: i === 2 ? 'Dev' : an, at: 1700000000 + i * 3600, ct: 1700100000 - i * 3600,
+    g: { lane: 0, color: 0, edges: [], width: 1 },
+  }));
+
+  const show = async ({ multi = false, me = { name: 'Test', email: 'test@example.com' }, headOnly = false } = {}) => {
+    const repos = init().repos;
+    if (multi) repos.push({ ...repos[0], root: '/second', name: 'second', color: 2 });
+    const s = create({
+      multi, repos, me, filters: filters({ branches: headOnly ? ['HEAD'] : [] }),
+      settings: { ...settings, highlightMyCommits: false, highlightMergeCommits: false, highlightCurrentBranch: false },
+    });
+    const page = multi ? rows.map((r, i) => ({ ...r, r: i === 3 ? 1 : 0 })) : headOnly ? rows.filter(r => r.b) : rows;
+    reply('rows', { start: 0, total: page.length, done: true, gen: 1, rows: page } satisfies RowsResult);
+    reply('setSettings', undefined);
+    reply('details', { details: [], changes: [] });
+    await s.start();
+    render(
+      <LogStoreContext.Provider value={s}>
+        <FilterBar onGoTo={vi.fn()} />
+        <LogTable />
+      </LogStoreContext.Provider>,
+    );
+  };
+
+  const open = () => fireEvent.click(chip('View Options'));
+  const toggle = async (name: string, patch: Partial<LogUiSettings>, column = false) => {
+    const before = callsOf('setSettings').length;
+    open();
+    if (column) fireEvent.click(screen.getByRole('menuitem', { name: 'Columns' }));
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name })); });
+    expect(callsOf('setSettings')).toHaveLength(before + 1);
+    expect(paramsOf('setSettings')).toEqual({ patch });
+  };
+  const values = (selector: string) => Array.from(screen.getByRole('grid').querySelectorAll(selector), e => e.textContent);
+  const highlighted = (cls: string) => values(`.log-row.${cls} .subject-text`);
+
+  it('omits root names in a single-root log', async () => {
+    await show();
+    open();
+    expect(screen.queryByRole('menuitem', { name: 'Root Names' })).toBeNull();
+    expect(values('.log-row .root')).toEqual([]);
+  });
+
+  it('shows the matching root name on each row of a multi-root log', async () => {
+    await show({ multi: true });
+    await toggle('Root Names', { showRootNames: true });
+    expect(values('.log-row .root')).toEqual(['rebased', 'rebased', 'rebased', 'second']);
+    await toggle('Root Names', { showRootNames: false });
+    expect(values('.log-row .root')).toEqual(['', '', '', '']);
+  });
+
+  const date = (sec: number) => new Date(sec * 1000).toLocaleString(undefined, {
+    year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
+  });
+  const cells = {
+    author: ['Dev', 'Test', 'Alias*', 'Test'],
+    date: rows.map(r => date(r.at)),
+    hash: rows.map(r => r.h.slice(0, 8)),
+  };
+  it.each(['author', 'date', 'hash'] as const)('hides and restores only the %s header and cells', async key => {
+    await show();
+    const name = key[0].toUpperCase() + key.slice(1);
+    for (const visible of [false, true]) {
+      await toggle(name, { columns: { ...settings.columns, [key]: visible } }, true);
+      expect(Boolean(screen.queryByRole('columnheader', { name }))).toBe(visible);
+      for (const [col, expected] of Object.entries(cells)) {
+        expect(values(`.log-row .${col}`)).toEqual(col === key && !visible ? [] : expected);
+      }
+    }
+  });
+
+  it('switches between author and committer timestamps without reordering rows', async () => {
+    await show();
+    expect(values('.log-row .date')).toEqual(cells.date);
+    await toggle('Commit Timestamp', { preferCommitDate: true });
+    expect(values('.log-row .date')).toEqual(rows.map(r => date(r.ct)));
+    expect(values('.log-row .hash')).toEqual(cells.hash);
+    await toggle('Commit Timestamp', { preferCommitDate: false });
+    expect(values('.log-row .date')).toEqual(cells.date);
+  });
+
+  it('shows verified, unsigned and bad signatures on the right rows and hides the whole column', async () => {
+    await show();
+    reply('signatures', {
+      [hash(0)]: { status: 'G', signer: 'Dev' }, [hash(1)]: { status: 'N' }, [hash(2)]: { status: 'B' }, [hash(3)]: { status: 'U' },
+    });
+    await toggle('GPG Signature', { columns: { ...settings.columns, signature: true } }, true);
+    expect(paramsOf('signatures')).toEqual({ hashes: rows.map(r => r.h) });
+    expect(screen.getByRole('columnheader', { name: 'Signature' })).toBeTruthy();
+    const signatures = Array.from(document.querySelectorAll('.log-row .signature'));
+    expect(signatures.map(e => e.querySelector('img')?.getAttribute('src'))).toEqual([
+      '/icons/git/verified.svg', undefined, '/icons/git/signed.svg', '/icons/git/signed.svg',
+    ]);
+    expect(signatures.map(e => e.getAttribute('data-tip'))).toEqual(['Verified signature\nDev', null, 'Bad signature', 'Signature with unknown validity']);
+    await toggle('GPG Signature', { columns: settings.columns }, true);
+    expect(values('.signature')).toEqual([]);
+  });
+
+  it.each([
+    { name: 'Test', email: 'test@example.com', expected: ['alias'] },
+    { name: 'Test', email: '', expected: ['namesake', 'side'] },
+    { name: '', email: '', expected: [] },
+  ])('prefers the configured email to a shared name for My Commits ($name <$email>)', async ({ name, email, expected }) => {
+    await show({ me: { name, email } });
+    await toggle('My Commits', { highlightMyCommits: true });
+    expect(highlighted('bold')).toEqual(expected);
+    await toggle('My Commits', { highlightMyCommits: false });
+    expect(highlighted('bold')).toEqual([]);
+  });
+
+  it('makes only the merge bold instead of dim, then restores dimming', async () => {
+    await show();
+    expect(highlighted('dim')).toEqual(['merge']);
+    await toggle('Merge Commits', { highlightMergeCommits: true });
+    expect(highlighted('bold')).toEqual(['merge']);
+    expect(highlighted('dim')).toEqual([]);
+    await toggle('Merge Commits', { highlightMergeCommits: false });
+    expect(highlighted('bold')).toEqual([]);
+    expect(highlighted('dim')).toEqual(['merge']);
+  });
+
+  it.each([true, false])('highlights only reachable rows when other branches are shown (HEAD only: %s)', async headOnly => {
+    await show({ headOnly });
+    await toggle('Current Branch', { highlightCurrentBranch: true });
+    expect(highlighted('current-branch')).toEqual(headOnly ? [] : ['merge', 'namesake', 'alias']);
+    await toggle('Current Branch', { highlightCurrentBranch: false });
+    expect(highlighted('current-branch')).toEqual([]);
+  });
+});

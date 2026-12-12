@@ -75,7 +75,9 @@ async function jumpTo(store: LogStore, hash: string) {
 
 function isMine(store: LogStore, r: RowData) {
   const me = store.init.me;
-  return (me.email && r.ae === me.email) || (me.name && r.an === me.name);
+  // Like the log's "me" filter, prefer the configured email; a shared name alone is ambiguous.
+  // The host trims both values when reading Git config.
+  return me.email ? r.ae === me.email : !!me.name && r.an === me.name;
 }
 
 interface LogRowProps {
