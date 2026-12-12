@@ -1,7 +1,7 @@
 // Settings dialog (Wave 1 P0-D): edits `AppSettings` (docs/CONTRACTS.md §4) and saves it with
 // `app.updateSettings`. Renders inside the shell's ModalHost.
 
-import { useState } from 'preact/hooks';
+import { useRef, useState } from 'preact/hooks';
 import { Button, Radio } from '../lib/components';
 import { Icon } from '../lib/icons';
 import { t } from '../lib/l10n';
@@ -52,12 +52,13 @@ export function SettingsModal({ settings, onSave, close }: SettingsModalProps) {
   const [terminal, setTerminal] = useState<ExternalTerminal>(current.externalTerminal ?? 'auto');
   const [terminalCommand, setTerminalCommand] = useState(current.customTerminalCommand ?? '');
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
 
   const parsed = Number.parseInt(limit, 10);
   const limitValid = /^\d+$/.test(limit.trim()) && Number.isSafeInteger(parsed) && parsed > 0;
 
   const save = async () => {
-    if (!limitValid) return;
+    if (!limitValid || savingRef.current) return;
     const partial: Partial<AppSettings> = {
       gitPath: gitPath.trim() === '' ? null : gitPath.trim(),
       themeMode,
@@ -67,10 +68,12 @@ export function SettingsModal({ settings, onSave, close }: SettingsModalProps) {
       externalTerminal: terminal,
       customTerminalCommand: terminalCommand.trim() === '' ? null : terminalCommand.trim(),
     };
+    savingRef.current = true;
     setSaving(true);
     try {
       if (await onSave(partial)) close();
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };

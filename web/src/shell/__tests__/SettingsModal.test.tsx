@@ -1,3 +1,4 @@
+import { deferred } from '../../test/rpcMock';
 // Settings dialog of the shell (web/src/shell/SettingsModal.tsx): the fields seeded from the current
 // settings (or the defaults), the partial `AppSettings` payload of Save, the custom editor / terminal
 // command rows, the console line limit validation, and the failure / Cancel paths.
@@ -121,6 +122,23 @@ describe('SettingsModal', () => {
     await waitFor(() => expect(onSave).toHaveBeenCalled());
     await waitFor(() => expect(saveButton().disabled).toBe(false));
     expect(close).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('deduplicates pending Save with metaKey=%s and allows retry', async metaKey => {
+    const pending = deferred<boolean>();
+    const onSave = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValueOnce(true);
+    const { close } = renderModal(appSettings(), onSave);
+    const save = saveButton();
+    fireEvent.keyDown(gitPath(), { key: 'Enter', metaKey });
+    fireEvent.keyDown(gitPath(), { key: 'Enter', metaKey });
+    fireEvent.click(save);
+    expect(onSave).toHaveBeenCalledTimes(1);
+    pending.resolve(false);
+    await waitFor(() => expect(saveButton().disabled).toBe(false));
+    expect(close).not.toHaveBeenCalled();
+    fireEvent.keyDown(gitPath(), { key: 'Enter', metaKey });
+    await waitFor(() => expect(close).toHaveBeenCalledOnce());
+    expect(onSave).toHaveBeenCalledTimes(2);
   });
 
   it('saves on Enter outside of the buttons and cancels with Close', async () => {
