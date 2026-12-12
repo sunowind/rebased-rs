@@ -1,35 +1,13 @@
 // Exercise the mounted merge window with real CodeMirror/WASM and a deferred host transport.
-import { readFileSync } from 'node:fs';
 import { undo } from '@codemirror/commands';
 import { EditorView } from '@codemirror/view';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
-import { afterEach, beforeAll, expect, it, vi } from 'vitest';
-import { installDomShims } from '../../test/dom';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
+import { expect, it, vi } from 'vitest';
 import { rpcTransport } from '../../test/rpcMock';
-import type { MergeInit } from '../../types/bindings';
-import { initSync } from '../../wasm/pkg/rebased_merge_wasm.js';
 import { MergeApp } from '../main';
-import { initMergeWasm } from '../wasmBridge';
+import { init, twoConflicts } from './mountedMerge';
 
 vi.mock('../../lib/rpc', async () => (await import('../../test/rpcMock')).rpcModule());
-
-beforeAll(async () => {
-  initSync({ module: readFileSync('src/wasm/pkg/rebased_merge_wasm_bg.wasm') });
-  await initMergeWasm();
-  installDomShims();
-  // jsdom has no Range geometry for CodeMirror's asynchronous measurements.
-  if (!Range.prototype.getClientRects) Object.defineProperty(Range.prototype, 'getClientRects', { value: () => [] });
-  if (!Range.prototype.getBoundingClientRect) Object.defineProperty(Range.prototype, 'getBoundingClientRect', { value: () => new DOMRect() });
-});
-afterEach(() => { cleanup(); rpcTransport.reset(); });
-
-const init: MergeInit = {
-  path: 'conflict.txt', fileName: 'conflict.txt',
-  titles: { left: [], result: [], right: [] },
-  base: 'header\nbase\nfooter', left: 'header\nleft\nfooter', right: 'header\nright\nfooter',
-  contextLines: -1, iterative: true,
-  settings: { highlight: 'lines', ignore: 'none', syncScroll: false, autoApply: false, collapseUnchanged: false },
-};
 
 function defer() {
   let resolve!: () => void;
@@ -90,13 +68,6 @@ for (const entry of ['native', 'toolbar']) {
     expect(view.state.doc.toString()).toBe('after-error-draft-header\nbase\nfooter');
   });
 }
-
-const twoConflicts = {
-  ...init,
-  base: 'header\nbase-1\nanchor\nbase-2',
-  left: 'header\nleft-1\nanchor\nleft-2',
-  right: 'header\nright-1\nanchor\nright-2',
-};
 
 it('keeps a dirty Result on Escape, Continue and backdrop dismissal, then saves the latest edit once', async () => {
   rpcTransport.replies({ mergeProgress: undefined, mergeFlushAndClose: undefined });
