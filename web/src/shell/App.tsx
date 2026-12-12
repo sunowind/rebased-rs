@@ -1850,7 +1850,7 @@ export function App() {
                       data-tip={repos.length > 1 && activeRepo ? `${activeRepo.name}: ${tab.title}` : tab.title}
                       onMouseDown={() => activateTabForRoot(tab.root, tab.id)}
                       onKeyDown={e => {
-                        if (e.key === 'Enter' || e.key === ' ') {
+                        if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
                           e.preventDefault();
                           activateTabForRoot(tab.root, tab.id);
                         }
@@ -1865,6 +1865,7 @@ export function App() {
                           class="tab-close"
                           aria-label={t('Close {0}', tab.title)}
                           data-tip={t('Close {0}', tab.title)}
+                          onMouseDown={e => e.stopPropagation()}
                           onClick={e => {
                             e.stopPropagation();
                             closeTab(tab.id);

@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/preact';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
 import { afterEach, expect, it, vi } from 'vitest';
 import { installDomShims } from '../../test/dom';
 import { deferred, rpcTransport } from '../../test/rpcMock';
@@ -221,4 +221,167 @@ it('retries only the unavailable repository and keeps a late refresh error off t
   expect(roots.getAllByRole('tab')).toHaveLength(2);
   expect(rpcTransport.callsOf('appRefreshRepo').map(c => c.args)).toEqual([[repo.root], [repo.root]]);
   expect(rpcTransport.callsOf('appSetActiveRepo').map(c => c.params)).toEqual([{ root: other.root }, { root: repo.root }]);
+});
+
+async function chooseAction(title: string) {
+  const dialog = palette(title);
+  await act(async () => {
+    fireEvent.click(dialog.getByRole('option', { name: new RegExp(title.replace(/[.]/g, '\\.')) }));
+  });
+}
+
+const workspace = () => within(screen.getByRole('tablist', { name: 'Open tabs' }));
+const repoTabs = () => within(screen.getByRole('tablist', { name: 'Open repositories' }));
+const activePanel = () => document.querySelector<HTMLElement>('.tab-view.active')!;
+const zeroWrites = () => {
+  expect(rpcTransport.callsOf('repoWriteFile')).toHaveLength(0);
+  expect(rpcTransport.callsOf('appUpdateSettings')).toHaveLength(0);
+};
+
+async function openWorkspace() {
+  let n = 0;
+  rpcTransport.replies({
+    appGetState: state([], [repo, other]),
+    appGetConsoleHistory: [],
+    appSetActiveRepo: undefined,
+    appUpdateSettings: undefined,
+    commitReady: { draft: '', state: {
+      repos: [repo, other].map(r => ({ root: r.root, name: r.name, branch: 'main', operation: 'none' })),
+      changelists: [], included: [], conflicts: [], ignored: [], unversioned: [], shelves: [], stashes: [], messageHistory: [],
+      options: { author: '', signOff: false, extraMoveCommit: false },
+      settings: { groupByDirectory: false, groupByRepository: false, showIgnored: false, doubleClick: 'diff', showDiffPreview: false },
+      loading: false,
+    } },
+    commitIdentity: { name: 'Fixture', email: 'fixture@example.invalid' },
+    opsWorktrees: ({ root }: { root: string }) => [{ path: root + '/linked', branch: 'feature', bare: false, detached: false }],
+    logOpenTab: ({ repoRoots: [root], options, filters }: { repoRoots: string[]; options: unknown; filters: unknown }) => {
+      const tabId = 'fixture-log-' + ++n;
+      const name = root === repo.root ? 'A' : 'B';
+      const head = { branch: 'main', hash: 'a'.repeat(40), operation: 'none', detached: false };
+      return { tabId, title: name + ' Log ' + n, root, options, filters, refs: [], head, mode: 'log', multi: false,
+        repos: [{ root, name, color: 0, head }], me: { name: '', email: '' },
+        settings: { columns: { author: true }, columnWidths: { author: 120 }, rightWidth: 400 } };
+    },
+    logTabCall: ({ method }: { method: string }) => method === 'rows'
+      ? { rows: [], start: 0, total: 0, done: true, gen: 1 } : undefined,
+    logCloseTab: undefined,
+  });
+  rpcTransport.persistedValue('app', 'shell.sidebarVisible', false)
+    .persistedValue('commit', 'message:' + repo.root, 'A draft')
+    .persistedValue('commit', 'message:' + other.root, 'B draft');
+  await act(async () => { render(<App />); });
+}
+
+it('A14/A19: Palette switches an already-open repository and restores its exact active workspace tab', async () => {
+  await openWorkspace();
+  await openFile(repo.root, 'first.txt');
+  const pickRepo = (name: string) => {
+    const row = palette('#' + name).getAllByRole('option', { name: new RegExp(name) })
+      .find(option => option.querySelector('.palette-badge'));
+    expect(row).toBeTruthy();
+    return row!;
+  };
+  const bRow = pickRepo('other');
+  expect(bRow.textContent).toContain('Open');
+  await act(async () => { fireEvent.click(bRow); });
+  expect(repoTabs().getByRole('tab', { selected: true }).getAttribute('data-tip')).toBe(other.root);
+  await openFile(other.root, 'second.txt');
+  const tab = await workspace().findByRole('tab', { name: /^B Log/ });
+  fireEvent.mouseDown(tab);
+  expect(tab.getAttribute('aria-selected')).toBe('true');
+  expect(activePanel().querySelector('[id^="log-tab"]')).not.toBeNull();
+  fireEvent.mouseDown(workspace().getByRole('tab', { name: /second\.txt/ }));
+  expect(activePanel().querySelector('.cm-editor')).not.toBeNull();
+  const aRow = pickRepo('project');
+  expect(aRow.textContent).toContain('Open');
+  await act(async () => { fireEvent.click(aRow); });
+  expect(workspace().getByRole('tab', { name: /first\.txt/, selected: true })).toBeTruthy();
+  expect(workspace().queryByRole('tab', { name: /second\.txt/ })).toBeNull();
+  expect(pickRepo('project').textContent).toContain('Current');
+  fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Escape' });
+  const toB = pickRepo('other');
+  await act(async () => { fireEvent.click(toB); });
+  expect(workspace().getByRole('tab', { name: /second\.txt/, selected: true })).toBeTruthy();
+  expect(rpcTransport.callsOf('appSetActiveRepo').map(c => c.params)).toEqual([
+    { root: other.root }, { root: repo.root }, { root: other.root },
+  ]);
+  expect(rpcTransport.callsOf('appOpenRepo')).toHaveLength(0);
+  zeroWrites();
+});
+
+it('A26: the actual Palette Settings action opens one focused settings dialog without saving preferences', async () => {
+  await openWorkspace();
+  await chooseAction('Open Settings…');
+  const settings = (await screen.findAllByRole('dialog')).filter(dialog => within(dialog).queryByRole('textbox', { name: 'Git executable path' }));
+  expect(settings).toHaveLength(1);
+  await waitFor(() => expect(settings[0].contains(document.activeElement)).toBe(true));
+  expect(screen.queryByRole('dialog', { name: 'Command Palette' })).toBeNull();
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+  expect(screen.queryByRole('textbox', { name: 'Git executable path' })).toBeNull();
+  zeroWrites();
+});
+
+it('A62–A69: each sidebar control and Palette companion uses the active repository and keeps console separate', async () => {
+  await openWorkspace();
+  fireEvent.click(repoTabs().getByRole('tab', { name: /other/ }));
+  const rail = () => within(document.querySelector<HTMLElement>('.side-stripe')!);
+  const sidebar = () => document.querySelector<HTMLElement>('.shell-sidebar')!;
+  const head = () => within(sidebar().querySelector<HTMLElement>('.side-head')!);
+  const draft = () => within(sidebar()).getByRole('textbox', { name: 'Commit Message' });
+  const assertWorktrees = async () => {
+    expect(head().getByRole('button', { name: 'Worktrees' }).getAttribute('aria-pressed')).toBe('true');
+    expect(await within(sidebar()).findByText(other.root + '/linked')).toBeTruthy();
+    expect(within(sidebar()).queryByText(repo.root + '/linked')).toBeNull();
+  };
+  fireEvent.click(rail().getByRole('button', { name: 'Commit' }));
+  expect(await within(sidebar()).findByRole('textbox', { name: 'Commit Message' })).toHaveProperty('value', 'B draft');
+  fireEvent.click(head().getByRole('button', { name: 'Worktrees' }));
+  await assertWorktrees();
+  fireEvent.click(head().getByRole('button', { name: 'Commit' }));
+  expect(head().getByRole('button', { name: 'Commit' }).getAttribute('aria-pressed')).toBe('true');
+  expect(draft()).toHaveProperty('value', 'B draft');
+  fireEvent.click(head().getByRole('button', { name: 'Hide' }));
+  expect(sidebar()).toBeNull();
+  fireEvent.click(rail().getByRole('button', { name: 'Worktrees' }));
+  await assertWorktrees();
+  await chooseAction('Toggle Commit Sidebar');
+  expect(sidebar()).toBeNull();
+  await chooseAction('Toggle Commit Sidebar');
+  await assertWorktrees();
+  fireEvent.click(head().getByRole('button', { name: 'Hide' }));
+  await chooseAction('Open Worktrees');
+  await assertWorktrees();
+  expect(rpcTransport.callsOf('opsWorktrees').at(-1)?.params).toEqual({ root: other.root, op: 'list' });
+  expect(repoTabs().getByRole('tab', { selected: true }).getAttribute('data-tip')).toBe(other.root);
+  expect(document.querySelector('.git-console')).toBeNull();
+  await chooseAction('Toggle Git Console');
+  expect(document.querySelector('.git-console')).not.toBeNull();
+  await chooseAction('Toggle Git Console');
+  expect(document.querySelector('.git-console')).toBeNull();
+  await assertWorktrees();
+  zeroWrites();
+});
+
+it('A70/A71/A72: palette opens the exact file and an extra log; Close leaves the permanent main unlike the native menu route', async () => {
+  await openWorkspace();
+  fireEvent.click(repoTabs().getByRole('tab', { name: /other/ }));
+  await openFile(other.root, 'second.txt');
+  await chooseAction('Open New Git Log Tab');
+  const calls = rpcTransport.callsOf('logOpenTab');
+  expect(calls.map(c => c.params?.repoRoots)).toEqual([[repo.root], [other.root], [other.root]]);
+  const extra = workspace().getByRole('tab', { name: /B Log 3/, selected: true });
+  expect(within(extra).getByRole('button', { name: 'Close B Log 3' })).toBeTruthy();
+  expect(within(workspace().getByRole('tab', { name: /B Log 2/ })).queryByRole('button')).toBeNull();
+  await chooseAction('Close Current Tab');
+  expect(workspace().queryByRole('tab', { name: /B Log 3/ })).toBeNull();
+  expect(rpcTransport.callsOf('logCloseTab').map(c => c.params)).toEqual([{ tabId: 'fixture-log-3' }]);
+  fireEvent.mouseDown(workspace().getByRole('tab', { name: /B Log 2/ }));
+  await chooseAction('Close Current Tab');
+  expect(workspace().getByRole('tab', { name: /B Log 2/, selected: true })).toBeTruthy();
+  expect(rpcTransport.callsOf('appCloseRepo')).toHaveLength(0);
+  rpcTransport.reply('appCloseRepo', () => rpcTransport.emitEvent('appReposEvent', { repos: [repo] }));
+  await act(async () => { rpcTransport.emitEvent('appMenuEvent', { name: 'menu:closeTab' }); });
+  expect(rpcTransport.callsOf('appCloseRepo').map(c => c.params)).toEqual([{ root: other.root }]);
+  expect(repoTabs().getByRole('tab', { selected: true }).getAttribute('data-tip')).toBe(repo.root);
+  zeroWrites();
 });

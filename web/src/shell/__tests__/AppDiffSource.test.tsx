@@ -108,3 +108,49 @@ it('shows a missing working copy instead of opening the same path from another r
   expect(rpcTransport.callsOf('repoWriteFile')).toHaveLength(0);
   expect(rpcTransport.callsOf('appOpenInEditor')).toHaveLength(0);
 });
+
+it('A18/A19: each background close button removes only its file, diff or Log tab; the permanent Log has no close', async () => {
+  await start();
+  const root = roots[0];
+  await openDiff(root);
+  fireEvent.click(within(active()).getByRole('button', { name: 'Edit Source' }));
+  await waitFor(() => expect(source().state.doc.toString()).toBe('worktree ' + root));
+  rpcTransport.replies({ logOpenTab: { tabId: 'extra-log', title: 'Extra Log', head: { detached: true }, refs: [] }, logCloseTab: undefined });
+  const tabs = () => within(document.querySelector<HTMLElement>('.tab-strip .tabs')!);
+  const openExtra = async () => {
+    const strip = within(document.querySelector<HTMLElement>('.tab-strip')!);
+    fireEvent.click(strip.getByRole('button', { name: 'Open New Git Log Tab' }));
+    await act(async () => { fireEvent.click(await within(document.body).findByRole('menuitem', { name: 'Open New Git Log Tab' })); });
+    return tabs().getByRole('tab', { name: /Extra Log/ });
+  };
+  const extra = await openExtra();
+  expect(extra.getAttribute('aria-selected')).toBe('true');
+  expect(active().textContent).toContain('Historical diff');
+  const close = (tab: Element) => {
+    const x = within(tab as HTMLElement).getByRole('button');
+    fireEvent.mouseDown(x);
+    // The tab's handler must leave keyboard activation of its actual close button to the browser.
+    expect(fireEvent.keyDown(x, { key: 'Enter' })).toBe(true);
+    fireEvent.click(x);
+  };
+  const main = tabs().getByRole('tab', { name: 'Log' });
+  const fileTabs = () => tabs().getAllByRole('tab', { name: /当前 file\.txt/ });
+  expect(within(main).queryByRole('button')).toBeNull();
+  // Select the two identically labelled tabs by insertion order and verify each panel.
+  fireEvent.mouseDown(fileTabs()[0]);
+  expect(active().querySelector('.diff-body')?.textContent).toContain('snapshot text');
+  close(fileTabs()[1]);
+  expect(fileTabs()).toHaveLength(1);
+  expect(active().querySelector('.diff-body')).not.toBeNull();
+  expect(rpcTransport.callsOf('logCloseTab')).toHaveLength(0);
+  fireEvent.mouseDown(main);
+  close(fileTabs()[0]);
+  expect(tabTitles()).toEqual(['Log', 'Extra Log']);
+  expect(main.getAttribute('aria-selected')).toBe('true');
+  close(extra);
+  expect(tabTitles()).toEqual(['Log']);
+  expect(main.getAttribute('aria-selected')).toBe('true');
+  expect(rpcTransport.callsOf('logCloseTab').map(c => c.params)).toEqual([{ tabId: 'extra-log' }]);
+  expect(rpcTransport.callsOf('repoWriteFile')).toHaveLength(0);
+  expect(rpcTransport.callsOf('appCloseRepo')).toHaveLength(0);
+});
