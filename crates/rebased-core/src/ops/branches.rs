@@ -1316,23 +1316,15 @@ pub async fn delete_branch(
     }
 }
 
-/// Sets (or unsets with `None`) the tracked branch of a local branch.
+/// Sets the tracked branch of a local branch to an explicit upstream ref.
 pub async fn track_remote(
     exec: &GitExecutor,
     root: &Path,
     branch: &str,
-    remote_branch: Option<&str>,
+    remote_branch: &str,
 ) -> Result<(), CoreError> {
-    match remote_branch {
-        Some(remote_branch) => {
-            exec.run(Some(root), &["branch", "-u", remote_branch, branch])
-                .await?;
-        }
-        None => {
-            exec.run(Some(root), &["branch", "--unset-upstream", branch])
-                .await?;
-        }
-    }
+    exec.run(Some(root), &["branch", "-u", remote_branch, "--", branch])
+        .await?;
     Ok(())
 }
 
@@ -1724,7 +1716,7 @@ mod tests {
         )
         .await
         .unwrap();
-        track_remote(&exec, root, "feature", Some("origin/master"))
+        track_remote(&exec, root, "feature", "origin/master")
             .await
             .unwrap();
         assert_eq!(

@@ -646,12 +646,24 @@ async fn run_ref(app: &AppHandle, state: &AppState, params: &Value) -> Result<Va
     let address = parse_address(params)?;
     let action =
         str_field(params, "action").ok_or_else(|| invalid("branches.runRef requires an action"))?;
+    let tracked = log::command_id(&action) == "trackRemote";
     let root = match &address.root {
         Some(root) => root.clone(),
+        None if tracked => {
+            let message = "Select a local branch in one repository";
+            crate::events::emit_error_toast(app, "Tracked Branch", message.into());
+            return Err(invalid(message));
+        }
         None => crate::handlers::require_root(state, None)?,
     };
     let args = ref_action_args(&address, &action, &root, params);
-    let value = log::branch_action(app, state, &args).await?;
+    let result = log::branch_action(app, state, &args).await;
+    if let Err(error) = &result {
+        if tracked {
+            crate::events::emit_error_toast(app, "Tracked Branch", error.message.clone());
+        }
+    }
+    let value = result?;
     let _ = emit_state(app, state).await;
     Ok(value)
 }
