@@ -186,6 +186,7 @@ export function StashTab({ state, onOpenFile }: StashTabProps) {
           emptyText={files ? t('No changes') : <span class="spinner" style={{ display: 'inline-block' }} />}
         />
         <div class="stash-buttons">
+          <Button onClick={() => fire(commands.commitStashChanges())}>{t('Stash Changes…')}</Button>
           <Button
             disabled={!selectedStash}
             tip={t('Apply — apply and keep the stash in the list.')}

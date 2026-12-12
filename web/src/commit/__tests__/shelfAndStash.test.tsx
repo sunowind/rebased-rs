@@ -310,7 +310,7 @@ describe('CommitSidebar repository switches', () => {
     expect(message().value).toBe('draft A');
   });
 
-  it('switches shelf and stash content and hides Stash when the active repo has none', async () => {
+  it('scopes stash content and offers stash creation whether or not the current repo has stashes', async () => {
     const state = commitState({
       repos: [repoInfo(), repoInfo('/other', 'other')],
       shelves: [shelf(), shelf({ root: '/other', id: 'other', name: 'other shelf' })],
@@ -324,12 +324,18 @@ describe('CommitSidebar repository switches', () => {
     rerender(<CommitSidebar activeRoot="/other" />);
     expect(sidebar()).toContain('other shelf');
     expect(sidebar()).not.toContain('login fix');
-    expect(screen.queryByText('Stash')).toBeNull();
-    rerender(<CommitSidebar activeRoot="/repo" />);
     fireEvent.click(screen.getByText('Stash'));
+    expect(screen.getByText('No stashes or shelves added.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Stash Changes…' }));
+    await waitFor(() => expect(rpcTransport.callsOf('commitStashChanges')).toHaveLength(1));
+
+    rerender(<CommitSidebar activeRoot="/repo" />);
     await waitFor(() => expect(sidebar()).toContain('WIP login'));
+    fireEvent.click(screen.getByRole('button', { name: 'Stash Changes…' }));
+    await waitFor(() => expect(rpcTransport.callsOf('commitStashChanges')).toHaveLength(2));
+
     rerender(<CommitSidebar activeRoot="/other" />);
     expect(sidebar()).not.toContain('WIP login');
-    expect(screen.getByLabelText('Commit Message')).toBeTruthy();
+    expect(screen.getByText('No stashes or shelves added.')).toBeTruthy();
   });
 });

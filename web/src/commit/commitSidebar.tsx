@@ -101,8 +101,8 @@ export function CommitSidebar(props: CommitSidebarProps) {
   }, []);
 
   // The Branches tab lives in its own `branches` scope popup; the sidebar only has the three tabs.
-  const hasStashes = (state?.stashes.length ?? 0) > 0;
-  const current: TabId = tab === 'stash' && !hasStashes ? 'commit' : tab;
+  const stashCount = state?.stashes.length ?? 0;
+  const current = tab;
   const commitCount = state ? state.changelists.reduce((n, l) => n + l.changes.length, 0) + state.unversioned.length : 0;
   const shelfCount = state ? state.shelves.filter(s => !s.deleted).length : 0;
 
@@ -119,12 +119,10 @@ export function CommitSidebar(props: CommitSidebarProps) {
             {t('Shelf')}
             {shelfCount > 0 && <span class="tab-badge">{shelfCount}</span>}
           </button>
-          {hasStashes && (
-            <button type="button" aria-pressed={current === 'stash'} class={`tw-tab ${current === 'stash' ? 'selected' : ''}`} onClick={() => show('stash')}>
-              {t('Stash')}
-              <span class="tab-badge">{state!.stashes.length}</span>
-            </button>
-          )}
+          <button type="button" aria-pressed={current === 'stash'} class={`tw-tab ${current === 'stash' ? 'selected' : ''}`} onClick={() => show('stash')}>
+            {t('Stash')}
+            {stashCount > 0 && <span class="tab-badge">{stashCount}</span>}
+          </button>
         </div>
         <ActionButton
           icon="general/moreVertical"
