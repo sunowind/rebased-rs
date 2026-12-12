@@ -46,7 +46,13 @@ index="$(gitf ls-files -s)"
 oracle="$(mktemp -d "$scratch/merge-oracle.XXXXXX")"
 cp "$root/unrelated.txt" "$oracle/unrelated"
 marker='unapplied-merge-draft-sentinel'
-printf '%s-header\nmain-value\nfooter' "$marker" > "$oracle/expected"
+mode=${3:-gutter-and-type}
+case "$mode" in
+  gutter-and-type) chosen=main-value ;;
+  typed-only) chosen=base-value ;;
+  *) fail "Unknown edit mode: $mode (expected gutter-and-type or typed-only)" ;;
+esac
+printf '%s-header\n%s\nfooter' "$marker" "$chosen" > "$oracle/expected"
 assert_index() {
   [[ "$(gitf rev-parse HEAD)" == "$head" && "$(gitf rev-parse MERGE_HEAD)" == "$merge_head" ]] || fail 'HEAD/MERGE_HEAD changed during draft'
   [[ "$(gitf ls-files -s)" == "$index" ]] || fail 'Draft unexpectedly changed index stages'
@@ -94,15 +100,17 @@ editor_text() {
 open_editor
 # Use the browser editing surface, not a direct merge IPC or app-internal state injection.
 wait_js "$(editor_text) === 'header\\nbase-value\\nfooter'" 'Unexpected initial Result text'
-# Apply just the left gutter action, then edit the Result through the WebView.
-js "(()=>{const button=document.querySelector('.mg-left .mg-op[data-action=apply]');if(!button)throw new Error('Missing left gutter Accept');button.click();return true;})()"
-wait_js "$(editor_text) === 'header\\nmain-value\\nfooter'" 'Left gutter did not apply exact fixture side'
+if [[ "$mode" == gutter-and-type ]]; then
+  # Apply just the left gutter action, then edit the Result through the WebView.
+  js "(()=>{const button=document.querySelector('.mg-left .mg-op[data-action=apply]');if(!button)throw new Error('Missing left gutter Accept');button.click();return true;})()"
+  wait_js "$(editor_text) === 'header\\nmain-value\\nfooter'" 'Left gutter did not apply exact fixture side'
+fi
 js "(()=>{const editor=document.querySelector('.mg-result .cm-content');const first=editor.querySelector('.cm-line');editor.focus();const s=getSelection();s.setBaseAndExtent(first.firstChild,0,first.firstChild,0);if(!document.execCommand('insertText',false,'$marker-'))throw new Error('Result editor rejected insertion');return true;})()"
-wait_js "$(editor_text) === '$marker-header\\nmain-value\\nfooter'" 'Result did not receive exact edited text'
+wait_js "$(editor_text) === '$marker-header\\n$chosen\\nfooter'" 'Result did not receive exact edited text'
 click_named '.mg-south button' 'Save and Close|保存并关闭'
 wait_js "!!document.querySelector('.mg-ask')" 'Dirty close must ask confirmation'
 click_named '.mg-ask button' 'Continue Merge|继续合并'
-wait_js "!document.querySelector('.mg-ask') && $(editor_text) === '$marker-header\\nmain-value\\nfooter'" 'Continue Merge did not preserve Result'
+wait_js "!document.querySelector('.mg-ask') && $(editor_text) === '$marker-header\\n$chosen\\nfooter'" 'Continue Merge did not preserve Result'
 assert_index
 # A draft checkpoint is allowed to update the worktree before confirmation. It must not stage.
 click_named '.mg-south button' 'Save and Close|保存并关闭'
@@ -111,9 +119,9 @@ click_named '.mg-ask button' 'Save and Close|保存并关闭'
 wait_closed
 cmp "$root/conflict.txt" "$oracle/expected"
 assert_index
-printf 'PASS: dirty Continue Merge preserves the open draft; Save and Close persists exact bytes and leaves HEAD, MERGE_HEAD, all index stages and unrelated file unchanged.\n'
+printf 'PASS (%s): dirty Continue Merge preserves the open draft; Save and Close persists exact bytes and leaves HEAD, MERGE_HEAD, all index stages and unrelated file unchanged.\n' "$mode"
 open_editor
-wait_js "$(editor_text) === '$marker-header\\nmain-value\\nfooter'" 'Same-session reopen did not load the exact saved Result'
+wait_js "$(editor_text) === '$marker-header\\n$chosen\\nfooter'" 'Same-session reopen did not load the exact saved Result'
 cmp "$root/conflict.txt" "$oracle/expected"
 assert_index
 click_named '.mg-south button' 'Save and Close|保存并关闭'
@@ -134,7 +142,7 @@ wait_js "document.querySelector('.dialog[aria-label=Conflicts]')?.textContent.in
 open_editor
 cmp "$root/conflict.txt" "$oracle/expected"
 assert_index
-wait_js "$(editor_text) === '$marker-header\\nmain-value\\nfooter'" 'Fresh conflict session did not restore the exact saved draft'
+wait_js "$(editor_text) === '$marker-header\\n$chosen\\nfooter'" 'Fresh conflict session did not restore the exact saved draft'
 click_named '.mg-south button' 'Save and Close|保存并关闭'
 wait_js "!!document.querySelector('.mg-ask')" 'Fresh draft close confirmation missing'
 click_named '.mg-ask button' 'Save and Close|保存并关闭'

@@ -97,6 +97,46 @@ describe('actual wasm-bindgen boundary', () => {
       expect(redo(view)).toBe(true); expect(snapshot()).toEqual(afterCross);
     } finally { view.destroy(); }
   });
+  it('marks direct Result edits dirty, but not initialization or programmatic transactions', () => {
+    const m = createMergeModel('base', 'left', 'right', 'none');
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: m.lines.join('\n'),
+        extensions: [history(), modelExtension(m.changes, m, m.sides)],
+      }),
+    });
+    const text = () => view.state.doc.toString();
+    const dirty = () => modelValue(view.state).contentModified;
+    try {
+      expect(text()).toBe('base');
+      expect(dirty()).toBe(false);
+      view.dispatch({ selection: { anchor: 1 }, userEvent: 'select' });
+      expect(dirty()).toBe(false);
+      view.dispatch({ changes: { from: 0, insert: 'sync-' }, annotations: Transaction.addToHistory.of(false) });
+      expect(text()).toBe('sync-base');
+      expect(dirty()).toBe(false);
+
+      view.dispatch({ changes: { from: 5, insert: 'typed-' }, userEvent: 'input.type' });
+      expect(text()).toBe('sync-typed-base');
+      expect(dirty()).toBe(true);
+      expect(undo(view)).toBe(true);
+      expect(text()).toBe('sync-base');
+      expect(dirty()).toBe(false);
+      expect(redo(view)).toBe(true);
+      expect(text()).toBe('sync-typed-base');
+      expect(dirty()).toBe(true);
+      expect(undo(view)).toBe(true);
+      view.dispatch({ changes: { from: 5, to: 6 }, userEvent: 'delete.forward' });
+      expect(text()).toBe('sync-ase');
+      expect(dirty()).toBe(true);
+      expect(undo(view)).toBe(true);
+      expect(dirty()).toBe(false);
+      view.dispatch({ changes: { from: 5, insert: 'pasted-' }, userEvent: 'input.paste' });
+      expect(text()).toBe('sync-pasted-base');
+      expect(dirty()).toBe(true);
+    } finally { view.destroy(); }
+  });
+
   it('reports real controller stats across command undo and redo', () => {
     const settings = { highlight: 'lines' as const, ignore: 'none' as const, syncScroll: false, autoApply: false, collapseUnchanged: false };
     const base = 'a\nb\nc';

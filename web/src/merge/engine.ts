@@ -49,7 +49,10 @@ export function modelExtension(changes: MergeChange[], initial: ModelValue, side
       // The WASM side applies the ascending batch itself, bottom-up, so multi-cursor input keeps
       // the line numbers valid — exactly the reference's `edits.reverse()` loop, owned by Rust.
       const states = applyUserEdits(changes, sides, value.states, edits);
-      return { states, contentModified: value.contentModified };
+      // CodeMirror annotates direct editing (including paste, cut and drag);
+      // non-user synchronization moves ranges without making the Result dirty.
+      const edited = tr.isUserEvent('input') || tr.isUserEvent('delete') || tr.isUserEvent('move');
+      return { states, contentModified: value.contentModified || edited };
     },
   });
   modelFieldRef = field;

@@ -144,6 +144,8 @@ app data before each command. Pass an existing scratch directory under `/tmp`:
 
 ```bash
 bash tests/ui/merge-save-reopen.sh /absolute/path/to/verified-pilot-wrapper /tmp/your-scratch
+# On another fresh isolated profile, skip the gutter action and type only:
+bash tests/ui/merge-save-reopen.sh /absolute/path/to/verified-pilot-wrapper /tmp/your-scratch typed-only
 ```
 
 This is separate from the numbered fixture-reset runner. It creates a disposable Git
