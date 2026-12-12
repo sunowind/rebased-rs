@@ -174,6 +174,66 @@ describe('CommandPalette keyboard model', () => {
 });
 
 describe('CommandPalette execution', () => {
+  it('A143: clicking a filtered, non-active result runs just that command once', async () => {
+    const { items, onClose, onExecuted, onError } = setup();
+    expect(document.activeElement).toBe(input());
+    fireEvent.input(input(), { target: { value: '>zzz' } });
+    fireEvent.keyDown(document.activeElement!, { key: 'Enter' });
+    expect(screen.queryByRole('option')).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.input(input(), { target: { value: '>' } });
+    const row = screen.getByRole('option', { name: /Push/ });
+    expect(row.getAttribute('aria-selected')).toBe('false');
+    fireEvent.mouseDown(row);
+    fireEvent.click(row);
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(items.map(command => vi.mocked(command.run).mock.calls.length)).toEqual([0, 1, 0, 0, 0]);
+    expect(onExecuted.mock.calls).toEqual([['git.push']]);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it.each(['>', '>zzz'])('A144: only the backdrop dismisses %s, without dispatching', query => {
+    const opener = document.createElement('button');
+    document.body.appendChild(opener);
+    try {
+      opener.focus();
+      const { items, onClose, onExecuted, unmount } = setup();
+      fireEvent.input(input(), { target: { value: query } });
+      expect(screen.queryAllByRole('option')).toHaveLength(query === '>' ? 2 : 0);
+      fireEvent.mouseDown(screen.getByRole('dialog'));
+      expect(onClose).not.toHaveBeenCalled();
+      fireEvent.mouseDown(document.querySelector('.palette-backdrop')!);
+      expect(onClose).toHaveBeenCalledTimes(1);
+      unmount();
+      expect(document.activeElement).toBe(opener);
+      expect(onExecuted).not.toHaveBeenCalled();
+      items.forEach(command => expect(command.run).not.toHaveBeenCalled());
+    } finally {
+      opener.remove();
+    }
+  });
+
+  it.each(['resolve', 'reject'])('A144: a dismissed command cannot close a reopened palette on %s', async outcome => {
+    let finish!: () => void;
+    const failure = new Error('fetch failed');
+    const run = vi.fn(() => new Promise<void>((resolve, reject) => {
+      finish = () => outcome === 'resolve' ? resolve() : reject(failure);
+    }));
+    const { onClose, onError, onExecuted, unmount } = setup({ items: [item('pending', { run })] });
+    fireEvent.click(screen.getByRole('option'));
+    fireEvent.mouseDown(document.querySelector('.palette-backdrop')!);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    unmount();
+    setup({ onClose });
+    finish();
+    await vi.waitFor(() => expect(outcome === 'resolve' ? onExecuted : onError).toHaveBeenCalledTimes(1));
+    expect(onExecuted.mock.calls).toEqual(outcome === 'resolve' ? [['pending']] : []);
+    expect(onError.mock.calls).toEqual(outcome === 'reject' ? [[failure]] : []);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(input());
+  });
+
   it('never runs an async item twice while it is pending, and closes once it settles', async () => {
     let settle: () => void = () => undefined;
     const run = vi.fn(() => new Promise<void>(resolve => (settle = resolve)));

@@ -128,16 +128,113 @@ describe('QuickOpenModal', () => {
 
   it('shows the transport error instead of the list', async () => {
     rpcTransport.reply('repoListFiles', () => Promise.reject(new Error('repository is not open')));
-    renderModal();
+    const { onOpenFile, onClose } = renderModal();
     await waitFor(() => expect(screen.getByText('repository is not open')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: /By Directory/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'All Files' }));
+    fireEvent.keyDown(document.activeElement!, { key: 'Enter' });
+    expect(screen.getByRole('status').textContent).toBe('repository is not open');
+    expect(onOpenFile).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
     expect(screen.queryAllByRole('option')).toHaveLength(0);
     expect(screen.queryByText('Loading…')).toBeNull();
   });
 
-  it('ignores keys during an IME composition', async () => {
-    const { onClose } = renderModal();
+  it('A174: IME confirmation never opens a file or closes until a normal Enter', async () => {
+    const { onOpenFile, onClose } = renderModal();
     await waitFor(() => expect(options()).toHaveLength(FILES.length));
-    fireEvent.keyDown(input(), { key: 'Escape', isComposing: true });
+    expect(document.activeElement).toBe(input());
+    fireEvent.compositionStart(input());
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape', isComposing: true });
+    fireEvent.keyDown(document.activeElement!, { key: 'Enter', isComposing: true });
+    fireEvent.compositionEnd(input());
+    fireEvent.keyDown(document.activeElement!, { key: 'Enter', keyCode: 229 });
+    expect(onOpenFile).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.keyDown(document.activeElement!, { key: 'Enter' });
+    expect(onOpenFile.mock.calls).toEqual([['/repo', 'README.md']]);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['MacIntel', 'Win32'])('A165/A166: Ctrl+N and Ctrl+P navigate only on macOS (%s)', async platform => {
+    const spy = vi.spyOn(navigator, 'platform', 'get').mockReturnValue(platform);
+    try {
+      const { onOpenFile, onClose } = renderModal();
+      await waitFor(() => expect(options()).toHaveLength(FILES.length));
+      expect(document.activeElement).toBe(input());
+      const mac = platform === 'MacIntel';
+      for (const [key, file] of [['n', 'DiffViewer.tsx'], ['p', 'README.md'], ['p', 'QuickOpenModal.tsx']]) {
+        expect(fireEvent.keyDown(document.activeElement!, { key, ctrlKey: true })).toBe(!mac);
+        expect(activePath()).toContain(mac ? file : 'README.md');
+      }
+      fireEvent.input(input(), { target: { value: 'zzzz' } });
+      for (const key of ['n', 'p', 'Enter']) fireEvent.keyDown(document.activeElement!, { key, ctrlKey: key !== 'Enter' });
+      expect(screen.queryByRole('option')).toBeNull();
+      expect(onOpenFile).not.toHaveBeenCalled();
+      expect(onClose).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  const browseShell = async () => {
+    const callbacks = renderModal();
+    await waitFor(() => expect(options()).toHaveLength(FILES.length));
+    fireEvent.click(screen.getByRole('button', { name: /By Directory/i }));
+    for (const dir of ['web', 'src', 'shell']) fireEvent.click(screen.getByText(dir));
+    expect(activePath()).toContain('QuickOpenModal.tsx');
+    return callbacks;
+  };
+
+  it('A154: All Files clears a directory filter and searches beyond the nested folder', async () => {
+    const { onOpenFile, onClose } = await browseShell();
+    fireEvent.input(input(), { target: { value: 'README' } });
+    expect(screen.getByRole('status').textContent).toBe('No matching items');
+    fireEvent.keyDown(document.activeElement!, { key: 'Enter' });
+    expect(onOpenFile).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    const all = screen.getByRole('button', { name: 'All Files' });
+    all.focus();
+    fireEvent.click(all);
+    expect(all.getAttribute('aria-pressed')).toBe('true');
+    expect(document.activeElement).toBe(input());
+    expect(input().value).toBe('');
+    expect(options()).toHaveLength(FILES.length);
+    fireEvent.input(input(), { target: { value: 'web/src/diff' } });
+    expect(activePath()).toContain('DiffViewer.tsx');
+    fireEvent.keyDown(document.activeElement!, { key: 'Enter' });
+    expect(onOpenFile.mock.calls).toEqual([['/repo', 'web/src/diff/DiffViewer.tsx']]);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(rpcTransport.callsOf('repoListFiles')).toHaveLength(1);
+  });
+
+  it('A160: a non-root ancestor resets the filter and shows only its direct children', async () => {
+    const { onOpenFile, onClose } = await browseShell();
+    fireEvent.input(input(), { target: { value: 'qqq' } });
+    const parent = screen.getByRole('button', { name: 'src' });
+    expect(parent.title).toBe('web/src');
+    parent.focus();
+    fireEvent.click(parent);
+    expect(document.activeElement).toBe(input());
+    expect(input().value).toBe('');
+    expect(options().map(o => o.textContent)).toEqual(['diff1', 'lib1', 'shell1']);
+    expect(activePath()).toContain('diff');
+    expect(screen.queryByRole('button', { name: 'shell' })).toBeNull();
+    expect(onOpenFile).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('A168: ArrowLeft leaves a directory only for an empty filter and reselects it', async () => {
+    const { onOpenFile, onClose } = await browseShell();
+    fireEvent.input(input(), { target: { value: 'Quick' } });
+    expect(fireEvent.keyDown(document.activeElement!, { key: 'ArrowLeft' })).toBe(true);
+    expect(activePath()).toContain('QuickOpenModal.tsx');
+    fireEvent.input(input(), { target: { value: '' } });
+    expect(fireEvent.keyDown(document.activeElement!, { key: 'ArrowLeft' })).toBe(false);
+    expect(options()).toHaveLength(3);
+    expect(activePath()).toContain('shell');
+    expect(input().getAttribute('aria-activedescendant')).toBe(options()[2].id);
+    expect(onOpenFile).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
   });
 
