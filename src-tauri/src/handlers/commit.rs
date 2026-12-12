@@ -6458,6 +6458,8 @@ mod typed_wire_tests {
 #[cfg(test)]
 mod changelist_dialog_tests;
 #[cfg(test)]
+mod delete_confirmation_tests;
+#[cfg(test)]
 mod rollback_tests;
 #[cfg(test)]
 mod selection_tests;
