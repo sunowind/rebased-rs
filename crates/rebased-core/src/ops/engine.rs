@@ -564,6 +564,9 @@ impl SaverMethod {
 /// setting. `save` returns `false` when there was nothing to save.
 pub trait ChangesSaver: Send {
     fn method(&self) -> SaverMethod;
+    fn recovery_label(&self) -> String {
+        self.method().name().to_string()
+    }
     fn save<'a>(
         &'a mut self,
         exec: &'a GitExecutor,
@@ -640,6 +643,10 @@ async fn unique_checkpoint(
 impl ChangesSaver for StashSaver {
     fn method(&self) -> SaverMethod {
         SaverMethod::Stash
+    }
+
+    fn recovery_label(&self) -> String {
+        format!("stash {}", self.hash.as_deref().unwrap_or("(unknown)"))
     }
 
     fn save<'a>(
@@ -810,47 +817,100 @@ pub(super) async fn finish_saved_operation(
     if !saved {
         return result;
     }
-    let original = |result: &Result<OperationOutcome, CoreError>| match result {
-        Ok(OperationOutcome::Success { .. }) => "Git operation completed.".to_string(),
-        Ok(other) => other.output().to_string(),
-        Err(err) => err.to_string(),
-    };
-    if detect_operation(exec, root).await != OngoingOperation::None {
-        let method = saver.method().name();
-        match &mut result {
-            Ok(OperationOutcome::Conflicts {
-                saved_changes_kept, ..
-            }) => {
-                *saved_changes_kept = true;
-            }
-            Ok(OperationOutcome::Stopped { output }) => {
-                output.push_str(&format!(
-                    "\nLocal changes left in {method} until the operation finishes."
-                ));
-            }
-            _ => {
-                return Err(CoreError::Other(format!(
-                    "{}\nOperation still in progress; local changes left in {method}. \
-                     Inspect the repository before continuing.",
-                    original(&result)
-                )))
-            }
-        }
-        return result;
+    match restore_after_operation(exec, root, saver, &mut result).await? {
+        Some(restored) if !restored.is_success() => Ok(restored),
+        _ => result,
     }
-    let restored = saver.restore(exec, root).await;
+}
+
+/// Refuse restoration if Git state cannot be proven safe. A failed hook
+/// may leave MERGE_HEAD even though Git reported an ordinary Error, and
+/// an interrupted sequence can have no conflicted files at all.
+async fn check_restore_state(exec: &GitExecutor, root: &Path) -> Result<(), CoreError> {
+    let quiet = || ExecOptions {
+        quiet: true,
+        ..Default::default()
+    };
+    let dir = exec
+        .run_with(Some(root), &["rev-parse", "--absolute-git-dir"], quiet())
+        .await?;
+    let git_dir = PathBuf::from(dir.stdout_utf8().trim_end());
+    if !git_dir.is_absolute() || !git_dir.is_dir() {
+        return Err(CoreError::Other("Cannot verify Git directory".into()));
+    }
+    for marker in [
+        "MERGE_HEAD",
+        "rebase-merge",
+        "rebase-apply",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "sequencer",
+        "BISECT_LOG",
+    ] {
+        if git_dir.join(marker).try_exists()? {
+            return Err(CoreError::Other(format!(
+                "Operation still in progress ({marker})"
+            )));
+        }
+    }
+    if !exec
+        .run_with(Some(root), &["ls-files", "-u", "-z"], quiet())
+        .await?
+        .stdout
+        .is_empty()
+    {
+        return Err(CoreError::Other("Unmerged entries in index".into()));
+    }
+    Ok(())
+}
+
+/// Return restoration separately for Update. Preserve the original failure
+/// as well as any recovery error, including when the Git command threw.
+pub(super) async fn restore_after_operation(
+    exec: &GitExecutor,
+    root: &Path,
+    saver: &mut dyn ChangesSaver,
+    result: &mut Result<OperationOutcome, CoreError>,
+) -> Result<Option<OperationOutcome>, CoreError> {
+    let checkpoint = saver.recovery_label();
+    match result {
+        Ok(OperationOutcome::Conflicts {
+            saved_changes_kept, ..
+        }) => {
+            *saved_changes_kept = true;
+            return Ok(None);
+        }
+        Ok(OperationOutcome::Stopped { output }) => {
+            output.push_str(&format!(
+                "\nLocal changes left in {checkpoint} until the operation finishes."
+            ));
+            return Ok(None);
+        }
+        _ => {}
+    }
     let recovery_error = |why: &str| {
+        let original = match &*result {
+            Ok(OperationOutcome::Success { .. }) => "Git operation completed.".to_string(),
+            Ok(other) => other.output().to_string(),
+            Err(err) => err.to_string(),
+        };
         CoreError::Other(format!(
-            "{}\nLocal changes were not fully restored ({}). {why}",
-            original(&result),
-            saver.method().name()
+            "{original}\nLocal changes were not fully restored ({checkpoint}). {why}"
         ))
     };
-    match restored {
-        Err(e) => Err(recovery_error(&e.to_string())),
-        Ok(OperationOutcome::Success { output }) => {
+    check_restore_state(exec, root).await.map_err(|err| {
+        recovery_error(&format!(
+            "{err}. No restore attempted; inspect the repository before continuing."
+        ))
+    })?;
+    let restored = saver
+        .restore(exec, root)
+        .await
+        .map_err(|e| recovery_error(&e.to_string()))?;
+    match &restored {
+        OperationOutcome::Success { output } => {
             if !output.is_empty() {
-                match &mut result {
+                match result {
                     Ok(OperationOutcome::Success { output: prior })
                     | Ok(OperationOutcome::LocalChanges { output: prior, .. }) => {
                         prior.push_str(&format!("\n{output}"))
@@ -866,11 +926,13 @@ pub(super) async fn finish_saved_operation(
                     _ => {}
                 }
             }
-            result
         }
-        Ok(other) if matches!(result, Ok(OperationOutcome::Success { .. })) => Ok(other),
-        Ok(other) => Err(recovery_error(other.output())),
+        other if !matches!(result, Ok(OperationOutcome::Success { .. })) => {
+            return Err(recovery_error(other.output()));
+        }
+        _ => {}
     }
+    Ok(Some(restored))
 }
 
 // ------------------------------------------------------------------ conflict contexts

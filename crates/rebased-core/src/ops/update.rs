@@ -101,6 +101,13 @@ impl ChangesSaver for ShelveSaver {
         }
     }
 
+    fn recovery_label(&self) -> String {
+        self.fallback
+            .as_ref()
+            .map(ChangesSaver::recovery_label)
+            .unwrap_or_else(|| self.method().name().to_string())
+    }
+
     fn save<'a>(
         &'a mut self,
         exec: &'a GitExecutor,
@@ -382,7 +389,17 @@ pub async fn update_repository(
         }
     };
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let op_outcome = engine::run_conflict_aware(exec, root, &arg_refs, &opts).await?;
+    let mut operation = engine::run_conflict_aware(exec, root, &arg_refs, &opts).await;
+    let (restore, saved_changes_kept) = if saved {
+        let saver = saver.expect("saved implies saver");
+        let restore = engine::restore_after_operation(exec, root, saver, &mut operation).await?;
+        let kept = saver.method() == SaverMethod::Stash
+            || !restore.as_ref().is_some_and(OperationOutcome::is_success);
+        (restore, kept)
+    } else {
+        (None, false)
+    };
+    let op_outcome = operation?;
     let after = engine::rev_parse(exec, root, "HEAD")
         .await
         .or_else(|| before.clone());
@@ -403,24 +420,6 @@ pub async fn update_repository(
                     .split('\0')
                     .filter(|s| !s.is_empty())
                     .count() as u32;
-            }
-        }
-    }
-    let mut restore = None;
-    let mut saved_changes_kept = false;
-    if saved {
-        if let Some(saver) = saver.as_deref_mut() {
-            match &op_outcome {
-                OperationOutcome::Conflicts { .. } | OperationOutcome::Stopped { .. } => {
-                    // IntelliJ keeps the changes saved until the operation
-                    // is finished.
-                    saved_changes_kept = true;
-                }
-                _ => {
-                    let r = saver.restore(exec, root).await?;
-                    saved_changes_kept = saver.method() == SaverMethod::Stash || !r.is_success();
-                    restore = Some(r);
-                }
             }
         }
     }
@@ -1267,6 +1266,76 @@ mod tests {
         assert!(!up.saved_changes_kept);
         assert!(up.force_pushed.is_none());
         assert_eq!(subjects(&exec, a.path()).await, vec!["base"]);
+    }
+
+    #[tokio::test]
+    async fn thrown_update_and_failed_restore_keep_both_errors_and_checkpoint_identity() {
+        let (dir, exec) = make_repo("update-thrown", &["base"]).await;
+        let root = dir.path();
+        std::fs::write(root.join("base.txt"), b"recover me\n").unwrap();
+        let mut saver = StashSaver::new(false);
+        assert!(saver.save(&exec, root, "update").await.unwrap());
+        let checkpoint = sh(&exec, root, &["rev-parse", "refs/stash"]).await;
+        let mut op = Err(CoreError::Other("interrupted update".into()));
+        // Simulate loss of the Git executable before checking operation state.
+        let unavailable = test_executor();
+        unavailable.set_git_path(Some(root.join("missing-git").to_str().unwrap()));
+        let err = engine::restore_after_operation(&unavailable, root, &mut saver, &mut op)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("interrupted update")
+                && err.contains("No restore attempted")
+                && err.contains(&checkpoint),
+            "{err}"
+        );
+        assert_eq!(
+            sh(&exec, root, &["rev-parse", "refs/stash"]).await,
+            checkpoint
+        );
+        assert_eq!(std::fs::read(root.join("base.txt")).unwrap(), b"base\n");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn update_hook_error_keeps_the_checkpoint_while_merge_is_pending() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_bare, a, b, exec) = remote_setup("hook-pending").await;
+        let root = a.path();
+        commit_file(&exec, b.path(), "remote", "remote").await;
+        sh(&exec, b.path(), &["push", "-q"]).await;
+        commit_file(&exec, root, "local", "local").await;
+        std::fs::write(root.join("base.txt"), b"saved edit\n").unwrap();
+        let head = sh(&exec, root, &["rev-parse", "HEAD"]).await;
+        let hook = root.join(".git/hooks/pre-merge-commit");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, "#!/bin/sh\necho reject-merge >&2\nexit 1\n").unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        sh(&exec, root, &["config", "core.hooksPath", ".git/hooks"]).await;
+
+        let mut saver = StashSaver::new(false);
+        let result = update_repository(&exec, root, UpdateMethod::Merge, Some(&mut saver)).await;
+        assert_eq!(
+            engine::detect_operation(&exec, root).await,
+            OngoingOperation::Merge
+        );
+        assert_eq!(sh(&exec, root, &["rev-parse", "HEAD"]).await, head);
+        assert_eq!(std::fs::read(root.join("base.txt")).unwrap(), b"base\n");
+        assert_eq!(sh(&exec, root, &["show", ":base.txt"]).await, "base");
+        assert_eq!(sh(&exec, root, &["show", ":remote.txt"]).await, "remote");
+        let checkpoint = sh(&exec, root, &["rev-parse", "refs/stash"]).await;
+        assert_eq!(
+            sh(&exec, root, &["show", "refs/stash:base.txt"]).await,
+            "saved edit"
+        );
+        let message = result.unwrap_err().to_string();
+        assert!(
+            message.contains("reject-merge")
+                && message.contains(&checkpoint)
+                && message.contains("in progress"),
+            "{message}"
+        );
     }
 
     #[tokio::test]
