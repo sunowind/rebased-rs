@@ -108,6 +108,9 @@ export function ShelfTab({ state, activeRoot }: ShelfTabProps) {
     for (const [id, paths] of files) if (!shelves.includes(id)) fire(commands.commitDeleteShelfFiles({ id, paths }));
   };
 
+  const renameTarget = (sel: TreeNode<NodeData>[]) =>
+    sel.length === 1 && sel[0].data?.kind === 'shelf' ? sel[0].data.id : undefined;
+
   const contextMenu = (e: MouseEvent, sel: TreeNode<NodeData>[]) => {
     const { shelves, files } = selected(sel);
     const ids = [...new Set([...shelves, ...files.keys()])];
@@ -115,6 +118,7 @@ export function ShelfTab({ state, activeRoot }: ShelfTabProps) {
     const isDeleted = ids.some(id => state.shelves.find(s => s.id === id)?.deleted);
     const paths = one && !shelves.length ? files.get(one) : undefined;
     const f = firstFile(sel);
+    const renameId = renameTarget(sel);
     const entries: MenuEntry[] = [
       { label: t('Unshelve…'), icon: 'vcs/unshelve', shortcut: 'Ctrl+Shift+U', disabled: !one, action: () => fire(commands.commitUnshelve({ id: one!, paths })) },
       { label: t('Unshelve Silently'), icon: 'vcs/unshelve', shortcut: 'Ctrl+Alt+U', disabled: !ids.length, action: () => unshelveSilently(sel) },
@@ -125,7 +129,7 @@ export function ShelfTab({ state, activeRoot }: ShelfTabProps) {
       { label: t('Copy as Patch to Clipboard'), disabled: !one, action: () => fire(commands.commitShelfCopyPatch({ id: one!, paths })) },
       { label: t('Import Patches…'), action: () => fire(commands.commitImportPatches({ root: activeRoot })) },
       { separator: true },
-      { label: t('Rename…'), shortcut: 'F2', disabled: !one || !!paths, action: () => fire(commands.commitRenameShelf({ id: one! })) },
+      { label: t('Rename…'), shortcut: 'F2', disabled: !renameId, action: () => renameId && fire(commands.commitRenameShelf({ id: renameId })) },
       { label: t('Delete'), shortcut: 'Delete', disabled: !ids.length, action: () => del(sel) },
       { separator: true },
       { label: t('Clean Already Unshelved…'), disabled: !state.shelves.some(s => s.deleted), action: () => fire(commands.commitCleanShelves({ root: activeRoot })) },
@@ -148,8 +152,8 @@ export function ShelfTab({ state, activeRoot }: ShelfTabProps) {
       return true;
     }
     if (e.key === 'F2') {
-      const { shelves } = selected(sel);
-      if (shelves.length === 1) fire(commands.commitRenameShelf({ id: shelves[0] }));
+      const id = renameTarget(sel);
+      if (id) fire(commands.commitRenameShelf({ id }));
       return true;
     }
     return false;

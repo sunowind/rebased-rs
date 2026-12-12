@@ -1020,29 +1020,71 @@ async fn rename_shelf(
     params: &Value,
 ) -> Result<Value, RpcError> {
     let id = require_id(params, "commit.renameShelf")?;
-    // Either the new name is supplied, or the text dialog collects it.
-    let name = match str_field(params, "name") {
-        Some(name) => Some(name),
-        None => {
-            let view = state.commit.lock().await.build_state().await?;
-            let current = view
-                .shelves
-                .iter()
-                .find(|s| s.id == id)
-                .map(|s| s.name.clone())
-                .ok_or_else(|| not_found(format!("shelf not found: {id}")))?;
-            dialog::input_message(app, state, "Rename Shelved Changelist", &current, "Rename")
-                .await?
-        }
-    };
-    let Some(name) = name else {
-        return Ok(Value::Null);
-    };
-    let name = name.trim();
-    if name.is_empty() {
-        return Err(invalid("the shelf name cannot be empty"));
+    if let Some(name) = params.get("name").filter(|name| !name.is_null()) {
+        return submit_shelf_rename(state, &id, None, name).await;
     }
-    state.commit.lock().await.rename_shelf(&id, name)?;
+    let current = state
+        .commit
+        .lock()
+        .await
+        .shelf()
+        .list()
+        .into_iter()
+        .find(|shelf| shelf.id == id)
+        .ok_or_else(|| not_found("The selected shelf no longer exists"))?;
+    let props =
+        json!({"label": "Rename Shelved Changelist", "message": current.name, "okText": "Rename"});
+    let app_handle = app.clone();
+    let methods = dialog::submit_operation(move |payload: Value| {
+        let app = app_handle.clone();
+        let current = current.clone();
+        async move {
+            submit_shelf_rename(
+                &app.state::<AppState>(),
+                &current.id,
+                Some(&current),
+                &payload["message"],
+            )
+            .await
+        }
+    });
+    show_dialog(
+        app,
+        &state.dialogs,
+        "log.newCommitMessage",
+        props,
+        Some(methods),
+    )
+    .await?;
+    Ok(Value::Null)
+}
+
+async fn submit_shelf_rename(
+    state: &AppState,
+    id: &str,
+    expected: Option<&ShelfInfo>,
+    value: &Value,
+) -> Result<Value, RpcError> {
+    let name = value
+        .as_str()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| invalid("The shelf name cannot be empty"))?;
+    let mut commit = state.commit.lock().await;
+    let current = commit
+        .shelf()
+        .list()
+        .into_iter()
+        .find(|shelf| shelf.id == id)
+        .ok_or_else(|| not_found("The selected shelf no longer exists"))?;
+    if expected.is_some_and(|expected| &current != expected) {
+        return Err(invalid(
+            "The shelf changed while the rename dialog was open. Reopen it and try again.",
+        ));
+    }
+    if name != current.name {
+        commit.rename_shelf(id, name)?;
+    }
     Ok(Value::Null)
 }
 
@@ -3679,6 +3721,162 @@ mod tests {
             std::fs::read(other.join("a.txt")).unwrap(),
             b"different-repository-shelf\n"
         );
+    }
+
+    mod shelf_rename_dialog {
+        use super::*;
+        use crate::handlers::test_support::{git, write, Cleanup};
+        use rebased_core::commit::shelf::Shelf;
+        use std::fs;
+
+        #[tokio::test]
+        async fn exact_shelf_rename_keeps_blank_stale_and_cancel_out_of_storage() {
+            let mut cleanup = Cleanup::new();
+            let mut same_name_repo = |tag| {
+                let source = cleanup.repo(tag);
+                let root = cleanup.dir(tag).join("project");
+                fs::rename(source, &root).unwrap();
+                root.canonicalize().unwrap()
+            };
+            let a = same_name_repo("rename-shelf-a");
+            let b = same_name_repo("rename-shelf-b");
+            assert_ne!(a, b);
+            assert_eq!(a.file_name(), b.file_name());
+            let state = Arc::new(test_state());
+            for (repo, bytes) in [
+                (&a, "A private patch fixture\n"),
+                (&b, "B independent patch fixture\n"),
+            ] {
+                write(repo, "a.txt", bytes);
+                crate::handlers::app::open_repo(&state, repo.to_str().unwrap())
+                    .await
+                    .unwrap();
+            }
+            let mut shelves = Vec::new();
+            for repo in [&a, &b] {
+                let status = state.repos.get(repo.to_str().unwrap()).unwrap().status();
+                let shelf = state
+                    .commit
+                    .lock()
+                    .await
+                    .shelve_changes(&status.changes, "same name", false)
+                    .await
+                    .unwrap()
+                    .remove(0);
+                shelves.push(shelf);
+            }
+            let target = &shelves[0];
+            let other = &shelves[1];
+            assert_ne!(target.id, other.id);
+            let read = || Shelf::new(state.data_dir.clone()).unwrap();
+            let list = |shelf: &Shelf, id: &str| {
+                shelf.list().into_iter().find(|row| row.id == id).unwrap()
+            };
+            let stored_before = read();
+            let patch_a = fs::read(state.data_dir.join(format!("{}.patch", target.id))).unwrap();
+            let patch_b = fs::read(state.data_dir.join(format!("{}.patch", other.id))).unwrap();
+            let git_before = [&a, &b].map(|repo| {
+                (
+                    git(repo, &["rev-parse", "HEAD"]),
+                    git(repo, &["ls-files", "-s"]),
+                    fs::read(repo.join("a.txt")).unwrap(),
+                )
+            });
+            let open = |shelf: &ShelfInfo| {
+                let expected = shelf.clone();
+                let state2 = Arc::clone(&state);
+                let methods = dialog::submit_operation(move |payload: Value| {
+                    let state = Arc::clone(&state2);
+                    let expected = expected.clone();
+                    async move {
+                        submit_shelf_rename(
+                            &state,
+                            &expected.id,
+                            Some(&expected),
+                            &payload["message"],
+                        )
+                        .await
+                    }
+                });
+                state.dialogs.open("log.newCommitMessage", Some(methods))
+            };
+            let (cancel, cancelled) = open(target);
+            assert_eq!(
+                dialog::call_core(&state, &cancel, "cancel", Value::Null)
+                    .await
+                    .unwrap(),
+                dialog::DialogCall::Resolved
+            );
+            assert_eq!(cancelled.await.unwrap(), None);
+            assert!(dialog::call_core(
+                &state,
+                &cancel,
+                "submit",
+                json!({"message": "unsubmitted draft"})
+            )
+            .await
+            .is_err());
+            assert_eq!(read().list(), stored_before.list());
+
+            let (id, result) = open(target);
+            crate::handlers::app::set_active_repo(&state, b.to_str().unwrap()).unwrap();
+            for blank in [json!("   "), Value::Null] {
+                let err = dialog::call_core(&state, &id, "submit", json!({"message":blank}))
+                    .await
+                    .unwrap_err();
+                assert!(err.message.contains("cannot be empty"));
+                assert!(state.dialogs.is_pending(&id));
+                assert_eq!(read().list(), stored_before.list());
+            }
+            assert_eq!(
+                dialog::call_core(
+                    &state,
+                    &id,
+                    "submit",
+                    json!({"message":"  target new name  "})
+                )
+                .await
+                .unwrap(),
+                dialog::DialogCall::Resolved
+            );
+            assert_eq!(result.await.unwrap(), Some(Value::Null));
+            let after = read();
+            assert_eq!(list(&after, &target.id).name, "target new name");
+            assert_eq!(list(&after, &other.id), *other);
+            let (stale, _stale_receiver) = open(target);
+            let err = dialog::call_core(
+                &state,
+                &stale,
+                "submit",
+                json!({"message":"stale overwrite"}),
+            )
+            .await
+            .unwrap_err();
+            assert!(err.message.contains("changed while"));
+            assert!(state.dialogs.is_pending(&stale));
+            assert!(
+                submit_shelf_rename(&state, "shelf-does-not-exist", None, &json!("unrelated"))
+                    .await
+                    .is_err()
+            );
+            assert_eq!(read().list(), after.list());
+            assert_eq!(
+                fs::read(state.data_dir.join(format!("{}.patch", target.id))).unwrap(),
+                patch_a
+            );
+            assert_eq!(
+                fs::read(state.data_dir.join(format!("{}.patch", other.id))).unwrap(),
+                patch_b
+            );
+            assert_eq!(
+                [&a, &b].map(|repo| (
+                    git(repo, &["rev-parse", "HEAD"]),
+                    git(repo, &["ls-files", "-s"]),
+                    fs::read(repo.join("a.txt")).unwrap()
+                )),
+                git_before
+            );
+        }
     }
 
     mod shelve_dialog_selection {
