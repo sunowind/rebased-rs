@@ -407,11 +407,12 @@ export function App() {
     let unlisten: (() => void) | undefined;
     const window = getCurrentWindow();
     void window.onCloseRequested(event => {
-      if (closingConfirmedRef.current) return;
       event.preventDefault();
+      if (closingConfirmedRef.current) return;
       protectFileTabs(() => true, () => {
         closingConfirmedRef.current = true;
-        void window.close().catch(error => {
+        // Finish the intercepted request once, just as Tauri does after an unprevented close.
+        void window.destroy().catch(error => {
           closingConfirmedRef.current = false;
           reportErrorRef.current(error);
         });
