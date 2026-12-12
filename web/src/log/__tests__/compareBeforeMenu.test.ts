@@ -32,6 +32,7 @@ it('compares the selected file with its own parent even if the Log selection ref
   const sendAction = vi.fn();
   const store = {
     details: initialDetails, selection: new Set([older]),
+    fileHistoryAction: () => undefined,
     selectedRows: () => selection,
     contextInfo: () => new Promise<ContextInfo>(resolve => { finish = resolve; }),
     sendAction,
@@ -57,6 +58,7 @@ it('does not send a misleading one-path comparison for a renamed historical file
   const store = {
     details: { ...initialDetails, changes: [rename] },
     selection: new Set([older]),
+    fileHistoryAction: () => undefined,
     selectedRows: () => [{ h: older, p: [parent] }],
     contextInfo: async () => info,
     sendAction,
