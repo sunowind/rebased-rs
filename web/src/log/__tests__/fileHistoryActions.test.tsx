@@ -437,7 +437,8 @@ it('C04.17 refuses a selection that skips an intervening revision', async () => 
   fireEvent.mouseDown(tip);
   fireEvent.mouseDown(separated, { metaKey: true });
   fireEvent.contextMenu(separated);
-  const squash = await item('Squash Commits…');
+  const squash = await screen.findByRole('menuitem', { name: /Squash Commits…/ });
+  expect(within(squash).getByText('Select consecutive commits to squash')).toBeTruthy();
   expect(squash.getAttribute('aria-disabled')).toBe('true');
   fireEvent.click(squash);
   expect(rpcTransport.callsOf('logAction')).toHaveLength(0);
