@@ -272,6 +272,9 @@ pub struct ConflictSession {
     /// Stash / Shelf restore context says so.
     pub(crate) reverse: bool,
     pub(crate) description: SessionDescription,
+    // Pinned at session creation; losing live stages must not make later
+    // writes fall back to the unprotected non-merge path.
+    managed_merge: bool,
     state: Mutex<SessionState>,
 }
 
@@ -504,8 +507,13 @@ impl ConflictsService {
         if conflicts.is_empty() {
             return Err(CoreError::Invalid("no conflicts to resolve".into()));
         }
+        let operation = repo.detect_operation();
         let reverse = context.as_ref().map(|c| c.reverse).unwrap_or(false)
-            || repo.detect_operation() == OngoingOperation::Rebase;
+            || operation == OngoingOperation::Rebase;
+        let managed_merge = self.store.is_some()
+            && context.is_none()
+            && !reverse
+            && operation == OngoingOperation::Merge;
         let info = repo.info();
         let git_dir = repo.git_dir().to_path_buf();
         let refs = repo.refs();
@@ -524,6 +532,7 @@ impl ConflictsService {
             context,
             reverse,
             description,
+            managed_merge,
             state: Mutex::new(SessionState {
                 files,
                 resolve_pressed_once: false,
@@ -692,11 +701,7 @@ impl ConflictsService {
         sess: &ConflictSession,
         path: &str,
     ) -> Result<Option<DraftIdentity>, CoreError> {
-        if self.store.is_none()
-            || sess.context.is_some()
-            || sess.reverse
-            || sess.repo.detect_operation() != OngoingOperation::Merge
-        {
+        if !sess.managed_merge || sess.repo.detect_operation() != OngoingOperation::Merge {
             return Ok(None);
         }
         let head = self
@@ -823,6 +828,11 @@ impl ConflictsService {
             return Ok(());
         };
         let Some(identity) = self.draft_identity(sess, path).await? else {
+            if sess.managed_merge {
+                return Err(CoreError::Invalid(format!(
+                    "Git no longer reports this merge conflict for {path}; the working tree was left unchanged. Refresh the Conflicts dialog."
+                )));
+            }
             return Ok(());
         };
         let bytes = draft_worktree(&sess.root, path)?;
@@ -1120,9 +1130,7 @@ impl ConflictsService {
             };
             Some((expected, bytes_on_disk, open_identity, next))
         } else {
-            if planned_start.is_some()
-                || (should_write && self.draft_identity(&sess, path).await?.is_some())
-            {
+            if planned_start.is_some() || (should_write && sess.managed_merge) {
                 return Err(Self::preserve_worktree_error(
                     path,
                     "No verified Merge Window baseline is available",
@@ -1288,7 +1296,7 @@ impl ConflictsService {
             let Some(mut planned_file) = candidate() else {
                 continue;
             };
-            if self.draft_identity(&sess, &path).await?.is_some() {
+            if sess.managed_merge {
                 // Preflight every would-be write before changing any file.
                 // If recovery loaded a newer model, plan from that snapshot.
                 self.resume_draft(&sess, &path).await?;
@@ -1617,8 +1625,9 @@ impl ConflictsService {
             if let Some(content) = accepted_side {
                 // Accept Yours/Theirs intentionally replaces the file. Guard
                 // the later stage against edits made after that choice.
-                if self.draft_identity(&sess, path).await?.is_some()
-                    && draft_worktree(&sess.root, path)? != content.as_bytes()
+                if sess.managed_merge
+                    && (self.draft_identity(&sess, path).await?.is_none()
+                        || draft_worktree(&sess.root, path)? != content.as_bytes())
                 {
                     return Err(Self::preserve_worktree_error(
                         path,
@@ -2427,6 +2436,47 @@ mod tests {
                 "manually edited after resolution"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn managed_session_never_becomes_raw_after_git_removes_the_unmerged_index_stages() {
+        let dir = TempDir::new("managed-git-stage-race");
+        let exec = test_executor();
+        auto_resolvable_repo(&dir);
+        let repo = open_repo(&exec, &dir);
+        let svc = ConflictsService::new(exec, Some(Arc::new(Store::open_in_memory().unwrap())));
+        let session = svc.start_session(&repo, None).await.unwrap();
+        let outside = b"staged by the user outside Rebased\n";
+        fs::write(dir.join("size.txt"), outside).unwrap();
+        git(&dir, &["add", "--", "size.txt"]);
+        let index = fs::read(repo.git_dir().join("index")).unwrap();
+        let error = svc
+            .open_file_merge(&session.session_id, "size.txt")
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("no longer reports"));
+        let stale_progress = MergeFinish {
+            result: MergeResult::Cancel,
+            lines: vec!["stale planned write".into()],
+            states: vec![],
+            content_modified: true,
+        };
+        assert!(svc
+            .save_file_progress(&session.session_id, "size.txt", stale_progress)
+            .await
+            .is_err());
+        assert_eq!(read_file_bytes(&dir, "size.txt"), outside);
+        assert_eq!(fs::read(repo.git_dir().join("index")).unwrap(), index);
+        assert!(
+            svc.accept_and_finish(&session.session_id)
+                .await
+                .unwrap()
+                .completed_operation
+        );
+        assert_eq!(
+            git_out(&dir, &["show", "HEAD:size.txt"]),
+            "staged by the user outside Rebased"
+        );
     }
 
     #[tokio::test]
