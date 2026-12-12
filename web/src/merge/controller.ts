@@ -172,7 +172,8 @@ export class MergeController {
             history(),
             keymap.of([...defaultKeymap, ...historyKeymap]),
             EditorView.updateListener.of(u => {
-              if (u.docChanged || u.transactions.some(tr => tr.effects.length && !tr.effects.every(e => e.is(setDecorations) || e.is(setFolds) || e.is(setOperations) || e.is(setGutterClasses)))) {
+              // Navigation and reconfiguration can carry effects without changing the merge.
+              if (u.docChanged || modelValue(u.startState) !== modelValue(u.state)) {
                 this.refresh();
                 this.emit();
               }

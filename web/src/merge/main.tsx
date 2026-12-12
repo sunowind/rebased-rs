@@ -17,7 +17,7 @@
 // production build, which drops the sandbox (and its fixtures) from web/dist.
 import { readText as readClipboardText, writeText as writeClipboardText } from '@tauri-apps/plugin-clipboard-manager';
 import { render } from 'preact';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import '../lib/base.css';
 import './merge.css';
 import { ActionButton, Button, Separator, Spacer, Toolbar } from '../lib/components';
@@ -141,9 +141,11 @@ export function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
     [winId],
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     c.mount({ left: hosts.left.current!, result: hosts.result.current!, right: hosts.right.current! }, [d1.current!, d2.current!]);
     wasDone.current = c.stats.changes === 0 && c.stats.conflicts === 0;
+    // Mount precedes the edit subscription: render the loaded model without checkpointing it.
+    setTick(n => n + 1);
     let progressTimer = 0;
     const off = c.onChange(() => {
       setTick(n => n + 1);

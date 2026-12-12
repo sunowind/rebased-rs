@@ -235,3 +235,74 @@ it.each(['Apply Changes', 'Close', 'Escape'])('handles %s on the completion ball
   await act(async () => view.dispatch({ changes: { from: 0, insert: 'after-' }, userEvent: 'input.type' }));
   expect(view.state.doc.toString()).toBe('after-' + mixed.join('\n'));
 });
+
+it('shows both conflicts on first load and navigates their Result lines from the toolbar', async () => {
+  const view = mountTwoConflicts(true);
+  const caretLine = () => view.state.doc.lineAt(view.state.selection.main.head).text;
+  const previous = screen.getByRole('button', { name: 'Previous Difference' });
+  const next = screen.getByRole('button', { name: 'Next Difference' });
+  expect(document.querySelector('.mg-status')?.textContent).toBe('No changes, 2 conflicts');
+  expect(next).toHaveProperty('disabled', false);
+  expect(previous).toHaveProperty('disabled', false);
+  expect(screen.getByRole('button', { name: 'Compare Contents' })).toHaveProperty('disabled', false);
+  expect(screen.getByRole('button', { name: 'Revert Conflict Resolution' })).toHaveProperty('disabled', true);
+  await waitFor(() => expect(caretLine()).toBe('base-1'));
+  fireEvent.click(next);
+  expect(caretLine()).toBe('base-2');
+  fireEvent.click(previous);
+  expect(caretLine()).toBe('base-1');
+  expect(view.state.doc.toString()).toBe(twoConflicts.base);
+});
+
+it.each([false, true])('shows restored counts and dirty actions on first render (complete: %s)', complete => {
+  const progress = {
+    lines: ['draft-header', 'left-1', 'anchor', complete ? 'right-2' : 'base-2'],
+    states: [
+      { start: 1, end: 2, resolvedLeft: true, resolvedRight: true, oneside: false },
+      { start: 3, end: 4, resolvedLeft: complete, resolvedRight: complete, oneside: false },
+    ],
+    contentModified: true,
+  };
+  const { container } = render(<MergeApp init={{ ...twoConflicts, progress }} winId="merge-restored" />);
+  const view = EditorView.findFromDOM(container.querySelector<HTMLElement>('.mg-result .cm-editor')!)!;
+  expect(view.state.doc.toString()).toBe(progress.lines.join('\n'));
+  expect(container.querySelector('.mg-status')?.textContent).toBe(complete ? 'No changes, No conflicts' : 'No changes, 1 conflict');
+  expect(screen.getByRole('button', { name: 'Revert Conflict Resolution' })).toHaveProperty('disabled', false);
+  expect(screen.getByRole('button', { name: 'Previous Difference' })).toHaveProperty('disabled', complete);
+  expect(screen.getByRole('button', { name: 'Next Difference' })).toHaveProperty('disabled', complete);
+  expect(screen.queryByRole('status')).toBeNull();
+  expect(rpcTransport.callsOf('mergeProgress')).toHaveLength(0);
+  expect(rpcTransport.callsOf('mergeFlushAndClose')).toHaveLength(0);
+});
+
+it('does not checkpoint initial scrolling, but persists a resolution even without a text edit', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'] });
+  try {
+    const view = mountTwoConflicts(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+    expect(view.state.doc.lineAt(view.state.selection.main.head).text).toBe('base-1');
+    expect(rpcTransport.callsOf('mergeProgress')).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Next Difference' }));
+    act(() => rpcTransport.emitEvent('appThemeEvent', { theme: { themeClass: 'ij-dark', dark: true } }));
+    act(() => rpcTransport.emitEvent('appThemeEvent', { theme: { themeClass: 'ij-light', dark: false } }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+    expect(view.state.doc.lineAt(view.state.selection.main.head).text).toBe('base-2');
+    expect(rpcTransport.callsOf('mergeProgress')).toHaveLength(0);
+    fireEvent.click(document.querySelector('.mg-left .mg-op[data-action=ignore][data-i="0"]')!, { metaKey: true });
+    await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+    expect(rpcTransport.callsOf('mergeProgress')).toHaveLength(1);
+    expect(rpcTransport.paramsOf('mergeProgress')).toMatchObject({
+      lines: ['header', 'base-1', 'anchor', 'base-2'],
+      states: [{ resolvedLeft: true, resolvedRight: true }, { resolvedLeft: false, resolvedRight: false }],
+    });
+    act(() => { expect(undo(view)).toBe(true); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+    expect(rpcTransport.callsOf('mergeProgress')).toHaveLength(2);
+    expect(rpcTransport.paramsOf('mergeProgress')).toMatchObject({
+      lines: ['header', 'base-1', 'anchor', 'base-2'],
+      states: [{ resolvedLeft: false, resolvedRight: false }, { resolvedLeft: false, resolvedRight: false }],
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
