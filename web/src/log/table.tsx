@@ -170,6 +170,7 @@ export function LogTable() {
   const [width, setWidth] = useState(800);
   const wrap = useRef<HTMLDivElement>(null);
   const frame = useRef(0);
+  const checkingReword = useRef(false);
   const cancelResize = useRef<(() => void) | undefined>(undefined);
   useLayoutEffect(() => () => cancelResize.current?.(), []);
   const settings = s.settings;
@@ -244,6 +245,28 @@ export function LogTable() {
     });
   };
 
+  // Match the menu eligibility before opening a reword editor. The active host
+  // repository can still be the previous clone while a tab switch is pending.
+  const reword = async () => {
+    const rows = s.selectedRows();
+    if (checkingReword.current || rows.length !== 1 || s.selection.size !== 1) return;
+    const [row] = rows;
+    const root = row.r != null ? s.repos[row.r]?.root : s.init.multi ? undefined : s.root;
+    if (!root) return;
+    const stale = s.selectionGuard();
+    const hashes = [row.h];
+    checkingReword.current = true;
+    try {
+      const info = await s.contextInfo(hashes);
+      if (stale() || document.activeElement !== ref.current || !info.inHead || info.mixedRoots || info.operation !== 'none') return;
+      s.sendAction('commit', { id: 'reword', root, hashes });
+    } catch (error) {
+      if (!stale()) s.cb.onError?.(error);
+    } finally {
+      checkingReword.current = false;
+    }
+  };
+
   const onKey = (e: KeyboardEvent) => {
     const i = s.lead;
     const page = Math.max(1, Math.floor(height / ROW_H) - 1);
@@ -276,8 +299,10 @@ export function LogTable() {
         e.preventDefault();
         return runCommitAction(s, s.init.mode === 'history' ? 'historyDiff' : 'showDiff');
       case 'F2':
+        if (e.isComposing || e.keyCode === 229 || ctrl || e.altKey || e.shiftKey) return;
         e.preventDefault();
-        return runCommitAction(s, 'reword');
+        if (!e.repeat) void reword();
+        return;
       case 'ContextMenu': {
         e.preventDefault();
         const row = ref.current!.querySelector('.log-row.selected');
