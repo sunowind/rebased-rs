@@ -714,12 +714,15 @@ impl ConflictsService {
         repo: &Arc<Repository>,
         context: Option<SessionContext>,
     ) -> Result<ConflictSessionSnapshot, CoreError> {
+        // Bracket both the status XY used for classification and the stage reads.
+        // Preserve the no-conflicts result even for an unborn HEAD.
+        let source = self.conflict_source(repo).await;
         repo.refresh().await?;
         let conflicts = repo.status().conflicts;
         if conflicts.is_empty() {
             return Err(CoreError::Invalid("no conflicts to resolve".into()));
         }
-        let source = self.conflict_source(repo).await?;
+        let source = source?;
         let operation = source.operation;
         let reverse = context.as_ref().map(|c| c.reverse).unwrap_or(false)
             || operation == OngoingOperation::Rebase;
