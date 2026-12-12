@@ -1843,7 +1843,13 @@ impl ConflictsService {
                 // These choices use Git directly, without a Merge draft. A
                 // binary result may be much larger than a text checkpoint.
                 if sess.managed_merge {
-                    let bytes = std::fs::read(conflict_file(&sess.root, path)?)?;
+                    // A rename/rename can legitimately leave the DD source
+                    // absent. Do not infer permission to stage from absence.
+                    let bytes = conflict_file(&sess.root, path)
+                        .and_then(|file| std::fs::read(file).map_err(CoreError::from))
+                        .map_err(|err| CoreError::Invalid(format!(
+                            "Cannot verify the worktree file for {path}: {err}. Review the conflict manually, stage only the intended paths, then refresh Conflicts."
+                        )))?;
                     if !self.is_pristine_conflict(&sess.repo, path, &bytes).await? {
                         return Err(Self::preserve_worktree_error(
                             path,
@@ -3783,6 +3789,96 @@ mod tests {
             git_out(&dir, &["log", "-1", "--format=%s"]),
             "merge feature"
         );
+    }
+
+    #[tokio::test]
+    async fn managed_delete_modify_keeps_or_deletes_the_git_result_for_either_side() {
+        for side in [Side::Left, Side::Right] {
+            let dir = TempDir::new("managed-delete-modify");
+            let app = TempDir::new("managed-delete-state");
+            git(&dir, &["init", "-q", "-b", "main", "."]);
+            git(&dir, &["config", "user.email", "test@example.com"]);
+            git(&dir, &["config", "user.name", "Test"]);
+            fs::write(dir.join("a"), "base a\n").unwrap();
+            fs::write(dir.join("b"), "base b\n").unwrap();
+            commit_all(&dir, "base");
+            git(&dir, &["checkout", "-qb", "feature"]);
+            git(&dir, &["rm", "a"]);
+            fs::write(dir.join("b"), "feature b\n").unwrap();
+            commit_all(&dir, "feature");
+            git(&dir, &["checkout", "-q", "main"]);
+            git(&dir, &["rm", "b"]);
+            fs::write(dir.join("a"), "main a\n").unwrap();
+            commit_all(&dir, "main");
+            git_conflict(&dir, &["merge", "-m", "merge feature", "feature"]);
+            assert_eq!(git_out(&dir, &["status", "--porcelain"]), "UD a\nDU b");
+            let exec = test_executor();
+            let repo = open_repo(&exec, &dir);
+            let svc = ConflictsService::new(
+                exec,
+                Some(Arc::new(Store::open(&app.join("state.db")).unwrap())),
+            );
+            let session = svc.start_session(&repo, None).await.unwrap();
+            let marker = git_out(&dir, &["rev-parse", "HEAD", "MERGE_HEAD"]);
+            svc.accept_side_quick(&session.session_id, &["a", "b"], side)
+                .await
+                .unwrap();
+            let (kept, deleted, expected) = match side {
+                Side::Left => ("a", "b", "main a"),
+                Side::Right => ("b", "a", "feature b"),
+            };
+            assert_eq!(
+                read_file_bytes(&dir, kept),
+                format!("{expected}\n").as_bytes()
+            );
+            assert!(!dir.join(deleted).exists());
+            assert_eq!(git_out(&dir, &["ls-files"]), kept);
+            assert_eq!(git_out(&dir, &["ls-files", "-u"]), "");
+            assert_eq!(git_out(&dir, &["show", &format!(":{kept}")]), expected);
+            assert_eq!(git_out(&dir, &["rev-parse", "HEAD", "MERGE_HEAD"]), marker);
+        }
+    }
+
+    #[tokio::test]
+    async fn managed_delete_rejects_a_missing_rename_source_before_touching_any_selection() {
+        let dir = TempDir::new("managed-rename-source");
+        let app = TempDir::new("managed-rename-state");
+        git(&dir, &["init", "-q", "-b", "main", "."]);
+        git(&dir, &["config", "user.email", "test@example.com"]);
+        git(&dir, &["config", "user.name", "Test"]);
+        fs::write(dir.join("original"), "unchanged\n").unwrap();
+        commit_all(&dir, "base");
+        git(&dir, &["checkout", "-qb", "feature"]);
+        git(&dir, &["mv", "original", "incoming"]);
+        commit_all(&dir, "feature");
+        git(&dir, &["checkout", "-q", "main"]);
+        git(&dir, &["mv", "original", "local"]);
+        commit_all(&dir, "main");
+        git_conflict(&dir, &["merge", "-m", "merge feature", "feature"]);
+        assert!(git_out(&dir, &["status", "--porcelain"]).contains("DD original"));
+        let exec = test_executor();
+        let repo = open_repo(&exec, &dir);
+        let svc = ConflictsService::new(
+            exec,
+            Some(Arc::new(Store::open(&app.join("state.db")).unwrap())),
+        );
+        let session = svc.start_session(&repo, None).await.unwrap();
+        let before = git_out(&dir, &["ls-files", "--stage"]);
+        for side in [Side::Left, Side::Right] {
+            let message = svc
+                .accept_side_quick(&session.session_id, &["local", "original"], side)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                message.contains("original") && message.contains("stage"),
+                "{message}"
+            );
+            assert_eq!(git_out(&dir, &["ls-files", "--stage"]), before);
+            assert!(!dir.join("original").exists());
+            assert_eq!(read_file_bytes(&dir, "local"), b"unchanged\n");
+            assert_eq!(read_file_bytes(&dir, "incoming"), b"unchanged\n");
+        }
     }
 
     #[tokio::test]
