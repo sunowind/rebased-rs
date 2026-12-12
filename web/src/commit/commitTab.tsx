@@ -285,7 +285,10 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
     return () => clearTimeout(timer);
   }, [previewKey]);
 
-  const rollback = () => fire(commands.commitRollback({ keys: keysOf(selectedFiles().filter(f => f.status !== '?')) }));
+  const rollback = () => {
+    const keys = keysOf(selectedFiles().filter(f => f.status !== '?' && f.status !== '!'));
+    if (keys.length) fire(commands.commitRollback({ keys }));
+  };
 
   // Popup menus live outside the tab. Invalidate captured choices on a repo switch or unmount.
   const moveScope = useMemo<{ current: boolean; close?: () => void }>(() => ({ current: true }), [activeRoot]);
@@ -323,8 +326,10 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
     const listNode = sel.find(n => n.data?.kind === 'changelist');
     const single = files.length === 1 ? files[0] : undefined;
     const entries: MenuEntry[] = [];
-    const inOperation = state.repos.some(r => r.operation !== 'none');
-    const revertResolved: MenuEntry = { label: t('Revert Resolved'), icon: 'vcs/revert', disabled: !inOperation || !tracked.length, action: () => fire(commands.commitRevertResolved({ keys: keysOf(tracked) })) };
+    const canRevert = tracked.length > 0 && tracked.every(f =>
+      f.status !== 'U' && f.workTree === '.' && state.repos.some(r => r.root === f.root && r.operation !== 'none'),
+    );
+    const revertResolved: MenuEntry = { label: t('Revert Resolved'), icon: 'vcs/revert', disabled: !canRevert, action: () => fire(commands.commitRevertResolved({ keys: keysOf(tracked) })) };
     const rollbackFile: MenuEntry = { label: t('Rollback File…'), disabled: !tracked.length, action: () => fire(commands.commitRollback({ keys: keysOf(tracked) })) };
     if (conflicts.length) {
       entries.push(

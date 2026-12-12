@@ -792,22 +792,14 @@ impl CommitService {
 
     /// `rollback` (the dialog's delete-added choice is a host concern).
     pub async fn rollback(&mut self, keys: &[String], delete_added: bool) -> Result<(), CoreError> {
-        for repo in self.manager.repositories() {
-            repo.refresh_checked().await?;
-        }
-        let changes = self.changes_for_keys(keys);
-        for (root, list) in group_by_root(&changes) {
-            let Some(repo) = self.manager.get(&root) else {
-                continue;
-            };
-            let exec = self.exec.clone();
-            let repo_in_batch = Arc::clone(&repo);
-            repo.batch(async move {
-                git_ops::rollback_changes(&exec, &repo_in_batch, &list, delete_added).await
-            })
-            .await?;
-        }
-        Ok(())
+        let (repo, changes) = self.tracked_selection(keys).await?;
+        repo.batch(git_ops::rollback_changes(
+            &self.exec,
+            &repo,
+            &changes,
+            delete_added,
+        ))
+        .await
     }
 
     /// `deleteFiles` — deletes the files from disk (the host may move them
@@ -939,69 +931,104 @@ impl CommitService {
 
     // ---- Conflicts ----------------------------------------------------------------
 
+    // Context actions belong to one explicit repository. Re-read the live status:
+    // checkout --ours/--theirs on a resolved path would overwrite newer local edits.
+    async fn tracked_selection(
+        &self,
+        keys: &[String],
+    ) -> Result<(Arc<Repository>, Vec<Change>), CoreError> {
+        let stale =
+            || CoreError::Invalid("The selected files changed. Refresh and try again.".into());
+        let (root, _) = keys
+            .first()
+            .and_then(|key| key.split_once('\0'))
+            .ok_or_else(stale)?;
+        let repo = self.manager.get(root).ok_or_else(stale)?;
+        repo.load_status().await?;
+        let mut changes: HashMap<_, _> = repo
+            .status()
+            .changes
+            .into_iter()
+            .map(|c| (change_key_of(&c), c))
+            .collect();
+        let selected = keys
+            .iter()
+            .map(|key| changes.remove(key).ok_or_else(stale))
+            .collect::<Result<_, _>>()?;
+        Ok((repo, selected))
+    }
+
     /// `acceptYours` / `acceptTheirs` (the side flips during a rebase,
     /// where git's "ours" is the branch rebased onto).
     pub async fn accept(&mut self, keys: &[String], yours: bool) -> Result<(), CoreError> {
-        self.refresh().await?;
-        let conflicts = self.changes_for_keys(keys);
-        for (root, list) in group_by_root(&conflicts) {
-            let Some(repo) = self.manager.get(&root) else {
-                continue;
-            };
-            let reversed = repo.info().operation == OngoingOperation::Rebase;
-            let side = if yours != reversed {
-                Side::Ours
-            } else {
-                Side::Theirs
-            };
-            let exec = self.exec.clone();
-            let repo_in_batch = Arc::clone(&repo);
+        let (repo, conflicts) = self.tracked_selection(keys).await?;
+        if conflicts.iter().any(|c| c.status != ChangeStatus::Unmerged) {
+            return Err(CoreError::Invalid(
+                "A selected file is no longer in conflict. Refresh and try again.".into(),
+            ));
+        }
+        let reversed = repo.detect_operation() == OngoingOperation::Rebase;
+        let side = if yours != reversed {
+            Side::Ours
+        } else {
+            Side::Theirs
+        };
+        repo.batch(git_ops::accept_side(&self.exec, &repo, &conflicts, side))
+            .await
+    }
+
+    /// Only an explicit internal `None` may revert all resolved files. A
+    /// menu invocation must validate the entire selection before checkout.
+    pub async fn revert_resolved(&mut self, keys: Option<&[String]>) -> Result<usize, CoreError> {
+        if let Some(keys) = keys {
+            let (repo, selected) = self.tracked_selection(keys).await?;
+            let undo = git_ops::revertable_resolved_files(&self.exec, &repo).await;
+            if repo.detect_operation() == OngoingOperation::None
+                || selected.iter().any(|c| {
+                    c.status == ChangeStatus::Unmerged
+                        || c.work_tree.as_deref() != Some(".")
+                        || !undo.contains(&c.path)
+                })
+            {
+                return Err(CoreError::Invalid(
+                    "Select resolved files without unstaged edits in the current operation.".into(),
+                ));
+            }
+            let paths = selected.into_iter().map(|c| c.path).collect();
+            return self.restore_conflicts(&repo, paths).await;
+        }
+        let mut done = 0;
+        for repo in self.manager.repositories() {
+            if repo.info().operation != OngoingOperation::None {
+                let paths = git_ops::revertable_resolved_files(&self.exec, &repo).await;
+                done += self.restore_conflicts(&repo, paths).await?;
+            }
+        }
+        Ok(done)
+    }
+
+    async fn restore_conflicts(
+        &self,
+        repo: &Repository,
+        paths: Vec<String>,
+    ) -> Result<usize, CoreError> {
+        let count = paths.len();
+        if count > 0 {
+            git_ops::require_file_targets(&self.exec, repo, &paths, false).await?;
+            let mut args = vec![
+                "--literal-pathspecs".into(),
+                "checkout".into(),
+                "-m".into(),
+                "--".into(),
+            ];
+            args.extend(paths);
             repo.batch(
-                async move { git_ops::accept_side(&exec, &repo_in_batch, &list, side).await },
+                self.exec
+                    .run(Some(repo.root()), &crate::commit::arg_refs(&args)),
             )
             .await?;
         }
-        Ok(())
-    }
-
-    /// `revertResolved` — brings back merge conflicts of files that were
-    /// resolved during the ongoing operation. Returns how many files were
-    /// reverted.
-    pub async fn revert_resolved(&mut self, keys: Option<&[String]>) -> Result<usize, CoreError> {
-        let mut done = 0usize;
-        for repo in self.manager.repositories() {
-            if repo.info().operation == OngoingOperation::None {
-                continue;
-            }
-            let undo = git_ops::revertable_resolved_files(&self.exec, &repo).await;
-            let root = repo.root().to_string_lossy().into_owned();
-            let paths: Vec<String> = match keys {
-                Some(keys) => self
-                    .changes_for_keys(keys)
-                    .iter()
-                    .filter(|c| c.root == root)
-                    .map(|c| c.path.clone())
-                    .filter(|p| undo.contains(p))
-                    .collect(),
-                None => undo,
-            };
-            if paths.is_empty() {
-                continue;
-            }
-            let exec = self.exec.clone();
-            let repo_in_batch = Arc::clone(&repo);
-            let paths_arg = paths.clone();
-            repo.batch(async move {
-                let mut args: Vec<String> = vec!["checkout".into(), "-m".into(), "--".into()];
-                args.extend(paths_arg);
-                exec.run(Some(repo_in_batch.root()), &crate::commit::arg_refs(&args))
-                    .await
-                    .map(|_| ())
-            })
-            .await?;
-            done += paths.len();
-        }
-        Ok(done)
+        Ok(count)
     }
 
     // ---- Patch -----------------------------------------------------------------

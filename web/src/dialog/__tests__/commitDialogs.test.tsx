@@ -116,6 +116,15 @@ describe('commit.rollback', () => {
   const added = change('src/new.ts', { status: 'A' });
   const props = { files: [first, added], selected: [changeKey(first), changeKey(added)], groupByDirectory: false };
 
+  it('B055/B060: cancel with a single tracked selection never submits rollback', () => {
+    const { cancel, submit } = open('commit.rollback', { ...props, files: [first], selected: [changeKey(first)] });
+    expect(checkbox('app.ts').checked).toBe(true);
+    expect(screen.queryByText('new.ts')).toBeNull();
+    fireEvent.click(button('Cancel'));
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(submit).not.toHaveBeenCalled();
+  });
+
   it('lists the changes with their include checkboxes', () => {
     open('commit.rollback', props);
     expect(screen.getByText('2 of 2 files selected')).toBeTruthy();

@@ -276,21 +276,13 @@ pub async fn dispatch(
             Value::Null
         }
         "mergeConflict" => merge_conflict(app, state, &params).await?,
-        "acceptYours" | "acceptTheirs" => {
-            let keys = str_list_field(&params, "keys");
-            let yours = method == "acceptYours";
-            state.commit.lock().await.accept(&keys, yours).await?;
-            Value::Null
-        }
-        "revertResolved" => {
-            let keys = non_empty_list(&params, "keys");
-            let count = state
-                .commit
-                .lock()
+        "acceptYours" | "acceptTheirs" | "revertResolved" => {
+            conflict_action(state, method, &params)
                 .await
-                .revert_resolved(keys.as_deref())
-                .await?;
-            json!({ "reverted": count })
+                .map_err(|error| {
+                    crate::events::emit_error_toast(app, "Merge Conflicts", error.message.clone());
+                    error
+                })?
         }
         "operation" => operation(app, state, &params).await?,
         other => return Err(unknown_method("commit", other)),
@@ -601,21 +593,43 @@ async fn commit(app: &AppHandle, state: &AppState, params: &Value) -> Result<Val
 
 // ---------------------------------------------------------------- dialogs
 
+fn rollback_props(view: &CommitViewState, keys: &[String]) -> Result<Value, RpcError> {
+    let files = changes_for_keys(view, keys);
+    if files.len() != keys.len() {
+        return Err(invalid(
+            "The rollback selection changed. Refresh and try again.",
+        ));
+    }
+    Ok(json!({
+        "files": files,
+        "selected": keys,
+        "groupByDirectory": view.settings.group_by_directory,
+    }))
+}
+
+fn rollback_selection(allowed: &[String], payload: &Value) -> Result<Vec<String>, RpcError> {
+    let keys = dialog::require_keys(payload, "commit.rollback")?;
+    if keys.iter().any(|key| !allowed.contains(key)) {
+        return Err(invalid(
+            "Only files selected in this rollback dialog can be rolled back.",
+        ));
+    }
+    Ok(keys)
+}
+
 async fn rollback(app: &AppHandle, state: &AppState, params: &Value) -> Result<Value, RpcError> {
     let keys = crate::handlers::dialog::require_keys(params, "commit.rollback")?;
     let view = state.commit.lock().await.build_state().await?;
-    let props = json!({
-        "files": to_json(&changes_for_keys(&view, &keys))?,
-        "selected": keys,
-        "groupByDirectory": view.settings.group_by_directory,
-    });
+    let props = rollback_props(&view, &keys).map_err(|error| {
+        crate::events::emit_error_toast(app, "Rollback", error.message.clone());
+        error
+    })?;
     let app_handle = app.clone();
-    let fallback = keys.clone();
     let methods = dialog::submit_operation(move |payload: Value| {
         let app = app_handle.clone();
-        let fallback = fallback.clone();
+        let selected = rollback_selection(&keys, &payload);
         async move {
-            let keys = non_empty_list(&payload, "keys").unwrap_or(fallback);
+            let keys = selected?;
             let delete_added = bool_field(&payload, "deleteAdded");
             let state = app.state::<AppState>();
             state
@@ -1887,22 +1901,64 @@ async fn copy_path(app: &AppHandle, state: &AppState, params: &Value) -> Result<
     Ok(Value::Null)
 }
 
+async fn conflict_action(
+    state: &AppState,
+    method: &str,
+    params: &Value,
+) -> Result<Value, RpcError> {
+    let keys = dialog::require_keys(params, method)?;
+    let mut commit = state.commit.lock().await;
+    match method {
+        "revertResolved" => Ok(json!({ "reverted": commit.revert_resolved(Some(&keys)).await? })),
+        "acceptYours" | "acceptTheirs" => {
+            commit.accept(&keys, method == "acceptYours").await?;
+            Ok(Value::Null)
+        }
+        _ => Err(unknown_method("commit", method)),
+    }
+}
+
+async fn start_context_merge(
+    state: &AppState,
+    params: &Value,
+) -> Result<(String, String, String), RpcError> {
+    let key = str_field(params, "key")
+        .ok_or_else(|| invalid("commit.mergeConflict requires a change key"))?;
+    let (root, path) =
+        split_change_key(&key).ok_or_else(|| invalid(format!("invalid change key: {key}")))?;
+    if root.trim().is_empty() {
+        return Err(invalid("Merge requires an explicit repository."));
+    }
+    let (root, repo) = crate::handlers::require_repo(state, Some(root))?;
+    crate::handlers::validate_repo_relative_path(&root, &path)?;
+    repo.load_status().await?;
+    if !repo
+        .status()
+        .conflicts
+        .iter()
+        .any(|c| rebased_core::commit::change_key_of(c) == key)
+    {
+        return Err(invalid(
+            "The file is no longer in conflict. Refresh and try again.",
+        ));
+    }
+    let snapshot = state.conflicts.start_session(&repo, None).await?;
+    Ok((snapshot.session_id, root, path))
+}
+
 async fn merge_conflict(
     app: &AppHandle,
     state: &AppState,
     params: &Value,
 ) -> Result<Value, RpcError> {
-    let key = str_field(params, "key")
-        .ok_or_else(|| invalid("commit.mergeConflict requires a change key"))?;
-    let (root, path) =
-        split_change_key(&key).ok_or_else(|| invalid(format!("invalid change key: {key}")))?;
-    let (root, repo) = crate::handlers::require_repo(state, Some(root))?;
-    crate::handlers::validate_repo_relative_path(&root, &path)?;
-    let snapshot = state.conflicts.start_session(&repo, None).await?;
+    let (session_id, root, path) = start_context_merge(state, params).await.map_err(|error| {
+        crate::events::emit_error_toast(app, "Merge", error.message.clone());
+        error
+    })?;
     // Opened straight from the context menu: the window finishes its own
     // single-file session (no Conflicts dialog is behind it).
-    windows::open_merge_window(app, state, &snapshot.session_id, &root, &path, None, true).await?;
-    Ok(json!({ "sessionId": snapshot.session_id }))
+    windows::open_merge_window(app, state, &session_id, &root, &path, None, true).await?;
+    Ok(json!({ "sessionId": session_id }))
 }
 
 async fn abort_banner_operation(state: &AppState, params: &Value) -> Result<(), RpcError> {
@@ -4394,3 +4450,6 @@ mod typed_wire_tests {
         assert_eq!(candidate.date, 123.0);
     }
 }
+
+#[cfg(test)]
+mod selection_tests;

@@ -125,7 +125,8 @@ pub async fn add_files(
     if paths.is_empty() {
         return Ok(());
     }
-    let mut args: Vec<String> = vec!["add".into()];
+    // NUL delimiters preserve file names, but Git still interprets glob metacharacters.
+    let mut args: Vec<String> = vec!["--literal-pathspecs".into(), "add".into()];
     if force {
         args.push("-f".into());
     }
@@ -443,6 +444,70 @@ pub async fn amend_candidates(
     Ok(out_vec)
 }
 
+/// Literal pathspecs still match a whole directory. Reject a changed file
+/// shape before *any* checkout, restore, unstage or delete in the selection.
+pub(super) async fn require_file_targets(
+    exec: &GitExecutor,
+    repo: &Repository,
+    paths: &[String],
+    check_head: bool,
+) -> Result<(), CoreError> {
+    let changed = || {
+        CoreError::Invalid("A selected file or directory changed. Refresh and try again.".into())
+    };
+    let selected: HashSet<_> = paths.iter().map(Path::new).collect();
+    for path in paths {
+        validate_rel_path(path)?;
+        if Path::new(path)
+            .ancestors()
+            .skip(1)
+            .any(|p| selected.contains(p))
+        {
+            return Err(changed());
+        }
+        let mut components = Path::new(path).components().peekable();
+        let mut current = repo.root().to_owned();
+        while let Some(component) = components.next() {
+            current.push(component);
+            match std::fs::symlink_metadata(&current) {
+                Ok(m) if components.peek().is_some() && m.is_dir() => {}
+                Ok(m) if components.peek().is_none() && (m.is_file() || m.is_symlink()) => {}
+                Ok(_) => return Err(changed()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+    // A staged descendant can still exist after its directory disappeared.
+    // Check both sides of a restore, including the old path of a rename.
+    for chunk in paths.chunks(64) {
+        let names = arg_refs(chunk);
+        let mut commands = vec![vec![
+            "--literal-pathspecs",
+            "ls-files",
+            "--stage",
+            "-z",
+            "--",
+        ]];
+        if check_head {
+            commands.push(vec!["--literal-pathspecs", "ls-tree", "-z", "HEAD", "--"]);
+        }
+        for mut args in commands {
+            args.extend_from_slice(&names);
+            let result = exec.run(Some(repo.root()), &args).await?;
+            let output = std::str::from_utf8(&result.stdout).map_err(|_| changed())?;
+            for row in crate::exec::split_nul(output) {
+                let (metadata, path) = row.split_once('\t').ok_or_else(changed)?;
+                let mode = metadata.split_once(' ').ok_or_else(changed)?.0;
+                if !matches!(mode, "100644" | "100755" | "120000") || !names.contains(&path) {
+                    return Err(changed());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Reverts changes to HEAD (Rollback): modified files are restored,
 /// added files are unversioned again (deleted from disk when
 /// `delete_added`), moved files go back to their old path.
@@ -456,6 +521,7 @@ pub async fn rollback_changes(
     let mut restore: Vec<String> = Vec::new();
     let mut unstage: Vec<String> = Vec::new();
     let mut remove: Vec<String> = Vec::new();
+    let mut missing = Vec::new();
     for c in changes {
         if matches!(c.status, ChangeStatus::Unversioned | ChangeStatus::Ignored) {
             continue;
@@ -466,7 +532,9 @@ pub async fn rollback_changes(
                 && (c.index.as_deref() == Some("A") || c.work_tree.as_deref() == Some("A"))
                 && c.index.as_deref() != Some("U"));
         if c.status == ChangeStatus::Renamed && c.old_path.is_some() {
-            restore.push(c.old_path.clone().expect("checked above"));
+            let old = c.old_path.as_ref().expect("checked above");
+            missing.push(old);
+            restore.push(old.clone());
             unstage.push(c.path.clone());
             remove.push(c.path.clone());
         } else if added {
@@ -475,7 +543,24 @@ pub async fn rollback_changes(
                 remove.push(c.path.clone());
             }
         } else {
+            if c.index.as_deref() == Some("D") {
+                missing.push(&c.path);
+            }
             restore.push(c.path.clone());
+        }
+    }
+    let targets: Vec<_> = restore.iter().chain(&unstage).cloned().collect();
+    require_file_targets(exec, repo, &targets, head).await?;
+    // A new untracked file at a renamed or staged-deleted source isn't selected.
+    for path in missing {
+        match std::fs::symlink_metadata(repo.root().join(path)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+            Ok(_) => {
+                return Err(CoreError::Invalid(format!(
+                    "Another file now exists at {path}."
+                )))
+            }
         }
     }
     #[cfg(not(unix))]
@@ -488,11 +573,11 @@ pub async fn rollback_changes(
         exec.run_with(
             Some(repo.root()),
             &[
+                "--literal-pathspecs",
                 "rm",
                 "--cached",
                 "-q",
                 "-f",
-                "-r",
                 "--ignore-unmatch",
                 "--pathspec-from-file=-",
                 "--pathspec-file-nul",
@@ -508,6 +593,7 @@ pub async fn rollback_changes(
         exec.run_with(
             Some(repo.root()),
             &[
+                "--literal-pathspecs",
                 "restore",
                 "--source=HEAD",
                 "--staged",
@@ -522,11 +608,11 @@ pub async fn rollback_changes(
         )
         .await?;
     }
-    delete_paths(repo, &remove)?;
+    delete_files_only(repo, &remove)?;
     Ok(())
 }
 
-/// Rollback can explicitly request recursive removal of added directories.
+/// Shelf cleanup can explicitly request recursive removal of unversioned directories.
 pub fn delete_paths(repo: &Repository, paths: &[String]) -> Result<(), CoreError> {
     delete_paths_with_scope(repo, paths, DeleteScope::Recursive)
 }
@@ -818,10 +904,13 @@ pub async fn accept_side(
             take.push(c.path.clone());
         }
     }
+    let targets: Vec<_> = take.iter().chain(&del).cloned().collect();
+    require_file_targets(exec, repo, &targets, false).await?;
     if !take.is_empty() {
         exec.run_with(
             Some(repo.root()),
             &[
+                "--literal-pathspecs",
                 "checkout",
                 side.as_flag(),
                 "--pathspec-from-file=-",
@@ -839,6 +928,7 @@ pub async fn accept_side(
         exec.run_with(
             Some(repo.root()),
             &[
+                "--literal-pathspecs",
                 "rm",
                 "-q",
                 "-f",

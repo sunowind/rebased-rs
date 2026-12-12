@@ -348,6 +348,70 @@ describe('CommitTab: changes tree', () => {
   });
 });
 
+describe('Conflict context actions', () => {
+  const pick = 'chosen[1].txt';
+  const other = 'chosen1.txt';
+  const fixture = (resolved = false) => {
+    const paths = [pick, other, 'keep.txt'];
+    const state = commitState({ repos: [{ ...repoInfo, operation: 'merge' }] });
+    if (resolved) {
+      const tracked = paths.map(path => change(path, { index: 'M', workTree: '.' }));
+      Object.assign(state.changelists[0], { files: tracked.map(changeKey), changes: tracked });
+    } else {
+      state.conflicts = paths.map(path => change(path, { status: 'U' }));
+    }
+    renderTab(state, { activeRoot: '/repo' });
+    fireEvent.click(screen.getByRole('button', { name: 'Expand All' }));
+  };
+  const mutationCalls = () => rpcTransport.calls.filter(c => /^commit(MergeConflict|AcceptTheirs|AcceptYours|RevertResolved|Rollback)$/.test(c.method));
+  const menu = (name: RegExp) => screen.getByRole('menuitem', { name });
+
+  it('B056: Merge opens the right-clicked conflict instead of the previous selection', () => {
+    rpcTransport.reply('commitMergeConflict', { sessionId: 'session' });
+    fixture();
+    fireEvent.mouseDown(treeItem(other));
+    fireEvent.contextMenu(treeItem(pick));
+    fireEvent.click(menu(/^Merge…/));
+    expect(mutationCalls()).toMatchObject([{ method: 'commitMergeConflict', params: { key: '/repo\0chosen[1].txt' } }]);
+  });
+
+  it.each([
+    ['B057', /^Accept Theirs/, 'commitAcceptTheirs'],
+    ['B058', /^Accept Yours/, 'commitAcceptYours'],
+  ] as const)('%s: accepts only the selected conflicts; mixed selection cannot merge', (_, label, method) => {
+    rpcTransport.reply(method, undefined);
+    fixture();
+    fireEvent.mouseDown(treeItem(pick));
+    fireEvent.mouseDown(treeItem('keep.txt'), { metaKey: true });
+    fireEvent.mouseDown(treeItem('app.ts'), { metaKey: true });
+    fireEvent.contextMenu(treeItem(pick));
+    expect(screen.queryByRole('menuitem', { name: /^Merge…/ })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: /^Revert Resolved/ })).toBeNull();
+    fireEvent.click(menu(label));
+    expect(mutationCalls()).toHaveLength(1);
+    expect(rpcTransport.paramsOf(method)).toEqual({ keys: ['/repo\0chosen[1].txt', '/repo\0keep.txt'] });
+  });
+
+  it.each([
+    ['B054', /^Revert Resolved/, 'commitRevertResolved'],
+    ['B055', /^Rollback File…/, 'commitRollback'],
+    ['B060', /^Rollback…/, 'commitRollback'],
+  ] as const)('%s: dismissal is inert and the command uses only the targeted tracked file', (_, label, method) => {
+    rpcTransport.reply(method, undefined);
+    fixture(true);
+    fireEvent.mouseDown(treeItem(other));
+    fireEvent.contextMenu(treeItem(pick));
+    expect(menu(label)).toBeTruthy();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(mutationCalls()).toHaveLength(0);
+    fireEvent.contextMenu(treeItem(pick));
+    fireEvent.click(menu(label));
+    expect(mutationCalls()).toHaveLength(1);
+    expect(rpcTransport.paramsOf(method)).toEqual({ keys: ['/repo\0chosen[1].txt'] });
+  });
+});
+
 describe('Move to Another Changelist', () => {
   const fixture = () => {
     const state = commitState({ unversioned: [change('note.txt', { status: '?' })] });
