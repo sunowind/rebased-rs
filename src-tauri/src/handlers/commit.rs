@@ -150,8 +150,30 @@ pub async fn dispatch(
         })?,
         "shelve" => shelve(app, state, &params).await?,
         "shelveSilently" => {
-            let keys = str_list_field(&params, "keys");
-            state.commit.lock().await.shelve_silently(&keys).await?;
+            let keys = params
+                .get("keys")
+                .and_then(Value::as_array)
+                .ok_or_else(|| invalid("Select the files to shelve."))?;
+            let keys: Vec<_> = keys
+                .iter()
+                .map(|value| {
+                    value
+                        .as_str()
+                        .map(str::to_owned)
+                        .ok_or_else(|| invalid("Select the files to shelve."))
+                })
+                .collect::<Result<_, _>>()?;
+            state
+                .commit
+                .lock()
+                .await
+                .shelve_silently(&keys)
+                .await
+                .map_err(|error| {
+                    let error = RpcError::from(error);
+                    crate::events::emit_error_toast(app, "Shelve Changes", error.message.clone());
+                    error
+                })?;
             Value::Null
         }
         "unshelve" => unshelve(app, state, &params).await?,
@@ -6680,3 +6702,7 @@ mod local_patch_tests;
 #[cfg(test)]
 #[path = "commit_shelf_view_tests.rs"]
 mod shelf_view_tests;
+
+#[cfg(test)]
+#[path = "commit_shelf_cancel_shortcut_tests.rs"]
+mod shelf_cancel_shortcut_tests;

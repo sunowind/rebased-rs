@@ -488,7 +488,10 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
       if (l) fire(commands.commitSetActiveChangelist({ id: l.id }));
       return true;
     }
-    if (ctrl && e.shiftKey && e.key.toLowerCase() === 'h') return void fire(commands.commitShelveSilently({ keys: keysOf(files) })), true;
+    if (ctrl && e.shiftKey && e.key.toLowerCase() === 'h') {
+      if (files.length) fire(commands.commitShelveSilently({ keys: keysOf(files) }));
+      return true;
+    }
     return false;
   };
 

@@ -1326,19 +1326,35 @@ impl CommitService {
         Ok(created)
     }
 
-    /// `shelveSilently` — shelves the selected (or checked) changes under
-    /// the name of their changelist.
+    /// `shelveSilently` — shelves exactly the selected changes under the
+    /// name of their changelist, without falling back to checked files.
     pub async fn shelve_silently(
         &mut self,
         keys: &[String],
     ) -> Result<Option<Vec<ShelfInfo>>, CoreError> {
-        self.refresh().await?;
-        let mut changes = self.changes_for_keys(keys);
-        if changes.is_empty() {
-            changes = self.changes_for_keys(&self.changelists.get_included());
-        }
-        if changes.is_empty() {
+        if keys.is_empty() {
             return Ok(None);
+        }
+        let stale = || {
+            CoreError::Invalid(
+                "The selected changes are no longer available. Refresh and select them again."
+                    .into(),
+            )
+        };
+        let mut roots = std::collections::HashSet::new();
+        for key in keys {
+            let (root, _) = key
+                .split_once('\0')
+                .filter(|(root, path)| !root.is_empty() && !path.is_empty())
+                .ok_or_else(stale)?;
+            if roots.insert(root) {
+                let repo = self.manager.get(root).ok_or_else(stale)?;
+                repo.refresh_checked().await?;
+            }
+        }
+        let changes = self.changes_for_keys(keys);
+        if changes.len() != keys.len() {
+            return Err(stale());
         }
         let list_id = self.changelists.list_of(&change_key_of(&changes[0]));
         let name = self

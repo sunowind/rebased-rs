@@ -1,0 +1,172 @@
+use super::*;
+use crate::handlers::test_support::{commit_all, git, write, Cleanup};
+use crate::test_state;
+use rebased_core::commit::{change_key, shelf::Shelf};
+use std::fs;
+
+#[tokio::test]
+async fn exact_silent_shelve_and_unshelve_cancel_keep_unrelated_work_and_shelves() {
+    let mut cleanup = Cleanup::new();
+    let mut repo = |tag| {
+        let source = cleanup.repo(tag);
+        let dest = cleanup.dir(tag).join("project");
+        fs::rename(source, &dest).unwrap();
+        dest.canonicalize().unwrap()
+    };
+    let a = repo("shelf-cancel-a");
+    let b = repo("shelf-cancel-b");
+    let ra = a.to_str().unwrap();
+    let rb = b.to_str().unwrap();
+    let mut shelves = Vec::new();
+    let state = test_state();
+    for (root, dir, prefix) in [(ra, &a, "A"), (rb, &b, "B")] {
+        write(dir, "neighbor.txt", "NEIGHBOR BASE\n");
+        write(dir, "already-vanished.txt", "STALE PATH BASE\n");
+        commit_all(dir, "neighbor baseline");
+        write(dir, "a.txt", &format!("{prefix} original shelf\n"));
+        write(dir, "neighbor.txt", &format!("{prefix} shelved neighbor\n"));
+        if root == ra {
+            write(dir, "already-vanished.txt", "OLD SELECTED CHANGE\n");
+        }
+        crate::handlers::app::open_repo(&state, root).await.unwrap();
+        let files = state.repos.get(root).unwrap().status().changes;
+        let item = state
+            .commit
+            .lock()
+            .await
+            .shelve_changes(&files, "same shelf name", false)
+            .await
+            .unwrap()
+            .remove(0);
+        shelves.push(item);
+        write(dir, "a.txt", &format!("{prefix} fresh selected edit\n"));
+        write(
+            dir,
+            "neighbor.txt",
+            &format!("{prefix} keep unrelated edit\n"),
+        );
+    }
+    assert_ne!(shelves[0].id, shelves[1].id);
+    crate::handlers::app::set_active_repo(&state, rb).unwrap();
+    let specified = change_key(ra, "a.txt");
+    let checked_decoy = change_key(rb, "a.txt");
+    let stale = change_key(ra, "already-vanished.txt");
+    assert!(state
+        .repos
+        .get(ra)
+        .unwrap()
+        .status()
+        .changes
+        .iter()
+        .any(|c| rebased_core::commit::change_key_of(c) == stale));
+    git(&a, &["restore", "--worktree", "--", "already-vanished.txt"]);
+    state
+        .commit
+        .lock()
+        .await
+        .set_included_exactly(&[checked_decoy])
+        .unwrap();
+    let snapshot = |repo: &Path| {
+        (
+            git(repo, &["rev-parse", "HEAD"]),
+            git(repo, &["ls-files", "-s"]),
+            fs::read(repo.join("a.txt")).unwrap(),
+            fs::read(repo.join("neighbor.txt")).unwrap(),
+        )
+    };
+    let before = [snapshot(&a), snapshot(&b)];
+    let read = || Shelf::new(state.data_dir.clone()).unwrap();
+    let stored_before = read().list();
+    let byte_path = |shelf: &ShelfInfo| state.data_dir.join(format!("{}.patch", shelf.id));
+    let previous_patch_bytes = shelves
+        .iter()
+        .map(|shelf| fs::read(byte_path(shelf)).unwrap())
+        .collect::<Vec<_>>();
+    let original_metadata = fs::read(state.data_dir.join("shelf.json")).unwrap();
+
+    // Production Unshelve uses submit_operation. Cancellation must never enter its mutation callback.
+    for method in ["cancel", "close"] {
+        let adapter = dialog::submit_operation(|_| async {
+            panic!("Cancelled Unshelve ran the submit operation")
+        });
+        let (id, result) = state.dialogs.open("commit.unshelve", Some(adapter));
+        assert_eq!(
+            dialog::call_core(&state, &id, method, Value::Null)
+                .await
+                .unwrap(),
+            dialog::DialogCall::Resolved
+        );
+        assert_eq!(result.await.unwrap(), None);
+        assert!(dialog::call_core(
+            &state,
+            &id,
+            "submit",
+            json!({
+                "paths":["neighbor.txt"],"changelist":"Test destination","removeApplied":false
+            })
+        )
+        .await
+        .is_err());
+        assert_eq!(
+            fs::read(state.data_dir.join("shelf.json")).unwrap(),
+            original_metadata
+        );
+        assert_eq!([snapshot(&a), snapshot(&b)], before);
+        for (shelf, expected) in shelves.iter().zip(&previous_patch_bytes) {
+            assert_eq!(fs::read(byte_path(shelf)).unwrap(), *expected);
+        }
+    }
+
+    for requested in [vec![stale.clone()], vec![specified.clone(), stale], vec![]] {
+        let response = state.commit.lock().await.shelve_silently(&requested).await;
+        assert_eq!(
+            read().list(),
+            stored_before,
+            "stale or empty selection must never shelve checked changes"
+        );
+        if requested.is_empty() {
+            assert!(response.unwrap().is_none());
+        } else {
+            assert!(response
+                .unwrap_err()
+                .to_string()
+                .contains("no longer available"));
+        }
+        assert_eq!([snapshot(&a), snapshot(&b)], before);
+        assert_eq!(
+            fs::read(state.data_dir.join("shelf.json")).unwrap(),
+            original_metadata
+        );
+    }
+
+    let created = state
+        .commit
+        .lock()
+        .await
+        .shelve_silently(&[specified])
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(created.len(), 1);
+    assert_eq!(created[0].root, ra);
+    assert_eq!(
+        created[0]
+            .files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect::<Vec<_>>(),
+        ["a.txt"]
+    );
+    let text = read().read_patch(&created[0].id);
+    assert!(text.contains("+A fresh selected edit"));
+    assert!(!text.contains("unrelated") && !text.contains("B fresh"));
+    assert_eq!(snapshot(&b), before[1]);
+    let after_a = snapshot(&a);
+    assert_eq!(after_a.0, before[0].0);
+    assert_eq!(after_a.1, before[0].1);
+    assert_eq!(after_a.2, b"hello\n");
+    assert_eq!(after_a.3, before[0].3);
+    for (shelf, bytes) in shelves.iter().zip(previous_patch_bytes) {
+        assert_eq!(fs::read(byte_path(shelf)).unwrap(), bytes);
+    }
+}
