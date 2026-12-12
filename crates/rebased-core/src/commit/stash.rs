@@ -98,6 +98,18 @@ pub async fn stash_files(
     repo: &Repository,
     hash: &str,
 ) -> Result<Vec<StashFile>, CoreError> {
+    // Resolve reflog positions once: a newly-created stash can move
+    // stash@{N} between the list read and a later diff request.
+    let revision = format!("{hash}^{{commit}}");
+    let pinned = exec
+        .run_with(
+            Some(repo.root()),
+            &["rev-parse", "--verify", "--end-of-options", &revision],
+            quiet(),
+        )
+        .await?
+        .stdout_utf8();
+    let hash = pinned.trim();
     let left = format!("{hash}^1");
     let out = exec
         .run_with(

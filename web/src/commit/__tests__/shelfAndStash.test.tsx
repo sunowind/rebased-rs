@@ -6,7 +6,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Change, CommitViewSettings, CommitViewState, ShelfInfo, StashInfo } from '../../types/bindings';
-import { rpcTransport } from '../../test/rpcMock';
+import { deferred, rpcTransport } from '../../test/rpcMock';
 import { installDomShims } from '../../test/dom';
 import { CommitSidebar } from '../commitSidebar';
 import { changeKey } from '../changesTree';
@@ -255,6 +255,95 @@ describe('StashTab', () => {
     fireEvent.mouseDown(treeItem('second stash'));
     await waitFor(() => expect(treeItem('other.ts')).toBeTruthy());
     expect(rpcTransport.last('commitStashFiles')?.params).toEqual({ root: '/repo', ref: hash(8) });
+  });
+
+  it.each(['double click', 'Ctrl+D', 'context Show Diff'] as const)(
+    'opens the requested stash row first file even while its files are pending (%s)',
+    async entry => {
+      const a = stash({ root: '/a', message: 'stash A' });
+      // Equal SHA in separate clones is possible, but a diff still belongs to the chosen root.
+      const b = stash({ root: '/b', message: 'stash B', hash: entry === 'Ctrl+D' ? a.hash : hash(8) });
+      const firstA = stashFile('src/first.ts', { root: a.root, left: `${a.hash}^1`, right: a.hash });
+      const firstB = stashFile('src/first.ts', { root: b.root, left: `${b.hash}^1`, right: b.hash });
+      const pending = deferred<StashFile[]>();
+      rpcTransport.reply('commitStashFiles', ({ root }: Record<string, unknown>) => root === b.root ? pending.promise : [firstA]);
+      rpcTransport.reply('commitStashDiff', undefined);
+      renderStash(commitState({ repos: [repoInfo('/a', 'alpha'), repoInfo('/b', 'beta')], stashes: [a, b] }));
+      await waitFor(() => expect(treeItem('first.ts')).toBeTruthy());
+
+      if (entry === 'double click') {
+        // Preact's testing-library compatibility helper uses its own event
+        // aliases; dispatch the native event the shared Tree listens for.
+        fireEvent(treeItem('stash B'), new MouseEvent('dblclick', { bubbles: true }));
+      }
+      if (entry === 'Ctrl+D') {
+        fireEvent.mouseDown(treeItem('stash B'));
+        fireEvent.keyDown(screen.getAllByRole('tree')[0], { key: 'd', ctrlKey: true });
+      }
+      if (entry === 'context Show Diff') {
+        fireEvent.contextMenu(treeItem('stash B'));
+        fireEvent.click(screen.getByRole('menuitem', { name: /^Show Diff/ }));
+      }
+      expect(rpcTransport.callsOf('commitStashDiff')).toHaveLength(0);
+      await act(async () => { pending.resolve([firstB, { ...firstB, path: 'src/second.ts' }]); });
+      await waitFor(() => expect(rpcTransport.callsOf('commitStashDiff')).toHaveLength(1));
+      expect(rpcTransport.paramsOf('commitStashDiff')).toEqual({ file: firstB });
+      expect(rpcTransport.last('commitStashFiles')?.params).toEqual({ root: b.root, ref: b.hash });
+    },
+  );
+
+  it('does not open a pending diff after the requested stash disappears', async () => {
+    const a = stash({ root: '/a', message: 'stash A' });
+    const b = stash({ root: '/b', message: 'stash B', hash: hash(8) });
+    const pending = deferred<StashFile[]>();
+    rpcTransport.reply('commitStashFiles', ({ root }: Record<string, unknown>) => root === b.root
+      ? pending.promise
+      : [stashFile('a.txt', { root: a.root })]);
+    rpcTransport.reply('commitStashDiff', undefined);
+    const state = commitState({ repos: [repoInfo('/a', 'alpha'), repoInfo('/b', 'beta')], stashes: [a, b] });
+    const { rerender } = renderStash(state);
+    await waitFor(() => expect(treeItem('a.txt')).toBeTruthy());
+    fireEvent(treeItem('stash B'), new MouseEvent('dblclick', { bubbles: true }));
+    expect(rpcTransport.last('commitStashFiles')?.params).toEqual({ root: b.root, ref: b.hash });
+    rerender(<StashTab state={{ ...state, stashes: [a] }} />);
+    await act(async () => { pending.resolve([stashFile('b.txt', { root: b.root })]); });
+    expect(rpcTransport.callsOf('commitStashDiff')).toHaveLength(0);
+  });
+
+  it.each([
+    ['file double click', undefined],
+    ['file Ctrl+D', undefined],
+    ['Show Diff', undefined],
+    ['Compare with Local', 'after'],
+    ['Compare Before with Local', 'before'],
+  ] as const)('opens the non-first file with the exact captured stash sides (%s)', async (entry, withLocal) => {
+    const a = stash({ root: '/a', message: 'stash A' });
+    const b = stash({ root: '/b', message: 'stash B', hash: hash(8) });
+    const sharedPath = 'src/selected.ts';
+    const firstB = stashFile('src/first.ts', { root: b.root, left: `${b.hash}^1`, right: b.hash });
+    const selectedB = stashFile(sharedPath, { root: b.root, left: `${b.hash}^1`, right: b.hash });
+    rpcTransport.reply('commitStashFiles', ({ root }: Record<string, unknown>) => root === b.root
+      ? [firstB, selectedB]
+      : [stashFile(sharedPath, { root: a.root, left: `${a.hash}^1`, right: a.hash })]);
+    rpcTransport.reply('commitStashDiff', undefined);
+    renderStash(commitState({ repos: [repoInfo('/a', 'alpha'), repoInfo('/b', 'beta')], stashes: [a, b] }));
+    await waitFor(() => expect(treeItem('selected.ts')).toBeTruthy());
+    fireEvent.mouseDown(treeItem('stash B'));
+    await waitFor(() => expect(treeItem('first.ts')).toBeTruthy());
+    const target = treeItem('selected.ts');
+    if (entry === 'file double click') {
+      fireEvent(target, new MouseEvent('dblclick', { bubbles: true }));
+    } else if (entry === 'file Ctrl+D') {
+      fireEvent.mouseDown(target);
+      fireEvent.keyDown(screen.getAllByRole('tree')[1], { key: 'd', ctrlKey: true });
+    } else {
+      fireEvent.contextMenu(target);
+      fireEvent.click(screen.getByRole('menuitem', { name: new RegExp(`^${entry}`) }));
+    }
+    await waitFor(() => expect(rpcTransport.callsOf('commitStashDiff')).toHaveLength(1));
+    expect(rpcTransport.paramsOf('commitStashDiff')).toEqual({
+      file: selectedB, ...(withLocal ? { withLocal } : {}),
+    });
   });
 
   it('applies and pops the selected stash from the buttons', async () => {

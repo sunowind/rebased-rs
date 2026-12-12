@@ -1461,6 +1461,12 @@ pub fn stash_diff_revisions(file: &StashFile, with_local: Option<&str>) -> (Stri
 }
 
 async fn stash_diff(app: &AppHandle, state: &AppState, params: &Value) -> Result<Value, RpcError> {
+    let request = stash_diff_request(state, params)?;
+    windows::open_diff_window(app, &request)?;
+    Ok(Value::Null)
+}
+
+fn stash_diff_request(state: &AppState, params: &Value) -> Result<DiffWindowRequest, RpcError> {
     let file: StashFile = serde_json::from_value(
         params
             .get("file")
@@ -1474,8 +1480,7 @@ async fn stash_diff(app: &AppHandle, state: &AppState, params: &Value) -> Result
     let (before, after) = stash_diff_revisions(&file, with_local.as_deref());
     let mut request = DiffWindowRequest::diff(&root, &file.path, &before, &after);
     request.old_path = file.old_path.clone();
-    windows::open_diff_window(app, &request)?;
-    Ok(Value::Null)
+    Ok(request)
 }
 
 // ---------------------------------------------------------------- shelf diffs
@@ -4214,6 +4219,109 @@ mod tests {
             stash_diff_revisions(&empty, Some("before")),
             ("HEAD".to_string(), "WORKTREE".to_string())
         );
+    }
+
+    #[tokio::test]
+    async fn stash_diff_pins_repository_and_historical_sides_without_taking_index_content() {
+        use crate::handlers::test_support as fixture;
+        let mut cleanup = fixture::Cleanup::new();
+        let a = cleanup.repo("stash-read-only-a");
+        let b = cleanup.repo("stash-read-only-b");
+        let mut old = Vec::new();
+        let mut roots = Vec::new();
+        for (label, dir) in [("A", &a), ("B", &b)] {
+            fixture::write(dir, "a.txt", &format!("{label}-BASE-FIRST\n"));
+            fixture::write(dir, "z-shared.txt", &format!("{label}-BASE-SELECTED\n"));
+            fixture::commit_all(dir, "stash base");
+            fixture::write(dir, "a.txt", &format!("{label}-OLDER-FIRST\n"));
+            fixture::write(dir, "z-shared.txt", &format!("{label}-OLDER-SELECTED\n"));
+            fixture::git(dir, &["stash", "push", "-q", "-m", "same label"]);
+            old.push(
+                fixture::git(dir, &["rev-parse", "stash@{0}"])
+                    .trim()
+                    .to_owned(),
+            );
+            fixture::write(dir, "z-shared.txt", &format!("{label}-NEWER-STASH\n"));
+            fixture::git(dir, &["stash", "push", "-q", "-m", "same label"]);
+            fixture::write(dir, "z-shared.txt", &format!("{label}-CURRENT-INDEX\n"));
+            fixture::git(dir, &["add", "--", "z-shared.txt"]);
+            fixture::write(dir, "z-shared.txt", &format!("{label}-CURRENT-WORKTREE\n"));
+            roots.push(dir.canonicalize().unwrap().to_string_lossy().into_owned());
+        }
+        let state = test_state();
+        for root in &roots {
+            crate::handlers::app::open_repo(&state, root).await.unwrap();
+        }
+        crate::handlers::app::set_active_repo(&state, &roots[1]).unwrap();
+        let snapshot = |dir: &Path| {
+            (
+                fixture::git(dir, &["show-ref"]),
+                std::fs::read(dir.join(".git/index")).unwrap(),
+                std::fs::read(dir.join("z-shared.txt")).unwrap(),
+                std::fs::read(dir.join("a.txt")).unwrap(),
+            )
+        };
+        let before = [snapshot(&a), snapshot(&b)];
+        for (i, label) in ["A", "B"].into_iter().enumerate() {
+            let files = state
+                .commit
+                .lock()
+                .await
+                .stash_files(&roots[i], &old[i])
+                .await
+                .unwrap();
+            let alias = state
+                .commit
+                .lock()
+                .await
+                .stash_files(&roots[i], "stash@{1}")
+                .await
+                .unwrap();
+            assert_eq!(json!(alias), json!(files)); // reflog alias output is frozen to the exact SHA
+            assert_eq!(files[0].path, "a.txt");
+            assert!(files.iter().all(|file| file.root == roots[i]
+                && file.left == format!("{}^1", old[i])
+                && file.right == old[i]));
+            let selected = files
+                .iter()
+                .find(|file| file.path == "z-shared.txt")
+                .unwrap();
+            for (side, left, right) in [
+                (None, "BASE-SELECTED", "OLDER-SELECTED"),
+                (Some("after"), "OLDER-SELECTED", "CURRENT-WORKTREE"),
+                (Some("before"), "BASE-SELECTED", "CURRENT-WORKTREE"),
+            ] {
+                let mut params = json!({ "file": selected });
+                if let Some(side) = side {
+                    params["withLocal"] = json!(side);
+                }
+                let request = stash_diff_request(&state, &params).unwrap();
+                assert_eq!(request.repo_root, roots[i]);
+                assert_eq!(request.path, "z-shared.txt");
+                let diff = state
+                    .log
+                    .get_diff(
+                        &request.repo_root,
+                        &request.path,
+                        request.before.as_deref().unwrap(),
+                        request.after.as_deref().unwrap(),
+                        3,
+                    )
+                    .await
+                    .unwrap();
+                let lines: Vec<_> = diff
+                    .hunks
+                    .iter()
+                    .flat_map(|hunk| &hunk.lines)
+                    .map(|line| line.s.clone())
+                    .collect();
+                assert_eq!(
+                    lines,
+                    [format!("{label}-{left}"), format!("{label}-{right}")]
+                );
+            }
+        }
+        assert_eq!([snapshot(&a), snapshot(&b)], before);
     }
 
     /// The Unstash dialog's `list` / `drop` / `clear` / `view` methods run
