@@ -244,6 +244,9 @@ pub struct FileConflictState {
     draft_hash: Option<String>,
     draft_identity: Option<DraftIdentity>,
     editor_ignore: Option<IgnorePolicy>,
+    // A settings RPC precedes the restarted editor's checkpoint. Keep the old
+    // changes, states and draft together until a matching payload is accepted.
+    pending_ignore: Option<IgnorePolicy>,
     pub resolution: FileResolution,
 }
 
@@ -382,6 +385,13 @@ fn read_file<R>(
 ) -> Option<R> {
     let st = sess.state.lock().expect("conflicts session state");
     st.files.iter().find(|x| x.path == path).map(f)
+}
+
+fn states_fit(states: &[ChangeState], changes: usize, lines: usize) -> bool {
+    states.len() == changes
+        && states.iter().all(|state| {
+            state.start >= 0 && state.end >= state.start && state.end as usize <= lines
+        })
 }
 
 fn text_conflict_has_model(sess: &ConflictSession, path: &str) -> Result<bool, CoreError> {
@@ -567,7 +577,7 @@ impl ConflictsService {
         let refs = repo.refs();
         let description =
             merge_window::description(&info, &git_dir, &refs, conflicts.len(), context.as_ref());
-        let ignore = merge_window::ignore_from_dto(self.merge_settings()?.ignore);
+        let ignore = self.merge_settings()?.ignore;
         let mut files = Vec::with_capacity(conflicts.len());
         for c in &conflicts {
             files.push(self.classify_file(repo, c, reverse, ignore).await?);
@@ -639,7 +649,7 @@ impl ConflictsService {
         repo: &Repository,
         c: &Change,
         reverse: bool,
-        ignore: rebased_merge::model::IgnorePolicy,
+        ignore: IgnorePolicy,
     ) -> Result<FileConflictState, CoreError> {
         let xy = xy_of(c);
         let yd = yours_deleted(&xy, reverse);
@@ -659,6 +669,7 @@ impl ConflictsService {
                 draft_hash: None,
                 draft_identity: None,
                 editor_ignore: None,
+                pending_ignore: None,
                 resolution: unresolved,
             });
         }
@@ -679,6 +690,7 @@ impl ConflictsService {
                 draft_hash: None,
                 draft_identity: None,
                 editor_ignore: None,
+                pending_ignore: None,
                 resolution: unresolved,
             });
         }
@@ -686,7 +698,12 @@ impl ConflictsService {
         let l = split_text(&String::from_utf8_lossy(&yours));
         let t = split_text(&String::from_utf8_lossy(&theirs));
         let crlf = l.crlf || t.crlf || b.crlf;
-        let model = MergeModel::create(&b.lines, &l.lines, &t.lines, ignore);
+        let model = MergeModel::create(
+            &b.lines,
+            &l.lines,
+            &t.lines,
+            merge_window::ignore_from_dto(ignore),
+        );
         Ok(FileConflictState {
             path,
             kind: ConflictKind::Text,
@@ -698,7 +715,8 @@ impl ConflictsService {
             saved_progress: None,
             draft_hash: None,
             draft_identity: None,
-            editor_ignore: None,
+            editor_ignore: Some(ignore),
+            pending_ignore: None,
             resolution: unresolved,
         })
     }
@@ -731,10 +749,17 @@ impl ConflictsService {
         let l = split_text(&String::from_utf8_lossy(&yours));
         let t = split_text(&String::from_utf8_lossy(&theirs));
         let crlf = l.crlf || t.crlf || b.crlf;
-        let ignore = merge_window::ignore_from_dto(self.merge_settings()?.ignore);
-        let model = MergeModel::create(&b.lines, &l.lines, &t.lines, ignore);
+        let ignore = self.merge_settings()?.ignore;
+        let model = MergeModel::create(
+            &b.lines,
+            &l.lines,
+            &t.lines,
+            merge_window::ignore_from_dto(ignore),
+        );
         update_file(sess, path, |f| {
             f.model = Some(model);
+            f.editor_ignore = Some(ignore);
+            f.pending_ignore = None;
             f.crlf = crlf;
         });
         Ok(())
@@ -917,7 +942,9 @@ impl ConflictsService {
         };
         let bytes = draft_worktree(&sess.root, path)?;
         let hash = self.draft_hash(&sess.root, bytes.clone()).await?;
-        let ignore = self.merge_settings()?.ignore;
+        let ignore = read_file(sess, path, |file| file.editor_ignore)
+            .flatten()
+            .ok_or_else(|| CoreError::Invalid(format!("No merge model for {path}")))?;
         let stored = store
             .get_kv(&draft_key(&sess.root, path))?
             .and_then(|value| serde_json::from_value::<DraftCheckpoint>(value).ok())
@@ -983,13 +1010,7 @@ impl ConflictsService {
                     })?;
                     let split = split_text(text);
                     model.lines = split.lines;
-                    if states.len() == model.states.len()
-                        && states.iter().all(|state| {
-                            state.start >= 0
-                                && state.end >= state.start
-                                && state.end as usize <= model.lines.len()
-                        })
-                    {
+                    if states_fit(&states, model.changes.len(), model.lines.len()) {
                         model.states = merge_window::states_from_dto(&states);
                     } else {
                         // Preserve exact bytes even when a newer app uses different hunk
@@ -1023,8 +1044,10 @@ impl ConflictsService {
         ignore: IgnorePolicy,
     ) -> Result<(), CoreError> {
         let sess = self.session(session_id)?;
-        update_file(&sess, path, |file| file.editor_ignore = Some(ignore))
-            .ok_or_else(|| CoreError::Invalid(format!("File is not part of this conflict: {path}")))
+        update_file(&sess, path, |file| {
+            file.pending_ignore = (Some(ignore) != file.editor_ignore).then_some(ignore)
+        })
+        .ok_or_else(|| CoreError::Invalid(format!("File is not part of this conflict: {path}")))
     }
 
     /// Preflight before creating a native window, whose close protocol needs a loaded editor.
@@ -1136,14 +1159,14 @@ impl ConflictsService {
             let model = f.model.as_ref()?;
             let modified = !finish.lines.is_empty()
                 && (finish.content_modified || finish.lines.join("\n") != model.lines.join("\n"));
-            Some((f.crlf, modified))
+            Some((f.crlf, modified, f.pending_ignore.or(f.editor_ignore)))
         });
         let Some(model_info) = model_info else {
             return Err(CoreError::Invalid(format!(
                 "file {path} is not part of session {session_id}"
             )));
         };
-        let Some((_, modified)) = model_info else {
+        let Some((_, modified, policy)) = model_info else {
             return Err(CoreError::Invalid(format!(
                 "file {path} cannot be merged in the three-pane window (binary or deleted/modified); accept a side instead"
             )));
@@ -1151,7 +1174,8 @@ impl ConflictsService {
         let unchanged = finish.result == MergeResult::Cancel
             && read_file(&sess, path, |file| {
                 file.model.as_ref().is_some_and(|model| {
-                    finish.lines == model.lines
+                    file.pending_ignore.is_none()
+                        && finish.lines == model.lines
                         && finish.states == merge_window::states_to_dto(&model.states)
                 })
             })
@@ -1162,7 +1186,7 @@ impl ConflictsService {
                 Some((
                     file.draft_hash.clone()?,
                     file.draft_identity.clone()?,
-                    file.editor_ignore?,
+                    policy?,
                 ))
             })
             .flatten()
@@ -1245,6 +1269,31 @@ impl ConflictsService {
                     "file {path} has no merge model"
                 )));
             };
+            if policy != f.pending_ignore.or(f.editor_ignore)
+                || (!reviewed && f.pending_ignore.is_some())
+            {
+                return Err(CoreError::Invalid(format!(
+                    "Merge settings changed for {path}; reopen the merge editor"
+                )));
+            }
+            let changes = f.pending_ignore.map(|ignore| {
+                let sides = &model.sides;
+                rebased_merge::model::build_merge_changes(
+                    &sides.base,
+                    &sides.left,
+                    &sides.right,
+                    merge_window::ignore_from_dto(ignore),
+                )
+            });
+            if !finish.lines.is_empty()
+                && !states_fit(
+                    &finish.states,
+                    changes.as_ref().unwrap_or(&model.changes).len(),
+                    finish.lines.len(),
+                )
+            {
+                return Err(CoreError::Invalid(format!("Merge hunks no longer match the editor settings for {path}; copy your edits before reopening")));
+            }
             if finish.result != MergeResult::Cancel || modified {
                 let content = join_text(
                     if finish.lines.is_empty() {
@@ -1290,6 +1339,10 @@ impl ConflictsService {
                 f.saved = true;
             }
             if !finish.lines.is_empty() {
+                if let Some(changes) = changes {
+                    model.changes = changes;
+                    f.editor_ignore = f.pending_ignore.take();
+                }
                 model.lines = finish.lines.clone();
                 model.states = merge_window::states_from_dto(&finish.states);
                 model.content_modified = finish.content_modified;
@@ -1618,6 +1671,7 @@ impl ConflictsService {
                     restore.push(f.path.clone());
                 }
                 f.model = None;
+                f.pending_ignore = None;
                 f.saved_progress = None;
                 f.draft_hash = None;
                 f.draft_identity = None;
@@ -2689,6 +2743,103 @@ mod tests {
             .unwrap_err();
         assert!(error.to_string().contains("could not verify"));
         assert_eq!(read_file_bytes(&dir, "f.txt"), same_as_named_ref);
+    }
+
+    #[tokio::test]
+    async fn editor_ignore_restart_rebinds_session_hunks_without_staging() {
+        let dir = TempDir::new("editor-ignore");
+        let app = TempDir::new("editor-ignore-store");
+        git(&dir, &["init", "-q", "-b", "main", "."]);
+        git(&dir, &["config", "user.email", "test@example.com"]);
+        git(&dir, &["config", "user.name", "Test"]);
+        fs::write(dir.join("f.txt"), b"edge\nsame\nbase\n").unwrap();
+        commit_all(&dir, "base");
+        git(&dir, &["checkout", "-b", "feature"]);
+        fs::write(dir.join("f.txt"), b"edge  \nsame\nright\n").unwrap();
+        commit_all(&dir, "feature work");
+        git(&dir, &["checkout", "main"]);
+        fs::write(dir.join("f.txt"), b"  edge\nsame\nleft\n").unwrap();
+        commit_all(&dir, "main work");
+        git_conflict(&dir, &["merge", "-m", "merge feature", "feature"]);
+        let exec = test_executor();
+        let repo = open_repo(&exec, &dir);
+        let svc = ConflictsService::new(
+            exec,
+            Some(Arc::new(Store::open(&app.join("state.db")).unwrap())),
+        );
+        let id = svc.start_session(&repo, None).await.unwrap().session_id;
+        let init = svc.open_file_merge(&id, "f.txt").await.unwrap();
+        let original = init.progress.unwrap();
+        assert_eq!(original.states.len(), 2);
+        let index = git_out(&dir, &["ls-files", "-u"]);
+        let head = git_out(&dir, &["rev-parse", "HEAD", "MERGE_HEAD"]);
+        let bytes = read_file_bytes(&dir, "f.txt");
+        let mut settings = init.settings;
+        settings.ignore = IgnorePolicy::Trim;
+        svc.save_merge_settings(&settings).unwrap();
+        svc.set_editor_ignore(&id, "f.txt", settings.ignore)
+            .unwrap();
+        let stale = MergeFinish {
+            result: MergeResult::Cancel,
+            lines: vec![
+                "edge".into(),
+                "same".into(),
+                "old policy draft".into(),
+                "".into(),
+            ],
+            states: original.states.clone(),
+            content_modified: true,
+        };
+        let error = svc
+            .save_file_progress(&id, "f.txt", stale)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("Merge hunks"));
+        let old = svc.open_file_merge(&id, "f.txt").await.unwrap();
+        assert_eq!(old.settings.ignore, IgnorePolicy::None);
+        assert_eq!(old.progress.unwrap(), original);
+        assert_eq!(read_file_bytes(&dir, "f.txt"), bytes);
+        let mut progress = MergeFinish {
+            result: MergeResult::Cancel,
+            lines: original.lines.clone(),
+            states: vec![original.states[1].clone()],
+            content_modified: false,
+        };
+        svc.save_file_progress(&id, "f.txt", progress.clone())
+            .await
+            .unwrap();
+        let snapshot = svc.session_snapshot(&id).await.unwrap();
+        assert_eq!(only_row(&snapshot).badge, Some((0, 1)));
+        assert_eq!(read_file_bytes(&dir, "f.txt"), bytes);
+        progress.lines[2] = "manual".into();
+        progress.content_modified = true;
+        svc.save_file_progress(&id, "f.txt", progress.clone())
+            .await
+            .unwrap();
+        let reopened = svc.open_file_merge(&id, "f.txt").await.unwrap();
+        assert_eq!(reopened.settings.ignore, IgnorePolicy::Trim);
+        let restored = reopened.progress.unwrap();
+        assert_eq!(restored.lines, progress.lines);
+        assert_eq!(restored.states, progress.states);
+        let mut invalid = progress.clone();
+        invalid.states[0].end = 99;
+        invalid.lines[2] = "stale draft".into();
+        assert!(svc.save_file_progress(&id, "f.txt", invalid).await.is_err());
+        assert_eq!(read_file_bytes(&dir, "f.txt"), b"edge\nsame\nmanual\n");
+
+        // Changing global defaults must not silently rebind a durable draft.
+        svc.end_session(&id);
+        settings.ignore = IgnorePolicy::None;
+        svc.save_merge_settings(&settings).unwrap();
+        let fresh = svc.start_session(&repo, None).await.unwrap();
+        let resumed = svc
+            .open_file_merge(&fresh.session_id, "f.txt")
+            .await
+            .unwrap();
+        assert_eq!(resumed.settings.ignore, IgnorePolicy::Trim);
+        assert_eq!(resumed.progress.unwrap(), restored);
+        assert_eq!(git_out(&dir, &["ls-files", "-u"]), index);
+        assert_eq!(git_out(&dir, &["rev-parse", "HEAD", "MERGE_HEAD"]), head);
     }
 
     #[tokio::test]
