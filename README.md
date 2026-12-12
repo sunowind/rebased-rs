@@ -23,6 +23,8 @@ Builds are **unsigned and not notarized**. Gatekeeper may block the first launch
 - Switch worktrees, update a branch, push tags and edit an interactive rebase.
 - Resolve conflicts in a three-way editor. Use ⌘P to browse files and ⇧⌘P to find actions.
 
+During an ordinary Git merge, Rebased does not open a stage-derived result over worktree text it cannot verify (for example, an external edit or a Git merge without an `AUTO_MERGE` snapshot). Your file stays unchanged. Finish editing it externally, stage only that file, then choose **Continue Merge**.
+
 ## Status and platforms
 
 Rebased-rs is a personal macOS Git client used as a daily driver. The project is in **maintenance mode**. New features follow actual usage needs, with no guaranteed release schedule.
