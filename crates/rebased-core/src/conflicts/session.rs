@@ -315,6 +315,58 @@ pub struct FinishSessionOutcome {
 
 // ---------------------------------------------------------------- session
 
+/// Immutable LF-normalized pane text for one read-only compare window.
+/// Do not derive Debug or Serialize: the Result may contain unsaved work.
+pub struct MergeComparison {
+    pub root: String,
+    pub path: String,
+    pub before: &'static str,
+    pub after: &'static str,
+    old: Vec<String>,
+    new: Vec<String>,
+}
+
+impl MergeComparison {
+    pub fn diff(&self, context: u32) -> rebased_types::FileDiffResult {
+        let (a, b) = (&self.old, &self.new);
+        // Bound the line-diff engine's quadratic Myers trace for divergent files.
+        let common = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+        let suffix = a[common..]
+            .iter()
+            .rev()
+            .zip(b[common..].iter().rev())
+            .take_while(|(x, y)| x == y)
+            .count();
+        let span = a.len() + b.len() - 2 * (common + suffix);
+        // Replacing mismatched aligned rows is a valid upper bound for
+        // edit distance, so sparse edits in long files remain comparable.
+        let edits = a.len().abs_diff(b.len()) + 2 * a.iter().zip(b).filter(|(x, y)| x != y).count();
+        let too_large = span.saturating_mul(edits.min(4000)) > 16_000_000;
+        let hunks = if too_large {
+            Vec::new()
+        } else {
+            // Use a fixed header: file names are metadata, never patch input.
+            let patch = rebased_merge::unified_diff(
+                Some("file"),
+                Some("file"),
+                a,
+                b,
+                (context as usize).min(MAX_DRAFT_STATES),
+            );
+            crate::log::parse_unified_diff(&patch).1
+        };
+        rebased_types::FileDiffResult {
+            path: self.path.clone(),
+            old_path: None,
+            binary: false,
+            too_large: too_large.then_some(true),
+            hunks,
+            old_total: a.len() as u32,
+            new_total: b.len() as u32,
+        }
+    }
+}
+
 /// One open iterative Conflicts session.
 pub struct ConflictSession {
     pub(crate) id: String,
@@ -1066,6 +1118,81 @@ impl ConflictsService {
             CoreError::Invalid(format!("File is not part of this conflict: {path}"))
         })??;
         Ok((self.open_file_merge(session_id, path).await?, version))
+    }
+
+    /// Capture the panes the editor actually displays. Stage names alone are
+    /// not Git tree revisions, and the worktree may lag the Result buffer.
+    pub fn compare_editor(
+        &self,
+        session_id: &str,
+        root: &str,
+        path: &str,
+        version: u32,
+        mode: rebased_types::CompareMode,
+        result: Option<String>,
+    ) -> Result<MergeComparison, CoreError> {
+        use rebased_types::CompareMode::*;
+        let sess = self.session(session_id)?;
+        if sess.root != Path::new(root) || version == 0 {
+            return Err(stale_editor(path));
+        }
+        let uses_result = matches!(mode, LeftResult | BaseResult | ResultRight);
+        if uses_result != result.is_some()
+            || result.as_ref().is_some_and(|s| {
+                s.len() as u64 > MAX_DRAFT_BYTES
+                    || s.bytes().filter(|&b| b == b'\n').count() >= MAX_DRAFT_STATES
+            })
+        {
+            return Err(CoreError::Invalid(
+                "Missing, unexpected or oversized merge result".into(),
+            ));
+        }
+        let result = result.map(|text| split_text(&text).lines);
+        read_file(&sess, path, |file| {
+            if file.editor_version != version {
+                return Err(stale_editor(path));
+            }
+            let sides = &file.model.as_ref().ok_or_else(|| stale_editor(path))?.sides;
+            // The session has already oriented the actual text for stash/rebase.
+            let base = ("MERGE:1", &sides.base);
+            let left = (
+                if sess.reverse { "MERGE:3" } else { "MERGE:2" },
+                &sides.left,
+            );
+            let right = (
+                if sess.reverse { "MERGE:2" } else { "MERGE:3" },
+                &sides.right,
+            );
+            let middle = || {
+                result
+                    .as_ref()
+                    .map(|lines| ("MERGE:RESULT", lines))
+                    .ok_or_else(|| stale_editor(path))
+            };
+            let ((before, old), (after, new)) = match mode {
+                LeftRight => (left, right),
+                BaseLeft => (base, left),
+                BaseRight => (base, right),
+                LeftResult => (left, middle()?),
+                BaseResult => (base, middle()?),
+                ResultRight => (middle()?, right),
+            };
+            if [old, new].iter().any(|lines| {
+                lines.len() > MAX_DRAFT_STATES
+                    || lines.iter().map(String::len).sum::<usize>() as u64 > MAX_DRAFT_BYTES
+            }) {
+                return Err(CoreError::Invalid("Merge comparison is too large".into()));
+            }
+            Ok(MergeComparison {
+                root: root.into(),
+                path: path.into(),
+                before,
+                after,
+                old: old.clone(),
+                new: new.clone(),
+            })
+        })
+        .ok_or_else(|| stale_editor(path))?
     }
 
     /// Return the version the editor must acknowledge with its next snapshot.

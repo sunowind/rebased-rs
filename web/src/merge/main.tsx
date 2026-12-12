@@ -37,7 +37,7 @@ if (import.meta.env.DEV) {
   if (mock.installMockTauriIfRequested()) mockSessionId = mock.MOCK_MERGE_SESSION_ID;
 }
 
-const { commands, events, fire, listenEvent, inTauriShell } = await import('../lib/rpc');
+const { commands, events, listenEvent, inTauriShell } = await import('../lib/rpc');
 
 function titlePlainText(parts: TitlePart[]): string {
   return parts.map(p => p.text).join('');
@@ -77,7 +77,7 @@ export function MergeApp({ init, winId }: { init: MergeEditorInit; winId: string
   const finished = useRef(false);
 
   const [saveError, setSaveError] = useState<string>();
-  const [clipboardFailed, setClipboardFailed] = useState(false);
+  const [actionError, setActionError] = useState<string>();
   const pendingProgress = useRef(Promise.resolve<unknown>(undefined));
   const confirming = useRef(false);
   const startClose = () => {
@@ -241,7 +241,15 @@ export function MergeApp({ init, winId }: { init: MergeEditorInit; winId: string
     if (startClose()) await flushClose(result);
   };
 
-  const compare = (mode: CompareMode) => fire(commands.mergeCompare(winId, { mode }));
+  const compare = (mode: CompareMode) => {
+    if (finished.current || confirming.current || changingIgnore.current) return;
+    const usesResult = mode === 'left-result' || mode === 'result-right' || mode === 'base-result';
+    setActionError(undefined);
+    void commands.mergeCompare(winId, {
+      mode, editorVersion: editorVersion.current,
+      ...(usesResult ? { result: c.views.result.state.doc.toString() } : {}),
+    }).catch(() => setActionError(t('Cannot show diff')));
+  };
 
   const compareMenu = (): MenuEntry[] => [
     { separator: true, label: t('Compare Contents') },
@@ -343,7 +351,7 @@ export function MergeApp({ init, winId }: { init: MergeEditorInit; winId: string
     const busy = () => finished.current || confirming.current || changingIgnore.current;
     if (busy() || (pane !== 'result' && action !== 'copy')) return;
     const current = c.beginClipboardRequest();
-    setClipboardFailed(false);
+    setActionError(undefined);
     let text: string;
     try {
       if (action === 'paste') text = await readClipboardText();
@@ -352,7 +360,7 @@ export function MergeApp({ init, winId }: { init: MergeEditorInit; winId: string
         await writeClipboardText(text);
       }
     } catch {
-      if (current()) setClipboardFailed(true);
+      if (current()) setActionError(t('Could not access the clipboard.'));
       return;
     }
     // A delayed cut may become a copy, but must never delete a newer selection or draft.
@@ -555,9 +563,9 @@ export function MergeApp({ init, winId }: { init: MergeEditorInit; winId: string
           <div class="mg-host" ref={hosts.right} />
         </div>
       </div>
-      {!saveError && clipboardFailed && <div class="mg-save-error">
-        <span role="alert">{t('Could not access the clipboard.')}</span>
-        <Button onClick={() => setClipboardFailed(false)}>{t('Close')}</Button>
+      {!saveError && actionError && <div class="mg-save-error">
+        <span role="alert">{actionError}</span>
+        <Button onClick={() => setActionError(undefined)}>{t('Close')}</Button>
       </div>}
       {saveError && <div class="mg-save-error">
         <span role="alert">{saveError}</span>

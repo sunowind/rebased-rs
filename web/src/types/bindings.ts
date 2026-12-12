@@ -1299,6 +1299,8 @@ export type MergeCloseRequestedEvent = {
 
 export type MergeCompareParams = {
 	mode: CompareMode,
+	editorVersion: number,
+	result?: string | null,
 };
 
 export type MergeEditorInit = {

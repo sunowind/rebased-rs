@@ -83,9 +83,23 @@ pub struct DiffGetDiffParams {
 #[specta::specta]
 pub async fn diff_get_diff(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     state: tauri::State<'_, crate::AppState>,
     params: DiffGetDiffParams,
 ) -> Result<rebased_types::FileDiffResult, crate::rpc::RpcError> {
+    // These are private, immutable pane snapshots, never Git revisions.
+    if window.label().starts_with("diff-compare-")
+        || [&params.before, &params.after]
+            .iter()
+            .any(|rev| rev.as_deref().is_some_and(|s| s.starts_with("MERGE:")))
+    {
+        let snapshot = state.merge_comparisons.read(window.label(), &params)?;
+        return tauri::async_runtime::spawn_blocking(move || {
+            snapshot.diff(params.context.unwrap_or(3))
+        })
+        .await
+        .map_err(|_| invalid("Could not compare the merge panes"));
+    }
     let value = dispatch(
         &app,
         state.inner(),

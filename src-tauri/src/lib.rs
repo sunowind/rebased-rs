@@ -69,6 +69,7 @@ pub struct AppState {
     pub active_repo: RwLock<Option<String>>,
     /// Live merge windows (`merge:<winId>` scope, close handshake state).
     pub merge_windows: Mutex<MergeWindowRegistry>,
+    pub(crate) merge_comparisons: handlers::merge::Comparisons,
 }
 
 impl AppState {
@@ -121,6 +122,7 @@ impl AppState {
             dialogs: Arc::new(DialogHost::new()),
             active_repo: RwLock::new(None),
             merge_windows: Mutex::new(MergeWindowRegistry::new()),
+            merge_comparisons: Default::default(),
         })
     }
 
@@ -775,6 +777,14 @@ fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
         }
         tauri::WindowEvent::Destroyed => {
             let label = window.label().to_string();
+            if label.starts_with(windows::DIFF_WINDOW_PREFIX) {
+                window
+                    .app_handle()
+                    .state::<AppState>()
+                    .merge_comparisons
+                    .forget(&label);
+                return;
+            }
             let Some(win_id) = windows::merge_win_id_of_label(&label) else {
                 return;
             };

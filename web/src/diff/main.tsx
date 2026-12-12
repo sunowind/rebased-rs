@@ -86,9 +86,12 @@ function DiffWindow({ repoRoot, path, oldPath, before, after, onDirtyChange, onR
     (context: number) => commands.diffGetDiff({ repoRoot, path, before, after, context }),
     [repoRoot, path, before, after],
   );
+  // A merge comparison is an immutable snapshot, not a link to the file on disk.
+  // Omit repoRoot from the viewer to disable both rich preview and inline editing.
+  const comparison = before.startsWith('MERGE:') || after.startsWith('MERGE:');
   // Mirror the host's working-tree sentinels; historical previews keep their own revision.
   const editable = ['', 'LOCAL', 'local', 'WORKTREE', 'worktree'].includes(after.trim());
-  return <DiffViewer path={path} oldPath={oldPath} fetchDiff={fetchDiff} repoRoot={repoRoot}
+  return <DiffViewer path={path} oldPath={oldPath} fetchDiff={fetchDiff} repoRoot={comparison ? undefined : repoRoot}
     rev={editable ? undefined : after} editable={editable}
     onDirtyChange={onDirtyChange} onRegisterSave={onRegisterSave} onError={onError} />;
 }

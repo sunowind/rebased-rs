@@ -15,7 +15,7 @@ use tauri::{AppHandle, State};
 use rebased_core::exec::ExecOptions;
 
 use crate::dialog_host::emit_typed_to;
-use crate::errors::{invalid, parse_value, str_field, to_json, unknown_method};
+use crate::errors::{invalid, parse_value, to_json, unknown_method};
 use crate::handlers::dialog::DialogRowsEvent;
 use crate::rpc::RpcError;
 use crate::windows::{self, DiffWindowRequest, MergeWindowEntry, MAIN_WINDOW};
@@ -70,17 +70,6 @@ pub async fn dispatch(
                 params.editor_version,
                 &params.settings,
             )?)
-        }
-        "compare" => {
-            let mode = str_field(&params, "mode")
-                .ok_or_else(|| invalid("merge.compare requires a mode"))?;
-            let reversed = is_reversed(state, &entry).await;
-            let (before, after) = compare_revisions(&mode, reversed)?;
-            windows::open_diff_window(
-                app,
-                &DiffWindowRequest::diff(&entry.root, &entry.file_path, &before, &after),
-            )?;
-            Ok(Value::Null)
         }
         other => Err(unknown_method(&format!("merge:{win_id}"), other)),
     }
@@ -224,42 +213,96 @@ fn emit_rows(app: &AppHandle, followup: &MergeFollowup) {
     }
 }
 
-/// Whether "yours" is git's stage 3 (a rebase / a reversed restore).
-///
-/// The owning Conflicts session is authoritative: it carries the reversal of
-/// a Stash / Shelf restore (`SessionContext::reverse`), where no rebase is in
-/// progress at all. Only when the session is gone (already ended) fall back
-/// to the repository's ongoing operation.
-async fn is_reversed(state: &AppState, entry: &MergeWindowEntry) -> bool {
-    if let Some(reversed) = state.conflicts.is_session_reversed(&entry.session_id).await {
-        return reversed;
-    }
-    state
-        .repos
-        .get(&entry.root)
-        .map(|repo| repo.detect_operation() == rebased_types::OngoingOperation::Rebase)
-        .unwrap_or(false)
+/// Each click owns a separate immutable comparison. The diff window may
+/// outlive its editor and can ask again when toggling collapsed context.
+#[derive(Default)]
+pub(crate) struct Comparisons {
+    live: std::sync::Mutex<
+        std::collections::HashMap<String, std::sync::Arc<rebased_core::conflicts::MergeComparison>>,
+    >,
 }
 
-/// Stage revisions of a `compare` mode: `:1` = base, stage 2 = ours
-/// (left/yours), stage 3 = theirs (right), `WORKTREE` = the result.
-pub fn compare_revisions(mode: &str, reversed: bool) -> Result<(String, String), RpcError> {
-    let (ours, theirs) = if reversed { (":3", ":2") } else { (":2", ":3") };
-    let pair = match mode {
-        "left-right" => (ours, theirs),
-        "base-left" => (":1", ours),
-        "base-right" => (":1", theirs),
-        "base-result" => (":1", "WORKTREE"),
-        "left-result" => (ours, "WORKTREE"),
-        "result-right" => ("WORKTREE", theirs),
-        other => return Err(invalid(format!("unknown compare mode {other:?}"))),
-    };
-    Ok((pair.0.to_string(), pair.1.to_string()))
+impl Comparisons {
+    pub(crate) fn forget(&self, label: &str) {
+        self.live.lock().expect("merge comparisons").remove(label);
+    }
+
+    pub(crate) fn read(
+        &self,
+        label: &str,
+        p: &super::diff::DiffGetDiffParams,
+    ) -> Result<std::sync::Arc<rebased_core::conflicts::MergeComparison>, RpcError> {
+        self.live
+            .lock()
+            .expect("merge comparisons")
+            .get(label)
+            .filter(|snapshot| {
+                p.repo_root == snapshot.root
+                    && p.path == snapshot.path
+                    && p.before.as_deref() == Some(snapshot.before)
+                    && p.after.as_deref() == Some(snapshot.after)
+            })
+            .cloned()
+            .ok_or_else(|| invalid("This merge comparison is not available"))
+    }
+}
+
+fn open_comparison(
+    state: &AppState,
+    source: &str,
+    win_id: &str,
+    params: MergeCompareParams,
+    open: impl FnOnce(&DiffWindowRequest) -> Result<String, RpcError>,
+) -> Result<(), RpcError> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    if source != windows::merge_window_label(win_id) {
+        return Err(invalid("Wrong merge window"));
+    }
+    let entry = windows::merge_entry(state, win_id)?;
+    if entry.state.destroying {
+        return Err(invalid("The merge editor is closing"));
+    }
+    super::checked_repo_path(state, &entry.root, &entry.file_path)?;
+    let snapshot = state.conflicts.compare_editor(
+        &entry.session_id,
+        &entry.root,
+        &entry.file_path,
+        params.editor_version,
+        params.mode,
+        params.result,
+    )?;
+    let mut request = DiffWindowRequest::diff(
+        &snapshot.root,
+        &snapshot.path,
+        snapshot.before,
+        snapshot.after,
+    );
+    let window_id = format!("compare-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    let label = windows::diff_window_label(&window_id);
+    request.window_id = Some(window_id);
+    state
+        .merge_comparisons
+        .live
+        .lock()
+        .expect("merge comparisons")
+        .insert(label.clone(), std::sync::Arc::new(snapshot));
+    // Install before building the webview so even its first request sees the
+    // snapshot. Do not hold the mutex during window creation.
+    match open(&request) {
+        Ok(actual) if actual == label => Ok(()),
+        failed => {
+            state.merge_comparisons.forget(&label);
+            Err(failed
+                .err()
+                .unwrap_or_else(|| invalid("Unexpected comparison window")))
+        }
+    }
 }
 
 // ---------------------------------------------------------------- Stage 2 typed commands
 //
-// Every typed command routes through the existing [`dispatch`] (which keeps
+// Snapshot comparisons bind their Tauri source directly. Other commands use [`dispatch`] (which keeps
 // the `merge_entry` / `validate_repo_relative_path` handshake intact). The
 // `winId` is an explicit argument; `MergeInit` / `MergeFinish` are reused
 // `rebased-types` DTOs.
@@ -305,10 +348,14 @@ pub struct MergeSaveSettingsParams {
     pub settings: MergeSettings,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[derive(Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct MergeCompareParams {
     pub mode: rebased_types::CompareMode,
+    pub editor_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub result: Option<String>,
 }
 
 #[tauri::command]
@@ -362,13 +409,14 @@ pub async fn merge_save_settings(
 #[specta::specta]
 pub async fn merge_compare(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     win_id: String,
     params: MergeCompareParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), &win_id, "compare", &params)
-        .await
-        .map(|_| ())
+    open_comparison(state.inner(), window.label(), &win_id, params, |request| {
+        windows::open_diff_window(&app, request)
+    })
 }
 
 #[cfg(test)]
@@ -413,30 +461,204 @@ mod tests {
         }
     }
 
-    #[test]
-    fn compare_modes_map_onto_the_conflict_stages() {
-        assert_eq!(
-            compare_revisions("left-right", false).unwrap(),
-            (":2".into(), ":3".into())
+    fn assert_panes(diff: rebased_types::FileDiffResult, left: &str, right: &str) {
+        use rebased_types::log::DiffLineKind::{Added, Removed};
+        assert_eq!(diff.hunks.len(), 1);
+        let pane = |exclude| {
+            diff.hunks[0]
+                .lines
+                .iter()
+                .filter(|l| l.t != exclude)
+                .map(|l| l.s.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        assert!(pane(Added) == left);
+        assert!(pane(Removed) == right);
+    }
+
+    #[tokio::test]
+    async fn merge_compare_reads_the_requested_panes_before_progress() {
+        use super::super::diff::DiffGetDiffParams;
+        use rebased_types::CompareMode::*;
+        use test_support::{git, write};
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.add(test_support::init_conflicted_repo("merge-compare"));
+        write(&dir, "other.txt", "unrelated\n");
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let state = test_state();
+        crate::handlers::app::open_repo(&state, &root)
+            .await
+            .unwrap();
+        let repo = state.repos.get(&root).unwrap();
+        let id = state
+            .conflicts
+            .start_session(&repo, None)
+            .await
+            .unwrap()
+            .session_id;
+        let win_id = windows::merge_window_id(&id, "a.txt");
+        state
+            .merge_windows
+            .lock()
+            .unwrap()
+            .insert(&win_id, &id, &root, "a.txt", None, true);
+        let owner = windows::merge_window_label(&win_id);
+        let (init, editor_version) = state.conflicts.open_editor(&id, "a.txt").await.unwrap();
+        let original = std::fs::read(dir.join("a.txt")).unwrap();
+        let heads = git(&dir, &["rev-parse", "HEAD", "MERGE_HEAD"]);
+        let index = git(&dir, &["ls-files", "--stage"]);
+        let result = "unsaved 🐈\n";
+        let prepare = |mode, text: Option<&str>| MergeCompareParams {
+            editor_version,
+            mode,
+            result: text.map(str::to_owned),
+        };
+        let live = &state.merge_comparisons;
+        let capture = |params| {
+            let mut target = None;
+            open_comparison(&state, &owner, &win_id, params, |request| {
+                let label = windows::diff_window_label(&request.stable_id());
+                assert!(!request.query().contains("unsaved"));
+                assert_eq!(request.path, "a.txt");
+                assert_eq!(request.repo_root, root);
+                let query = DiffGetDiffParams {
+                    repo_root: request.repo_root.clone(),
+                    path: request.path.clone(),
+                    before: request.before.clone(),
+                    after: request.after.clone(),
+                    context: Some(3),
+                };
+                assert!(live.read(&label, &query).is_ok());
+                target = Some((label.clone(), query));
+                Ok(label)
+            })
+            .unwrap();
+            target.unwrap()
+        };
+        for (mode, before, after, left, right, buffer) in [
+            (
+                LeftResult,
+                "MERGE:2",
+                "MERGE:RESULT",
+                init.left.as_str(),
+                result,
+                Some(result),
+            ),
+            (
+                ResultRight,
+                "MERGE:RESULT",
+                "MERGE:3",
+                result,
+                init.right.as_str(),
+                Some(result),
+            ),
+            (
+                LeftRight,
+                "MERGE:2",
+                "MERGE:3",
+                &init.left,
+                &init.right,
+                None,
+            ),
+            (BaseLeft, "MERGE:1", "MERGE:2", &init.base, &init.left, None),
+            (
+                BaseResult,
+                "MERGE:1",
+                "MERGE:RESULT",
+                &init.base,
+                result,
+                Some(result),
+            ),
+            (
+                BaseRight,
+                "MERGE:1",
+                "MERGE:3",
+                &init.base,
+                &init.right,
+                None,
+            ),
+        ] {
+            let (label, query) = capture(prepare(mode, buffer));
+            assert_eq!(query.before.as_deref(), Some(before));
+            assert_eq!(query.after.as_deref(), Some(after));
+            assert_panes(live.read(&label, &query).unwrap().diff(3), left, right);
+            assert!(live.read("main", &query).is_err());
+            assert!(live
+                .read(
+                    &label,
+                    &DiffGetDiffParams {
+                        path: "other.txt".into(),
+                        ..query.clone()
+                    }
+                )
+                .is_err());
+            assert!(live
+                .read(
+                    &label,
+                    &DiffGetDiffParams {
+                        repo_root: "/elsewhere".into(),
+                        ..query.clone()
+                    }
+                )
+                .is_err());
+            assert!(live
+                .read(
+                    &label,
+                    &DiffGetDiffParams {
+                        after: query.before.clone(),
+                        ..query.clone()
+                    }
+                )
+                .is_err());
+            live.forget(&label);
+            assert!(live.read(&label, &query).is_err());
+        }
+        let params = prepare(BaseResult, Some(result));
+        assert!(
+            open_comparison(&state, "main", &win_id, params.clone(), |_| unreachable!()).is_err()
         );
-        // During a rebase "yours" is stage 3.
-        assert_eq!(
-            compare_revisions("left-right", true).unwrap(),
-            (":3".into(), ":2".into())
+        assert!(open_comparison(
+            &state,
+            &owner,
+            &win_id,
+            prepare(BaseResult, None),
+            |_| unreachable!()
+        )
+        .is_err());
+        assert!(
+            open_comparison(&state, &owner, &win_id, params.clone(), |_| Err(invalid(
+                "build failed"
+            )))
+            .is_err()
         );
-        assert_eq!(
-            compare_revisions("base-result", false).unwrap(),
-            (":1".into(), "WORKTREE".into())
+        assert!(live.live.lock().unwrap().is_empty());
+
+        let (first, query) = capture(params.clone());
+        let (second, _) = capture(prepare(BaseResult, Some("unsaved later")));
+        assert_ne!(first, second);
+        state.conflicts.open_editor(&id, "a.txt").await.unwrap();
+        assert!(open_comparison(&state, &owner, &win_id, params, |_| unreachable!()).is_err());
+        state.conflicts.end_session(&id);
+        assert_panes(
+            live.read(&first, &query).unwrap().diff(1000),
+            &init.base,
+            result,
         );
-        assert_eq!(
-            compare_revisions("left-result", false).unwrap(),
-            (":2".into(), "WORKTREE".into())
+        assert_panes(
+            live.read(&second, &query).unwrap().diff(1000),
+            &init.base,
+            "unsaved later",
         );
+        live.forget(&first);
+        live.forget(&second);
+        assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), original);
         assert_eq!(
-            compare_revisions("result-right", false).unwrap(),
-            ("WORKTREE".into(), ":3".into())
+            std::fs::read(dir.join("other.txt")).unwrap(),
+            b"unrelated\n"
         );
-        assert!(compare_revisions("nope", false).is_err());
+        assert_eq!(git(&dir, &["rev-parse", "HEAD", "MERGE_HEAD"]), heads);
+        assert_eq!(git(&dir, &["ls-files", "--stage"]), index);
     }
 
     /// A Stash / Shelf restore reverses "yours" and "theirs" while no
@@ -484,18 +706,27 @@ mod tests {
             .start_session(&repo, Some(context))
             .await
             .unwrap();
-        let entry = entry(&session.session_id, &root, "a.txt", None, true);
-
-        assert!(is_reversed(&state, &entry).await);
-        // Yours (left) = stage 3 (the stashed change), theirs = stage 2.
-        assert_eq!(
-            compare_revisions("left-right", is_reversed(&state, &entry).await).unwrap(),
-            (":3".into(), ":2".into())
-        );
-
-        // Once the session is gone the repository's operation decides again.
+        let (init, version) = state
+            .conflicts
+            .open_editor(&session.session_id, "a.txt")
+            .await
+            .unwrap();
+        let compare = || {
+            state.conflicts.compare_editor(
+                &session.session_id,
+                &root,
+                "a.txt",
+                version,
+                rebased_types::CompareMode::LeftRight,
+                None,
+            )
+        };
+        let snapshot = compare().unwrap();
+        assert_eq!((snapshot.before, snapshot.after), ("MERGE:3", "MERGE:2"));
+        assert!(init.left.contains("STASH") && init.right.contains("COMMITTED"));
+        assert_panes(snapshot.diff(3), &init.left, &init.right);
         state.conflicts.end_session(&session.session_id);
-        assert!(!is_reversed(&state, &entry).await);
+        assert!(compare().is_err());
     }
 
     #[test]
@@ -1156,12 +1387,16 @@ mod typed_wire_tests {
     fn compare_params_serialize_to_the_frozen_mode_string() {
         let value = serde_json::to_value(&MergeCompareParams {
             mode: rebased_types::CompareMode::BaseResult,
+            editor_version: 42,
+            result: Some(String::new()),
         })
         .unwrap();
         assert_eq!(value["mode"], "base-result");
-        assert_eq!(
-            compare_revisions("base-result", false).unwrap(),
-            (":1".into(), "WORKTREE".into())
-        );
+        assert_eq!(value["editorVersion"], 42);
+        assert_eq!(value["result"], "");
+        assert!(serde_json::from_value::<MergeCompareParams>(
+            serde_json::json!({"mode":"nope","editorVersion":42})
+        )
+        .is_err());
     }
 }

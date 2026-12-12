@@ -13,5 +13,5 @@ pub use merge_window::{
 };
 pub use session::{
     ConflictKind, ConflictRow, ConflictSessionSnapshot, ConflictsService, FileConflictState,
-    FileResolution, FinishSessionOutcome, ResolveSimpleSummary, SideStatus,
+    FileResolution, FinishSessionOutcome, MergeComparison, ResolveSimpleSummary, SideStatus,
 };
