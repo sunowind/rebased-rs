@@ -764,6 +764,7 @@
   "Commit signing is off (commit.gpgsign) — the commit will be unsigned": "提交签名已关闭（commit.gpgsign），本次提交不会签名",
   "Commits are signed with {0}": "提交使用 {0} 签名",
   "Commits are signed with {0} (key …{1})": "提交使用 {0} 签名（密钥 …{1}）",
+  "Commit details changed. Review and commit again with hooks enabled.": "提交内容已变更。请重新检查并在启用 Git 钩子的情况下提交。",
   "Skip Hooks & Retry (--no-verify)": "跳过钩子并重试（--no-verify）",
   "Retry the commit without running Git hooks (--no-verify)": "不运行 Git 钩子直接重试提交（--no-verify）",
   "Open in Editor at Line {0}": "在编辑器中打开第 {0} 行",

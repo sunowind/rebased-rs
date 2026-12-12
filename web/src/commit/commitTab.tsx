@@ -15,7 +15,7 @@ import { anchorAt, anchorBelow, MenuEntry, showMenu } from '../lib/menu';
 import { t } from '../lib/l10n';
 import type { Change, CommitRepoInfo, CommitViewState } from '../types/bindings';
 import { allGroupKeys, countText, changeKey, filesOfNodes, groupFiles, makeCheckState, NodeData } from './changesTree';
-import { CommitPanel, CommitPanelApi } from './commitPanel';
+import { CommitPanel, CommitPanelApi, commitShortcut } from './commitPanel';
 import { diffPreviewKey } from './diffPreview';
 
 const keysOf = (changes: Change[]) => changes.map(changeKey);
@@ -434,11 +434,13 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
     const ctrl = e.ctrlKey || e.metaKey;
     if (ctrl && e.key.toLowerCase() === 'd') return void showDiff(files), true;
     if (e.key === 'F4') return void openSource(files), true;
-    // ⌘⏎ reuses the commit panel's own command, so ⌘⏎ works with the tree focused too (IntelliJ commits from
-    // the tree). ⌘K keeps its old meaning here: focus the commit message editor.
-    if (ctrl && e.key === 'Enter' && !e.altKey) return void commitApi.current?.commit(false), true;
-    // Ctrl+K: move to the commit message (there is no host-side keybinding inside the sidebar).
-    if (ctrl && !e.altKey && !e.shiftKey && shortcutKey(e) === 'k') return void document.querySelector<HTMLElement>('.commit-panel .text-area')?.focus(), true;
+    const action = commitShortcut(e, 'tree');
+    if (action) {
+      e.stopPropagation();
+      if (action === 'commit') commitApi.current?.commit(false);
+      if (action === 'focus') commitApi.current?.focusMessage();
+      return true;
+    }
     if (e.key === 'Enter') {
       if (sel.length === 1 && sel[0].children) return false;
       if (settings.doubleClick === 'source') openSource(files);

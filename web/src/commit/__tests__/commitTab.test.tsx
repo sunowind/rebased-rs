@@ -689,12 +689,149 @@ describe('CommitPanel', () => {
     expect(screen.getByText('Unsigned')).toBeTruthy();
   });
 
-  it('commits on Cmd+Enter from the message editor', async () => {
-    renderTab(commitState());
-    await act(async () => { fireEvent.input(messageBox(), { target: { value: 'Keyboard' } }); });
-    await act(async () => { fireEvent.keyDown(messageBox(), { key: 'Enter', metaKey: true }); });
-    await waitFor(() => expect(rpcTransport.callsOf('commitCommit')).toHaveLength(1));
-    expect(rpcTransport.paramsOf('commitCommit').message).toBe('Keyboard');
+  describe('Commit shortcuts', () => {
+    const fixture = async () => {
+      const peer = { ...repoInfo, root: '/other', name: 'other' };
+      const target = change('src/app.ts', { root: peer.root });
+      const changes = [change('src/app.ts'), target, change('src/skip.ts', { root: peer.root })];
+      const state = commitState({
+        repos: [repoInfo, peer],
+        changelists: [{ id: 'default', name: 'Default Changelist', isDefault: true, changes, files: changes.map(changeKey) }],
+        included: [changeKey(changes[0]), changeKey(target)],
+      });
+      rpcTransport.reply('commitReady', { state, draft: '' });
+      render(<CommitSidebar activeRoot={peer.root} />);
+      const editor = await screen.findByLabelText('Commit Message');
+      editor.focus();
+      fireEvent.input(editor, { target: { value: 'Keyboard' } });
+      return { editor, tree: screen.getByRole('tree') };
+    };
+    const press = (event: KeyboardEventInit) => fireEvent.keyDown(document.activeElement!, event);
+
+    describe.each(['ctrlKey', 'metaKey'])('%s', modifier => {
+      it.each([
+        ['B027 tree Enter', { key: 'Enter' }, false],
+        ['B100 editor Enter', { key: 'Enter' }, false],
+        ['B101 editor K', { key: 'k', code: 'KeyK' }, false],
+        ['B102 editor Shift+K', { key: 'K', code: 'KeyK', shiftKey: true }, true],
+        ['B103 editor Alt+K', { key: 'Dead', code: 'KeyK', altKey: true }, true],
+      ] as const)('%s dispatches one scoped commit with hooks enabled', async (entry, event, push) => {
+        const pending = deferred<{ ok: boolean }>();
+        rpcTransport.reply('commitCommit', pending.promise);
+        const { editor, tree } = await fixture();
+        const target = entry.startsWith('B027') ? tree : editor;
+        target.focus();
+        expect(document.activeElement).toBe(target);
+        const chord = { ...event, [modifier]: true };
+        const shell = vi.fn();
+        window.addEventListener('keydown', shell);
+        try {
+          expect(press(chord)).toBe(false);
+          press(chord);
+          expect(rpcTransport.callsOf('commitCommit')).toHaveLength(1);
+          expect(rpcTransport.paramsOf('commitCommit')).toEqual({
+            message: 'Keyboard', amend: false, amendHash: undefined, amendRoot: undefined,
+            keys: ['/other\0src/app.ts'], push, noVerify: false,
+          });
+          await act(async () => pending.resolve({ ok: true }));
+          expect(messageBox().value).toBe('');
+          expect(screen.queryByRole('button', { name: 'Skip Hooks & Retry (--no-verify)' })).toBeNull();
+          press({ ...chord, repeat: true });
+          expect(rpcTransport.callsOf('commitCommit')).toHaveLength(1);
+          expect(shell).not.toHaveBeenCalled();
+        } finally {
+          window.removeEventListener('keydown', shell);
+        }
+      });
+
+      it('B028: K from the tree focuses the editor; holding K does not commit', async () => {
+        const { editor, tree } = await fixture();
+        tree.focus();
+        const chord = { key: 'k', code: 'KeyK', [modifier]: true };
+        const shell = vi.fn();
+        window.addEventListener('keydown', shell);
+        try {
+          press(chord);
+          expect(document.activeElement).toBe(editor);
+          press({ ...chord, repeat: true });
+          expect(rpcTransport.callsOf('commitCommit')).toHaveLength(0);
+          expect(shell).not.toHaveBeenCalled();
+        } finally {
+          window.removeEventListener('keydown', shell);
+        }
+      });
+    });
+
+    it.each(['tree', 'editor'] as const)('blocks unintended shortcuts in the %s and behind a modal', async field => {
+      const target = (await fixture())[field];
+      target.focus();
+      for (const key of ['Enter', 'k']) {
+        press({ key, ctrlKey: true, isComposing: true });
+        press({ key, metaKey: true, keyCode: 229 });
+        press({ key, ctrlKey: true, metaKey: true });
+        press({ key, ctrlKey: true, shiftKey: true, altKey: true });
+      }
+      press({ key: 'Enter', metaKey: true, shiftKey: true });
+      press({ key: 'Enter', ctrlKey: true, altKey: true });
+      expect(document.activeElement).toBe(target);
+      expect(rpcTransport.callsOf('commitCommit')).toHaveLength(0);
+      expect(rpcTransport.callsOf('commitShowDiff')).toHaveLength(0);
+
+      const modal = document.createElement('div');
+      modal.className = 'modal-backdrop';
+      document.body.append(modal);
+      try {
+        press({ key: 'Enter', metaKey: true });
+        press({ key: 'k', metaKey: true, shiftKey: field === 'editor' });
+        expect(document.activeElement).toBe(target);
+        expect(rpcTransport.callsOf('commitCommit')).toHaveLength(0);
+      } finally {
+        modal.remove();
+      }
+    });
+
+    it.each(['selection', 'pending draft', 'amend', 'options', 'HEAD'] as const)('B117: changing %s invalidates Skip Hooks without losing the draft', async reason => {
+      const state = commitState({ included: [changeKey(change('src/app.ts'))] });
+      const rejection = deferred<{ ok: boolean; hookFailed: boolean; error: string }>();
+      rpcTransport.reply('commitCommit', rejection.promise).reply('commitSetIncluded', null);
+      const { rerender } = renderTab(state, { activeRoot: '/repo' });
+      const editor = messageBox();
+      editor.focus();
+      fireEvent.input(editor, { target: { value: 'working draft' } });
+      press({ key: 'K', ctrlKey: true, shiftKey: true });
+      const retry = () => screen.queryByRole('button', { name: 'Skip Hooks & Retry (--no-verify)' });
+      if (reason === 'pending draft') fireEvent.input(editor, { target: { value: 'next draft' } });
+      await act(async () => rejection.resolve({ ok: false, hookFailed: true, error: 'pre-commit refused' }));
+      if (reason !== 'pending draft') expect(retry()).toBeTruthy();
+      if (reason === 'selection') fireEvent.click(checkbox('app.ts'));
+      if (reason === 'amend') {
+        rpcTransport.reply('commitAmendMessage', deferred<string>().promise);
+        fireEvent.click(screen.getByRole('checkbox', { name: 'Amend' }));
+      }
+      if (reason === 'options') rerender(<CommitTab state={{ ...state, options: { ...state.options, signOff: true } }} activeRoot="/repo" />);
+      if (reason === 'HEAD') rerender(<CommitTab state={{ ...state, repos: [{ ...repoInfo, headHash: hash(1) }] }} activeRoot="/repo" />);
+      expect(retry()).toBeNull();
+      expect(screen.getByRole('alert').textContent).toContain('commit again with hooks enabled');
+      expect(editor.value).toBe(reason === 'pending draft' ? 'next draft' : 'working draft');
+      expect(rpcTransport.callsOf('commitCommit')).toHaveLength(1);
+    });
+
+    it('B117: explicit Skip Hooks retry keeps the failed shortcut’s push intent and selected keys', async () => {
+      rpcTransport.reply('commitCommit', ({ noVerify }: Record<string, unknown>) => noVerify
+        ? { ok: true }
+        : { ok: false, hookFailed: true, error: 'pre-commit hook failed' });
+      await fixture();
+      press({ key: 'K', metaKey: true, shiftKey: true });
+      const retry = await screen.findByRole('button', { name: 'Skip Hooks & Retry (--no-verify)' });
+      expect(messageBox().value).toBe('Keyboard');
+      expect(rpcTransport.callsOf('commitCommit')).toHaveLength(1);
+      const first = rpcTransport.paramsOf('commitCommit');
+      expect(first).toMatchObject({ push: true, noVerify: false, keys: ['/other\0src/app.ts'] });
+      fireEvent.click(retry);
+      await waitFor(() => expect(messageBox().value).toBe(''));
+      expect(rpcTransport.callsOf('commitCommit')).toHaveLength(2);
+      expect(rpcTransport.paramsOf('commitCommit')).toEqual({ ...first, noVerify: true });
+    });
   });
 
   it('offers the commit message history', async () => {

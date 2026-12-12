@@ -2379,6 +2379,8 @@ mod tests {
         let root = dir.path().to_string_lossy().into_owned();
         let key = change_key(&root, "a.txt");
 
+        let head = out(&exec, dir.path(), &["rev-parse", "HEAD"]).await;
+        let index = out(&exec, dir.path(), &["ls-files", "--stage"]).await;
         // Default: the hook rejects the commit.
         let outcome = service
             .commit_with_options("hooked", false, None, &[key.clone()], false, false)
@@ -2409,6 +2411,14 @@ mod tests {
             "init"
         );
 
+        assert_eq!(out(&exec, dir.path(), &["rev-parse", "HEAD"]).await, head);
+        assert_eq!(
+            out(&exec, dir.path(), &["ls-files", "--stage"]).await,
+            index
+        );
+        assert_eq!(fs::read(dir.path().join("a.txt")).unwrap(), b"a2\n");
+        assert!(outcome.push_targets.is_empty());
+
         // "Skip Hooks & Retry (--no-verify)" commits.
         let outcome = service
             .commit_with_options("hooked", false, None, &[key], false, true)
@@ -2416,6 +2426,13 @@ mod tests {
             .unwrap();
         assert!(outcome.ok, "{outcome:?}");
         assert!(!outcome.hook_failed);
+        assert_eq!(out(&exec, dir.path(), &["rev-parse", "HEAD^"]).await, head);
+        assert_eq!(outcome.push_targets.len(), 1);
+        assert_eq!(outcome.push_targets[0].root, root);
+        assert_eq!(
+            outcome.push_targets[0].head,
+            out(&exec, dir.path(), &["rev-parse", "HEAD"]).await
+        );
         assert_eq!(
             out(&exec, dir.path(), &["log", "-1", "--format=%s"]).await,
             "hooked"
@@ -2548,12 +2565,49 @@ mod tests {
             out(&exec, &repo_a, &["log", "-1", "--format=%s"]).await,
             "initial"
         );
+        // The keyboard route supplies only checked keys. A staged sibling and a
+        // same-named file in another root must not enter this commit or Push review.
+        let head_a = out(&exec, &repo_a, &["rev-parse", "HEAD"]).await;
+        let head_b = out(&exec, &repo_b, &["rev-parse", "HEAD"]).await;
+        let index_b = out(&exec, &repo_b, &["ls-files", "--stage"]).await;
+        fs::write(repo_a.join("unchecked"), b"indexed\n").unwrap();
+        exec.run(Some(&repo_a), &["add", "unchecked"])
+            .await
+            .unwrap();
+        fs::write(repo_a.join("unchecked"), b"local\n").unwrap();
         let outcome = service
             .commit("only alpha", false, None, &[change_key(&root_a, "file")])
             .await
             .unwrap();
         assert!(outcome.ok, "{outcome:?}");
-        assert_eq!(outcome.committed_roots, vec![root_a]);
+        assert_eq!(outcome.committed_roots, vec![root_a.clone()]);
+        assert_eq!(out(&exec, &repo_a, &["rev-parse", "HEAD^"]).await, head_a);
+        assert_eq!(
+            out(
+                &exec,
+                &repo_a,
+                &["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"]
+            )
+            .await,
+            "file"
+        );
+        assert_eq!(out(&exec, &repo_a, &["show", "HEAD:file"]).await, "after");
+        assert_eq!(
+            out(&exec, &repo_a, &["show", ":unchecked"]).await,
+            "indexed"
+        );
+        assert_eq!(fs::read(repo_a.join("unchecked")).unwrap(), b"local\n");
+        assert_eq!(out(&exec, &repo_b, &["rev-parse", "HEAD"]).await, head_b);
+        assert_eq!(out(&exec, &repo_b, &["ls-files", "--stage"]).await, index_b);
+        assert_eq!(fs::read(repo_b.join("file")).unwrap(), b"after\n");
+        assert_eq!(
+            outcome.push_targets,
+            vec![CommitPushTarget {
+                root: root_a,
+                branch: out(&exec, &repo_a, &["branch", "--show-current"]).await,
+                head: out(&exec, &repo_a, &["rev-parse", "HEAD"]).await,
+            }]
+        );
         assert_eq!(
             out(&exec, &repo_a, &["log", "-1", "--format=%s"]).await,
             "only alpha"

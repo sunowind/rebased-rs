@@ -42,6 +42,21 @@ export interface CommitPanelProps {
 export interface CommitPanelApi {
   /** Runs Commit, or Commit and Push… when `push` is set (same guards as the buttons). */
   commit: (push: boolean) => void;
+  focusMessage: () => void;
+}
+
+/** A held K can move focus from the tree to the editor. Never turn the repeat into a commit. */
+export function commitShortcut(e: KeyboardEvent, source: 'tree' | 'editor') {
+  if (!e.ctrlKey && !e.metaKey) return;
+  const enter = e.key === 'Enter';
+  if (!enter && shortcutKey(e) !== 'k') return;
+  if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.repeat ||
+      (e.ctrlKey && e.metaKey) || (e.shiftKey && e.altKey) ||
+      document.querySelector('.modal-backdrop, .palette-backdrop, .popup')) return 'blocked';
+  if (enter) return e.altKey || e.shiftKey ? 'blocked' : 'commit';
+  // In the tree Shift+K with Ctrl/Cmd still belongs to the shell's Push shortcut.
+  if (source === 'tree') return e.shiftKey || e.altKey ? undefined : 'focus';
+  return e.shiftKey || e.altKey ? 'push' : 'commit';
 }
 
 /**
@@ -67,10 +82,7 @@ export function CommitPanel({ state, activeRoot, included, commitTrigger, focusT
   const [amendTarget, setAmendTarget] = useState<AmendCandidate | undefined>();
   const [error, setError] = useState<string | undefined>();
   const [busy, setBusy] = useState(false);
-  // The last commit was rejected by a Git hook: offer "Skip Hooks & Retry (--no-verify)".
-  const [hookFailed, setHookFailed] = useState(false);
-  // Which button (Commit / Commit and Push) the retry has to repeat.
-  const lastPush = useRef(false);
+  const [retry, setRetry] = useState<{ snapshot: string; push: boolean }>();
   // Identity / signing configuration of the open repositories (shown above the editor).
   const [identity, setIdentity] = useState<CommitIdentity>();
   const repoKey = state.repos.map(r => r.root).join('\n');
@@ -88,7 +100,7 @@ export function CommitPanel({ state, activeRoot, included, commitTrigger, focusT
     messageRef.current = m;
     setMessage(m);
     setError(undefined);
-    setHookFailed(false);
+    setRetry(undefined);
     persist(messageKey, m, 'commit');
     clearTimeout(saveTimer.current);
     saveTimer.current = window.setTimeout(() => fire(commands.commitSaveDraft({ message: m })), 500);
@@ -146,12 +158,26 @@ export function CommitPanel({ state, activeRoot, included, commitTrigger, focusT
     }
   };
 
+  // The skip-hooks offer belongs to the rejected request, not a later selection, draft or HEAD.
+  const snapshot = () => JSON.stringify([
+    activeRoot, state.repos.map(r => [r.root, r.branch, r.headHash, r.operation]),
+    [...included], message, amend, amendTarget?.root, amendTarget?.hash, state.options,
+  ]);
+  const canRetry = retry && retry.snapshot === snapshot();
+  useEffect(() => {
+    if (retry && !canRetry) {
+      setRetry(undefined);
+      setError(t('Commit details changed. Review and commit again with hooks enabled.'));
+    }
+  }, [retry, canRetry]);
+
   const doCommit = async (push: boolean, noVerify = false) => {
-    if (committing.current) return;
+    if (committing.current || (noVerify && (!canRetry || retry?.push !== push))) return;
     committing.current = true;
-    lastPush.current = push;
+    setRetry(undefined);
     setBusy(true);
     const submittedMessage = message;
+    const submittedSnapshot = snapshot();
     try {
       const r = await commands.commitCommit({
         message,
@@ -168,7 +194,7 @@ export function CommitPanel({ state, activeRoot, included, commitTrigger, focusT
         draftBeforeAmend.current = '';
         if (messageRef.current === submittedMessage) updateMessage('');
       } else {
-        setHookFailed(Boolean(r.hookFailed));
+        if (r.hookFailed && !noVerify) setRetry({ snapshot: submittedSnapshot, push });
         if (r.error) setError(r.error);
       }
     } catch {
@@ -183,7 +209,7 @@ export function CommitPanel({ state, activeRoot, included, commitTrigger, focusT
   const commitRef = useRef<(push: boolean) => void>(() => undefined);
   commitRef.current = push => void doCommit(push);
   useEffect(() => {
-    onCommitApi?.({ commit: push => commitRef.current(push) });
+    onCommitApi?.({ commit: push => commitRef.current(push), focusMessage: () => textRef.current?.focus() });
   }, [onCommitApi]);
 
   const showHistory = (anchor: Element) => {
@@ -218,16 +244,12 @@ export function CommitPanel({ state, activeRoot, included, commitTrigger, focusT
   const onKeyDown = (e: KeyboardEvent) => {
     const ctrl = e.ctrlKey || e.metaKey;
     const key = shortcutKey(e);
-    if (ctrl && e.key === 'Enter') {
-      e.preventDefault();
-      void doCommit(false);
-    } else if (ctrl && key === 'k') {
-      // ⌘K commits, ⌘⇧K pushes : one branch per combo so a single press never does both. The shell listens on
-      // window for the same chords (focus commit / push), so the handled press must not bubble there.
-      e.preventDefault();
+    const action = commitShortcut(e, 'editor');
+    if (action) {
+      // The shell also listens for K. Preserve IME handling but never bubble a commit chord.
       e.stopPropagation();
-      if (e.altKey || e.shiftKey) void doCommit(true);
-      else void doCommit(false);
+      if (!e.isComposing && e.keyCode !== 229) e.preventDefault();
+      if (action === 'commit' || action === 'push') void doCommit(action === 'push');
     } else if (ctrl && key === 'o') {
       // ⌘O would otherwise reach the shell and open a repository.
       e.preventDefault();
@@ -251,11 +273,6 @@ export function CommitPanel({ state, activeRoot, included, commitTrigger, focusT
   const amendLabel = amendTarget ? `${amendRepo?.name ?? amendTarget.root} · ${amendRepo?.branch ?? 'HEAD'} · ${amendTarget.hash.slice(0, 8)}${amendTarget.subject ? ` · ${amendTarget.subject}` : ''}` : t('last commit');
   const emptyRepo = state.repos.length > 0 && state.repos.every(r => !r.headHash);
   const amendDisabled = emptyRepo || merging;
-
-  // Changing the commit options invalidates the previous "Skip Hooks & Retry" offer.
-  useEffect(() => {
-    setHookFailed(false);
-  }, [state.options.author, state.options.signOff, state.options.extraMoveCommit]);
 
   // Effective identity of the next commit: the Author option wins over the configured `user.name`. A missing
   // `user.name` / `user.email` is warned about here instead of failing the commit.
@@ -318,9 +335,9 @@ export function CommitPanel({ state, activeRoot, included, commitTrigger, focusT
       {error && (
         <div class="message-error" role="alert">
           <div class="message-error-text">{error}</div>
-          {hookFailed && (
+          {retry && canRetry && (
             <Button
-              onClick={() => void doCommit(lastPush.current, true)}
+              onClick={() => void doCommit(retry.push, true)}
               disabled={busy}
               tip={t('Retry the commit without running Git hooks (--no-verify)')}
             >
