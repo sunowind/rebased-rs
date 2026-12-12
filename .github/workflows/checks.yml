@@ -21,49 +21,59 @@ concurrency:
   group: checks-${{ github.ref }}
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
+env:
+  HUSKY: '0'
+
 jobs:
+  # For tags the macOS job runs these checks on the packaging host instead.
+  frontend:
+    if: ${{ !inputs.package }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: ./.github/actions/check-web
+      - run: pnpm --dir web exec vite build
+      - run: git diff --exit-code -- Cargo.lock pnpm-lock.yaml web/pnpm-lock.yaml
+
   checks:
     runs-on: macos-15
     timeout-minutes: 60
     env:
-      HUSKY: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
       - if: inputs.package
         run: python3 scripts/check-version.py "$GITHUB_REF_NAME"
-      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: '26.13.1'
-          cache: pnpm
-          cache-dependency-path: |
-            pnpm-lock.yaml
-            web/pnpm-lock.yaml
       - run: |
           test "$(uname -m)" = arm64
           rustup toolchain install --no-self-update
       - run: cargo fmt --all -- --check
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - run: brew install wasm-pack
-      - run: |
-          pnpm install --frozen-lockfile
-          pnpm --dir web install --frozen-lockfile --ignore-scripts
-          cargo fetch --locked
-      - run: pnpm --dir web build:wasm
+      - if: inputs.package
+        uses: ./.github/actions/check-web
+      # The UI harness uses Node and macOS sed, but needs no npm dependencies.
       - if: ${{ !inputs.package }}
-        run: pnpm --dir web exec vite build
-      - run: pnpm typecheck
-      - run: node scripts/l10n-check.mjs
-      - run: bash scripts/gen-types.sh --check
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '26.13.1'
       - run: python3 scripts/test_ui_fixture.py && python3 scripts/test_ui_runner.py
       - name: Verify Git used by history tests
         run: |
           command -v git
           git --version
           git merge-tree --write-tree --merge-base=HEAD HEAD HEAD > /dev/null
-      - run: pnpm test
+      - name: Test Rust workspace including TypeScript binding drift
+        run: |
+          unset REBASED_TYPES_WRITE
+          cargo test --locked --workspace
       - run: cargo clippy --locked --workspace --all-targets
       - run: git diff --exit-code -- Cargo.lock pnpm-lock.yaml web/pnpm-lock.yaml
       - if: inputs.package
