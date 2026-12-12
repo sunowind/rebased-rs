@@ -51,16 +51,26 @@ fn new_dialog(state: &Arc<AppState>, key: &str) -> String {
 }
 
 async fn edit(state: &Arc<AppState>, id: &str) -> (String, Value) {
-    let view = state.commit.lock().await.build_state().await.unwrap();
-    let props = edit_changelist_props(&view, id).unwrap();
+    let (target, props) = {
+        let commit = state.commit.lock().await;
+        let lists = commit.changelists();
+        let mut keys = lists.assigned_keys(id);
+        keys.sort();
+        let target = CommitChangelistTarget {
+            id: id.to_owned(),
+            root: state.active_root().unwrap(),
+            keys,
+        };
+        target.check_visible(state, lists).unwrap();
+        (target, edit_changelist_props(lists, id).unwrap())
+    };
     let shown = props.clone();
-    let id = id.to_owned();
     let weak = Arc::downgrade(state);
     let methods = dialog::submit_operation(move |payload| {
         let state = weak.upgrade().unwrap();
-        let id = id.clone();
+        let target = target.clone();
         let shown = shown.clone();
-        async move { submit_edit_changelist(&state, &id, &shown, &payload).await }
+        async move { submit_edit_changelist(&state, &target, &shown, &payload).await }
     });
     (
         state.dialogs.open("commit.changelist", Some(methods)).0,
@@ -70,9 +80,11 @@ async fn edit(state: &Arc<AppState>, id: &str) -> (String, Value) {
 
 #[tokio::test]
 async fn new_edit_reopen_and_cancel_preserve_exact_comments_and_only_selected_assignments() {
+    if !crate::handlers::test_support::isolated("handlers::commit::changelist_dialog_tests::new_edit_reopen_and_cancel_preserve_exact_comments_and_only_selected_assignments") {return;}
     let mut cleanup = Cleanup::new();
     let state = Arc::new(test_state());
     let (a, b) = pair(&mut cleanup, &state).await;
+    state.set_active_root(Some(a.to_str().unwrap().to_owned()));
     let before = (snapshot(&a), snapshot(&b));
     let key = change_key(a.to_str().unwrap(), "a.txt");
     let other = change_key(b.to_str().unwrap(), "a.txt");
@@ -171,7 +183,10 @@ async fn new_rejects_mixed_or_obsolete_keys_before_changing_any_metadata() {
 
 #[tokio::test]
 async fn stale_metadata_or_duplicate_names_keep_the_dialog_open_without_overwriting() {
+    if !crate::handlers::test_support::isolated("handlers::commit::changelist_dialog_tests::stale_metadata_or_duplicate_names_keep_the_dialog_open_without_overwriting") {return;}
     let state = Arc::new(test_state());
+    let mut cleanup = Cleanup::new();
+    let _repos = pair(&mut cleanup, &state).await;
     let id = state
         .commit
         .lock()
@@ -242,9 +257,11 @@ fn sqlite_fixture(cleanup: &mut Cleanup) -> (Arc<AppState>, PathBuf) {
 
 #[tokio::test]
 async fn sqlite_refusal_keeps_each_dialog_retryable_and_publishes_only_one_complete_write() {
+    if !crate::handlers::test_support::isolated("handlers::commit::changelist_dialog_tests::sqlite_refusal_keeps_each_dialog_retryable_and_publishes_only_one_complete_write") {return;}
     let mut cleanup = Cleanup::new();
     let (state, path) = sqlite_fixture(&mut cleanup);
     let (a, b) = pair(&mut cleanup, &state).await;
+    state.set_active_root(Some(a.to_str().unwrap().to_owned()));
     let before = (snapshot(&a), snapshot(&b));
     let key = change_key(a.to_str().unwrap(), "a.txt");
     let other = change_key(b.to_str().unwrap(), "a.txt");
@@ -525,5 +542,133 @@ async fn delete_changelist_refuses_protected_hidden_and_changed_targets() {
         .await
         .unwrap_err();
     assert!(error.message.contains("another repository"));
+    assert_eq!(git_state(), original);
+}
+
+#[tokio::test]
+async fn edit_and_activate_scope_only_the_clicked_list_and_refuse_stale_or_failed_writes() {
+    if !crate::handlers::test_support::isolated(
+        "handlers::commit::changelist_dialog_tests::edit_and_activate_scope_only_the_clicked_list_and_refuse_stale_or_failed_writes",
+    ) {return;}
+    let mut cleanup = Cleanup::new();
+    let (state, path) = sqlite_fixture(&mut cleanup);
+    let (a, b) = pair(&mut cleanup, &state).await;
+    let root = b.to_str().unwrap();
+    let key = change_key(root, "a.txt");
+    let other = change_key(a.to_str().unwrap(), "a.txt");
+    let git_state =
+        || [&a, &b].map(|dir| (snapshot(dir), fs::read(dir.join(".git/index")).unwrap()));
+    let original = git_state();
+    let (working, peer, review) = {
+        let mut commit = state.commit.lock().await;
+        commit
+            .set_included(std::slice::from_ref(&other), true)
+            .unwrap();
+        (
+            commit.new_changelist("Working", None, true, None).unwrap(),
+            commit
+                .new_changelist(
+                    "Peer",
+                    Some("other root"),
+                    false,
+                    Some(std::slice::from_ref(&other)),
+                )
+                .unwrap(),
+            commit
+                .new_changelist(
+                    "Review",
+                    Some("only B\nnotes"),
+                    false,
+                    Some(std::slice::from_ref(&key)),
+                )
+                .unwrap(),
+        )
+    };
+    let request = json!({"id":review,"root":root,"keys":[key]});
+    let before = metadata(&stored(&state), &key, &other);
+    let (dlg, props) = edit(&state, &review).await;
+    assert_eq!(
+        props,
+        json!({"mode":"edit","name":"Review","comment":"only B\nnotes","makeActive":false,"existing":["Changes","Working","Peer"]})
+    );
+    dialog::call_core(&state, &dlg, "cancel", Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(metadata(&stored(&state), &key, &other), before);
+    assert_eq!(
+        metadata(state.commit.lock().await.changelists(), &key, &other),
+        before
+    );
+    assert_eq!(git_state(), original);
+    let payload = json!({"name":"Updated","comment":"only B\nnotes","makeActive":false});
+    let (dlg, _) = edit(&state, &review).await;
+    state.set_active_root(Some(a.to_str().unwrap().to_owned()));
+    assert!(dialog::call_core(&state, &dlg, "submit", payload.clone())
+        .await
+        .is_err());
+    assert!(state.dialogs.is_pending(&dlg));
+    dialog::call_core(&state, &dlg, "cancel", Value::Null)
+        .await
+        .unwrap();
+    assert!(activate_changelist(&state, &request).await.is_err());
+    state.set_active_root(Some(root.to_owned()));
+    for bad in [
+        json!({"id":working,"root":root,"keys":[]}),
+        json!({"id":peer,"root":root,"keys":[]}),
+        json!({"id":review,"root":root,"keys":[]}),
+        json!({"id":review,"root":root,"keys":[other]}),
+        json!({"id":review,"root":root,"keys":[key,key]}),
+        json!({"id":"missing","root":root,"keys":[]}),
+    ] {
+        assert!(activate_changelist(&state, &bad).await.is_err());
+    }
+    let (dlg, _) = edit(&state, &review).await;
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TRIGGER reject_write BEFORE UPDATE ON kv_settings WHEN NEW.key='changelists:rebased-tauri-test-workspace'
+        BEGIN SELECT RAISE(ABORT, 'fixture refused changelists'); END;").unwrap();
+    assert!(dialog::call_core(&state, &dlg, "submit", payload.clone())
+        .await
+        .is_err());
+    assert!(state.dialogs.is_pending(&dlg));
+    let refused = activate_changelist(&state, &request).await.unwrap_err();
+    assert!(refused.message.contains("fixture refused changelists"));
+    assert_eq!(metadata(&stored(&state), &key, &other), before);
+    assert_eq!(
+        metadata(state.commit.lock().await.changelists(), &key, &other),
+        before
+    );
+    assert_eq!(git_state(), original);
+    db.execute_batch("DROP TRIGGER reject_write").unwrap();
+    dialog::call_core(&state, &dlg, "submit", payload)
+        .await
+        .unwrap();
+    let mut expected = before;
+    let reviewed = expected["lists"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|list| list["id"] == review)
+        .unwrap();
+    reviewed["name"] = json!("Updated");
+    let activated = reviewed.clone();
+    assert_eq!(metadata(&stored(&state), &key, &other), expected);
+    activate_changelist(&state, &request).await.unwrap();
+    assert!(activate_changelist(&state, &request).await.is_err());
+    expected["active"] = activated;
+    assert_eq!(metadata(&stored(&state), &key, &other), expected);
+    assert_eq!(
+        metadata(state.commit.lock().await.changelists(), &key, &other),
+        expected
+    );
+    let view = state.commit.lock().await.build_state().await.unwrap();
+    assert_eq!(
+        view.changelists
+            .iter()
+            .filter(|l| l.is_default)
+            .map(|l| &l.id)
+            .collect::<Vec<_>>(),
+        [&review]
+    );
+    assert_eq!(stored(&state).list_of(&other), peer);
     assert_eq!(git_state(), original);
 }

@@ -56,9 +56,9 @@ export const commands = {
 	commitIgnore: (params: CommitKeysParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_ignore", { params }, options),
 	commitDeleteFiles: (params: CommitKeysParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_delete_files", { params }, options),
 	commitNewChangelist: (params: CommitKeysParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_new_changelist", { params }, options),
-	commitEditChangelist: (params: CommitIdParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_edit_changelist", { params }, options),
-	commitRemoveChangelist: (params: CommitRemoveChangelistParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_remove_changelist", { params }, options),
-	commitSetActiveChangelist: (params: CommitIdParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_set_active_changelist", { params }, options),
+	commitEditChangelist: (params: CommitChangelistTarget, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_edit_changelist", { params }, options),
+	commitRemoveChangelist: (params: CommitChangelistTarget, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_remove_changelist", { params }, options),
+	commitSetActiveChangelist: (params: CommitChangelistTarget, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_set_active_changelist", { params }, options),
 	commitMoveToChangelist: (params: CommitMoveToChangelistParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_move_to_changelist", { params }, options),
 	commitShelve: (params: CommitKeysParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_shelve", { params }, options),
 	commitShelveSilently: (params: CommitKeysParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_shelve_silently", { params }, options),
@@ -522,6 +522,12 @@ export type CommitAmendMessageParams = {
 	hash?: string | null,
 };
 
+export type CommitChangelistTarget = {
+	id: string,
+	root: string,
+	keys: string[],
+};
+
 export type CommitCopyPathParams = {
 	keys: string[],
 	kind?: string | null,
@@ -557,10 +563,6 @@ export type CommitDetails = {
 
 export type CommitDraftParams = {
 	message?: string | null,
-};
-
-export type CommitIdParams = {
-	id: string,
 };
 
 /**
@@ -642,12 +644,6 @@ export type CommitParams = {
 export type CommitReadyResult = {
 	state: CommitViewState,
 	draft: string,
-};
-
-export type CommitRemoveChangelistParams = {
-	id: string,
-	root: string,
-	keys: string[],
 };
 
 export type CommitRenameShelfParams = {

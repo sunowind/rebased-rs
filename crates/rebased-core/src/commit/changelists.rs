@@ -319,6 +319,14 @@ impl ChangeLists {
             .map(|l| l.name.clone())
     }
 
+    pub fn names_except(&self, id: &str) -> Vec<&str> {
+        self.lists
+            .iter()
+            .filter(|l| l.id != id)
+            .map(|l| l.name.as_str())
+            .collect()
+    }
+
     /// Read the fields shown by Edit without synchronizing (and saving) changes.
     pub fn metadata(&self, id: &str) -> Option<(&str, Option<&str>, bool)> {
         let list = self.lists.iter().find(|l| l.id == id)?;
@@ -387,8 +395,9 @@ impl ChangeLists {
         if !self.lists.iter().any(|l| l.id == id) {
             return Ok(());
         }
-        self.active_id = id.to_string();
-        self.save()
+        let mut next = self.snapshot();
+        next.active_id = id.to_string();
+        self.publish(next)
     }
 
     /// Moves change keys into a changelist.

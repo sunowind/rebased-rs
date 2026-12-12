@@ -9,6 +9,7 @@
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
+use rebased_core::commit::changelists::ChangeLists;
 use rebased_core::commit::stash::{StashApplyOutcome, StashFile, StashPushOptions};
 use rebased_core::ops::engine;
 use rebased_types::{
@@ -129,7 +130,18 @@ pub async fn dispatch(
             Value::Null
         }
         "newChangelist" => new_changelist(app, state, &params).await?,
-        "editChangelist" => edit_changelist(app, state, &params).await?,
+        "editChangelist" => {
+            let edited = edit_changelist(app, state, &params)
+                .await
+                .map_err(|error| {
+                    crate::events::emit_error_toast(app, "Edit Changelist", error.message.clone());
+                    error
+                })?;
+            if !edited {
+                return Ok(Value::Null);
+            }
+            Value::Null
+        }
         "removeChangelist" => {
             let removed = confirmed_remove_changelist(state, &params, |props| {
                 show_dialog(app, &state.dialogs, "confirm", props, None)
@@ -145,8 +157,14 @@ pub async fn dispatch(
             Value::Null
         }
         "setActiveChangelist" => {
-            let id = require_id(&params, "commit.setActiveChangelist")?;
-            state.commit.lock().await.set_active_changelist(&id)?;
+            activate_changelist(state, &params).await.map_err(|error| {
+                crate::events::emit_error_toast(
+                    app,
+                    "Set Active Changelist",
+                    error.message.clone(),
+                );
+                error
+            })?;
             Value::Null
         }
         "moveToChangelist" => move_to_changelist(state, &params).await.map_err(|error| {
@@ -813,38 +831,77 @@ async fn new_changelist(
     Ok(Value::Null)
 }
 
+impl CommitChangelistTarget {
+    fn parse(params: &Value) -> Result<Self, RpcError> {
+        let mut target: Self = serde_json::from_value(params.clone())
+            .map_err(|_| invalid("Select one changelist in the active repository."))?;
+        target.keys.sort();
+        Ok(target)
+    }
+
+    // Edit and activation affect workspace metadata, not file assignments.
+    // Match exactly what forRepository() could have shown for this root.
+    fn check_visible(&self, state: &AppState, lists: &ChangeLists) -> Result<(), RpcError> {
+        let stale = || invalid("The changelist or repository changed. Refresh and try again.");
+        if state.active_root().as_deref() != Some(self.root.as_str())
+            || state.repos.get(&self.root).is_none()
+            || lists.metadata(&self.id).is_none()
+        {
+            return Err(stale());
+        }
+        let mut visible = lists.assigned_keys(&self.id);
+        let has_files = !visible.is_empty();
+        visible.retain(|key| {
+            key.split_once('\0')
+                .is_some_and(|(root, _)| root == self.root)
+        });
+        visible.sort();
+        if (visible.is_empty() && has_files && lists.active_id() != self.id) || visible != self.keys
+        {
+            return Err(stale());
+        }
+        Ok(())
+    }
+}
+
+async fn activate_changelist(state: &AppState, params: &Value) -> Result<(), RpcError> {
+    let target = CommitChangelistTarget::parse(params)?;
+    let mut commit = state.commit.lock().await;
+    target.check_visible(state, commit.changelists())?;
+    if commit.changelists().active_id() == target.id {
+        return Err(invalid("This changelist is already active."));
+    }
+    commit.set_active_changelist(&target.id)?;
+    Ok(())
+}
+
 /// Props of `commit.changelist` in edit mode: the name list excludes the
 /// edited changelist itself, so the dialog does not disable OK with a
 /// duplicate-name error right after opening.
-pub fn edit_changelist_props(view: &CommitViewState, id: &str) -> Result<Value, RpcError> {
-    let list = view
-        .changelists
-        .iter()
-        .find(|l| l.id == id)
+fn edit_changelist_props(lists: &ChangeLists, id: &str) -> Result<Value, RpcError> {
+    let (name, comment, active) = lists
+        .metadata(id)
         .ok_or_else(|| not_found(format!("changelist not found: {id}")))?;
     Ok(json!({
         "mode": "edit",
-        "name": list.name,
-        "comment": list.comment.clone().unwrap_or_default(),
-        "makeActive": list.is_default,
-        "existing": view
-            .changelists
-            .iter()
-            .filter(|l| l.id != id)
-            .map(|l| l.name.clone())
-            .collect::<Vec<_>>(),
+        "name": name,
+        "comment": comment.unwrap_or_default(),
+        "makeActive": active,
+        "existing": lists.names_except(id),
     }))
 }
 
 async fn submit_edit_changelist(
     state: &AppState,
-    id: &str,
+    target: &CommitChangelistTarget,
     shown: &Value,
     payload: &Value,
 ) -> Result<Value, RpcError> {
+    let id = &target.id;
     let (name, comment) = changelist_fields(payload)?;
     let make_active = bool_field(payload, "makeActive");
     let mut commit = state.commit.lock().await;
+    target.check_visible(state, commit.changelists())?;
     let (prior_name, prior_comment, was_active) = commit
         .changelists()
         .metadata(id)
@@ -868,27 +925,31 @@ async fn edit_changelist(
     app: &AppHandle,
     state: &AppState,
     params: &Value,
-) -> Result<Value, RpcError> {
-    let id = require_id(params, "commit.editChangelist")?;
-    let view = state.commit.lock().await.build_state().await?;
-    let props = edit_changelist_props(&view, &id)?;
+) -> Result<bool, RpcError> {
+    let target = CommitChangelistTarget::parse(params)?;
+    // Do not build_state() here: opening and cancelling an edit is read-only.
+    let props = {
+        let commit = state.commit.lock().await;
+        target.check_visible(state, commit.changelists())?;
+        edit_changelist_props(commit.changelists(), &target.id)?
+    };
     let app_handle = app.clone();
     let shown = props.clone();
     let methods = dialog::submit_operation(move |payload: Value| {
         let app = app_handle.clone();
-        let id = id.clone();
+        let target = target.clone();
         let shown = shown.clone();
-        async move { submit_edit_changelist(&app.state::<AppState>(), &id, &shown, &payload).await }
+        async move { submit_edit_changelist(&app.state::<AppState>(), &target, &shown, &payload).await }
     });
-    show_dialog(
+    Ok(show_dialog(
         app,
         &state.dialogs,
         "commit.changelist",
         props,
         Some(methods),
     )
-    .await?;
-    Ok(Value::Null)
+    .await?
+    .is_some())
 }
 
 async fn confirmed_remove_changelist<F>(
@@ -899,11 +960,9 @@ async fn confirmed_remove_changelist<F>(
 where
     F: std::future::Future<Output = Result<Option<Value>, RpcError>>,
 {
-    use rebased_core::commit::changelists::{ChangeLists, DEFAULT_ID};
+    use rebased_core::commit::changelists::DEFAULT_ID;
     let stale = || invalid("The changelist or repository changed. Refresh and try again.");
-    let mut request: CommitRemoveChangelistParams =
-        serde_json::from_value(params.clone()).map_err(|_| stale())?;
-    request.keys.sort();
+    let request = CommitChangelistTarget::parse(params)?;
     let in_root = |key: &String| {
         key.split_once('\0')
             .is_some_and(|(root, path)| root == request.root && !path.is_empty())
@@ -3069,13 +3128,7 @@ pub struct CommitDraftParams {
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-pub struct CommitIdParams {
-    pub id: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct CommitRemoveChangelistParams {
+pub struct CommitChangelistTarget {
     pub id: String,
     pub root: String,
     pub keys: Vec<String>,
@@ -3494,7 +3547,7 @@ pub async fn commit_new_changelist(
 pub async fn commit_edit_changelist(
     app: AppHandle,
     state: State<'_, AppState>,
-    params: CommitIdParams,
+    params: CommitChangelistTarget,
 ) -> Result<(), RpcError> {
     call(&app, state.inner(), "editChangelist", &params)
         .await
@@ -3506,7 +3559,7 @@ pub async fn commit_edit_changelist(
 pub async fn commit_remove_changelist(
     app: AppHandle,
     state: State<'_, AppState>,
-    params: CommitRemoveChangelistParams,
+    params: CommitChangelistTarget,
 ) -> Result<(), RpcError> {
     call(&app, state.inner(), "removeChangelist", &params)
         .await
@@ -3518,7 +3571,7 @@ pub async fn commit_remove_changelist(
 pub async fn commit_set_active_changelist(
     app: AppHandle,
     state: State<'_, AppState>,
-    params: CommitIdParams,
+    params: CommitChangelistTarget,
 ) -> Result<(), RpcError> {
     call(&app, state.inner(), "setActiveChangelist", &params)
         .await
@@ -5491,20 +5544,13 @@ mod tests {
 
     /// `commit.editChangelist` must not list the edited list itself, or the
     /// dialog opens with a duplicate-name error and a disabled OK button.
-    #[test]
-    fn edit_changelist_excludes_its_own_name() {
-        let (mut view, _) = view_with_change();
-        view.changelists.push(
-            serde_json::from_value(json!({
-                "id": "cl-feature",
-                "name": "Feature",
-                "isDefault": false,
-                "files": [],
-                "changes": [],
-            }))
-            .unwrap(),
-        );
-        let props = edit_changelist_props(&view, "cl-feature").unwrap();
+    #[tokio::test]
+    async fn edit_changelist_excludes_its_own_name() {
+        let state = crate::test_state();
+        let mut commit = state.commit.lock().await;
+        commit.edit_changelist("default", "Default", None).unwrap();
+        let id = commit.new_changelist("Feature", None, false, None).unwrap();
+        let props = edit_changelist_props(commit.changelists(), &id).unwrap();
         assert_eq!(props["mode"], "edit");
         assert_eq!(props["name"], "Feature");
         // The other list is offered for validation, the edited one is not.
@@ -5514,7 +5560,7 @@ mod tests {
             .unwrap()
             .iter()
             .any(|name| name == "Feature"));
-        assert!(edit_changelist_props(&view, "cl-missing").is_err());
+        assert!(edit_changelist_props(commit.changelists(), "cl-missing").is_err());
     }
 
     #[test]

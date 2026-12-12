@@ -237,11 +237,11 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
 
   const selectedNodes = () => [...selection].map(k => allNodes.get(k)).filter((n): n is TreeNode<NodeData> => !!n);
   const selectedFiles = () => filesOfNodes(selectedNodes());
-  const selectedChangelist = () => {
-    const n = selectedNodes().find(x => x.data?.kind === 'changelist');
-    if (n) return state.changelists.find(l => l.id === (n.data as { id: string }).id);
-    const f = selectedFiles()[0];
-    return f ? state.changelists.find(l => l.files.includes(changeKey(f))) : undefined;
+  const selectedChangelist = (sel: TreeNode<NodeData>[]) => {
+    const row = sel.length === 1 ? sel[0]?.data : undefined;
+    if (row?.kind === 'changelist') return state.changelists.find(l => l.id === row.id);
+    if (row?.kind === 'file') return state.changelists.find(l => l.files.includes(changeKey(row.change)));
+    return undefined;
   };
 
   const onCheck = (n: TreeNode<NodeData>, value: boolean) => {
@@ -316,6 +316,24 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
     return { label: t('Move to Another Changelist…'), shortcut: 'Alt+Shift+M', disabled: !children.length, children };
   };
 
+  // A keyboard context menu may target a different row before selection state updates.
+  const listActions = (sel: TreeNode<NodeData>[], context = false) => {
+    const list = selectedChangelist(sel);
+    const target = list && activeRoot ? { id: list.id, root: activeRoot, keys: list.files } : undefined;
+    const editable = target && (!context || sel[0]?.data?.kind === 'changelist');
+    const canActivate = target && !list?.isDefault;
+    const edit = () => {
+      if (moveScope.current && target && editable) fire(commands.commitEditChangelist(target));
+    };
+    const activate = () => {
+      if (moveScope.current && target && canActivate) fire(commands.commitSetActiveChangelist(target));
+    };
+    return {
+      edit: { label: t('Edit Changelist…'), icon: 'general/edit', shortcut: 'F2', disabled: !editable, action: edit },
+      activate: { label: t('Set Active Changelist'), icon: 'actions/selectAll', shortcut: 'Ctrl+Space', disabled: !canActivate, action: activate },
+    };
+  };
+
   const deleteChangelistEntry = (sel: TreeNode<NodeData>[]): MenuEntry => {
     const row = sel.length === 1 ? sel[0]?.data : undefined;
     const list = row?.kind === 'changelist' ? state.changelists.find(l => l.id === row.id) : undefined;
@@ -338,8 +356,7 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
     const conflicts = files.filter(f => f.status === 'U');
     const unversioned = files.filter(f => f.status === '?');
     const tracked = files.filter(f => f.status !== '?' && f.status !== '!');
-    const list = selectedChangelist();
-    const listNode = sel.find(n => n.data?.kind === 'changelist');
+    const lists = listActions(sel, true);
     const single = files.length === 1 ? files[0] : undefined;
     const entries: MenuEntry[] = [];
     const canRevert = tracked.length > 0 && tracked.every(f =>
@@ -392,8 +409,8 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
       { separator: true },
       { label: t('New Changelist…'), icon: 'general/add', action: () => fire(commands.commitNewChangelist({ keys: keysOf(tracked) })) },
       deleteChangelistEntry(sel),
-      { label: t('Set Active Changelist'), icon: 'actions/selectAll', shortcut: 'Ctrl+Space', disabled: !list || list.isDefault, action: () => list && fire(commands.commitSetActiveChangelist({ id: list.id })) },
-      { label: t('Edit Changelist…'), icon: 'general/edit', shortcut: 'F2', disabled: !listNode, action: () => list && fire(commands.commitEditChangelist({ id: list.id })) },
+      lists.activate,
+      lists.edit,
       { label: t('Create Patch from Local Changes…'), icon: 'vcs/patch', disabled: !files.length, action: () => fire(commands.commitCreatePatch({ keys })) },
       { label: t('Copy as Patch to Clipboard'), disabled: !files.length, action: () => fire(commands.commitCopyPatch({ keys })) },
       { label: t('Shelve Changes…'), icon: 'vcsimpl/stash', disabled: !files.length, action: () => fire(commands.commitShelve({ keys })) },
@@ -490,13 +507,11 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
       return true;
     }
     if (e.key === 'F2') {
-      const l = selectedChangelist();
-      if (l) fire(commands.commitEditChangelist({ id: l.id }));
+      listActions(sel).edit.action();
       return true;
     }
     if (ctrl && e.key === ' ') {
-      const l = selectedChangelist();
-      if (l) fire(commands.commitSetActiveChangelist({ id: l.id }));
+      listActions(sel).activate.action();
       return true;
     }
     if (ctrl && e.shiftKey && e.key.toLowerCase() === 'h') {
@@ -515,13 +530,13 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
   ];
 
   const changelistMenu = (): MenuEntry[] => {
-    const list = selectedChangelist();
+    const lists = listActions(selectedNodes());
     const tracked = selectedFiles().filter(f => f.status !== '?' && f.status !== '!' && f.status !== 'U');
     return [
       { label: t('New Changelist…'), icon: 'general/add', action: () => fire(commands.commitNewChangelist({ keys: keysOf(tracked) })) },
-      { label: t('Edit Changelist…'), icon: 'general/edit', shortcut: 'F2', disabled: !list, action: () => list && fire(commands.commitEditChangelist({ id: list.id })) },
+      lists.edit,
       deleteChangelistEntry(selectedNodes()),
-      { label: t('Set Active Changelist'), icon: 'actions/selectAll', shortcut: 'Ctrl+Space', disabled: !list || list.isDefault, action: () => list && fire(commands.commitSetActiveChangelist({ id: list.id })) },
+      lists.activate,
       moveEntry(tracked),
     ];
   };
