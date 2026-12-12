@@ -1283,9 +1283,21 @@ impl CommitService {
         self.shelf.rename(id, name)
     }
 
-    /// `shelfCopyPatch` / `shelfCreatePatch` payload.
-    pub fn shelf_patch_text(&self, id: &str, paths: Option<&[String]>) -> String {
-        self.shelf.patch_for(id, paths)
+    /// Capture shelf-owned metadata and stored patch together, never live changes.
+    pub fn shelf_patch_snapshot(&self, id: &str) -> Result<(ShelfInfo, String), CoreError> {
+        let shelf = self
+            .shelf
+            .list()
+            .into_iter()
+            .find(|item| item.id == id)
+            .ok_or_else(|| CoreError::NotFound(format!("Shelf {id} does not exist")))?;
+        let text = self.shelf.read_patch(id);
+        if text.is_empty() {
+            return Err(CoreError::Invalid(
+                "The selected shelf has no stored patch".into(),
+            ));
+        }
+        Ok((shelf, text))
     }
 
     /// `importPatches` — patch files (or one explicit patch text) become

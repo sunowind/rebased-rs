@@ -1553,41 +1553,202 @@ async fn shelf_blob_revision(state: &AppState, root: &str, oid: &str) -> Result<
     Ok(format!("{full}^{{blob}}"))
 }
 
+struct ShelfPatchExport {
+    name: String,
+    root: String,
+    files: Vec<rebased_types::ShelfFileInfo>,
+    sections: Vec<(String, String)>,
+}
+
+fn shelf_export_paths(value: Option<&Value>, allowed: &[String]) -> Result<Vec<String>, RpcError> {
+    let paths: Vec<String> = value
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
+        .ok_or_else(|| invalid("Select at least one file from the shelf patch"))?;
+    if paths.is_empty()
+        || paths
+            .iter()
+            .enumerate()
+            .any(|(i, path)| !allowed.contains(path) || paths[..i].contains(path))
+    {
+        return Err(invalid(
+            "The patch may contain only files in the selected shelf scope",
+        ));
+    }
+    Ok(paths)
+}
+
+impl ShelfPatchExport {
+    fn paths(&self) -> Vec<String> {
+        self.files.iter().map(|file| file.path.clone()).collect()
+    }
+
+    fn text(&self, keys: &[String]) -> String {
+        self.sections
+            .iter()
+            .filter(|(path, _)| keys.contains(path))
+            .map(|(_, text)| text.as_str())
+            .collect()
+    }
+
+    fn props(&self) -> Value {
+        let files: Vec<_> = self
+            .files
+            .iter()
+            .map(|file| {
+                let mut change = json!(file);
+                change["key"] = json!(file.path);
+                change
+            })
+            .collect();
+        json!({
+            "files": files, "selected": self.paths(), "path": "", "basePath": "",
+            "toClipboard": false, "reverse": false, "encoding": "utf8",
+            "groupByDirectory": true, "shelfScope": true,
+            "rootLabel": format!("{} · {}", self.name, self.root),
+        })
+    }
+}
+
+async fn capture_shelf_patch_export(
+    state: &AppState,
+    params: &Value,
+) -> Result<ShelfPatchExport, RpcError> {
+    let id = require_id(params, "commit.shelfCreatePatch")?;
+    let (shelf, text) = state.commit.lock().await.shelf_patch_snapshot(&id)?;
+    let allowed: Vec<_> = shelf.files.iter().map(|file| file.path.clone()).collect();
+    // The published optional/nullable field means no subset when absent or
+    // null. An actual list must be valid and nonempty; never widen it.
+    let paths = match params.get("paths").filter(|value| !value.is_null()) {
+        Some(value) => shelf_export_paths(Some(value), &allowed)?,
+        None if !allowed.is_empty() => allowed.clone(),
+        None => return Err(invalid("The selected shelf has no files")),
+    };
+    let mut sections = rebased_core::commit::patch::split_patch(&text);
+    if allowed.len() != sections.len()
+        || allowed
+            .iter()
+            .any(|path| sections.iter().filter(|(key, _)| key == path).count() != 1)
+    {
+        return Err(invalid(
+            "The shelf patch no longer matches its recorded files",
+        ));
+    }
+    sections.retain(|(path, _)| paths.contains(path));
+    let files = shelf
+        .files
+        .into_iter()
+        .filter(|file| paths.contains(&file.path))
+        .collect();
+    Ok(ShelfPatchExport {
+        name: shelf.name,
+        root: shelf.root,
+        files,
+        sections,
+    })
+}
+
+fn shelf_patch_destination(
+    request: Option<&str>,
+    approved: Option<&Path>,
+) -> Result<PathBuf, RpcError> {
+    let path = request
+        .map(Path::new)
+        .filter(|path| path.is_absolute() && Some(*path) == approved)
+        .ok_or_else(|| invalid("Choose the shelf patch destination with the Save dialog"))?;
+    if is_git_metadata_path(&path.to_string_lossy()) {
+        return Err(invalid("Cannot save a shelf patch into Git metadata"));
+    }
+    let parent = path
+        .parent()
+        .and_then(|dir| dir.canonicalize().ok())
+        .ok_or_else(|| invalid("The selected shelf patch folder is not available"))?;
+    if is_git_metadata_path(&parent.to_string_lossy()) {
+        return Err(invalid("Cannot save a shelf patch into Git metadata"));
+    }
+    let file = path
+        .file_name()
+        .ok_or_else(|| invalid("Choose a file destination for the shelf patch"))?;
+    let target = parent.join(file);
+    match std::fs::symlink_metadata(&target) {
+        Ok(metadata) if !metadata.is_file() => {
+            return Err(invalid(
+                "The selected shelf patch destination is not a regular file",
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(invalid(format!(
+                "Cannot inspect the shelf patch destination: {error}"
+            )))
+        }
+    }
+    Ok(target)
+}
+
 async fn shelf_patch(
     app: &AppHandle,
     state: &AppState,
     params: &Value,
     to_clipboard: bool,
 ) -> Result<Value, RpcError> {
-    let id = require_id(params, "commit.shelfCreatePatch")?;
-    let paths = non_empty_list(params, "paths");
-    let patch = {
-        let commit = state.commit.lock().await;
-        commit.shelf_patch_text(&id, paths.as_deref())
-    };
+    let export = capture_shelf_patch_export(state, params).await?;
+    let scope = export.paths();
     if to_clipboard {
-        write_clipboard(app, &patch)?;
+        write_clipboard(app, &export.text(&scope))?;
         return Ok(Value::Null);
     }
+    let props = export.props();
+    let export = Arc::new(export);
     let dialog_app = app.clone();
-    let saved = tauri::async_runtime::spawn_blocking(move || {
-        use tauri_plugin_dialog::DialogExt;
-        dialog_app
-            .dialog()
-            .file()
-            .set_file_name("changes.patch")
-            .blocking_save_file()
-    })
-    .await
-    .map_err(|e| RpcError::new("unknown", format!("save dialog task failed: {e}")))?;
-    let Some(file) = saved else {
-        return Ok(Value::Null);
-    };
-    let path = file
-        .into_path()
-        .map_err(|e| invalid(format!("chosen path is not accessible: {e}")))?;
-    std::fs::write(&path, patch.as_bytes())
-        .map_err(|e| invalid(format!("cannot write {}: {e}", path.display())))?;
+    let approved_path = Arc::new(std::sync::Mutex::new(None::<PathBuf>));
+    let methods: DialogMethods = Arc::new(move |_dialog_id, method, payload| {
+        let app = dialog_app.clone();
+        let export = Arc::clone(&export);
+        let scope = scope.clone();
+        let approved_path = Arc::clone(&approved_path);
+        Box::pin(async move {
+            match method.as_str() {
+                "browseFile" => {
+                    let suggested = browse_suggested_name(&payload)
+                        .unwrap_or_else(|| "changes.patch".to_string());
+                    let picked = browse_file(&app, &json!(suggested)).await?;
+                    if let Some(path) = picked.as_str() {
+                        *approved_path.lock().map_err(|_| {
+                            invalid("Could not store the chosen patch destination")
+                        })? = Some(PathBuf::from(path));
+                    }
+                    Ok(DialogStep::Reply(picked))
+                }
+                "submit" => {
+                    let keys = shelf_export_paths(payload.get("keys"), &scope)?;
+                    let patch = export.text(&keys);
+                    if bool_field(&payload, "toClipboard") {
+                        write_clipboard(&app, &patch)?;
+                    } else {
+                        let approved = approved_path.lock().map_err(|_| {
+                            invalid("Could not verify the chosen patch destination")
+                        })?;
+                        let path = shelf_patch_destination(
+                            payload.get("path").and_then(Value::as_str),
+                            approved.as_deref(),
+                        )?;
+                        write_patch_file(&path, &patch, payload.get("encoding"))?;
+                    }
+                    Ok(DialogStep::Resolve(Value::Null))
+                }
+                _ => Ok(DialogStep::KeepOpen),
+            }
+        })
+    });
+    show_dialog(
+        app,
+        &state.dialogs,
+        "commit.createPatch",
+        props,
+        Some(methods),
+    )
+    .await?;
     Ok(Value::Null)
 }
 
@@ -2801,6 +2962,133 @@ pub async fn commit_operation(
 mod tests {
     use super::*;
     use crate::test_state;
+
+    #[tokio::test]
+    async fn shelf_export_does_not_widen_explicit_paths() {
+        use crate::handlers::test_support as fixture;
+        let mut cleanup = fixture::Cleanup::new();
+        let dir = cleanup.repo("shelf-export");
+        fixture::write(&dir, "neighbor.txt", "base-neighbor\n");
+        fixture::commit_all(&dir, "neighbor");
+        fixture::write(&dir, "a.txt", "shelf-selected\n");
+        fixture::write(&dir, "neighbor.txt", "shelf-neighbor\n");
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let state = crate::test_state();
+        crate::handlers::app::open_repo(&state, &root)
+            .await
+            .unwrap();
+        let id = {
+            let mut commit = state.commit.lock().await;
+            let changes: Vec<_> = commit
+                .build_state()
+                .await
+                .unwrap()
+                .changelists
+                .into_iter()
+                .flat_map(|list| list.changes)
+                .collect();
+            commit
+                .shelve_changes(&changes, "two paths", false)
+                .await
+                .unwrap()
+                .remove(0)
+                .id
+        };
+        let other = cleanup.repo("shelf-export-other");
+        fixture::write(&other, "a.txt", "different-repository-shelf\n");
+        let other_root = other.canonicalize().unwrap().to_string_lossy().into_owned();
+        crate::handlers::app::open_repo(&state, &other_root)
+            .await
+            .unwrap();
+        crate::handlers::app::set_active_repo(&state, &other_root).unwrap();
+        let other_id = {
+            let mut commit = state.commit.lock().await;
+            let changes: Vec<_> = commit
+                .build_state()
+                .await
+                .unwrap()
+                .changelists
+                .into_iter()
+                .flat_map(|list| list.changes)
+                .filter(|change| change.root == other_root)
+                .collect();
+            commit
+                .shelve_changes(&changes, "two paths", false)
+                .await
+                .unwrap()
+                .remove(0)
+                .id
+        };
+        let same_name =
+            capture_shelf_patch_export(&state, &json!({ "id": other_id, "paths": ["a.txt"] }))
+                .await
+                .unwrap();
+        assert!(same_name
+            .text(&same_name.paths())
+            .contains("+different-repository-shelf"));
+        let index = std::fs::read(dir.join(".git/index")).unwrap();
+        let head = fixture::git(&dir, &["rev-parse", "HEAD"]);
+        let selected = capture_shelf_patch_export(&state, &json!({ "id": id, "paths": ["a.txt"] }))
+            .await
+            .unwrap();
+        let valid = selected.text(&selected.paths());
+        assert_eq!(selected.props()["selected"], json!(["a.txt"]));
+        assert_eq!(selected.props()["files"].as_array().unwrap().len(), 1);
+        assert_eq!(selected.props()["files"][0]["path"], "a.txt");
+        assert!(
+            shelf_export_paths(Some(&json!(["a.txt", "neighbor.txt"])), &selected.paths()).is_err()
+        );
+        assert!(shelf_export_paths(Some(&json!([])), &selected.paths()).is_err());
+        assert!(shelf_export_paths(None, &selected.paths()).is_err());
+        assert_eq!(selected.props()["files"][0]["root"], root);
+        assert!(valid.contains("+shelf-selected"));
+        assert!(!valid.contains("different-repository-shelf"));
+        assert!(!valid.contains("shelf-neighbor"));
+        let all = capture_shelf_patch_export(&state, &json!({ "id": id }))
+            .await
+            .unwrap();
+        let whole = all.text(&all.paths());
+        assert!(whole.contains("+shelf-selected") && whole.contains("+shelf-neighbor"));
+        for malformed in [
+            json!([]),
+            json!([42]),
+            json!(["a.txt", "wrong.txt"]),
+            json!("a.txt"),
+        ] {
+            assert!(
+                capture_shelf_patch_export(&state, &json!({ "id": id, "paths": malformed }))
+                    .await
+                    .is_err(),
+                "{malformed:?}"
+            );
+        }
+        assert!(
+            capture_shelf_patch_export(&state, &json!({ "id": "missing" }))
+                .await
+                .is_err()
+        );
+        let compatible = capture_shelf_patch_export(&state, &json!({ "id": id, "paths": null }))
+            .await
+            .unwrap();
+        assert_eq!(compatible.text(&compatible.paths()), whole);
+
+        let output = cleanup.dir("shelf-export-output").join("selected.patch");
+        assert!(shelf_patch_destination(output.to_str(), None).is_err());
+        assert!(shelf_patch_destination(other.join("a.txt").to_str(), Some(&output)).is_err());
+        let target = shelf_patch_destination(output.to_str(), Some(&output)).unwrap();
+        write_patch_file(&target, &valid, None).unwrap();
+        assert_eq!(std::fs::read(output).unwrap(), valid.as_bytes());
+        assert_eq!(fixture::git(&dir, &["rev-parse", "HEAD"]), head);
+        assert_eq!(std::fs::read(dir.join(".git/index")).unwrap(), index);
+        assert_eq!(
+            std::fs::read(dir.join("a.txt")).unwrap(),
+            b"shelf-selected\n"
+        );
+        assert_eq!(
+            std::fs::read(other.join("a.txt")).unwrap(),
+            b"different-repository-shelf\n"
+        );
+    }
 
     mod shelf_compare {
         use super::*;

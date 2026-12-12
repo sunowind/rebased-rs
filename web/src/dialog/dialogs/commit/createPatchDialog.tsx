@@ -19,6 +19,8 @@ export interface CreatePatchProps {
   groupByDirectory: boolean;
   /** Title of the file tree root ("Changes", the shelf or commit name). */
   rootLabel?: string;
+  /** Shelf exports use stored sections; paths and direction cannot be changed. */
+  shelfScope?: boolean;
 }
 
 const ENCODINGS: [string, string][] = [
@@ -41,7 +43,7 @@ registerDialog<CreatePatchProps>('commit.createPatch', ({ props, submit, cancel,
   const canOk = included.size > 0 && (toClipboard || !!file.trim());
   const ok = async () => {
     if (!canOk) return;
-    setError(await submit({ keys: [...included], toClipboard, path: file.trim(), basePath: basePath.trim(), reverse, encoding }));
+    setError(await submit({ keys: [...included], toClipboard, path: props.shelfScope ? file : file.trim(), basePath: basePath.trim(), reverse, encoding }));
   };
   const keyOf = (c: Change) => (c as Change & { key: string }).key;
   return (
@@ -67,7 +69,7 @@ registerDialog<CreatePatchProps>('commit.createPatch', ({ props, submit, cancel,
       <Group title={t('Patch File Settings')}>
         <div class="wide-labels" style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
           <Row label={<Radio name="target" checked={!toClipboard} onChange={() => setToClipboard(false)} label={t('To file:')} />}>
-            <input class="text-field" value={file} disabled={toClipboard} spellcheck={false} onInput={e => setFile((e.currentTarget as HTMLInputElement).value)} />
+            <input class="text-field" value={file} disabled={toClipboard} readOnly={props.shelfScope} spellcheck={false} onInput={e => setFile((e.currentTarget as HTMLInputElement).value)} />
             <button
               class="action-button"
               data-tip={t('Save Patch to')}
@@ -83,22 +85,24 @@ registerDialog<CreatePatchProps>('commit.createPatch', ({ props, submit, cancel,
           <Row label={<Radio name="target" checked={toClipboard} onChange={() => setToClipboard(true)} label={t('To clipboard')} />}>
             <span />
           </Row>
-          <Row label={t('Base path:')}>
-            <input class="text-field" value={basePath} spellcheck={false} onInput={e => setBasePath((e.currentTarget as HTMLInputElement).value)} />
-            <button
-              class="action-button"
-              data-tip={t('Select Base Directory for Patch')}
-              onClick={async () => {
-                const p = (await commands.dialogCreatePatchBrowseDir(dialogId)) as unknown as string | null;
-                if (p) setBasePath(p);
-              }}
-            >
-              <Icon name="inline/browse" />
-            </button>
-          </Row>
-          <Row label="">
-            <Checkbox checked={reverse} onChange={setReverse} label={t('Reverse patch')} />
-          </Row>
+          {!props.shelfScope && <>
+            <Row label={t('Base path:')}>
+              <input class="text-field" value={basePath} spellcheck={false} onInput={e => setBasePath((e.currentTarget as HTMLInputElement).value)} />
+              <button
+                class="action-button"
+                data-tip={t('Select Base Directory for Patch')}
+                onClick={async () => {
+                  const p = (await commands.dialogCreatePatchBrowseDir(dialogId)) as unknown as string | null;
+                  if (p) setBasePath(p);
+                }}
+              >
+                <Icon name="inline/browse" />
+              </button>
+            </Row>
+            <Row label="">
+              <Checkbox checked={reverse} onChange={setReverse} label={t('Reverse patch')} />
+            </Row>
+          </>}
           <Row label={t('Encoding:')}>
             <select class="combo" style={{ flex: 'none', minWidth: '160px' }} value={encoding} onChange={e => setEncoding((e.currentTarget as HTMLSelectElement).value)}>
               {ENCODINGS.map(([v, l]) => (

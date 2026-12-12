@@ -145,6 +145,23 @@ describe('ShelfTab', () => {
     expect(rpcTransport.paramsOf('commitUnshelveSilently')).toEqual({ ids: ['shelf-1'], paths: ['src/app.ts'] });
   });
 
+  it('routes Shelf Create and Copy Patch context actions with the exact file scope or no subset for the shelf', async () => {
+    rpcTransport.replies({ commitShelfCreatePatch: undefined, commitShelfCopyPatch: undefined });
+    expandShelves('shelf:shelf-1');
+    renderShelf(commitState({ shelves: [shelf()] }));
+    for (const [name, method] of [
+      ['Create Patch…', 'commitShelfCreatePatch'],
+      ['Copy as Patch to Clipboard', 'commitShelfCopyPatch'],
+    ] as const) {
+      fireEvent.contextMenu(treeItem('app.ts'));
+      await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name })); });
+      expect(rpcTransport.paramsOf(method)).toEqual({ id: 'shelf-1', paths: ['src/app.ts'] });
+      fireEvent.contextMenu(treeItem('login fix'));
+      await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name })); });
+      expect(JSON.parse(JSON.stringify(rpcTransport.paramsOf(method)))).toEqual({ id: 'shelf-1' });
+    }
+  });
+
   it('opens Unshelve with only the selected shelf file from the context menu or shortcut', async () => {
     expandShelves('shelf:shelf-1');
     renderShelf(commitState({ shelves: [shelf()] }));

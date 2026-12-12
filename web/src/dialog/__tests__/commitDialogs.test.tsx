@@ -61,6 +61,40 @@ describe('commit.createPatch', () => {
     fireEvent.click(button('Create Patch'));
     await waitFor(() => expect(submit).toHaveBeenCalledWith(expect.objectContaining({ encoding: 'utf8' })));
   });
+  it('shows only the shelf scope, accepts a chosen file destination, and keeps the keys narrow', async () => {
+    const file = { ...change('shelf-file.txt'), key: 'shelf-file.txt' };
+    const { submit } = open('commit.createPatch', {
+      files: [file], selected: [file.key], path: '', basePath: '',
+      encoding: 'utf8', groupByDirectory: false, reverse: false, toClipboard: false,
+      shelfScope: true, rootLabel: 'Patch snapshot · /repo',
+    });
+    rpcTransport.reply('dialogCreatePatchBrowseFile', '/tmp/selected.patch');
+    expect(screen.getByText('Patch snapshot · /repo')).toBeTruthy();
+    expect(screen.getByText('1 of 1 file selected')).toBeTruthy();
+    expect(screen.queryByText('Base path:')).toBeNull();
+    expect(screen.queryByText('Reverse patch')).toBeNull();
+    expect((screen.getByRole('textbox') as HTMLInputElement).readOnly).toBe(true);
+    expect(button('Create Patch').disabled).toBe(true);
+    fireEvent.click(document.querySelector('[data-tip="Save Patch to"]')!);
+    await waitFor(() => expect(button('Create Patch').disabled).toBe(false));
+    fireEvent.click(checkbox('shelf-file.txt'));
+    expect(button('Create Patch').disabled).toBe(true);
+    fireEvent.click(checkbox('shelf-file.txt'));
+    fireEvent.click(button('Create Patch'));
+    await waitFor(() => expect(submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      keys: [file.key], path: '/tmp/selected.patch', toClipboard: false,
+    })));
+  });
+
+  it('cancels the shelf scope dialog without requesting a patch output', () => {
+    const { submit, cancel } = open('commit.createPatch', {
+      files: [], selected: [], path: '', basePath: '', shelfScope: true,
+      encoding: 'utf8', groupByDirectory: false, reverse: false, toClipboard: false,
+    });
+    fireEvent.click(button('Cancel'));
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(submit).not.toHaveBeenCalled();
+  });
 });
 
 describe('commit.rollback', () => {
