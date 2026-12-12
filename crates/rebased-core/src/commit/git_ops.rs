@@ -440,8 +440,17 @@ pub async fn amend_candidates(
         ) else {
             break;
         };
-        let linear = parents.split_whitespace().count() == 1;
-        if !linear && !out_vec.is_empty() {
+        // Autosquash scans the entire selected range, not just our newly
+        // generated amend! commit. Stop before any existing directive, even
+        // one with leading whitespace. HEAD remains directly amendable.
+        let directive = ["fixup!", "squash!", "amend!"].iter().any(|prefix| {
+            subject
+                .trim_start()
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+        });
+        let can_replay = parents.split_whitespace().count() == 1 && !directive;
+        if !can_replay && !out_vec.is_empty() {
             break;
         }
         out_vec.push(AmendCandidate {
@@ -451,7 +460,7 @@ pub async fn amend_candidates(
             date: date.parse().unwrap_or(0),
             root: root.clone(),
         });
-        if !linear {
+        if !can_replay {
             break;
         }
     }

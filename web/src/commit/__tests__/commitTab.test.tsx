@@ -946,6 +946,40 @@ describe('CommitPanel', () => {
       expect(rpcTransport.callsOf('commitCommit')).toHaveLength(0);
     });
 
+    it.each(['failure', 'new input', 'switch HEAD', 'switch roots'])('B107: a second preview cannot strand the first subject in a regular commit (%s)', async reason => {
+      const pending = deferred<string>();
+      const state = commitState({ repos: [repoInfo, peer] });
+      rpcTransport.reply('commitReady', { state, draft: '' }).reply('commitAmendCandidates', choices)
+        .reply('commitAmendMessage', ({ hash }: Record<string, unknown>) => hash === peer.headHash ? 'first preview' : pending.promise);
+      const { rerender } = render(<CommitSidebar activeRoot={peer.root} />);
+      await screen.findByLabelText('Commit Message');
+      typeDraft();
+      fireEvent.click(amend());
+      await waitFor(() => expect(messageBox().value).toBe('first preview'));
+      fireEvent.click(choose());
+      fireEvent.click(await screen.findByRole('menuitem', { name: /older/ }));
+      expect(rpcTransport.callsOf('commitAmendMessage')).toHaveLength(2);
+      if (reason === 'switch roots') {
+        rerender(<CommitSidebar activeRoot="/repo" />);
+        fireEvent.input(messageBox(), { target: { value: 'other draft' } });
+        await act(async () => pending.resolve('late preview'));
+        expect(messageBox().value).toBe('other draft');
+        rerender(<CommitSidebar activeRoot={peer.root} />);
+      } else if (reason === 'switch HEAD') {
+        act(() => rpcTransport.emitEvent('commitStateEvent', {
+          state: { ...state, repos: [repoInfo, { ...peer, headHash: hash(8) }] },
+        }));
+        await act(async () => pending.resolve('late preview'));
+      } else {
+        if (reason === 'new input') fireEvent.input(messageBox(), { target: { value: 'new text' } });
+        await act(async () => pending.reject(new Error('unavailable')));
+        expect(screen.getByRole('alert').textContent).toMatch(/could not load/i);
+      }
+      expect(messageBox().value).toBe(reason === 'new input' ? 'new text' : 'draft');
+      expect(amend().checked).toBe(false);
+      expect(rpcTransport.callsOf('commitCommit')).toHaveLength(0);
+    });
+
     it('B106/B107: picks only this root’s older commit and submits its exact identity plus the observed tip', async () => {
       const onSelectCommit = vi.fn();
       rpcTransport.reply('commitAmendCandidates', choices)

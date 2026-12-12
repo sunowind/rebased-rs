@@ -2063,6 +2063,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn historical_amend_never_autosquashes_a_neighbor() {
+        for subject in [
+            "fixup! beta tip",
+            "squash! beta tip",
+            "amend! beta tip\n\nedited tip",
+            "  \tfixup!  beta tip",
+        ] {
+            let (_parent, exec, mut service, a, b) = amend_fixture().await;
+            let root = b.to_str().unwrap();
+            let branch = out(&exec, &b, &["branch", "--show-current"]).await;
+            let target = out(&exec, &b, &["rev-parse", "HEAD^"]).await;
+            fs::write(b.join("neighbor"), b"unrelated\n").unwrap();
+            exec.run(Some(&b), &["add", "neighbor"]).await.unwrap();
+            exec.run(Some(&b), &["commit", "-m", subject])
+                .await
+                .unwrap();
+            exec.run(Some(&b), &["commit", "--allow-empty", "-m", "new tip"])
+                .await
+                .unwrap();
+            let before_a = amend_snapshot(&exec, &a).await;
+            let before_b = amend_snapshot(&exec, &b).await;
+            let rejected = service
+                .commit_with_target(
+                    "updated",
+                    true,
+                    Some(&target),
+                    Some(root),
+                    &[],
+                    false,
+                    CommitIntent {
+                        expected_amend_head: Some(&before_b.0),
+                        expected_amend_branch: Some(&branch),
+                        ..CommitIntent::default()
+                    },
+                )
+                .await
+                .unwrap();
+            let subjects = out(&exec, &b, &["log", "--format=%s"]).await;
+            assert!(
+                !rejected.ok,
+                "unexpected autosquash of {subject:?}: {subjects}"
+            );
+            assert!(rejected.retry_token.is_none());
+            assert_eq!(amend_snapshot(&exec, &a).await, before_a);
+            assert_eq!(amend_snapshot(&exec, &b).await, before_b);
+            assert_eq!(fs::read(b.join("neighbor")).unwrap(), b"unrelated\n");
+            let candidates = service.amend_candidates().await.unwrap();
+            assert_eq!(
+                candidates
+                    .iter()
+                    .filter(|c| c.root == root)
+                    .map(|c| c.subject.as_str())
+                    .collect::<Vec<_>>(),
+                ["new tip"]
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn amend_does_not_cross_merge_boundaries_or_accept_a_switched_branch() {
         let (_parent, exec, mut service, _a, b) = amend_fixture().await;
         let root = b.to_str().unwrap();

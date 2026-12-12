@@ -72,7 +72,7 @@ export function CommitPanel({ state, activeRoot, included, commitTrigger, focusT
     if (activeRoot && persisted('draftMigrated', false, 'commit')) return '';
     return persisted<string | undefined>('message', undefined, 'commit') ?? draft ?? '';
   });
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!activeRoot) return;
     persist(messageKey, message, 'commit');
     persist('draftMigrated', true, 'commit');
@@ -94,8 +94,8 @@ export function CommitPanel({ state, activeRoot, included, commitTrigger, focusT
   const amendRepo = state.repos.find(r => r.root === amendRoot && (!activeRoot || r.root === activeRoot));
   const amendDisabled = busy || !amendRepo?.headHash || amendRepo.operation !== 'none';
   const amendScope = JSON.stringify([activeRoot, amendRoot, amendRepo?.headHash, amendRepo?.branch, amendRepo?.operation]);
-  const currentScope = useRef(amendScope);
-  currentScope.current = amendScope;
+  const previewScope = useRef<string>();
+  const previewVisible = useRef(false);
   const menuRequest = useRef(0);
   const closeMenu = useRef<() => void>();
   const identityRoot = amendTarget?.root ?? (selectedRoots.length === 1 ? selectedRoots[0] : selectedRoots.length > 1 ? undefined : activeRoot ?? state.repos[0]?.root);
@@ -106,11 +106,15 @@ export function CommitPanel({ state, activeRoot, included, commitTrigger, focusT
   const textRef = useRef<HTMLTextAreaElement>(null);
   const saveTimer = useRef<number>();
 
-  const updateMessage = (m: string) => {
+  const updateMessage = (m: string, preview = false) => {
+    previewVisible.current = preview;
     messageRef.current = m;
     setMessage(m);
     setError(undefined);
     setRetry(undefined);
+    // The asynchronous preview is not a new user draft. Switching tabs or
+    // roots must leave the previously typed text available on return.
+    if (preview) return;
     persist(messageKey, m, 'commit');
     clearTimeout(saveTimer.current);
     saveTimer.current = window.setTimeout(() => fire(commands.commitSaveDraft({ message: m })), 500);
@@ -149,6 +153,21 @@ export function CommitPanel({ state, activeRoot, included, commitTrigger, focusT
     closeMenu.current?.();
   }, [amendScope]);
 
+  const cancelPreview = (reason: string) => {
+    ++amendRequestGen.current;
+    setLoadingAmend(false);
+    setAmend(false);
+    setAmendTarget(undefined);
+    if (previewVisible.current) updateMessage(draftBeforeAmend.current);
+    setError(reason);
+  };
+
+  useLayoutEffect(() => {
+    if (amend && !busy && previewScope.current !== amendScope) {
+      cancelPreview(t('Repository changed. Choose the commit to amend again.'));
+    }
+  }, [amend, busy, amendScope]);
+
   const toggleAmend = async (value: boolean, candidate?: AmendCandidate) => {
     if (busy || (value && amendDisabled)) return;
     ++menuRequest.current;
@@ -163,26 +182,19 @@ export function CommitPanel({ state, activeRoot, included, commitTrigger, focusT
     if (!amendRepo?.headHash || (candidate && candidate.root !== amendRepo.root)) return;
     const target = candidate ?? { root: amendRepo.root, hash: amendRepo.headHash, subject: '', author: '', date: null };
     const currentMessage = messageRef.current;
-    if (!amend) draftBeforeAmend.current = currentMessage;
+    if (!previewVisible.current) draftBeforeAmend.current = currentMessage;
+    previewScope.current = amendScope;
     setAmend(true);
     setLoadingAmend(true);
     try {
       const msg = await commands.commitAmendMessage({ root: target.root, hash: target.hash });
       if (gen !== amendRequestGen.current) return;
-      if (currentScope.current !== amendScope) {
-        setAmend(false);
-        setAmendTarget(undefined);
-        setError(t('Repository changed. Choose the commit to amend again.'));
-        return;
-      }
       setAmendTarget({ ...target, expectedHead: amendRepo.headHash, expectedBranch: amendRepo.branch ?? undefined });
-      if (messageRef.current === currentMessage) updateMessage(msg);
+      if (messageRef.current === currentMessage) updateMessage(msg, true);
       if (target.hash !== amendRepo.headHash) onSelectCommit?.(target.root, target.hash);
     } catch {
       if (gen !== amendRequestGen.current) return;
-      setAmend(false);
-      setAmendTarget(undefined);
-      setError(t('Could not load the commit message. Choose the commit again.'));
+      cancelPreview(t('Could not load the commit message. Choose the commit again.'));
     } finally {
       if (gen === amendRequestGen.current) setLoadingAmend(false);
     }
