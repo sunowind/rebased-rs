@@ -170,11 +170,18 @@ export function LogTable() {
   const [width, setWidth] = useState(800);
   const wrap = useRef<HTMLDivElement>(null);
   const frame = useRef(0);
+  const cancelResize = useRef<(() => void) | undefined>(undefined);
+  useLayoutEffect(() => () => cancelResize.current?.(), []);
   const settings = s.settings;
   const dark = useDark();
 
   useLayoutEffect(() => {
     const el = ref.current!;
+    const saved = s.tableLayoutScroll;
+    if (saved?.generation === s.generation && saved.selection === s.selection && saved.details === s.details) {
+      el.scrollTop = saved.top;
+      setScrollTop(el.scrollTop);
+    }
     const ro = new ResizeObserver(() => {
       setHeight(el.clientHeight);
       setWidth(el.clientWidth);
@@ -184,7 +191,7 @@ export function LogTable() {
       ro.disconnect();
       cancelAnimationFrame(frame.current);
     };
-  }, []);
+  }, [s]);
 
   // Scroll requests from the store (navigation, keyboard).
   useEffect(() => {
@@ -228,6 +235,8 @@ export function LogTable() {
   const highlightBranch = settings.highlightCurrentBranch && !filteredToHead && s.init.mode === 'log' && s.anyOutsideHead;
 
   const onScroll = () => {
+    if (!ref.current) return;
+    s.tableLayoutScroll = { generation: s.generation, selection: s.selection, details: s.details, top: ref.current.scrollTop };
     if (frame.current) return;
     frame.current = requestAnimationFrame(() => {
       frame.current = 0;
@@ -293,6 +302,7 @@ export function LogTable() {
   const startResize = (col: 'author' | 'date' | 'hash', e: MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    cancelResize.current?.();
     const startX = e.clientX;
     const startW = cw[col];
     let latest = startW;
@@ -301,12 +311,18 @@ export function LogTable() {
       // The dragged column follows through a CSS variable: no store emit and no row re-render per mousemove.
       wrap.current?.style.setProperty(`--w-${col}`, `${latest}px`);
     };
-    const up = () => {
+    const cleanup = () => {
       document.removeEventListener('mousemove', move);
       document.removeEventListener('mouseup', up);
+      wrap.current?.style.setProperty(`--w-${col}`, `${startW}px`);
+      cancelResize.current = undefined;
+    };
+    const up = () => {
+      cleanup();
       // Persist once (the host answers with a settings event, which re-renders from the stored widths).
       s.updateSettings({ columnWidths: { ...s.settings.columnWidths, [col]: latest } });
     };
+    cancelResize.current = cleanup;
     document.addEventListener('mousemove', move);
     document.addEventListener('mouseup', up);
   };

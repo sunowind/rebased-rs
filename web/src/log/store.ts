@@ -71,7 +71,10 @@ export class LogStore {
   /** Show My Branches: full ref names (prefixed with root and NUL in a multi-root log). */
   myBranches: Set<string> | undefined;
   /** File shown in the diff preview. */
+  private detailsHashes?: string[];
   previewChange: Change | undefined;
+  /** Changed-file selection belongs to the same loaded details, not to a layout pane. */
+  changedFilesSelection?: { details: DetailsResult; keys: Set<string>; files: Change[] };
   total = 0;
   done = false;
   error: string | undefined;
@@ -94,6 +97,7 @@ export class LogStore {
   showChangesToParents = false;
   /** Index to scroll to (consumed by the table). */
   scrollTo: number | undefined;
+  tableLayoutScroll?: { generation: number; selection: Set<string>; details: DetailsResult | null; top: number };
   /**
    * True as soon as one loaded row is outside the current branch (incremental in ensureRows); the table uses
    * it to decide whether highlighting the current branch is useful, without scanning all rows.
@@ -538,7 +542,7 @@ export class LogStore {
     const hashes = [...this.selection];
     const gen = ++this.detailsGen;
     if (!hashes.length) {
-      this.details = null;
+      this.setDetails(null);
       this.emit(['details']);
       return;
     }
@@ -547,15 +551,29 @@ export class LogStore {
     try {
       const d = await this.tabCall<DetailsResult>('details', { hashes, toParents: this.showChangesToParents });
       if (gen !== this.detailsGen) return;
-      this.details = d;
+      this.setDetails(d, hashes);
     } catch {
-      if (gen === this.detailsGen) this.details = null;
+      if (gen === this.detailsGen) this.setDetails(null);
     } finally {
       if (gen === this.detailsGen) {
         this.detailsLoading = false;
         this.emit(['details']);
       }
     }
+  }
+
+  get detailsMatchSelection(): boolean {
+    const hashes = this.detailsHashes;
+    return !hashes || (hashes.length === this.selection.size && hashes.every(hash => this.selection.has(hash)));
+  }
+
+  private setDetails(details: DetailsResult | null, hashes?: string[]) {
+    if (details !== this.details) {
+      this.previewChange = undefined;
+      this.changedFilesSelection = undefined;
+    }
+    this.details = details;
+    this.detailsHashes = hashes;
   }
 
   /** Rows of the selection in index order; cached, since the selection and the row cache rarely change. */
