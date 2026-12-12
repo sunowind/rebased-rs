@@ -1258,32 +1258,23 @@ pub async fn open_update_project_dialog(
 
 /// Opens `ops.reset` (`Git > Reset HEAD…`, the log's
 /// `Reset Current Branch to Here…`).
-pub async fn open_reset_dialog(
+pub(crate) async fn open_reset_dialog(
     app: &AppHandle,
     state: &AppState,
     root: &str,
-    commits: Vec<Value>,
-    mode: Option<String>,
-    editable: bool,
+    fixed: Option<(Arc<super::log::LogResetTarget>, String)>,
 ) -> Result<Option<Value>, RpcError> {
     let (root, repo) = require_repo(state, Some(root.to_string()))?;
-    let info = repo.info();
-    let fixed = if editable {
-        None
-    } else {
-        let [commit] = commits.as_slice() else {
-            return Err(invalid("Select one commit to reset to."));
-        };
-        let hash =
-            str_field(commit, "hash").ok_or_else(|| invalid("No reset commit was found."))?;
-        Some((HistoryDialog::new(&repo, &info), hash))
+    let commits = match &fixed {
+        Some((pin, tab_id)) if pin.root == root => pin.reset_preview(state, tab_id).await?,
+        Some(_) => return Err(invalid("Reset repository changed. Reopen the Log menu.")),
+        None => Vec::new(),
     };
     let props = json!({
         "root": root,
         "commits": commits,
-        "branch": info.branch.unwrap_or_else(|| "HEAD".to_string()),
-        "mode": mode,
-        "editable": editable,
+        "branch": repo.info().branch.unwrap_or_else(|| "HEAD".to_string()),
+        "editable": fixed.is_none(),
     });
     let app_handle = app.clone();
     let root_owned = root.clone();
@@ -1305,11 +1296,11 @@ pub async fn open_reset_dialog(
                 .filter(|target| !target.is_empty())
                 .ok_or_else(|| invalid("ops.reset: select a commit to reset to"))?;
             validate_git_arg(&target, "The reset target")?;
-            if let Some((pin, expected)) = fixed {
-                if target != expected {
-                    return Err(invalid("Reset target changed. Reopen the Log menu."));
+            if let Some((pin, tab_id)) = fixed {
+                if payload.get("root").is_some_and(|value| value != &root) {
+                    return Err(invalid("Reset repository changed. Reopen the Log menu."));
                 }
-                pin.resolve_root(&state, &payload).await?;
+                pin.verify_reset(&state, &tab_id, &target, mode).await?;
             }
             let outcome =
                 history::reset_head(&state.executor, Path::new(&root), mode, &target).await?;

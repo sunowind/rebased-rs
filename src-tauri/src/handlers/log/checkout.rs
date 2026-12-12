@@ -3,7 +3,7 @@ use super::*;
 use rebased_core::repo::Repository;
 
 /// An explicit row and the HEAD displayed by its repository when the menu opened.
-pub(super) struct Target {
+pub(crate) struct Target {
     pub root: String,
     pub hash: String,
     repo: Arc<Repository>,
@@ -82,7 +82,86 @@ impl Target {
         Ok(())
     }
 
-    async fn reset_preview(&self, state: &AppState, tab_id: &str) -> Result<Vec<Value>, RpcError> {
+    /// The Log confirmation reviews a commit, not local changes. Recheck the
+    /// original physical worktree and operation even when HEAD hasn't moved.
+    pub(crate) async fn verify_reset(
+        &self,
+        state: &AppState,
+        tab_id: &str,
+        target: &str,
+        mode: history::ResetMode,
+    ) -> Result<(), RpcError> {
+        if self.hash != target {
+            return Err(stale());
+        }
+        self.verify(state, tab_id).await?;
+        let root = Some(self.repo.root());
+        let exec = &state.executor;
+        match mode {
+            history::ResetMode::Soft => return Ok(()),
+            history::ResetMode::Hard => {
+                // Status omits assume-unchanged and skip-worktree files.
+                let flags = exec
+                    .run(
+                        root,
+                        &["-c", "core.sparseCheckout=false", "ls-files", "-v", "-z"],
+                    )
+                    .await?;
+                if flags.stdout.split(|b| *b == 0).any(|entry| matches!(entry, [tag, b' ', ..] if tag.is_ascii_lowercase() || *tag == b'S')) {
+                    return Err(invalid("Hard Reset from Log cannot verify hidden index entries. Review the working tree first."));
+                }
+                let status = exec
+                    .run(
+                        root,
+                        &[
+                            "--no-optional-locks",
+                            "status",
+                            "--porcelain=v1",
+                            "-z",
+                            "--untracked-files=normal",
+                            "--ignored=matching",
+                            "--ignore-submodules=none",
+                        ],
+                    )
+                    .await?;
+                if !status.stdout.is_empty() {
+                    return Err(invalid("Hard Reset from Log requires a clean working tree, including untracked and ignored files. Review local changes first."));
+                }
+            }
+            history::ResetMode::Mixed | history::ResetMode::Keep => {
+                // Even when the working copy survives, the index may contain
+                // the only copy of a staged edit.
+                let staged = exec
+                    .run(
+                        root,
+                        &[
+                            "--no-optional-locks",
+                            "diff",
+                            "--cached",
+                            "--name-only",
+                            "-z",
+                            "--no-ext-diff",
+                            "--ignore-submodules=none",
+                            "HEAD",
+                            "--",
+                        ],
+                    )
+                    .await?;
+                if !staged.stdout.is_empty() {
+                    return Err(invalid(
+                        "Reset from Log would replace staged changes. Commit or stash them first.",
+                    ));
+                }
+            }
+        }
+        self.verify(state, tab_id).await
+    }
+
+    pub(crate) async fn reset_preview(
+        &self,
+        state: &AppState,
+        tab_id: &str,
+    ) -> Result<Vec<Value>, RpcError> {
         self.verify(state, tab_id).await?;
         let summaries = crate::handlers::ops::commit_summaries(
             state,
@@ -104,9 +183,14 @@ impl Target {
         id: &str,
     ) -> Result<(), RpcError> {
         if id == "reset" {
-            let commits = self.reset_preview(state, tab_id).await?;
-            crate::handlers::ops::open_reset_dialog(app, state, &self.root, commits, None, false)
-                .await?;
+            let root = self.root.clone();
+            crate::handlers::ops::open_reset_dialog(
+                app,
+                state,
+                &root,
+                Some((Arc::new(self), tab_id.to_owned())),
+            )
+            .await?;
             return Ok(());
         }
         let props = self.branch_preview(state, tab_id).await?;
@@ -448,6 +532,98 @@ mod tests {
             .is_err());
         assert_eq!(run(&["branch", "--list", "late"]), "");
         assert_eq!(snapshot(&active), wrong);
+    }
+
+    #[tokio::test]
+    async fn held_log_reset_refuses_new_edits_and_same_head_conflicts_without_writing() {
+        if !isolated("handlers::log::checkout::tests::held_log_reset_refuses_new_edits_and_same_head_conflicts_without_writing") {
+            return;
+        }
+        let mut cleanup = Cleanup::new();
+        let repo = cleanup.repo("held-reset").canonicalize().unwrap();
+        let run = |args: &[&str]| git(&repo, args).trim().to_owned();
+        let revision = run(&["rev-parse", "HEAD"]);
+        run(&["switch", "-c", "other"]);
+        write(
+            &repo,
+            "a.txt",
+            "conflicting side
+",
+        );
+        commit_all(&repo, "other");
+        run(&["switch", "main"]);
+        write(
+            &repo,
+            "a.txt",
+            "selected side
+",
+        );
+        commit_all(&repo, "main");
+        let head = run(&["rev-parse", "HEAD"]);
+        let state = crate::test_state();
+        state.repos.open(&repo).await.unwrap().unwrap();
+        let init = open_tab(&state, json!({"mode":"log","repoRoots":[repo]}))
+            .await
+            .unwrap();
+        let tab = init["tabId"].as_str().unwrap();
+        let args =
+            json!({"root":repo,"hashes":[revision],"expectedHead":head,"expectedBranch":"main"});
+        let pin = Target::capture(&state, tab, &args).await.unwrap();
+        let preview = pin.reset_preview(&state, tab).await.unwrap();
+        let target = preview[0]["hash"].as_str().unwrap();
+        let check = |mode| pin.verify_reset(&state, tab, target, mode);
+        let full = || {
+            (
+                snapshot(&repo),
+                std::fs::read(repo.join(".git/index")).unwrap(),
+            )
+        };
+        use history::ResetMode::{Hard, Keep, Mixed, Soft};
+        check(Hard).await.unwrap();
+        write(
+            &repo,
+            "a.txt",
+            "new unsaved work
+",
+        );
+        let edited = full();
+        assert!(check(Hard).await.is_err());
+        assert_eq!(full(), edited);
+        run(&["update-index", "--assume-unchanged", "a.txt"]);
+        assert!(check(Hard).await.is_err());
+        run(&["update-index", "--no-assume-unchanged", "a.txt"]);
+        run(&["add", "a.txt"]);
+        write(
+            &repo,
+            "a.txt",
+            "different worktree
+",
+        );
+        let staged = full();
+        for mode in [Mixed, Keep, Hard] {
+            assert!(check(mode).await.is_err());
+            assert_eq!(full(), staged);
+        }
+        run(&[
+            "restore",
+            "--source=HEAD",
+            "--worktree",
+            "--staged",
+            "--",
+            "a.txt",
+        ]);
+        check(Hard).await.unwrap();
+        test_support::git_may_fail(&repo, &["merge", "other"]);
+        assert_eq!(run(&["symbolic-ref", "HEAD"]), "refs/heads/main");
+        assert_eq!(run(&["rev-parse", "HEAD"]), head);
+        assert_eq!(run(&["ls-files", "-u"]).lines().count(), 3);
+        let conflict = full();
+        let merge = std::fs::read(repo.join(".git/MERGE_HEAD")).unwrap();
+        for mode in [Soft, Mixed, Keep, Hard] {
+            assert!(check(mode).await.is_err(), "{mode:?}");
+            assert_eq!(full(), conflict);
+            assert_eq!(std::fs::read(repo.join(".git/MERGE_HEAD")).unwrap(), merge);
+        }
     }
 
     #[tokio::test]

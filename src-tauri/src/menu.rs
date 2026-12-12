@@ -483,7 +483,7 @@ fn spawn_git_dialog(app: &AppHandle, dialog: GitDialog) {
                 handlers::ops::open_checkout_revision_dialog(&app, &state, &root).await
             }
             GitDialog::ResetHead => {
-                handlers::ops::open_reset_dialog(&app, &state, &root, Vec::new(), None, true).await
+                handlers::ops::open_reset_dialog(&app, &state, &root, None).await
             }
             GitDialog::Remotes => handlers::ops::open_remotes_dialog(&app, &state, &root).await,
         };

@@ -43,6 +43,7 @@ use crate::windows::{self, DiffWindowRequest, MAIN_WINDOW};
 use crate::AppState;
 
 mod checkout;
+pub(crate) use checkout::Target as LogResetTarget;
 
 // ---------------------------------------------------------------- namespace
 

@@ -266,8 +266,7 @@ async fn run_top(app: &AppHandle, state: &AppState, params: &Value) -> Result<Va
             Ok(Value::Null)
         }
         "reset" => {
-            crate::handlers::ops::open_reset_dialog(app, state, &root, Vec::new(), None, true)
-                .await?;
+            crate::handlers::ops::open_reset_dialog(app, state, &root, None).await?;
             let _ = emit_state(app, state).await;
             Ok(Value::Null)
         }
