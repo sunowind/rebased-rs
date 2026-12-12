@@ -1,5 +1,6 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/preact';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/preact';
 import { afterEach, expect, it, vi } from 'vitest';
+import { installDomShims } from '../../test/dom';
 import { deferred, rpcTransport } from '../../test/rpcMock';
 import type { RecentRepo, RepoSummary } from '../../types/bindings';
 import { App } from '../App';
@@ -11,11 +12,15 @@ const mainWindow = vi.hoisted(() => ({
 }));
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => mainWindow }));
 
+installDomShims();
+
 const repo: RepoSummary = {
   root: '/fixture/project', name: 'project', activeBranch: 'main', headShort: null,
   ahead: 0, behind: 0, hasTrackedChanges: false,
 };
 const recent: RecentRepo = { root: repo.root, name: repo.name, lastOpenedAt: 100 };
+const other: RepoSummary = { ...repo, root: '/fixture/other', name: 'other' };
+const otherRecent: RecentRepo = { ...recent, root: other.root, name: other.name };
 const state = (recentRepos: RecentRepo[] = [], repos: RepoSummary[] = []) => ({
   repos, recentRepos, activeRepo: repos[0] ?? null, theme: { themeClass: 'ij-light', dark: false }, settings: {},
 });
@@ -23,6 +28,7 @@ const state = (recentRepos: RecentRepo[] = [], repos: RepoSummary[] = []) => ({
 afterEach(() => {
   cleanup();
   rpcTransport.reset();
+  localStorage.clear();
   mainWindow.onCloseRequested.mockClear();
   mainWindow.destroy.mockReset();
 });
@@ -60,7 +66,6 @@ it('shows a just-closed repository on Welcome and opens it again without a reloa
 });
 
 it('does not apply the active repo from a recents snapshot', async () => {
-  const other = { ...repo, name: 'other', root: '/fixture/other' };
   rpcTransport.replies({
     appGetState: state([], [repo, other]),
     appGetConsoleHistory: [],
@@ -94,4 +99,87 @@ it('finishes a clean close once and accepts a new request if destruction fails',
   expect(await screen.findByText('Cannot close fixture window')).toBeTruthy();
   await act(() => request({ preventDefault }));
   expect(mainWindow.destroy).toHaveBeenCalledTimes(2);
+});
+
+function palette(query: string) {
+  act(() => rpcTransport.emitEvent('appMenuEvent', { name: 'menu:openCommandPalette' }));
+  const dialog = within(screen.getByRole('dialog', { name: 'Command Palette' }));
+  fireEvent.input(dialog.getByRole('combobox'), { target: { value: query } });
+  return dialog;
+}
+
+async function openFile(root: string, path: string) {
+  rpcTransport.replies({
+    repoListFiles: { root, files: [path] },
+    repoReadFile: { root, path, kind: 'text', content: 'file\n', size: 5, mtimeMs: 111, mime: 'text/plain', readonly: false },
+  });
+  fireEvent.click(palette('Quick Open File').getByRole('option', { name: /Quick Open File/ }));
+  const name = new RegExp(path.replace('.', '\\.'));
+  fireEvent.click(await screen.findByRole('option', { name }));
+  expect(rpcTransport.paramsOf('repoListFiles')).toEqual({ root });
+  expect(rpcTransport.paramsOf('repoReadFile')).toEqual({ root, path });
+  expect(screen.getByRole('tab', { name, selected: true })).toBeTruthy();
+}
+
+it('closes the active second repository from the palette, restores the first file and reopens the second without its old tabs', async () => {
+  const both = state([recent, otherRecent], [repo, other]);
+  rpcTransport.replies({
+    appGetState: both,
+    appGetConsoleHistory: [],
+    appSetActiveRepo: (params: unknown) => params,
+    appCloseRepo: () => {
+      rpcTransport.reply('appGetState', state([otherRecent, recent], [repo]));
+      rpcTransport.emitEvent('appReposEvent', { repos: [repo] });
+    },
+    appOpenRepo: () => {
+      rpcTransport.reply('appGetState', { ...both, activeRepo: other });
+      rpcTransport.emitEvent('appReposEvent', { repos: [repo, other] });
+      return other;
+    },
+  });
+  await act(() => { render(<App />); });
+  const roots = within(screen.getByRole('tablist', { name: 'Open repositories' }));
+  await openFile(repo.root, 'first.txt');
+  fireEvent.click(roots.getByRole('tab', { name: /other/ }));
+  await openFile(other.root, 'second.txt');
+
+  const close = palette('Close Current Repository').getByRole('option', { name: /Close Current Repository/ });
+  expect(close.textContent).toContain(other.root);
+  await act(async () => { fireEvent.click(close); });
+  expect(rpcTransport.callsOf('appCloseRepo').map(c => c.params)).toEqual([{ root: other.root }]);
+  expect(roots.getAllByRole('tab')).toHaveLength(1);
+  expect(roots.getByRole('tab', { name: /project/, selected: true })).toBeTruthy();
+  expect(screen.getByRole('tab', { name: /first\.txt/, selected: true })).toBeTruthy();
+  expect(screen.queryByRole('tab', { name: /second\.txt/ })).toBeNull();
+
+  const reopen = palette('#other').getByRole('option', { name: /\/fixture\/other/ });
+  fireEvent.click(reopen);
+  expect(rpcTransport.callsOf('appOpenRepo').map(c => c.params)).toEqual([{ path: other.root }]);
+  expect(roots.getAllByRole('tab')).toHaveLength(2);
+  expect(await roots.findByRole('tab', { name: /other/, selected: true })).toBeTruthy();
+  expect(screen.queryByRole('tab', { name: /second\.txt/ })).toBeNull();
+  const switchBack = palette('#project').getByRole('option', { name: /\/fixture\/project/ });
+  fireEvent.click(switchBack);
+  expect(rpcTransport.callsOf('appSetActiveRepo').map(c => c.params)).toEqual([{ root: other.root }, { root: repo.root }]);
+  expect(rpcTransport.callsOf('appOpenRepo')).toHaveLength(1);
+  expect(screen.getByRole('tab', { name: /first\.txt/, selected: true })).toBeTruthy();
+});
+
+it('reports an unavailable palette recent without replacing or duplicating either open repository', async () => {
+  const stale = { ...recent, name: 'missing', root: '/fixture/missing' };
+  rpcTransport.replies({
+    appGetState: { ...state([stale, recent, otherRecent], [repo, other]), activeRepo: other },
+    appGetConsoleHistory: [],
+    appOpenRepo: () => { throw new Error('not a git repository: /fixture/missing'); },
+  });
+  await act(() => { render(<App />); });
+  const missing = palette('#missing').getByRole('option', { name: /\/fixture\/missing/ });
+  fireEvent.click(missing);
+  expect(await screen.findByText('not a git repository: /fixture/missing')).toBeTruthy();
+  expect(rpcTransport.callsOf('appOpenRepo').map(c => c.params)).toEqual([{ path: stale.root }]);
+  expect(rpcTransport.callsOf('appSetActiveRepo')).toHaveLength(0);
+  const roots = within(screen.getByRole('tablist', { name: 'Open repositories' }));
+  expect(roots.getAllByRole('tab')).toHaveLength(2);
+  expect(roots.getByRole('tab', { name: /project/, selected: false })).toBeTruthy();
+  expect(roots.getByRole('tab', { name: /other/, selected: true })).toBeTruthy();
 });
