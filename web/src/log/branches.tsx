@@ -362,16 +362,24 @@ export function BranchesPanel({ onHide }: { onHide: () => void }) {
               showMenu([{ label: t('Update Branch Filter'), action: () => filterBy(selected[0]) }, { label: t('Navigate Log to Branch Head'), icon: 'general/locate', action: () => navigate(selected[0]) }, { separator: true }, ...refActions(s, r, current)], anchorAt(e));
             } else if (selected.length > 1) {
               const refs = expand(selected.map(n => n.data?.ref).filter((x): x is MergedRef => !!x));
-              const withHead = selected.some(n => n.key === 'head');
-              const sameRoot = new Set(refs.map(x => x.root ?? s.root)).size <= 1;
-              const pair = !sameRoot ? undefined : withHead && refs.length === 1 ? { ref: refs[0].name, with: current ?? 'HEAD' } : refs.length === 2 ? { ref: refs[0].name, with: refs[1].name } : undefined;
-              const pairRoot = refs[0]?.root ?? s.root;
+              // Do not flatten a merged row, drop a group or borrow a sibling's HEAD.
+              // Capture the exact revisions; a tag and branch may share their short name.
+              const endpoints = selected.map(node => {
+                if (node.key === 'head') return { root: s.root, hash: s.head.hash };
+                const ref = node.data?.ref;
+                if (!ref || (ref.all && ref.all.length !== 1)) return;
+                return { root: s.init.multi ? ref.root : s.root, hash: ref.hash };
+              });
+              if (selected[0].key === 'head') endpoints.reverse();
+              const [left, right] = endpoints;
+              const pair = endpoints.length === 2 && left?.root && left.hash && right?.hash && left.root === right.root
+                ? { root: left.root, ref: left.hash, with: right.hash } : undefined;
               showMenu(
                 [
                   { label: t('Update Branch Filter'), action: () => filterBy(...selected) },
                   { separator: true },
-                  { label: t('Compare Branches'), disabled: !pair, action: () => pair && s.sendCommand('ideagittool.compareRefs', { root: pairRoot, ...pair }) },
-                  { label: t('Show Files Diff'), disabled: !pair, action: () => pair && s.sendCommand('ideagittool.compareRefs.files', { root: pairRoot, ...pair }) },
+                  { label: t('Compare Branches'), disabled: !pair, action: () => pair && s.sendCommand('ideagittool.compareRefs', pair) },
+                  { label: t('Show Files Diff'), disabled: !pair, action: () => pair && s.sendCommand('ideagittool.compareRefs.files', pair) },
                   { label: t('Update Selected'), icon: 'vcs/update', disabled: !refs.some(x => x.type === 'local'), action: () => refs.filter(x => x.type === 'local').forEach(x => sendBranchAction(s, 'update', x)) },
                   { label: t('Delete Branches'), icon: 'general/delete', action: () => refs.filter(x => !x.current).forEach(x => sendBranchAction(s, 'delete', x)) },
                 ],

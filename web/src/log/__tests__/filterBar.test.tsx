@@ -861,6 +861,51 @@ describe('Log branches pane: two roots sharing branch and tag names', () => {
     expect(callsOf('action')).toHaveLength(0);
   });
 
+  it.each(['Compare Branches', 'Show Files Diff'])('disables %s for primary HEAD and a branch in another repository', async name => {
+    await show();
+    fireEvent.mouseDown(tree().getByText('HEAD (Current Branch)'));
+    fireEvent.mouseDown(local(1), { metaKey: true });
+    fireEvent.contextMenu(local(1));
+    const item = screen.getByRole('menuitem', { name });
+    expect(item.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(item);
+    expect(callsOf('action')).toHaveLength(0);
+  });
+
+  it.each([
+    { name: 'Compare Branches', id: 'ideagittool.compareRefs' },
+    { name: 'Show Files Diff', id: 'ideagittool.compareRefs.files' },
+  ])('keeps both same-named branch and tag endpoints in the second root for $name', async ({ name, id }) => {
+    const onError = await show();
+    const unsupported = new Error('log.action ideagittool.compareRefs.files: host view is owned by the shell');
+    reply('action', () => id.endsWith('.files') ? Promise.reject(unsupported) : undefined);
+    fireEvent.mouseDown(local(1));
+    fireEvent.mouseDown(tree().getAllByText('feature/x')[3], { metaKey: true });
+    menu(local(1), name);
+    expect(callsOf('action')).toHaveLength(1);
+    expect(paramsOf('action')).toEqual({ command: 'command', args: {
+      id, args: { root: '/other', ref: hash(5), with: hash(7) },
+    } });
+    if (id.endsWith('.files')) await waitFor(() => expect(onError).toHaveBeenCalledExactlyOnceWith(unsupported));
+  });
+
+  it('keeps branch-to-HEAD order for a primary pair and refuses a third row', async () => {
+    await show();
+    reply('action', undefined);
+    fireEvent.mouseDown(tree().getByText('HEAD (Current Branch)'));
+    fireEvent.mouseDown(local(0), { metaKey: true });
+    menu(local(0), 'Compare Branches');
+    expect(paramsOf('action')).toEqual({ command: 'command', args: {
+      id: 'ideagittool.compareRefs', args: { root: '/repo', ref: hash(1), with: hash(0) },
+    } });
+    fireEvent.mouseDown(tree().getAllByText('feature/x')[2], { metaKey: true });
+    fireEvent.contextMenu(local(0));
+    for (const name of ['Compare Branches', 'Show Files Diff']) {
+      expect(screen.getByRole('menuitem', { name }).getAttribute('aria-disabled')).toBe('true');
+    }
+    expect(callsOf('action')).toHaveLength(1);
+  });
+
   it('does not broaden a cross-root pair into four branches', async () => {
     const error = await show();
     fireEvent.mouseDown(local(0));
