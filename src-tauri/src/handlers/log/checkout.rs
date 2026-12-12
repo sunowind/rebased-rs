@@ -87,8 +87,15 @@ impl Target {
         state: &AppState,
         tab_id: &str,
         args: &Value,
-        policy: SmartPolicy,
     ) -> Result<OperationOutcome, RpcError> {
+        if ["policy", "smartPolicy", "force", "smart"]
+            .iter()
+            .any(|key| args.get(key).is_some())
+        {
+            return Err(invalid(
+                "Log checkout cannot force or automatically stash local changes.",
+            ));
+        }
         self.verify(state, tab_id).await?;
         let exec = &state.executor;
         let root = self.repo.root();
@@ -134,23 +141,16 @@ impl Target {
             }
             _ => return Err(stale()),
         };
-        let mut saver = StashSaver::new(true);
-        let outcome = engine::with_smart_operation(
-            exec,
-            root,
-            policy,
-            |force| {
-                let mut args = command.clone();
-                if force {
-                    args.insert(1, "--force");
-                }
-                async move {
-                    engine::run_conflict_aware(exec, root, &args, &RunOptions::default()).await
-                }
-            },
-            &mut saver,
-        )
-        .await?;
+        // The Log menu grants permission to switch, not to discard other
+        // edits or restore a stash that might have changed during a prompt.
+        let outcome =
+            engine::run_conflict_aware(exec, root, &command, &RunOptions::default()).await?;
+        if matches!(outcome, OperationOutcome::LocalChanges { .. }) {
+            return Err(invalid(format!(
+                "Checkout blocked. Commit or stash your changes first.\n{}",
+                outcome.output()
+            )));
+        }
         if outcome.is_success() {
             // Never report success if an external move or hook changed what the user got.
             let symbolic = exec
@@ -187,24 +187,7 @@ pub(super) async fn run(
     args: &Value,
 ) -> Result<Value, RpcError> {
     let target = Target::capture(state, tab_id, args).await?;
-    let mut outcome = target
-        .switch(state, tab_id, args, SmartPolicy::Fail)
-        .await?;
-    if args["id"] == "checkoutRevision" && matches!(outcome, OperationOutcome::LocalChanges { .. })
-    {
-        let Some(policy) = crate::handlers::ops::ask_smart_operation(
-            app,
-            state,
-            &target.root,
-            "checkout",
-            &outcome,
-        )
-        .await?
-        else {
-            return Ok(Value::Null);
-        };
-        outcome = target.switch(state, tab_id, args, policy).await?;
-    }
+    let outcome = target.switch(state, tab_id, args).await?;
     dialog::open_conflicts_if_any(app, state, &target.root).await?;
     if !outcome.is_success() {
         return Err(invalid(format!(
@@ -312,10 +295,7 @@ mod tests {
             "refs/remotes/origin/topic",
         ] {
             args["arg"] = json!(reference);
-            assert!(pin
-                .switch(&state, tab, &args, SmartPolicy::Fail)
-                .await
-                .is_err());
+            assert!(pin.switch(&state, tab, &args).await.is_err());
             assert_eq!(snapshot(&selected), before);
         }
         for (key, value) in [
@@ -330,16 +310,10 @@ mod tests {
         args["arg"] = json!("refs/heads/topic");
         run(&["branch", "-f", "topic", &tip]);
         let changed = snapshot(&selected);
-        assert!(pin
-            .switch(&state, tab, &args, SmartPolicy::Fail)
-            .await
-            .is_err());
+        assert!(pin.switch(&state, tab, &args).await.is_err());
         assert_eq!(snapshot(&selected), changed);
         run(&["branch", "-f", "topic", &target]);
-        let outcome = pin
-            .switch(&state, tab, &args, SmartPolicy::Fail)
-            .await
-            .unwrap();
+        let outcome = pin.switch(&state, tab, &args).await.unwrap();
         assert!(outcome.is_success(), "{outcome:?}");
         assert_eq!(run(&["symbolic-ref", "HEAD"]), "refs/heads/topic");
         assert_eq!(run(&["rev-parse", "HEAD"]), target);
@@ -348,10 +322,7 @@ mod tests {
         assert_eq!(snapshot(&active), wrong);
         run(&["switch", "main"]);
         args["arg"] = json!("refs/remotes/origin/tracked");
-        let outcome = pin
-            .switch(&state, tab, &args, SmartPolicy::Fail)
-            .await
-            .unwrap();
+        let outcome = pin.switch(&state, tab, &args).await.unwrap();
         assert!(outcome.is_success(), "{outcome:?}");
         assert_eq!(run(&["symbolic-ref", "HEAD"]), "refs/heads/tracked");
         assert_eq!(run(&["rev-parse", "HEAD"]), target);
@@ -364,25 +335,42 @@ mod tests {
         run(&["switch", "main"]);
         args["id"] = json!("checkoutRevision");
         args["arg"] = Value::Null;
+        // No stash is created by this request. In particular, the neighbor
+        // at stash@{0} must never be used as a fallback for a missing ID.
+        write(&selected, "a.txt", "neighbor");
+        run(&["stash", "push", "-m", "unrelated stash"]);
+        let neighbor = run(&["stash", "list", "--format=%H %s"]);
+        assert!(neighbor.contains("unrelated stash"));
         write(&selected, "a.txt", "staged");
         run(&["add", "a.txt"]);
         write(&selected, "a.txt", "working");
         let dirty = snapshot(&selected);
-        let outcome = pin
-            .switch(&state, tab, &args, SmartPolicy::Fail)
-            .await
-            .unwrap();
-        assert!(
-            matches!(outcome, OperationOutcome::LocalChanges { .. }),
-            "{outcome:?}"
-        );
+        let err = pin.switch(&state, tab, &args).await.unwrap_err();
+        assert!(err.message.contains("Commit or stash"), "{err:?}");
         assert_eq!(snapshot(&selected), dirty);
+        write(&selected, "a.txt", "new unsaved edit, same HEAD");
+        write(&selected, "neighbor.txt", "never discard");
+        let edited = snapshot(&selected);
+        for (key, value) in [
+            ("policy", json!("force")),
+            ("smartPolicy", json!("smart")),
+            ("force", json!(true)),
+            ("smart", json!(true)),
+        ] {
+            let mut retry = args.clone();
+            retry[key] = value;
+            assert!(pin.switch(&state, tab, &retry).await.is_err());
+        }
+        assert!(pin.switch(&state, tab, &args).await.is_err());
+        assert_eq!(snapshot(&selected), edited);
+        assert_eq!(run(&["stash", "list", "--format=%H %s"]), neighbor);
+        assert_eq!(
+            std::fs::read(selected.join("neighbor.txt")).unwrap(),
+            b"never discard"
+        );
         run(&["switch", "-c", "other"]);
         let switched = snapshot(&selected);
-        assert!(pin
-            .switch(&state, tab, &args, SmartPolicy::Force)
-            .await
-            .is_err());
+        assert!(pin.switch(&state, tab, &args).await.is_err());
         assert_eq!(snapshot(&selected), switched);
         run(&["switch", "main"]);
         run(&[
@@ -393,10 +381,7 @@ mod tests {
             "--",
             "a.txt",
         ]);
-        let outcome = pin
-            .switch(&state, tab, &args, SmartPolicy::Fail)
-            .await
-            .unwrap();
+        let outcome = pin.switch(&state, tab, &args).await.unwrap();
         assert!(outcome.is_success(), "{outcome:?}");
         assert_eq!(run(&["rev-parse", "--abbrev-ref", "HEAD"]), "HEAD");
         assert_eq!(run(&["rev-parse", "HEAD"]), target);
