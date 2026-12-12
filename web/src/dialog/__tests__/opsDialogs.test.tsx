@@ -4,9 +4,16 @@
 // "cannot drop every commit" guard). Every dialog is rendered through the registry, as <DialogView>
 // does.
 
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/preact';
 import type { FunctionComponent } from 'preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { closePopup } from '../../lib/menu';
+import { commands } from '../../lib/rpc';
+import { DialogView } from '../frame';
 import { deferred, rpcTransport } from '../../test/rpcMock';
 import { installDomShims } from '../../test/dom';
 import type { DialogProps } from '../registry';
@@ -39,6 +46,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  closePopup();
   cleanup();
 });
 
@@ -325,6 +333,63 @@ describe('ops.newBranch', () => {
   });
 });
 
+it('C13.22 cancels a Hard Reset to a different commit without touching either repository', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rebased-reset-cancel-'));
+  try {
+    const roots = ['a', 'b'].map(side => join(dir, side, 'project'));
+    const git = (cwd: string, ...args: string[]) => execFileSync('git', ['--no-optional-locks', ...args], {
+      cwd, encoding: 'utf8',
+      env: {
+        PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: dir, GIT_CONFIG_NOSYSTEM: '1',
+        GIT_AUTHOR_NAME: 'Fixture', GIT_COMMITTER_NAME: 'Fixture',
+        GIT_AUTHOR_EMAIL: 'fixture@example.invalid', GIT_COMMITTER_EMAIL: 'fixture@example.invalid',
+      },
+    }).trim();
+    for (const [n, root] of roots.entries()) {
+      mkdirSync(root, { recursive: true });
+      git(root, 'init', '-q', '-b', 'main', '--template=');
+      for (const stage of ['base', 'tip']) {
+        writeFileSync(join(root, 'work.txt'), `${n}:${stage}`);
+        git(root, 'add', '--', 'work.txt');
+        git(root, 'commit', '-qm', stage);
+      }
+      git(root, 'config', 'remote.origin.url', join(dir, 'unused.git'));
+      git(root, 'config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*');
+      git(root, 'update-ref', `refs/remotes/origin/side-${n}`, 'HEAD^');
+      git(root, 'branch', '--set-upstream-to', `origin/side-${n}`);
+      writeFileSync(join(root, 'work.txt'), `${n}:staged`);
+      git(root, 'add', '--', 'work.txt');
+      writeFileSync(join(root, 'work.txt'), `${n}:unstaged`);
+    }
+    const snapshot = () => roots.map(root => ({
+      refs: git(root, 'show-ref', '--head'),
+      status: git(root, 'status', '--porcelain=v1'),
+      index: readFileSync(join(root, '.git/index')),
+      file: readFileSync(join(root, 'work.txt')),
+    }));
+    const before = snapshot();
+    const target = git(roots[1], 'rev-parse', '@{upstream}');
+    expect(target).not.toBe(git(roots[1], 'rev-parse', 'HEAD'));
+    const onSubmit = vi.fn(async (_value: unknown) => undefined);
+    rpcTransport.reply('dialogCancel', undefined);
+    render(<DialogView kind="ops.reset" dialogId="reset-b"
+      props={{ commits: [], branch: 'main', editable: true }} onSubmit={onSubmit}
+      onCancel={() => void commands.dialogCancel('reset-b')} />);
+    const targetBox = screen.getByRole('textbox') as HTMLInputElement;
+    fireEvent.input(targetBox, { target: { value: target } });
+    fireEvent.click(screen.getByRole('radio', { name: 'Hard' }));
+    expect(targetBox.value).toBe(target);
+    expect(button('Hard Reset').disabled).toBe(false);
+    fireEvent.click(button('Cancel'));
+    await waitFor(() => expect(rpcTransport.methods()).toEqual(['dialogCancel']));
+    expect(rpcTransport.callsOf('dialogCancel')[0].args).toEqual(['reset-b']);
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(snapshot()).toEqual(before);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 describe('ops.interactiveRebase', () => {
   const commits: InteractiveRebaseProps['commits'] = [
     { hash: hash(1), subject: 'first commit', body: 'first commit\n\nbody one', author: 'Jane', date: 1_700_000_000 },
@@ -429,6 +494,28 @@ describe('ops.interactiveRebase', () => {
     expect(screen.getByText('Discard changes and cancel rebase?')).toBeTruthy();
     fireEvent.click(button('Discard'));
     expect(cancel).toHaveBeenCalled();
+  });
+
+  it('C13.46 opens View Git Commands with the edited todo order and does not start the rebase', async () => {
+    const { submit, cancel } = open('ops.interactiveRebase', props);
+    fireEvent.keyDown(table(), { key: 'e' });
+    fireEvent.keyDown(table(), { key: 'ArrowDown', altKey: true });
+    await waitFor(() => expect(rows()[1].classList.contains('edit')).toBe(true));
+    await waitFor(() => expect(rpcTransport.callsOf('dialogRebaseCommitChanges')).toHaveLength(1));
+    fireEvent.contextMenu(rows()[1]);
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'View Git Commands' }));
+    const preview = await waitFor(() => {
+      const pre = document.querySelector('pre');
+      expect(pre).not.toBeNull();
+      return pre!;
+    });
+    expect(preview.textContent?.split(String.fromCharCode(10))).toEqual([
+      'edit ' + hash(2).slice(0, 8) + ' second commit',
+      'pick ' + hash(1).slice(0, 8) + ' first commit',
+    ]);
+    expect(rpcTransport.methods()).toEqual(['dialogRebaseCommitChanges']);
+    expect(submit).not.toHaveBeenCalled();
+    expect(cancel).not.toHaveBeenCalled();
   });
 
   it('cancels a pristine dialog without asking', () => {
