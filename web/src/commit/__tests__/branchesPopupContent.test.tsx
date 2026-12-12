@@ -2,11 +2,14 @@
 // `branchesFetchingEvent` so the Fetch button transitions to `Fetching…` while a fetch runs and
 // restores once finished, cleaning up both event listeners on unmount.
 
-import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/preact';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BranchesState } from '../../types/bindings';
 import { installDomShims } from '../../test/dom';
-import { rpcTransport } from '../../test/rpcMock';
+import { deferred, rpcTransport } from '../../test/rpcMock';
+import { useState } from 'preact/hooks';
+import { closePopup } from '../../lib/menu';
+import { BranchesPopup } from '../../shell/BranchesPopup';
 import { BranchesPopupContent } from '../branchesPopupContent';
 
 vi.mock('../../lib/rpc', async () => (await import('../../test/rpcMock')).rpcModule());
@@ -47,6 +50,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  closePopup();
   cleanup();
 });
 
@@ -87,5 +91,155 @@ describe('BranchesPopupContent: fetch indicator', () => {
     unmount();
     expect(rpcTransport.listenerCount('events', 'branchesStateEvent')).toBe(0);
     expect(rpcTransport.listenerCount('events', 'branchesFetchingEvent')).toBe(0);
+  });
+});
+
+describe('BranchesPopup: scoped keyboard navigation and dismissal', () => {
+  const local = (name: string) => ({ name, fullName: 'refs/heads/' + name, type: 'local' as const, current: name === 'main' });
+  const show = async (long = false) => {
+    const repos = ['alpha', 'beta'].map((name, i) => ({
+      ...branchesState().repos[0], name, root: '/' + name,
+      refs: [local('main'), local('topic'), ...(i ? [local('release')] : long ? Array.from({ length: 40 }, (_, n) => local('extra' + (n + 1))) : [])],
+    }));
+    rpcTransport.reply('branchesReady', branchesState({ repos, top: [{ label: 'New Branch…', action: 'create' }] }));
+    const close = vi.fn();
+    function Host() {
+      const [open, setOpen] = useState(true);
+      return (
+        <>
+          <button type="button">Outside</button>
+          {open && <BranchesPopup anchor={new DOMRect(20, 10, 75, 30)} onClose={() => { close(); setOpen(false); }} />}
+        </>
+      );
+    }
+    render(<Host />);
+    const search = await screen.findByRole('textbox') as HTMLInputElement;
+    await waitFor(() => expect(document.activeElement).toBe(search));
+    const list = screen.getByRole('listbox', { name: 'Branches' });
+    const key = (key: string) => {
+      fireEvent.keyDown(document.activeElement!, { key });
+      // jsdom does not emit scroll after a programmatic scrollTop change.
+      fireEvent.scroll(list);
+    };
+    const selected = () => within(list).getByRole('option', { selected: true }).getAttribute('data-id');
+    const query = (value: string) => fireEvent.input(search, { target: { value } });
+    return { close, search, list, key, selected, query };
+  };
+
+  it('matches branches and repository names without leaving unrelated rows or a phantom selection', async () => {
+    const { list, query, selected } = await show();
+    query('RELease');
+    await waitFor(() => expect(selected()).toBe('/beta|local|refs/heads/release'));
+    expect(within(list).queryByText('alpha')).toBeNull();
+    expect(within(list).getByText('beta')).toBeTruthy();
+    query('alpha');
+    expect(within(list).queryByText('beta')).toBeNull();
+    expect(within(list).getByText('alpha')).toBeTruthy();
+    query('zzz');
+    expect(within(list).getByText('Nothing found')).toBeTruthy();
+    expect(within(list).queryAllByRole('option')).toHaveLength(0);
+    expect(rpcTransport.methods()).toEqual(['branchesReady']);
+  });
+
+  it('skips separators and wraps between the first action and the last eligible ref', async () => {
+    const { key, selected } = await show();
+    key('Home'); expect(selected()).toBe('action:New Branch…');
+    key('ArrowDown'); expect(selected()).toBe('/alpha|repo');
+    key('ArrowUp'); expect(selected()).toBe('action:New Branch…');
+    key('ArrowUp'); expect(selected()).toBe('/beta|local|refs/heads/topic');
+    key('ArrowDown'); expect(selected()).toBe('action:New Branch…');
+    key('End'); expect(selected()).toBe('/beta|local|refs/heads/topic');
+    expect(rpcTransport.methods()).toEqual(['branchesReady']);
+  });
+
+  it('pages through a virtual list and back while the list retains focus', async () => {
+    const { key, selected, list } = await show(true);
+    list.focus();
+    key('Home');
+    key('PageDown'); expect(selected()).toBe('/alpha|local|refs/heads/extra20');
+    key('PageDown'); expect(selected()).toBe('/beta|local|refs/heads/main');
+    const down = list.scrollTop;
+    expect(down).toBeGreaterThan(0);
+    key('PageUp'); expect(selected()).toBe('/alpha|local|refs/heads/extra20');
+    key('PageUp'); expect(selected()).toBe('action:New Branch…');
+    expect(list.scrollTop).toBe(0);
+    expect(document.activeElement).toBe(list);
+    expect(rpcTransport.methods()).toEqual(['branchesReady']);
+  });
+
+  it.each(['Enter', 'ArrowRight'])('opens only the chosen root’s ref submenu on %s', async shortcut => {
+    const { key, selected, search, list } = await show();
+    rpcTransport.reply('branchesRefActions', [{ label: 'Compare with Current', action: 'compare' }]);
+    key('End');
+    expect(selected()).toBe('/beta|local|refs/heads/topic');
+    expect(document.activeElement).toBe(search);
+    fireEvent.keyDown(search, { key: shortcut, isComposing: true });
+    expect(rpcTransport.callsOf('branchesRefActions')).toHaveLength(0);
+    await act(async () => { key(shortcut); await Promise.resolve(); });
+    expect(await screen.findByRole('menuitem', { name: 'Compare with Current' })).toBeTruthy();
+    expect(rpcTransport.paramsOf('branchesRefActions')).toEqual({ root: '/beta', type: 'local', name: 'topic' });
+    key('ArrowDown');
+    expect(selected()).toBe('/beta|local|refs/heads/topic');
+    key('Escape');
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(document.activeElement).toBe(list);
+    expect(rpcTransport.methods()).toEqual(['branchesReady', 'branchesRefActions']);
+  });
+
+  it('walks to the enclosing section and collapses only that repository’s rows', async () => {
+    const { list, key, selected } = await show();
+    list.focus();
+    key('End'); key('ArrowLeft');
+    expect(selected()).toBe('/beta|local|section');
+    key('ArrowLeft');
+    expect(within(list).getAllByText('topic')).toHaveLength(1);
+    expect(within(list).queryByText('release')).toBeNull();
+    key('ArrowLeft');
+    expect(selected()).toBe('/beta|repo');
+    expect(document.activeElement).toBe(list);
+    expect(rpcTransport.methods()).toEqual(['branchesReady']);
+  });
+
+  it('clears the query before closing on a second Escape', async () => {
+    const { search, query, close, key } = await show();
+    query('topic');
+    expect(search.value).toBe('topic');
+    key('Escape');
+    expect(search.value).toBe('');
+    expect(document.activeElement).toBe(search);
+    expect(close).not.toHaveBeenCalled();
+    key('Escape');
+    expect(close).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(rpcTransport.methods()).toEqual(['branchesReady']);
+  });
+
+  it('ignores a menu response if keyboard selection has since moved to another branch', async () => {
+    const { key, selected } = await show();
+    const pending = deferred<{ label: string }[]>();
+    rpcTransport.reply('branchesRefActions', pending.promise);
+    key('End'); key('Enter'); key('ArrowUp');
+    expect(selected()).toBe('/beta|local|refs/heads/release');
+    await act(async () => { pending.resolve([{ label: 'Stale Action' }]); await pending.promise; });
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(rpcTransport.methods()).toEqual(['branchesReady', 'branchesRefActions']);
+  });
+
+  it('dismisses on outside press without reopening a late branch submenu', async () => {
+    const { close, key, search } = await show();
+    const pending = deferred<{ label: string }[]>();
+    rpcTransport.reply('branchesRefActions', pending.promise);
+    // The shell deliberately installs outside-click handling on the next task.
+    await new Promise(resolve => window.setTimeout(resolve));
+    fireEvent.mouseDown(search);
+    expect(close).not.toHaveBeenCalled();
+    key('End'); key('Enter');
+    expect(rpcTransport.paramsOf('branchesRefActions')).toMatchObject({ root: '/beta', name: 'topic' });
+    fireEvent.mouseDown(screen.getByText('Outside'));
+    expect(close).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await act(async () => { pending.resolve([{ label: 'Stale Action' }]); await pending.promise; });
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(rpcTransport.methods()).toEqual(['branchesReady', 'branchesRefActions']);
   });
 });
