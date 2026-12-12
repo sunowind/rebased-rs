@@ -137,6 +137,51 @@ describe('CommitTab: changes tree', () => {
     expect(onPreviewDiff.mock.calls[0][0]).toMatchObject({ path: 'src/app.ts' });
   });
 
+  it.each(['toolbar', 'Ctrl+D', 'Cmd+D', 'context menu'])('previews the exact untracked change via %s without staging it', async entry => {
+    const target = change('notes/[new] scratch.txt', { status: '?' });
+    const onPreviewDiff = vi.fn();
+    renderTab(commitState({ unversioned: [target] }), { onPreviewDiff });
+    const showDiff = screen.getByRole('button', { name: 'Show Diff' }) as HTMLButtonElement;
+    expect(showDiff.disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Expand All' }));
+    const row = treeItem('[new] scratch.txt');
+    if (entry === 'context menu') {
+      // A right click must target this file, not the previously selected tracked change.
+      fireEvent.mouseDown(treeItem('app.ts'));
+      fireEvent.contextMenu(row);
+      fireEvent.click(screen.getByRole('menuitem', { name: /^Show Diff/ }));
+    } else {
+      fireEvent.mouseDown(row);
+      if (entry === 'toolbar') {
+        expect(showDiff.disabled).toBe(false);
+        fireEvent.click(showDiff);
+      } else {
+        fireEvent.keyDown(screen.getByRole('tree'), { key: 'd', ctrlKey: entry === 'Ctrl+D', metaKey: entry === 'Cmd+D' });
+      }
+    }
+    await waitFor(() => expect(onPreviewDiff).toHaveBeenCalledTimes(1));
+    expect(onPreviewDiff).toHaveBeenCalledWith(target, expect.arrayContaining([target]));
+    expect(rpcTransport.callsOf('commitAddToVcs')).toHaveLength(0);
+    expect(rpcTransport.callsOf('commitSetIncluded')).toHaveLength(0);
+  });
+
+  it('keeps the selected tracked and untracked keys when showing their context diff', () => {
+    const target = change('notes/scratch.txt', { status: '?' });
+    const state = commitState({ unversioned: [target, change('other.txt', { status: '?' })] });
+    const onPreviewDiff = vi.fn();
+    rpcTransport.reply('commitShowDiff', undefined);
+    renderTab(state, { onPreviewDiff });
+    fireEvent.click(screen.getByRole('button', { name: 'Expand All' }));
+    fireEvent.mouseDown(treeItem('app.ts'));
+    fireEvent.mouseDown(treeItem('scratch.txt'), { metaKey: true });
+    fireEvent.contextMenu(treeItem('scratch.txt'));
+    fireEvent.click(screen.getByRole('menuitem', { name: /^Show Diff/ }));
+
+    expect(onPreviewDiff).not.toHaveBeenCalled();
+    expect(rpcTransport.paramsOf('commitShowDiff')).toEqual({ keys: [changeKey(state.changelists[0].changes[0]), changeKey(target)] });
+    expect(rpcTransport.callsOf('commitAddToVcs')).toHaveLength(0);
+  });
+
   it('falls back to the host showDiff RPC for several selected files', async () => {
     const state = commitState({
       changelists: [
