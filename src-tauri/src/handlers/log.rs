@@ -408,6 +408,9 @@ async fn commit_action(
     if id == "pushUpTo" {
         return open_push_up_to_dialog(app, state, args).await;
     }
+    if id == "historyGet" {
+        return history_get(state, tab_id, args).await;
+    }
     let root = args_root(state, args)?;
     let root = require_open_repo(state, &root)?;
     let hashes = str_list_field(args, "hashes");
@@ -504,18 +507,8 @@ async fn commit_action(
             )?;
             Ok(Value::Null)
         }
-        // File History: `Get` / `Show File at Revision` / `Compare with
+        // File History: `Show File at Revision` / `Compare with
         // Local` / `Show in VCS Log`.
-        "historyGet" => {
-            let hash = hashes
-                .first()
-                .cloned()
-                .ok_or_else(|| invalid("historyGet requires a hash"))?;
-            let path = resolve_action_path(state, &root, args, &hashes).await?;
-            restore_paths_from(&state.executor, &root, &hash, &[path]).await?;
-            refresh_repo(state, &root).await;
-            Ok(Value::Null)
-        }
         "historyShowFile" => {
             let hash = hashes
                 .first()
@@ -2005,47 +1998,69 @@ async fn restore_clean_paths_from(
     Ok(())
 }
 
-/// Restores worktree files from `revision` (`git restore --source=<rev>
-/// --worktree`) for the history Get command. The index is left untouched.
-pub async fn restore_paths_from(
-    exec: &rebased_core::exec::GitExecutor,
-    root: &str,
-    revision: &str,
-    paths: &[String],
-) -> Result<(), RpcError> {
-    if paths.is_empty() {
-        return Err(invalid("no file is selected"));
+/// File History Get may only replace the file bound to its live history tab.
+async fn history_get(state: &AppState, tab_id: &str, args: &Value) -> Result<Value, RpcError> {
+    let tab = state
+        .log
+        .tab(tab_id)
+        .ok_or_else(|| not_found(format!("no log tab: {tab_id}")))?;
+    let (root, path) = tab
+        .history_file()
+        .await
+        .ok_or_else(|| invalid("Get requires a single file in its original File History tab"))?;
+    let root = require_open_repo(state, &root)?;
+    for (key, expected) in [("root", root.as_str()), ("path", path.as_str())] {
+        if let Some(value) = args.get(key).filter(|value| !value.is_null()) {
+            if value.as_str() != Some(expected) {
+                return Err(invalid(format!(
+                    "Get {key} does not match its File History tab"
+                )));
+            }
+        }
     }
-    validate_revision_arg(revision)?;
-    let mut args: Vec<String> = vec![
-        "restore".to_string(),
-        format!("--source={revision}"),
-        "--worktree".to_string(),
-        "--".to_string(),
-    ];
-    for path in paths {
-        validate_repo_relative_path(root, path)?;
-        args.push(path.clone());
-    }
-    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let out = exec
-        .run_with(
-            Some(Path::new(root)),
-            &arg_refs,
-            rebased_core::exec::ExecOptions {
-                quiet: true,
-                allow_failure: true,
-                ..Default::default()
-            },
+    let hashes = args.get("hashes").and_then(Value::as_array);
+    let Some([hash]) = hashes.map(Vec::as_slice) else {
+        return Err(invalid("Get requires exactly one selected commit"));
+    };
+    let hash = hash
+        .as_str()
+        .filter(|hash| matches!(hash.len(), 40 | 64) && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(|| invalid("Get requires a full commit hash"))?;
+    let exec = &state.executor;
+    let repo = Path::new(&root);
+    let commit = exec
+        .run(
+            Some(repo),
+            &[
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                &format!("{hash}^{{commit}}"),
+            ],
         )
         .await?;
-    if out.exit_code != 0 {
-        return Err(invalid(format!(
-            "git restore --source={revision} failed: {}",
-            out.stderr
-        )));
+    if !String::from_utf8_lossy(&commit.stdout)
+        .trim_end()
+        .eq_ignore_ascii_case(hash)
+    {
+        return Err(invalid("Get requires the exact selected commit"));
     }
-    Ok(())
+    // git restore removes an index-tracked file when the source tree lacks it.
+    // Get means retrieve a historical file, never delete the current copy.
+    let source = exec
+        .run(
+            Some(repo),
+            &["--literal-pathspecs", "ls-tree", "-z", hash, "--", &path],
+        )
+        .await?;
+    if source.stdout.is_empty() {
+        return Err(invalid(
+            "No file restored: the file does not exist in the selected revision",
+        ));
+    }
+    restore_clean_paths_from(exec, &root, hash, &[path]).await?;
+    refresh_repo(state, &root).await;
+    Ok(Value::Null)
 }
 
 /// First file changed between two revisions (`git diff --name-only -z`),
@@ -2805,6 +2820,113 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn history_get_restores_only_the_bound_clean_file() {
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.repo("history-get");
+        let without_file = test_support::git(&dir, &["rev-parse", "HEAD"]);
+        test_support::write(&dir, "a.txt", "neighbor historical\n");
+        test_support::write(&dir, "z-history.txt", "file historical\n");
+        test_support::commit_all(&dir, "history snapshot");
+        let hash = test_support::git(&dir, &["rev-parse", "HEAD"]);
+        test_support::write(&dir, "a.txt", "neighbor current\n");
+        test_support::write(&dir, "z-history.txt", "file current\n");
+        test_support::commit_all(&dir, "current");
+        let head = test_support::git(&dir, &["rev-parse", "HEAD"]);
+        let index = std::fs::read(dir.join(".git/index")).unwrap();
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let state = test_state();
+        crate::handlers::app::open_repo(&state, &root)
+            .await
+            .unwrap();
+        let history = open_tab(
+            &state,
+            json!({
+                "mode": "history", "repoRoot": root, "paths": ["z-history.txt"]
+            }),
+        )
+        .await
+        .unwrap();
+        let id = history["tabId"].as_str().unwrap();
+        let other = cleanup.repo("history-get-other-active");
+        let other_root = other.canonicalize().unwrap().to_string_lossy().into_owned();
+        crate::handlers::app::open_repo(&state, &other_root)
+            .await
+            .unwrap();
+        crate::handlers::app::set_active_repo(&state, &other_root).unwrap();
+        let hash = hash.trim();
+        let args = json!({ "hashes": [hash] });
+        let no_blob = history_get(&state, id, &json!({ "hashes": [without_file.trim()] }))
+            .await
+            .unwrap_err();
+        assert!(no_blob.message.contains("file does not exist"));
+        assert_eq!(
+            std::fs::read(dir.join("z-history.txt")).unwrap(),
+            b"file current\n"
+        );
+        history_get(&state, id, &args).await.unwrap();
+
+        let read = |name| std::fs::read_to_string(dir.join(name)).unwrap();
+        assert_eq!(read("a.txt"), "neighbor current\n");
+        assert_eq!(std::fs::read(other.join("a.txt")).unwrap(), b"hello\n");
+        assert_eq!(read("z-history.txt"), "file historical\n");
+        assert_eq!(test_support::git(&dir, &["rev-parse", "HEAD"]), head);
+        assert_eq!(std::fs::read(dir.join(".git/index")).unwrap(), index);
+
+        test_support::write(&dir, "z-history.txt", "unsaved externally\n");
+        let err = history_get(&state, id, &args).await.unwrap_err();
+        assert!(err.message.contains("No files restored"));
+        assert_eq!(read("z-history.txt"), "unsaved externally\n");
+        let non_history = open_tab(
+            &state,
+            json!({
+                "mode": "log", "repoRoot": root, "paths": ["z-history.txt"]
+            }),
+        )
+        .await
+        .unwrap();
+        let no_target = open_tab(
+            &state,
+            json!({
+                "mode": "history", "repoRoot": root
+            }),
+        )
+        .await
+        .unwrap();
+        let ambiguous = open_tab(
+            &state,
+            json!({ "mode": "history", "repoRoot": root, "paths": ["a.txt", "z-history.txt"] }),
+        )
+        .await
+        .unwrap();
+        for (tab, request) in [
+            (ambiguous["tabId"].as_str().unwrap(), args.clone()),
+            (non_history["tabId"].as_str().unwrap(), args.clone()),
+            (no_target["tabId"].as_str().unwrap(), args.clone()),
+            ("unknown-tab", args.clone()),
+            (id, json!({ "hashes": [hash], "path": "a.txt" })),
+            (id, json!({ "hashes": [hash], "root": other_root })),
+            (id, json!({ "hashes": [hash, head] })),
+        ] {
+            assert!(history_get(&state, tab, &request).await.is_err());
+        }
+        let mut filters = empty_filters();
+        filters.paths.push("a.txt".into());
+        state
+            .log
+            .tab(id)
+            .unwrap()
+            .set_filters(filters)
+            .await
+            .unwrap();
+        let err = history_get(&state, id, &args).await.unwrap_err();
+        assert!(err.message.contains("original File History tab"));
+
+        assert_eq!(read("a.txt"), "neighbor current\n");
+        assert_eq!(read("z-history.txt"), "unsaved externally\n");
+        assert_eq!(std::fs::read(dir.join(".git/index")).unwrap(), index);
     }
 
     /// `revertSelected` / `applySelected` restore worktree

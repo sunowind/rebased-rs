@@ -197,6 +197,7 @@ pub struct OpenTabRequest {
 
 struct TabState {
     mode: LogMode,
+    history_file: Option<String>,
     root: String,
     multi: bool,
     filters: LogFilters,
@@ -376,6 +377,15 @@ impl LogTab {
 
     fn exec(&self) -> &GitExecutor {
         &self.shared.exec
+    }
+
+    /// Exact file bound when opening a single-repository File History tab.
+    /// If filters no longer show that single file, do not offer a write target.
+    pub async fn history_file(&self) -> Option<(String, String)> {
+        let inner = self.inner.lock().await;
+        let path = inner.state.history_file.as_ref()?;
+        (inner.state.filters.paths.as_slice() == [path.as_str()])
+            .then(|| (inner.state.root.clone(), path.clone()))
     }
 
     /// `rows { start, count }`.
@@ -867,6 +877,14 @@ impl LogService {
         );
         let state = TabState {
             mode: req.mode,
+            history_file: match req.filters.paths.as_slice() {
+                [path]
+                    if matches!(req.mode, LogMode::History) && !req.multi && !path.is_empty() =>
+                {
+                    Some(path.clone())
+                }
+                _ => None,
+            },
             root: primary.root().to_string_lossy().into_owned(),
             multi: req.multi,
             filters: req.filters,
