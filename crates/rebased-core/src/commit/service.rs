@@ -1171,7 +1171,8 @@ impl CommitService {
     ) -> Result<String, CoreError> {
         self.refresh().await?;
         let changes = self.changes_for_keys(keys);
-        self.render_local_patch(&changes, reverse, base_path).await
+        self.render_local_patch(&changes, reverse, base_path, false)
+            .await
     }
 
     /// Render the exact selections already resolved by the Create Patch dialog.
@@ -1195,7 +1196,8 @@ impl CommitService {
             .await?;
             git_ops::require_unoccupied_rollback_sources(&repo, &list)?;
         }
-        self.render_local_patch(changes, reverse, base_path).await
+        self.render_local_patch(changes, reverse, base_path, true)
+            .await
     }
 
     async fn render_local_patch(
@@ -1203,6 +1205,7 @@ impl CommitService {
         changes: &[Change],
         reverse: bool,
         base_path: Option<&Path>,
+        verify_rebased_headers: bool,
     ) -> Result<String, CoreError> {
         let mut text = String::new();
         for (root, list) in group_by_root(changes) {
@@ -1221,7 +1224,15 @@ impl CommitService {
             .await?
             .patch;
             let base = base_path.unwrap_or(repo.root());
-            text.push_str(&patch::rebase_patch_paths(&patch, repo.root(), base));
+            if verify_rebased_headers {
+                text.push_str(&patch::rebase_confirmed_patch_paths(
+                    &patch,
+                    repo.root(),
+                    base,
+                )?);
+            } else {
+                text.push_str(&patch::rebase_patch_paths(&patch, repo.root(), base));
+            }
         }
         Ok(text)
     }

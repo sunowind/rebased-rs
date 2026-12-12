@@ -1415,12 +1415,75 @@ async fn submit_local_patch(
         return Err(invalid("There is no patch for the selected files."));
     }
     match path {
-        Some(path) => write_patch_file(Path::new(&path), &patch, payload.get("encoding")),
+        Some(path) => {
+            let protected = opened_patch_metadata_dirs(state).await?;
+            write_patch_file(
+                Path::new(&path),
+                &patch,
+                payload.get("encoding"),
+                &protected,
+            )
+        }
         None => write_text(&patch),
     }
 }
 
-fn write_patch_file(path: &Path, patch: &str, encoding: Option<&Value>) -> Result<(), RpcError> {
+async fn opened_patch_metadata_dirs(state: &AppState) -> Result<Vec<PathBuf>, RpcError> {
+    let unverifiable = || {
+        invalid("Could not verify Git metadata directories for the open repositories. Refresh or close unavailable repositories and try again.")
+    };
+    let canonical_dir = |path: &Path| path.canonicalize().ok().filter(|path| path.is_dir());
+    let mut protected = Vec::new();
+    for repo in state.repos.repositories() {
+        let output = state
+            .executor
+            .run_with(
+                Some(repo.root()),
+                &[
+                    "rev-parse",
+                    "--show-toplevel",
+                    "--absolute-git-dir",
+                    "--git-common-dir",
+                ],
+                rebased_core::exec::ExecOptions {
+                    quiet: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(|_| unverifiable())?;
+        let raw = std::str::from_utf8(&output.stdout).map_err(|_| unverifiable())?;
+        let actual: Vec<_> = raw
+            .strip_suffix('\n')
+            .ok_or_else(unverifiable)?
+            .split('\n')
+            .collect();
+        let [root, git, common] = actual.as_slice() else {
+            return Err(unverifiable());
+        };
+        if !Path::new(root).is_absolute() || !Path::new(git).is_absolute() || common.is_empty() {
+            return Err(unverifiable());
+        }
+        let live_root = canonical_dir(Path::new(root)).ok_or_else(unverifiable)?;
+        let live_git = canonical_dir(Path::new(git)).ok_or_else(unverifiable)?;
+        let live_common = canonical_dir(&live_root.join(common)).ok_or_else(unverifiable)?;
+        if live_root != repo.root()
+            || canonical_dir(repo.git_dir()).as_ref() != Some(&live_git)
+            || canonical_dir(repo.common_dir()).as_ref() != Some(&live_common)
+        {
+            return Err(unverifiable());
+        }
+        protected.extend([live_git, live_common]);
+    }
+    Ok(protected)
+}
+
+fn write_patch_file(
+    path: &Path,
+    patch: &str,
+    encoding: Option<&Value>,
+    protected: &[PathBuf],
+) -> Result<(), RpcError> {
     use std::io::Write;
     if !path.is_absolute() || is_git_metadata_path(&path.to_string_lossy()) {
         return Err(invalid(
@@ -1432,7 +1495,9 @@ fn write_patch_file(path: &Path, patch: &str, encoding: Option<&Value>) -> Resul
         .and_then(|parent| parent.canonicalize().ok())
         .filter(|parent| parent.is_dir())
         .ok_or_else(|| invalid("The patch destination folder is not available."))?;
-    if is_git_metadata_path(&parent.to_string_lossy()) {
+    if is_git_metadata_path(&parent.to_string_lossy())
+        || protected.iter().any(|dir| parent.starts_with(dir))
+    {
         return Err(invalid("Choose a patch filename outside Git metadata."));
     }
     let leaf = path
@@ -4883,7 +4948,7 @@ mod tests {
         let mut cleanup = crate::handlers::test_support::Cleanup::new();
         let path = cleanup.dir("patch-encoding").join("changes.patch");
         let utf8 = "+Aé 中文\n".as_bytes();
-        write_patch_file(&path, "+Aé 中文\n", None).unwrap();
+        write_patch_file(&path, "+Aé 中文\n", None, &[]).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), utf8);
 
         for (value, patch) in [
@@ -4893,14 +4958,14 @@ mod tests {
             (json!("unknown"), "+A"),
             (json!(5), "+A"),
         ] {
-            assert!(write_patch_file(&path, patch, Some(&value)).is_err());
+            assert!(write_patch_file(&path, patch, Some(&value), &[]).is_err());
             assert_eq!(std::fs::read(&path).unwrap(), utf8);
         }
 
-        assert!(write_patch_file(&path, "+A\n", Some(&json!("ascii"))).is_err());
+        assert!(write_patch_file(&path, "+A\n", Some(&json!("ascii")), &[]).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), utf8);
         let ascii = path.with_file_name("new-ascii.patch");
-        write_patch_file(&ascii, "+A\n", Some(&json!("ascii"))).unwrap();
+        write_patch_file(&ascii, "+A\n", Some(&json!("ascii")), &[]).unwrap();
         assert_eq!(std::fs::read(&ascii).unwrap(), b"+A\n");
     }
 
@@ -4915,7 +4980,7 @@ mod tests {
         write(&repo, "a.txt", "café 中文 😀\n");
         let diff = git(&repo, &["diff", "--binary", "--", "a.txt"]);
         let original_index = git(&repo, &["ls-files", "--stage"]);
-        write_patch_file(&path, &diff, Some(&json!("utf8"))).unwrap();
+        write_patch_file(&path, &diff, Some(&json!("utf8")), &[]).unwrap();
 
         let mut shelf = Shelf::new(storage.join("shelf")).unwrap();
         import_patch_files(&mut shelf, &repo.to_string_lossy(), &[path])
