@@ -286,17 +286,7 @@ export function LogTable() {
       runCommitAction(s, s.init.mode === 'history' ? 'historyDiff' : 'showDiff');
     } else if (ctrl && !e.shiftKey && e.key.toLowerCase() === 'a') {
       e.preventDefault();
-      void (async () => {
-        // ensureRows throttles the chunk RPCs, so selecting 10k commits does not flood the bridge.
-        const { generation, selection, total } = s;
-        await s.ensureRows(0, total);
-        if (generation !== s.generation || selection !== s.selection) return;
-        const range = s.hashesInRange(0, total);
-        if (!range) return;
-        s.selection = range;
-        s.emit(['selection']);
-        s.scheduleDetails();
-      })();
+      void s.selectAll();
     }
   };
 

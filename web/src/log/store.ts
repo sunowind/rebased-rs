@@ -451,7 +451,7 @@ export class LogStore {
   // ---------------------------------------------------------------- Selection & details
 
   /** Only publish complete ranges. A rejected page or model mismatch leaves holes. */
-  hashesInRange(start: number, end: number) {
+  private hashesInRange(start: number, end: number) {
     const hashes = new Set<string>();
     for (let i = start; i < end; i++) {
       const row = this.rows.get(i);
@@ -461,10 +461,31 @@ export class LogStore {
     return hashes;
   }
 
+  private selectionGuard() {
+    const { generation, selection, viewEpoch } = this;
+    return () => generation !== this.generation || selection !== this.selection || viewEpoch !== this.viewEpoch;
+  }
+
+  async selectAll() {
+    const stale = this.selectionGuard();
+    const total = this.total;
+    await this.ensureRows(0, total);
+    if (stale()) return;
+    // The host may discover more commits during the fetch. Include them if already
+    // cached; never chase unbounded history or silently publish a partial selection.
+    const range = this.hashesInRange(0, this.total);
+    if (!range || this.total < total) {
+      this.cb.onError?.(new Error(t('Log changed. Select all again.')));
+      return;
+    }
+    this.selection = range;
+    this.emit(['selection']);
+    this.scheduleDetails();
+  }
+
   async selectIndex(i: number, opts: { hash?: string; shift?: boolean; toggle?: boolean; noScroll?: boolean } = {}) {
     if (i < 0) return;
-    const { generation, selection, viewEpoch } = this;
-    const stale = () => generation !== this.generation || selection !== this.selection || viewEpoch !== this.viewEpoch;
+    const stale = this.selectionGuard();
     if (!this.rows.has(i)) {
       await this.ensureRows(i - CHUNK / 2, i + CHUNK / 2);
       if (stale()) return;

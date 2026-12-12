@@ -797,6 +797,29 @@ describe('Log table: selection, navigation and comparisons', () => {
     expect(callsOf('action')).toHaveLength(0);
   });
 
+  it.each(['complete', 'more pages', 'hidden'])('does not publish a stale Cmd+A result when the pending page returns: %s', async scenario => {
+    const next = deferred<RowsResult>();
+    const page = Array.from({ length: 200 }, (_, i) => row(i, 'row-' + i, []));
+    const onError = await show(page, next.promise);
+    const load = vi.spyOn(store!, 'ensureRows');
+    fireEvent.keyDown(screen.getByRole('grid'), { key: 'a', metaKey: true });
+    expect(paramsOf('rows')).toMatchObject({ start: 200 });
+    if (scenario === 'hidden') { store!.setActive(false); store!.setActive(true); }
+    const total = scenario === 'complete' ? 202 : scenario === 'hidden' ? 201 : 401;
+    const extra = Array.from({ length: Math.min(200, total - 200) }, (_, i) => row(i + 200, 'later', []));
+    await act(async () => {
+      next.resolve({ start: 200, total, done: true, gen: 1, rows: extra });
+      await load.mock.results[0].value;
+    });
+    expect(store!.total).toBe(total);
+    if (scenario === 'complete') expect(store!.selectedRows().map(r => r.h)).toEqual([...page, ...extra].map(r => r.h));
+    else selected(0);
+    if (scenario === 'more pages') expect(onError).toHaveBeenCalledExactlyOnceWith(new Error('Log changed. Select all again.'));
+    else expect(onError).not.toHaveBeenCalled();
+    expect(callsOf('rows')).toHaveLength(2);
+    expect(callsOf('action')).toHaveLength(0);
+  });
+
   it.each(['ArrowRight', 'Cmd+A'])('ignores a late page for %s after a new selection', async shortcut => {
     const next = deferred<RowsResult>();
     const page = [rows[1], rows[0], ...Array.from({ length: 198 }, (_, i) => row(i + 6, 'filler', []))];
