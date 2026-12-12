@@ -109,13 +109,29 @@ for (const action of ['Cut', 'Paste'] as const) {
     await act(async () => flush.resolve());
   });
 
-  it.each(['selection change', 'document edit', 'failed close'])(action + ' ignores a late transfer after a %s', async change => {
+  it(action + ' does not edit in the background or steal focus from another pane', async () => {
+    const { result, editor } = await mount();
+    result.focus();
+    const transfer = pending();
+    fireEvent.click(menu(result).getByText(action));
+    const side = editor(action === 'Cut' ? 'left' : 'right');
+    side.focus();
+    expect(document.activeElement).toBe(side.contentDOM);
+    await act(async () => transfer.resolve('fixture'));
+    expect(document.activeElement).toBe(side.contentDOM);
+    expect(result.state.doc.toString()).toBe(twoConflicts.base);
+    expect(modelValue(result.state).contentModified).toBe(false);
+  });
+
+  it.each(['selection change', 'selection round trip', 'document edit', 'failed close'])(action + ' ignores a late transfer after a %s', async change => {
     const { result } = await mount();
     const transfer = pending();
     fireEvent.click(menu(result).getByText(action));
-    if (change === 'selection change') {
+    if (change === 'selection change' || change === 'selection round trip') {
+      const original = result.state.selection;
       const line = result.state.doc.line(2);
       result.dispatch({ selection: { anchor: line.from, head: line.to } });
+      if (change === 'selection round trip') result.dispatch({ selection: original });
     } else if (change === 'document edit') {
       act(() => result.dispatch({ changes: { from: 0, to: 1, insert: 'H' }, userEvent: 'input.type' }));
     } else {
@@ -138,4 +154,29 @@ it('does not delete the Result selection when Paste reads an empty clipboard', a
   await act(async () => { fireEvent.click(menu(result).getByText('Paste')); });
   expect(result.state.doc.toString()).toBe(twoConflicts.base);
   expect(modelValue(result.state).contentModified).toBe(false);
+});
+
+it.each([
+  { firstSettles: 'older', latest: 'new' },
+  { firstSettles: 'newer', latest: 'new' },
+  { firstSettles: 'newer', latest: '' },
+])('only the newest Paste can write (first settled: $firstSettles, newest value: "$latest")', async ({ firstSettles, latest }) => {
+  const { result } = await mount();
+  const oldRead = deferred<string>(), newRead = deferred<string>();
+  vi.mocked(readText).mockReturnValueOnce(oldRead.promise).mockReturnValueOnce(newRead.promise);
+  fireEvent.click(menu(result).getByText('Paste'));
+  fireEvent.click(menu(result).getByText('Paste'));
+  expect(readText).toHaveBeenCalledTimes(2);
+  const expected = latest ? 'header\nbase-1\nanchor\nbnew' : twoConflicts.base;
+  if (firstSettles === 'older') {
+    await act(async () => oldRead.resolve('stale'));
+    expect(result.state.doc.toString()).toBe(twoConflicts.base);
+    await act(async () => newRead.resolve(latest));
+  } else {
+    await act(async () => newRead.resolve(latest));
+    expect(result.state.doc.toString()).toBe(expected);
+    await act(async () => oldRead.resolve('stale'));
+  }
+  expect(result.state.doc.toString()).toBe(expected);
+  expect(modelValue(result.state).contentModified).toBe(!!latest);
 });

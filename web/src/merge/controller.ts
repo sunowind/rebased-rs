@@ -69,9 +69,11 @@ const linesContent = (lines: string[], range: [number, number]) => lines.slice(r
  */
 export class MergeController {
   private resultLocked = false;
+  private clipboardEpoch = 0;
   private readonly resultReadOnly = new Compartment();
 
   setResultLocked(locked: boolean) {
+    if (locked) this.clipboardEpoch++;
     this.resultLocked = locked;
     this.views.result.dispatch({
       effects: this.resultReadOnly.reconfigure(EditorState.readOnly.of(locked)),
@@ -155,6 +157,9 @@ export class MergeController {
       EditorView.updateListener.of(u => {
         if (u.geometryChanged || u.viewportChanged) this.schedule();
       }),
+      EditorView.domEventHandlers({
+        focusin: () => { if (pane !== 'result') this.clipboardEpoch++; },
+      }),
       keymap.of(this.mergeKeymap(pane)),
     ];
     const doc = (lines: string[]) => Text.of(lines);
@@ -173,7 +178,9 @@ export class MergeController {
             keymap.of([...defaultKeymap, ...historyKeymap]),
             EditorView.updateListener.of(u => {
               // Navigation and reconfiguration can carry effects without changing the merge.
-              if (u.docChanged || modelValue(u.startState) !== modelValue(u.state)) {
+              const changed = u.docChanged || modelValue(u.startState) !== modelValue(u.state);
+              if (changed || !u.startState.selection.eq(u.state.selection)) this.clipboardEpoch++;
+              if (changed) {
                 this.refresh();
                 this.emit();
               }
@@ -476,6 +483,13 @@ export class MergeController {
   }
 
   // ---------------------------------------------------------------- clipboard (Cut / Copy / Paste)
+
+  /** Newest request wins, even if it fails or the user returns to the same selection. */
+  beginClipboardRequest() {
+    const epoch = ++this.clipboardEpoch;
+    const view = this.views.result;
+    return () => epoch === this.clipboardEpoch && this.views.result === view && view.dom.isConnected;
+  }
 
   /**
    * Cut / Copy / Paste. Without a selection, Copy and Cut take the caret lines like IntelliJ and

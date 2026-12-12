@@ -79,11 +79,9 @@ export function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
   const [clipboardFailed, setClipboardFailed] = useState(false);
   const pendingProgress = useRef(Promise.resolve<unknown>(undefined));
   const confirming = useRef(false);
-  const closeGeneration = useRef(0);
   const startClose = () => {
     if (finished.current || changingIgnore.current || confirming.current) return false;
     finished.current = true;
-    closeGeneration.current++;
     c.setResultLocked(true);
     setSaveError(undefined);
     return true;
@@ -339,10 +337,7 @@ export function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
   const clipboardAction = async (pane: Pane, action: 'cut' | 'copy' | 'paste') => {
     const busy = () => finished.current || confirming.current || changingIgnore.current;
     if (busy() || (pane !== 'result' && action !== 'copy')) return;
-    const generation = closeGeneration.current;
-    const view = c.views.result;
-    const { doc, selection } = view.state;
-    const current = () => generation === closeGeneration.current && view === c.views.result && view.dom.isConnected;
+    const current = c.beginClipboardRequest();
     setClipboardFailed(false);
     let text: string;
     try {
@@ -356,7 +351,7 @@ export function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
       return;
     }
     // A delayed cut may become a copy, but must never delete a newer selection or draft.
-    if (!text || action === 'copy' || !current() || busy() || view.state.doc !== doc || !view.state.selection.eq(selection)) return;
+    if (!text || action === 'copy' || !current() || busy()) return;
     if (action === 'cut') c.deleteCutSelection();
     else c.paste(text);
   };
