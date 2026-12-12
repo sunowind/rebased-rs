@@ -479,7 +479,7 @@ async fn commit_action(
         target.open_dialog(app, state, tab_id, &id).await?;
         return Ok(Value::Null);
     }
-    if matches!(id.as_str(), "undo" | "drop") {
+    if matches!(id.as_str(), "undo" | "drop" | "squash") {
         return remove_commits::open(app, state, tab_id, args, &id).await;
     }
     if matches!(id.as_str(), "cherryPick" | "revert") {
@@ -596,21 +596,6 @@ async fn commit_action(
                 exec,
                 Path::new(&root),
                 &hash,
-                &message,
-                &history::InteractiveRebaseOptions::default(),
-            )
-            .await?;
-            dialog::open_conflicts_if_any(app, state, &root).await?;
-            Ok(outcome_json(&outcome))
-        }
-        "squash" => {
-            let commits = history::commit_messages(exec, Path::new(&root), &hashes).await?;
-            let bodies: Vec<String> = commits.iter().map(|c| c.body.clone()).collect();
-            let message = history::pretty_squash(&bodies);
-            let outcome = history::squash_commits(
-                exec,
-                Path::new(&root),
-                &hashes,
                 &message,
                 &history::InteractiveRebaseOptions::default(),
             )

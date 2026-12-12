@@ -10,6 +10,8 @@ export interface NewCommitMessageProps {
   message: string;
   okText?: string;
   shelfRename?: boolean;
+  squash?: boolean;
+  details?: string;
 }
 
 /** GitNewCommitMessageActionDialog: commit message editor used by "Extract Selected Changes to Separate Commit…". */
@@ -17,26 +19,28 @@ registerDialog<NewCommitMessageProps>('log.newCommitMessage', ({ props, submit, 
   const [message, setMessage] = useState(props.message);
   const [error, setError] = useState<string>();
   const ok = async () => {
-    const e = await submit({ message });
+    if (!message.trim()) return;
+    const e = await submit(props.squash ? { button: 'Squash Commits', message } : { message });
     if (e !== undefined) setError(e || undefined);
   };
   return (
     <DialogFrame
-      title={props.shelfRename ? t('Rename Shelved Changelist') : t('New Commit Message')}
+      title={props.squash ? t('Squash Commits…') : props.shelfRename ? t('Rename Shelved Changelist') : t('New Commit Message')}
       width={600}
       onCancel={cancel}
-      onOk={ok}
+      onOk={props.squash ? cancel : ok}
       error={error}
       buttons={
         <>
-          <Button onClick={cancel}>{t('Cancel')}</Button>
-          <Button primary onClick={ok} disabled={!message.trim()}>
-            {props.shelfRename ? t('Rename') : props.okText ?? t('OK')}
+          <Button primary={props.squash} onClick={cancel}>{t('Cancel')}</Button>
+          <Button primary={!props.squash} onClick={ok} disabled={!message.trim()}>
+            {props.squash ? t('Squash Commits…') : props.shelfRename ? t('Rename') : props.okText ?? t('OK')}
           </Button>
         </>
       }
     >
       {props.label && <div style={{ padding: '2px 0 4px' }}>{props.label}</div>}
+      {props.squash && props.details && <pre class="mono secondary" style={{ whiteSpace: 'pre-wrap', maxHeight: '150px', overflow: 'auto', userSelect: 'text' }}>{props.details}</pre>}
       <textarea
         class="text-area mono"
         rows={12}

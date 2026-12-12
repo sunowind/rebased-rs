@@ -404,3 +404,41 @@ it('Drop Commits reviews both selected revisions, not the new row or the row bet
     } },
   });
 });
+
+it('C04.17 binds adjacent Squash Commits rows even after a later selection', async () => {
+  await mount();
+  fireEvent.click(toolbar('Show in VCS Log'));
+  const main = log('log-B');
+  await waitFor(() => expect(main.closest('.tab-view.active')).not.toBeNull());
+  const [head, second] = git(roots[1], 'rev-list', 'HEAD').split('\n');
+  const tip = within(main).getByText('tip B');
+  const adjacent = within(main).getByText('only sibling');
+  fireEvent.mouseDown(tip);
+  fireEvent.mouseDown(adjacent, { metaKey: true });
+  fireEvent.contextMenu(adjacent);
+  const squash = await item('Squash Commits…');
+  expect(squash.getAttribute('aria-disabled')).not.toBe('true');
+  fireEvent.mouseDown(within(main).getByText('both paths'));
+  fireEvent.click(squash);
+  expect(rpcTransport.last('logAction')).toMatchObject({
+    scope: 'log-B', params: { command: 'commit', args: {
+      id: 'squash', root: roots[1], expectedBranch: 'main', expectedHead: head, hashes: [head, second],
+    } },
+  });
+});
+
+it('C04.17 refuses a selection that skips an intervening revision', async () => {
+  await mount();
+  fireEvent.click(toolbar('Show in VCS Log'));
+  const main = log('log-B');
+  await waitFor(() => expect(main.closest('.tab-view.active')).not.toBeNull());
+  const tip = within(main).getByText('tip B');
+  const separated = within(main).getByText('both paths');
+  fireEvent.mouseDown(tip);
+  fireEvent.mouseDown(separated, { metaKey: true });
+  fireEvent.contextMenu(separated);
+  const squash = await item('Squash Commits…');
+  expect(squash.getAttribute('aria-disabled')).toBe('true');
+  fireEvent.click(squash);
+  expect(rpcTransport.callsOf('logAction')).toHaveLength(0);
+});

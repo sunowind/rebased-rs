@@ -1,4 +1,4 @@
-//! Confirm and scope history removal from the main Log.
+//! Confirm and scope selected history edits from the main Log.
 use super::*;
 use rebased_types::ops::RebaseTodoAction;
 use std::collections::HashSet;
@@ -52,6 +52,7 @@ impl Review {
             hashes.push(hash.to_owned());
         }
         let undo = id == "undo";
+        let squash = id == "squash";
         if undo
             && (hashes.len() != 1
                 || args["expectedHead"].as_str() != hashes.first().map(String::as_str))
@@ -72,7 +73,19 @@ impl Review {
         if present != selected.len() {
             return Err(stale());
         }
-        if !undo && plan.base.is_none() && present == plan.commits.len() {
+        // The oldest selected commit is the beginning of this range. Requiring
+        // its first N entries to be selected preserves the order of all others.
+        if squash
+            && (selected.len() < 2
+                || !plan
+                    .commits
+                    .iter()
+                    .take(selected.len())
+                    .all(|item| selected.contains(&item.hash)))
+        {
+            return Err(invalid("Select at least two consecutive commits to squash. Intervening commits will not be moved."));
+        }
+        if id == "drop" && plan.base.is_none() && present == plan.commits.len() {
             return Err(invalid(
                 "Dropping all commits would remove the branch. Undo its last commit instead.",
             ));
@@ -83,6 +96,8 @@ impl Review {
             selected,
             action: if undo {
                 "Undo Commit"
+            } else if squash {
+                "Squash Commits"
             } else {
                 "Drop Commit(s)"
             },
@@ -97,7 +112,7 @@ impl Review {
         }
         if self.action != "Undo Commit" {
             self.targets[0]
-                .require_clean_rewrite(state, "Drop Commits")
+                .require_clean_rewrite(state, self.action)
                 .await?;
         }
         verify_log_rebase_head(state, &self.plan.root, &self.plan.pin).await
@@ -114,17 +129,35 @@ impl Review {
             "Reviewed range (oldest to newest):\n"
         });
         for commit in &self.plan.commits {
-            let disposition = if self.action == "Undo Commit" {
-                "Undo"
-            } else if self.selected.contains(&commit.hash) {
-                "Drop"
-            } else {
-                "Keep"
-            };
+            let disposition =
+                if self.action == "Squash Commits" && self.selected.contains(&commit.hash) {
+                    "Squash"
+                } else if self.action == "Undo Commit" {
+                    "Undo"
+                } else if self.selected.contains(&commit.hash) {
+                    "Drop"
+                } else {
+                    "Keep"
+                };
             details.push_str(&format!(
                 "{disposition} {} {}\n",
                 commit.hash, commit.subject
             ));
+        }
+        if self.action == "Squash Commits" {
+            let messages = self
+                .plan
+                .commits
+                .iter()
+                .filter(|item| self.selected.contains(&item.hash))
+                .map(|item| item.body.clone())
+                .collect::<Vec<_>>();
+            return json!({
+                "label": "Combine the marked commits on this branch. Later commits are replayed in place and may get new revision IDs.",
+                "details": details,
+                "message": history::pretty_squash(&messages),
+                "squash": true,
+            });
         }
         dialog::confirm_props(
             self.action,
@@ -147,6 +180,16 @@ impl Review {
         if answer.and_then(dialog::chosen_button).as_deref() != Some(self.action) {
             return Ok(None);
         }
+        let message = if self.action == "Squash Commits" {
+            Some(
+                answer
+                    .and_then(|answer| answer["message"].as_str())
+                    .filter(|value| !value.trim().is_empty() && !value.contains('\0'))
+                    .ok_or_else(|| invalid("Enter a message for the squashed commit."))?,
+            )
+        } else {
+            None
+        };
         let _guard = state.commit.lock().await;
         self.verify(state, tab_id).await?;
         let root = Path::new(&self.plan.root);
@@ -171,15 +214,22 @@ impl Review {
             .plan
             .commits
             .iter()
-            .map(|commit| RebaseEntry {
+            .enumerate()
+            .map(|(index, commit)| RebaseEntry {
                 hash: commit.hash.clone(),
                 subject: commit.subject.clone(),
                 action: if self.selected.contains(&commit.hash) {
-                    RebaseTodoAction::Drop
+                    match message {
+                        Some(_) if index == 0 => RebaseTodoAction::Pick,
+                        Some(_) => RebaseTodoAction::Fixup,
+                        None => RebaseTodoAction::Drop,
+                    }
                 } else {
                     RebaseTodoAction::Pick
                 },
-                message: None,
+                message: message
+                    .filter(|_| index + 1 == self.selected.len())
+                    .map(str::to_owned),
             })
             .collect();
         let opts = history::InteractiveRebaseOptions {
@@ -232,7 +282,12 @@ pub(super) async fn open(
     id: &str,
 ) -> Result<Value, RpcError> {
     let review = Review::capture(state, tab_id, args, id).await?;
-    let answer = show_dialog(app, &state.dialogs, "confirm", review.props(), None).await?;
+    let kind = if id == "squash" {
+        "log.newCommitMessage"
+    } else {
+        "confirm"
+    };
+    let answer = show_dialog(app, &state.dialogs, kind, review.props(), None).await?;
     let Some(result) = review.finish(state, tab_id, answer.as_ref()).await? else {
         return Ok(Value::Null);
     };
@@ -244,7 +299,8 @@ pub(super) async fn open(
     dialog::open_conflicts_if_any(app, state, &review.plan.root).await?;
     if !result.is_success() {
         return Err(invalid(format!(
-            "Drop did not complete. Inspect the current branch and rebase before continuing: {}",
+            "{} did not complete. Inspect the current branch and rebase before continuing: {}",
+            review.action,
             result.output()
         )));
     }
@@ -466,5 +522,122 @@ mod tests {
             .contains("<<<<<<<"));
         assert!(!b.join(".git/rr-cache").exists());
         assert!(git(&b, &["stash", "list"]).is_empty());
+    }
+
+    #[tokio::test]
+    async fn squash_only_contiguous_reviewed_commits_and_preserve_unselected_state() {
+        if !isolated("handlers::log::remove_commits::tests::squash_only_contiguous_reviewed_commits_and_preserve_unselected_state") {
+            return;
+        }
+        let mut cleanup = Cleanup::new();
+        let a = cleanup.repo("squash-other").canonicalize().unwrap();
+        let b = cleanup.repo("squash-selected").canonicalize().unwrap();
+        for root in [&a, &b] {
+            for path in ["remove-one", "keep", "remove-two", "tip"] {
+                write(root, path, path);
+                commit_all(root, path);
+            }
+        }
+        // A real other-repository edit plus same branch and selected SHAs.
+        write(&a, "a.txt", "independent edit");
+        git(&a, &["add", "--", "a.txt"]);
+        write(&a, "a.txt", "independent unstaged");
+        let other = snapshot(&a);
+        let run = |args: &[&str]| git(&b, args).trim().to_owned();
+        let head = run(&["rev-parse", "HEAD"]);
+        let newest = run(&["rev-parse", "HEAD^"]);
+        let oldest = run(&["rev-parse", "HEAD~2"]);
+        let earlier = run(&["rev-parse", "HEAD~3"]);
+        let base = run(&["rev-parse", "HEAD~4"]);
+        let final_tree = run(&["rev-parse", "HEAD^{tree}"]);
+        git(&b, &["branch", "unchanged", &newest]);
+        git(&b, &["config", "rebase.updateRefs", "true"]);
+        git(&b, &["config", "rebase.autostash", "true"]);
+        let state = crate::test_state();
+        state.repos.open(&a).await.unwrap().unwrap();
+        state.repos.open(&b).await.unwrap().unwrap();
+        state.set_active_root(a.to_str().map(str::to_owned));
+        let tab = open_tab(&state, json!({"mode":"log","repoRoots":[b]}))
+            .await
+            .unwrap();
+        let tab = tab["tabId"].as_str().unwrap();
+        let args = |hashes: &[&str]| json!({"root":b, "expectedBranch":"main","expectedHead":head,"hashes":hashes});
+        let initial = snapshot(&b);
+        assert!(
+            Review::capture(&state, tab, &args(&[&newest, &earlier]), "squash")
+                .await
+                .is_err()
+        );
+        assert!(Review::capture(&state, tab, &args(&[&newest]), "squash")
+            .await
+            .is_err());
+        assert_eq!(snapshot(&b), initial);
+        let review = Review::capture(&state, tab, &args(&[&newest, &oldest]), "squash")
+            .await
+            .unwrap();
+        let props = review.props();
+        assert_eq!(props["message"].as_str(), Some("keep\n\n\nremove-two"));
+        let details = props["details"].as_str().unwrap();
+        assert!(details.contains(&format!(
+            "Squash {oldest} keep\nSquash {newest} remove-two\nKeep {head} tip\n"
+        )));
+        for value in [None, Some(json!({"button":"Cancel","message":"ignored"}))] {
+            let (id, result) = state.dialogs.open("log.newCommitMessage", None);
+            let (method, payload) = value.map_or(("cancel", Value::Null), |v| ("submit", v));
+            dialog::call_core(&state, &id, method, payload)
+                .await
+                .unwrap();
+            assert!(review
+                .finish(&state, tab, result.await.unwrap().as_ref())
+                .await
+                .unwrap()
+                .is_none());
+            assert_eq!(snapshot(&b), initial);
+        }
+        let accept = json!({"button":"Squash Commits","message":"my exact new message\n\nbody"});
+        assert!(review
+            .finish(
+                &state,
+                tab,
+                Some(&json!({"button":"Squash Commits","message":" "}))
+            )
+            .await
+            .is_err());
+        assert_eq!(snapshot(&b), initial);
+        git(&b, &["switch", "-c", "stale"]);
+        let stale = snapshot(&b);
+        assert!(review.finish(&state, tab, Some(&accept)).await.is_err());
+        assert_eq!(snapshot(&b), stale);
+        git(&b, &["switch", "main"]);
+        write(&b, "a.txt", "staged only");
+        git(&b, &["add", "--", "a.txt"]);
+        write(&b, "a.txt", "hello\n");
+        let dirty = snapshot(&b);
+        assert!(review.finish(&state, tab, Some(&accept)).await.is_err());
+        assert_eq!(snapshot(&b), dirty);
+        assert!(run(&["stash", "list"]).is_empty());
+        git(&b, &["reset", "--hard", &head]);
+        let done = review
+            .finish(&state, tab, Some(&accept))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(done.is_success(), "{}", done.output());
+        assert_eq!(
+            run(&["log", "-3", "--format=%s"]),
+            "tip\nmy exact new message\nremove-one"
+        );
+        assert_eq!(
+            run(&["log", "-1", "--format=%B", "HEAD^"]),
+            "my exact new message\n\nbody"
+        );
+        assert_eq!(run(&["rev-parse", "HEAD~2"]), earlier);
+        assert_eq!(run(&["rev-parse", "HEAD~3"]), base);
+        assert_eq!(run(&["rev-parse", "refs/heads/unchanged"]), newest);
+        assert_eq!(run(&["write-tree"]), final_tree);
+        assert_eq!(run(&["rev-parse", "HEAD^{tree}"]), final_tree);
+        assert_eq!(snapshot(&b).2, initial.2);
+        assert!(run(&["status", "--porcelain"]).is_empty());
+        assert_eq!(snapshot(&a), other);
     }
 }

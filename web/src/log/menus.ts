@@ -129,7 +129,10 @@ export async function commitMenu(store: LogStore, anchor: Anchor) {
 
   const rewrite = replay && replay.expectedBranch && noMergesEditable ? replay : undefined;
   const undo = rewrite && one && hashes[0] === rewrite.expectedHead ? rewrite : undefined;
-  const historyEdit = (id: 'undo' | 'drop', reviewed: typeof rewrite) => () => {
+  const selectedHashes = new Set(hashes);
+  const consecutive = rows.filter(row => row.p.length === 1 && selectedHashes.has(row.p[0])).length === rows.length - 1;
+  const squash = rewrite && rows.length >= 2 && consecutive ? rewrite : undefined;
+  const historyEdit = (id: 'undo' | 'drop' | 'squash', reviewed: typeof rewrite) => () => {
     if (reviewed) store.sendAction('commit', { ...reviewed, id });
   };
 
@@ -187,7 +190,9 @@ export async function commitMenu(store: LogStore, anchor: Anchor) {
     stagedRewrite('fixup'),
     stagedRewrite('squashInto'),
     { label: rows.length > 1 ? t('Drop Commits') : t('Drop Commit'), disabled: !rewrite, action: historyEdit('drop', rewrite) },
-    { label: t('Squash Commits…'), disabled: rows.length < 2 || !noMergesEditable, action: a('squash') },
+    { label: t('Squash Commits…'), disabled: !squash,
+      hint: rewrite && rows.length >= 2 && !consecutive ? t('Select consecutive commits to squash') : undefined,
+      action: historyEdit('squash', squash) },
     { label: t('Interactively Rebase from Here…'), disabled: !rebase || !noMergesEditable,
       action: () => { if (rebase && noMergesEditable) store.sendAction('commit', rebase); } },
     {
