@@ -1,3 +1,6 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
 import { EditorView } from '@codemirror/view';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -28,7 +31,7 @@ afterEach(() => {
   localStorage.clear();
 });
 
-async function editFile(file: string, content: string) {
+async function editFile(file: string, content?: string) {
   act(() => rpcTransport.emitEvent('appMenuEvent', { name: 'menu:openCommandPalette' }));
   const palette = screen.getByRole('dialog', { name: 'Command Palette' });
   fireEvent.input(within(palette).getByRole('combobox'), { target: { value: 'Quick Open File' } });
@@ -37,9 +40,115 @@ async function editFile(file: string, content: string) {
   const active = document.querySelector('.tab-view.active')! as HTMLElement;
   fireEvent.click(await within(active).findByRole('button', { name: 'Edit' }));
   const editor = EditorView.findFromDOM(active.querySelector('.cm-editor')!)!;
-  act(() => editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: content } }));
+  if (content !== undefined) act(() => editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: content } }));
   return editor;
 }
+
+describe('file tab X', () => {
+  const another = 'other.txt';
+  const original = 'fixture original' + String.fromCharCode(10);
+  const otherDraft = 'keep this neighboring draft';
+  const close = (file: string) => fireEvent.click(screen.getByRole('button', { name: 'Close ' + file }));
+  const prompt = () => within(screen.getByText('Discard & Close').closest('.shell-confirm')! as HTMLElement);
+  const exists = (file: string) => screen.queryByRole('button', { name: 'Close ' + file }) !== null;
+
+  async function fixture(dir: string, writing: (value: { root: string; path: string; content: string }) => RepoWriteFileResult | Promise<RepoWriteFileResult>) {
+    for (const file of [path, another]) writeFileSync(join(dir, file), original);
+    const current = { ...repo, root: dir };
+    rpcTransport.replies({
+      appGetState: { repos: [current], activeRepo: current, recentRepos: [], theme: { themeClass: 'ij-light', dark: false }, settings: {} },
+      appGetConsoleHistory: [],
+      repoListFiles: { root: dir, files: [path, another] },
+      repoReadFile: ({ path: file }: { path: string }) => ({
+        root: dir, path: file, kind: 'text', content: readFileSync(join(dir, file), 'utf8'),
+        size: original.length, mtimeMs: 111, mime: 'text/plain', readonly: false,
+      } satisfies RepoReadFileResult),
+      repoWriteFile: writing,
+    });
+    await act(() => { render(<App />); });
+  }
+
+  it('D-F21.1–.3 closes just the clean file, then preserves a dirty buffer on Cancel and discards it without writing', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rebased-tab-close-'));
+    try {
+      const writing = vi.fn(() => { throw new Error('Unexpected write'); });
+      await fixture(dir, writing);
+      await editFile(path);
+      close(path);
+      expect(exists(path)).toBe(false);
+      expect(screen.queryByText('Discard & Close')).toBeNull();
+      const active = await editFile(path, draft);
+      const neighbor = await editFile(another, otherDraft);
+      close(path);
+      fireEvent.click(prompt().getByRole('button', { name: 'Cancel' }));
+      expect(exists(path)).toBe(true);
+      expect(active.state.doc.toString()).toBe(draft);
+      expect(readFileSync(join(dir, path), 'utf8')).toBe(original);
+      close(path);
+      fireEvent.click(prompt().getByRole('button', { name: 'Discard & Close' }));
+      expect(exists(path)).toBe(false);
+      expect(exists(another)).toBe(true);
+      expect(neighbor.state.doc.toString()).toBe(otherDraft);
+      expect(readFileSync(join(dir, path), 'utf8')).toBe(original);
+      expect(readFileSync(join(dir, another), 'utf8')).toBe(original);
+      expect(writing).not.toHaveBeenCalled();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('D-F21.4 leaves the tab open on a Save conflict and only closes it after the selected draft writes', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rebased-tab-save-'));
+    try {
+      const writing = vi.fn(({ root: requested, path: file, content }: { root: string; path: string; content: string }) => {
+        expect([requested, file, content]).toEqual([dir, path, draft]);
+        if (writing.mock.calls.length === 1) throw Object.assign(new Error('File changed on disk'), { code: 'file.conflict' });
+        writeFileSync(join(dir, file), content);
+        return { root: dir, path: file, size: content.length, mtimeMs: 222 };
+      });
+      await fixture(dir, writing);
+      const editor = await editFile(path, draft);
+      close(path);
+      fireEvent.click(prompt().getByRole('button', { name: 'Save' }));
+      await waitFor(() => expect(prompt().getByRole('button', { name: 'Save' })).toHaveProperty('disabled', false));
+      expect(exists(path)).toBe(true);
+      expect(editor.state.doc.toString()).toBe(draft);
+      expect(screen.getByRole('button', { name: 'Overwrite Disk' })).toBeTruthy();
+      expect(readFileSync(join(dir, path), 'utf8')).toBe(original);
+      fireEvent.click(prompt().getByRole('button', { name: 'Save' }));
+      await waitFor(() => expect(exists(path)).toBe(false));
+      expect(writing).toHaveBeenCalledTimes(2);
+      expect(readFileSync(join(dir, path), 'utf8')).toBe(draft);
+      expect(readFileSync(join(dir, another), 'utf8')).toBe(original);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not close after Escape dismisses a Save that has already begun', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rebased-tab-save-cancel-'));
+    try {
+      const pending = deferred<RepoWriteFileResult>();
+      await fixture(dir, ({ path: file, content }) => pending.promise.then(value => {
+        writeFileSync(join(dir, file), content);
+        return value;
+      }));
+      const editor = await editFile(path, draft);
+      close(path);
+      fireEvent.click(prompt().getByRole('button', { name: 'Save' }));
+      await waitFor(() => expect(rpcTransport.callsOf('repoWriteFile')).toHaveLength(1));
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(screen.queryByText('Discard & Close')).toBeNull();
+      await act(async () => pending.resolve({ root: dir, path, size: draft.length, mtimeMs: 222 }));
+      expect(readFileSync(join(dir, path), 'utf8')).toBe(draft);
+      await waitFor(() => expect(document.querySelector('.tab-dirty-dot')).toBeNull());
+      expect(exists(path)).toBe(true);
+      expect(editor.state.doc.toString()).toBe(draft);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
 
 it('keeps the edited document on menu Reload cancel or an unsuccessful save, without stacking prompts', async () => {
   const pending = deferred<RepoWriteFileResult>();

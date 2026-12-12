@@ -390,12 +390,15 @@ export function App() {
         onDiscard={() => { close(); proceed(); }}
         onCancel={close}
         onSave={async () => {
+          // An in-flight write can finish after Escape. Do not begin another
+          // write or close/reload anything after the user dismissed this prompt.
+          const stillConfirmed = () => modalsRef.current.includes(confirmation);
           for (const tab of dirty()) {
+            if (!stillConfirmed()) return false;
             const save = fileSaveRef.current.get(tab.id);
             if (!save || !(await save())) return false;
           }
-          // Escape can dismiss this prompt while a save is pending. Never reload after dismissal.
-          if (dirty().length || (discardLabel && !modalsRef.current.includes(confirmation))) return false;
+          if (dirty().length || !stillConfirmed()) return false;
           close();
           proceed();
           return true;
