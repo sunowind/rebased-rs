@@ -1,0 +1,45 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ContextInfo, RowData } from '../../types/bindings';
+import { closePopup } from '../../lib/menu';
+import { installDomShims } from '../../test/dom';
+import { commitMenu } from '../menus';
+import type { LogStore } from '../store';
+
+vi.mock('../../lib/rpc', async () => (await import('../../test/rpcMock')).rpcModule());
+
+installDomShims();
+afterEach(closePopup);
+
+describe('Log historical push menu', () => {
+  it('sends the row and repository captured before an asynchronous refresh', async () => {
+    const old = 'a'.repeat(40);
+    const refreshed = 'b'.repeat(40);
+    let selection = [{ h: old, r: 1 }] as RowData[];
+    let finishContext!: (info: ContextInfo) => void;
+    const sendAction = vi.fn();
+    const repos = [
+      { root: '/other', head: { branch: 'other', detached: false } },
+      { root: '/requested', head: { branch: 'feature', detached: false } },
+    ];
+    const store = {
+      init: { mode: 'log', repos }, root: '/other', repos, head: repos[0].head,
+      selectedRows: () => selection,
+      contextInfo: () => new Promise<ContextInfo>(resolve => { finishContext = resolve; }),
+      sendAction,
+    } as unknown as LogStore;
+
+    const opened = commitMenu(store, { x: 0, y: 0 });
+    selection = [{ h: refreshed, r: 0 }] as RowData[];
+    repos[1].head.branch = 'different';
+    finishContext({ refs: [], inHead: true, pushed: false, hasMerges: false, isHead: false, operation: 'none' });
+    await opened;
+
+    const item = [...document.querySelectorAll<HTMLElement>('[role=menuitem]')]
+      .find(node => node.textContent?.includes('Push All up to Here…'));
+    expect(item).toBeDefined();
+    item!.click();
+    expect(sendAction).toHaveBeenCalledExactlyOnceWith('commit', {
+      id: 'pushUpTo', root: '/requested', branch: 'feature', hashes: [old],
+    });
+  });
+});

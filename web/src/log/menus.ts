@@ -47,6 +47,8 @@ export async function commitMenu(store: LogStore, anchor: Anchor) {
   const rows = store.selectedRows();
   if (!rows.length) return;
   const hashes = rows.map(r => r.h);
+  const pushRoot = rows.length === 1 ? repoRootOf(store, rows[0]) : undefined;
+  const pushBranch = store.repos.find(repo => repo.root === pushRoot && !repo.head.detached)?.head.branch;
   const info = await store.contextInfo(hashes);
   const one = rows.length === 1;
   const current = store.currentBranch;
@@ -88,8 +90,16 @@ export async function commitMenu(store: LogStore, anchor: Anchor) {
     { label: rows.length > 1 ? t('Drop Commits') : t('Drop Commit'), disabled: !noMergesEditable, action: a('drop') },
     { label: t('Squash Commits…'), disabled: rows.length < 2 || !noMergesEditable, action: a('squash') },
     { label: t('Interactively Rebase from Here…'), disabled: !one || !noMergesEditable, action: a('interactiveRebase') },
-    { label: t('Push All up to Here…'), disabled: !one || !info.inHead || store.head.detached, action: a('pushUpTo') },
-    { label: t('Add Commits to Remote Branch…'), disabled: !info.hasRemoteBranches || info.hasMerges || !!info.mixedRoots || info.operation !== 'none', action: a('addToRemote') },
+    {
+      label: t('Push All up to Here…'),
+      disabled: !pushRoot || !pushBranch || !info.inHead || info.operation !== 'none',
+      action: () => {
+        if (pushRoot && pushBranch && info.inHead && info.operation === 'none') {
+          store.sendAction('commit', { id: 'pushUpTo', root: pushRoot, branch: pushBranch, hashes });
+        }
+      },
+    },
+    { label: t('Add Commits to Remote Branch…'), disabled: true },
     { separator: true },
     ...branchGroups,
     { label: t('New Branch…'), disabled: !one, action: a('newBranch') },

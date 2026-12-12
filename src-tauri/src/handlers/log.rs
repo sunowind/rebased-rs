@@ -400,6 +400,14 @@ async fn commit_action(
     args: &Value,
 ) -> Result<Value, RpcError> {
     let id = str_field(args, "id").ok_or_else(|| invalid("log.action commit requires id"))?;
+    if id == "addToRemote" {
+        return Err(crate::errors::unsupported(
+            "Adding selected commits to a different remote branch is not available",
+        ));
+    }
+    if id == "pushUpTo" {
+        return open_push_up_to_dialog(app, state, args).await;
+    }
     let root = args_root(state, args)?;
     let root = require_open_repo(state, &root)?;
     let hashes = str_list_field(args, "hashes");
@@ -678,34 +686,6 @@ async fn commit_action(
             let base = str_field(args, "arg");
             open_interactive_rebase_dialog(app, state, &root, base.as_deref()).await?;
             Ok(Value::Null)
-        }
-        "pushUpTo" | "addToRemote" => {
-            let repo = state
-                .repos
-                .get(&root)
-                .ok_or_else(|| not_found(format!("repository is not open: {root}")))?;
-            let branch = repo
-                .info()
-                .branch
-                .ok_or_else(|| invalid("log.action push: detached HEAD"))?;
-            let remotes = rebased_core::ops::remote::list_remotes(exec, Path::new(&root)).await?;
-            let remote = rebased_core::ops::remote::default_remote(&remotes)
-                .ok_or_else(|| invalid("log.action push: no remote"))?;
-            let source = hashes.first().cloned().unwrap_or_else(|| branch.clone());
-            let spec = rebased_core::ops::remote::PushSpec {
-                remote,
-                source,
-                target: branch,
-                ..Default::default()
-            };
-            // A rejected push offers the Rebase / Merge retry dialog.
-            match crate::handlers::ops::push_with_recovery(app, state, &root, &spec).await {
-                Ok(outcome) => Ok(json!({ "ok": outcome.is_ok(), "output": outcome.output })),
-                Err(e) => {
-                    events::emit_error_toast(app, "Push", e.message);
-                    Ok(json!({ "ok": false }))
-                }
-            }
         }
         "newBranch" => {
             let from = hashes.first().cloned();
@@ -1296,6 +1276,234 @@ pub(crate) async fn branch_action(
         }
         other => Err(invalid(format!("log.action branch: unknown id {other:?}"))),
     }
+}
+
+/// A single historical push. Do not use a branch ref as the source or infer a default remote.
+#[derive(PartialEq, Eq)]
+struct PushUpToPlan {
+    branch: String,
+    source: String,
+    remote: String,
+    target: String,
+    push_url: String,
+}
+
+fn push_up_to_request(args: &Value) -> Result<(String, String, String), RpcError> {
+    let root = str_field(args, "root")
+        .filter(|root| !root.trim().is_empty())
+        .ok_or_else(|| invalid("Select a commit in one repository to push"))?;
+    let branch = str_field(args, "branch")
+        .filter(|branch| !branch.trim().is_empty())
+        .ok_or_else(|| invalid("Select a commit on the current local branch to push"))?;
+    let hashes = str_list_field(args, "hashes");
+    let [source] = hashes.as_slice() else {
+        return Err(invalid("Select exactly one commit to push"));
+    };
+    if !matches!(source.len(), 40 | 64) || !source.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(invalid("A full commit ID is required"));
+    }
+    Ok((root, branch, source.clone()))
+}
+
+async fn unique_push_setting(
+    exec: &rebased_core::exec::GitExecutor,
+    root: &Path,
+    key: &str,
+) -> Result<String, RpcError> {
+    let out = exec
+        .run_with(
+            Some(root),
+            &["config", "--null", "--get-all", key],
+            rebased_core::exec::ExecOptions {
+                quiet: true,
+                allow_failure: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+    // Strip just the last delimiter so an empty duplicate setting cannot be ignored.
+    let stdout = out.stdout_utf8();
+    if out.exit_code == 0 {
+        if let Some(value) = stdout.strip_suffix('\0') {
+            if !value.trim().is_empty() && !value.contains('\0') {
+                return Ok(value.to_string());
+            }
+        }
+    }
+    Err(invalid(
+        "The current branch needs one configured remote upstream",
+    ))
+}
+
+async fn plan_push_up_to(
+    exec: &rebased_core::exec::GitExecutor,
+    root: &Path,
+    branch: &str,
+    source: &str,
+) -> Result<PushUpToPlan, RpcError> {
+    // Symbolic ref without --short avoids ambiguity when a tag has the same name.
+    let current = exec
+        .run_with(
+            Some(root),
+            &["symbolic-ref", "--quiet", "HEAD"],
+            rebased_core::exec::ExecOptions {
+                quiet: true,
+                allow_failure: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+    if current.exit_code != 0 || current.stdout_utf8().trim() != format!("refs/heads/{branch}") {
+        return Err(invalid(
+            "The current branch changed. Reopen the Log menu to review the push.",
+        ));
+    }
+    let source = engine::rev_parse(exec, root, source)
+        .await
+        .filter(|resolved| resolved.eq_ignore_ascii_case(source))
+        .ok_or_else(|| invalid("The selected commit is no longer available"))?;
+    if !engine::is_ancestor(exec, root, &source, "HEAD").await {
+        return Err(invalid("The selected commit is not on the current branch"));
+    }
+    if engine::detect_operation(exec, root).await != rebased_types::OngoingOperation::None {
+        return Err(invalid("Finish the current Git operation before pushing"));
+    }
+    let remote = unique_push_setting(exec, root, &format!("branch.{branch}.remote")).await?;
+    if remote == "." || validate_revision_arg(&remote).is_err() {
+        return Err(invalid(
+            "The current branch needs one configured remote upstream",
+        ));
+    }
+    let target = unique_push_setting(exec, root, &format!("branch.{branch}.merge")).await?;
+    if !target.starts_with("refs/heads/") || validate_revision_arg(&target).is_err() {
+        return Err(invalid("The configured upstream must be a remote branch"));
+    }
+    exec.run(Some(root), &["check-ref-format", &target]).await?;
+    let urls = exec
+        .run_with(
+            Some(root),
+            &["remote", "get-url", "--push", "--all", "--", &remote],
+            rebased_core::exec::ExecOptions {
+                quiet: true,
+                allow_failure: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+    let stdout = urls.stdout_utf8();
+    let mut lines = stdout.lines();
+    let push_url = lines
+        .next()
+        .filter(|url| !url.trim().is_empty() && !url.chars().any(char::is_control));
+    let push_url = push_url
+        .filter(|_| urls.exit_code == 0 && lines.next().is_none())
+        .ok_or_else(|| invalid("The configured upstream remote must have exactly one push URL"))?;
+    Ok(PushUpToPlan {
+        branch: branch.into(),
+        source,
+        remote,
+        target,
+        push_url: push_url.into(),
+    })
+}
+
+async fn finish_push_up_to(
+    exec: &rebased_core::exec::GitExecutor,
+    root: &Path,
+    plan: &PushUpToPlan,
+    confirmation: Option<&Value>,
+) -> Result<bool, RpcError> {
+    if confirmation.and_then(dialog::chosen_button).as_deref() != Some("Push") {
+        return Ok(false);
+    }
+    let current = plan_push_up_to(exec, root, &plan.branch, &plan.source).await?;
+    if &current != plan {
+        return Err(invalid(
+            "The push destination changed. Reopen the Log menu to review it.",
+        ));
+    }
+    let refspec = format!("{}:{}", plan.source, plan.target);
+    let mirror = format!("remote.{}.mirror=false", plan.remote);
+    let result = exec
+        .run_with(
+            Some(root),
+            &[
+                "-c",
+                &mirror,
+                "-c",
+                "push.pushOption=",
+                "push",
+                "--porcelain",
+                "--no-follow-tags",
+                "--recurse-submodules=no",
+                "--",
+                &plan.remote,
+                &refspec,
+            ],
+            rebased_core::exec::ExecOptions {
+                // An effective remote push URL can include credentials: never echo command output.
+                quiet: true,
+                allow_failure: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+    if result.exit_code != 0 {
+        let outcome = result.stdout_utf8();
+        let message = if outcome.contains("non-fast-forward") || outcome.contains("fetch first") {
+            format!(
+                "Push rejected by {}/{}. No merge, rebase or force-push was attempted.",
+                plan.remote, plan.target
+            )
+        } else {
+            format!(
+                "Push to {}/{} failed. No automatic recovery was attempted.",
+                plan.remote, plan.target
+            )
+        };
+        return Err(invalid(message));
+    }
+    Ok(true)
+}
+
+async fn open_push_up_to_dialog(
+    app: &AppHandle,
+    state: &AppState,
+    args: &Value,
+) -> Result<Value, RpcError> {
+    let (root, branch, source) = push_up_to_request(args)?;
+    let root = require_open_repo(state, &root)?;
+    let root_path = Path::new(&root);
+    let plan = plan_push_up_to(&state.executor, root_path, &branch, &source).await?;
+    let details = format!(
+        "Repository: {root}\nLocal branch: {}\nSelected commit: {}\nDestination: {} → {}",
+        plan.branch, plan.source, plan.remote, plan.target
+    );
+    let title = "Push All up to Here";
+    let props = dialog::confirm_props(
+        title,
+        "Push this commit and any missing ancestors to the upstream using the remote’s configured push destination? Later commits are not included.",
+        &[("Cancel", true), ("Push", false)],
+        Some(&details),
+    );
+    let confirmation = show_dialog(app, &state.dialogs, "confirm", props, None).await?;
+    if confirmation
+        .as_ref()
+        .and_then(dialog::chosen_button)
+        .as_deref()
+        == Some("Push")
+    {
+        require_open_repo(state, &root)?;
+    }
+    if finish_push_up_to(&state.executor, root_path, &plan, confirmation.as_ref()).await? {
+        crate::handlers::ops::after_dialog_operation(app, state, &root).await;
+        events::emit_info_toast(
+            app,
+            title,
+            format!("Pushed selected commit to {}/{}.", plan.remote, plan.target),
+        );
+    }
+    Ok(Value::Null)
 }
 
 /// Tracking is a per-repository config change, never an active-root fallback or a bulk action.
@@ -2702,6 +2910,195 @@ mod tests {
             .trim(),
             "S sparse.txt"
         );
+    }
+
+    #[test]
+    fn push_up_to_request_requires_a_pinned_commit_and_explicit_repo_branch() {
+        let sha = "b".repeat(40);
+        for request in [
+            json!({ "branch": "main", "hashes": [sha] }),
+            json!({ "root": "/fixture", "hashes": [sha] }),
+            json!({ "root": "/fixture", "branch": "main", "hashes": ["HEAD"] }),
+            json!({ "root": "/fixture", "branch": "main", "hashes": [sha, sha] }),
+        ] {
+            assert!(push_up_to_request(&request).is_err());
+        }
+        let request = json!({ "root": "/fixture", "branch": "main", "hashes": [sha] });
+        assert_eq!(
+            push_up_to_request(&request).unwrap(),
+            ("/fixture".into(), "main".into(), sha)
+        );
+    }
+
+    #[tokio::test]
+    async fn push_up_to_confirms_only_selected_commit_and_configured_upstream() {
+        use crate::handlers::test_support::{commit_all, git, write, Cleanup};
+        let mut cleanup = Cleanup::new();
+        let repo = cleanup.repo("push-up-to-local");
+        let origin = cleanup.dir("push-up-to-wrong-default");
+        let upstream = cleanup.dir("push-up-to-configured");
+        git(&origin, &["init", "--bare", "-q"]);
+        git(&upstream, &["init", "--bare", "-q"]);
+        git(
+            &repo,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        git(
+            &repo,
+            &["remote", "add", "team/upstream", upstream.to_str().unwrap()],
+        );
+        write(&repo, "a.txt", "selected\n");
+        commit_all(&repo, "select this commit");
+        let selected = git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+        git(
+            &repo,
+            &["tag", "-a", "historical-tag", "-m", "must not be pushed"],
+        );
+        write(&repo, "a.txt", "after selection\n");
+        commit_all(&repo, "must not be pushed");
+        let newest = git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+        git(&repo, &["branch", "unrelated"]);
+        git(&repo, &["config", "branch.main.remote", "team/upstream"]);
+        git(
+            &repo,
+            &["config", "branch.main.merge", "refs/heads/release/v1"],
+        );
+        git(&repo, &["config", "remote.team/upstream.mirror", "true"]);
+        git(&repo, &["config", "push.followTags", "true"]);
+        git(&repo, &["config", "push.recurseSubmodules", "on-demand"]);
+        git(&repo, &["config", "push.pushOption", "must-not-be-sent"]);
+        let state = test_state();
+        let plan = plan_push_up_to(&state.executor, &repo, "main", &selected)
+            .await
+            .unwrap();
+        assert_eq!(plan.source, selected);
+        assert_eq!(plan.remote, "team/upstream");
+        assert_eq!(plan.target, "refs/heads/release/v1");
+        let cancel = json!({ "button": "Cancel" });
+        assert!(!finish_push_up_to(&state.executor, &repo, &plan, None)
+            .await
+            .unwrap());
+        assert!(
+            !finish_push_up_to(&state.executor, &repo, &plan, Some(&cancel))
+                .await
+                .unwrap()
+        );
+        assert!(git(&upstream, &["for-each-ref"]).is_empty());
+        assert!(git(&origin, &["for-each-ref"]).is_empty());
+
+        let confirm = json!({ "button": "Push" });
+        assert!(
+            finish_push_up_to(&state.executor, &repo, &plan, Some(&confirm))
+                .await
+                .unwrap()
+        );
+        let published = git(
+            &upstream,
+            &["for-each-ref", "--format=%(objectname) %(refname)"],
+        );
+        assert_eq!(
+            published.trim(),
+            format!("{selected} refs/heads/release/v1")
+        );
+        assert!(git(&origin, &["for-each-ref"]).is_empty());
+        assert_eq!(git(&repo, &["rev-parse", "HEAD"]).trim(), newest);
+        assert_eq!(
+            git(&repo, &["config", "remote.team/upstream.mirror"]).trim(),
+            "true"
+        );
+
+        // A remote that moved ahead must reject the older snapshot without rewriting local or remote history.
+        git(
+            &repo,
+            &[
+                "-c",
+                "push.pushOption=",
+                "push",
+                upstream.to_str().unwrap(),
+                "HEAD:refs/heads/release/v1",
+            ],
+        );
+        let error = finish_push_up_to(&state.executor, &repo, &plan, Some(&confirm))
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("No merge, rebase or force-push"));
+        assert_eq!(
+            git(&upstream, &["rev-parse", "refs/heads/release/v1"]).trim(),
+            newest
+        );
+        assert_eq!(git(&repo, &["rev-parse", "HEAD"]).trim(), newest);
+    }
+
+    #[tokio::test]
+    async fn push_up_to_refuses_missing_ambiguous_or_changed_destination() {
+        use crate::handlers::test_support::{git, Cleanup};
+        let mut cleanup = Cleanup::new();
+        let repo = cleanup.repo("push-up-to-missing");
+        let canonical = cleanup.dir("push-up-to-canonical");
+        let other = cleanup.dir("push-up-to-changed");
+        git(&canonical, &["init", "--bare", "-q"]);
+        git(&other, &["init", "--bare", "-q"]);
+        git(
+            &repo,
+            &["remote", "add", "origin", canonical.to_str().unwrap()],
+        );
+        let selected = git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+        let state = test_state();
+        assert!(plan_push_up_to(&state.executor, &repo, "main", &selected)
+            .await
+            .is_err());
+        git(&repo, &["config", "branch.main.remote", "origin"]);
+        git(
+            &repo,
+            &["config", "branch.main.merge", "refs/heads/release"],
+        );
+        assert!(
+            plan_push_up_to(&state.executor, &repo, "wrong-branch", &selected)
+                .await
+                .is_err()
+        );
+        let plan = plan_push_up_to(&state.executor, &repo, "main", &selected)
+            .await
+            .unwrap();
+        let confirm = json!({ "button": "Push" });
+
+        git(
+            &repo,
+            &[
+                "config",
+                "--add",
+                "remote.origin.pushurl",
+                canonical.to_str().unwrap(),
+            ],
+        );
+        git(
+            &repo,
+            &[
+                "config",
+                "--add",
+                "remote.origin.pushurl",
+                other.to_str().unwrap(),
+            ],
+        );
+        assert!(plan_push_up_to(&state.executor, &repo, "main", &selected)
+            .await
+            .is_err());
+        assert!(
+            finish_push_up_to(&state.executor, &repo, &plan, Some(&confirm))
+                .await
+                .is_err()
+        );
+        git(&repo, &["config", "--unset-all", "remote.origin.pushurl"]);
+        git(
+            &repo,
+            &["config", "remote.origin.pushurl", other.to_str().unwrap()],
+        );
+        let error = finish_push_up_to(&state.executor, &repo, &plan, Some(&confirm))
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("destination changed"));
+        assert!(git(&canonical, &["for-each-ref"]).is_empty());
+        assert!(git(&other, &["for-each-ref"]).is_empty());
     }
 
     #[test]
