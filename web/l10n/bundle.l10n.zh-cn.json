@@ -574,6 +574,7 @@
   "Match Case": "区分大小写",
   "Select…": "选择…",
   "Favorites": "收藏夹",
+  "Select files from repositories in this log.": "请选择当前日志所包含仓库中的文件。",
   "Missing or ambiguous refs: {0}": "以下引用已失效或存在重名：{0}",
   "Favorites in all matching repositories": "在所有匹配仓库中均已收藏",
   "Filter by User": "按用户筛选",

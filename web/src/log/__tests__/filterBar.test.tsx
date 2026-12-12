@@ -563,6 +563,102 @@ describe('FilterBar: paths chip', () => {
   });
 });
 
+describe('FilterBar: User and Paths history in a multi-root log', () => {
+  const base = { branches: ['refs/heads/main'], since: 1_690_000_000, text: 'audit' };
+  const paths = ['/other/shared.txt'];
+  const users = ['Jane Doe', 'John Roe'];
+  const roots = ['/other'];
+  const setup = (patch: Partial<LogFilters>) => {
+    const s = create({ multi: true, filters: filters({ ...base, ...patch }),
+      repos: ['/repo', '/other'].map((root, i) => ({ ...init().repos[0], root, name: i ? 'beta' : 'alpha' })) });
+    renderBar(s);
+    return s;
+  };
+  const select = async (chipName: RegExp, item: string) => {
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: chipName })); });
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: item })); });
+  };
+  const clear = async (chipName: RegExp) => {
+    const current = screen.getByRole('button', { name: chipName });
+    await act(async () => { fireEvent.click(within(current).getByRole('button', { name: 'Clear' })); });
+  };
+
+  it('restores only Recent users after clearing, with no IME or canceled changes to the query or history', async () => {
+    const s = setup({ roots, paths });
+    s.persist('recent:branch', [['refs/heads/different']]);
+    await select(/^User/, 'Select…');
+    fireEvent.input(screen.getByPlaceholderText('me, Jane Doe'), { target: { value: users.join(', ') } });
+    await act(async () => { fireEvent.click(chip('OK')); });
+    const original = filters({ ...base, users, roots, paths });
+    expect(applied()).toEqual(original);
+    await select(/^User:/, 'Select…');
+    const input = screen.getByPlaceholderText('me, Jane Doe');
+    fireEvent.input(input, { target: { value: 'Alice' } });
+    expect(fireEvent.keyDown(input, { key: 'Enter', isComposing: true })).toBe(true);
+    expect(fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })).toBe(true);
+    fireEvent.click(chip('Cancel'));
+    expect(callsOf('setFilters')).toHaveLength(1);
+    expect(s.filters).toEqual(original);
+    expect(s.persisted('recent:user', [])).toEqual([users]);
+    await clear(/^User:/);
+    expect(applied()).toEqual(filters({ ...base, roots, paths }));
+    await select(/^User/, users.join(', '));
+    expect(applied()).toEqual(original);
+    expect(callsOf('setFilters')).toHaveLength(3);
+    expect(s.persisted('recent:branch', [])).toEqual([['refs/heads/different']]);
+    expect(s.persisted('recent:user', [])).toEqual([users]);
+  });
+
+  it('does not persist invalid or late file picks, or partially apply a stale recent group', async () => {
+    const s = setup({ users });
+    s.cb.onError = vi.fn();
+    const outside = ['/other/shared.txt', '/other-old/shared.txt'];
+    s.persist('recent:paths', [outside]);
+    await select(/^Paths/, outside.join(', '));
+    reply('pickPaths', ['../other/shared.txt']);
+    await select(/^Paths/, 'Select…');
+    expect(s.cb.onError).toHaveBeenCalledTimes(2);
+
+    const pending = deferred<string[]>();
+    reply('pickPaths', () => pending.promise);
+    await select(/^Paths/, 'Select…');
+    s.setActive(false);
+    s.setActive(true);
+    await act(async () => { pending.resolve(paths); });
+    expect(callsOf('setFilters')).toHaveLength(0);
+    expect(s.persisted('recent:paths', [])).toEqual([outside]);
+    expect(s.filters).toEqual(filters({ ...base, users }));
+  });
+
+  it('uses tab primary to normalize paths, replays the first same-named file and clears both path predicates', async () => {
+    const s = setup({ users });
+    // The application is active in B. The host relativizes against params.root
+    // (or that active repo), while the log interprets relative paths against A.
+    const selected = ['/other/shared.txt', '/repo/shared.txt', null];
+    reply('pickPaths', (params: { root?: string }) => {
+      const name = selected.shift();
+      const root = params.root ?? '/other';
+      return name && [name.startsWith(root + '/') ? name.slice(root.length + 1) : name];
+    });
+    await select(/^Paths/, 'Select…');
+    expect(applied()).toEqual(filters({ ...base, users, paths }));
+    expect(last('pickPaths')?.args).toEqual(['t1', { root: '/repo' }]);
+    await select(/^Paths:/, 'Select…');
+    expect(applied()).toEqual(filters({ ...base, users, paths: ['shared.txt'] }));
+    await select(/^Paths:/, 'Select…'); // native cancel
+    expect(callsOf('setFilters')).toHaveLength(2);
+    expect(s.persisted('recent:paths', [])).toEqual([['shared.txt'], paths]);
+    await select(/^Paths:/, paths[0]);
+    expect(applied()).toEqual(filters({ ...base, users, paths }));
+    await select(/^Paths:/, 'alpha/repo');
+    expect(applied()).toEqual(filters({ ...base, users, paths, roots }));
+    await clear(/^Paths:/);
+    expect(applied()).toEqual(filters({ ...base, users, paths: [], roots: [] }));
+    expect(callsOf('pickPaths')).toHaveLength(3);
+    expect(callsOf('setFilters')).toHaveLength(5);
+  });
+});
+
 describe('empty log: Reset filters', () => {
   it.each<[string, Partial<LogFilters>]>([
     ['roots only', {}],

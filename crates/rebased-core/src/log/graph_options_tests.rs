@@ -15,7 +15,7 @@ const ISOLATED: &str = "REBASED_ISOLATED_LOG_GRAPH_FIXTURE";
 // The product GitExecutor and graph stream inherit the test process environment.
 // Re-enter this one test with a clean Git environment rather than changing
 // global process variables (other Rust fixtures may be running concurrently).
-fn enter_isolated_graph_test() -> bool {
+fn enter_isolated_graph_test(test_name: &str) -> bool {
     if std::env::var_os(ISOLATED).as_deref() == Some(std::ffi::OsStr::new("1")) {
         assert!(
             std::env::vars_os().all(|(key, _)| {
@@ -44,11 +44,7 @@ fn enter_isolated_graph_test() -> bool {
         }
     }
     let output = command
-        .args([
-            "--exact",
-            "log::graph_options_tests::graph_options_follow_exact_git_projections_and_keep_refs_and_checked_out_bytes",
-            "--nocapture",
-        ])
+        .args(["--exact", test_name, "--nocapture"])
         .env(ISOLATED, "1")
         .env("HOME", home.path())
         .env("USERPROFILE", home.path())
@@ -59,7 +55,7 @@ fn enter_isolated_graph_test() -> bool {
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        output.status.success() && stdout.contains("1 passed"),
+        output.status.success() && stdout.contains(test_name) && stdout.contains("1 passed"),
         "isolated graph fixture failed:\n{stdout}\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -100,18 +96,11 @@ fn git(dir: &Path, args: &[&str], second: Option<i64>) -> String {
     String::from_utf8(result.stdout).unwrap()
 }
 
-#[tokio::test]
-async fn graph_options_follow_exact_git_projections_and_keep_refs_and_checked_out_bytes() {
-    if !enter_isolated_graph_test() {
-        return;
-    }
-    let dir = TempDir::new("log-graph-options");
-    let root = dir.path().canonicalize().unwrap();
-    let run = |args: &[&str]| git(&root, args, None);
-    let dated = |args: &[&str], timestamp| git(&root, args, Some(timestamp));
+fn init_repo(root: &Path) -> std::path::PathBuf {
+    let run = |args: &[&str]| git(root, args, None);
     run(&["init", "-q", "-b", "main", "--template="]);
     let own_git_dir = root.join(".git").canonicalize().unwrap();
-    assert!(own_git_dir.starts_with(&root));
+    assert!(own_git_dir.starts_with(root));
     assert_eq!(
         Path::new(run(&["rev-parse", "--show-toplevel"]).trim())
             .canonicalize()
@@ -131,6 +120,19 @@ async fn graph_options_follow_exact_git_projections_and_keep_refs_and_checked_ou
     run(&["config", "user.email", "graph@example.invalid"]);
     run(&["config", "commit.gpgSign", "false"]);
     run(&["config", "tag.gpgSign", "false"]);
+    own_git_dir
+}
+
+#[tokio::test]
+async fn graph_options_follow_exact_git_projections_and_keep_refs_and_checked_out_bytes() {
+    if !enter_isolated_graph_test("log::graph_options_tests::graph_options_follow_exact_git_projections_and_keep_refs_and_checked_out_bytes") {
+        return;
+    }
+    let dir = TempDir::new("log-graph-options");
+    let root = dir.path().canonicalize().unwrap();
+    let run = |args: &[&str]| git(&root, args, None);
+    let dated = |args: &[&str], timestamp| git(&root, args, Some(timestamp));
+    let own_git_dir = init_repo(&root);
     std::fs::write(root.join("fixture.txt"), "tracked baseline\n").unwrap();
     run(&["add", "fixture.txt"]);
     dated(&["commit", "-q", "-m", "base"], 0);
@@ -340,5 +342,131 @@ async fn graph_options_follow_exact_git_projections_and_keep_refs_and_checked_ou
             .collect::<Vec<_>>(),
         date
     );
+    assert_eq!(snapshot(), before);
+}
+
+/// Mirrors the FilterBar User/Paths entries with active B but log primary A.
+/// Every timestamp is distinct, so an incorrect merge also fails the SHA check.
+#[tokio::test]
+async fn recent_users_and_paths_preserve_log_primary_and_other_filters() {
+    if !enter_isolated_graph_test(
+        "log::graph_options_tests::recent_users_and_paths_preserve_log_primary_and_other_filters",
+    ) {
+        return;
+    }
+    let dirs = [TempDir::new("filters-a"), TempDir::new("filters-b")];
+    let roots = dirs
+        .each_ref()
+        .map(|dir| dir.path().canonicalize().unwrap());
+    let [a, b] = &roots;
+    let exec = test_executor();
+    let manager = Arc::new(RepositoryManager::new(exec.clone(), None));
+    let mut commits = Vec::new();
+    for (i, root) in roots.iter().enumerate() {
+        let git_dir = init_repo(root);
+        let run = |args: &[&str]| git(root, args, None);
+        for (j, (name, file)) in [
+            ("Jane Doe", "shared.txt"),
+            (if i == 0 { "Alpha" } else { "Beta" }, "shared.txt"),
+            ("John Roe", "other.txt"),
+            ("John Roe", "shared.txt"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let title = format!("audit {i}/{j}");
+            std::fs::write(root.join(file), &title).unwrap();
+            run(&["add", file]);
+            let author = format!("{name} <author@example.invalid>");
+            git(
+                root,
+                &["commit", "-qm", &title, "--author", &author],
+                Some((10 * i + j) as i64),
+            );
+            commits.push((
+                Some(i as u32),
+                run(&["rev-parse", "HEAD"]).trim().to_owned(),
+            ));
+        }
+        std::fs::write(root.join("shared.txt"), "staged").unwrap();
+        run(&["add", "shared.txt"]);
+        std::fs::write(root.join("shared.txt"), "working").unwrap();
+        let repo = manager.open(root).await.unwrap().unwrap();
+        assert_eq!(repo.git_dir().canonicalize().unwrap(), git_dir);
+    }
+    let snapshot = || {
+        roots.each_ref().map(|root| {
+            (
+                git(root, &["show-ref", "--head"], None),
+                std::fs::read(root.join(".git/index")).unwrap(),
+                std::fs::read(root.join("shared.txt")).unwrap(),
+                std::fs::read(root.join("other.txt")).unwrap(),
+            )
+        })
+    };
+    let before = snapshot();
+    let service = LogService::new(
+        exec,
+        manager,
+        None,
+        "git".into(),
+        ShellEnv {
+            path: OsString::from("/usr/bin:/bin"),
+            ssh_auth_sock: None,
+            gnupg_home: None,
+        },
+    );
+    let mut f = initial_filters();
+    f.branches = vec!["refs/heads/main".into()];
+    f.text = "audit".into();
+    f.since = Some(1_690_000_000);
+    let init = service
+        .open_tab(OpenTabRequest {
+            mode: LogMode::Log,
+            repo_roots: vec![a.to_string_lossy().into_owned()],
+            multi: true,
+            filters: f.clone(),
+            options: default_options(),
+            compare: None,
+            select: None,
+        })
+        .await
+        .unwrap();
+    let tab = service.tab(&init.tab_id).unwrap();
+    let primary = Path::new(&init.root);
+    assert_eq!(primary, a);
+    let pick = |root: &Path| {
+        let file = root.join("shared.txt");
+        crate::repo::relative_to_root(primary, &file)
+            .unwrap_or_else(|| file.to_string_lossy().into_owned())
+    };
+    let users = ["Jane Doe".to_owned(), "John Roe".to_owned()];
+    let only_b = vec![b.to_string_lossy().into_owned()];
+    for (authors, paths, scope, expected) in [
+        (&users[..], vec![pick(b)], vec![], vec![7, 4]),
+        (&users[..], vec![pick(a)], vec![], vec![3, 0]),
+        (&users[..], vec![pick(b)], only_b.clone(), vec![7, 4]),
+        (&[][..], vec![pick(b)], only_b.clone(), vec![7, 5, 4]),
+        (&users[..], vec![pick(b)], only_b, vec![7, 4]),
+        (&users[..], vec![], vec![], vec![7, 6, 4, 3, 2, 0]),
+    ] {
+        f.users = authors.to_vec();
+        f.paths = paths;
+        f.roots = Some(scope);
+        let result = tab.set_filters(f.clone()).await.unwrap();
+        let page = tab.rows(0, 100).await;
+        assert_eq!(page.gen, result.gen);
+        assert_eq!(
+            page.rows
+                .into_iter()
+                .map(|r| (r.r, r.h))
+                .collect::<Vec<_>>(),
+            expected
+                .into_iter()
+                .map(|i: usize| commits[i].clone())
+                .collect::<Vec<_>>(),
+            "{f:?}"
+        );
+    }
     assert_eq!(snapshot(), before);
 }

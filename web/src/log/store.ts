@@ -641,8 +641,15 @@ export class LogStore {
 
   /** Native multi-file picker; undefined when the host cancels it. */
   async pickPaths(): Promise<string[] | undefined> {
-    const paths = await commands.logPickPaths(this.tabId, {});
-    return paths ?? undefined;
+    // The log interprets relative paths against its primary, not whichever
+    // repository happens to be active in the application shell.
+    const { viewEpoch, filters } = this;
+    try {
+      const paths = await commands.logPickPaths(this.tabId, { root: this.root });
+      if (this.active && viewEpoch === this.viewEpoch && filters === this.filters) return paths ?? undefined;
+    } catch (error) {
+      if (this.active && viewEpoch === this.viewEpoch) this.cb.onError?.(error);
+    }
   }
 
   /** Fetches a file diff for the preview (`log:<tabId>` / `fileDiff`). */

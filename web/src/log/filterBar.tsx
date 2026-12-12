@@ -176,7 +176,7 @@ function UserPrompt({ store, close }: { store: LogStore; close: () => void }) {
         placeholder="me, Jane Doe"
         onInput={e => setValue((e.currentTarget as HTMLInputElement).value)}
         onKeyDown={e => {
-          if (e.key !== 'Enter') return;
+          if (e.isComposing || e.keyCode === 229 || e.key !== 'Enter') return;
           e.preventDefault();
           apply();
         }}
@@ -442,21 +442,31 @@ function dateMenu(store: LogStore, anchor: Anchor): MenuEntry[] {
 
 function pathsMenu(store: LogStore): MenuEntry[] {
   const rec = recent(store, 'paths');
+  const apply = (paths: string[], save: boolean) => {
+    // An absolute file from a sibling root must stay absolute. Reject a stale
+    // or external group as a whole rather than silently dropping some files.
+    const valid = paths.every(path => {
+      const file = path.replace(/\\/g, '/');
+      if (!file || file.split('/').includes('..')) return false;
+      if (!/^(?:[A-Za-z]:)?\//.test(file)) return store.repos.some(r => r.root === store.root);
+      return store.repos.some(r => file.startsWith(r.root.replace(/\\/g, '/').replace(/\/$/, '') + '/'));
+    });
+    if (!valid) return store.cb.onError?.(new Error(t('Select files from repositories in this log.')));
+    if (save) remember(store, 'paths', paths);
+    setFilter(store, { paths });
+  };
   const entries: MenuEntry[] = [
     {
       label: t('Select…'),
       action: async () => {
         const v = await store.pickPaths();
-        if (v?.length) {
-          remember(store, 'paths', v);
-          setFilter(store, { paths: v });
-        }
+        if (v?.length) apply(v, true);
       },
     },
   ];
   if (rec.length) {
     entries.push({ separator: true, label: t('Recent') });
-    for (const r of rec) entries.push({ label: r.join(', '), action: () => setFilter(store, { paths: r }) });
+    for (const r of rec) entries.push({ label: r.join(', '), action: () => apply(r, false) });
   }
   if (store.init.multi) {
     // Roots of the multi-root log (VcsLogStructureFilter roots). Shown roots are checked.
