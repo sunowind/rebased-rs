@@ -123,7 +123,7 @@ impl RepoWatcher {
 /// Noise inside the git dir: the empty path (the dir itself — Windows reports
 /// it whenever an entry such as `index.lock` comes and goes), anything from a
 /// parent directory, index/ref locks, the object store, FETCH_HEAD and the
-/// reflogs.
+/// reflogs (including events on the object and reflog directories themselves).
 ///
 /// Note: `..` matches any path starting with two dots, including a file
 /// literally named `..foo` — the same as the reference's `startsWith('..')`.
@@ -131,8 +131,10 @@ fn is_git_dir_noise(rel: &str) -> bool {
     rel.is_empty()
         || rel.starts_with("..")
         || rel.ends_with(".lock")
+        || rel == "objects"
         || rel.starts_with("objects/")
         || rel == "FETCH_HEAD"
+        || rel == "logs"
         || rel.starts_with("logs/")
 }
 
@@ -182,11 +184,15 @@ mod tests {
         assert!(is_git_dir_noise("refs/heads/master.lock"));
         assert!(is_git_dir_noise("shallow.lock"));
         // Object store, FETCH_HEAD, reflogs.
+        assert!(is_git_dir_noise("objects"));
         assert!(is_git_dir_noise("objects/ab/cdef"));
         assert!(is_git_dir_noise("FETCH_HEAD"));
+        assert!(is_git_dir_noise("logs"));
         assert!(is_git_dir_noise("logs/HEAD"));
         assert!(is_git_dir_noise("logs/refs/heads/master"));
         // Real signals pass.
+        assert!(!is_git_dir_noise("objects-backup"));
+        assert!(!is_git_dir_noise("logs-backup"));
         assert!(!is_git_dir_noise("index"));
         assert!(!is_git_dir_noise("HEAD"));
         assert!(!is_git_dir_noise("refs/heads/master"));
