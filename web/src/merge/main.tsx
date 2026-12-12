@@ -25,7 +25,7 @@ import { Icon } from '../lib/icons';
 import { t } from '../lib/l10n';
 import { anchorAt, MenuEntry, showMenu } from '../lib/menu';
 import { applyTheme, onThemeChange, theme } from '../lib/theme';
-import type { CompareMode, MergeFinish, MergeInit, MergeResult, MergeSettings, TitlePart } from '../types/bindings';
+import type { CompareMode, MergeEditorInit, MergeEditorSnapshot, MergeResult, MergeSettings, TitlePart } from '../types/bindings';
 import { iterativeUnprocessedMessage, MergeController, Pane, statusText, unprocessedMessage } from './controller';
 import { initMergeWasm } from './wasmBridge';
 
@@ -59,7 +59,8 @@ interface Ask {
   icon?: 'warning' | 'question';
 }
 
-export function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
+export function MergeApp({ init, winId }: { init: MergeEditorInit; winId: string }) {
+  const editorVersion = useRef(init.editorVersion);
   const ctl = useRef<MergeController>();
   if (!ctl.current) ctl.current = new MergeController(init, init.settings, theme.dark);
   const c = ctl.current;
@@ -90,8 +91,8 @@ export function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
     try {
       await pendingProgress.current;
       await commands.mergeFlushAndClose(winId, discard
-        ? { result: 'CANCEL', lines: [], states: [], contentModified: false }
-        : { result, lines: c.resultLines(), states: c.states, contentModified: c.contentModified });
+        ? { editorVersion: editorVersion.current, result: 'CANCEL', lines: [], states: [], contentModified: false }
+        : { editorVersion: editorVersion.current, result, lines: c.resultLines(), states: c.states, contentModified: c.contentModified });
     } catch (error) {
       c.setResultLocked(false);
       finished.current = false;
@@ -152,7 +153,7 @@ export function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
       clearTimeout(progressTimer);
       progressTimer = window.setTimeout(() => {
         if (finished.current || changingIgnore.current) return;
-        const snapshot: MergeFinish = { result: 'CANCEL', lines: c.resultLines(), states: c.states, contentModified: c.contentModified };
+        const snapshot: MergeEditorSnapshot = { editorVersion: editorVersion.current, result: 'CANCEL', lines: c.resultLines(), states: c.states, contentModified: c.contentModified };
         pendingProgress.current = pendingProgress.current.then(() => {
           if (finished.current || changingIgnore.current) return;
           return commands.mergeProgress(winId, snapshot).catch(showSaveError);
@@ -191,7 +192,7 @@ export function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
     setSettings(next);
     c.settings = next;
     pendingProgress.current = pendingProgress.current
-      .then(() => commands.mergeSaveSettings(winId, next))
+      .then(() => commands.mergeSaveSettings(winId, { ...next, editorVersion: editorVersion.current }))
       .catch(showSaveError);
   };
 
@@ -271,7 +272,7 @@ export function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
       // Drain earlier progress and block pending callbacks while binding the
       // new editor model to its host-side whitespace setting.
       await pendingProgress.current;
-      await commands.mergeSaveSettings(winId, next);
+      editorVersion.current = await commands.mergeSaveSettings(winId, { ...next, editorVersion: editorVersion.current });
       // The remount is synchronous; unlock before it can auto-apply non-conflicting hunks.
       c.setResultLocked(false);
       setSettings(next);

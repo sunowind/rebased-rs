@@ -44,7 +44,7 @@ function context(view: EditorView) {
 }
 
 const saved = (settings: Partial<typeof init.settings>) => waitFor(() => {
-  expect(rpcTransport.last('mergeSaveSettings')?.args).toEqual(['merge-view', { ...init.settings, ...settings }]);
+  expect(rpcTransport.last('mergeSaveSettings')?.args).toEqual(['merge-view', { ...init.settings, ...settings, editorVersion: init.editorVersion }]);
 });
 
 function foldedLines(view: EditorView) {

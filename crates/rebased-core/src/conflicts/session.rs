@@ -247,6 +247,8 @@ pub struct FileConflictState {
     // A settings RPC precedes the restarted editor's checkpoint. Keep the old
     // changes, states and draft together until a matching payload is accepted.
     pending_ignore: Option<IgnorePolicy>,
+    // In-memory only: a re-open or policy restart invalidates older IPC snapshots.
+    editor_version: u32,
     pub resolution: FileResolution,
 }
 
@@ -385,6 +387,12 @@ fn read_file<R>(
 ) -> Option<R> {
     let st = sess.state.lock().expect("conflicts session state");
     st.files.iter().find(|x| x.path == path).map(f)
+}
+
+fn stale_editor(path: &str) -> CoreError {
+    CoreError::Invalid(format!(
+        "Merge editor changed for {path}; copy your edits before reopening"
+    ))
 }
 
 fn states_fit(states: &[ChangeState], changes: usize, lines: usize) -> bool {
@@ -670,6 +678,7 @@ impl ConflictsService {
                 draft_identity: None,
                 editor_ignore: None,
                 pending_ignore: None,
+                editor_version: 0,
                 resolution: unresolved,
             });
         }
@@ -691,6 +700,7 @@ impl ConflictsService {
                 draft_identity: None,
                 editor_ignore: None,
                 pending_ignore: None,
+                editor_version: 0,
                 resolution: unresolved,
             });
         }
@@ -717,6 +727,7 @@ impl ConflictsService {
             draft_identity: None,
             editor_ignore: Some(ignore),
             pending_ignore: None,
+            editor_version: 0,
             resolution: unresolved,
         })
     }
@@ -1036,18 +1047,56 @@ impl ConflictsService {
         .ok_or_else(|| CoreError::Invalid(format!("File is not part of this conflict: {path}")))?
     }
 
-    /// Associate whitespace state with the editor that produced its hunk coordinates.
-    pub fn set_editor_ignore(
+    /// A window ID can be reused for the same file. Never reuse the editor version.
+    pub async fn open_editor(
         &self,
         session_id: &str,
         path: &str,
-        ignore: IgnorePolicy,
-    ) -> Result<(), CoreError> {
+    ) -> Result<(MergeInit, u32), CoreError> {
+        let sess = self.session(session_id)?;
+        let version = update_file(&sess, path, |file| {
+            file.editor_version = file
+                .editor_version
+                .checked_add(1)
+                .ok_or_else(|| CoreError::Invalid("Merge editor version exhausted".into()))?;
+            file.pending_ignore = None;
+            Ok::<_, CoreError>(file.editor_version)
+        })
+        .ok_or_else(|| {
+            CoreError::Invalid(format!("File is not part of this conflict: {path}"))
+        })??;
+        Ok((self.open_file_merge(session_id, path).await?, version))
+    }
+
+    /// Return the version the editor must acknowledge with its next snapshot.
+    pub fn save_editor_settings(
+        &self,
+        session_id: &str,
+        path: &str,
+        version: u32,
+        settings: &MergeSettings,
+    ) -> Result<u32, CoreError> {
         let sess = self.session(session_id)?;
         update_file(&sess, path, |file| {
-            file.pending_ignore = (Some(ignore) != file.editor_ignore).then_some(ignore)
+            if file.editor_version != version {
+                return Err(stale_editor(path));
+            }
+            let restart = Some(settings.ignore) != file.pending_ignore.or(file.editor_ignore);
+            let next = if restart {
+                version
+                    .checked_add(1)
+                    .ok_or_else(|| CoreError::Invalid("Merge editor version exhausted".into()))?
+            } else {
+                version
+            };
+            self.save_merge_settings(settings)?;
+            if restart {
+                file.pending_ignore = Some(settings.ignore);
+                file.editor_version = next;
+            }
+            Ok(next)
         })
-        .ok_or_else(|| CoreError::Invalid(format!("File is not part of this conflict: {path}")))
+        .ok_or_else(|| CoreError::Invalid(format!("File is not part of this conflict: {path}")))?
     }
 
     /// Preflight before creating a native window, whose close protocol needs a loaded editor.
@@ -1123,8 +1172,29 @@ impl ConflictsService {
         path: &str,
         finish: MergeFinish,
     ) -> Result<(), CoreError> {
-        self.save_file_progress_with_review(session_id, path, finish, true, None)
+        self.save_file_progress_with_review(session_id, path, finish, true, None, None)
             .await
+            .map(|_| ())
+    }
+
+    /// Clean debounced snapshots are ignored unless acknowledging a restart.
+    pub async fn save_editor_progress(
+        &self,
+        session_id: &str,
+        path: &str,
+        finish: MergeFinish,
+        version: u32,
+        checkpoint: bool,
+    ) -> Result<bool, CoreError> {
+        self.save_file_progress_with_review(
+            session_id,
+            path,
+            finish,
+            true,
+            None,
+            Some((version, checkpoint)),
+        )
+        .await
     }
 
     async fn save_file_progress_with_review(
@@ -1134,8 +1204,25 @@ impl ConflictsService {
         finish: MergeFinish,
         reviewed: bool,
         planned_start: Option<(String, DraftIdentity)>,
-    ) -> Result<(), CoreError> {
+        editor: Option<(u32, bool)>,
+    ) -> Result<bool, CoreError> {
         let sess = self.session(session_id)?;
+        if let Some((version, checkpoint)) = editor {
+            let (active, restarting) = read_file(&sess, path, |f| {
+                (f.editor_version, f.pending_ignore.is_some())
+            })
+            .ok_or_else(|| stale_editor(path))?;
+            if version != active {
+                return Err(stale_editor(path));
+            }
+            if checkpoint
+                && finish.result == MergeResult::Cancel
+                && !finish.content_modified
+                && !restarting
+            {
+                return Ok(false);
+            }
+        }
         // An empty payload is reserved for explicitly discarding the buffer.
         // A real blank editor has one empty line, not zero lines.
         if finish.result == MergeResult::Cancel
@@ -1144,7 +1231,7 @@ impl ConflictsService {
             && !finish.content_modified
         {
             text_conflict_has_model(&sess, path)?;
-            return Ok(());
+            return Ok(true);
         }
         let needs_model = read_file(&sess, path, |f| {
             f.kind == ConflictKind::Text && f.model.is_none()
@@ -1200,7 +1287,7 @@ impl ConflictsService {
                 )));
             }
             if unchanged {
-                return Ok(()); // No worktree/hash/index reads are needed for an unchanged close.
+                return Ok(true); // No worktree/hash/index reads are needed for an unchanged close.
             }
             let bytes_on_disk = draft_worktree(&sess.root, path)?;
             let current = self.draft_hash(&sess.root, bytes_on_disk.clone()).await?;
@@ -1269,6 +1356,9 @@ impl ConflictsService {
                     "file {path} has no merge model"
                 )));
             };
+            if editor.is_some_and(|(version, _)| version != f.editor_version) {
+                return Err(stale_editor(path));
+            }
             if policy != f.pending_ignore.or(f.editor_ignore)
                 || (!reviewed && f.pending_ignore.is_some())
             {
@@ -1357,7 +1447,7 @@ impl ConflictsService {
                 f.resolution = FileResolution::Resolved(finish.result);
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     // ------------------------------------------------------------ dialog actions
@@ -1442,7 +1532,14 @@ impl ConflictsService {
         }
         for (written, (path, (finish, planned_start))) in planned.into_iter().enumerate() {
             let result = self
-                .save_file_progress_with_review(session_id, &path, finish, false, planned_start)
+                .save_file_progress_with_review(
+                    session_id,
+                    &path,
+                    finish,
+                    false,
+                    planned_start,
+                    None,
+                )
                 .await;
             if let Err(error) = result {
                 if written == 0 {
@@ -2776,8 +2873,7 @@ mod tests {
         let bytes = read_file_bytes(&dir, "f.txt");
         let mut settings = init.settings;
         settings.ignore = IgnorePolicy::Trim;
-        svc.save_merge_settings(&settings).unwrap();
-        svc.set_editor_ignore(&id, "f.txt", settings.ignore)
+        svc.save_editor_settings(&id, "f.txt", 0, &settings)
             .unwrap();
         let stale = MergeFinish {
             result: MergeResult::Cancel,

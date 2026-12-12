@@ -33,26 +33,26 @@ pub async fn dispatch(
     let params = params.unwrap_or(Value::Null);
     match method {
         "getInit" => {
-            let init = state
+            let (init, editor_version) = state
                 .conflicts
-                .open_file_merge(&entry.session_id, &entry.file_path)
+                .open_editor(&entry.session_id, &entry.file_path)
                 .await?;
-            to_json(&init)
+            to_json(&MergeEditorInit {
+                init,
+                editor_version,
+            })
         }
         // Debounced checkpoints of the webview (`progress`) persist the
         // current result as "Save and Close" progress.
         "progress" => {
-            let finish: MergeFinish = parse_value(params, "merge.progress")?;
-            if finish.result != MergeResult::Cancel || finish.content_modified {
-                let followup =
-                    after_merge_event(state, &entry, finish, MergeEvent::Progress).await?;
-                emit_rows(app, &followup);
-            }
+            let snapshot = parse_value(params, "merge.progress")?;
+            let followup = after_merge_event(state, &entry, snapshot, MergeEvent::Progress).await?;
+            emit_rows(app, &followup);
             Ok(Value::Null)
         }
         // Handshake step 3+4: persist, then destroy the window.
         "flushAndClose" => {
-            let finish: MergeFinish = parse_value(params, "merge.flushAndClose")?;
+            let finish = parse_value(params, "merge.flushAndClose")?;
             let followup = after_merge_event(state, &entry, finish, MergeEvent::Finish).await?;
             emit_rows(app, &followup);
             if followup.session_ended {
@@ -63,14 +63,13 @@ pub async fn dispatch(
             Ok(Value::Null)
         }
         "saveSettings" => {
-            let settings: MergeSettings = parse_value(params, "merge.saveSettings")?;
-            state.conflicts.save_merge_settings(&settings)?;
-            state.conflicts.set_editor_ignore(
+            let params: MergeSaveSettingsParams = parse_value(params, "merge.saveSettings")?;
+            to_json(&state.conflicts.save_editor_settings(
                 &entry.session_id,
                 &entry.file_path,
-                settings.ignore,
-            )?;
-            Ok(Value::Null)
+                params.editor_version,
+                &params.settings,
+            )?)
         }
         "compare" => {
             let mode = str_field(&params, "mode")
@@ -120,14 +119,26 @@ pub struct MergeFollowup {
 pub async fn after_merge_event(
     state: &AppState,
     entry: &MergeWindowEntry,
-    finish: MergeFinish,
+    snapshot: MergeEditorSnapshot,
     event: MergeEvent,
 ) -> Result<MergeFollowup, RpcError> {
-    let cancelled = finish.result == MergeResult::Cancel;
-    state
+    let cancelled = snapshot.finish.result == MergeResult::Cancel;
+    if !state
         .conflicts
-        .save_file_progress(&entry.session_id, &entry.file_path, finish)
-        .await?;
+        .save_editor_progress(
+            &entry.session_id,
+            &entry.file_path,
+            snapshot.finish,
+            snapshot.editor_version,
+            event == MergeEvent::Progress,
+        )
+        .await?
+    {
+        return Ok(MergeFollowup {
+            rows: None,
+            session_ended: false,
+        });
+    }
 
     let mut session_ended = false;
     if entry.standalone_single_file && event == MergeEvent::Finish {
@@ -270,16 +281,28 @@ fn parse_result<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, RpcEr
         .map_err(|e| RpcError::new("unknown", format!("result serialization failed: {e}")))
 }
 
-/// `Partial`-free mirror of `rebased_types::MergeSettings` — the legacy
-/// `merge.saveSettings` parses its params as the settings object itself.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeEditorInit {
+    pub editor_version: u32,
+    #[serde(flatten)]
+    pub init: rebased_types::MergeInit,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeEditorSnapshot {
+    pub editor_version: u32,
+    #[serde(flatten)]
+    pub finish: MergeFinish,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct MergeSaveSettingsParams {
-    pub highlight: rebased_types::HighlightMode,
-    pub ignore: rebased_types::IgnorePolicy,
-    pub sync_scroll: bool,
-    pub auto_apply: bool,
-    pub collapse_unchanged: bool,
+    pub editor_version: u32,
+    #[serde(flatten)]
+    pub settings: MergeSettings,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
@@ -294,7 +317,7 @@ pub async fn merge_get_init(
     app: AppHandle,
     state: State<'_, AppState>,
     win_id: String,
-) -> Result<rebased_types::MergeInit, RpcError> {
+) -> Result<MergeEditorInit, RpcError> {
     parse_result(call(&app, state.inner(), &win_id, "getInit", &()).await?)
 }
 
@@ -304,7 +327,7 @@ pub async fn merge_progress(
     app: AppHandle,
     state: State<'_, AppState>,
     win_id: String,
-    finish: MergeFinish,
+    finish: MergeEditorSnapshot,
 ) -> Result<(), RpcError> {
     call(&app, state.inner(), &win_id, "progress", &finish)
         .await
@@ -317,7 +340,7 @@ pub async fn merge_flush_and_close(
     app: AppHandle,
     state: State<'_, AppState>,
     win_id: String,
-    finish: MergeFinish,
+    finish: MergeEditorSnapshot,
 ) -> Result<(), RpcError> {
     call(&app, state.inner(), &win_id, "flushAndClose", &finish)
         .await
@@ -331,10 +354,8 @@ pub async fn merge_save_settings(
     state: State<'_, AppState>,
     win_id: String,
     params: MergeSaveSettingsParams,
-) -> Result<(), RpcError> {
-    call(&app, state.inner(), &win_id, "saveSettings", &params)
-        .await
-        .map(|_| ())
+) -> Result<u32, RpcError> {
+    parse_result(call(&app, state.inner(), &win_id, "saveSettings", &params).await?)
 }
 
 #[tauri::command]
@@ -356,6 +377,14 @@ mod tests {
     use crate::handlers::test_support;
     use crate::test_state;
     use serde_json::json;
+
+    // These older route tests prepare the core directly, without a getInit binding.
+    fn initial(finish: MergeFinish) -> MergeEditorSnapshot {
+        MergeEditorSnapshot {
+            finish,
+            editor_version: 0,
+        }
+    }
 
     fn finish(result: &str) -> MergeFinish {
         serde_json::from_value(json!({
@@ -509,6 +538,103 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn restarted_editor_acknowledges_clean_progress_and_rejects_stale_snapshots() {
+        use rebased_types::IgnorePolicy;
+        use test_support::{git, write};
+
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.add(test_support::init_conflicted_repo("merge-editor-version"));
+        write(&dir, "other.txt", "unrelated\n");
+        let heads = git(&dir, &["rev-parse", "HEAD", "MERGE_HEAD"]);
+        let index = git(&dir, &["ls-files", "--stage"]);
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let state = test_state();
+        crate::handlers::app::open_repo(&state, &root)
+            .await
+            .unwrap();
+        let repo = state.repos.get(&root).unwrap();
+        let svc = &state.conflicts;
+        let id = svc.start_session(&repo, None).await.unwrap().session_id;
+        let entry = entry(&id, &root, "a.txt", Some("dlg-ack"), false);
+        let (init, first) = svc.open_editor(&id, "a.txt").await.unwrap();
+        let progress = init.progress.unwrap();
+        let mut settings = init.settings;
+        assert_eq!(progress.states.len(), 1);
+        let snapshot = |version, text: &str, dirty| -> MergeEditorSnapshot {
+            parse_value(
+                json!({
+                    "editorVersion": version, "result": "CANCEL", "lines": [text, ""],
+                    "states": progress.states, "contentModified": dirty,
+                }),
+                "merge.progress",
+            )
+            .unwrap()
+        };
+        let apply = |payload| after_merge_event(&state, &entry, payload, MergeEvent::Progress);
+        let before = std::fs::read(dir.join("a.txt")).unwrap();
+        assert!(apply(snapshot(first, "ignored", false))
+            .await
+            .unwrap()
+            .rows
+            .is_none());
+        assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), before);
+        apply(snapshot(first, "manual", true)).await.unwrap();
+        assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"manual\n");
+
+        // None -> Trim -> None before the debounce fires. All snapshots have
+        // the same number of hunks; neither range nor policy alone proves freshness.
+        settings.ignore = IgnorePolicy::Trim;
+        let second = svc
+            .save_editor_settings(&id, "a.txt", first, &settings)
+            .unwrap();
+        settings.ignore = IgnorePolicy::None;
+        let third = svc
+            .save_editor_settings(&id, "a.txt", second, &settings)
+            .unwrap();
+        assert_ne!(first, third);
+        assert!(apply(snapshot(first, "late A", true)).await.is_err());
+        assert!(apply(snapshot(second, "late B", true)).await.is_err());
+        assert!(after_merge_event(
+            &state,
+            &entry,
+            snapshot(first, "late close", true),
+            MergeEvent::Finish
+        )
+        .await
+        .is_err());
+        assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"manual\n");
+        let reset = apply(snapshot(third, &progress.lines[0], false))
+            .await
+            .unwrap();
+        assert!(reset.rows.is_some());
+        assert_eq!(
+            std::fs::read(dir.join("a.txt")).unwrap(),
+            init.base.as_bytes()
+        );
+        assert!(apply(snapshot(third, "ignored again", false))
+            .await
+            .unwrap()
+            .rows
+            .is_none());
+
+        let (reopened, latest) = svc.open_editor(&id, "a.txt").await.unwrap();
+        assert_ne!(third, latest);
+        assert_eq!(reopened.progress.unwrap(), progress);
+        assert!(apply(snapshot(third, "closed editor", true)).await.is_err());
+        assert!(svc
+            .save_editor_settings(&id, "a.txt", third, &settings)
+            .is_err());
+        apply(snapshot(latest, "new draft", true)).await.unwrap();
+        assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"new draft\n");
+        assert_eq!(
+            std::fs::read(dir.join("other.txt")).unwrap(),
+            b"unrelated\n"
+        );
+        assert_eq!(git(&dir, &["ls-files", "--stage"]), index);
+        assert_eq!(git(&dir, &["rev-parse", "HEAD", "MERGE_HEAD"]), heads);
+    }
+
     /// A merge window opened from the Conflicts dialog refreshes its `rows`
     /// payload after every checkpoint, so the resolved state and the
     /// `Accept and Finish` button follow the merge window.
@@ -534,7 +660,7 @@ mod tests {
         let progress = after_merge_event(
             &state,
             &entry,
-            resolved_finish(&state, &session.session_id, "a.txt").await,
+            initial(resolved_finish(&state, &session.session_id, "a.txt").await),
             MergeEvent::Progress,
         )
         .await
@@ -557,7 +683,7 @@ mod tests {
         let mut result = resolved_finish(&state, &session.session_id, "a.txt").await;
         result.lines = vec!["typed result".into(), String::new()];
         result.content_modified = true;
-        let finished = after_merge_event(&state, &entry, result, MergeEvent::Finish)
+        let finished = after_merge_event(&state, &entry, initial(result), MergeEvent::Finish)
             .await
             .unwrap();
         assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"typed result\n");
@@ -628,7 +754,7 @@ mod tests {
             states: progress.states.clone(),
             content_modified: true,
         };
-        let checkpoint = after_merge_event(&state, &entry, draft, MergeEvent::Progress)
+        let checkpoint = after_merge_event(&state, &entry, initial(draft), MergeEvent::Progress)
             .await
             .unwrap();
         assert!(!checkpoint.session_ended);
@@ -658,7 +784,7 @@ mod tests {
                 .collect(),
             content_modified: true,
         };
-        let followup = after_merge_event(&state, &entry, finish, MergeEvent::Finish)
+        let followup = after_merge_event(&state, &entry, initial(finish), MergeEvent::Finish)
             .await
             .unwrap();
         assert!(followup.session_ended);
@@ -697,9 +823,14 @@ mod tests {
         let repo = state.repos.get(&root).unwrap();
         let session = state.conflicts.start_session(&repo, None).await.unwrap();
         let entry = entry(&session.session_id, &root, "a.txt", None, true);
-        let followup = after_merge_event(&state, &entry, finish("CANCEL"), MergeEvent::Finish)
-            .await
-            .unwrap();
+        let followup = after_merge_event(
+            &state,
+            &entry,
+            initial(finish("CANCEL")),
+            MergeEvent::Finish,
+        )
+        .await
+        .unwrap();
         assert!(followup.session_ended);
         assert!(state
             .conflicts
@@ -750,13 +881,17 @@ mod typed_wire_tests {
     #[test]
     fn save_settings_params_are_the_merge_settings_dto() {
         let value = serde_json::to_value(&MergeSaveSettingsParams {
-            highlight: rebased_types::HighlightMode::Words,
-            ignore: rebased_types::IgnorePolicy::Trim,
-            sync_scroll: true,
-            auto_apply: false,
-            collapse_unchanged: true,
+            editor_version: 42,
+            settings: MergeSettings {
+                highlight: rebased_types::HighlightMode::Words,
+                ignore: rebased_types::IgnorePolicy::Trim,
+                sync_scroll: true,
+                auto_apply: false,
+                collapse_unchanged: true,
+            },
         })
         .unwrap();
+        assert_eq!(value["editorVersion"], 42);
         assert_eq!(value["syncScroll"], true);
         assert_eq!(value["autoApply"], false);
         assert_eq!(value["collapseUnchanged"], true);

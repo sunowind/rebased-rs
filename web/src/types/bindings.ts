@@ -105,10 +105,10 @@ export const commands = {
 	logSelectRow: (tabId: string, params: LogSelectRowParams, options?: InvokeOptions) => __TAURI_INVOKE<LogSelectRowResult>("log_select_row", { tabId, params }, options),
 	logAction: (tabId: string, params: LogActionParams, options?: InvokeOptions) => __TAURI_INVOKE<Value>("log_action", { tabId, params }, options),
 	logTabCall: (tabId: string, params: LogTabCallParams, options?: InvokeOptions) => __TAURI_INVOKE<Value>("log_tab_call", { tabId, params }, options),
-	mergeGetInit: (winId: string, options?: InvokeOptions) => __TAURI_INVOKE<MergeInit>("merge_get_init", { winId }, options),
-	mergeProgress: (winId: string, finish: MergeFinish, options?: InvokeOptions) => __TAURI_INVOKE<null>("merge_progress", { winId, finish }, options),
-	mergeFlushAndClose: (winId: string, finish: MergeFinish, options?: InvokeOptions) => __TAURI_INVOKE<null>("merge_flush_and_close", { winId, finish }, options),
-	mergeSaveSettings: (winId: string, params: MergeSaveSettingsParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("merge_save_settings", { winId, params }, options),
+	mergeGetInit: (winId: string, options?: InvokeOptions) => __TAURI_INVOKE<MergeEditorInit>("merge_get_init", { winId }, options),
+	mergeProgress: (winId: string, finish: MergeEditorSnapshot, options?: InvokeOptions) => __TAURI_INVOKE<null>("merge_progress", { winId, finish }, options),
+	mergeFlushAndClose: (winId: string, finish: MergeEditorSnapshot, options?: InvokeOptions) => __TAURI_INVOKE<null>("merge_flush_and_close", { winId, finish }, options),
+	mergeSaveSettings: (winId: string, params: MergeSaveSettingsParams, options?: InvokeOptions) => __TAURI_INVOKE<number>("merge_save_settings", { winId, params }, options),
 	mergeCompare: (winId: string, params: MergeCompareParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("merge_compare", { winId, params }, options),
 	/**  Generic `dialog:<dialogId>` resolver — Esc / the window's close button. */
 	dialogCancel: (dialogId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("dialog_cancel", { dialogId }, options),
@@ -1297,6 +1297,14 @@ export type MergeCompareParams = {
 	mode: CompareMode,
 };
 
+export type MergeEditorInit = {
+	editorVersion: number,
+} & MergeInit;
+
+export type MergeEditorSnapshot = {
+	editorVersion: number,
+} & MergeFinish;
+
 /**
  *  Sent by the merge window when it finishes (`merge:<sessionId>` / `flushAndClose`,
  *  docs/CONTRACTS.md §6): the result text and the model state.
@@ -1345,17 +1353,9 @@ export type MergeProgress = {
 /**  MergeResult: how the merge window was closed. */
 export type MergeResult = "CANCEL" | "LEFT" | "RIGHT" | "RESOLVED";
 
-/**
- *  `Partial`-free mirror of `rebased_types::MergeSettings` — the legacy
- *  `merge.saveSettings` parses its params as the settings object itself.
- */
 export type MergeSaveSettingsParams = {
-	highlight: HighlightMode,
-	ignore: IgnorePolicy,
-	syncScroll: boolean,
-	autoApply: boolean,
-	collapseUnchanged: boolean,
-};
+	editorVersion: number,
+} & MergeSettings;
 
 /**  Settings of the three-pane merge window. */
 export type MergeSettings = {

@@ -18,7 +18,8 @@ const fixture = {
 };
 
 function mount(restored = false) {
-  rpcTransport.replies({ mergeSaveSettings: undefined, mergeProgress: undefined });
+  rpcTransport.replies({ mergeProgress: undefined, mergeFlushAndClose: undefined });
+  rpcTransport.reply('mergeSaveSettings', (params: Record<string, unknown>) => Number(params.editorVersion) + 1);
   // A host MergeInit includes progress even for the first open.
   const { lines, states } = createMergeModel(fixture.base, fixture.left, fixture.right, 'none');
   const progress: MergeProgress = { lines, states, contentModified: restored };
@@ -26,7 +27,7 @@ function mount(restored = false) {
     lines[0] = 'saved-header';
     states[2].resolvedLeft = true;
   }
-  render(<MergeApp init={{ ...fixture, progress }} winId="merge-policy" />);
+  render(<MergeApp init={{ ...fixture, progress, editorVersion: 41 }} winId="merge-policy" />);
   return editor('result');
 }
 
@@ -45,6 +46,7 @@ const type = (view: EditorView, insert: string) =>
 
 it('rebuilds edge, internal and hard hunks independently for all three whitespace settings', async () => {
   mount();
+  let editorVersion = 41;
   for (const [label, ignore, starts] of [
     ['Trim Whitespaces', 'trim', [3, 5]],
     ['Ignore Whitespaces', 'whitespace', [5]],
@@ -53,7 +55,7 @@ it('rebuilds edge, internal and hard hunks independently for all three whitespac
     const previous = editor('result');
     choose(label);
     await waitFor(() => expect(editor('result')).not.toBe(previous));
-    expect(rpcTransport.last('mergeSaveSettings')?.args).toEqual(['merge-policy', { ...init.settings, ignore }]);
+    expect(rpcTransport.last('mergeSaveSettings')?.args).toEqual(['merge-policy', { ...init.settings, ignore, editorVersion: editorVersion++ }]);
     const result = editor('result');
     expect(modelValue(result.state).states.map(s => s.start)).toEqual(starts);
     expect(result.state.doc.toString()).toBe(fixture.base);
@@ -67,6 +69,7 @@ it('keeps a restored draft on Continue and never replays it after confirmed rest
   type(result, 'new-');
   const before = modelValue(result.state);
   await waitFor(() => expect(rpcTransport.callsOf('mergeProgress')).toHaveLength(1));
+  expect(rpcTransport.paramsOf('mergeProgress').editorVersion).toBe(41);
   choose('Trim Whitespaces');
   fireEvent.click(screen.getByRole('button', { name: 'Continue Merge' }));
   expect(editor('result')).toBe(result);
@@ -84,10 +87,12 @@ it('keeps a restored draft on Continue and never replays it after confirmed rest
   expect(status()).toBe('1 change, 1 conflict');
   await waitFor(() => expect(rpcTransport.callsOf('mergeProgress')).toHaveLength(2));
   expect(rpcTransport.paramsOf('mergeProgress')).toMatchObject({
-    result: 'CANCEL', lines: fixture.base.split('\n'), contentModified: false,
+    editorVersion: 42, result: 'CANCEL', lines: fixture.base.split('\n'), contentModified: false,
     states: [{ start: 3, end: 4 }, { start: 5, end: 6, resolvedLeft: false, resolvedRight: false }],
   });
   expect(rpcTransport.callsOf('mergeFlushAndClose')).toHaveLength(0);
+  await act(async () => rpcTransport.emitEvent('mergeCloseRequestedEvent', { sessionId: 'merge-policy' }));
+  await waitFor(() => expect(rpcTransport.paramsOf('mergeFlushAndClose').editorVersion).toBe(42));
 });
 
 it('locks Result during an ignore restart and restores the same draft on settings failure', async () => {
@@ -106,6 +111,7 @@ it('locks Result during an ignore restart and restores the same draft on setting
   expect(view.contentDOM.hasAttribute('aria-readonly')).toBe(false);
   type(view, 'after-');
   expect(view.state.doc.line(1).text).toBe('after-saved-header');
+  await waitFor(() => expect(rpcTransport.paramsOf('mergeProgress').editorVersion).toBe(41));
   expect(status()).toBe('2 changes, 1 conflict');
   expect(rpcTransport.callsOf('mergeFlushAndClose')).toHaveLength(0);
 });
