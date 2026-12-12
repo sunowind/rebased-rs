@@ -80,10 +80,10 @@ it('preloads the selected Shelf name and cancels a draft without submitting it',
   await act(() => { render(<App />); });
   const open = () => rpcTransport.emitEvent('appDialogOpenEvent', {
     dialogId: 'rename-shelf', kind: 'log.newCommitMessage',
-    props: { label: 'Rename Shelved Changelist', message: a.name, okText: 'Rename' },
+    props: { label: '', message: a.name, shelfRename: true },
   });
   act(open);
-  const dialog = () => within(screen.getByRole('dialog', { name: 'New Commit Message' }));
+  const dialog = () => within(screen.getByRole('dialog', { name: 'Rename Shelved Changelist' }));
   const message = () => dialog().getByRole('textbox') as HTMLTextAreaElement;
   expect(message().value).toBe(a.name);
   fireEvent.input(message(), { target: { value: '   ' } });

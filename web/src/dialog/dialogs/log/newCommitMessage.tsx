@@ -9,6 +9,7 @@ export interface NewCommitMessageProps {
   label: string;
   message: string;
   okText?: string;
+  shelfRename?: boolean;
 }
 
 /** GitNewCommitMessageActionDialog: commit message editor used by "Extract Selected Changes to Separate Commit…". */
@@ -21,7 +22,7 @@ registerDialog<NewCommitMessageProps>('log.newCommitMessage', ({ props, submit, 
   };
   return (
     <DialogFrame
-      title={t('New Commit Message')}
+      title={props.shelfRename ? t('Rename Shelved Changelist') : t('New Commit Message')}
       width={600}
       onCancel={cancel}
       onOk={ok}
@@ -30,12 +31,12 @@ registerDialog<NewCommitMessageProps>('log.newCommitMessage', ({ props, submit, 
         <>
           <Button onClick={cancel}>{t('Cancel')}</Button>
           <Button primary onClick={ok} disabled={!message.trim()}>
-            {props.okText ?? t('OK')}
+            {props.shelfRename ? t('Rename') : props.okText ?? t('OK')}
           </Button>
         </>
       }
     >
-      <div style={{ padding: '2px 0 4px' }}>{props.label}</div>
+      {props.label && <div style={{ padding: '2px 0 4px' }}>{props.label}</div>}
       <textarea
         class="text-area mono"
         rows={12}

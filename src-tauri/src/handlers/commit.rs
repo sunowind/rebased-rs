@@ -1032,8 +1032,7 @@ async fn rename_shelf(
         .into_iter()
         .find(|shelf| shelf.id == id)
         .ok_or_else(|| not_found("The selected shelf no longer exists"))?;
-    let props =
-        json!({"label": "Rename Shelved Changelist", "message": current.name, "okText": "Rename"});
+    let props = json!({"label": "", "message": current.name, "shelfRename": true});
     let app_handle = app.clone();
     let methods = dialog::submit_operation(move |payload: Value| {
         let app = app_handle.clone();
@@ -3828,6 +3827,34 @@ mod tests {
                 assert!(state.dialogs.is_pending(&id));
                 assert_eq!(read().list(), stored_before.list());
             }
+            let metadata = state.data_dir.join("shelf.json");
+            let backup = state.data_dir.join("shelf-fixture-original.json");
+            let original = fs::read(&metadata).unwrap();
+            fs::rename(&metadata, &backup).unwrap();
+            fs::create_dir(&metadata).unwrap();
+            let failed = dialog::call_core(
+                &state,
+                &id,
+                "submit",
+                json!({"message":"  target new name  "}),
+            )
+            .await;
+            let still_pending = state.dialogs.is_pending(&id);
+            let cached = state.commit.lock().await.shelf().list();
+            let old_bytes = fs::read(&backup).unwrap();
+            let blocked_path_preserved = metadata.is_dir();
+            fs::remove_dir(&metadata).unwrap();
+            fs::rename(&backup, &metadata).unwrap();
+            assert!(failed.is_err());
+            assert!(still_pending);
+            assert!(blocked_path_preserved);
+            assert_eq!(old_bytes, original);
+            assert_eq!(fs::read(&metadata).unwrap(), original);
+            assert_eq!(
+                cached,
+                stored_before.list(),
+                "a failed save must not publish the new name"
+            );
             assert_eq!(
                 dialog::call_core(
                     &state,

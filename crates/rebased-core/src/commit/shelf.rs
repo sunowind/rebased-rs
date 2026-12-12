@@ -7,6 +7,7 @@
 //! app data dir; tests: a temp dir).
 
 use std::collections::HashSet;
+use std::io::Write;
 use std::path::PathBuf;
 
 use rebased_types::{Change, ChangeStatus, ShelfFileInfo, ShelfInfo};
@@ -376,13 +377,43 @@ impl Shelf {
         })
     }
 
-    /// Renames a shelved changelist.
+    /// Rename without publishing the candidate until its metadata is on disk.
     pub fn rename(&mut self, id: &str, name: &str) -> Result<(), CoreError> {
         validate_shelf_id(id)?;
-        if let Some(item) = self.items.iter_mut().find(|s| s.id == id) {
-            item.name = name.to_string();
-            self.save()?;
+        let index = self
+            .items
+            .iter()
+            .position(|item| item.id == id)
+            .ok_or_else(|| CoreError::NotFound("The selected shelf no longer exists".into()))?;
+        if self.items[index].name == name {
+            return Ok(());
         }
+        let mut candidate = self.items.clone();
+        candidate[index].name = name.to_string();
+        let text = serde_json::to_string_pretty(&candidate)
+            .map_err(|e| CoreError::Other(format!("shelf not serializable: {e}")))?;
+        // Never truncate the previous metadata on a failed write. The temp
+        // file stays in this directory so the final replacement is atomic.
+        let temporary = self.dir.join(new_id("shelf-rename-tmp"));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temporary)?;
+        let written = file
+            .write_all(text.as_bytes())
+            .and_then(|_| file.sync_all());
+        drop(file);
+        if let Err(error) =
+            written.and_then(|_| std::fs::rename(&temporary, self.dir.join("shelf.json")))
+        {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(error.into());
+        }
+        self.items = candidate;
         Ok(())
     }
 
