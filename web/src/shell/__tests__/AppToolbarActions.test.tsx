@@ -202,7 +202,12 @@ it.each([
   const merge = label === 'Merge';
   const root = second.root;
   const dialogId = 'palette-' + label;
-  const refs = ['origin/integration', 'feature/B', 'feature/old', 'base/B'].map(value => ({ value }));
+  const refs = [
+    { label: 'origin/integration', value: 'refs/remotes/origin/integration' },
+    { label: 'feature/B', value: 'refs/heads/feature/B' },
+    { label: 'feature/old', value: 'refs/heads/feature/old' },
+    { label: 'base/B', value: 'refs/heads/base/B' },
+  ];
   const props = {
     root, repos: [{ root, name: 'project', branch: 'main' }],
     ...(merge ? { branches: { [root]: refs } } : { refs: { [root]: refs }, locals: { [root]: [] } }),
@@ -250,7 +255,7 @@ it.each([
       expect(field).toHaveProperty('value', search);
       fireEvent.keyDown(field, { key: 'Enter' });
     } else fireEvent.click(match);
-    expect(field).toHaveProperty('value', value);
+    expect(field).toHaveProperty('value', refs.find(item => item.label === value)!.value);
     expect(document.querySelector('.combo-popup')).toBeNull();
   };
   const message = 'Combine B\n\nOnly the selected feature';
@@ -265,7 +270,7 @@ it.each([
   if (merge) {
     fireEvent.input(dialog.getByPlaceholderText('Commit message'), { target: { value: message } });
   } else {
-    expect(dialog.getByPlaceholderText('old base (branch or hash)')).toHaveProperty('value', 'origin/integration');
+    expect(dialog.getByPlaceholderText('old base (branch or hash)')).toHaveProperty('value', 'refs/remotes/origin/integration');
     fireEvent.click(dialog.getByRole('button', { name: label }));
     expect(dialog.getByText('Select a new base')).toBeTruthy();
     expect(rpcTransport.callsOf('dialogSubmit')).toHaveLength(0);
@@ -276,8 +281,8 @@ it.each([
   await act(async () => { fireEvent.click(dialog.getByRole('button', { name: action === 'cancel' ? 'Cancel' : label })); });
   const apply = action === 'apply';
   const payload = merge
-    ? { root, branch: 'feature/B', options: apply ? ['commit-msg'] : [], message: apply ? message : '' }
-    : { root, upstream: 'origin/integration', options: apply ? ['onto'] : [], onto: apply ? 'base/B' : '', branch: '' };
+    ? { root, branch: 'refs/heads/feature/B', options: apply ? ['commit-msg'] : [], message: apply ? message : '' }
+    : { root, upstream: 'refs/remotes/origin/integration', options: apply ? ['onto'] : [], onto: apply ? 'refs/heads/base/B' : '', branch: '' };
   expect(rpcTransport.callsOf('dialogSubmit').map(c => c.args)).toEqual(action === 'cancel' ? [] : [[dialogId, payload]]);
   expect(rpcTransport.callsOf('dialogCancel').map(c => c.scope)).toEqual(action === 'cancel' ? [dialogId] : []);
   expect(screen.queryByRole('dialog')).toBeNull();

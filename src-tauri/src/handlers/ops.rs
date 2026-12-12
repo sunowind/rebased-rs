@@ -1770,14 +1770,16 @@ fn branch_items(
         } else {
             "general/vcs"
         };
-        let value = if counts[&reference.name] > 1 {
+        // Only the label may be abbreviated. The identity selected by the
+        // user must survive changes to other namespaces while the dialog is open.
+        let label = if counts[&reference.name] > 1 {
             &reference.full_name
         } else {
             &reference.name
         };
-        items.push(json!({ "value": value, "icon": icon }));
+        items.push(json!({ "value": reference.full_name, "label": label, "icon": icon }));
     }
-    items.sort_by(|a, b| a["value"].as_str().cmp(&b["value"].as_str()));
+    items.sort_by(|a, b| a["label"].as_str().cmp(&b["label"].as_str()));
     items.dedup_by(|a, b| a["value"] == b["value"]);
     items
 }
@@ -1937,6 +1939,19 @@ fn merge_dialog_preview(
         ],
         current.as_deref(),
     );
+    let initial_branch = initial_branch.as_deref().and_then(|seed| {
+        let mut matches = items
+            .iter()
+            .filter_map(|item| item["value"].as_str())
+            .filter(|full| {
+                *full == seed
+                    || (!seed.starts_with("refs/")
+                        && (full.strip_prefix("refs/heads/") == Some(seed)
+                            || full.strip_prefix("refs/remotes/") == Some(seed)))
+            });
+        let selected = matches.next()?;
+        matches.next().is_none().then(|| selected.to_owned())
+    });
     let mut branches = serde_json::Map::new();
     branches.insert(root.clone(), json!(items));
     let props = json!({
@@ -3110,8 +3125,11 @@ mod tests {
             let items = refs[&b_root].as_array().unwrap();
             assert!(items
                 .iter()
-                .any(|r| r["value"] == "team/origin/integration"));
-            assert!(!items.iter().any(|r| r["value"] == "origin/main"));
+                .any(|r| r["value"] == "refs/remotes/team/origin/integration"
+                    && r["label"] == "team/origin/integration"));
+            assert!(!items
+                .iter()
+                .any(|r| r["value"] == "refs/remotes/origin/main"));
         }
         for kind in ["ops.update", "ops.push", "ops.merge", "ops.rebase"] {
             let methods = dialog::submit_operation(|_| async { panic!("cancel must not submit") });
@@ -3710,7 +3728,7 @@ mod tests {
     }
 
     /// Combo items of the merge / rebase dialogs: filtered by kind, sorted by
-    /// value and with the excluded ref removed.
+    /// label and with the excluded ref removed.
     #[tokio::test]
     async fn branch_items_filter_sort_and_exclude_refs() {
         let mut cleanup = test_support::Cleanup::new();
@@ -3724,17 +3742,22 @@ mod tests {
 
         let locals = branch_items(&repo, &[rebased_types::RefType::Local], None);
         let names: Vec<&str> = locals.iter().filter_map(|i| i["value"].as_str()).collect();
-        assert_eq!(names, vec!["alpha", "feature", "main"]);
+        assert_eq!(
+            names,
+            vec!["refs/heads/alpha", "refs/heads/feature", "refs/heads/main"]
+        );
+        assert_eq!(locals[0]["label"], "alpha");
         assert!(locals.iter().all(|i| i["icon"] == "general/vcs"));
 
         let tags = branch_items(&repo, &[rebased_types::RefType::Tag], None);
         assert_eq!(tags.len(), 1);
-        assert_eq!(tags[0]["value"], "v1.0");
+        assert_eq!(tags[0]["value"], "refs/tags/v1.0");
+        assert_eq!(tags[0]["label"], "v1.0");
         assert_eq!(tags[0]["icon"], "nodes/tag");
 
         // The current branch is excluded from the "merge into current" list.
         let without_main = branch_items(&repo, &[rebased_types::RefType::Local], Some("main"));
-        assert!(!without_main.iter().any(|i| i["value"] == "main"));
+        assert!(!without_main.iter().any(|i| i["value"] == "refs/heads/main"));
         assert_eq!(without_main.len(), 2);
         test_support::assert_clean(&dir);
     }
@@ -3749,6 +3772,63 @@ mod tests {
         dir.file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn history_dialog_unique_picker_values_cannot_rebind_to_another_namespace() {
+        use test_support::{commit_all, git, write};
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.repo("history-ref-replacement");
+        let root = root_of(&dir);
+        git(&dir, &["branch", "was-branch"]);
+        git(&dir, &["tag", "was-tag"]);
+        write(&dir, "new.txt", "later\n");
+        commit_all(&dir, "newer");
+        let state = test_state();
+        state.repos.open(&dir).await.unwrap().unwrap();
+        let (_, merge) = merge_dialog_preview(&state, &root, Some("was-branch".into())).unwrap();
+        let (_, rebase) = rebase_dialog_preview(&state, &root).unwrap();
+        let selected = |items: &Value, name: &str| {
+            items
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row.get("label").unwrap_or(&row["value"]) == name)
+                .unwrap()["value"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let branch = selected(&merge["branches"][&root], "was-branch");
+        let tag = selected(&rebase["refs"][&root], "was-tag");
+        let local = selected(&rebase["locals"][&root], "was-branch");
+        git(&dir, &["branch", "-d", "was-branch"]);
+        git(&dir, &["tag", "was-branch"]);
+        git(&dir, &["tag", "-d", "was-tag"]);
+        git(&dir, &["branch", "was-tag"]);
+        let before = git(&dir, &["show-ref", "--head"]);
+        for value in [
+            &branch[..],
+            &tag[..],
+            merge["initialBranch"].as_str().unwrap(),
+        ] {
+            assert!(
+                validate_history_revision(&state, &root, value, "The selected ref")
+                    .await
+                    .is_err(),
+                "{value} rebound"
+            );
+        }
+        assert!(history_switch_branch(&state, &root, &local).await.is_err());
+        assert_eq!(branch, "refs/heads/was-branch");
+        assert_eq!(tag, "refs/tags/was-tag");
+        assert_eq!(merge["initialBranch"], branch);
+        assert_eq!(local, branch);
+        // A newly typed, currently unique shorthand still works.
+        validate_history_revision(&state, &root, "was-tag", "The merge branch")
+            .await
+            .unwrap();
+        assert_eq!(git(&dir, &["show-ref", "--head"]), before);
     }
 
     #[tokio::test]
@@ -3793,7 +3873,7 @@ mod tests {
         }
         assert!(!has(&merge["branches"][&root], "refs/tags/topic"));
         assert!(has(&rebase["refs"][&root], "refs/tags/topic"));
-        assert!(has(&rebase["refs"][&root], "main"));
+        assert!(has(&rebase["refs"][&root], "refs/heads/main"));
         let before = git(&dir, &["show-ref", "--head"]);
         assert!(validate_history_revision(
             &state,
