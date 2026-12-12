@@ -135,3 +135,22 @@ buffer.
   ```
 
 - Screenshots of failed steps land in `/tmp/rebased-ui-failures` (`UI_TEST_SCREENSHOTS` overrides it).
+
+### Focused native Merge draft lifecycle
+
+Start a **fresh English, isolated debug app** with no repositories. Use a Pilot wrapper
+that verifies the explicit socket belongs to the isolated PID and confirms its separate
+app data before each command. Pass an existing scratch directory under `/tmp`:
+
+```bash
+bash tests/ui/merge-save-reopen.sh /absolute/path/to/verified-pilot-wrapper /tmp/your-scratch
+```
+
+This is separate from the numbered fixture-reset runner. It creates a disposable Git
+conflict, opens the conflict from the Commit tool's operation banner, and uses the actual
+Merge WebView's editor and buttons. It checks that Continue Merge keeps the draft open
+and that Save and Close saves the exact bytes without changing HEAD, MERGE_HEAD,
+the index (including all conflict stages), or an unrelated file. It then reopens the
+same file from the **same** Conflicts dialog and checks the displayed draft independently.
+It does not verify native title-bar clicks, reopen after ending the Conflicts session,
+or app restart. The fixture and oracle remain under the supplied scratch directory.
