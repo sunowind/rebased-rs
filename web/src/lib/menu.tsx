@@ -107,6 +107,7 @@ function PopupFrame({ anchor, close, children, class: cls }: { anchor: Anchor; c
       if (!ref.current?.contains(e.target as Node) && !(e.target as Element).closest?.('.popup')) close();
     };
     const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Escape') {
         e.stopPropagation();
         close();
@@ -219,7 +220,7 @@ function MenuList({
 
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
-      if (submenu) return;
+      if (submenu || ev.isComposing || ev.keyCode === 229) return;
       if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
         ev.preventDefault();
         if (visible.length === 0) return;

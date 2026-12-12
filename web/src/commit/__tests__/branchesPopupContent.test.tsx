@@ -186,6 +186,32 @@ describe('BranchesPopup: scoped keyboard navigation and dismissal', () => {
     expect(rpcTransport.methods()).toEqual(['branchesReady', 'branchesRefActions']);
   });
 
+  it.each([
+    { key: 'Enter', isComposing: true },
+    { key: 'Escape', isComposing: true },
+    { key: 'Enter', keyCode: 229 },
+    { key: 'Escape', keyCode: 229 },
+  ])('leaves an active ref menu untouched during composition: %o', async ime => {
+    const { key, search, close } = await show();
+    rpcTransport.reply('branchesRefActions', [{ label: 'Compare with Current', action: 'compare' }]);
+    rpcTransport.reply('branchesRunRef', null);
+    key('End');
+    await act(async () => { key('Enter'); await Promise.resolve(); });
+    key('ArrowDown');
+    const allowed = fireEvent.keyDown(search, { ...ime, cancelable: true });
+    expect(rpcTransport.callsOf('branchesRunRef')).toHaveLength(0);
+    expect(screen.getByRole('menuitem', { name: 'Compare with Current' })).toBeTruthy();
+    expect(allowed).toBe(true);
+    expect(close).not.toHaveBeenCalled();
+    key(ime.key);
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(rpcTransport.callsOf('branchesRunRef')).toHaveLength(ime.key === 'Enter' ? 1 : 0);
+    if (ime.key === 'Enter') {
+      expect(rpcTransport.paramsOf('branchesRunRef')).toEqual({ root: '/beta', type: 'local', name: 'topic', action: 'compare' });
+    }
+    expect(close).not.toHaveBeenCalled();
+  });
+
   it('walks to the enclosing section and collapses only that repository’s rows', async () => {
     const { list, key, selected } = await show();
     list.focus();
