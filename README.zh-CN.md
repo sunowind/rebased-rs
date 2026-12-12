@@ -34,7 +34,7 @@ Rebased-rs 是作者日常使用的个人 macOS Git 客户端，目前处于**�
 准备好 Xcode 命令行工具、通过 rustup 安装的稳定版 Rust、Python 3.11+、wasm-pack，以及 [mise.toml](mise.toml) 指定的 Node.js 和 pnpm。
 
 ```sh
-rustup target add wasm32-unknown-unknown aarch64-apple-darwin
+rustup toolchain install --no-self-update
 pnpm install --frozen-lockfile
 pnpm --dir web install --frozen-lockfile --ignore-scripts
 pnpm dev
@@ -42,15 +42,21 @@ pnpm dev
 
 运行 `pnpm build`，ARM64 安装包会生成到 `target/aarch64-apple-darwin/release/bundle/dmg/`。使用当前版本号运行 `bash scripts/verify-dmg.sh 0.2.9` 可验证临时安装并生成校验文件。可选运行 `bash scripts/install-cli.sh` 安装启动器，之后用 `rebased .` 打开仓库。
 
-[Checks](.github/workflows/checks.yml) 会在向 main 推送代码、向 main 提交 PR 或手动触发时运行。自动工作流首次成功前保留 Husky。提交前检查类型和翻译，推送前检查绑定、UI 测试工具和完整测试套件。
+在根目录运行 `pnpm install` 会启用 Husky。首次检查类型前先构建 WASM。每次提交前，Husky 会检查整个工作区的 Rust 格式、TypeScript 类型和翻译。未暂存的改动也可能阻止提交，钩子不会改写文件或暂存区。在 [Checks](.github/workflows/checks.yml) 首次自动运行成功前，推送前的钩子还会检查绑定、运行两项 Python 测试工具自测和完整测试套件。
+
+向 main 推送代码、向 main 提交 PR 或手动触发 Checks 时，都会构建生产版前端。标签构建由 Tauri 在打包 DMG 时调用 Vite。可在本地运行以下检查。
 
 ```sh
+cargo fmt --all -- --check
 pnpm --dir web build:wasm
+pnpm --dir web exec vite build
 pnpm typecheck
 pnpm l10n-check
 pnpm gen-types --check
 python3 scripts/test_ui_fixture.py && python3 scripts/test_ui_runner.py
 pnpm test
+cargo clippy --locked --workspace --all-targets
+git diff --exit-code -- Cargo.lock pnpm-lock.yaml web/pnpm-lock.yaml
 ```
 
 推送版本标签后，工作流通过验证才会生成发布**草稿**。正式发布前需确认安装体验和核心 Git 操作。

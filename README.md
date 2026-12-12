@@ -34,7 +34,7 @@ Official downloads target Apple Silicon. No Intel binaries are provided. Windows
 Install Xcode Command Line Tools, stable Rust via rustup, Python 3.11+, wasm-pack and the Node.js and pnpm versions in [mise.toml](mise.toml).
 
 ```sh
-rustup target add wasm32-unknown-unknown aarch64-apple-darwin
+rustup toolchain install --no-self-update
 pnpm install --frozen-lockfile
 pnpm --dir web install --frozen-lockfile --ignore-scripts
 pnpm dev
@@ -42,15 +42,21 @@ pnpm dev
 
 Run `pnpm build` for the ARM64 DMG in `target/aarch64-apple-darwin/release/bundle/dmg/`. Run `bash scripts/verify-dmg.sh 0.2.9` with the current version to test a temporary installation and generate the checksum. Optionally run `bash scripts/install-cli.sh` for the `rebased .` launcher.
 
-[Checks](.github/workflows/checks.yml) runs on code pushes and pull requests to main, and on manual dispatch. Husky remains enabled while the automated workflow awaits its first successful run. Commits check types and translations. Pushes check bindings, UI test infrastructure and the full suite.
+Running `pnpm install` at the repository root enables Husky. Build WASM before the first type check. Before each commit, Husky checks Rust formatting, TypeScript and translations across the working tree. Unstaged changes can block a commit. The hook leaves files and staging untouched. Until the first successful automatic [Checks](.github/workflows/checks.yml) run, the pre-push hook also checks bindings, runs both Python harness tests and runs the full test suite.
+
+The Checks workflow runs on code pushes and pull requests to main and on manual dispatch. It builds the production web app. Tag builds run Vite through Tauri when packaging the DMG. Run the checks locally with the following commands.
 
 ```sh
+cargo fmt --all -- --check
 pnpm --dir web build:wasm
+pnpm --dir web exec vite build
 pnpm typecheck
 pnpm l10n-check
 pnpm gen-types --check
 python3 scripts/test_ui_fixture.py && python3 scripts/test_ui_runner.py
 pnpm test
+cargo clippy --locked --workspace --all-targets
+git diff --exit-code -- Cargo.lock pnpm-lock.yaml web/pnpm-lock.yaml
 ```
 
 Version tags trigger a verified **draft** release. Review the installation and core Git workflows before publishing.

@@ -1,3 +1,4 @@
 set -e
+cargo fmt --all -- --check
 pnpm typecheck
 pnpm l10n-check
