@@ -2156,6 +2156,36 @@ mod tests {
         assert_eq!(find_matching_herdr_space_id(&empty_id, &target), None);
     }
 
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn diff_reveal_selects_only_the_requested_worktree_file_without_launching_finder() {
+        use crate::handlers::test_support::{git, temp_dir, write, Cleanup};
+        let mut cleanup = Cleanup::new();
+        let temp = cleanup.add(temp_dir("diff-reveal"));
+        let state = crate::test_state();
+        let path = "docs/当前 file.txt";
+        let mut roots = Vec::new();
+        for side in ["A", "B"] {
+            let dir = temp.join(side).join("project");
+            std::fs::create_dir_all(&dir).unwrap();
+            git(&dir, &["init", "-q", "-b", "main"]);
+            write(&dir, path, side);
+            let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+            open_repo(&state, &root).await.unwrap();
+            roots.push(root);
+        }
+        for (root, expected) in roots.iter().zip(["A", "B"]) {
+            let target = resolve_open_target(&state, Some(root.clone()), Some(path.into()))
+                .await
+                .unwrap();
+            let absolute = Path::new(root).join(path);
+            let launch = reveal_launch(&target.absolute, target.relative.is_some());
+            assert_eq!(launch.program, "open");
+            assert_eq!(launch.args, ["-R", "--", absolute.to_str().unwrap()]);
+            assert_eq!(std::fs::read_to_string(&absolute).unwrap(), expected);
+        }
+    }
+
     #[tokio::test]
     async fn external_tools_only_open_the_opened_repository_or_its_worktrees() {
         let state = crate::test_state();

@@ -505,7 +505,17 @@ export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot, o
           </span>
         )}
       </Toolbar>
-      <div class={`diff-body mono ${unified ? 'unified' : 'side'} ${wrap ? 'wrap' : ''} ${mode === 'diff' ? '' : 'hidden'}`} ref={body} tabIndex={0}>
+      <div class={`diff-body mono ${unified ? 'unified' : 'side'} ${wrap ? 'wrap' : ''} ${mode === 'diff' ? '' : 'hidden'}`} ref={body} tabIndex={0}
+        onKeyDown={e => {
+          // F4 belongs to this focused preview only, never a log tree or hidden tab.
+          if (!onOpenFile || !repoRoot || mode !== 'diff' || e.key !== 'F4' || e.defaultPrevented ||
+              e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.repeat || e.isComposing || e.keyCode === 229 ||
+              !e.currentTarget.contains(document.activeElement) || e.currentTarget.closest('.tab-view:not(.active), [inert]') ||
+              document.querySelector('.popup, [role="dialog"], dialog[open]')) return;
+          e.preventDefault();
+          e.stopPropagation();
+          onOpenFile(repoRoot, path);
+        }}>
         {typeof content === 'string' ? <div class="diff-empty">{content}</div> : content}
       </div>
       {canPreview && mode === 'preview' && (
