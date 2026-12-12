@@ -79,3 +79,39 @@ it.each([
   expect(roots.getAllByRole('tab')).toHaveLength(2);
   expect(roots.getByRole('tab', { selected: true })).toBe(target);
 });
+
+it('disables toolbar Fetch without a repository and issues one workspace fetch while busy', async () => {
+  const pending = deferred<{ failures: string[] }>();
+  rpcTransport.replies({
+    appGetState: { repos: [], activeRepo: null, recentRepos: [], theme: { themeClass: 'ij-light', dark: false }, settings: {} },
+    appGetConsoleHistory: [],
+    appSetActiveRepo: { root: second.root },
+    branchesFetch: () => pending.promise,
+  });
+  await act(() => { render(<App />); });
+  const fetch = screen.getByRole('button', { name: 'Fetch' });
+  expect(fetch).toHaveProperty('disabled', true);
+  fetch.click();
+  expect(rpcTransport.callsOf('branchesFetch')).toHaveLength(0);
+
+  act(() => rpcTransport.emitEvent('appReposEvent', { repos: [first, second] }));
+  const roots = within(screen.getByRole('tablist', { name: 'Open repositories' }));
+  const target = roots.getByRole('tab', { selected: false });
+  fireEvent.click(target);
+  expect(fetch).toHaveProperty('disabled', false);
+  fireEvent.click(fetch);
+  expect(fetch).toHaveProperty('disabled', true);
+  fetch.click();
+  expect(rpcTransport.callsOf('branchesFetch').map(c => c.args)).toEqual([[]]);
+  await act(async () => { pending.resolve({ failures: [] }); });
+  expect(fetch).toHaveProperty('disabled', false);
+  expect(roots.getByRole('tab', { selected: true })).toBe(target);
+
+  act(() => rpcTransport.emitEvent('appReposEvent', { repos: [second] }));
+  await act(async () => { fireEvent.click(fetch); });
+  act(() => rpcTransport.emitEvent('appReposEvent', { repos: [] }));
+  expect(fetch).toHaveProperty('disabled', true);
+  fetch.click();
+  expect(rpcTransport.callsOf('branchesFetch').map(c => c.args)).toEqual([[], []]);
+  expect(rpcTransport.callsOf('branchesRunTop')).toHaveLength(0);
+});

@@ -1124,6 +1124,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fetch_updates_each_open_clone_from_its_own_remote_and_skips_closed_roots() {
+        use test_support::git;
+
+        let mut cleanup = test_support::Cleanup::new();
+        let seed = cleanup.repo("fetch-seed");
+        let base = cleanup.dir("fetch-scope").canonicalize().unwrap();
+        let a = base.join("a/project");
+        let b = base.join("b/project");
+        let left = base.join("left.git");
+        let right = base.join("right.git");
+        let state = test_state();
+        for (clone, remote) in [(&a, &left), (&b, &right)] {
+            git(&seed, &["clone", "--bare", ".", remote.to_str().unwrap()]);
+            git(
+                &base,
+                &["clone", remote.to_str().unwrap(), clone.to_str().unwrap()],
+            );
+            state.repos.open(clone).await.unwrap().unwrap();
+        }
+        let a_root = a.to_string_lossy().into_owned();
+        let b_root = b.to_string_lossy().into_owned();
+        state.set_active_root(Some(b_root.clone()));
+        let has = |dir: &std::path::Path, name: &str| {
+            let reference = format!("refs/remotes/origin/{name}");
+            git(dir, &["for-each-ref", "--format=%(refname)", &reference]).trim() == reference
+        };
+
+        // The refs appear only after both same-named clones are open.
+        git(&left, &["branch", "only-a"]);
+        git(&right, &["branch", "only-b"]);
+        assert!(!has(&a, "only-a") && !has(&b, "only-b"));
+        assert_eq!(fetch_open_repositories(&state).await, (2, vec![]));
+        assert!(has(&a, "only-a") && !has(&a, "only-b"));
+        assert!(has(&b, "only-b") && !has(&b, "only-a"));
+        assert_eq!(state.active_root(), Some(b_root.clone()));
+
+        assert!(state.repos.close(&a_root));
+        git(&left, &["branch", "after-close"]);
+        git(&right, &["branch", "still-open"]);
+        assert_eq!(fetch_open_repositories(&state).await, (1, vec![]));
+        assert!(!has(&a, "after-close"));
+        assert!(has(&b, "still-open"));
+        assert_eq!(state.active_root(), Some(b_root));
+    }
+
+    #[tokio::test]
     async fn fetch_reports_only_failed_repositories_without_losing_successful_refs() {
         let mut cleanup = test_support::Cleanup::new();
         let ok = cleanup.repo("fetch-ok");
