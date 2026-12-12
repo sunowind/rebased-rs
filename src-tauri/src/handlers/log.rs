@@ -42,8 +42,8 @@ use crate::rpc::RpcError;
 use crate::windows::{self, DiffWindowRequest, MAIN_WINDOW};
 use crate::AppState;
 
-mod checkout;
 mod apply_commits;
+mod checkout;
 pub(crate) use checkout::Target as LogResetTarget;
 
 // ---------------------------------------------------------------- namespace

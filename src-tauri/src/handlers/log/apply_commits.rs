@@ -77,6 +77,12 @@ impl Review {
             }
             hashes.push(hash.to_owned());
         }
+        let revert = id == "revert";
+        let mut hashes =
+            history::sort_oldest_first(&state.executor, Path::new(&root), &hashes).await?;
+        if revert {
+            hashes.reverse();
+        }
         let review = Self {
             root,
             destination: args["expectedBranch"]
@@ -87,7 +93,7 @@ impl Review {
             targets,
             hashes,
             path,
-            revert: id == "revert",
+            revert,
         };
         review.verify(state, tab_id).await?;
         Ok(review)
@@ -123,6 +129,7 @@ impl Review {
         if let Some(path) = &self.path {
             details.push_str(&format!("File History: {path:?}\n"));
         }
+        details.push_str("Execution order (first to last):\n");
         details.push_str(&self.hashes.join("\n"));
         dialog::confirm_props(
             verb,
@@ -145,16 +152,13 @@ impl Review {
         let _guard = state.commit.lock().await;
         self.verify(state, tab_id).await?;
         let root = Path::new(&self.root);
-        let mut order = history::sort_oldest_first(&state.executor, root, &self.hashes).await?;
         let mut args = vec!["-c", "rerere.enabled=false"];
         if self.revert {
-            order.reverse();
             args.extend(["revert", "--no-edit"]);
         } else {
             args.extend(["cherry-pick", "--allow-empty"]);
         }
-        args.extend(order.iter().map(String::as_str));
-        self.verify(state, tab_id).await?;
+        args.extend(self.hashes.iter().map(String::as_str));
         // No force, stash, or reuse of a conflict resolution from another operation.
         let result =
             engine::run_conflict_aware(&state.executor, root, &args, &RunOptions::default())
@@ -187,7 +191,7 @@ pub(super) async fn open(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::handlers::test_support::{Cleanup, commit_all, git, isolated, write};
+    use crate::handlers::test_support::{commit_all, git, isolated, write, Cleanup};
 
     fn snapshot(root: &Path) -> (String, Vec<u8>, [Vec<u8>; 2], Option<Vec<u8>>) {
         (
@@ -269,36 +273,30 @@ mod tests {
             dialog::call_core(&state, &id, method, payload)
                 .await
                 .unwrap();
-            assert!(
-                plan.finish(&state, &file, answer.await.unwrap().as_ref())
-                    .await
-                    .unwrap()
-                    .is_none()
-            );
+            assert!(plan
+                .finish(&state, &file, answer.await.unwrap().as_ref())
+                .await
+                .unwrap()
+                .is_none());
             assert_eq!(snapshot(&b), before);
         }
         run(&["branch", "other"]);
         run(&["switch", "other"]);
-        assert!(
-            plan.finish(&state, &file, Some(&yes("Cherry-Pick")))
-                .await
-                .is_err()
-        );
+        assert!(plan
+            .finish(&state, &file, Some(&yes("Cherry-Pick")))
+            .await
+            .is_err());
         run(&["switch", "main"]);
         let mut bad = args.clone();
         bad["path"] = json!("neighbor.txt");
-        assert!(
-            Review::capture(&state, &file, &bad, "cherryPick")
-                .await
-                .is_err()
-        );
+        assert!(Review::capture(&state, &file, &bad, "cherryPick")
+            .await
+            .is_err());
         bad["path"] = json!("a.txt");
         bad["root"] = json!(a);
-        assert!(
-            Review::capture(&state, &file, &bad, "cherryPick")
-                .await
-                .is_err()
-        );
+        assert!(Review::capture(&state, &file, &bad, "cherryPick")
+            .await
+            .is_err());
         assert_eq!(snapshot(&b).2, before.2);
         write(&b, "a.txt", "keep local edit");
         let dirty = snapshot(&b);
@@ -350,13 +348,12 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(
-            plan.finish(&state, &log, Some(&yes("Cherry-Pick")))
-                .await
-                .unwrap()
-                .unwrap()
-                .is_success()
-        );
+        assert!(plan
+            .finish(&state, &log, Some(&yes("Cherry-Pick")))
+            .await
+            .unwrap()
+            .unwrap()
+            .is_success());
 
         let first = run(&["rev-parse", "HEAD"]);
         write(&b, "a.txt", "second committed edit");
@@ -364,9 +361,21 @@ mod tests {
         let second = run(&["rev-parse", "HEAD"]);
         // Refresh by opening a new log after the first operation so each SHA belongs to its view.
         let log = open("log").await;
-        let plan = Review::capture(&state, &log, &capture(&[first, second], false), "revert")
-            .await
-            .unwrap();
+        let plan = Review::capture(
+            &state,
+            &log,
+            &capture(&[first.clone(), second.clone()], false),
+            "revert",
+        )
+        .await
+        .unwrap();
+        assert_eq!(plan.hashes, [second.clone(), first.clone()]);
+        assert!(plan.props()["details"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!(
+                "Execution order (first to last):\n{second}\n{first}"
+            )));
         let result = plan
             .finish(&state, &log, Some(&yes("Revert")))
             .await
