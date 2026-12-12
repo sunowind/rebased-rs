@@ -127,6 +127,12 @@ export async function commitMenu(store: LogStore, anchor: Anchor) {
     action: () => { if (replay) store.sendAction('commit', { ...replay, id }); },
   });
 
+  const rewrite = replay && replay.expectedBranch && noMergesEditable ? replay : undefined;
+  const undo = rewrite && one && hashes[0] === rewrite.expectedHead ? rewrite : undefined;
+  const historyEdit = (id: 'undo' | 'drop', reviewed: typeof rewrite) => () => {
+    if (reviewed) store.sendAction('commit', { ...reviewed, id });
+  };
+
   const canCheckout = !!target && !info.mixedRoots && info.operation === 'none';
   const rowDialog = (id: 'reset' | 'newBranch') => () => {
     if (canCheckout) store.sendAction('commit', { ...target, id });
@@ -174,13 +180,13 @@ export async function commitMenu(store: LogStore, anchor: Anchor) {
     { separator: true },
     { label: t('Reset Current Branch to Here…'), icon: 'vcs/revert', disabled: !canCheckout, action: rowDialog('reset') },
     applyCommit('revert'),
-    { label: t('Undo Commit…'), disabled: !editable || !noMergesEditable, action: a('undo') },
+    { label: t('Undo Commit…'), disabled: !undo, action: historyEdit('undo', undo) },
     { separator: true },
     { label: t('Edit Commit Message…'), shortcut: 'F2', disabled: !one || !editable || !compareRoot,
       action: () => { if (one && editable && compareRoot) store.sendAction('commit', { id: 'reword', root: compareRoot, hashes }); } },
     stagedRewrite('fixup'),
     stagedRewrite('squashInto'),
-    { label: rows.length > 1 ? t('Drop Commits') : t('Drop Commit'), disabled: !noMergesEditable, action: a('drop') },
+    { label: rows.length > 1 ? t('Drop Commits') : t('Drop Commit'), disabled: !rewrite, action: historyEdit('drop', rewrite) },
     { label: t('Squash Commits…'), disabled: rows.length < 2 || !noMergesEditable, action: a('squash') },
     { label: t('Interactively Rebase from Here…'), disabled: !rebase || !noMergesEditable,
       action: () => { if (rebase && noMergesEditable) store.sendAction('commit', rebase); } },

@@ -44,6 +44,7 @@ use crate::AppState;
 
 mod apply_commits;
 mod checkout;
+mod remove_commits;
 pub(crate) use checkout::Target as LogResetTarget;
 
 // ---------------------------------------------------------------- namespace
@@ -478,6 +479,9 @@ async fn commit_action(
         target.open_dialog(app, state, tab_id, &id).await?;
         return Ok(Value::Null);
     }
+    if matches!(id.as_str(), "undo" | "drop") {
+        return remove_commits::open(app, state, tab_id, args, &id).await;
+    }
     if matches!(id.as_str(), "cherryPick" | "revert") {
         return apply_commits::open(app, state, tab_id, args, &id).await;
     }
@@ -561,14 +565,6 @@ async fn commit_action(
             )?;
             Ok(Value::Null)
         }
-        "undo" => {
-            let hash = hashes
-                .first()
-                .cloned()
-                .ok_or_else(|| invalid("log.action undo requires a hash"))?;
-            let result = history::undo_commit(exec, Path::new(&root), &hash).await?;
-            Ok(json!({ "hash": result.hash, "message": result.message }))
-        }
         "reword" => {
             let hash = hashes
                 .first()
@@ -616,17 +612,6 @@ async fn commit_action(
                 Path::new(&root),
                 &hashes,
                 &message,
-                &history::InteractiveRebaseOptions::default(),
-            )
-            .await?;
-            dialog::open_conflicts_if_any(app, state, &root).await?;
-            Ok(outcome_json(&outcome))
-        }
-        "drop" => {
-            let outcome = history::drop_commits(
-                exec,
-                Path::new(&root),
-                &hashes,
                 &history::InteractiveRebaseOptions::default(),
             )
             .await?;

@@ -349,3 +349,58 @@ it.each([
     [scope, { command: 'commit', args: scope === 'history-B' ? { ...expected, path } : expected }],
   ]);
 });
+
+it.each([
+  ['Undo Commit…', 'undo', 'tip B'],
+  ['Drop Commit', 'drop', 'both paths'],
+])('sends the original Log repository and revision for %s after the selected row changes', async (label, id, subject) => {
+  await mount();
+  fireEvent.click(toolbar('Show in VCS Log'));
+  const main = log('log-B');
+  await waitFor(() => expect(main.closest('.tab-view.active')).not.toBeNull());
+  const [head, , target] = git(roots[1], 'rev-list', 'HEAD').split('\n');
+  const original = within(main).getByText(subject);
+  fireEvent.mouseDown(original);
+  fireEvent.contextMenu(original);
+  const entry = await item(label);
+  fireEvent.mouseDown(within(main).getByText(id === 'undo' ? 'both paths' : 'tip B'));
+  fireEvent.click(entry);
+  expect(rpcTransport.last('logAction')).toMatchObject({
+    scope: 'log-B', params: { command: 'commit', args: {
+      id, root: roots[1], expectedHead: head, expectedBranch: 'main', hashes: [id === 'undo' ? head : target],
+    } },
+  });
+});
+
+it('does not offer Undo Commit for an older commit in the current branch', async () => {
+  await mount();
+  fireEvent.click(toolbar('Show in VCS Log'));
+  const main = log('log-B');
+  await waitFor(() => expect(main.closest('.tab-view.active')).not.toBeNull());
+  fireEvent.contextMenu(within(main).getByText('both paths'));
+  const entry = await item('Undo Commit…');
+  expect(entry.getAttribute('aria-disabled')).toBe('true');
+  fireEvent.click(entry);
+  expect(rpcTransport.callsOf('logAction')).toHaveLength(0);
+});
+
+it('Drop Commits reviews both selected revisions, not the new row or the row between them', async () => {
+  await mount();
+  fireEvent.click(toolbar('Show in VCS Log'));
+  const main = log('log-B');
+  await waitFor(() => expect(main.closest('.tab-view.active')).not.toBeNull());
+  const [head, , older] = git(roots[1], 'rev-list', 'HEAD').split('\n');
+  const tip = within(main).getByText('tip B');
+  const otherSelected = within(main).getByText('both paths');
+  fireEvent.mouseDown(tip);
+  fireEvent.mouseDown(otherSelected, { metaKey: true });
+  fireEvent.contextMenu(otherSelected);
+  const drop = await item('Drop Commits');
+  fireEvent.mouseDown(within(main).getByText('only sibling'));
+  fireEvent.click(drop);
+  expect(rpcTransport.last('logAction')).toMatchObject({
+    scope: 'log-B', params: { command: 'commit', args: {
+      id: 'drop', root: roots[1], expectedHead: head, expectedBranch: 'main', hashes: [head, older],
+    } },
+  });
+});

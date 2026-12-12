@@ -253,6 +253,8 @@ pub struct InteractiveRebaseOptions {
     pub rebase_merges: bool,
     /// `--autostash` (default true).
     pub autostash: bool,
+    /// Do not reuse the repository's saved conflict resolution while replaying.
+    pub disable_rerere: bool,
     /// Extra args (`--onto <x>`, `--update-refs`, …).
     pub extra_args: Vec<String>,
     /// Explicit base args (`--onto x <upstream> <branch>`); default is
@@ -312,11 +314,12 @@ async fn run_rebase_spec(
             sequence_editor_command(&exe, &spec_path)
         }
     };
-    let mut args: Vec<String> = vec![
-        "rebase".into(),
-        "--interactive".into(),
-        "--no-autosquash".into(),
-    ];
+    let mut args: Vec<String> = if opts.disable_rerere {
+        vec!["-c".into(), "rerere.enabled=false".into()]
+    } else {
+        Vec::new()
+    };
+    args.extend(["rebase", "--interactive", "--no-autosquash"].map(str::to_owned));
     if opts.autostash {
         args.push("--autostash".into());
     }
@@ -408,6 +411,7 @@ impl InteractiveRebaseOptions {
         InteractiveRebaseOptions {
             rebase_merges: self.rebase_merges,
             autostash: self.autostash,
+            disable_rerere: self.disable_rerere,
             extra_args: self.extra_args.clone(),
             base_args: self.base_args.clone(),
             sequence_editor: self.sequence_editor.clone(),
@@ -819,6 +823,7 @@ pub async fn rebase_branch(
             &InteractiveRebaseOptions {
                 rebase_merges: options.rebase_merges,
                 autostash: true,
+                disable_rerere: false,
                 extra_args,
                 base_args,
                 sequence_editor: options.sequence_editor.clone(),

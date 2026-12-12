@@ -182,33 +182,8 @@ impl Target {
         match mode {
             history::ResetMode::Soft => return Ok(()),
             history::ResetMode::Hard => {
-                // Status omits assume-unchanged and skip-worktree files.
-                let flags = exec
-                    .run(
-                        root,
-                        &["-c", "core.sparseCheckout=false", "ls-files", "-v", "-z"],
-                    )
+                self.require_clean_rewrite(state, "Hard Reset from Log")
                     .await?;
-                if flags.stdout.split(|b| *b == 0).any(|entry| matches!(entry, [tag, b' ', ..] if tag.is_ascii_lowercase() || *tag == b'S')) {
-                    return Err(invalid("Hard Reset from Log cannot verify hidden index entries. Review the working tree first."));
-                }
-                let status = exec
-                    .run(
-                        root,
-                        &[
-                            "--no-optional-locks",
-                            "status",
-                            "--porcelain=v1",
-                            "-z",
-                            "--untracked-files=normal",
-                            "--ignored=matching",
-                            "--ignore-submodules=none",
-                        ],
-                    )
-                    .await?;
-                if !status.stdout.is_empty() {
-                    return Err(invalid("Hard Reset from Log requires a clean working tree, including untracked and ignored files. Review local changes first."));
-                }
             }
             history::ResetMode::Mixed | history::ResetMode::Keep => {
                 // Even when the working copy survives, the index may contain
@@ -237,6 +212,47 @@ impl Target {
             }
         }
         self.verify(state, tab_id).await
+    }
+
+    pub(super) async fn require_clean_rewrite(
+        &self,
+        state: &AppState,
+        action: &str,
+    ) -> Result<(), RpcError> {
+        let root = Some(self.repo.root());
+        let exec = &state.executor;
+        // Status omits assume-unchanged and skip-worktree files.
+        let flags = exec
+            .run(
+                root,
+                &["-c", "core.sparseCheckout=false", "ls-files", "-v", "-z"],
+            )
+            .await?;
+        if flags.stdout.split(|b| *b == 0).any(
+            |entry| matches!(entry, [tag, b' ', ..] if tag.is_ascii_lowercase() || *tag == b'S'),
+        ) {
+            return Err(invalid(format!(
+                "{action} cannot verify hidden index entries. Review the working tree first."
+            )));
+        }
+        let status = exec
+            .run(
+                root,
+                &[
+                    "--no-optional-locks",
+                    "status",
+                    "--porcelain=v1",
+                    "-z",
+                    "--untracked-files=normal",
+                    "--ignored=matching",
+                    "--ignore-submodules=none",
+                ],
+            )
+            .await?;
+        if !status.stdout.is_empty() {
+            return Err(invalid(format!("{action} requires a clean working tree, including untracked and ignored files. Review local changes first.")));
+        }
+        Ok(())
     }
 
     pub(crate) async fn reset_preview(
