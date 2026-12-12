@@ -1045,24 +1045,82 @@ async fn unshelve(app: &AppHandle, state: &AppState, params: &Value) -> Result<V
     Ok(Value::Null)
 }
 
+fn recycled_shelves(
+    commit: &rebased_core::commit::service::CommitService,
+    root: &str,
+) -> Vec<ShelfInfo> {
+    commit
+        .shelf()
+        .list()
+        .into_iter()
+        .filter(|shelf| shelf.root == root && shelf.deleted == Some(true))
+        .collect()
+}
+
+fn shelf_clean_props(root: &str, shown: &[ShelfInfo]) -> Value {
+    let details = shown
+        .iter()
+        .map(|shelf| format!("{} ({})", shelf.name, shelf.id))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let count = shown.len();
+    let label = if count == 1 { "shelf" } else { "shelves" };
+    let mut props = confirm_props(
+        "Clean Shelf",
+        &format!("Permanently delete {count} {label} from Recently Deleted in {root}?"),
+        &[("Clean", true), ("Cancel", false)],
+        Some(&details),
+    );
+    props["icon"] = json!("warning");
+    props
+}
+
 async fn clean_shelves(
     app: &AppHandle,
     state: &AppState,
     params: &Value,
 ) -> Result<Value, RpcError> {
-    let (root, _) = crate::handlers::require_repo(state, str_field(params, "root"))?;
-    let props = confirm_props(
-        "Clean Shelf",
-        "Permanently delete the shelved changes in Recently Deleted?",
-        &[("Clean", true), ("Cancel", false)],
-        None,
-    );
-    let Some(choice) = show_dialog(app, &state.dialogs, "confirm", props, None).await? else {
+    let root = str_field(params, "root")
+        .ok_or_else(|| invalid("Clean Shelf requires an open repository"))?;
+    let root = require_open_repo(state, &root)?;
+    let shown = recycled_shelves(&*state.commit.lock().await, &root);
+    if shown.is_empty() {
         return Ok(Value::Null);
-    };
-    if dialog::chosen_button(&choice).as_deref() == Some("Clean") {
-        state.commit.lock().await.clean_shelves(&root)?;
     }
+    let props = shelf_clean_props(&root, &shown);
+    let app_handle = app.clone();
+    let methods = dialog::submit_operation(move |payload| {
+        let app = app_handle.clone();
+        let root = root.clone();
+        let shown = shown.clone();
+        async move {
+            finish_shelf_clean(&app.state::<AppState>(), &root, &shown, &payload)
+                .await
+                .map_err(|error| {
+                    crate::events::emit_error_toast(&app, "Clean Shelf", error.message.clone());
+                    error
+                })
+        }
+    });
+    show_dialog(app, &state.dialogs, "confirm", props, Some(methods)).await?;
+    Ok(Value::Null)
+}
+
+async fn finish_shelf_clean(
+    state: &AppState,
+    root: &str,
+    expected: &[ShelfInfo],
+    choice: &Value,
+) -> Result<Value, RpcError> {
+    if dialog::chosen_button(choice).as_deref() != Some("Clean") || expected.is_empty() {
+        return Ok(Value::Null);
+    }
+    let root = require_open_repo(state, root)?;
+    let mut commit = state.commit.lock().await;
+    if recycled_shelves(&commit, &root) != expected {
+        return Err(invalid("Recently Deleted changed while confirming. Cancel and reopen Clean Shelf to review the current list."));
+    }
+    commit.clean_shelves(&root)?;
     Ok(Value::Null)
 }
 
@@ -6403,3 +6461,7 @@ mod changelist_dialog_tests;
 mod rollback_tests;
 #[cfg(test)]
 mod selection_tests;
+
+#[cfg(test)]
+#[path = "commit_shelf_clean_tests.rs"]
+mod shelf_clean_tests;

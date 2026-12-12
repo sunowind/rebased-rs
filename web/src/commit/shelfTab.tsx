@@ -132,7 +132,7 @@ export function ShelfTab({ state, activeRoot }: ShelfTabProps) {
       { label: t('Rename…'), shortcut: 'F2', disabled: !renameId, action: () => renameId && fire(commands.commitRenameShelf({ id: renameId })) },
       { label: t('Delete'), shortcut: 'Delete', disabled: !ids.length, action: () => del(sel) },
       { separator: true },
-      { label: t('Clean Already Unshelved…'), disabled: !state.shelves.some(s => s.deleted), action: () => fire(commands.commitCleanShelves({ root: activeRoot })) },
+      { label: t('Clean Already Unshelved…'), disabled: !activeRoot || !state.shelves.some(s => s.root === activeRoot && s.deleted), action: () => activeRoot && fire(commands.commitCleanShelves({ root: activeRoot })) },
     ];
     showMenu(entries, anchorAt(e));
   };
