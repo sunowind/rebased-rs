@@ -12,6 +12,7 @@ pub mod commit;
 pub mod dialog;
 pub mod diff;
 pub mod log;
+mod remote_branch_delete;
 pub mod merge;
 pub mod ops;
 pub mod repo;

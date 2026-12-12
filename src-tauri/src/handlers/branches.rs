@@ -677,6 +677,14 @@ async fn run_ref(app: &AppHandle, state: &AppState, params: &Value) -> Result<Va
     let action =
         str_field(params, "action").ok_or_else(|| invalid("branches.runRef requires an action"))?;
     let tracked = log::command_id(&action) == "trackRemote";
+    if log::command_id(&action) == "delete"
+        && address.ref_type == BranchRefKind::Remote
+        && address.root.is_none()
+    {
+        let message = "Select a remote branch in one repository.";
+        crate::events::emit_error_toast(app, "Delete Remote Branch", message.into());
+        return Err(invalid(message));
+    }
     let root = match &address.root {
         Some(root) => root.clone(),
         None if tracked => {

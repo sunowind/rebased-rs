@@ -872,6 +872,9 @@ pub(crate) async fn branch_action(
         str_field(args, "name").ok_or_else(|| invalid("log.action branch requires a name"))?;
     let kind = ref_kind_of(args);
     let action_id = command_id(&id);
+    if action_id == "delete" && kind == rebased_types::branches::BranchRefKind::Remote {
+        return super::remote_branch_delete::open(app, state, args).await;
+    }
     let root = if action_id == "trackRemote" {
         tracked_branch_root(args)?
     } else {

@@ -32,6 +32,7 @@ const branches: BranchesState = {
     refs: [
       { name: activeBranch!, type: 'local', fullName: 'refs/heads/' + activeBranch, current: true, upstream: 'origin/' + activeBranch },
       { name: 'topic', type: 'local', fullName: 'refs/heads/topic' },
+      { name: 'origin/remote-topic', type: 'remote', fullName: 'refs/remotes/origin/remote-topic', remote: 'origin' },
       { name: root === a ? 'tag-a' : 'tag-b', type: 'tag', fullName: root === a ? 'refs/tags/tag-a' : 'refs/tags/tag-b' },
       ...Array.from({ length: root === a ? 0 : 45 }, (_, i) => ({ name: 'extra' + i, type: 'local' as const, fullName: 'refs/heads/extra' + i })),
     ],
@@ -179,4 +180,38 @@ it.each(['switch', 'dismiss'])('%s: late ready cannot restore the original popup
   expect(popup()).toBeNull();
   expect(calls('branchesRunTop')).toEqual([]);
   expect(calls('branchesReady')).toHaveLength(1);
+});
+
+it('C08.22: Branches Delete confirms the clicked remote row and can cancel without submission', async () => {
+  await start();
+  rpcTransport.replies({
+    branchesRefActions: [{ label: 'Delete', action: 'delete' }],
+    branchesRunRef: () => {
+      rpcTransport.emitEvent('appDialogOpenEvent', { dialogId: 'remote-delete', kind: 'confirm', props: {
+        title: 'Delete Remote Branch', message: 'Permanently delete this branch from the remote repository?',
+        details: 'Repository: ' + a + '\nRemote: origin\nRemote branch: refs/heads/remote-topic',
+        buttons: [{ id: 'Cancel', label: 'Cancel', primary: true }, { id: 'Delete', label: 'Delete', primary: false }],
+      } });
+      return undefined;
+    },
+    dialogSubmit: { ok: true },
+  });
+  fireEvent.click(pill());
+  const panel = within(popup()!);
+  await panel.findByRole('textbox');
+  const list = panel.getByRole('listbox');
+  // Search the remote ref without treating the currently active B as its owner.
+  fireEvent.input(panel.getByRole('textbox'), { target: { value: 'remote-topic' } });
+  const row = await waitFor(() => {
+    const item = within(list).getAllByRole('option').find(el => el.getAttribute('data-id')?.includes(a) && el.textContent?.includes('remote-topic'));
+    expect(item).toBeTruthy();
+    return item!;
+  });
+  fireEvent.contextMenu(row);
+  await act(async () => { fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete' })); });
+  expect(calls('branchesRunRef')).toEqual([{ action: 'delete', root: a, name: 'origin/remote-topic', type: 'remote' }]);
+  const dialog = within(await screen.findByRole('dialog', { name: 'Delete Remote Branch' }));
+  expect(dialog.getByText(new RegExp(a))).toBeTruthy();
+  await act(async () => { fireEvent.click(dialog.getByRole('button', { name: 'Cancel' })); });
+  expect(rpcTransport.callsOf('dialogSubmit').map(c => c.args)).toEqual([['remote-delete', { button: 'Cancel', checked: false }]]);
 });
