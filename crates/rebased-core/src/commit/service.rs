@@ -2452,6 +2452,103 @@ mod tests {
         assert_eq!(service.options().unwrap(), options);
     }
 
+    #[tokio::test]
+    async fn extra_movement_option_splits_only_when_edits_remain() {
+        for (split, edit) in [(false, true), (true, true), (true, false)] {
+            let (_parent, exec, mut service, a, b) = amend_fixture().await;
+            let before_a = amend_snapshot(&exec, &a).await;
+            let root = b.to_str().unwrap();
+            fs::write(b.join("file"), "tip").unwrap();
+            exec.run(Some(&b), &["mv", "file", "moved"]).await.unwrap();
+            if edit {
+                fs::write(b.join("moved"), "tip\nedited\n").unwrap();
+            }
+            fs::write(b.join("side"), "staged\n").unwrap();
+            exec.run(Some(&b), &["add", "side"]).await.unwrap();
+            fs::write(b.join("side"), "working\n").unwrap();
+            let tip = out(&exec, &b, &["rev-parse", "HEAD"]).await;
+            service
+                .set_options(&CommitOptionsState {
+                    extra_move_commit: split,
+                    ..default_options()
+                })
+                .unwrap();
+            let result = service
+                .commit("requested", false, None, &[change_key(root, "moved")])
+                .await
+                .unwrap();
+            let subjects = out(&exec, &b, &["log", "--format=%s", &format!("{tip}..HEAD")]).await;
+            assert!(
+                result.ok,
+                "split={split}, edit={edit}, commits={subjects:?}, result={result:?}"
+            );
+            assert_eq!(
+                subjects,
+                if edit && split {
+                    "requested\nMove 1 file"
+                } else {
+                    "requested"
+                }
+            );
+            assert_eq!(result.committed_roots, [root]);
+            assert_eq!(result.push_targets.len(), 1);
+            assert_eq!(
+                result.push_targets[0].head,
+                out(&exec, &b, &["rev-parse", "HEAD"]).await
+            );
+            assert_eq!(out(&exec, &b, &["show", ":side"]).await, "staged");
+            assert_eq!(fs::read(b.join("side")).unwrap(), b"working\n");
+            assert_eq!(
+                out(&exec, &b, &["show", "HEAD:moved"]).await,
+                if edit { "tip\nedited" } else { "tip" }
+            );
+            assert_eq!(
+                fs::read(b.join("moved")).unwrap(),
+                if edit { "tip\nedited\n" } else { "tip" }.as_bytes()
+            );
+            assert_eq!(amend_snapshot(&exec, &a).await, before_a);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn pure_move_respects_hook_rejection_before_updating_head() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_parent, exec, mut service, a, b) = amend_fixture().await;
+        let before_a = amend_snapshot(&exec, &a).await;
+        let root = b.to_str().unwrap();
+        fs::write(b.join("file"), "tip").unwrap();
+        exec.run(Some(&b), &["mv", "file", "moved"]).await.unwrap();
+        let hook = b.join(".git/hooks/pre-commit");
+        fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        fs::write(&hook, "#!/bin/sh\necho 'pre-commit rejected' >&2\nexit 1\n").unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        service
+            .set_options(&CommitOptionsState {
+                extra_move_commit: true,
+                ..default_options()
+            })
+            .unwrap();
+        let tip = out(&exec, &b, &["rev-parse", "HEAD"]).await;
+        let index = out(&exec, &b, &["ls-files", "--stage"]).await;
+        let result = service
+            .commit("requested", false, None, &[change_key(root, "moved")])
+            .await
+            .unwrap();
+        assert!(!result.ok && result.hook_failed, "{result:?}");
+        assert_eq!(
+            out(&exec, &b, &["rev-parse", "HEAD"]).await,
+            tip,
+            "a rejecting hook must leave the pure move uncommitted"
+        );
+        assert!(result.committed_roots.is_empty());
+        assert!(result.push_targets.is_empty());
+        assert_eq!(out(&exec, &b, &["ls-files", "--stage"]).await, index);
+        assert_eq!(fs::read(b.join("moved")).unwrap(), b"tip");
+        assert!(!b.join("file").exists());
+        assert_eq!(amend_snapshot(&exec, &a).await, before_a);
+    }
+
     async fn repo_with_stashes(exec: &GitExecutor, dir: &Path, entries: &[&str]) {
         init_repo(exec, dir).await;
         fs::write(dir.join("a"), "base\n").unwrap();

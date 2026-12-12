@@ -316,6 +316,40 @@ pub async fn commit_movements(
         },
     )
     .await?;
+    // The synthetic index now holds just the moves at their original
+    // contents. For a pure move there would be no second commit, so use
+    // the normal single commit (including the user's hooks and message).
+    if renames.len() == changes.len() {
+        let mut args = vec![
+            "--literal-pathspecs",
+            "diff",
+            "--quiet",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--",
+        ];
+        args.extend(renames.iter().map(|change| change.path.as_str()));
+        let diff = exec
+            .run_with(
+                Some(repo.root()),
+                &args,
+                ExecOptions {
+                    env: env.clone(),
+                    ..quiet_allow_failure()
+                },
+            )
+            .await?;
+        match diff.exit_code {
+            0 => return Ok(false),
+            1 => {}
+            _ => {
+                return Err(CoreError::Other(format!(
+                    "Cannot verify file movements: {}",
+                    diff.stderr.trim()
+                )))
+            }
+        }
+    }
     let tree = exec
         .run_with(Some(repo.root()), &["write-tree"], quiet_env(env.clone()))
         .await?
