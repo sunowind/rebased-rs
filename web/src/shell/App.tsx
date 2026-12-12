@@ -251,6 +251,7 @@ export function App() {
   const fileSaveRef = useRef(new Map<string, () => Promise<boolean>>());
   const closingConfirmedRef = useRef(false);
   const activeTabIdRef = useRef(activeTabId);
+  const activeTabByRootRef = useRef(new Map<string, string>());
   const closeRepoRef = useRef<(root: string) => void>(() => undefined);
   const branchPillRef = useRef<HTMLButtonElement>(null);
   const modalsRef = useRef<ModalEntry[]>(modals);
@@ -266,7 +267,24 @@ export function App() {
     settingsRef.current = settings;
   }, [settings]);
 
+  const activateTabForRoot = useCallback((root: string, id: string) => {
+    activeTabByRootRef.current.set(root, id);
+    if (!activeRootRef.current || activeRootRef.current === root) setActiveTabId(id);
+  }, []);
+
+  const switchToRepoTab = useCallback((root: string) => {
+    const repoTabs = tabsRef.current.filter(x => x.root === root);
+    const preferred = activeTabByRootRef.current.get(root);
+    const target =
+      (preferred && repoTabs.some(x => x.id === preferred) ? preferred : null) ??
+      repoTabs.find(x => x.id === MAIN_TAB(root))?.id ??
+      repoTabs[repoTabs.length - 1]?.id ??
+      null;
+    setActiveTabId(target);
+  }, []);
+
   const activeRepo = repos.find(r => r.root === activeRoot) ?? repos[0] ?? null;
+  const visibleTabs = useMemo(() => (activeRepo ? tabs.filter(x => x.root === activeRepo.root) : []), [tabs, activeRepo?.root]);
 
   // ---------------------------------------------------------------- Toasts
 
@@ -433,7 +451,7 @@ export function App() {
         select: req.select,
       };
       setTabs(ts => [...ts.filter(x => x.id !== id), tab]);
-      setActiveTabId(id);
+      activateTabForRoot(req.root, id);
       try {
         const init = await commands.logOpenTab({
           mode: req.kind,
@@ -467,7 +485,7 @@ export function App() {
         revision,
       };
       setTabs(ts => [...ts.filter(x => x.id !== id), tab]);
-      setActiveTabId(id);
+      activateTabForRoot(root, id);
       try {
         const lines = await commands.blameBlameFile({ repoRoot: root, path, revision });
         // The code column is optional: a host without `fileContent` degrades to the annotation only.
@@ -480,18 +498,18 @@ export function App() {
     [patchBlameTab],
   );
 
-  /** Shows a single local change in the main area; the working-tree diff preview tab is reused. */
+  /** Shows a single local change in the main area; the working-tree diff preview tab is reused per repository. */
   const previewDiff = useCallback((change: Change, files?: Change[]) => {
-    const existing = tabsRef.current.find((x): x is DiffShellTab => x.kind === 'diff' && x.after === '');
+    const existing = tabsRef.current.find((x): x is DiffShellTab => x.kind === 'diff' && x.after === '' && x.root === change.root);
     const id = existing?.id ?? newTabId('diff');
     const tab: DiffShellTab = { id, kind: 'diff', root: change.root, title: basename(change.path), closable: true, change, before: 'HEAD', after: '', files };
     const apply = () => {
       setTabs(ts => (existing ? ts.map(x => (x.id === id ? tab : x)) : [...ts, tab]));
-      setActiveTabId(id);
+      activateTabForRoot(change.root, id);
     };
     if (existing && (existing.change.root !== change.root || existing.change.path !== change.path)) protectFileTabs(file => file.id === id, apply);
     else apply();
-  }, [protectFileTabs]);
+  }, [activateTabForRoot, protectFileTabs]);
 
   /** Opens (or re-activates) a `diff` tab for a commit / revision file diff in the main tab strip. */
   const openDiffTab = useCallback((change: Change, before: string, after: string, files?: Change[]) => {
@@ -506,14 +524,14 @@ export function App() {
     );
     if (existing) {
       if (files) setTabs(ts => ts.map(x => (x.id === existing.id && x.kind === 'diff' ? { ...x, files } : x)));
-      setActiveTabId(existing.id);
+      activateTabForRoot(change.root, existing.id);
       return;
     }
     const id = newTabId('diff');
     const tab: DiffShellTab = { id, kind: 'diff', root: change.root, title: basename(change.path), closable: true, change, before, after, files };
     setTabs(ts => [...ts, tab]);
-    setActiveTabId(id);
-  }, []);
+    activateTabForRoot(change.root, id);
+  }, [activateTabForRoot]);
 
   /** Switches a diff tab in place to another file from its `files` list (Previous / Next File). */
   const switchDiffTabFile = useCallback((tabId: string, next: Change) => {
@@ -537,14 +555,14 @@ export function App() {
             : x,
         ),
       );
-      setActiveTabId(existing.id);
+      activateTabForRoot(root, existing.id);
       return;
     }
     const id = newTabId('file');
     const tab: FileShellTab = { id, kind: 'file', root, title: basename(path), closable: true, path, line, lineToken: line === undefined ? 0 : 1, dirty: false };
     setTabs(ts => [...ts, tab]);
-    setActiveTabId(id);
-  }, []);
+    activateTabForRoot(root, id);
+  }, [activateTabForRoot]);
 
   /** <FileViewer/> reports its CodeMirror dirty state here, for the tab marker and the close guard. */
   const setFileTabDirty = useCallback((id: string, dirty: boolean) => {
@@ -562,7 +580,8 @@ export function App() {
         void openLogTab({ id, kind: 'log', root, title: t('Log'), select: hash, closable: false });
         return;
       }
-      setActiveTabId(id);
+      setActiveRoot(root);
+      activateTabForRoot(root, id);
       // `log:<tabId>` / `selectRow { hash }` is the frozen instance method (docs/CONTRACTS.md §7).
       // Hosts that do not route it yet fall back to reopening the tab with `select`, so the commit
       // still shows up selected instead of the request vanishing.
@@ -570,7 +589,7 @@ export function App() {
         void openLogTab({ id, kind: 'log', root, title: t('Log'), select: hash, closable: false });
       });
     },
-    [openLogTab],
+    [activateTabForRoot, openLogTab],
   );
 
   /** New filtered log tab from the active tab's filters (`+` / `Option+G`). */
@@ -586,10 +605,10 @@ export function App() {
     const root = activeRootRef.current;
     if (!root) return;
     const id = MAIN_TAB(root);
-    if (tabsRef.current.some(x => x.id === id)) setActiveTabId(id);
+    if (tabsRef.current.some(x => x.id === id)) activateTabForRoot(root, id);
     else void openLogTab({ id, kind: 'log', root, title: t('Log'), closable: false });
     window.setTimeout(() => document.querySelector<HTMLElement>('.tab-view.active .log-table')?.focus({ preventScroll: true }), 0);
-  }, [openLogTab]);
+  }, [activateTabForRoot, openLogTab]);
 
   // ---------------------------------------------------------------- Modals (dialog stack)
 
@@ -665,7 +684,7 @@ export function App() {
             break;
           case 'menu:closeTab': {
             // ⌘W closes the active tab; the main log tab is permanent, so it falls back to closing the repo.
-            const tab = tabsRef.current.find(x => x.id === activeTabIdRef.current);
+            const tab = tabsRef.current.find(x => x.id === activeTabIdRef.current && x.root === activeRootRef.current);
             if (tab?.closable) closeTab(tab.id);
             else {
               const root = activeRootRef.current;
@@ -687,8 +706,7 @@ export function App() {
         const root = p.root;
         if (!root) return;
         setActiveRoot(root);
-        const id = MAIN_TAB(root);
-        if (tabsRef.current.some(x => x.id === id)) setActiveTabId(id);
+        switchToRepoTab(root);
       }),
     );
     offs.push(
@@ -758,6 +776,7 @@ export function App() {
         if (!roots.has(tab.root)) {
           fileDirtyRef.current.delete(tab.id);
           fileSaveRef.current.delete(tab.id);
+          activeTabByRootRef.current.delete(tab.root);
         }
       }
       return ts.filter(x => roots.has(x.root));
@@ -817,20 +836,30 @@ export function App() {
     if (activeTabId) persist('shell.activeTabId', activeTabId);
   }, [activeTabId]);
 
-  // Keep the tab strip pointed at an existing tab (restoring the last persisted tab when available).
+  // Keep the tab strip pointed at an existing tab of the active repository (restoring the last persisted tab when available).
   useEffect(() => {
-    if (!tabs.length) {
+    if (!visibleTabs.length) {
       if (activeTabId !== null) setActiveTabId(null);
       return;
     }
-    if (savedTabIdRef.current && tabs.some(x => x.id === savedTabIdRef.current)) {
+    if (savedTabIdRef.current && visibleTabs.some(x => x.id === savedTabIdRef.current)) {
       const target = savedTabIdRef.current;
       savedTabIdRef.current = null;
       if (activeTabId !== target) setActiveTabId(target);
       return;
     }
-    if (activeTabId === null || !tabs.some(x => x.id === activeTabId)) setActiveTabId(tabs[tabs.length - 1].id);
-  }, [tabs, activeTabId]);
+    if (activeTabId === null || !visibleTabs.some(x => x.id === activeTabId)) {
+      const root = activeRepo?.root ?? visibleTabs[0].root;
+      const preferred = activeTabByRootRef.current.get(root);
+      const fallback =
+        (preferred && visibleTabs.some(x => x.id === preferred) ? preferred : null) ??
+        visibleTabs.find(x => x.id === MAIN_TAB(root))?.id ??
+        visibleTabs[visibleTabs.length - 1].id;
+      setActiveTabId(fallback);
+    } else if (activeRepo) {
+      activeTabByRootRef.current.set(activeRepo.root, activeTabId);
+    }
+  }, [visibleTabs, activeTabId, activeRepo?.root]);
 
   // ---------------------------------------------------------------- Repo actions
 
@@ -1035,8 +1064,9 @@ export function App() {
 
   const selectRepo = useCallback((root: string) => {
     setActiveRoot(root);
+    switchToRepoTab(root);
     fire(commands.appSetActiveRepo({ root }));
-  }, []);
+  }, [switchToRepoTab]);
 
   const fetchBranches = useCallback(() => {
     if (!activeRootRef.current) return;
@@ -1113,7 +1143,7 @@ export function App() {
 
   /** "Close Current Tab": the permanent main log tab is left alone (⌘W then closes its repository). */
   const closeActiveTab = () => {
-    const tab = tabsRef.current.find(x => x.id === activeTabIdRef.current);
+    const tab = tabsRef.current.find(x => x.id === activeTabIdRef.current && x.root === activeRootRef.current);
     if (tab?.closable) closeTab(tab.id);
   };
 
@@ -1542,7 +1572,7 @@ export function App() {
 
   // ---------------------------------------------------------------- Render
 
-  const activeTab = tabs.find(x => x.id === activeTabId) ?? null;
+  const activeTab = visibleTabs.find(x => x.id === activeTabId) ?? null;
   /** The file the active tab shows (diff / blame), for the History / Blame entries of the `+` menu. */
   const activeFile =
     activeTab?.kind === 'diff'
@@ -1718,19 +1748,19 @@ export function App() {
             <div class="shell-main">
               <div class="tab-strip">
                 <div class="tabs" role="tablist" aria-label={t('Open tabs')}>
-                  {tabs.map(tab => (
+                  {visibleTabs.map(tab => (
                     <div
                       key={tab.id}
                       role="tab"
                       tabIndex={0}
                       aria-selected={tab.id === activeTabId}
                       class={`tab ${tab.id === activeTabId ? 'active' : ''}`}
-                      data-tip={tab.title}
-                      onMouseDown={() => setActiveTabId(tab.id)}
+                      data-tip={repos.length > 1 && activeRepo ? `${activeRepo.name}: ${tab.title}` : tab.title}
+                      onMouseDown={() => activateTabForRoot(tab.root, tab.id)}
                       onKeyDown={e => {
                         if (e.key === 'Enter' || e.key === ' ') {
                           e.preventDefault();
-                          setActiveTabId(tab.id);
+                          activateTabForRoot(tab.root, tab.id);
                         }
                       }}
                     >
@@ -1759,15 +1789,17 @@ export function App() {
                 {activeLogReady && <ActionButton icon="general/refresh" tip={t('Refresh')} onClick={refreshActiveTab} />}
               </div>
               <div class="tab-views">
-                {tabs.map(tab => (
-                  <div key={tab.id} class={`tab-view ${tab.id === activeTabId ? 'active' : ''}`}>
+                {tabs.map(tab => {
+                  const isActive = tab.id === activeTabId && tab.root === activeRepo?.root;
+                  return (
+                  <div key={tab.id} class={`tab-view ${isActive ? 'active' : ''}`}>
                     {tab.kind === 'file' ? (
                       <FileViewer
                         root={tab.root}
                         path={tab.path}
                         line={tab.line}
                         lineToken={tab.lineToken}
-                        active={tab.id === activeTabId}
+                        active={isActive}
                         onDirtyChange={dirty => setFileTabDirty(tab.id, dirty)}
                         onRegisterSave={save => { if (save) fileSaveRef.current.set(tab.id, save); else fileSaveRef.current.delete(tab.id); }}
                         onError={reportError}
@@ -1809,6 +1841,7 @@ export function App() {
                             files?.map(c => ({ ...c, root: c.root ?? tab.root })),
                           )
                         }
+                        onError={reportError}
                       />
                     ) : (
                       <TabNotice
@@ -1834,7 +1867,8 @@ export function App() {
                       />
                     )}
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           </>

@@ -2,39 +2,65 @@
 
 use tauri::{AppHandle, Emitter};
 
-fn build_error_toast(
+fn build_toast(
     id: String,
+    level: rebased_types::ToastLevel,
     title: &str,
     message: String,
+    duration_ms: Option<u32>,
 ) -> crate::handlers::app::AppToastEvent {
     crate::handlers::app::AppToastEvent {
         toast: rebased_types::Toast {
             id,
-            level: rebased_types::ToastLevel::Error,
+            level,
             title: title.to_string(),
             message: Some(message),
-            duration_ms: None,
+            duration_ms,
         },
+    }
+}
+
+fn next_toast_id() -> String {
+    format!(
+        "toast-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    )
+}
+
+fn emit_toast(
+    app: &AppHandle,
+    level: rebased_types::ToastLevel,
+    title: &str,
+    message: String,
+    duration_ms: Option<u32>,
+) {
+    let event = build_toast(next_toast_id(), level, title, message, duration_ms);
+    if let Err(e) = app.emit(
+        <crate::handlers::app::AppToastEvent as tauri_specta::Event>::NAME,
+        &event,
+    ) {
+        eprintln!("rpc: failed to emit toast: {e}");
     }
 }
 
 /// Emits an error toast (`AppToastEvent`) so host-side failures surface in
 /// the shell's ToastHost without a dedicated command result.
 pub fn emit_error_toast(app: &AppHandle, title: &str, message: String) {
-    let id = format!(
-        "toast-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
+    emit_toast(app, rebased_types::ToastLevel::Error, title, message, None);
+}
+
+/// Emits an informational toast (`AppToastEvent`) with a short auto-dismiss.
+pub fn emit_info_toast(app: &AppHandle, title: &str, message: String) {
+    emit_toast(
+        app,
+        rebased_types::ToastLevel::Info,
+        title,
+        message,
+        Some(3000),
     );
-    let event = build_error_toast(id, title, message);
-    if let Err(e) = app.emit(
-        <crate::handlers::app::AppToastEvent as tauri_specta::Event>::NAME,
-        &event,
-    ) {
-        eprintln!("rpc: failed to emit error toast: {e}");
-    }
 }
 
 #[cfg(test)]
@@ -43,7 +69,13 @@ mod tests {
 
     #[test]
     fn error_toasts_use_the_typed_payload() {
-        let event = build_error_toast("toast-1".into(), "Push", "rejected".into());
+        let event = build_toast(
+            "toast-1".into(),
+            rebased_types::ToastLevel::Error,
+            "Push",
+            "rejected".into(),
+            None,
+        );
         assert_eq!(event.toast.id, "toast-1");
         assert_eq!(event.toast.level, rebased_types::ToastLevel::Error);
         assert_eq!(event.toast.title, "Push");

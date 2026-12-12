@@ -1053,7 +1053,20 @@ pub async fn update_branch(
             update::UpdateOutcome::Operation(op) if op.is_success() => {
                 UpdateBranchOutcome::Success
             }
-            update::UpdateOutcome::Skipped { .. } => UpdateBranchOutcome::Success,
+            update::UpdateOutcome::Operation(OperationOutcome::Error { output, error }) => {
+                let msg = if error.message.trim().is_empty() {
+                    output.trim().to_string()
+                } else {
+                    error.message.trim().to_string()
+                };
+                UpdateBranchOutcome::Failed(msg)
+            }
+            update::UpdateOutcome::Operation(OperationOutcome::Conflicts { .. }) => {
+                UpdateBranchOutcome::Failed("The operation stopped with conflicts".into())
+            }
+            update::UpdateOutcome::Skipped { reason } => {
+                UpdateBranchOutcome::Failed(reason.clone())
+            }
             other => UpdateBranchOutcome::Failed(other.output().to_string()),
         });
     }
@@ -1075,10 +1088,12 @@ pub async fn update_branch(
     };
     let remote_branch = upstream[remote.len() + 1..].to_string();
     let refspec = format!("refs/heads/{remote_branch}:refs/heads/{name}");
+    let tracking_refspec =
+        format!("+refs/heads/{remote_branch}:refs/remotes/{remote}/{remote_branch}");
     let out = exec
         .run_with(
             Some(root),
-            &["fetch", "--progress", &remote, &refspec],
+            &["fetch", "--progress", &remote, &refspec, &tracking_refspec],
             crate::exec::ExecOptions {
                 allow_failure: true,
                 ..Default::default()
@@ -1857,5 +1872,67 @@ mod tests {
             .unwrap();
         assert!(pull.outcome.is_success(), "{}", pull.outcome.output());
         assert!(pull.commits >= 1);
+    }
+
+    #[tokio::test]
+    async fn update_branch_fast_forwards_non_current_branch_and_reports_skipped_current() {
+        let (bare, a, b, exec) = (
+            TempDir::new("ub-bare"),
+            TempDir::new("ub-a"),
+            TempDir::new("ub-b"),
+            test_executor(),
+        );
+        exec.run(Some(bare.path()), &["init", "-q", "--bare", "-b", "master", "."])
+            .await
+            .unwrap();
+        init_repo(&exec, a.path()).await;
+        commit_file(&exec, a.path(), "base", "base").await;
+        exec.run(
+            Some(a.path()),
+            &["remote", "add", "origin", &bare.path().to_string_lossy()],
+        )
+        .await
+        .unwrap();
+        sh(&exec, a.path(), &["push", "-q", "-u", "origin", "master"]).await;
+        remote::clone_repo(
+            &exec,
+            &bare.path().to_string_lossy(),
+            b.path(),
+            None,
+            &RunOptions::default(),
+        )
+        .await
+        .unwrap();
+        init_repo(&exec, b.path()).await;
+
+        // `a` checks out an untracked feature branch, while `b` pushes a commit to `master`.
+        sh(&exec, a.path(), &["checkout", "-q", "-b", "feature"]).await;
+        commit_file(&exec, b.path(), "next", "from b").await;
+        sh(&exec, b.path(), &["push", "-q", "origin", "master"]).await;
+        let expected_master = sh(&exec, b.path(), &["rev-parse", "master"]).await;
+
+        // Updating `master` while on `feature` fast-forwards both `master` and `origin/master`.
+        let outcome = update_branch(&exec, a.path(), "master", UpdateMethodChoice::BranchDefault)
+            .await
+            .unwrap();
+        assert!(matches!(outcome, UpdateBranchOutcome::Success), "{outcome:?}");
+        assert_eq!(
+            sh(&exec, a.path(), &["rev-parse", "refs/heads/master"]).await,
+            expected_master
+        );
+        assert_eq!(
+            sh(&exec, a.path(), &["rev-parse", "refs/remotes/origin/master"]).await,
+            expected_master
+        );
+        assert_eq!(current_branch(&exec, a.path()).await.as_deref(), Some("feature"));
+
+        // Updating the current branch with no tracked branch reports Failed rather than Success.
+        let skipped = update_branch(&exec, a.path(), "feature", UpdateMethodChoice::BranchDefault)
+            .await
+            .unwrap();
+        assert!(
+            matches!(skipped, UpdateBranchOutcome::Failed(ref msg) if msg.contains("no tracked branch")),
+            "{skipped:?}"
+        );
     }
 }

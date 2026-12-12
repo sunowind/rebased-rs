@@ -1037,16 +1037,82 @@ pub(crate) async fn branch_action(
             Ok(Value::Null)
         }
         "update" => {
-            let results = rebased_core::ops::update::update_project(
-                exec,
-                &[root_path.to_path_buf()],
-                rebased_core::ops::update::UpdateMethodChoice::BranchDefault,
-                rebased_core::ops::update::CleanWorkingTreePolicy::AutoStash,
-                None,
-            )
-            .await?;
-            dialog::open_conflicts_if_any(app, state, &root).await?;
-            Ok(json!({ "updated": results.len() }))
+            if kind != rebased_types::branches::BranchRefKind::Local {
+                return Err(invalid("Only local branches can be updated"));
+            }
+            let raw_roots = str_list_field(args, "roots");
+            let target_roots: Vec<String> = if raw_roots.is_empty() {
+                vec![root.clone()]
+            } else {
+                let mut validated = Vec::with_capacity(raw_roots.len());
+                for item in raw_roots {
+                    validated.push(require_open_repo(state, &item)?);
+                }
+                validated
+            };
+            let multi = target_roots.len() > 1;
+            let mut updated_count = 0usize;
+            let mut any_error = false;
+            for target_root in &target_roots {
+                let target_path = Path::new(target_root);
+                let repo_label = state
+                    .repos
+                    .get(target_root)
+                    .map(|r| r.info().name)
+                    .unwrap_or_else(|| target_root.clone());
+                let branch_ref = format!("refs/heads/{name}");
+                let before = engine::rev_parse(exec, target_path, &branch_ref).await;
+                let outcome = rebased_core::ops::branches::update_branch(
+                    exec,
+                    target_path,
+                    &name,
+                    rebased_core::ops::update::UpdateMethodChoice::BranchDefault,
+                )
+                .await;
+                dialog::open_conflicts_if_any(app, state, target_root).await?;
+                crate::handlers::ops::after_dialog_operation(app, state, target_root).await;
+                let title = if multi {
+                    format!("Update '{name}' ({repo_label})")
+                } else {
+                    format!("Update '{name}'")
+                };
+                match outcome {
+                    Ok(rebased_core::ops::branches::UpdateBranchOutcome::Success) => {
+                        updated_count += 1;
+                        let after = engine::rev_parse(exec, target_path, &branch_ref).await;
+                        let message = if before.is_some() && before != after {
+                            format!("Updated '{name}' from its tracked branch.")
+                        } else {
+                            format!("'{name}' is already up to date.")
+                        };
+                        events::emit_info_toast(app, &title, message);
+                    }
+                    Ok(rebased_core::ops::branches::UpdateBranchOutcome::Diverged) => {
+                        any_error = true;
+                        events::emit_error_toast(
+                            app,
+                            &title,
+                            format!(
+                                "Branch '{name}' has diverged from its tracked branch and cannot be fast-forwarded. Check it out and update to merge or rebase."
+                            ),
+                        );
+                    }
+                    Ok(rebased_core::ops::branches::UpdateBranchOutcome::Failed(msg)) => {
+                        any_error = true;
+                        let detail = if msg.trim().is_empty() {
+                            format!("Could not update '{name}'.")
+                        } else {
+                            msg
+                        };
+                        events::emit_error_toast(app, &title, detail);
+                    }
+                    Err(err) => {
+                        any_error = true;
+                        events::emit_error_toast(app, &title, err.to_string());
+                    }
+                }
+            }
+            Ok(json!({ "updated": updated_count, "ok": !any_error }))
         }
         "mergeIntoCurrent" => {
             let mut saver = StashSaver::new(true);

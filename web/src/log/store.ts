@@ -40,6 +40,8 @@ export interface LogStoreCallbacks {
   onOpenBlame?: (root: string, path: string, revision: string) => void;
   /** Opens a file diff in the shell's main tab strip; fallback `openDiff` standalone window. */
   onOpenDiff?: (change: Change, left: string, right: string, files?: Change[]) => void;
+  /** Surfaces RPC errors from fire-and-forget log actions. */
+  onError?: (error: unknown) => void;
 }
 
 /** State of one log tab. Components subscribe with useLogStoreSlice(). */
@@ -558,7 +560,9 @@ export class LogStore {
 
   /** Runs a log action on the host (`log:<tabId>` / `action { command, args }`). */
   sendAction(command: string, args?: unknown) {
-    fire(commands.logAction(this.tabId, { command, args: (args ?? null) as Value }));
+    void commands.logAction(this.tabId, { command, args: (args ?? null) as Value }).catch(e => {
+      this.cb.onError?.(e);
+    });
   }
 
   /** A host-level command (the old VS Code command surface, e.g. ideagittool.fetch). */

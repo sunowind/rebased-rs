@@ -633,6 +633,17 @@ describe('LogStore: actions and callbacks', () => {
     ]);
   });
 
+  it('forwards rejected logAction errors to cb.onError', async () => {
+    const onError = vi.fn();
+    reply('action', () => Promise.reject(new Error('branch has no upstream')));
+    const s = create({}, { onError });
+    s.sendAction('branch', { id: 'update', name: 'topic' });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect((onError.mock.calls[0][0] as Error).message).toBe('branch has no upstream');
+  });
+
   it('opens the diff in the shell, or in a standalone window without the callback', () => {
     const onOpenDiff = vi.fn();
     const s = create({}, { onOpenDiff });

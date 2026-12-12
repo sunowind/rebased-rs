@@ -35,6 +35,8 @@ export interface LogTabViewProps {
   onOpenFile?: (root: string, path: string, line?: number) => void;
   /** Opens a file diff in a shell `diff` tab; falls back to the standalone diff window when omitted. */
   onOpenDiff?: (change: Change, left: string, right: string, files?: Change[]) => void;
+  /** Surfaces RPC errors from fire-and-forget log actions. */
+  onError?: (error: unknown) => void;
 }
 
 /** "Go To Hash/Branch/Tag" popup (Ctrl+F). */
@@ -291,7 +293,7 @@ function LogTabBody({ onOpenFile }: { onOpenFile?: (root: string, path: string, 
 }
 
 /** One Git log tab. Mount any number of instances; each owns its LogStore and `log:<tabId>` scope. */
-export function LogTabView({ tabId, initial, onNewTab, onOpenBlame, onOpenFile, onOpenDiff }: LogTabViewProps) {
+export function LogTabView({ tabId, initial, onNewTab, onOpenBlame, onOpenFile, onOpenDiff, onError }: LogTabViewProps) {
   const [store] = useState(() => createLogStore(tabId, initial));
 
   // Keep the shell callbacks current without re-creating the store.
@@ -299,6 +301,7 @@ export function LogTabView({ tabId, initial, onNewTab, onOpenBlame, onOpenFile, 
     store.cb.onNewTab = onNewTab;
     store.cb.onOpenBlame = onOpenBlame;
     store.cb.onOpenDiff = onOpenDiff;
+    store.cb.onError = onError;
   });
 
   useEffect(() => {
