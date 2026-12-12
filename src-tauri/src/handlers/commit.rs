@@ -515,10 +515,14 @@ async fn commit(app: &AppHandle, state: &AppState, params: &Value) -> Result<Val
     let keys = str_list_field(params, "keys");
     let push = bool_field(params, "push");
     let retry_token = str_field(params, "retryToken");
+    let expected_head = str_field(params, "expectedAmendHead");
+    let expected_branch = str_field(params, "expectedAmendBranch");
     let intent = rebased_core::commit::service::CommitIntent {
         push,
         no_verify: bool_field(params, "noVerify"),
         retry_token: retry_token.as_deref(),
+        expected_amend_head: expected_head.as_deref(),
+        expected_amend_branch: expected_branch.as_deref(),
     };
     let outcome = {
         let mut commit = state.commit.lock().await;
@@ -2385,6 +2389,12 @@ pub struct CommitParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub amend_root: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub expected_amend_head: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub expected_amend_branch: Option<String>,
     pub keys: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
@@ -5240,6 +5250,8 @@ mod typed_wire_tests {
             amend: None,
             amend_hash: None,
             amend_root: None,
+            expected_amend_head: None,
+            expected_amend_branch: None,
             keys: vec!["k".into()],
             push: Some(true),
             no_verify: None,

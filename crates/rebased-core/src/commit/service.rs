@@ -177,6 +177,8 @@ pub struct CommitIntent<'a> {
     pub push: bool,
     pub no_verify: bool,
     pub retry_token: Option<&'a str>,
+    pub expected_amend_head: Option<&'a str>,
+    pub expected_amend_branch: Option<&'a str>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -578,18 +580,6 @@ impl CommitService {
         for repo in self.manager.repositories() {
             repo.refresh_checked().await?;
         }
-        if intent.push && amend {
-            if let Some(hash) = amend_hash {
-                let Some(repo) = amend_root.and_then(|root| self.manager.get(root)) else {
-                    return Ok(CommitOutcome::err(
-                        "Select the repository before amending and pushing",
-                    ));
-                };
-                if repo.info().head_hash.as_deref() != Some(hash) {
-                    return Ok(CommitOutcome::err("Amending an older commit and pushing in one step is unavailable. Amend first, then review Push separately."));
-                }
-            }
-        }
         let included = self.changes_for_keys(keys);
         if message.trim().is_empty() && included.is_empty() && !amend {
             return Ok(CommitOutcome::err(
@@ -624,29 +614,52 @@ impl CommitService {
             extra_move_commit: options.extra_move_commit,
         };
         let mut groups = group_by_root(&included);
+        // Capture the tip separately from the target. Never reinterpret an
+        // ordinary amend as an autosquash rebase after an external commit.
+        let mut historical_target = None;
         if amend {
-            if let Some(root) = amend_root {
-                if self.manager.get(root).is_none()
-                    || groups.iter().any(|(selected, _)| selected != root)
+            let (Some(root), Some(hash), Some(expected)) =
+                (amend_root, amend_hash, intent.expected_amend_head)
+            else {
+                return Ok(CommitOutcome::err(if intent.no_verify {
+                    STALE_RETRY
+                } else {
+                    "Select one repository and choose the commit to amend again."
+                }));
+            };
+            let Some(repo) = self.manager.get(root) else {
+                return Ok(CommitOutcome::err("Amend repository is no longer open."));
+            };
+            if included.len() != keys.len() || groups.iter().any(|(selected, _)| selected != root) {
+                return Ok(CommitOutcome::err(
+                    "Amend target does not match the selected repository",
+                ));
+            }
+            let info = repo.info();
+            if info.head_hash.as_deref() != Some(expected)
+                || info.branch.as_deref() != intent.expected_amend_branch
+                || info.operation != OngoingOperation::None
+            {
+                return Ok(CommitOutcome::err(
+                    "Repository changed. Choose the commit to amend again.",
+                ));
+            }
+            if hash != expected {
+                if intent.push {
+                    return Ok(CommitOutcome::err("Amending an older commit and pushing in one step is unavailable. Amend first, then review Push separately."));
+                }
+                let candidates = git_ops::amend_candidates(&self.exec, &repo).await?;
+                if candidates.first().map(|c| c.hash.as_str()) != Some(expected)
+                    || !candidates.iter().skip(1).any(|c| c.hash == hash)
                 {
                     return Ok(CommitOutcome::err(
-                        "Amend target does not match the selected repository",
+                        "This commit cannot be amended safely. Choose another commit.",
                     ));
                 }
-                if groups.is_empty() {
-                    groups.push((root.to_string(), Vec::new()));
-                }
-            } else if groups.len() > 1
-                || (groups.is_empty() && self.manager.repositories().len() != 1)
-            {
-                return Ok(CommitOutcome::err("Select one repository to amend"));
+                historical_target = Some(hash);
             }
-        }
-        if groups.is_empty() && amend {
-            // Amend of the message only.
-            let repos = self.manager.repositories();
-            if let Some(repo) = repos.first() {
-                groups.push((repo.root().to_string_lossy().into_owned(), Vec::new()));
+            if groups.is_empty() {
+                groups.push((root.to_string(), Vec::new()));
             }
         }
         // Bind retries to one exact, fully resolved root at its freshly read HEAD.
@@ -695,19 +708,12 @@ impl CommitService {
             };
             let exec = self.exec.clone();
             let original_branch = repo.info().branch;
-            let amend = amend;
-            let amend_hash = amend_hash.map(str::to_string);
             let message = message.to_string();
             let opts = opts.clone();
             let repo_in_batch = Arc::clone(&repo);
             let result = repo
                 .batch(async move {
-                    let target_amends = match amend_hash.as_deref() {
-                        Some(h) => repo_in_batch.info().head_hash.as_deref() != Some(h),
-                        None => false,
-                    };
-                    if amend && target_amends {
-                        let hash = amend_hash.as_deref().expect("checked above");
+                    if let Some(hash) = historical_target {
                         git_ops::amend_specific_commit(
                             &exec,
                             &repo_in_batch,
@@ -862,26 +868,35 @@ impl CommitService {
         root: Option<&str>,
         hash: Option<&str>,
     ) -> Result<String, CoreError> {
-        let repos = self.manager.repositories();
         let repo = match root {
-            Some(root) => self.manager.get(root).or_else(|| repos.first().cloned()),
-            None => repos.first().cloned(),
-        };
-        match repo {
-            Some(repo) => git_ops::last_commit_message(&self.exec, &repo, hash).await,
-            None => Ok(String::new()),
+            Some(root) => self.manager.get(root),
+            None => match self.manager.repositories().as_slice() {
+                [only] => Some(Arc::clone(only)),
+                _ => None,
+            },
         }
+        .ok_or_else(|| CoreError::Invalid("Select one open repository to amend".into()))?;
+        if let Some(hash) = hash {
+            if !git_ops::amend_candidates(&self.exec, &repo)
+                .await?
+                .iter()
+                .any(|c| c.hash == hash)
+            {
+                return Err(CoreError::Invalid(
+                    "Amend target is no longer available".into(),
+                ));
+            }
+        }
+        git_ops::last_commit_message(&self.exec, &repo, hash).await
     }
 
-    /// `amendCandidates` — the last 10 commits of each open repository.
+    /// Up to ten eligible commits per open repository, starting at its HEAD.
     pub async fn amend_candidates(&self) -> Result<Vec<AmendCandidate>, CoreError> {
-        let repos = self.manager.repositories();
         let mut candidates = Vec::new();
-        for repo in repos {
-            if repo.info().empty {
-                continue;
+        for repo in self.manager.repositories() {
+            if repo.info().operation == OngoingOperation::None {
+                candidates.extend(git_ops::amend_candidates(&self.exec, &repo).await?);
             }
-            candidates.extend(git_ops::amend_candidates(&self.exec, &repo).await?);
         }
         Ok(candidates)
     }
@@ -1904,7 +1919,300 @@ mod tests {
             .unwrap()
             .starts_with("Test <"));
         let candidates = service.amend_candidates().await.unwrap();
-        assert_eq!(candidates.len(), 2);
+        assert_eq!(candidates.len(), 1, "the older root cannot be autosquashed");
+    }
+
+    // B104–107: same basename in two open repositories; no UI refresh between
+    // the user's choice and Git changing HEAD outside the app.
+    async fn amend_fixture() -> (TempDir, GitExecutor, CommitService, PathBuf, PathBuf) {
+        let parent = TempDir::new("amend-preview");
+        let a = parent.path().join("a/project");
+        let b = parent.path().join("b/project");
+        let exec = test_executor();
+        let manager = Arc::new(RepositoryManager::new(exec.clone(), None));
+        for (dir, name) in [(&a, "alpha"), (&b, "beta")] {
+            fs::create_dir_all(dir).unwrap();
+            init_repo(&exec, dir).await;
+            for subject in ["base", "middle", "tip"] {
+                fs::write(dir.join("file"), subject).unwrap();
+                commit_all(&exec, dir, &format!("{name} {subject}\n\nfull body")).await;
+            }
+            fs::write(dir.join("file"), "worktree").unwrap();
+            manager.open(dir).await.unwrap().unwrap();
+        }
+        let service = CommitService::new(
+            exec.clone(),
+            manager,
+            Arc::new(Store::open_in_memory().unwrap()),
+            parent.path().join("shelf"),
+            "test",
+        )
+        .unwrap();
+        (parent, exec, service, a, b)
+    }
+
+    async fn amend_snapshot(exec: &GitExecutor, dir: &Path) -> (String, String, String, Vec<u8>) {
+        (
+            out(exec, dir, &["rev-parse", "HEAD"]).await,
+            out(exec, dir, &["reflog", "--format=%H %gs"]).await,
+            out(exec, dir, &["ls-files", "--stage"]).await,
+            fs::read(dir.join("file")).unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    async fn amend_preview_is_read_only_and_only_offers_rewritable_history() {
+        let (_parent, exec, mut service, a, b) = amend_fixture().await;
+        let before = (
+            amend_snapshot(&exec, &a).await,
+            amend_snapshot(&exec, &b).await,
+        );
+        let root = b.to_str().unwrap();
+        let branch = out(&exec, &b, &["branch", "--show-current"]).await;
+        let tip = &before.1 .0;
+        let middle = out(&exec, &b, &["rev-parse", "HEAD^"]).await;
+        assert_eq!(
+            service.amend_message(Some(root), Some(tip)).await.unwrap(),
+            "beta tip\n\nfull body"
+        );
+        assert_eq!(
+            service
+                .amend_message(Some(root), Some(&middle))
+                .await
+                .unwrap(),
+            "beta middle\n\nfull body"
+        );
+        assert!(
+            service.amend_message(Some("/closed"), None).await.is_err(),
+            "fell back to first root"
+        );
+        let candidates = service.amend_candidates().await.unwrap();
+        let beta = candidates
+            .iter()
+            .filter(|c| c.root == root)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            beta.iter().map(|c| &c.hash).collect::<Vec<_>>(),
+            [tip, &middle]
+        );
+        let denied = service
+            .commit_with_target(
+                "new message",
+                true,
+                Some(&middle),
+                Some(root),
+                &[],
+                false,
+                CommitIntent {
+                    expected_amend_head: Some(tip),
+                    expected_amend_branch: Some(&branch),
+                    push: true,
+                    ..CommitIntent::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!denied.ok);
+        assert!(denied.push_targets.is_empty());
+        assert!(denied.error.unwrap().contains("older commit"));
+        assert_eq!(
+            (
+                amend_snapshot(&exec, &a).await,
+                amend_snapshot(&exec, &b).await
+            ),
+            before
+        );
+    }
+
+    #[tokio::test]
+    async fn amend_valid_historical_target_rewrites_only_selected_repository() {
+        let (_parent, exec, mut service, a, b) = amend_fixture().await;
+        let untouched = amend_snapshot(&exec, &a).await;
+        let root = b.to_str().unwrap();
+        let branch = out(&exec, &b, &["branch", "--show-current"]).await;
+        let tip = out(&exec, &b, &["rev-parse", "HEAD"]).await;
+        let middle = out(&exec, &b, &["rev-parse", "HEAD^"]).await;
+        let result = service
+            .commit_with_target(
+                "updated\n\nnew body",
+                true,
+                Some(&middle),
+                Some(root),
+                &[],
+                false,
+                CommitIntent {
+                    expected_amend_head: Some(&tip),
+                    expected_amend_branch: Some(&branch),
+                    ..CommitIntent::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(result.ok, "{result:?}");
+        assert!(result.push_targets.is_empty());
+        assert_eq!(
+            out(&exec, &b, &["log", "--format=%s"]).await,
+            "beta tip\nupdated\nbeta base"
+        );
+        assert_eq!(
+            out(&exec, &b, &["log", "-1", "--format=%B", "HEAD^"]).await,
+            "updated\n\nnew body"
+        );
+        assert_eq!(fs::read(b.join("file")).unwrap(), b"worktree");
+        assert_eq!(amend_snapshot(&exec, &a).await, untouched);
+    }
+
+    #[tokio::test]
+    async fn amend_does_not_cross_merge_boundaries_or_accept_a_switched_branch() {
+        let (_parent, exec, mut service, _a, b) = amend_fixture().await;
+        let root = b.to_str().unwrap();
+        let branch = out(&exec, &b, &["branch", "--show-current"]).await;
+        let old = out(&exec, &b, &["rev-parse", "HEAD"]).await;
+        exec.run(Some(&b), &["checkout", "-b", "feature"])
+            .await
+            .unwrap();
+        let before = amend_snapshot(&exec, &b).await;
+        let rejected = service
+            .commit_with_target(
+                "updated",
+                true,
+                Some(&old),
+                Some(root),
+                &[],
+                false,
+                CommitIntent {
+                    expected_amend_head: Some(&old),
+                    expected_amend_branch: Some(&branch),
+                    ..CommitIntent::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!rejected.ok);
+        assert_eq!(amend_snapshot(&exec, &b).await, before);
+        exec.run(Some(&b), &["commit", "--allow-empty", "-m", "other"])
+            .await
+            .unwrap();
+        exec.run(Some(&b), &["checkout", &branch]).await.unwrap();
+        exec.run(Some(&b), &["merge", "--no-ff", "-m", "merge", "feature"])
+            .await
+            .unwrap();
+        exec.run(Some(&b), &["commit", "--allow-empty", "-m", "after merge"])
+            .await
+            .unwrap();
+        let before = amend_snapshot(&exec, &b).await;
+        let candidates = service.amend_candidates().await.unwrap();
+        assert_eq!(
+            candidates
+                .iter()
+                .filter(|c| c.root == root)
+                .map(|c| c.subject.as_str())
+                .collect::<Vec<_>>(),
+            ["after merge"]
+        );
+        let rejected = service
+            .commit_with_target(
+                "updated",
+                true,
+                Some(&old),
+                Some(root),
+                &[],
+                false,
+                CommitIntent {
+                    expected_amend_head: Some(&before.0),
+                    expected_amend_branch: Some(&branch),
+                    ..CommitIntent::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!rejected.ok);
+        assert_eq!(amend_snapshot(&exec, &b).await, before);
+    }
+
+    #[tokio::test]
+    async fn amend_root_commit_rejected_before_creating_fixup() {
+        let (_parent, exec, mut service, a, b) = amend_fixture().await;
+        let before = (
+            amend_snapshot(&exec, &a).await,
+            amend_snapshot(&exec, &b).await,
+        );
+        let root = b.to_str().unwrap();
+        let branch = out(&exec, &b, &["branch", "--show-current"]).await;
+        let oldest = out(&exec, &b, &["rev-parse", "HEAD~2"]).await;
+        let rejected = service
+            .commit_with_target(
+                "updated",
+                true,
+                Some(&oldest),
+                Some(root),
+                &[change_key(root, "file")],
+                false,
+                CommitIntent {
+                    expected_amend_head: Some(&before.1 .0),
+                    expected_amend_branch: Some(&branch),
+                    ..CommitIntent::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            amend_snapshot(&exec, &b).await.0,
+            before.1 .0,
+            "created an amend! commit for an invalid parent"
+        );
+        assert!(!rejected.ok);
+        assert!(rejected.retry_token.is_none());
+        assert_eq!(
+            (
+                amend_snapshot(&exec, &a).await,
+                amend_snapshot(&exec, &b).await
+            ),
+            before
+        );
+    }
+
+    #[tokio::test]
+    async fn amend_stale_head_never_becomes_an_implicit_history_rewrite() {
+        let (_parent, exec, mut service, a, b) = amend_fixture().await;
+        let root = b.to_str().unwrap();
+        let branch = out(&exec, &b, &["branch", "--show-current"]).await;
+        let chosen = out(&exec, &b, &["rev-parse", "HEAD"]).await;
+        exec.run(Some(&b), &["commit", "--allow-empty", "-m", "external"])
+            .await
+            .unwrap();
+        let before = (
+            amend_snapshot(&exec, &a).await,
+            amend_snapshot(&exec, &b).await,
+        );
+        let rejected = service
+            .commit_with_target(
+                "updated",
+                true,
+                Some(&chosen),
+                Some(root),
+                &[change_key(root, "file")],
+                false,
+                CommitIntent {
+                    expected_amend_head: Some(&chosen),
+                    expected_amend_branch: Some(&branch),
+                    ..CommitIntent::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(
+            !rejected.ok,
+            "rewrote history instead of rejecting stale HEAD"
+        );
+        assert!(rejected.retry_token.is_none());
+        assert_eq!(
+            (
+                amend_snapshot(&exec, &a).await,
+                amend_snapshot(&exec, &b).await
+            ),
+            before
+        );
     }
 
     #[tokio::test]
@@ -2530,6 +2838,7 @@ mod tests {
                     no_verify: true,
                     retry_token: outcome.retry_token.as_deref(),
                     push: false,
+                    ..CommitIntent::default()
                 },
             )
             .await
@@ -2599,6 +2908,7 @@ mod tests {
                 push: false,
                 no_verify: true,
                 retry_token: Some(token),
+                ..CommitIntent::default()
             }
         }
         let first_token = rejected.retry_token.unwrap();
@@ -2806,15 +3116,22 @@ mod tests {
         .unwrap();
         let root_a = repo_a.to_string_lossy().into_owned();
         let root_b = repo_b.to_string_lossy().into_owned();
+        let tip_b = out(&exec, &repo_b, &["rev-parse", "HEAD"]).await;
+        let branch_b = out(&exec, &repo_b, &["branch", "--show-current"]).await;
+        let amend_b = CommitIntent {
+            expected_amend_head: Some(&tip_b),
+            expected_amend_branch: Some(&branch_b),
+            ..CommitIntent::default()
+        };
         let mismatch = service
             .commit_with_target(
                 "wrong repo",
                 true,
-                None,
+                Some(&tip_b),
                 Some(&root_b),
                 &[change_key(&root_a, "file")],
                 false,
-                CommitIntent::default(),
+                amend_b,
             )
             .await
             .unwrap();
@@ -2884,11 +3201,11 @@ mod tests {
             .commit_with_target(
                 "beta amended",
                 true,
-                None,
+                Some(&tip_b),
                 Some(&root_b),
                 &[],
                 false,
-                CommitIntent::default(),
+                amend_b,
             )
             .await
             .unwrap();

@@ -853,10 +853,179 @@ describe('CommitPanel', () => {
     });
   });
 
-  it('offers the commit message history', async () => {
-    renderTab(commitState({ messageHistory: ['First message', 'Second message\nwith body'] }));
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Commit Message History' })); });
-    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: /First message/ })); });
-    await waitFor(() => expect(messageBox().value).toBe('First message'));
+  describe('Amend and draft menus', () => {
+    const peer = { ...repoInfo, root: '/peer', branch: 'feature', headHash: hash(2) };
+    const choices = [
+      { root: '/repo', hash: hash(0), subject: 'unrelated', author: 'Other', date: 1 },
+      { root: peer.root, hash: peer.headHash, subject: 'tip', author: 'Lee', date: 3 },
+      { root: peer.root, hash: hash(1), subject: 'older', author: 'Lee', date: 2 },
+    ];
+    const amend = () => screen.getByRole('checkbox', { name: 'Amend' }) as HTMLInputElement;
+    const choose = () => screen.getByRole('button', { name: 'Choose the commit to amend' }) as HTMLButtonElement;
+    const history = () => screen.getByRole('button', { name: 'Commit Message History' });
+    const chord = (code: 'KeyM' | 'KeyH', extra: KeyboardEventInit = {}) =>
+      fireEvent.keyDown(document.activeElement!, { key: code === 'KeyM' ? 'µ' : '˙', altKey: true, code, ...extra });
+    const typeDraft = () => {
+      messageBox().focus();
+      fireEvent.input(messageBox(), { target: { value: 'draft' } });
+    };
+
+    it.each(['merge', 'unborn'])('B104/B105: %s disables Amend on every entry', scenario => {
+      const current = scenario === 'merge' ? { ...peer, operation: 'merge' as const } : { ...peer, headHash: undefined };
+      renderTab(commitState({ repos: [repoInfo, current] }), { activeRoot: peer.root });
+      typeDraft();
+      expect(amend().disabled).toBe(true);
+      expect(choose().disabled).toBe(true);
+      chord('KeyM');
+      expect(rpcTransport.callsOf('commitAmendMessage')).toHaveLength(0);
+      expect(amend().checked).toBe(false);
+      expect(messageBox().value).toBe('draft');
+    });
+
+    it.each(['checkbox', 'Alt+M'])('B104/B105: %s uses only the active HEAD, restores the draft and never commits while loading', async entry => {
+      const pending = deferred<string>();
+      rpcTransport.reply('commitAmendMessage', pending.promise);
+      renderTab(commitState({ repos: [{ ...repoInfo, operation: 'merge' }, peer] }), { activeRoot: peer.root });
+      typeDraft();
+      const toggle = () => entry === 'checkbox' ? fireEvent.click(amend()) : chord('KeyM');
+      toggle();
+      expect(rpcTransport.paramsOf('commitAmendMessage')).toEqual({ root: peer.root, hash: peer.headHash });
+      fireEvent.keyDown(messageBox(), { key: 'Enter', metaKey: true });
+      expect(rpcTransport.callsOf('commitCommit')).toHaveLength(0);
+      await act(async () => pending.resolve('tip\n\nfull message'));
+      expect(messageBox().value).toBe('tip\n\nfull message');
+      expect(amend().checked).toBe(true);
+      chord('KeyM', { repeat: true });
+      expect(amend().checked).toBe(true);
+      toggle();
+      expect(amend().checked).toBe(false);
+      expect(messageBox().value).toBe('draft');
+    });
+
+    it('B104: carries the captured tip and branch even on ordinary Amend', async () => {
+      renderTab(commitState({ repos: [peer] }), { activeRoot: peer.root });
+      fireEvent.click(amend());
+      await waitFor(() => expect(messageBox().value).toBe('Previous commit subject'));
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Amend Commit' })); });
+      expect(rpcTransport.paramsOf('commitCommit')).toMatchObject({
+        amend: true, amendHash: peer.headHash, amendRoot: peer.root, expectedAmendHead: peer.headHash,
+        expectedAmendBranch: 'feature', push: false, noVerify: false,
+      });
+    });
+
+    it.each(['root', 'HEAD'])('B104: a late message after a %s change never replaces the draft', async reason => {
+      const pending = deferred<string>();
+      rpcTransport.reply('commitAmendMessage', pending.promise)
+        .reply('commitReady', { state: commitState({ repos: [repoInfo, peer] }), draft: '' });
+      const { rerender } = render(<CommitSidebar activeRoot={peer.root} />);
+      await screen.findByLabelText('Commit Message');
+      typeDraft();
+      fireEvent.click(amend());
+      if (reason === 'root') {
+        rerender(<CommitSidebar activeRoot="/repo" />);
+        typeDraft();
+      } else {
+        act(() => rpcTransport.emitEvent('commitStateEvent', { state: commitState({ repos: [{ ...peer, headHash: hash(5) }] }) }));
+      }
+      await act(async () => pending.resolve('outdated message'));
+      expect(messageBox().value).toBe('draft');
+      expect(amend().checked).toBe(false);
+      expect(rpcTransport.callsOf('commitCommit')).toHaveLength(0);
+    });
+
+    it('B104: failed Amend read keeps the typed draft and leaves no armed target', async () => {
+      const pending = deferred<string>();
+      rpcTransport.reply('commitAmendMessage', pending.promise);
+      renderTab(commitState());
+      typeDraft();
+      fireEvent.click(amend());
+      await act(async () => pending.reject(new Error('closed')));
+      expect(messageBox().value).toBe('draft');
+      expect(amend().checked).toBe(false);
+      expect(screen.getByRole('alert').textContent).toMatch(/could not load/i);
+      expect(rpcTransport.callsOf('commitCommit')).toHaveLength(0);
+    });
+
+    it('B106/B107: picks only this root’s older commit and submits its exact identity plus the observed tip', async () => {
+      const onSelectCommit = vi.fn();
+      rpcTransport.reply('commitAmendCandidates', choices)
+        .reply('commitAmendMessage', 'older\n\nfull body')
+        .reply('commitCommit', { ok: false, error: 'Amending an older commit and pushing in one step is unavailable.' });
+      renderTab(commitState({ repos: [repoInfo, peer] }), { activeRoot: peer.root, onSelectCommit });
+      typeDraft();
+      fireEvent.click(choose());
+      const older = await screen.findByRole('menuitem', { name: /older/ });
+      expect(screen.getAllByRole('menuitem')).toHaveLength(2);
+      expect(screen.queryByText('unrelated')).toBeNull();
+      expect(older.textContent).toContain('/peer · 0001ffff Lee');
+      fireEvent.click(older);
+      await waitFor(() => expect(messageBox().value).toBe('older\n\nfull body'));
+      expect(rpcTransport.paramsOf('commitAmendMessage')).toEqual({ root: peer.root, hash: hash(1) });
+      expect(onSelectCommit).toHaveBeenCalledWith(peer.root, hash(1));
+      expect(rpcTransport.callsOf('commitCommit')).toHaveLength(0);
+      fireEvent.click(screen.getByRole('button', { name: 'Amend Commit and Push…' }));
+      await screen.findByRole('alert');
+      expect(rpcTransport.paramsOf('commitCommit')).toMatchObject({
+        amend: true, amendRoot: peer.root, amendHash: hash(1), expectedAmendHead: peer.headHash,
+        expectedAmendBranch: 'feature', message: 'older\n\nfull body', push: true, noVerify: false,
+      });
+      expect(messageBox().value).toBe('older\n\nfull body');
+      fireEvent.click(amend());
+      expect(messageBox().value).toBe('draft');
+    });
+
+    it.each(['pending', 'open'])('B106: switching repository discards a %s candidate menu', async phase => {
+      const candidates = deferred<typeof choices>();
+      rpcTransport.reply('commitAmendCandidates', candidates.promise)
+        .reply('commitReady', { state: commitState({ repos: [repoInfo, peer] }), draft: '' });
+      const { rerender } = render(<CommitSidebar activeRoot={peer.root} />);
+      await screen.findByLabelText('Commit Message');
+      fireEvent.click(choose());
+      if (phase === 'open') {
+        await act(async () => candidates.resolve(choices));
+        await screen.findByRole('menuitem', { name: /older/ });
+      }
+      rerender(<CommitSidebar activeRoot="/repo" />);
+      typeDraft();
+      if (phase === 'pending') await act(async () => candidates.resolve(choices));
+      expect(screen.queryByRole('menu')).toBeNull();
+      expect(messageBox().value).toBe('draft');
+      expect(rpcTransport.callsOf('commitAmendMessage')).toHaveLength(0);
+    });
+
+    it.each(['candidates', 'history'])('B106/B108: %s has an inert empty placeholder', async kind => {
+      rpcTransport.reply('commitAmendCandidates', [choices[0]]);
+      renderTab(commitState({ repos: [repoInfo, peer] }), { activeRoot: peer.root });
+      typeDraft();
+      fireEvent.click(kind === 'history' ? history() : choose());
+      const empty = await screen.findByRole('menuitem', { name: kind === 'history' ? 'No messages' : 'No commits' });
+      expect(empty.getAttribute('aria-disabled')).toBe('true');
+      fireEvent.click(empty);
+      expect(messageBox().value).toBe('draft');
+      expect(rpcTransport.callsOf('commitCommit')).toHaveLength(0);
+      expect(rpcTransport.callsOf('commitAmendMessage')).toHaveLength(0);
+      fireEvent.keyDown(document, { key: 'Escape' });
+    });
+
+    it.each(['button', 'Alt+H'])('B108–110: %s previews a summary and loads the whole second entry without committing', async entry => {
+      const full = 'Second message\n\nmulti-line body\nlast line';
+      renderTab(commitState({ messageHistory: ['First message', full] }));
+      typeDraft();
+      for (const extra of [{ repeat: true }, { ctrlKey: true }, { shiftKey: true }, { isComposing: true }, { keyCode: 229 }]) {
+        chord('KeyH', extra);
+        chord('KeyM', extra);
+      }
+      expect(screen.queryByRole('menu')).toBeNull();
+      expect(rpcTransport.callsOf('commitAmendMessage')).toHaveLength(0);
+      if (entry === 'button') fireEvent.click(history());
+      else chord('KeyH');
+      const second = await screen.findByRole('menuitem', { name: /Second message/ });
+      expect(second.textContent).toContain('…');
+      expect(second.textContent).not.toContain('multi-line body');
+      fireEvent.click(second);
+      expect(messageBox().value).toBe(full);
+      expect(screen.queryByRole('menu')).toBeNull();
+      expect(rpcTransport.callsOf('commitCommit')).toHaveLength(0);
+    });
   });
 });

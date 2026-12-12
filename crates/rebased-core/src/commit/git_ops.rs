@@ -384,8 +384,7 @@ pub async fn amend_specific_commit(
     Ok(())
 }
 
-/// The full commit message of `hash` (default `HEAD`), empty on failure
-/// (port of `lastCommitMessage`).
+/// A failed read is not a successfully loaded empty commit message.
 pub async fn last_commit_message(
     exec: &GitExecutor,
     repo: &Repository,
@@ -395,18 +394,15 @@ pub async fn last_commit_message(
     let out = exec
         .run_with(
             Some(repo.root()),
-            &["log", "-1", "--format=%B", hash],
-            quiet_allow_failure(),
+            &["log", "-1", "--format=%B", hash, "--"],
+            quiet_env(HashMap::new()),
         )
         .await?;
-    Ok(if out.exit_code == 0 {
-        out.stdout_utf8().trim_end().to_string()
-    } else {
-        String::new()
-    })
+    Ok(out.stdout_utf8().trim_end().to_string())
 }
 
-/// The last 10 commits of the repository as amend candidates.
+/// HEAD can be amended directly. Historical autosquash requires a parent
+/// and a linear path back from HEAD, otherwise it fails or flattens merges.
 pub async fn amend_candidates(
     exec: &GitExecutor,
     repo: &Repository,
@@ -417,7 +413,14 @@ pub async fn amend_candidates(
     let out = exec
         .run_with(
             Some(repo.root()),
-            &["log", "-10", "--format=%H%x00%s%x00%an%x00%at"],
+            &[
+                "log",
+                "--first-parent",
+                "-10",
+                "--format=%H%x00%P%x00%s%x00%an%x00%at",
+                "HEAD",
+                "--",
+            ],
             quiet_env(HashMap::new()),
         )
         .await?;
@@ -427,12 +430,20 @@ pub async fn amend_candidates(
         if line.is_empty() {
             continue;
         }
-        let mut parts = line.splitn(4, '\0');
-        let (Some(hash), Some(subject), Some(author), Some(date)) =
-            (parts.next(), parts.next(), parts.next(), parts.next())
-        else {
-            continue;
+        let mut parts = line.splitn(5, '\0');
+        let (Some(hash), Some(parents), Some(subject), Some(author), Some(date)) = (
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+        ) else {
+            break;
         };
+        let linear = parents.split_whitespace().count() == 1;
+        if !linear && !out_vec.is_empty() {
+            break;
+        }
         out_vec.push(AmendCandidate {
             hash: hash.to_string(),
             subject: subject.to_string(),
@@ -440,6 +451,9 @@ pub async fn amend_candidates(
             date: date.parse().unwrap_or(0),
             root: root.clone(),
         });
+        if !linear {
+            break;
+        }
     }
     Ok(out_vec)
 }
@@ -1680,20 +1694,16 @@ mod tests {
                 .unwrap(),
             "first\n\nbody"
         );
-        assert_eq!(
-            last_commit_message(&exec, &repo, Some("deadbeef"))
-                .await
-                .unwrap(),
-            ""
-        );
+        assert!(last_commit_message(&exec, &repo, Some("deadbeef"))
+            .await
+            .is_err());
 
         let candidates = amend_candidates(&exec, &repo).await.unwrap();
-        assert_eq!(candidates.len(), 2);
+        assert_eq!(candidates.len(), 1, "historical root has no parent");
         assert_eq!(candidates[0].subject, "second");
         assert_eq!(candidates[0].author, "Test");
         assert!(candidates[0].date > 0);
         assert_eq!(candidates[0].root, dir.path().to_string_lossy());
-        assert_eq!(candidates[1].subject, "first");
     }
 
     #[tokio::test]

@@ -4,7 +4,7 @@
 // message generator (sparkle button, aiGenerate call, aiStart/aiProgress/aiEnd events) is removed
 // per docs/PLAN.md §1.2, and the state comes from the typed `commands.*` contract.
 
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { ActionButton, Button, Checkbox } from '../lib/components';
 import { Icon } from '../lib/icons';
 import { formatHint, shortcutKey } from '../lib/keys';
@@ -79,7 +79,8 @@ export function CommitPanel({ state, activeRoot, included, commitTrigger, focusT
   }, [messageKey]);
   const messageRef = useRef(message);
   const [amend, setAmend] = useState(false);
-  const [amendTarget, setAmendTarget] = useState<AmendCandidate | undefined>();
+  const [amendTarget, setAmendTarget] = useState<(AmendCandidate & { expectedHead: string; expectedBranch?: string })>();
+  const [loadingAmend, setLoadingAmend] = useState(false);
   const [error, setError] = useState<string | undefined>();
   const [busy, setBusy] = useState(false);
   const [retry, setRetry] = useState<{ snapshot: string; push: boolean; token: string }>();
@@ -88,6 +89,15 @@ export function CommitPanel({ state, activeRoot, included, commitTrigger, focusT
   const repoKey = state.repos.map(r => r.root).join('\n');
   const changes = [...state.changelists.flatMap(list => list.changes), ...state.unversioned, ...state.conflicts];
   const selectedRoots = [...new Set(changes.filter(change => included.has(changeKey(change))).map(change => change.root))];
+  const amendRoot = selectedRoots.length > 1 ? undefined
+    : selectedRoots[0] ?? activeRoot ?? (state.repos.length === 1 ? state.repos[0].root : undefined);
+  const amendRepo = state.repos.find(r => r.root === amendRoot && (!activeRoot || r.root === activeRoot));
+  const amendDisabled = busy || !amendRepo?.headHash || amendRepo.operation !== 'none';
+  const amendScope = JSON.stringify([activeRoot, amendRoot, amendRepo?.headHash, amendRepo?.branch, amendRepo?.operation]);
+  const currentScope = useRef(amendScope);
+  currentScope.current = amendScope;
+  const menuRequest = useRef(0);
+  const closeMenu = useRef<() => void>();
   const identityRoot = amendTarget?.root ?? (selectedRoots.length === 1 ? selectedRoots[0] : selectedRoots.length > 1 ? undefined : activeRoot ?? state.repos[0]?.root);
   // Guards against a second commit before `busy` re-renders (e.g. a shell shortcut handled here too).
   const committing = useRef(false);
@@ -128,33 +138,53 @@ export function CommitPanel({ state, activeRoot, included, commitTrigger, focusT
   useEffect(() => {
     if (focusToken) textRef.current?.focus();
   }, [focusToken]);
-  useEffect(() => () => {
+  useLayoutEffect(() => () => {
     ++amendRequestGen.current;
     clearTimeout(saveTimer.current);
   }, []);
 
-  const toggleAmend = async (value: boolean, target?: AmendCandidate) => {
+  // A menu lives outside the sidebar's DOM; retire only this panel's own popup.
+  useLayoutEffect(() => () => {
+    ++menuRequest.current;
+    closeMenu.current?.();
+  }, [amendScope]);
+
+  const toggleAmend = async (value: boolean, candidate?: AmendCandidate) => {
+    if (busy || (value && amendDisabled)) return;
+    ++menuRequest.current;
     const gen = ++amendRequestGen.current;
-    if (value) {
-      if (!target) {
-        const root = selectedRoots.length === 1 ? selectedRoots[0] : selectedRoots.length === 0 ? (activeRoot ?? (state.repos.length === 1 ? state.repos[0].root : undefined)) : undefined;
-        const repo = state.repos.find(r => r.root === root);
-        if (!repo?.headHash) {
-          setError('Select one repository to amend');
-          return;
-        }
-        target = { root: repo.root, hash: repo.headHash, subject: '', author: '', date: null };
-      }
-      if (!amend) draftBeforeAmend.current = message;
-      setAmend(true);
-      setAmendTarget(target);
-      const currentMessage = messageRef.current;
-      const msg = await commands.commitAmendMessage({ root: target?.root, hash: target?.hash }).catch(() => '');
-      if (gen === amendRequestGen.current && messageRef.current === currentMessage) updateMessage(msg);
-    } else {
+    if (!value) {
+      setLoadingAmend(false);
       setAmend(false);
       setAmendTarget(undefined);
       updateMessage(draftBeforeAmend.current);
+      return;
+    }
+    if (!amendRepo?.headHash || (candidate && candidate.root !== amendRepo.root)) return;
+    const target = candidate ?? { root: amendRepo.root, hash: amendRepo.headHash, subject: '', author: '', date: null };
+    const currentMessage = messageRef.current;
+    if (!amend) draftBeforeAmend.current = currentMessage;
+    setAmend(true);
+    setLoadingAmend(true);
+    try {
+      const msg = await commands.commitAmendMessage({ root: target.root, hash: target.hash });
+      if (gen !== amendRequestGen.current) return;
+      if (currentScope.current !== amendScope) {
+        setAmend(false);
+        setAmendTarget(undefined);
+        setError(t('Repository changed. Choose the commit to amend again.'));
+        return;
+      }
+      setAmendTarget({ ...target, expectedHead: amendRepo.headHash, expectedBranch: amendRepo.branch ?? undefined });
+      if (messageRef.current === currentMessage) updateMessage(msg);
+      if (target.hash !== amendRepo.headHash) onSelectCommit?.(target.root, target.hash);
+    } catch {
+      if (gen !== amendRequestGen.current) return;
+      setAmend(false);
+      setAmendTarget(undefined);
+      setError(t('Could not load the commit message. Choose the commit again.'));
+    } finally {
+      if (gen === amendRequestGen.current) setLoadingAmend(false);
     }
   };
 
@@ -172,7 +202,12 @@ export function CommitPanel({ state, activeRoot, included, commitTrigger, focusT
   }, [retry, canRetry]);
 
   const doCommit = async (push: boolean, noVerify = false) => {
-    if (committing.current || (noVerify && (!canRetry || retry?.push !== push))) return;
+    if (committing.current || loadingAmend || (noVerify && (!canRetry || retry?.push !== push))) return;
+    if (amend && (!amendTarget || amendDisabled || amendTarget.root !== amendRoot ||
+        amendTarget.expectedHead !== amendRepo?.headHash || amendTarget.expectedBranch !== (amendRepo?.branch ?? undefined))) {
+      setError(t('Repository changed. Choose the commit to amend again.'));
+      return;
+    }
     committing.current = true;
     setRetry(undefined);
     setBusy(true);
@@ -184,6 +219,7 @@ export function CommitPanel({ state, activeRoot, included, commitTrigger, focusT
         amend,
         amendHash: amendTarget?.hash,
         amendRoot: amendTarget?.root,
+        ...(amendTarget && { expectedAmendHead: amendTarget.expectedHead, expectedAmendBranch: amendTarget.expectedBranch }),
         push,
         noVerify,
         ...(noVerify && retry ? { retryToken: retry.token } : {}),
@@ -214,25 +250,30 @@ export function CommitPanel({ state, activeRoot, included, commitTrigger, focusT
   }, [onCommitApi]);
 
   const showHistory = (anchor: Element) => {
+    ++menuRequest.current;
     const history = state.messageHistory;
     const entries: MenuEntry[] = history.length
       ? history.map(m => ({ label: m.split('\n')[0], hint: m.includes('\n') ? '…' : undefined, action: () => updateMessage(m) }))
       : [{ label: t('No messages'), disabled: true }];
-    showMenu(entries, anchorBelow(anchor), { title: t('Commit Message History'), class: 'history-popup' });
+    closeMenu.current = showMenu(entries, anchorBelow(anchor), { title: t('Commit Message History'), class: 'history-popup' });
   };
 
   const chooseAmendTarget = async (anchor: Element) => {
-    const list = await commands.commitAmendCandidates().catch(() => [] as AmendCandidate[]);
-    const entries: MenuEntry[] = list.filter(c => !activeRoot || c.root === activeRoot).map((c, i) => ({
+    if (amendDisabled || !amendRepo) return;
+    const request = ++menuRequest.current;
+    const list = await commands.commitAmendCandidates().catch(() => undefined);
+    if (request !== menuRequest.current || !anchor.isConnected) return;
+    if (!list) {
+      setError(t('Could not load commits. Try again.'));
+      return;
+    }
+    const entries: MenuEntry[] = list.filter(c => c.root === amendRepo.root).map(c => ({
       label: c.subject,
       hint: `${c.root} · ${c.hash.slice(0, 8)} ${c.author}`,
-      checked: amend && (amendTarget ? amendTarget.hash === c.hash && amendTarget.root === c.root : i === 0),
-      action: () => {
-        if (i !== 0) onSelectCommit?.(c.root, c.hash);
-        void toggleAmend(true, c);
-      },
+      checked: amend && amendTarget?.hash === c.hash && amendTarget.root === c.root,
+      action: () => { if (request === menuRequest.current) void toggleAmend(true, c); },
     }));
-    showMenu(entries.length ? entries : [{ label: t('No commits'), disabled: true }], anchorBelow(anchor), { title: t('Commit to Amend') });
+    closeMenu.current = showMenu(entries.length ? entries : [{ label: t('No commits'), disabled: true }], anchorBelow(anchor), { title: t('Commit to Amend') });
   };
 
   const showOptions = (anchor: Element) => {
@@ -257,23 +298,19 @@ export function CommitPanel({ state, activeRoot, included, commitTrigger, focusT
       e.stopPropagation();
       const gear = document.querySelector('.commit-buttons .action-button');
       if (gear) showOptions(gear);
-    } else if (e.altKey && key === 'm') {
+    } else if (e.altKey && (key === 'm' || key === 'h')) {
+      if (ctrl || e.shiftKey || e.repeat || e.isComposing || e.keyCode === 229 || e.defaultPrevented ||
+          document.querySelector('.modal-backdrop, .palette-backdrop, .popup')) return;
       e.preventDefault();
-      void toggleAmend(!amend);
-    } else if (e.altKey && key === 'h') {
-      // History is on ⌥H: ⌘M is Minimize on macOS and must not be swallowed by the editor.
-      e.preventDefault();
-      if (textRef.current) showHistory(textRef.current);
+      e.stopPropagation();
+      if (key === 'm') void toggleAmend(!amend);
+      else if (textRef.current) showHistory(textRef.current);
     }
   };
 
-  const merging = state.repos.some(r => r.operation === 'merge');
   const commitLabel = amend ? t('Amend Commit') : t('Commit');
   const commitAndPushLabel = amend ? t('Amend Commit and Push…') : t('Commit and Push…');
-  const amendRepo = state.repos.find(repo => repo.root === amendTarget?.root);
   const amendLabel = amendTarget ? `${amendRepo?.name ?? amendTarget.root} · ${amendRepo?.branch ?? 'HEAD'} · ${amendTarget.hash.slice(0, 8)}${amendTarget.subject ? ` · ${amendTarget.subject}` : ''}` : t('last commit');
-  const emptyRepo = state.repos.length > 0 && state.repos.every(r => !r.headHash);
-  const amendDisabled = emptyRepo || merging;
 
   // Effective identity of the next commit: the Author option wins over the configured `user.name`. A missing
   // `user.name` / `user.email` is warned about here instead of failing the commit.
@@ -293,7 +330,7 @@ export function CommitPanel({ state, activeRoot, included, commitTrigger, focusT
   return (
     <div class="commit-panel" onKeyDown={onKeyDown}>
       <div class="amend-row">
-        <Checkbox checked={amend} disabled={amendDisabled} onChange={v => void toggleAmend(v)} label={t('Amend')} tip={formatHint(t('Merge this commit with the previous one (Alt+M)'))} />
+        <Checkbox checked={amend} disabled={busy || (!amend && amendDisabled)} onChange={v => void toggleAmend(v)} label={t('Amend')} tip={formatHint(t('Merge this commit with the previous one (Alt+M)'))} />
         <button
           type="button"
           class={`amend-target ${amendDisabled ? 'disabled' : ''}`}
@@ -348,10 +385,10 @@ export function CommitPanel({ state, activeRoot, included, commitTrigger, focusT
         </div>
       )}
       <div class="commit-buttons">
-        <Button primary onClick={() => doCommit(false)} disabled={busy} tip={commitLabel} shortcut="Ctrl+Enter">
+        <Button primary onClick={() => doCommit(false)} disabled={busy || loadingAmend} tip={commitLabel} shortcut="Ctrl+Enter">
           <span class="btn-label">{commitLabel}</span>
         </Button>
-        <Button onClick={() => doCommit(true)} disabled={busy} tip={commitAndPushLabel} shortcut="Ctrl+Shift+K">
+        <Button onClick={() => doCommit(true)} disabled={busy || loadingAmend} tip={commitAndPushLabel} shortcut="Ctrl+Shift+K">
           <span class="btn-label">{commitAndPushLabel}</span>
         </Button>
         {/* The gear doubles as the busy indicator: a separate spinner slot would squeeze the labels of a 260px panel. */}

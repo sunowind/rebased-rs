@@ -626,6 +626,8 @@ export type CommitParams = {
 	amend?: boolean | null,
 	amendHash?: string | null,
 	amendRoot?: string | null,
+	expectedAmendHead?: string | null,
+	expectedAmendBranch?: string | null,
 	keys: string[],
 	push?: boolean | null,
 	noVerify?: boolean | null,
