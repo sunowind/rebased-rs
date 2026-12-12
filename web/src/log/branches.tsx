@@ -212,7 +212,8 @@ export function BranchesPanel({ onHide }: { onHide: () => void }) {
     };
     targets.forEach(collect);
     const branches = [...new Set(refs.map(r => r.fullName))];
-    if (targets.some(n => n.key === 'head')) branches.push('HEAD');
+    const withHead = targets.some(n => n.key === 'head');
+    if (withHead) branches.push('HEAD');
     if (!branches.length) return;
     if (!s.init.multi || !refs.length) return void s.setFilters({ ...s.filters, branches });
 
@@ -225,7 +226,13 @@ export function BranchesPanel({ onHide }: { onHide: () => void }) {
       roots.add(r.root);
       chosen.add(r.root + '\0' + r.fullName);
     }
-    if (chosen.size !== roots.size * branches.length && roots.size > 1) {
+    // HEAD alone is the existing per-root filter. In a mixed selection the
+    // pane's singleton names the primary head, never the other branch's HEAD.
+    if (withHead) {
+      roots.add(s.root);
+      chosen.add(s.root + '\0HEAD');
+    }
+    if (chosen.size !== roots.size * branches.length) {
       return s.cb.onError?.(new Error(t('Select branches from one repository')));
     }
     void s.setFilters({ ...s.filters, branches, roots: [...roots] });

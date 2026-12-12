@@ -92,7 +92,6 @@ function BranchPicker({ store, close }: { store: LogStore; close: () => void }) 
       <div class="filter-popup-list" role="listbox" aria-multiselectable="true" aria-label={t('Filter by Branch')}>
         {shown.map(r => {
           const on = sel.includes(r.name) || sel.includes(r.fullName);
-          const value = refs.some(other => other.name === r.name && other.fullName !== r.fullName) ? r.fullName : r.name;
           return (
             <button
               key={r.fullName}
@@ -100,7 +99,7 @@ function BranchPicker({ store, close }: { store: LogStore; close: () => void }) 
               class={`filter-popup-row ${on ? 'selected' : ''}`}
               role="option"
               aria-selected={on}
-              onClick={() => setSel(prev => (on ? prev.filter(x => x !== r.name && x !== r.fullName) : [...prev, value]))}
+              onClick={() => setSel(prev => (on ? prev.filter(x => x !== r.name && x !== r.fullName) : [...prev, r.fullName]))}
             >
               <span class="filter-popup-check">{on && <Icon name="general/greenCheckmark" size={12} />}</span>
               <span class="filter-popup-name">{r.name}</span>

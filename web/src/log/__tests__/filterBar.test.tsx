@@ -226,11 +226,25 @@ describe('FilterBar: branch chip', () => {
 
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'OK' })); });
     await waitFor(() => expect(callsOf('setFilters')).toHaveLength(1));
-    expect(applied().branches).toEqual(['feature/x']);
+    expect(applied().branches).toEqual(['refs/heads/feature/x']);
     // The menu is closed and the chip shows the active value with a clear button.
     expect(screen.queryByRole('menu')).toBeNull();
     await waitFor(() => expect(activeChip(screen.getByText('feature/x', { exact: false })), 'chip value').toBeTruthy());
     expect(document.querySelector('.filter-chip.active')?.textContent).toContain('feature/x');
+  });
+
+  it('allows a legacy short-name selection to be removed and re-added with an exact ref', async () => {
+    const s = create({ filters: filters({ branches: ['main'] }) });
+    renderBar(s);
+    fireEvent.click(screen.getByRole('button', { name: /^Branch:/ }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Select…' }));
+    const local = screen.getByRole('option', { name: /^main.*local/ });
+    expect(local.getAttribute('aria-selected')).toBe('true');
+    fireEvent.click(local);
+    expect(local.getAttribute('aria-selected')).toBe('false');
+    fireEvent.click(local);
+    fireEvent.click(chip('OK'));
+    expect(applied().branches).toEqual(['refs/heads/main']);
   });
 
   it('filters the branch list by the search box of the popover', async () => {
@@ -827,6 +841,24 @@ describe('Log branches pane: two roots sharing branch and tag names', () => {
     menu(local(1), 'Navigate Log to Branch Head');
     expect(error).toHaveBeenCalledExactlyOnceWith(new Error('Branch head is not visible in this repository.'));
     expect(store!.selectedRows().map(r => r.h)).toEqual([hash(0)]);
+  });
+
+  it.each(['alone', 'primary', 'other'])('keeps the pane HEAD scoped correctly when filtered with %s', async target => {
+    const error = await show();
+    const head = tree().getByText('HEAD (Current Branch)');
+    fireEvent.mouseDown(head);
+    if (target !== 'alone') fireEvent.mouseDown(local(target === 'primary' ? 0 : 1), { metaKey: true });
+    menu(head, 'Update Branch Filter');
+    if (target === 'other') {
+      expect(error).toHaveBeenCalledExactlyOnceWith(new Error('Select branches from one repository'));
+      expect(callsOf('setFilters')).toHaveLength(0);
+    } else {
+      expect(callsOf('setFilters')).toHaveLength(1);
+      expect(applied()).toEqual(filters(target === 'alone'
+        ? { users: ['Jane'], branches: ['HEAD'] }
+        : { users: ['Jane'], branches: [branch, 'HEAD'], roots: ['/repo'] }));
+    }
+    expect(callsOf('action')).toHaveLength(0);
   });
 
   it('does not broaden a cross-root pair into four branches', async () => {
