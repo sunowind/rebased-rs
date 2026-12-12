@@ -214,7 +214,7 @@ pub async fn dispatch(
         "shelfCompareWithLocal" => shelf_diff(app, state, &params, true).await?,
         "shelfCreatePatch" => shelf_patch(app, state, &params, false).await?,
         "shelfCopyPatch" => shelf_patch(app, state, &params, true).await?,
-        "stashChanges" => stash_changes(app, state).await?,
+        "stashChanges" => stash_changes(app, state, &params).await?,
         "stashFiles" => {
             let root = str_field(&params, "root")
                 .ok_or_else(|| invalid("commit.stashFiles requires a root"))?;
@@ -1040,15 +1040,24 @@ async fn import_patches(
 
 // ---------------------------------------------------------------- stash
 
-async fn stash_changes(app: &AppHandle, state: &AppState) -> Result<Value, RpcError> {
+fn stash_changes_props(state: &AppState, params: &Value) -> Result<Value, RpcError> {
+    let explicit_root = str_field(params, "root");
+    let (root, _) = crate::handlers::require_repo(state, explicit_root)?;
     let repos: Vec<Value> = state
         .repos
         .repo_summaries()
         .iter()
         .map(|s| json!({ "root": s.root, "name": s.name, "branch": s.active_branch }))
         .collect();
-    let default_root = crate::handlers::require_root(state, None)?;
-    let props = json!({ "repos": repos, "root": default_root });
+    Ok(json!({ "repos": repos, "root": root }))
+}
+
+async fn stash_changes(
+    app: &AppHandle,
+    state: &AppState,
+    params: &Value,
+) -> Result<Value, RpcError> {
+    let props = stash_changes_props(state, params)?;
     let app_handle = app.clone();
     let methods = dialog::submit_operation(move |payload: Value| {
         let app = app_handle.clone();
@@ -2370,8 +2379,9 @@ pub async fn commit_shelf_copy_patch(
 pub async fn commit_stash_changes(
     app: AppHandle,
     state: State<'_, AppState>,
+    params: Option<CommitRootParams>,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "stashChanges", &())
+    call(&app, state.inner(), "stashChanges", &params)
         .await
         .map(|_| ())
 }
@@ -2585,6 +2595,34 @@ mod tests {
         );
         assert!(settings.show_ignored);
         assert!(settings.group_by_directory);
+    }
+
+    #[tokio::test]
+    async fn stash_creation_prefers_the_displayed_repository_to_a_lagging_active_root() {
+        let state = test_state();
+        assert!(stash_changes_props(&state, &Value::Null).is_err());
+        let a = crate::handlers::test_support::init_repo("stash-displayed");
+        let b = crate::handlers::test_support::init_repo("stash-active");
+        let a_root = a.canonicalize().unwrap().to_string_lossy().into_owned();
+        let b_root = b.canonicalize().unwrap().to_string_lossy().into_owned();
+        crate::handlers::app::open_repo(&state, &a_root)
+            .await
+            .unwrap();
+        crate::handlers::app::open_repo(&state, &b_root)
+            .await
+            .unwrap();
+        assert_eq!(
+            stash_changes_props(&state, &Value::Null).unwrap()["root"],
+            b_root
+        );
+        let props = stash_changes_props(&state, &json!({ "root": a_root })).unwrap();
+        assert_eq!(props["root"], a_root);
+        assert!(props["repos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["root"] == b_root));
+        assert!(stash_changes_props(&state, &json!({ "root": "/not-open" })).is_err());
     }
 
     #[test]

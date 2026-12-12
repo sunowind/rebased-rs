@@ -173,7 +173,7 @@ export function CommitSidebar(props: CommitSidebarProps) {
           )}
           {current === 'stash' && (
             <div class="tab-body">
-              <StashTab key={root} state={state} onOpenFile={props.onOpenFile} />
+              <StashTab key={root} activeRoot={root} state={state} onOpenFile={props.onOpenFile} />
             </div>
           )}
         </>

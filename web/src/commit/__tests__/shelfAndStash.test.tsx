@@ -328,11 +328,13 @@ describe('CommitSidebar repository switches', () => {
     expect(screen.getByText('No stashes or shelves added.')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Stash Changes…' }));
     await waitFor(() => expect(rpcTransport.callsOf('commitStashChanges')).toHaveLength(1));
+    expect(rpcTransport.last('commitStashChanges')?.params).toEqual({ root: '/other' });
 
     rerender(<CommitSidebar activeRoot="/repo" />);
     await waitFor(() => expect(sidebar()).toContain('WIP login'));
     fireEvent.click(screen.getByRole('button', { name: 'Stash Changes…' }));
     await waitFor(() => expect(rpcTransport.callsOf('commitStashChanges')).toHaveLength(2));
+    expect(rpcTransport.last('commitStashChanges')?.params).toEqual({ root: '/repo' });
 
     rerender(<CommitSidebar activeRoot="/other" />);
     expect(sidebar()).not.toContain('WIP login');
