@@ -52,6 +52,8 @@ jobs:
           pnpm --dir web install --frozen-lockfile --ignore-scripts
           cargo fetch --locked
       - run: pnpm --dir web build:wasm
+      - if: ${{ !inputs.package }}
+        run: pnpm --dir web exec vite build
       - run: pnpm typecheck
       - run: node scripts/l10n-check.mjs
       - run: bash scripts/gen-types.sh --check
