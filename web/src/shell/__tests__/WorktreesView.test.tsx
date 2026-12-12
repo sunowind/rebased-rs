@@ -109,13 +109,41 @@ describe('WorktreesView', () => {
     expect(screen.queryByText('Nothing found')).toBeNull();
 
     // Both the toolbar and the error box offer a Refresh button; the error box one is the retry.
-    const errorBox = screen.getByText('Error').closest('.worktrees-empty') as HTMLElement;
-    fireEvent.click(within(errorBox).getByRole('button', { name: 'Refresh' }));
+    const retry = () => within(screen.getByText('Error').closest('.worktrees-empty') as HTMLElement)
+      .getByRole('button', { name: 'Refresh' });
+    fireEvent.click(retry());
     expect(roots()).toEqual(['/repo', '/repo']);
+    expect(screen.getByText('git worktree list failed')).toBeTruthy();
+    expect(retry()).toHaveProperty('disabled', true);
+
+    await settle('/repo', new Error('repository is unavailable'));
+    expect(screen.queryByText('git worktree list failed')).toBeNull();
+    expect(screen.getByText('repository is unavailable')).toBeTruthy();
+    fireEvent.click(retry());
+    expect(screen.getByText('repository is unavailable')).toBeTruthy();
+    expect(roots()).toEqual(['/repo', '/repo', '/repo']);
 
     await settle('/repo', [worktree('/repo')]);
     await waitFor(() => expect(screen.getByText('/repo')).toBeTruthy());
-    expect(screen.queryByText('git worktree list failed')).toBeNull();
+    expect(screen.queryByText('repository is unavailable')).toBeNull();
+    expect(screen.queryByText('Error')).toBeNull();
+  });
+
+  it('clears the previous repository error on switch and ignores its late retry failure', async () => {
+    const { rerender } = render(<WorktreesView root="/a" />);
+    await settle('/a', new Error('A failed'));
+    const errorBox = screen.getByText('A failed').closest('.worktrees-empty') as HTMLElement;
+    fireEvent.click(within(errorBox).getByRole('button', { name: 'Refresh' }));
+    expect(screen.getByText('A failed')).toBeTruthy();
+
+    rerender(<WorktreesView root="/b" />);
+    expect(screen.queryByText('A failed')).toBeNull();
+    expect(screen.getByText('Loading…')).toBeTruthy();
+    await settle('/b', new Error('B failed'));
+    await settle('/a', new Error('A retry failed'));
+    expect(screen.getByText('B failed')).toBeTruthy();
+    expect(screen.queryByText('A retry failed')).toBeNull();
+    expect(roots()).toEqual(['/a', '/a', '/b']);
   });
 
   it('does not call the host without an open repository', async () => {

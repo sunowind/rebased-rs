@@ -62,7 +62,6 @@ export function WorktreesView({ root }: WorktreesViewProps) {
       const seq = ++reqSeqRef.current;
       loadingRef.current = true;
       setLoading(true);
-      setError(undefined);
       setList(undefined);
       if (!root) {
         setList([]);
@@ -73,7 +72,10 @@ export function WorktreesView({ root }: WorktreesViewProps) {
       worktrees({ root, op: 'list' })
         .then(
           rows => {
-            if (seq === reqSeqRef.current) setList(rows as WorktreeInfo[]);
+            if (seq !== reqSeqRef.current) return;
+            // Keep the previous failure readable during a retry, until this root has a result.
+            setError(undefined);
+            setList(rows as WorktreeInfo[]);
           },
           e => {
             if (seq === reqSeqRef.current) setError(e instanceof Error ? e.message : String(e));
@@ -92,6 +94,7 @@ export function WorktreesView({ root }: WorktreesViewProps) {
   // Invalidate the previous repository's rows and confirmation before the next paint.
   useLayoutEffect(() => {
     activeRoot.current = root;
+    setError(undefined);
     setConfirm(undefined);
     load(true);
     return () => {
