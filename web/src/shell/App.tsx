@@ -375,16 +375,17 @@ export function App() {
     setTabs(ts => ts.filter(x => x.id !== id));
   }, []);
 
-  const protectFileTabs = useCallback((scope: (tab: EditableShellTab) => boolean, proceed: () => void) => {
+  const protectFileTabs = useCallback((scope: (tab: EditableShellTab) => boolean, proceed: () => void, discardLabel?: string) => {
     const dirty = () => tabsRef.current.filter((tab): tab is EditableShellTab => (tab.kind === 'file' || tab.kind === 'diff') && scope(tab) && (fileDirtyRef.current.get(tab.id) ?? (tab.kind === 'file' && tab.dirty)));
     const affected = dirty();
     if (!affected.length) { proceed(); return; }
     const key = `confirm-close:${affected.map(tab => tab.id).join('|')}`;
-    setModals(m => m.some(x => x.key === key) ? m : [...m, {
+    const confirmation: ModalEntry = {
       key,
       render: close => <UnsavedChangesDialog
         title={affected.map(tab => tab.title).join(', ')}
         path={affected.map(tab => tab.kind === 'file' ? tab.path : tab.change.path).join('\n')}
+        discardLabel={discardLabel}
         onDiscard={() => { close(); proceed(); }}
         onCancel={close}
         onSave={async () => {
@@ -392,13 +393,15 @@ export function App() {
             const save = fileSaveRef.current.get(tab.id);
             if (!save || !(await save())) return false;
           }
-          if (dirty().length) return false;
+          // Escape can dismiss this prompt while a save is pending. Never reload after dismissal.
+          if (dirty().length || (discardLabel && !modalsRef.current.includes(confirmation))) return false;
           close();
           proceed();
           return true;
         }}
       />,
-    }]);
+    };
+    setModals(m => m.some(x => x.key === key) ? m : [...m, confirmation]);
   }, []);
 
   useEffect(() => {
@@ -686,6 +689,11 @@ export function App() {
             // The two popups never stack: the menu command closes Quick Open like the ⇧⌘P chord does.
             setQuickOpenRoot(null);
             setPalettePrefix(prev => (prev === null ? '' : prev));
+            break;
+          case 'menu:reload':
+            // Do not supersede a closing decision, including one saving several tabs.
+            if (modalsRef.current.some(modal => modal.key.startsWith('confirm-close:'))) break;
+            protectFileTabs(() => true, () => window.location.reload(), t('Discard & Reload'));
             break;
           case 'menu:closeTab': {
             // ⌘W closes the active tab; the main log tab is permanent, so it falls back to closing the repo.
@@ -1982,7 +1990,7 @@ function DiffTabView({
 }
 
 /** "Unsaved changes in <file>" of a dirty `file` tab: Discard & Close, or keep editing. */
-function UnsavedChangesDialog({ title, path, onDiscard, onCancel, onSave }: { title: string; path: string; onDiscard: () => void; onCancel: () => void; onSave: () => Promise<boolean> }) {
+function UnsavedChangesDialog({ title, path, discardLabel, onDiscard, onCancel, onSave }: { title: string; path: string; discardLabel?: string; onDiscard: () => void; onCancel: () => void; onSave: () => Promise<boolean> }) {
   const [saving, setSaving] = useState(false);
   return (
     <div class="shell-confirm">
@@ -1999,7 +2007,7 @@ function UnsavedChangesDialog({ title, path, onDiscard, onCancel, onSave }: { ti
           {t('Save')}
         </button>
         <button type="button" class="btn primary" disabled={saving} onClick={onDiscard}>
-          {t('Discard & Close')}
+          {discardLabel ?? t('Discard & Close')}
         </button>
       </div>
     </div>

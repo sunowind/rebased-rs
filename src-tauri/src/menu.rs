@@ -312,8 +312,6 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 pub(crate) enum MenuRoute {
     /// `File > Open Repository…`: the `app.pickAndOpenRepo` flow.
     OpenRepository,
-    /// Reloads the main webview.
-    Reload,
     /// `Git > Fetch`: every open repository.
     Fetch,
     /// Opens one of the host-driven `ops.*` dialogs.
@@ -339,7 +337,7 @@ pub(crate) const MENU_ROUTES: &[(&str, MenuRoute)] = &[
     ("commandPalette", MenuRoute::Emit("menu:openCommandPalette")),
     ("toggleConsole", MenuRoute::Emit("menu:toggleConsole")),
     ("closeTab", MenuRoute::Emit("menu:closeTab")),
-    ("reload", MenuRoute::Reload),
+    ("reload", MenuRoute::Emit("menu:reload")),
     // Git menu: the shell owns the Commit panel / Push dialog / Branches popup
     // and already implements their shortcuts; the menu re-dispatches the same
     // key event so both paths share one implementation.
@@ -396,7 +394,6 @@ pub fn on_menu_event(app: &AppHandle, event: MenuEvent) {
     match menu_route(event.id().as_ref()) {
         Some(MenuRoute::OpenRepository) => spawn_open_repository(app),
         Some(MenuRoute::Emit(name)) => emit_menu(app, name),
-        Some(MenuRoute::Reload) => reload_main(app),
         Some(MenuRoute::Shortcut { key, shift, ctrl }) => forward_shortcut(app, key, shift, ctrl),
         Some(MenuRoute::Fetch) => spawn_fetch(app),
         Some(MenuRoute::Dialog(dialog)) => spawn_git_dialog(app, dialog),
@@ -563,15 +560,6 @@ fn forward_shortcut(app: &AppHandle, key: &str, shift: bool, ctrl: bool) {
     }
 }
 
-/// View > Reload — reloads the main window's webview.
-fn reload_main(app: &AppHandle) {
-    if let Some(main) = app.get_webview_window(MAIN_WINDOW) {
-        if let Err(e) = main.eval("window.location.reload()") {
-            eprintln!("menu: failed to reload the main window: {e}");
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -673,7 +661,7 @@ mod tests {
     #[test]
     fn menu_routes_map_onto_the_host_actions() {
         assert_eq!(menu_route("openRepo"), Some(MenuRoute::OpenRepository));
-        assert_eq!(menu_route("reload"), Some(MenuRoute::Reload));
+        assert_eq!(menu_route("reload"), Some(MenuRoute::Emit("menu:reload")));
         assert_eq!(menu_route("gitFetch"), Some(MenuRoute::Fetch));
         assert_eq!(
             menu_route("gitResolveConflicts"),
