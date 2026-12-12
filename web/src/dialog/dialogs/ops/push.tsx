@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { Change } from '../../../types/bindings';
 import { buildDirectoryTree, Button, Checkbox, SplitButton, Tree, TreeNode, walkTree } from '../../../lib/components';
 import { fileIconName, Icon } from '../../../lib/icons';
@@ -50,8 +50,12 @@ export interface PushProps {
  * scoped RPC: `commits` (after a target change), `commitChanges` (files of the selected commits),
  * `showDiff` (double clicked file).
  */
+type PreviewRepo = PushRepo & { previewPending?: boolean; previewError?: string };
+
 registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
-  const [repos, setRepos] = useState<PushRepo[]>(props.repos);
+  const [repos, setRepos] = useState<PreviewRepo[]>(props.repos);
+  const previews = useRef(new Map<string, symbol>());
+  useLayoutEffect(() => () => previews.current.clear(), [dialogId]);
   const [selected, setSelected] = useState<string>(() => (props.repos[0]?.commits[0] ? `${props.repos[0].root}|${props.repos[0].commits[0].hash}` : props.repos[0]?.root ?? ''));
   const [multiSel, setMultiSel] = useState<Set<string>>(new Set([selected]));
   const [editing, setEditing] = useState<{ root: string; what: 'remote' | 'target' } | null>(null);
@@ -69,7 +73,7 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
 
   // Rows of the left tree: repo nodes and their commits.
   const rows = useMemo(() => {
-    const out: { key: string; repo: PushRepo; commit?: PushCommit }[] = [];
+    const out: { key: string; repo: PreviewRepo; commit?: PushCommit }[] = [];
     for (const r of repos) {
       out.push({ key: r.root, repo: r });
       for (const c of r.commits) out.push({ key: `${r.root}|${c.hash}`, repo: r, commit: c });
@@ -80,13 +84,16 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
   const selectedCommits = rows.filter(r => r.commit && multiSel.has(r.key));
   const selectedRepoRows = rows.filter(r => !r.commit && multiSel.has(r.key));
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    setChanges([]);
+    setFileSel(new Set());
     const byRoot = new Map<string, string[]>();
-    const add = (root: string, hash: string) => byRoot.set(root, [...(byRoot.get(root) ?? []), hash]);
-    for (const r of selectedCommits) add(r.repo.root, r.commit!.hash);
-    for (const r of selectedRepoRows) for (const c of r.repo.commits) add(r.repo.root, c.hash);
-    if (byRoot.size === 0) {
-      setChanges([]);
+    for (const repo of repos) {
+      const hashes = repo.commits.filter(c => multiSel.has(repo.root) || multiSel.has(`${repo.root}|${c.hash}`)).map(c => c.hash);
+      if (hashes.length) byRoot.set(repo.root, hashes);
+    }
+    if (!byRoot.size) {
+      setLoadingChanges(false);
       return;
     }
     let stale = false;
@@ -101,6 +108,7 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
         walkTree(nodes, n => n.children && exp.add(n.key));
         setExpanded(exp);
       })
+      .catch(e => { if (!stale) setError(e instanceof Error ? e.message : String(e)); })
       .finally(() => !stale && setLoadingChanges(false));
     return () => {
       stale = true;
@@ -109,23 +117,35 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
 
   const fileNodes = useMemo(() => buildTree(changes), [changes]);
 
-  const update = (root: string, patch: Partial<PushRepo>) => setRepos(rs => rs.map(r => (r.root === root ? { ...r, ...patch } : r)));
+  const update = (root: string, patch: Partial<PreviewRepo>) => setRepos(rs => rs.map(r => (r.root === root ? { ...r, ...patch } : r)));
 
   const changeTarget = async (r: PushRepo, remote: string, target: string) => {
     setEditing(null);
-    update(r.root, { remote, target });
-    const res = (await commands.dialogMethod(dialogId, 'commits', { root: r.root, remote, target, source: r.source })) as unknown as { commits: PushCommit[]; isNew: boolean };
-    update(r.root, { remote, target, commits: res.commits, isNew: res.isNew });
+    setSelected(r.root);
+    setMultiSel(new Set([r.root]));
+    const request = Symbol();
+    previews.current.set(r.root, request);
+    update(r.root, { remote, target, commits: [], isNew: false, previewPending: true, previewError: undefined });
+    try {
+      const res = (await commands.dialogMethod(dialogId, 'commits', { root: r.root, remote, target, source: r.source })) as unknown as { commits: PushCommit[]; isNew: boolean };
+      if (previews.current.get(r.root) !== request) return;
+      update(r.root, { commits: res.commits, isNew: res.isNew, previewPending: false });
+    } catch (e) {
+      if (previews.current.get(r.root) !== request) return;
+      update(r.root, { previewPending: false, previewError: e instanceof Error ? e.message : String(e) });
+    }
   };
 
-  const totalCommits = repos.filter(r => r.checked || !multi).reduce((s, r) => s + r.commits.length, 0);
-  const canPush = repos.some(r => (r.checked || !multi) && !r.problem && (r.commits.length > 0 || r.isNew || pushTags));
+  const checked = repos.filter(r => (r.checked || !multi) && !r.problem);
+  const blocked = checked.some(r => r.previewPending || r.previewError !== undefined);
+  const totalCommits = checked.reduce((s, r) => s + r.commits.length, 0);
+  const canPush = !editing && !blocked && checked.some(r => r.commits.length > 0 || r.isNew || pushTags);
 
   const doPush = async (force?: 'lease' | 'force') => {
-    if (busy) return;
+    if (busy || !canPush) return;
     setBusy(true);
     const err = await submit({
-      repos: repos.filter(r => (r.checked || !multi) && !r.problem).map(r => ({ root: r.root, remote: r.remote, target: r.target, source: r.source, setUpstream: !r.hasUpstream, isNew: r.isNew, count: r.commits.length })),
+      repos: checked.map(r => ({ root: r.root, remote: r.remote, target: r.target, source: r.source, setUpstream: !r.hasUpstream, isNew: r.isNew, count: r.commits.length })),
       force,
       tags: pushTags ? tagsMode : 'none',
       runHooks,
@@ -149,7 +169,7 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
     }
   };
 
-  const detailsCommit = selectedCommits.length === 1 ? selectedCommits[0].commit : undefined;
+  const detailsCommit = !selectedRepoRows.length && selectedCommits.length === 1 ? selectedCommits[0].commit : undefined;
 
   return (
     <DialogFrame
@@ -222,7 +242,7 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
                       }}
                     />
                   )}
-                  {multi && <span style={{ fontWeight: 600 }}>{r.name}:</span>}
+                  {multi && <span title={r.root} style={{ fontWeight: 600 }}>{repos.some(other => other.name === r.name && other.root !== r.root) ? r.root : r.name}:</span>}
                   <span class="push-target" style={{ fontWeight: 'normal' }}>
                     <span>{r.source}</span>
                     <span class="secondary">&nbsp;→&nbsp;</span>
@@ -253,6 +273,8 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
                         <span class="editable" onMouseDown={e => e.stopPropagation()} onClick={() => setEditing({ root: r.root, what: 'target' })}>
                           {r.target}
                         </span>
+                        {r.previewPending && <span class="secondary">{t('Loading…')}</span>}
+                        {r.previewError && <span class="error-text">{r.previewError}</span>}
                         {r.isNew && <span class="push-tag" style={{ marginLeft: '6px' }}>{r.hasUpstream ? t('New') : t('New & Upstream')}</span>}
                       </>
                     )}
@@ -272,7 +294,7 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
               </div>
             );
           })}
-          {totalCommits === 0 && repos.every(r => !r.isNew) && <div class="empty-text">{t('No commits to push. Everything is up to date.')}</div>}
+          {!blocked && totalCommits === 0 && repos.every(r => !r.isNew) && <div class="empty-text">{t('No commits to push. Everything is up to date.')}</div>}
         </div>
         <div class="push-right">
           <div class="toolbar" style={{ minHeight: '30px', borderBottom: '1px solid var(--border-subtle)' }}>
@@ -299,7 +321,7 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
               onSelectionChange={s => setFileSel(s)}
               onOpen={n => {
                 const ch = n.data as PushChange | undefined;
-                if (ch) void commands.dialogRebaseShowDiff(dialogId, { change: ch, hash: ch.hash });
+                if (ch) showDiff(ch);
               }}
               emptyText={multiSel.size ? t('No differences') : t('No commits selected')}
             />
@@ -335,12 +357,17 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
     }
   }
 
+  function showDiff(ch: PushChange) {
+    void commands.dialogRebaseShowDiff(dialogId, { change: ch, hash: ch.hash })
+      .catch(e => setError(e instanceof Error ? e.message : String(e)));
+  }
+
   function openDiff() {
     for (const k of fileSel) {
       let found: TreeNode | undefined;
       walkTree(fileNodes, n => n.key === k && (found = n));
       const ch = found?.data as PushChange | undefined;
-      if (ch) void commands.dialogRebaseShowDiff(dialogId, { change: ch, hash: ch.hash });
+      if (ch) showDiff(ch);
     }
   }
 });
