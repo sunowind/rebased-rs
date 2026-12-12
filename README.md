@@ -40,7 +40,7 @@ pnpm --dir web install --frozen-lockfile --ignore-scripts
 pnpm dev
 ```
 
-Run `pnpm build` for the ARM64 DMG in `target/aarch64-apple-darwin/release/bundle/dmg/`. Run `bash scripts/verify-dmg.sh 0.2.9` with the current version to test a temporary installation and generate the checksum. Optionally run `bash scripts/install-cli.sh` for the `rebased .` launcher.
+Run `pnpm build` for the ARM64 DMG in `target/aarch64-apple-darwin/release/bundle/dmg/`. Run `bash scripts/verify-dmg.sh 0.3.0` with the current version to test a temporary installation and generate the checksum. Optionally run `bash scripts/install-cli.sh` for the `rebased .` launcher.
 
 Running `pnpm install` at the repository root enables Husky. Build WASM before the first type check. Before each commit, Husky checks Rust formatting, TypeScript and translations across the working tree. Unstaged changes can block a commit. The hook leaves files and staging untouched. Until the first successful automatic [Checks](.github/workflows/checks.yml) run, the pre-push hook also checks bindings, runs both Python harness tests and runs the full test suite.
 
