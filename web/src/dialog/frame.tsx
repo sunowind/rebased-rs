@@ -140,15 +140,15 @@ export function DialogFrame({
       onCancel();
     };
     s.enter = (e: KeyboardEvent) => {
-      if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229 || onOk === undefined || okDisabled) return;
+      if (e.key !== 'Enter' || onOk === undefined || okDisabled) return;
       if (document.querySelector('.popup')) return;
       if (e.defaultPrevented) return; // an inline editor applied the Enter itself
       const el = e.target as HTMLElement;
       if (el.tagName === 'BUTTON' && !el.classList.contains('primary')) return; // native activation
-      if (e.repeat) {
-        // Ignore held Enter without swallowing multiline editing. A focused
-        // primary button would otherwise synthesize a native click itself.
-        if (el.tagName === 'BUTTON') e.preventDefault();
+      if (e.isComposing || e.keyCode === 229 || e.repeat) {
+        // Keep IME and multiline editing native, but suppress the implicit
+        // click that Enter would still generate on a focused primary button.
+        if (el.tagName === 'BUTTON' && el === document.activeElement) e.preventDefault();
         return;
       }
       const inTextArea = el.tagName === 'TEXTAREA';

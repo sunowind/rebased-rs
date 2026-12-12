@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installDomShims } from '../../test/dom';
 import { rpcTransport } from '../../test/rpcMock';
 import { closePopup, showPopup } from '../../lib/menu';
-import { DialogView } from '../frame';
+import { DialogFrame, DialogView } from '../frame';
 import '../dialogs/commit/conflictsDialog';
 import '../dialogs/confirm';
 import '../dialogs/log/newCommitMessage';
@@ -27,7 +27,7 @@ function open(kind: string, props: unknown) {
   return { submit, cancel };
 }
 
-const enter = (target: Element, init: KeyboardEventInit = {}) => fireEvent.keyDown(target, { key: 'Enter', ...init });
+const enter = (target: Element, init: KeyboardEventInit = {}) => fireEvent.keyDown(target, { key: 'Enter', cancelable: true, ...init });
 const button = (name: string) => screen.getByRole('button', { name }) as HTMLButtonElement;
 const conflicts = (resolved = false) => ({
   rows: ['a', 'b'].map(key => ({
@@ -81,9 +81,9 @@ describe('DialogFrame Enter', () => {
     expect(finish.disabled).toBe(false);
     finish.focus();
     expect(document.activeElement).toBe(finish);
-    expect(enter(finish, { isComposing: true })).toBe(true);
-    expect(enter(finish, { keyCode: 229 })).toBe(true);
-    // A focused native button can synthesize another click unless repeat is cancelled.
+    // A focused native button can synthesize a click even when onOk is skipped.
+    expect(enter(finish, { isComposing: true })).toBe(false);
+    expect(enter(finish, { keyCode: 229 })).toBe(false);
     expect(enter(finish, { repeat: true })).toBe(false);
     expect(rpcTransport.callsOf('dialogConflictsAcceptAndFinish')).toHaveLength(0);
     await act(async () => { expect(enter(finish)).toBe(false); });
@@ -91,6 +91,28 @@ describe('DialogFrame Enter', () => {
     expect(rpcTransport.last('dialogConflictsAcceptAndFinish')?.args).toEqual(['active']);
     expect(rpcTransport.callsOf('dialogConflictsOpen')).toHaveLength(0);
     expect(submit).not.toHaveBeenCalled();
+  });
+
+  it('keeps IME defaults in text inputs and editable regions, not just textareas', () => {
+    const ok = vi.fn();
+    render(
+      <DialogFrame title="Edit" buttons={null} onOk={ok} onCancel={vi.fn()}>
+        <input aria-label="Title" />
+        <div contentEditable tabIndex={0} aria-label="Details" />
+      </DialogFrame>,
+    );
+    for (const name of ['Title', 'Details']) {
+      const field = screen.getByLabelText(name);
+      field.focus();
+      expect(document.activeElement).toBe(field);
+      expect(enter(field, { isComposing: true })).toBe(true);
+      expect(enter(field, { keyCode: 229 })).toBe(true);
+      expect(ok).not.toHaveBeenCalled();
+    }
+    const input = screen.getByLabelText('Title');
+    input.focus();
+    expect(enter(input)).toBe(false);
+    expect(ok).toHaveBeenCalledOnce();
   });
 
   it.each(['ctrlKey', 'metaKey'])('keeps ordinary Enter in the textarea and accepts only deliberate %s+Enter', modifier => {
