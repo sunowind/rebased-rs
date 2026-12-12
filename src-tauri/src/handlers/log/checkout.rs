@@ -384,6 +384,9 @@ impl Target {
         state: &AppState,
         reference: Option<&str>,
     ) -> Result<OperationOutcome, RpcError> {
+        // Serialize preparation and the switch with Commit/Amend and other
+        // guarded writers. This does not lock out external Git processes.
+        let _guard = state.commit.lock().await;
         let exec = &state.executor;
         let root = self.repo.root();
         let mut command = vec!["switch", "--no-guess", "--no-overwrite-ignore"];
@@ -436,6 +439,9 @@ impl Target {
                 }
             }
         };
+        // The source may have changed while waiting for the guard, loading
+        // refs or examining the remote mapping, even at the same HEAD.
+        self.verify_repository(state).await?;
         // The Log menu grants permission to switch, not to discard other
         // edits or restore a stash that might have changed during a prompt.
         let outcome =
@@ -893,8 +899,25 @@ mod tests {
             assert!(run_ref(&state, &remote, None).await.is_err());
             assert_eq!(snapshot(&selected), original);
         }
+        // An earlier validation alone is insufficient: another operation may
+        // switch the source to a different branch at the same commit.
+        let repo = state.repos.get(&repo.root).unwrap();
+        let pin = Target {
+            worktree: RebaseWorktreePin::capture(repo.root(), repo.git_dir()).unwrap(),
+            head: head.clone(),
+            root: repo.root().to_string_lossy().into_owned(),
+            repo,
+            hash: branch.clone(),
+            branch: Some("main".into()),
+        };
+        pin.verify_repository(&state).await.unwrap();
         run(&["switch", "-c", "other"]);
         let switched = snapshot(&selected);
+        assert!(pin
+            .switch_to(&state, Some("refs/remotes/origin/tracked"))
+            .await
+            .is_err());
+        assert_eq!(snapshot(&selected), switched);
         assert!(run_ref(&state, &local, None).await.is_err());
         assert_eq!(snapshot(&selected), switched);
         run(&["switch", "main"]);

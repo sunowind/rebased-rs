@@ -188,6 +188,28 @@ it.each(['switch', 'dismiss'])('%s: late ready cannot restore the original popup
   expect(calls('branchesReady')).toHaveLength(1);
 });
 
+it.each(['Popup', 'Palette'])('%s: a rejected ref checkout produces one visible error', async source => {
+  await start();
+  const failure = deferred<void>();
+  rpcTransport.reply('branchesRunRef', () => failure.promise);
+  if (source === 'Popup') {
+    fireEvent.click(pill());
+    const row = (await within(popup()!).findByText('topic')).closest<HTMLElement>('[role=option]')!;
+    fireEvent.dblClick(row);
+    expect(popup()).toBeNull();
+  } else {
+    act(() => rpcTransport.emitEvent('appMenuEvent', { name: 'menu:openCommandPalette' }));
+    const palette = within(screen.getByRole('dialog', { name: 'Command Palette' }));
+    fireEvent.input(palette.getByRole('combobox'), { target: { value: 'topic' } });
+    fireEvent.click((await palette.findAllByRole('option', { name: /topic/ }))[0]);
+  }
+  expect(calls('branchesRunRef')).toHaveLength(1);
+  const message = 'Checkout blocked. Commit or stash your changes first.';
+  await act(async () => { failure.reject(new Error(message)); });
+  expect(await screen.findAllByText(message)).toHaveLength(1);
+  expect(screen.queryByRole('dialog', { name: 'Command Palette' })).toBeNull();
+});
+
 it('C09.11: a double click checks out only the clicked noncurrent row, closes and drops a pending submenu', async () => {
   await start();
   const late = deferred<{ label: string; action: string }[]>();

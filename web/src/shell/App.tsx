@@ -2001,7 +2001,7 @@ export function App() {
         </>
       )}
       {branchPopup && (
-        <BranchesPopup anchor={branchPopup.rect} onClose={closeBranches} onRunTop={action => {
+        <BranchesPopup anchor={branchPopup.rect} onClose={closeBranches} onError={reportError} onRunTop={action => {
           if (activeRootRef.current !== branchPopup.root || quitHoldRef.current || modalsRef.current.length) return;
           // Commit is a local focus request, not an asynchronous global shortcut on a potentially different root.
           if (action === 'ideagittool.commit' || action === 'commit') focusCommit();

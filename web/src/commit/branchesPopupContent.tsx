@@ -83,6 +83,7 @@ export interface BranchesPopupContentProps {
   onCloseRequest?: () => void;
   /** The shell can bind actions to the repository that opened the popup. */
   onRunTop?: (action: string) => void;
+  onError?: (error: unknown) => void;
   /** Mounts a fixed-height popup body instead of a stretchable tab. Default: true. */
   popup?: boolean;
 }
@@ -90,7 +91,7 @@ export interface BranchesPopupContentProps {
 /**
  * IntelliJ's Git branches popup (GitBranchesTreePopup) as an embeddable component.
  */
-export function BranchesPopupContent({ autoFocus = true, onCloseRequest, onRunTop, popup = true }: BranchesPopupContentProps) {
+export function BranchesPopupContent({ autoFocus = true, onCloseRequest, onRunTop, onError, popup = true }: BranchesPopupContentProps) {
   const [state, setState] = useState<BranchesState | undefined>();
   const [fetching, setFetching] = useState(false);
   const [query, setQuery] = useState('');
@@ -258,10 +259,10 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, onRunTo
     if (r.ref.current) return;
     cancelPendingMenu();
     const repo = state?.repos.find(repo => repo.root === r.root);
-    fire(commands.branchesRunRef({
+    void commands.branchesRunRef({
       ...address(r), action: 'checkout', currentBranch: repo?.branch,
       expectedHead: repo?.headHash, expectedHash: r.ref.hash,
-    }));
+    }).catch(error => onError?.(error));
     onCloseRequest?.();
   };
 

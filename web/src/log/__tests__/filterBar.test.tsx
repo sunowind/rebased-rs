@@ -1048,6 +1048,14 @@ describe('Log branches pane: two roots sharing branch and tag names', () => {
     } });
   });
 
+  it('reports a rejected ref checkout exactly once', async () => {
+    const onError = await show();
+    const error = new Error('Checkout blocked. Commit or stash your changes first.');
+    reply('action', () => Promise.reject(error));
+    menu(local(1), 'Checkout');
+    await waitFor(() => expect(onError).toHaveBeenCalledExactlyOnceWith(error));
+  });
+
   it('does not choose the first clone for a merged Checkout row', async () => {
     await show();
     setting('Group by Repository');

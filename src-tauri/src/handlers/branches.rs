@@ -683,9 +683,7 @@ async fn run_ref(app: &AppHandle, state: &AppState, params: &Value) -> Result<Va
     let tracked = log::command_id(&action) == "trackRemote";
     let checkout = log::command_id(&action) == "checkout";
     if checkout && address.root.is_none() {
-        let message = "Select a branch or tag in one repository.";
-        crate::events::emit_error_toast(app, "Checkout", message.into());
-        return Err(invalid(message));
+        return Err(invalid("Select a branch or tag in one repository."));
     }
     if log::command_id(&action) == "delete"
         && address.ref_type == BranchRefKind::Remote
@@ -707,9 +705,7 @@ async fn run_ref(app: &AppHandle, state: &AppState, params: &Value) -> Result<Va
     let args = ref_action_args(&address, &action, &root, params);
     let result = log::branch_action(app, state, &args, None).await;
     if checkout {
-        if let Err(error) = &result {
-            crate::events::emit_error_toast(app, "Checkout", error.message.clone());
-        }
+        // Both the palette and popup report this rejection in the shell.
         return result;
     }
     if let Err(error) = &result {
