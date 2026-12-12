@@ -196,17 +196,16 @@ export function BranchesPanel({ onHide }: { onHide: () => void }) {
     return all;
   }, [search, expanded, nodes]);
 
-  /** Selected rows' refs; a merged row is one entry (see `expand`). */
-  const selectedRefs = (): MergedRef[] => {
-    const out: MergedRef[] = [];
-    const walk = (ns: Node[]) =>
-      ns.forEach(n => {
-        if (selection.has(n.key) && n.data?.ref) out.push(n.data.ref);
-        if (n.children) walk(n.children);
-      });
-    walk(nodes);
-    return out;
+  // Match Tree's keyboard and context actions: a collapsed ref can keep its
+  // selection for re-expansion, but it must not be a toolbar target while hidden.
+  const selectedRows: Node[] = [];
+  const collectSelection = (ns: Node[]) => {
+    for (const n of ns) {
+      if (selection.has(n.key)) selectedRows.push(n);
+      if (n.children && effectiveExpanded.has(n.key)) collectSelection(n.children);
+    }
   };
+  if (selection.size) collectSelection(nodes);
 
   const filterBy = (...targets: Node[]) => {
     const refs: Ref[] = [];
@@ -280,7 +279,9 @@ export function BranchesPanel({ onHide }: { onHide: () => void }) {
     { label: t('Show Tags'), checked: settings.branchesShowTags, action: () => s.updateSettings({ branchesShowTags: !settings.branchesShowTags }) },
   ];
 
-  const rowRefs = selectedRefs();
+  const rowRefs = selectedRows.flatMap(n => n.data?.ref ?? []);
+  const navTarget = selectedRows.length === 1 && (selectedRows[0].data?.ref || selectedRows[0].key === 'head')
+    ? selectedRows[0] : undefined;
   const sel = expand(rowRefs);
   const one = rowRefs.length === 1 ? rowRefs[0] : undefined;
   return (
@@ -311,11 +312,8 @@ export function BranchesPanel({ onHide }: { onHide: () => void }) {
         <ActionButton
           icon="general/locate"
           tip={t('Navigate Log to Selected Branch Head')}
-          disabled={!one && !selection.has('head')}
-          onClick={() => {
-            const n = findNode(nodes, [...selection][0]);
-            if (n) navigate(n);
-          }}
+          disabled={!navTarget}
+          onClick={() => navTarget && navigate(navTarget)}
         />
         <span class="toolbar-separator" style={{ width: '18px', height: '1px', margin: '4px 0' }} />
         <ActionButton icon="general/settings" tip={t('Branches Pane Settings')} menu={settingsMenu} />
@@ -415,15 +413,4 @@ export function BranchesPanel({ onHide }: { onHide: () => void }) {
       </div>
     </div>
   );
-}
-
-function findNode(nodes: Node[], key: string): Node | undefined {
-  for (const n of nodes) {
-    if (n.key === key) return n;
-    if (n.children) {
-      const f = findNode(n.children, key);
-      if (f) return f;
-    }
-  }
-  return undefined;
 }

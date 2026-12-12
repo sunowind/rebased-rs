@@ -1075,6 +1075,55 @@ describe('Log branches pane: two roots sharing branch and tag names', () => {
     expect(callsOf('action')).toHaveLength(0);
   });
 
+  const fullTree = ['HEAD (Current Branch)', 'Local', 'alpha', 'main', 'feature/x', 'beta', 'main', 'feature/x',
+    'Remote', 'alpha', 'origin', 'main', 'beta', 'origin', 'main', 'Tags', 'alpha', 'feature/x', 'beta', 'feature/x'];
+
+  it('collapses to selectable parents and restores both complete ref trees without changing the log', async () => {
+    await show();
+    expect(labels()).toEqual(fullTree);
+    fireEvent.click(chip('Collapse All'));
+    expect(labels()).toEqual(['HEAD (Current Branch)', 'Local', 'Remote', 'Tags']);
+    fireEvent.mouseDown(tree().getByText('Remote'));
+    fireEvent.keyDown(screen.getByRole('tree'), { key: 'ArrowRight' });
+    fireEvent.mouseDown(tree().getByText('beta'));
+    expect(tree().getByText('beta').closest('[role=treeitem]')?.getAttribute('aria-selected')).toBe('true');
+    expect(labels()).toEqual(['HEAD (Current Branch)', 'Local', 'Remote', 'alpha', 'beta', 'Tags']);
+    fireEvent.click(chip('Expand All'));
+    expect(labels()).toEqual(fullTree);
+    expect(callsOf('setFilters')).toHaveLength(0);
+    expect(callsOf('action')).toHaveLength(0);
+    expect(store!.selectedRows().map(r => r.h)).toEqual([hash(0)]);
+    menu(local(1), 'Update Branch Filter');
+    expectFilter([branch]);
+    await waitFor(() => expect(store!.selectedRows().map(r => r.h)).toEqual([hash(5)]));
+  });
+
+  it('never acts on a hidden selection after Collapse All or collapsing one repository', async () => {
+    await show();
+    reply('action', undefined);
+    fireEvent.mouseDown(tree().getAllByText('main')[1]);
+    expect(chip('Delete Branch').hasAttribute('disabled')).toBe(true);
+    fireEvent.mouseDown(local(1));
+    expect(chip('Delete Branch').hasAttribute('disabled')).toBe(false);
+    fireEvent.click(chip('Collapse All'));
+    chip('Delete Branch').click();
+    chip('Update Selected').click();
+    expect(callsOf('action')).toHaveLength(0);
+    expect(chip('Delete Branch').hasAttribute('disabled')).toBe(true);
+    expect(chip('Update Selected').hasAttribute('disabled')).toBe(true);
+    fireEvent.click(chip('Expand All'));
+    fireEvent.mouseDown(local(1));
+    fireEvent.mouseDown(local(0), { metaKey: true });
+    expect(chip('Delete Branches').hasAttribute('disabled')).toBe(false);
+    const beta = tree().getAllByText('beta')[0].closest('[role=treeitem]')!;
+    fireEvent.click(beta.querySelector('.chevron')!);
+    fireEvent.click(chip('Navigate Log to Selected Branch Head'));
+    await waitFor(() => expect(store!.selectedRows().map(r => r.h)).toEqual([hash(1)]));
+    fireEvent.click(chip('Delete Branch'));
+    expect(callsOf('action')).toHaveLength(1);
+    expect(paramsOf('action')).toEqual({ command: 'branch', args: { id: 'delete', type: 'local', name: 'feature/x', root: '/repo' } });
+  });
+
   it('switches between merged directories and separate repository rows, with independent tags', async () => {
     await show();
     setting('Group by Directory');
@@ -1084,8 +1133,7 @@ describe('Log branches pane: two roots sharing branch and tag names', () => {
     setting('Group by Repository');
     fireEvent.click(chip('Expand All'));
     const grouped = labels();
-    expect(grouped).toEqual(['HEAD (Current Branch)', 'Local', 'alpha', 'main', 'feature/x', 'beta', 'main', 'feature/x',
-      'Remote', 'alpha', 'origin', 'main', 'beta', 'origin', 'main', 'Tags', 'alpha', 'feature/x', 'beta', 'feature/x']);
+    expect(grouped).toEqual(fullTree);
     setting('Show Tags');
     expect(labels()).toEqual(grouped.slice(0, -5));
     setting('Show Tags');
