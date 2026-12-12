@@ -474,7 +474,6 @@
   "merge is highly recommended": "强烈建议合并",
   "Remember the update method and update silently in the future": "记住更新方法，以后静默更新",
   "Checks out the corresponding remote branch": "签出对应的远程分支",
-  "Don't show again": "不再显示",
   "Update {0} repositories: {1}": "更新 {0} 个仓库：{1}",
   "Update Type": "更新类型",
   "Merge incoming changes into the current branch": "将传入更改合并到当前分支",

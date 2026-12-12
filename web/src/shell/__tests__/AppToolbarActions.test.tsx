@@ -67,6 +67,7 @@ it.each([
     expect(rpcTransport.last('dialogRebaseCommitChanges')?.args).toEqual([dialogId, { root: second.root, hashes: [hash], pushPreview: { target: 0, selection: 1 } }]);
   } else {
     expect(dialog.getByRole('button', { name: 'Reset to the Remote Branch' })).toBeTruthy();
+    expect(dialog.queryByRole('checkbox', { name: "Don't show again" })).toBeNull();
   }
   expect(dialog.getByText(second.root)).toBeTruthy();
   expect(dialog.queryByText(first.root)).toBeNull();
@@ -78,6 +79,81 @@ it.each([
   expect(trigger).toHaveProperty('disabled', false);
   expect(roots.getAllByRole('tab')).toHaveLength(2);
   expect(roots.getByRole('tab', { selected: true })).toBe(target);
+});
+
+it.each(['Cancel', 'Escape', 'unavailable'])('opens Update from the palette for the active clone and handles Reset: %s', async outcome => {
+  const update = deferred<void>();
+  const answer = deferred<void>();
+  const title = 'Reset to the Remote Branch';
+  const lost = 'a'.repeat(40);
+  const props = { method: 'merge', saveChanges: 'stash', repos: [second.root], canReset: true };
+  const open = (dialogId: string, kind: string, props: unknown) =>
+    rpcTransport.emitEvent('appDialogOpenEvent', { dialogId, kind, props });
+  const close = (dialogId: string) => rpcTransport.emitEvent('appDialogCloseEvent', { dialogId });
+  rpcTransport.replies({
+    appGetState: { repos: [first, second], activeRepo: first, recentRepos: [], theme: { themeClass: 'ij-light', dark: false }, settings: {} },
+    appGetConsoleHistory: [],
+    appSetActiveRepo: { root: second.root },
+    branchesRunTop: () => {
+      open('update', 'ops.update', props);
+      return update.promise;
+    },
+    dialogSubmit: async (_params: unknown, call: { scope: string }) => {
+      if (call.scope === 'confirm') {
+        answer.resolve();
+        return;
+      }
+      if (outcome === 'unavailable') throw new Error('Cannot preview the upstream. Reset cancelled.');
+      open('confirm', 'confirm', {
+        title, message: 'Reset branch main?', details: second.root + '\nteam/origin/integration\n' + lost + ' Local B',
+        buttons: [{ id: 'Reset', label: 'Reset', primary: true }, { id: 'Cancel', label: 'Cancel', primary: false }],
+      });
+      await answer.promise;
+      close('confirm');
+      close('update');
+      update.resolve();
+    },
+    dialogCancel: (_params: unknown, call: { scope: string }) => {
+      if (call.scope === 'confirm') answer.resolve();
+      else update.resolve();
+    },
+  });
+  await act(async () => { render(<App />); });
+  const roots = within(screen.getByRole('tablist', { name: 'Open repositories' }));
+  fireEvent.click(await roots.findByRole('tab', { selected: false }));
+  act(() => rpcTransport.emitEvent('appMenuEvent', { name: 'menu:openCommandPalette' }));
+  const palette = within(screen.getByRole('dialog', { name: 'Command Palette' }));
+  fireEvent.input(palette.getByRole('combobox'), { target: { value: 'Update Project' } });
+  const option = palette.getByRole('option', { name: /Update Project/ });
+  expect(option.textContent).toContain(second.root);
+  fireEvent.click(option);
+  const dialog = within(await screen.findByRole('dialog', { name: 'Update Project' }));
+  expect(rpcTransport.callsOf('branchesRunTop').map(c => c.params)).toEqual([{ action: 'updateProject', root: second.root }]);
+  expect(dialog.getByText(second.root)).toBeTruthy();
+  expect(dialog.queryByText(first.root)).toBeNull();
+  expect(dialog.getByRole('radio', { name: /Merge incoming/ })).toHaveProperty('checked', true);
+  fireEvent.click(dialog.getByRole('radio', { name: /Rebase the current/ }));
+  expect(dialog.getByRole('radio', { name: /Rebase the current/ })).toHaveProperty('checked', true);
+  fireEvent.click(dialog.getByRole('button', { name: title }));
+  if (outcome === 'unavailable') {
+    expect(await dialog.findByText('Cannot preview the upstream. Reset cancelled.')).toBeTruthy();
+    expect(screen.queryByRole('dialog', { name: title })).toBeNull();
+    fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
+  } else {
+    const confirm = within(await screen.findByRole('dialog', { name: title }));
+    expect(confirm.getByText(/Local B/).textContent).toBe(second.root + '\nteam/origin/integration\n' + lost + ' Local B');
+    await act(async () => {
+      const cancel = confirm.getByRole('button', { name: 'Cancel' });
+      if (outcome === 'Escape') fireEvent.keyDown(cancel, { key: 'Escape' });
+      else fireEvent.click(cancel);
+    });
+  }
+  expect(screen.queryByRole('dialog', { name: title })).toBeNull();
+  expect(screen.queryByRole('dialog', { name: 'Update Project' })).toBeNull();
+  const calls: unknown[] = [['update', { method: 'rebase', saveChanges: 'stash', button: 'reset' }]];
+  if (outcome === 'Cancel') calls.push(['confirm', { button: 'Cancel', checked: false }]);
+  expect(rpcTransport.callsOf('dialogSubmit').map(c => c.args)).toEqual(calls);
+  expect(rpcTransport.callsOf('dialogCancel').map(c => c.scope)).toEqual(outcome === 'Cancel' ? [] : [outcome === 'Escape' ? 'confirm' : 'update']);
 });
 
 it('disables toolbar Fetch without a repository and issues one workspace fetch while busy', async () => {

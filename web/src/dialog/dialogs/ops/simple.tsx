@@ -369,38 +369,34 @@ registerDialog<{ branch: string; hasMerges?: boolean }>('ops.pushRejected', ({ p
 registerDialog<{ method: string; saveChanges: string; repos: string[]; canReset?: boolean }>('ops.update', ({ props, submit, cancel }) => {
   const [method, setMethod] = useState(props.method === 'rebase' ? 'rebase' : 'merge');
   const [save] = useState(props.saveChanges === 'shelve' ? 'shelve' : 'stash');
-  const [dontShow, setDontShow] = useState(false);
+  const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
-  const submitChoice = async (value: { method: string; saveChanges: string; dontShow: boolean; button?: 'reset' }) => {
+  const submitChoice = async (value: { method: string; saveChanges: string; button?: 'reset' }) => {
     if (busy) return;
     setBusy(true);
     try {
-      await submit(value);
+      setError(await submit(value));
     } finally {
       setBusy(false);
     }
   };
-  const ok = () => void submitChoice({ method, saveChanges: save, dontShow });
+  const ok = () => void submitChoice({ method, saveChanges: save });
   return (
     <DialogFrame
       title={t('Update Project')}
       width={props.canReset ? 600 : 520}
-      onCancel={cancel}
+      onCancel={() => { if (!busy) cancel(); }}
+      error={error}
       onOk={ok}
       okDisabled={busy}
-      left={
-        <>
-          {props.canReset && (
-            <Button tip={t('Checks out the corresponding remote branch')} disabled={busy} onClick={() => void submitChoice({ method, saveChanges: save, dontShow: false, button: 'reset' })}>
-              {t('Reset to the Remote Branch')}
-            </Button>
-          )}
-          <Checkbox checked={dontShow} onChange={setDontShow} label={t("Don't show again")} />
-        </>
-      }
+      left={props.canReset && (
+        <Button tip={t('Checks out the corresponding remote branch')} disabled={busy} onClick={() => void submitChoice({ method, saveChanges: save, button: 'reset' })}>
+          {t('Reset to the Remote Branch')}
+        </Button>
+      )}
       buttons={
         <>
-          <Button onClick={cancel}>{t('Cancel')}</Button>
+          <Button disabled={busy} onClick={cancel}>{t('Cancel')}</Button>
           <Button primary onClick={ok} disabled={busy}>
             {t('OK')}
           </Button>
