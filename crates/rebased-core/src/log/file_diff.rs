@@ -2,7 +2,7 @@
 //! (Wave 2, P1-C), plus the `WORKTREE` sentinel handling of the standalone
 //! diff window contract (`diff.getDiff`).
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use rebased_types::{ChangeStatus, DiffHunk, DiffLine, DiffLineKind, FileDiffResult};
 
@@ -21,28 +21,19 @@ const MAX_LINES: usize = 20000;
 /// outright, and an existing target must canonicalize inside the canonical
 /// root (so a symlink cannot redirect a read outside the repository).
 fn safe_worktree_path(root: &Path, rel_path: &str) -> Result<PathBuf, CoreError> {
-    let rel = Path::new(rel_path);
-    let plain = !rel_path.is_empty()
-        && !rel.is_absolute()
-        && !rel.components().any(|c| {
-            matches!(
-                c,
-                Component::ParentDir | Component::RootDir | Component::Prefix(_)
-            )
-        });
-    if !plain {
-        return Err(CoreError::Invalid(format!(
-            "invalid work tree path: {rel_path:?}"
-        )));
-    }
-    let full = root.join(rel);
+    crate::commit::git_ops::validate_rel_path(rel_path)?;
+    let full = root.join(rel_path);
     if full.exists() {
         let real_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
         let real = full.canonicalize()?;
-        if !real.starts_with(&real_root) {
-            return Err(CoreError::Invalid(format!(
-                "path escapes the repository: {rel_path:?}"
-            )));
+        let relative = real.strip_prefix(&real_root).map_err(|_| {
+            CoreError::Invalid(format!("path escapes the repository: {rel_path:?}"))
+        })?;
+        if relative
+            .iter()
+            .any(|part| part.eq_ignore_ascii_case(".git"))
+        {
+            return Err(CoreError::Invalid("git metadata is not accessible".into()));
         }
     }
     Ok(full)
@@ -195,7 +186,9 @@ pub async fn file_diff(
         Some(old) => vec![old.to_string(), path.to_string()],
         None => vec![path.to_string()],
     };
+    let local_head = diff_right.is_none() && diff_left == "HEAD" && old_path.is_none();
     let mut args: Vec<String> = vec![
+        "--literal-pathspecs".into(),
         "diff".into(),
         "--no-color".into(),
         "--no-ext-diff".into(),
@@ -208,7 +201,7 @@ pub async fn file_diff(
     }
     args.push("--".into());
     args.extend(paths);
-    let out = exec
+    let mut out = exec
         .run_with(
             Some(root),
             &args.iter().map(String::as_str).collect::<Vec<_>>(),
@@ -219,6 +212,54 @@ pub async fn file_diff(
             },
         )
         .await?;
+    // HEAD diffs omit untracked files, including before the first commit.
+    // Confirm the exact path so an unchanged tracked file never looks added.
+    if local_head && out.stdout.is_empty() {
+        let untracked = exec
+            .run_with(
+                Some(root),
+                &[
+                    "--literal-pathspecs",
+                    "ls-files",
+                    "--others",
+                    "--exclude-standard",
+                    "-z",
+                    "--",
+                    path,
+                ],
+                ExecOptions {
+                    quiet: true,
+                    ..Default::default()
+                },
+            )
+            .await?;
+        if untracked.stdout.strip_suffix(&[0]) == Some(path.as_bytes()) {
+            out = exec
+                .run_with(
+                    Some(root),
+                    &[
+                        "diff",
+                        "--no-index",
+                        "--no-color",
+                        "--no-ext-diff",
+                        "--no-textconv",
+                        "--",
+                        "/dev/null",
+                        &format!("./{path}"),
+                    ],
+                    ExecOptions {
+                        quiet: true,
+                        allow_failure: true,
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            // --no-index returns 1 for different contents.
+            if !matches!(out.exit_code, 0 | 1) {
+                return Err(CoreError::Other(out.stderr));
+            }
+        }
+    }
     let (binary, hunks) = parse_unified_diff(&out.stdout_utf8());
     let hunks = if mirrored { mirror_hunks(hunks) } else { hunks };
     let total: usize = hunks.iter().map(|h| h.lines.len()).sum();
@@ -611,6 +652,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn untracked_diff_preserves_index_and_uses_literal_paths() {
+        let (dir, _, _) = temp_repo("untracked").await;
+        let exec = test_exec();
+        fs::write(dir.join("a.txt"), "staged\n").unwrap();
+        git(&dir, &["add", "a.txt"]);
+        let index = git(&dir, &["ls-files", "--stage"]);
+        let unchanged = file_diff(&exec, &dir, "bin.dat", None, None, "HEAD", WORKTREE, 3)
+            .await
+            .unwrap();
+        assert!(!unchanged.binary && unchanged.hunks.is_empty());
+        fs::create_dir(dir.join("blog")).unwrap();
+        let path = "blog/[new] post.md";
+        fs::write(dir.join(path), "first\nsecond").unwrap();
+        let diff = file_diff(&exec, &dir, path, None, None, "HEAD", WORKTREE, 3)
+            .await
+            .unwrap();
+        assert_eq!((diff.old_total, diff.new_total), (0, 2));
+        assert_eq!(diff.hunks.len(), 1);
+        let lines = &diff.hunks[0].lines;
+        assert_eq!(
+            lines.iter().map(|l| l.s.as_str()).collect::<Vec<_>>(),
+            ["first", "second"]
+        );
+        assert!(lines.iter().all(|l| l.t == DiffLineKind::Added));
+        let reverse = file_diff(&exec, &dir, path, None, None, WORKTREE, "HEAD", 0)
+            .await
+            .unwrap();
+        assert_eq!(reverse.hunks[0].lines[0].t, DiffLineKind::Removed);
+        assert_eq!(git(&dir, &["ls-files", "--stage"]), index);
+        assert_eq!(fs::read_to_string(dir.join(path)).unwrap(), "first\nsecond");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn untracked_diff_before_first_commit_handles_binary_and_empty_files() {
+        let dir = temp_dir("unborn");
+        git(&dir, &["init", "."]);
+        let exec = test_exec();
+        fs::write(dir.join("new.bin"), [0, 1, 2]).unwrap();
+        fs::write(dir.join("empty"), "").unwrap();
+        let binary = file_diff(&exec, &dir, "new.bin", None, None, "HEAD", WORKTREE, 3)
+            .await
+            .unwrap();
+        assert!(binary.binary && binary.hunks.is_empty());
+        let empty = file_diff(&exec, &dir, "empty", None, None, "HEAD", WORKTREE, 3)
+            .await
+            .unwrap();
+        assert!(!empty.binary && empty.hunks.is_empty());
+        assert!(git(&dir, &["ls-files"]).is_empty());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn file_diff_of_a_binary_file() {
         let (dir, left, right) = temp_repo("binary").await;
         let exec = test_exec();
@@ -700,7 +794,14 @@ mod tests {
     async fn worktree_reads_refuse_paths_outside_the_repository() {
         let (dir, left, _right) = temp_repo("escape").await;
         let exec = test_exec();
-        for bad in ["/etc/passwd", "../../escape", "..", "", "a/../../escape"] {
+        for bad in [
+            "/etc/passwd",
+            "../../escape",
+            "..",
+            "",
+            "a/../../escape",
+            ".GiT/config",
+        ] {
             let err = read_revision_text(&exec, &dir, bad, Some(WORKTREE))
                 .await
                 .unwrap_err();
