@@ -5,7 +5,7 @@
 // generator is removed (docs/PLAN.md §1.2), the Branches tab moved out into <BranchesPopupContent />
 // (`branches` scope) and the VS Code `gitCommand` entries became optional shell callbacks.
 
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useMemo, useState } from 'preact/hooks';
 import { ActionButton } from '../lib/components';
 import { t } from '../lib/l10n';
 import { commands, events, fire, listenEvent, persist, persisted } from '../lib/rpc';
@@ -42,8 +42,34 @@ export interface CommitSidebarProps {
   onShowLog?: () => void;
 }
 
+// The host publishes one workspace snapshot. Scope it before rendering badges or
+// initializing any tab's selection, including when a refresh races a repo switch.
+function forRepository(state: CommitViewState, root: string): CommitViewState {
+  const matches = (item: { root: string }) => item.root === root;
+  const belongs = (key: string) => key.startsWith(`${root}\0`);
+  return {
+    ...state,
+    repos: state.repos.filter(matches),
+    changelists: state.changelists
+      .filter(list => list.isDefault || !list.files.length || list.files.some(belongs))
+      .map(list => ({
+        ...list,
+        changes: list.changes.filter(matches),
+        files: list.files.filter(belongs),
+      })),
+    included: state.included.filter(belongs),
+    unversioned: state.unversioned.filter(matches),
+    ignored: state.ignored.filter(matches),
+    conflicts: state.conflicts.filter(matches),
+    shelves: state.shelves.filter(matches),
+    stashes: state.stashes.filter(matches),
+  };
+}
+
 export function CommitSidebar(props: CommitSidebarProps) {
-  const [state, setState] = useState<CommitViewState | undefined>();
+  const [workspace, setWorkspace] = useState<CommitViewState | undefined>();
+  const root = props.activeRoot;
+  const state = useMemo(() => workspace && root ? forRepository(workspace, root) : undefined, [workspace, root]);
   const [draft, setDraft] = useState<string | undefined>(undefined);
   const [tab, setTab] = useState<TabId>(() => props.initialTab ?? persisted<TabId>('tab', 'commit', 'commit'));
 
@@ -53,14 +79,24 @@ export function CommitSidebar(props: CommitSidebarProps) {
   };
 
   useEffect(() => {
-    const off = listenEvent(events.commitStateEvent, p => setState(p.state));
+    // A state event can arrive before ready returns the saved draft.
+    let latest: CommitViewState | undefined;
+    let ready = false;
+    const off = listenEvent(events.commitStateEvent, p => {
+      latest = p.state;
+      if (ready) setWorkspace(p.state);
+    });
     commands
       .commitReady()
       .then(r => {
-        setState(r.state);
+        ready = true;
+        setWorkspace(latest ?? r.state);
         setDraft(r.draft);
       })
-      .catch(() => undefined);
+      .catch(() => {
+        ready = true;
+        setWorkspace(latest);
+      });
     return off;
   }, []);
 
@@ -120,6 +156,7 @@ export function CommitSidebar(props: CommitSidebarProps) {
         <>
           <div class="tab-body" style={{ display: current === 'commit' ? 'flex' : 'none' }}>
             <CommitTab
+              key={root}
               state={state}
               activeRoot={props.activeRoot}
               focusMessageToken={props.focusMessageToken}
@@ -133,17 +170,17 @@ export function CommitSidebar(props: CommitSidebarProps) {
           </div>
           {current === 'shelf' && (
             <div class="tab-body">
-              <ShelfTab state={state} />
+              <ShelfTab key={root} activeRoot={root} state={state} />
             </div>
           )}
           {current === 'stash' && (
             <div class="tab-body">
-              <StashTab state={state} onOpenFile={props.onOpenFile} />
+              <StashTab key={root} state={state} onOpenFile={props.onOpenFile} />
             </div>
           )}
         </>
       )}
-      {!state && <div class="empty-text">{t('Loading…')}</div>}
+      {root && !state && <div class="empty-text">{t('Loading…')}</div>}
     </div>
   );
 }

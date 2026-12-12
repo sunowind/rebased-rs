@@ -356,11 +356,11 @@ impl Shelf {
     }
 
     /// Permanently deletes all applied (Recently Deleted) shelves.
-    pub fn clean_deleted(&mut self) -> Result<(), CoreError> {
+    pub fn clean_deleted(&mut self, root: &str) -> Result<(), CoreError> {
         let ids: Vec<String> = self
             .items
             .iter()
-            .filter(|s| s.deleted == Some(true))
+            .filter(|s| s.root == root && s.deleted == Some(true))
             .map(|s| s.id.clone())
             .collect();
         self.delete(&ids, true)
@@ -562,7 +562,9 @@ mod tests {
             vec![9u8, 8, 7, 6]
         );
         assert!(again.list().iter().all(|s| s.deleted == Some(true)));
-        again.clean_deleted().unwrap();
+        again.clean_deleted("/another-repository").unwrap();
+        assert_eq!(again.list().len(), 2);
+        again.clean_deleted(&item.root).unwrap();
         assert!(again.list().is_empty());
         // Unshelving everything leaves the restored changes in the work
         // tree (text files modified, untracked files re-added by the

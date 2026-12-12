@@ -8,6 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Change, CommitViewSettings, CommitViewState, ShelfInfo, StashInfo } from '../../types/bindings';
 import { rpcTransport } from '../../test/rpcMock';
 import { installDomShims } from '../../test/dom';
+import { CommitSidebar } from '../commitSidebar';
+import { changeKey } from '../changesTree';
 import { ShelfTab } from '../shelfTab';
 import { StashTab, type StashFile } from '../stashTab';
 
@@ -261,5 +263,60 @@ describe('StashTab', () => {
     fireEvent.contextMenu(treeItem('WIP login'));
     await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'Drop' })); });
     expect(rpcTransport.paramsOf('commitStashDrop')).toEqual({ root: '/repo', ref: 'stash@{0}' });
+  });
+});
+
+describe('CommitSidebar repository switches', () => {
+  it('scopes changes, drafts and submitted keys even after a workspace refresh', async () => {
+    const a = change('a.txt');
+    const b = change('b.txt', { root: '/repo-copy' });
+    const included = [changeKey(a), changeKey(b)];
+    const state = commitState({
+      repos: [repoInfo(), repoInfo(b.root, 'copy')],
+      changelists: [{ id: 'default', isDefault: true, name: 'Changes', files: included, changes: [a, b] }],
+      unversioned: [change('new.txt', { status: '?' })],
+      included,
+    });
+    rpcTransport.reply('commitReady', { state, draft: 'legacy' }).reply('commitCommit', { ok: true });
+    const { rerender } = render(<CommitSidebar activeRoot={a.root} />);
+    const message = () => screen.getByLabelText('Commit Message') as HTMLTextAreaElement;
+    await screen.findByText('a.txt');
+    expect(message().value).toBe('legacy');
+    expect(screen.getByText('Commit', { selector: '.tw-tab' }).textContent).toBe('Commit2');
+    fireEvent.input(message(), { target: { value: 'draft A' } });
+    rerender(<CommitSidebar activeRoot={b.root} />);
+    act(() => rpcTransport.emitEvent('commitStateEvent', { state }));
+    expect(screen.queryByText('a.txt')).toBeNull();
+    expect(screen.getByText('b.txt')).toBeTruthy();
+    expect(screen.getByText('Commit', { selector: '.tw-tab' }).textContent).toBe('Commit1');
+    expect(message().value).toBe('');
+    fireEvent.input(message(), { target: { value: 'only B' } });
+    await act(async () => { fireEvent.keyDown(message(), { key: 'Enter', metaKey: true }); });
+    expect(rpcTransport.paramsOf('commitCommit').keys).toEqual([changeKey(b)]);
+    rerender(<CommitSidebar activeRoot={a.root} />);
+    expect(message().value).toBe('draft A');
+  });
+
+  it('switches shelf and stash content and hides Stash when the active repo has none', async () => {
+    const state = commitState({
+      repos: [repoInfo(), repoInfo('/other', 'other')],
+      shelves: [shelf(), shelf({ root: '/other', id: 'other', name: 'other shelf' })],
+      stashes: [stash()],
+    });
+    rpcTransport.reply('commitReady', { state, draft: '' });
+    const { rerender } = render(<CommitSidebar activeRoot="/repo" initialTab="shelf" />);
+    await waitFor(() => expect(treeItem('login fix')).toBeTruthy());
+    const sidebar = () => document.querySelector('.commit-sidebar')!.textContent!;
+    expect(sidebar()).not.toContain('other shelf');
+    rerender(<CommitSidebar activeRoot="/other" />);
+    expect(sidebar()).toContain('other shelf');
+    expect(sidebar()).not.toContain('login fix');
+    expect(screen.queryByText('Stash')).toBeNull();
+    rerender(<CommitSidebar activeRoot="/repo" />);
+    fireEvent.click(screen.getByText('Stash'));
+    await waitFor(() => expect(sidebar()).toContain('WIP login'));
+    rerender(<CommitSidebar activeRoot="/other" />);
+    expect(sidebar()).not.toContain('WIP login');
+    expect(screen.getByLabelText('Commit Message')).toBeTruthy();
   });
 });

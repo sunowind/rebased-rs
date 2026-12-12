@@ -237,9 +237,17 @@ impl ChangeLists {
         self.save()
     }
 
-    /// Replaces the checked set exactly ("Commit File…").
+    /// "Commit File…" replaces the selection only in the affected repositories.
     pub fn set_included_exactly(&mut self, keys: &[String]) -> Result<(), CoreError> {
-        self.included = keys.iter().cloned().collect();
+        let roots: HashSet<_> = keys
+            .iter()
+            .filter_map(|k| k.split_once('\0').map(|(root, _)| root))
+            .collect();
+        self.included.retain(|k| {
+            !k.split_once('\0')
+                .is_some_and(|(root, _)| roots.contains(root))
+        });
+        self.included.extend(keys.iter().cloned());
         self.save()
     }
 
@@ -421,7 +429,11 @@ mod tests {
         // Unversioned files are never auto-included (keys only prune).
         let _ = res;
 
+        let other = "/other\0a".to_owned();
+        cl.set_included(std::slice::from_ref(&other), true).unwrap();
         cl.set_included_exactly(&[key("a")]).unwrap();
+        assert!(cl.get_included().contains(&other));
+        cl.set_included(&[other], false).unwrap();
         assert_eq!(cl.get_included(), vec![key("a")]);
         cl.set_included(&[key("a")], false).unwrap();
         assert!(cl.get_included().is_empty());

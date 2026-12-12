@@ -195,7 +195,7 @@ pub async fn dispatch(
             state.commit.lock().await.restore_shelves(&ids)?;
             Value::Null
         }
-        "cleanShelves" => clean_shelves(app, state).await?,
+        "cleanShelves" => clean_shelves(app, state, &params).await?,
         "renameShelf" => rename_shelf(app, state, &params).await?,
         "createPatch" => create_patch(app, state, &params).await?,
         "copyPatch" => {
@@ -209,7 +209,7 @@ pub async fn dispatch(
             write_clipboard(app, &patch)?;
             Value::Null
         }
-        "importPatches" => import_patches(app, state).await?,
+        "importPatches" => import_patches(app, state, &params).await?,
         "shelfDiff" => shelf_diff(app, state, &params, false).await?,
         "shelfCompareWithLocal" => shelf_diff(app, state, &params, true).await?,
         "shelfCreatePatch" => shelf_patch(app, state, &params, false).await?,
@@ -747,7 +747,12 @@ async fn unshelve(app: &AppHandle, state: &AppState, params: &Value) -> Result<V
     Ok(Value::Null)
 }
 
-async fn clean_shelves(app: &AppHandle, state: &AppState) -> Result<Value, RpcError> {
+async fn clean_shelves(
+    app: &AppHandle,
+    state: &AppState,
+    params: &Value,
+) -> Result<Value, RpcError> {
+    let (root, _) = crate::handlers::require_repo(state, str_field(params, "root"))?;
     let props = confirm_props(
         "Clean Shelf",
         "Permanently delete the shelved changes in Recently Deleted?",
@@ -758,7 +763,7 @@ async fn clean_shelves(app: &AppHandle, state: &AppState) -> Result<Value, RpcEr
         return Ok(Value::Null);
     };
     if dialog::chosen_button(&choice).as_deref() == Some("Clean") {
-        state.commit.lock().await.clean_shelves()?;
+        state.commit.lock().await.clean_shelves(&root)?;
     }
     Ok(Value::Null)
 }
@@ -933,7 +938,12 @@ async fn create_patch(
     Ok(Value::Null)
 }
 
-async fn import_patches(app: &AppHandle, state: &AppState) -> Result<Value, RpcError> {
+async fn import_patches(
+    app: &AppHandle,
+    state: &AppState,
+    params: &Value,
+) -> Result<Value, RpcError> {
+    let (root, _) = crate::handlers::require_repo(state, str_field(params, "root"))?;
     let dialog_app = app.clone();
     let picked = tauri::async_runtime::spawn_blocking(move || {
         use tauri_plugin_dialog::DialogExt;
@@ -953,7 +963,6 @@ async fn import_patches(app: &AppHandle, state: &AppState) -> Result<Value, RpcE
     if paths.is_empty() {
         return Ok(Value::Null);
     }
-    let root = crate::handlers::require_root(state, None)?;
     state
         .commit
         .lock()
@@ -2159,8 +2168,9 @@ pub async fn commit_restore_shelves(
 pub async fn commit_clean_shelves(
     app: AppHandle,
     state: State<'_, AppState>,
+    params: CommitRootParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "cleanShelves", &())
+    call(&app, state.inner(), "cleanShelves", &params)
         .await
         .map(|_| ())
 }
@@ -2206,8 +2216,9 @@ pub async fn commit_copy_patch(
 pub async fn commit_import_patches(
     app: AppHandle,
     state: State<'_, AppState>,
+    params: CommitRootParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "importPatches", &())
+    call(&app, state.inner(), "importPatches", &params)
         .await
         .map(|_| ())
 }
