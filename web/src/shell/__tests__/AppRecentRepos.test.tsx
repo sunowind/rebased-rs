@@ -5,9 +5,11 @@ import type { RecentRepo, RepoSummary } from '../../types/bindings';
 import { App } from '../App';
 
 vi.mock('../../lib/rpc', async () => (await import('../../test/rpcMock')).rpcModule());
-vi.mock('@tauri-apps/api/window', () => ({
-  getCurrentWindow: () => ({ onCloseRequested: async () => () => {} }),
+const mainWindow = vi.hoisted(() => ({
+  onCloseRequested: vi.fn(async (_listener: (event: { preventDefault(): void }) => void) => () => {}),
+  destroy: vi.fn<() => Promise<void>>(),
 }));
+vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => mainWindow }));
 
 const repo: RepoSummary = {
   root: '/fixture/project', name: 'project', activeBranch: 'main', headShort: null,
@@ -21,6 +23,8 @@ const state = (recentRepos: RecentRepo[] = [], repos: RepoSummary[] = []) => ({
 afterEach(() => {
   cleanup();
   rpcTransport.reset();
+  mainWindow.onCloseRequested.mockClear();
+  mainWindow.destroy.mockReset();
 });
 
 it('shows a just-closed repository on Welcome and opens it again without a reload', async () => {
@@ -70,4 +74,24 @@ it('does not apply the active repo from a recents snapshot', async () => {
   await act(() => { fireEvent.click(screen.getByRole('tab', { name: /other/ })); });
   await act(() => { refresh.resolve(state([recent], [repo, other])); });
   expect(screen.getByRole('tab', { name: /other/ }).getAttribute('aria-selected')).toBe('true');
+});
+
+it('finishes a clean close once and accepts a new request if destruction fails', async () => {
+  rpcTransport.replies({ appGetState: state(), appGetConsoleHistory: [] });
+  const pending = deferred<void>();
+  mainWindow.destroy.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(undefined);
+  await act(() => { render(<App />); });
+  const request = mainWindow.onCloseRequested.mock.calls[0][0];
+  const preventDefault = vi.fn();
+  await act(() => {
+    request({ preventDefault });
+    request({ preventDefault });
+  });
+  expect(preventDefault).toHaveBeenCalledTimes(2);
+  expect(mainWindow.destroy).toHaveBeenCalledTimes(1);
+
+  await act(() => pending.reject(new Error('Cannot close fixture window')));
+  expect(await screen.findByText('Cannot close fixture window')).toBeTruthy();
+  await act(() => request({ preventDefault }));
+  expect(mainWindow.destroy).toHaveBeenCalledTimes(2);
 });
