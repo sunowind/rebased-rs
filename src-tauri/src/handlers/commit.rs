@@ -941,13 +941,7 @@ async fn create_patch(
                     if to_clipboard || path.is_none() {
                         write_clipboard(&app, &patch)?;
                     } else if let Some(path) = path {
-                        if is_git_metadata_path(&path) {
-                            return Err(invalid(format!(
-                                "refusing to write a patch into the git metadata directory: {path}"
-                            )));
-                        }
-                        std::fs::write(&path, patch.as_bytes())
-                            .map_err(|e| invalid(format!("cannot write {path}: {e}")))?;
+                        write_patch_file(Path::new(&path), &patch, payload.get("encoding"))?;
                     }
                     Ok(DialogStep::Resolve(Value::Null))
                 }
@@ -964,6 +958,41 @@ async fn create_patch(
     )
     .await?;
     Ok(Value::Null)
+}
+
+fn write_patch_file(path: &Path, patch: &str, encoding: Option<&Value>) -> Result<(), RpcError> {
+    if is_git_metadata_path(&path.to_string_lossy()) {
+        return Err(invalid(format!(
+            "refusing to write a patch into the git metadata directory: {}",
+            path.display()
+        )));
+    }
+    let encoding = match encoding {
+        Some(value) => value
+            .as_str()
+            .ok_or_else(|| invalid("Invalid patch encoding"))?,
+        None => "utf8",
+    };
+    let bytes = match encoding {
+        "utf8" => patch.as_bytes().to_vec(),
+        "utf16le" => patch.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+        "latin1" => patch
+            .chars()
+            .map(|c| u8::try_from(u32::from(c)))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| {
+                invalid("The patch contains characters that ISO-8859-1 cannot represent")
+            })?,
+        "ascii" if patch.is_ascii() => patch.as_bytes().to_vec(),
+        "ascii" => {
+            return Err(invalid(
+                "The patch contains characters that US-ASCII cannot represent",
+            ))
+        }
+        _ => return Err(invalid("Unsupported patch encoding")),
+    };
+    std::fs::write(path, bytes)
+        .map_err(|e| invalid(format!("cannot write {}: {e}", path.display())))
 }
 
 async fn import_patches(
@@ -2547,6 +2576,32 @@ mod tests {
         );
         assert!(settings.show_ignored);
         assert!(settings.group_by_directory);
+    }
+
+    #[test]
+    fn patch_file_export_respects_the_requested_encoding() {
+        let dir = crate::handlers::test_support::init_repo("patch-encoding");
+        let path = dir.join("changes.patch");
+        write_patch_file(&path, "+Aé\n", Some(&json!("utf16le"))).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), [43, 0, 65, 0, 233, 0, 10, 0]);
+
+        write_patch_file(&path, "+Aé\n", Some(&json!("latin1"))).unwrap();
+        let latin1_bytes = [43, 65, 233, 10];
+        assert_eq!(std::fs::read(&path).unwrap(), latin1_bytes);
+        for (value, patch) in [
+            (json!("ascii"), "+é"),
+            (json!("latin1"), "+中"),
+            (json!("unknown"), "+A"),
+            (json!(5), "+A"),
+        ] {
+            assert!(write_patch_file(&path, patch, Some(&value)).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), latin1_bytes);
+        }
+
+        write_patch_file(&path, "+A\n", Some(&json!("ascii"))).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"+A\n");
+        write_patch_file(&path, "+Aé\n", None).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"+A\xc3\xa9\n");
     }
 
     #[test]
