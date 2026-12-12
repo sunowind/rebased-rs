@@ -1929,6 +1929,9 @@ export function App() {
                         active={isActive}
                         initial={tab.init}
                         onShowInLog={hash => selectCommit(tab.root, hash, tab.id)}
+                        onFileHistory={(root, path, hash) => void openLogTab({
+                          kind: 'history', root, filters: { ...EMPTY_FILTERS, paths: [path], branches: [hash] },
+                        })}
                         onNewTab={filters => void openLogTab({ kind: 'log', root: tab.root, filters })}
                         onOpenBlame={(root, path, revision) => void openBlameTab(root, path, revision)}
                         onOpenFile={openFileTab}

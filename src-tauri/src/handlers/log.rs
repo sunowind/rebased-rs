@@ -704,10 +704,11 @@ async fn change_action(app: &AppHandle, state: &AppState, args: &Value) -> Resul
         windows::open_diff_window(app, &request)?;
         return Ok(Value::Null);
     }
-    // Open Repository Version currently uses the same historical-to-local
-    // diff (editable worktree side), not a standalone revision viewer.
-    if matches!(id.as_str(), "compareWithLocal" | "openRepositoryVersion") {
-        let request = changed_file_local_request(state, args, &changes).await?;
+    if matches!(
+        id.as_str(),
+        "compareWithLocal" | "openRepositoryVersion" | "get"
+    ) {
+        let request = changed_file_request(state, args, &changes).await?;
         windows::open_diff_window(app, &request)?;
         return Ok(Value::Null);
     }
@@ -735,18 +736,6 @@ async fn change_action(app: &AppHandle, state: &AppState, args: &Value) -> Resul
             let mut request = DiffWindowRequest::diff(&root, &change.path, &before, &after);
             request.old_path = change.old_path.clone();
             windows::open_diff_window(app, &request)?;
-            Ok(Value::Null)
-        }
-        "get" => {
-            let change = first.ok_or_else(|| invalid("log.action requires a change"))?;
-            let revision = str_list_field(args, "hashes")
-                .first()
-                .cloned()
-                .unwrap_or_else(|| "HEAD".to_string());
-            windows::open_diff_window(
-                app,
-                &DiffWindowRequest::diff(&root, &change.path, &revision, "WORKTREE"),
-            )?;
             Ok(Value::Null)
         }
         "editSource" => {
@@ -818,7 +807,7 @@ async fn change_action(app: &AppHandle, state: &AppState, args: &Value) -> Resul
             write_clipboard(app, &lines.join("\n"))?;
             Ok(Value::Null)
         }
-        "followDiff" | "historyUpToHere" => Ok(Value::Null),
+        "followDiff" => Ok(Value::Null),
         other => Err(invalid(format!("log.action change: unknown id {other:?}"))),
     }
 }
@@ -2071,15 +2060,15 @@ fn local_comparison_path<'a>(
     Err(invalid("No changes to compare"))
 }
 
-/// Compare the selected repository-relative path in one captured historic
-/// snapshot with that same path in its worktree (not the index).
-async fn changed_file_local_request(
+/// Open one file at the captured right endpoint of its repository's range.
+/// Only Compare with Local requests a working-tree side.
+async fn changed_file_request(
     state: &AppState,
     args: &Value,
     changes: &[Change],
 ) -> Result<DiffWindowRequest, RpcError> {
     let [change] = changes else {
-        return Err(invalid("Select exactly one file to compare with local"));
+        return Err(invalid("Select exactly one file to view"));
     };
     let root = str_field(args, "root")
         .ok_or_else(|| invalid("The selected file requires an explicit repository"))?;
@@ -2087,7 +2076,6 @@ async fn changed_file_local_request(
     if change.root != root {
         return Err(invalid("The file belongs to a different repository"));
     }
-    require_local_diff_leaf(state, &root, &change.path).await?;
     let hash = str_field(args, "right")
         .filter(|h| matches!(h.len(), 40 | 64) && h.bytes().all(|b| b.is_ascii_hexdigit()))
         .ok_or_else(|| invalid("The selected file requires a historical commit hash"))?;
@@ -2100,12 +2088,59 @@ async fn changed_file_local_request(
             "The historical commit is not available in the selected repository",
         ));
     }
-    Ok(DiffWindowRequest::diff(
-        &root,
-        &change.path,
-        &hash,
-        "WORKTREE",
-    ))
+    match args["id"].as_str() {
+        Some("compareWithLocal") => {
+            require_local_diff_leaf(state, &root, &change.path).await?;
+            Ok(DiffWindowRequest::diff(
+                &root,
+                &change.path,
+                &hash,
+                "WORKTREE",
+            ))
+        }
+        // Changed Files Get is explicitly preview-only, unlike File History
+        // Get. Restore Selected Files remains the separate confirmed action.
+        Some("openRepositoryVersion" | "get") => {
+            crate::handlers::validate_repo_content_path(&root, &change.path)?;
+            let repo = Path::new(&root);
+            let tree = state
+                .executor
+                .run(
+                    Some(repo),
+                    &[
+                        "--literal-pathspecs",
+                        "ls-tree",
+                        "-z",
+                        &hash,
+                        "--",
+                        &change.path,
+                    ],
+                )
+                .await?;
+            let entry = std::str::from_utf8(&tree.stdout)
+                .ok()
+                .and_then(|out| out.strip_suffix('\0'))
+                .and_then(|line| line.split_once('\t'));
+            if !matches!(entry, Some((header, path)) if path == change.path
+                && (header.starts_with("100644 blob ") || header.starts_with("100755 blob ")))
+            {
+                return Err(invalid("No regular file at the selected revision"));
+            }
+            // Empty stdin, no -w: compute the repository's empty tree id
+            // without writing objects, including in SHA-256 repositories.
+            let empty = state
+                .executor
+                .run(Some(repo), &["hash-object", "-t", "tree", "--stdin"])
+                .await?;
+            Ok(DiffWindowRequest::diff(
+                &root,
+                &change.path,
+                empty.stdout_utf8().trim(),
+                &hash,
+            ))
+        }
+        _ => Err(invalid("Unknown changed file preview action")),
+    }
 }
 
 /// The Git diff view does not include a present untracked leaf; don't
@@ -4377,6 +4412,113 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn changed_file_versions_and_history_are_bound_to_the_requested_file_and_cutoff() {
+        use test_support::{commit_all, git, write, Cleanup};
+        let mut cleanup = Cleanup::new();
+        let parent = cleanup.dir("log-file-version");
+        let file = "z/file[1].txt";
+        let adjacent = "z/file1.txt";
+        let first = "a/first.txt";
+        let state = test_state();
+        let mut roots = vec![];
+        let snapshot = |dir: &Path| {
+            (
+                git(dir, &["show-ref", "--head"]),
+                std::fs::read(dir.join(".git/index")).unwrap(),
+                [first, adjacent, file].map(|p| std::fs::read(dir.join(p)).unwrap()),
+            )
+        };
+        for id in ["A", "B"] {
+            let dir = parent.join(id).join("project");
+            std::fs::create_dir_all(&dir).unwrap();
+            git(&dir, &["init", "--initial-branch=main", "--template="]);
+            write(&dir, file, &format!("{id} base\n"));
+            commit_all(&dir, "base");
+            write(&dir, adjacent, "literal path neighbor\n");
+            commit_all(&dir, "neighbor only");
+            write(&dir, first, "not selected\n");
+            write(&dir, file, &format!("{id} selected\n"));
+            commit_all(&dir, "inclusive cutoff");
+            write(&dir, file, &format!("{id} newer\n"));
+            commit_all(&dir, "above cutoff");
+            write(&dir, file, &format!("{id} index\n"));
+            git(&dir, &["--literal-pathspecs", "add", "--", file]);
+            write(&dir, file, &format!("{id} working\n"));
+            let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+            crate::handlers::app::open_repo(&state, &root)
+                .await
+                .unwrap();
+            roots.push((root, snapshot(&dir)));
+        }
+        let a = &roots[0].0;
+        let b = &roots[1].0;
+        crate::handlers::app::set_active_repo(&state, a).unwrap();
+        let cutoff = git(Path::new(b), &["rev-parse", "HEAD^"]).trim().to_owned();
+        let files = load_commit_changes(&state.executor, b, std::slice::from_ref(&cutoff))
+            .await
+            .unwrap();
+        assert_eq!(files[0].path, first);
+        let selected = &files[1..];
+        assert_eq!(selected[0].path, file);
+        for id in ["openRepositoryVersion", "get"] {
+            let args = json!({"id": id, "root": b, "right": cutoff});
+            let req = changed_file_request(&state, &args, selected).await.unwrap();
+            assert_eq!(req.repo_root, *b);
+            assert_eq!(req.path, file);
+            assert_eq!(req.before.as_deref(), Some(rebased_core::log::EMPTY_TREE));
+            assert_eq!(req.after.as_deref(), Some(cutoff.as_str()));
+            let diff = state
+                .log
+                .get_diff(
+                    b,
+                    file,
+                    req.before.as_ref().unwrap(),
+                    req.after.as_ref().unwrap(),
+                    3,
+                )
+                .await
+                .unwrap();
+            let contents = serde_json::to_value(diff).unwrap();
+            assert_eq!(
+                contents["hunks"][0]["lines"],
+                json!([{"t":"+","s":"B selected"}])
+            );
+            assert!(changed_file_request(&state, &args, &files).await.is_err());
+            let bad = json!({"id": id, "root": a, "right": cutoff});
+            assert!(changed_file_request(&state, &bad, selected).await.is_err());
+            for bad_path in ["a", "missing.txt", "../other"] {
+                let invalid_file = change_at(b, bad_path, rebased_types::ChangeStatus::Modified);
+                assert!(changed_file_request(&state, &args, &[invalid_file])
+                    .await
+                    .is_err());
+            }
+        }
+        let init = open_tab(&state, json!({
+            "mode":"history", "repoRoots":[b], "multi":false,
+            "filters":{"branches":[cutoff],"paths":[file],"users":[],"text":"","regex":false,"matchCase":false}
+        })).await.unwrap();
+        assert_eq!(init["root"], *b);
+        assert_eq!(init["mode"], "history");
+        assert_eq!(init["filters"]["branches"], json!([cutoff]));
+        let id = init["tabId"].as_str().unwrap();
+        let rows = tab_call(&state, id, "rows", json!({"start":0, "count":10}))
+            .await
+            .unwrap();
+        assert_eq!(rows["rows"][0]["h"], cutoff);
+        let titles = rows["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["s"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(titles, ["inclusive cutoff", "base"]);
+        state.log.close_tab(id).await;
+        for (root, before) in roots {
+            assert_eq!(snapshot(Path::new(&root)), before);
+        }
+    }
+
+    #[tokio::test]
     async fn selected_changed_file_and_typed_refs_use_their_own_worktree_and_snapshot() {
         use rebased_types::branches::BranchRefKind;
         let mut cleanup = test_support::Cleanup::new();
@@ -4435,8 +4577,8 @@ mod tests {
             .await
             .unwrap();
         let selected = files.into_iter().find(|file| file.path == path).unwrap();
-        let args = json!({ "root": root_b, "right": tag });
-        let request = changed_file_local_request(&state, &args, std::slice::from_ref(&selected))
+        let args = json!({ "id": "compareWithLocal", "root": root_b, "right": tag });
+        let request = changed_file_request(&state, &args, std::slice::from_ref(&selected))
             .await
             .unwrap();
         for (request, file, left, right) in [
@@ -4502,7 +4644,7 @@ mod tests {
             json!({"root":root_b,"right":test_support::git(a,&["rev-parse","HEAD"]).trim()}),
         ] {
             assert!(
-                changed_file_local_request(&state, &bad, std::slice::from_ref(&selected))
+                changed_file_request(&state, &bad, std::slice::from_ref(&selected))
                     .await
                     .is_err(),
                 "{bad}"

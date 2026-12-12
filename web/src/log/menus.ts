@@ -341,7 +341,9 @@ export async function changesMenu(store: LogStore, anchor: Anchor, changes: Chan
     file, left: fileRange.left, right: fileRange.right,
     files: snapshot.changes.filter(change => change.root === file.root),
   } : undefined;
-  const compareFileWithLocal = (id: 'compareWithLocal' | 'openRepositoryVersion') => () => {
+  const history = file ? store.fileHistoryAction([file]) : undefined;
+  const previewable = !!fileDiff && fileDiff.file.status !== 'D';
+  const openFileDiff = (id: 'compareWithLocal' | 'openRepositoryVersion' | 'get') => () => {
     if (!fileDiff) return;
     store.sendAction('change', { id, root: fileDiff.file.root, changes: [fileDiff.file], right: fileDiff.right });
   };
@@ -385,7 +387,7 @@ export async function changesMenu(store: LogStore, anchor: Anchor, changes: Chan
           ? () => store.openDiff(fileDiff.file, fileDiff.left, fileDiff.right, fileDiff.files)
           : file ? undefined : c('diff'),
       },
-      { label: t('Compare with Local'), disabled: !fileDiff, action: compareFileWithLocal('compareWithLocal') },
+      { label: t('Compare with Local'), disabled: !fileDiff, action: openFileDiff('compareWithLocal') },
       { label: t('Compare Before with Local'), disabled: !compareBefore,
         action: () => { if (compareBefore) store.sendAction('change', compareBefore); } },
       {
@@ -402,7 +404,7 @@ export async function changesMenu(store: LogStore, anchor: Anchor, changes: Chan
               }
             : c('editSource'),
       },
-      { label: t('Open Repository Version'), disabled: !fileDiff, action: compareFileWithLocal('openRepositoryVersion') },
+      { label: t('Open Repository Version'), disabled: !previewable, action: openFileDiff('openRepositoryVersion') },
       { separator: true },
       { label: t('Restore Selected Files from Parent'), icon: 'vcs/revert', disabled: !canRestoreSelectedFiles(store, selectedFiles), action: restore('revertSelected') },
       { label: t('Restore Selected Files from Commit'), disabled: !canRestoreSelectedFiles(store, selectedFiles), action: restore('applySelected') },
@@ -410,8 +412,8 @@ export async function changesMenu(store: LogStore, anchor: Anchor, changes: Chan
       { label: t('Extract Selected Changes to Separate Commit…'), disabled: !editable || all, action: c('extractSelected') },
       { label: t('Create Patch…'), icon: 'vcs/patch', disabled: !patch,
         action: () => { if (patch) store.sendAction('change', patch); } },
-      { label: t('Get'), icon: 'general/download', disabled: none, action: c('get') },
-      { label: t('History Up to Here'), icon: 'general/history', disabled: changes.length !== 1, action: c('historyUpToHere') },
+      { label: t('Get (Preview Only)'), icon: 'general/download', disabled: !previewable, action: openFileDiff('get') },
+      { label: t('History Up to Here'), icon: 'general/history', disabled: !history, action: history },
       { separator: true },
       { label: t('Copy Path'), icon: 'general/copy', disabled: none, action: c('copyPath') },
       { label: t('Copy Absolute Path'), disabled: none, action: c('copyAbsolutePath') },

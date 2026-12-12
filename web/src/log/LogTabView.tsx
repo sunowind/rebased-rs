@@ -29,6 +29,8 @@ export interface LogTabViewProps {
   onNewTab?: (filters: LogFilters) => void;
   /** Reveal a captured history revision in this repository's main log. */
   onShowInLog?: (hash: string) => void;
+  /** A single path, bounded by the captured commit and its ancestors. */
+  onFileHistory?: (root: string, path: string, hash: string) => void;
   /** Opens the blame view for a file; falls back to the scoped `openBlame` when omitted. */
   onOpenBlame?: (root: string, path: string, revision: string) => void;
   /**
@@ -296,7 +298,7 @@ function LogTabBody({ onOpenFile }: { onOpenFile?: (root: string, path: string, 
 }
 
 /** One Git log tab. Mount any number of instances; each owns its LogStore and `log:<tabId>` scope. */
-export function LogTabView({ tabId, active = true, initial, onNewTab, onShowInLog, onOpenBlame, onOpenFile, onOpenDiff, onError }: LogTabViewProps) {
+export function LogTabView({ tabId, active = true, initial, onNewTab, onShowInLog, onFileHistory, onOpenBlame, onOpenFile, onOpenDiff, onError }: LogTabViewProps) {
   const [store] = useState(() => createLogStore(tabId, initial));
 
   useLayoutEffect(() => {
@@ -309,6 +311,7 @@ export function LogTabView({ tabId, active = true, initial, onNewTab, onShowInLo
   useEffect(() => {
     store.cb.onNewTab = onNewTab;
     store.cb.onShowInLog = onShowInLog;
+    store.cb.onFileHistory = onFileHistory;
     store.cb.onOpenBlame = onOpenBlame;
     store.cb.onOpenDiff = onOpenDiff;
     store.cb.onError = onError;

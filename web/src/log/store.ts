@@ -39,6 +39,8 @@ export interface LogStoreCallbacks {
   onNewTab?: (filters: LogFilters) => void;
   /** Reveal a captured history revision in this repository's main log. */
   onShowInLog?: (hash: string) => void;
+  /** A single path, bounded by the captured commit and its ancestors. */
+  onFileHistory?: (root: string, path: string, hash: string) => void;
   /** Annotate / blame request; fallback `openBlame { root, path, revision }`. */
   onOpenBlame?: (root: string, path: string, revision: string) => void;
   /** Opens a file diff in the shell's main tab strip; fallback `openDiff` standalone window. */
@@ -753,6 +755,19 @@ export class LogStore {
   openBlame(root: string, path: string, revision: string) {
     if (this.cb.onOpenBlame) this.cb.onOpenBlame(root, path, revision);
     else fire(commands.logOpenBlame(this.tabId, { root, path, revision }));
+  }
+
+  /** A popup may outlive the row, but not the tab it came from. */
+  fileHistoryAction(files: Change[]) {
+    const { details, viewEpoch } = this;
+    if (!this.cb.onFileHistory || !details || !this.detailsMatchSelection ||
+        this.detailsLoading || details.toParents || files.length !== 1 || !details.changes.includes(files[0])) return;
+    const { root, path } = files[0];
+    const hash = details.revs ? details.revs[root]?.right : details.right;
+    if (!root || !path || !hash || !this.selection.has(hash) || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(hash)) return;
+    return () => {
+      if (this.active && viewEpoch === this.viewEpoch) this.cb.onFileHistory?.(root, path, hash);
+    };
   }
 
   /** Opens a new filtered log tab, or asks the shell to (`action newTab` fallback). */

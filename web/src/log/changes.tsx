@@ -364,6 +364,7 @@ export function RightPanel({ onOpenFile }: { onOpenFile?: OpenFile } = {}) {
   const s = useLogStoreSlice(['details', 'settings', 'filters', 'selection']);
   const stored = s.changedFilesSelection;
   const selectedForRestore = s.detailsMatchSelection && stored?.details === s.details ? stored?.files ?? [] : [];
+  const history = stored?.keys.size === 1 ? s.fileHistoryAction(selectedForRestore) : undefined;
   const groupMenu = (): MenuEntry[] => [
     {
       label: t('Group By'),
@@ -382,7 +383,7 @@ export function RightPanel({ onOpenFile }: { onOpenFile?: OpenFile } = {}) {
       <Toolbar>
         <ActionButton icon="vcs/diff" tip={t('Show Diff')} shortcut="Ctrl+D" disabled={!allChanges.length} onClick={() => changeAction(s, 'diff', allChanges)} />
         <ActionButton icon="vcs/revert" tip={t('Restore Selected Files from Parent')} disabled={!canRestoreSelectedFiles(s, selectedForRestore)} onClick={() => restoreSelectedFiles(s, 'revertSelected', selectedForRestore)} />
-        <ActionButton icon="general/history" tip={t('History Up to Here')} disabled={allChanges.length !== 1} onClick={() => changeAction(s, 'historyUpToHere', allChanges)} />
+        <ActionButton icon="general/history" tip={t('History Up to Here')} disabled={!history} onClick={history} />
         {s.filters.paths.length > 0 && (
           <ActionButton icon="nodes/folder" tip={t('Show Only Affected Changes')} toggled={s.settings.showOnlyAffectedChanges} onClick={() => s.updateSettings({ showOnlyAffectedChanges: !s.settings.showOnlyAffectedChanges })} />
         )}

@@ -493,9 +493,10 @@ const duplicateRepos = sameNameRoots.map((root, color) => ({ root, name: 'projec
 it('groups duplicate paths by repository and captures a single Changed Files popup target and its own historical range', async () => {
   const [a, b] = sameNameRoots;
   const onOpenDiff = vi.fn();
+  const onFileHistory = vi.fn();
   reply('context', null);
   reply('action', undefined);
-  const s = create({ root: a, repos: duplicateRepos, multi: true, settings: settings({ changesGroupByRepository: false }) }, { onOpenDiff });
+  const s = create({ root: a, repos: duplicateRepos, multi: true, settings: settings({ changesGroupByRepository: false }) }, { onOpenDiff, onFileHistory });
   await s.start();
   const target = change('z/same.txt', { root: b });
   const sibling = change('a/b-first.txt', { root: b });
@@ -522,7 +523,7 @@ it('groups duplicate paths by repository and captures a single Changed Files pop
   expect(files().map(f => f.getAttribute('aria-selected'))).toEqual(['false', 'true']);
 
   const menuCalls = callsOf('action').length;
-  for (const label of ['Show Diff', 'Compare with Local', 'Open Repository Version']) {
+  for (const label of ['Show Diff', 'Compare with Local', 'Open Repository Version', 'History Up to Here', 'Get \\(Preview Only\\)']) {
     act(() => {
       s.selection = new Set([aRange.right, bRange.right]);
       s.details = initialDetails;
@@ -537,10 +538,12 @@ it('groups duplicate paths by repository and captures a single Changed Files pop
     });
     fireEvent.click(item);
   }
+  expect(onFileHistory).toHaveBeenCalledExactlyOnceWith(b, target.path, bRange.right);
   expect(onOpenDiff).toHaveBeenCalledExactlyOnceWith(target, bRange.left, bRange.right, [sibling, target]);
   expect(callsOf('action').slice(menuCalls).map(c => c.params)).toEqual([
     { command: 'change', args: { id: 'compareWithLocal', root: b, changes: [target], right: bRange.right } },
     { command: 'change', args: { id: 'openRepositoryVersion', root: b, changes: [target], right: bRange.right } },
+    { command: 'change', args: { id: 'get', root: b, changes: [target], right: bRange.right } },
   ]);
 });
 
@@ -568,4 +571,24 @@ it('takes independent Branches tree local and tag popup routes for the same shor
     { command: 'branch', args: { id: 'showDiffWithWorkingTree', root, name: 'shared', type: 'local' } },
     { command: 'command', args: { id: 'ideagittool.branch.showDiffWithWorkingTree', args: { root, name: 'shared', type: 'tag' } } },
   ]);
+});
+
+it('keeps deleted files out of preview actions and drops history from an old tab activation', async () => {
+  const onFileHistory = vi.fn();
+  reply('context', null);
+  const s = create({}, { onFileHistory });
+  await s.start();
+  s.selection = new Set([hash(1)]);
+  s.details = details([change('gone.txt', { status: 'D' })], { right: hash(1) });
+  renderPanel(s);
+  expect(screen.getByRole('button', { name: 'History Up to Here' }).hasAttribute('disabled')).toBe(true);
+  fireEvent.contextMenu(treeItem('gone.txt'));
+  const history = await screen.findByRole('menuitem', { name: 'History Up to Here' });
+  for (const name of ['Open Repository Version', 'Get (Preview Only)']) {
+    expect(screen.getByRole('menuitem', { name }).getAttribute('aria-disabled')).toBe('true');
+  }
+  s.setActive(false);
+  s.setActive(true);
+  fireEvent.click(history);
+  expect(onFileHistory).not.toHaveBeenCalled();
 });

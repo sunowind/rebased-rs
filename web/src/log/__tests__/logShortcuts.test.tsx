@@ -41,7 +41,8 @@ beforeAll(() => {
     git(root, 'init', '--template=', '-q', '-b', 'main');
     for (const label of ['base', 'picked ancestor', 'picked tip ' + (root === a ? 'A' : 'B')]) {
       writeFileSync(join(root, 'file.txt'), label);
-      git(root, 'add', '--', 'file.txt');
+      writeFileSync(join(root, 'other.txt'), 'second ' + label);
+      git(root, 'add', '--', 'file.txt', 'other.txt');
       git(root, 'commit', '-qm', label, '-m', 'Body: ' + label);
     }
     git(root, 'branch', 'topic', 'HEAD~1');
@@ -66,14 +67,14 @@ const table = (id = 'B') => view(id).querySelector<HTMLElement>('.log-table')!;
 const selection = (id = 'B') => view(id)?.querySelector('.log-row.selected .subject-text')?.textContent;
 const calls = (method: string) => rpcTransport.callsOf('logTabCall').filter(c => c.params.method === method);
 const key = (key: string, extra: KeyboardEventInit = {}) => fireEvent.keyDown(document.activeElement!, { key, cancelable: true, ...extra });
-const readRows = (root: string) => git(root, 'log', '--format=%H|%P|%s').split('\n').map(line => {
+const readRows = (root: string, ...range: string[]) => git(root, '--literal-pathspecs', 'log', '--format=%H|%P|%s', ...range).split('\n').map(line => {
   const [h, parent, s] = line.split('|');
   return { h, p: parent ? [parent] : [], s, b: true, refs: [], an: 'Fixture', cn: 'Fixture',
     ae: 'test@example.invalid', at: 1700000000, ct: 1700000000, g: { lane: 0, color: 0, edges: [], width: 1 } };
 });
 const context = { refs: [], inHead: true, pushed: false, hasMerges: false, isHead: false, operation: 'none' };
 
-async function mount(info: unknown = context) {
+async function mount(info: unknown = context, showFiles = false) {
   const repos = [a, b].map(root => ({
     root, name: 'project', activeBranch: 'main', headShort: null, ahead: 0, behind: 0, hasTrackedChanges: true,
   }));
@@ -82,18 +83,22 @@ async function mount(info: unknown = context) {
   rpcTransport.replies({
     appGetState: { repos, activeRepo: repos[0], recentRepos: [], theme: { themeClass: 'ij-light', dark: false }, settings: {} },
     appGetConsoleHistory: [], appSetActiveRepo: deferred().promise,
-    logOpenTab: ({ repoRoots: [root], filters, options }: { repoRoots: string[]; filters: LogFilters; options: unknown }) => {
+    logOpenTab: ({ mode, repoRoots: [root], filters, options }: { mode: string; repoRoots: string[]; filters: LogFilters; options: unknown }) => {
       const tabId = root === a ? 'A' : models.has('B') ? 'B2' : 'B';
-      const rows = readRows(root);
+      if (mode === 'history') {
+        expect(filters.branches).toEqual([target]);
+        expect(filters.paths).toEqual(['other.txt']);
+      }
+      const rows = mode === 'history' ? readRows(root, target, '--', 'other.txt') : readRows(root);
       models.set(tabId, { rows, gen: 1, filter: filters.text });
       const head = { hash: rows[0].h, branch: 'main', detached: false, operation: 'none' };
       return {
-        root, options, filters, head, refs: [], mode: 'log', title: tabId, tabId, multi: false,
+        root, options, filters, head, refs: [], mode, title: tabId, tabId, multi: false,
         repos: [{ root, name: 'project', head, color: 1 }], me: { name: 'Fixture', email: '' },
         settings: { columns: { hash: true }, columnWidths: { hash: 90 }, rightWidth: 400, showDetails: false },
       };
     },
-    logTabCall: ({ method, params }: { method: string; params: { start: number; count: number; filters: LogFilters } }, { scope }: { scope: string }) => {
+    logTabCall: ({ method, params }: { method: string; params: { start: number; count: number; filters: LogFilters; hashes: string[] } }, { scope }: { scope: string }) => {
       const model = models.get(scope)!;
       if (method === 'setFilters') model.filter = params.filters.text;
       const rows = model.rows.filter(row => row.s.includes(model.filter));
@@ -102,6 +107,9 @@ async function mount(info: unknown = context) {
         return { start, rows: rows.slice(start, start + count), total: rows.length, done: true, gen: model.gen };
       }
       if (method === 'setFilters') return { title: scope, gen: ++model.gen, total: rows.length, done: true };
+      if (showFiles && method === 'details' && scope === 'B' && params.hashes[0] === target) {
+        return { left: rows[2].h, right: target, details: [], changes: ['file.txt', 'other.txt'].map(path => ({ root: b, path, status: 'M' })) };
+      }
       if (method === 'details') return { details: [], changes: [] };
       if (method === 'context') return info;
       if (method === 'findCommit') return null;
@@ -255,4 +263,34 @@ it('C01.21: missing SHA marks the focused Go To field and leaves the selected co
   key('Escape');
   expect(document.activeElement).toBe(table());
   expect(rpcTransport.callsOf('logAction')).toEqual([]);
+});
+
+it.each(['menu', 'toolbar'])('History Up to Here: %s opens an inclusive, single-path history in the chosen clone', async entry => {
+  await mount(context, true);
+  rpcTransport.reply('logAction', null);
+  const panel = within(view());
+  const file = await panel.findByText('other.txt');
+  const history = panel.getByRole('button', { name: 'History Up to Here' }) as HTMLButtonElement;
+  expect(history.disabled).toBe(true);
+  fireEvent.mouseDown(file);
+  if (entry === 'menu') {
+    fireEvent.contextMenu(file);
+    const item = await screen.findByRole('menuitem', { name: 'History Up to Here' });
+    fireEvent.mouseDown(within(table()).getByText('base'));
+    await waitFor(() => expect(panel.queryByText('other.txt')).toBeNull());
+    fireEvent.click(item);
+  } else {
+    expect(history.disabled).toBe(false);
+    fireEvent.mouseDown(panel.getByText('file.txt'), { shiftKey: true });
+    expect(history.disabled).toBe(true);
+    fireEvent.mouseDown(file);
+    fireEvent.click(history);
+  }
+  await waitFor(() => expect(selection('B2')).toBe('picked ancestor'));
+  expect(rpcTransport.callsOf('logOpenTab').filter(c => c.params.mode === 'history').map(c => c.params)).toEqual([
+    expect.objectContaining({ repoRoots: [b], multi: false,
+      filters: { paths: ['other.txt'], branches: [target], users: [], text: '', regex: false, matchCase: false } }),
+  ]);
+  expect(within(table('B2')).queryByText('picked tip B')).toBeNull();
+  for (const call of rpcTransport.callsOf('logAction')) expect(call.params).toMatchObject({ args: { id: 'followDiff' } });
 });
