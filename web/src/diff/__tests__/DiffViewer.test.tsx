@@ -63,6 +63,14 @@ describe('DiffViewer mode switch', () => {
     expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
   });
 
+  it('B161: raw shelf blobs do not expose a broken revision preview or the local editor', async () => {
+    render(<DiffViewer path="docs/readme.md" fetchDiff={fetchDiff} repoRoot="/repo" rev={'a'.repeat(40) + '^{blob}'} />);
+    await waitFor(() => expect(document.querySelector('.diff-body')).not.toBeNull());
+    expect(screen.queryByRole('button', { name: 'Preview' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Edit Source' })).toBeNull();
+    expect(invokeMock).not.toHaveBeenCalled();
+  });
+
   it('offers no switch at all for a file without a preview', async () => {
     render(<DiffViewer path="src/main.ts" fetchDiff={fetchDiff} repoRoot="/repo" editable />);
     await waitFor(() => expect(document.querySelector('.diff-body')).not.toBeNull());

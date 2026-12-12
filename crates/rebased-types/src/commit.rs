@@ -121,11 +121,11 @@ pub struct ShelfFileInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub binary: Option<bool>,
-    /// Blob hash of the shelved (new) content.
+    /// Blob hash of the base content before shelving.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub old_blob: Option<String>,
-    /// Blob hash of the pre-shelve (old) content.
+    /// Blob hash of the shelved content.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub new_blob: Option<String>,

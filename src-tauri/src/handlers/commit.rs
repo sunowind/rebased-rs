@@ -1362,9 +1362,26 @@ async fn shelf_diff(
     params: &Value,
     with_local: bool,
 ) -> Result<Value, RpcError> {
+    let result = shelf_diff_request(state, params, with_local)
+        .await
+        .and_then(|request| windows::open_diff_window(app, &request));
+    if let Err(error) = result {
+        crate::events::emit_error_toast(app, "Shelf", error.message.clone());
+        return Err(error);
+    }
+    Ok(Value::Null)
+}
+
+async fn shelf_diff_request(
+    state: &AppState,
+    params: &Value,
+    with_local: bool,
+) -> Result<DiffWindowRequest, RpcError> {
     let id = require_id(params, "commit.shelfDiff")?;
-    let path =
-        str_field(params, "path").ok_or_else(|| invalid("commit.shelfDiff requires a path"))?;
+    let path = params["path"]
+        .as_str()
+        .filter(|p| !p.is_empty())
+        .ok_or_else(|| invalid("commit.shelfDiff requires a path"))?;
     let view = state.commit.lock().await.build_state().await?;
     let shelf = view
         .shelves
@@ -1376,21 +1393,50 @@ async fn shelf_diff(
         .iter()
         .find(|f| f.path == path)
         .ok_or_else(|| not_found(format!("shelf {id} has no file {path}")))?;
-    let before = file
+    let (root, absolute) = crate::handlers::checked_repo_path(state, &shelf.root, path)?;
+    let stored = file
+        .new_blob
+        .as_deref()
+        .ok_or_else(|| invalid("This shelf has no stored content for the selected file."))?;
+    let stored = shelf_blob_revision(state, &root, stored).await?;
+    if with_local {
+        if !absolute.is_file() {
+            return Err(not_found(format!("Local file not found: {path}")));
+        }
+        // Both sides are at the post-rename path. The old name belongs only to Show Diff.
+        return Ok(DiffWindowRequest::diff(&root, path, &stored, "WORKTREE"));
+    }
+    let base = file
         .old_blob
-        .clone()
-        .ok_or_else(|| invalid("this shelved file has no previous revision (added file)"))?;
-    let after = if with_local {
-        "WORKTREE".to_string()
-    } else {
-        file.new_blob
-            .clone()
-            .ok_or_else(|| invalid("this shelved file has no stored revision"))?
-    };
-    let mut request = DiffWindowRequest::diff(&shelf.root, &path, &before, &after);
+        .as_deref()
+        .ok_or_else(|| invalid("This shelved file has no previous revision (added file)."))?;
+    let base = shelf_blob_revision(state, &root, base).await?;
+    let mut request = DiffWindowRequest::diff(&root, path, &base, &stored);
     request.old_path = file.old_path.clone();
-    windows::open_diff_window(app, &request)?;
-    Ok(Value::Null)
+    Ok(request)
+}
+
+/// Raw patch records can contain abbreviated object names. Resolve in the owning
+/// repository, not as a ref or rev expression supplied by an imported patch.
+async fn shelf_blob_revision(state: &AppState, root: &str, oid: &str) -> Result<String, RpcError> {
+    if !(4..=64).contains(&oid.len()) || !oid.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(invalid("Invalid shelf blob ID"));
+    }
+    let result = state
+        .executor
+        .run(
+            Some(Path::new(root)),
+            &["rev-parse", &format!("--disambiguate={oid}")],
+        )
+        .await?;
+    let full = result.stdout_utf8();
+    let full = full.trim_end();
+    if !matches!(full.len(), 40 | 64) || !full.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(not_found(
+            "The shelf blob is missing or ambiguous in this repository.",
+        ));
+    }
+    Ok(format!("{full}^{{blob}}"))
 }
 
 async fn shelf_patch(
@@ -2641,6 +2687,144 @@ pub async fn commit_operation(
 mod tests {
     use super::*;
     use crate::test_state;
+
+    mod shelf_compare {
+        use super::*;
+        use crate::handlers::test_support::{git, write, Cleanup};
+        use std::fs;
+
+        async fn request_diff(state: &AppState, params: &Value, local: bool) -> Value {
+            let request = shelf_diff_request(state, params, local).await.unwrap();
+            let diff = state
+                .log
+                .get_diff(
+                    &request.repo_root,
+                    &request.path,
+                    request.before.as_deref().unwrap(),
+                    request.after.as_deref().unwrap(),
+                    3,
+                )
+                .await
+                .unwrap();
+            serde_json::to_value(diff).unwrap()
+        }
+
+        fn snapshot(dir: &Path) -> (String, String, Vec<u8>) {
+            (
+                git(dir, &["rev-parse", "HEAD"]),
+                git(dir, &["ls-files", "--stage"]),
+                fs::read(dir.join("a.txt")).unwrap(),
+            )
+        }
+
+        #[tokio::test]
+        async fn local_comparison_uses_the_new_path_and_never_substitutes_a_missing_side() {
+            let mut cleanup = Cleanup::new();
+            let state = test_state();
+            let repo = cleanup.repo("shelf-paths").canonicalize().unwrap();
+            write(&repo, "gone.txt", "original\n");
+            crate::handlers::test_support::commit_all(&repo, "before");
+            git(&repo, &["mv", "a.txt", "renamed.txt"]);
+            git(&repo, &["rm", "-q", "gone.txt"]);
+            write(&repo, "added.txt", "new file\n");
+            let root = repo.to_str().unwrap();
+            crate::handlers::app::open_repo(&state, root).await.unwrap();
+            let status = state.repos.get(root).unwrap().status();
+            let mut changes = status.changes;
+            changes.extend(status.unversioned);
+            let shelf = state
+                .commit
+                .lock()
+                .await
+                .shelve_changes(&changes, "paths", false)
+                .await
+                .unwrap()
+                .remove(0);
+            let params = |path: &str| json!({"id":shelf.id,"path":path});
+            write(&repo, "renamed.txt", "local rename\n");
+            write(&repo, "a.txt", "decoy\n");
+            let renamed = params("renamed.txt");
+            assert_eq!(
+                shelf_diff_request(&state, &renamed, false)
+                    .await
+                    .unwrap()
+                    .old_path
+                    .as_deref(),
+                Some("a.txt")
+            );
+            assert!(shelf_diff_request(&state, &renamed, true)
+                .await
+                .unwrap()
+                .old_path
+                .is_none());
+            let diff = request_diff(&state, &renamed, true).await;
+            assert_eq!(
+                diff["hunks"][0]["lines"],
+                json!([{"t":"-","s":"hello"},{"t":"+","s":"local rename"}])
+            );
+            write(&repo, "added.txt", "local add\n");
+            let diff = request_diff(&state, &params("added.txt"), true).await;
+            assert_eq!(
+                diff["hunks"][0]["lines"],
+                json!([{"t":"-","s":"new file"},{"t":"+","s":"local add"}])
+            );
+            write(&repo, "gone.txt", "restored local\n");
+            assert!(shelf_diff_request(&state, &params("gone.txt"), true)
+                .await
+                .is_err());
+            fs::rename(repo.join("renamed.txt"), repo.join("elsewhere.txt")).unwrap();
+            assert!(shelf_diff_request(&state, &renamed, true).await.is_err());
+            state.repos.close(root);
+            assert!(shelf_diff_request(&state, &params("added.txt"), true)
+                .await
+                .is_err());
+        }
+
+        #[tokio::test]
+        async fn selected_shelf_compares_stored_content_with_local_not_base_or_another_repo() {
+            let mut cleanup = Cleanup::new();
+            let state = test_state();
+            let a = cleanup.repo("shelf-a").canonicalize().unwrap();
+            let b = cleanup.repo("shelf-b").canonicalize().unwrap();
+            write(&a, "a.txt", "shelved\n");
+            write(&b, "a.txt", "other repo\n");
+            let root = a.to_str().unwrap();
+            crate::handlers::app::open_repo(&state, root).await.unwrap();
+            crate::handlers::app::open_repo(&state, b.to_str().unwrap())
+                .await
+                .unwrap();
+            let changes = state.repos.get(root).unwrap().status().changes;
+            let shelf = state
+                .commit
+                .lock()
+                .await
+                .shelve_changes(&changes, "selected", true)
+                .await
+                .unwrap()
+                .remove(0);
+            assert_eq!(fs::read(a.join("a.txt")).unwrap(), b"hello\n");
+            write(&a, "a.txt", "local\n");
+            let a_before = snapshot(&a);
+            let b_before = snapshot(&b);
+            let params = json!({"id":shelf.id,"path":"a.txt"});
+            let local = request_diff(&state, &params, true).await;
+            assert_eq!(
+                local["hunks"][0]["lines"],
+                json!([{"t":"-","s":"shelved"},{"t":"+","s":"local"}])
+            );
+            assert_eq!(local["oldTotal"], 1);
+            assert_eq!(local["newTotal"], 1);
+            let stored = request_diff(&state, &params, false).await;
+            assert_eq!(
+                stored["hunks"][0]["lines"],
+                json!([{"t":"-","s":"hello"},{"t":"+","s":"shelved"}])
+            );
+            assert_eq!(stored["oldTotal"], 1);
+            assert_eq!(stored["newTotal"], 1);
+            assert_eq!(snapshot(&a), a_before);
+            assert_eq!(snapshot(&b), b_before);
+        }
+    }
 
     mod banner_abort {
         use super::*;

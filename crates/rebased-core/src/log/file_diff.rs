@@ -107,6 +107,13 @@ fn parse_counts(s: &str) -> Option<(i32, i32)> {
     }
 }
 
+/// Shelf requests explicitly type a full object ID as a blob, not a tree.
+fn is_blob_revision(rev: &str) -> bool {
+    rev.strip_suffix("^{blob}").is_some_and(|oid| {
+        matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit())
+    })
+}
+
 /// Number of lines of `rev:path` (0 when missing). `WORKTREE` reads the
 /// file from the working tree (only below `root`).
 async fn line_count(
@@ -122,6 +129,18 @@ async fn line_count(
         tokio::fs::read(safe_worktree_path(root, path)?)
             .await
             .unwrap_or_default()
+    } else if is_blob_revision(rev) {
+        exec.run_with(
+            Some(root),
+            &["cat-file", "blob", rev],
+            ExecOptions {
+                quiet: true,
+                binary: true,
+                ..Default::default()
+            },
+        )
+        .await?
+        .stdout
     } else {
         let spec = format!("{rev}:{path}");
         let out = exec
@@ -186,6 +205,8 @@ pub async fn file_diff(
         Some(old) => vec![old.to_string(), path.to_string()],
         None => vec![path.to_string()],
     };
+    let blob = is_blob_revision(&diff_left);
+    let blob_pair = blob && diff_right.as_deref().is_some_and(is_blob_revision);
     let local_head = diff_right.is_none() && diff_left == "HEAD" && old_path.is_none();
     let mut args: Vec<String> = vec![
         "--literal-pathspecs".into(),
@@ -194,20 +215,26 @@ pub async fn file_diff(
         "--no-ext-diff".into(),
         "-M".into(),
         format!("-U{context}"),
-        diff_left,
     ];
+    if blob {
+        args.push("--no-textconv".into());
+    }
+    args.push(diff_left);
     if let Some(r) = diff_right {
         args.push(r);
     }
-    args.push("--".into());
-    args.extend(paths);
+    // Git accepts a path for blob vs worktree, but not for two blob objects.
+    if !blob_pair {
+        args.push("--".into());
+        args.extend(paths);
+    }
     let mut out = exec
         .run_with(
             Some(root),
             &args.iter().map(String::as_str).collect::<Vec<_>>(),
             ExecOptions {
                 quiet: true,
-                allow_failure: true,
+                allow_failure: !blob,
                 ..Default::default()
             },
         )

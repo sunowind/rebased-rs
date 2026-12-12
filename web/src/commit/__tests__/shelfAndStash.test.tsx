@@ -166,6 +166,26 @@ describe('ShelfTab', () => {
     expect(rpcTransport.paramsOf('commitShelfDiff')).toEqual({ id: 'shelf-1', path: 'src/login.ts' });
   });
 
+  it('B162: compares the context-clicked shelf file with local rather than showing its stored diff', async () => {
+    expandShelves('shelf:shelf-1');
+    rpcTransport.reply('commitShelfCompareWithLocal', undefined);
+    renderShelf(commitState({ shelves: [shelf()] }));
+    fireEvent.mouseDown(treeItem('app.ts'));
+    fireEvent.contextMenu(treeItem('login.ts'));
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'Compare with Local' })); });
+    expect(rpcTransport.paramsOf('commitShelfCompareWithLocal')).toEqual({ id: 'shelf-1', path: 'src/login.ts' });
+    expect(rpcTransport.callsOf('commitShelfDiff')).toHaveLength(0);
+  });
+
+  it('B161: Show Diff from the shelf context menu opens the stored diff for the selected file', async () => {
+    expandShelves('shelf:shelf-1');
+    renderShelf(commitState({ shelves: [shelf()] }));
+    fireEvent.contextMenu(treeItem('login.ts'));
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: /^Show Diff/ })); });
+    expect(rpcTransport.paramsOf('commitShelfDiff')).toEqual({ id: 'shelf-1', path: 'src/login.ts' });
+    expect(rpcTransport.callsOf('commitShelfCompareWithLocal')).toHaveLength(0);
+  });
+
   it('deletes the selected shelf with the Delete key', async () => {
     renderShelf(commitState({ shelves: [shelf()] }));
     fireEvent.mouseDown(treeItem('login fix'));

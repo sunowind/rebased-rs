@@ -268,7 +268,10 @@ export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot, o
   const dark = useDark();
   const previewKind = getPreviewKind(path);
   /** Rich media preview is offered for a previewable file of a known repository. */
-  const canPreview = !!repoRoot && previewKind !== 'none';
+  // Shelf Show Diff supplies a raw blob. It has no revision:path for FilePreview,
+  // and the working tree must not be offered as an editor for that snapshot.
+  const shelfBlob = rev?.endsWith('^{blob}');
+  const canPreview = !!repoRoot && !shelfBlob && previewKind !== 'none';
   /** The embedded editor in the segmented switch is for writable working-tree previewable diffs. */
   const canEdit = canPreview && editable && !isBinaryImage(path);
   /**
@@ -276,7 +279,7 @@ export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot, o
    * toggle into the embedded `<FileViewer />` for the working-tree file on disk instead of jumping
    * out to an external editor.
    */
-  const canInlineEdit = !!repoRoot && !onOpenFile && !isBinaryImage(path);
+  const canInlineEdit = !!repoRoot && !shelfBlob && !onOpenFile && !isBinaryImage(path);
   const [mode, setMode] = useState<ViewerMode>('diff');
   /** The embedded editor mounts on its first use and then stays alive (see the render below). */
   const [editMounted, setEditMounted] = useState(false);

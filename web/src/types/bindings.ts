@@ -1733,9 +1733,9 @@ export type ShelfFileInfo = {
 	additions?: number | null,
 	deletions?: number | null,
 	binary?: boolean | null,
-	/**  Blob hash of the shelved (new) content. */
+	/**  Blob hash of the base content before shelving. */
 	oldBlob?: string | null,
-	/**  Blob hash of the pre-shelve (old) content. */
+	/**  Blob hash of the shelved content. */
 	newBlob?: string | null,
 };
 
