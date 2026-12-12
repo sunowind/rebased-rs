@@ -56,6 +56,8 @@ impl std::error::Error for GitError {}
 pub enum CoreError {
     #[error("{}", .0.message)]
     Git(#[from] GitError),
+    #[error("Move commit {oid} was created, but the remaining changes were not committed. Review them before retrying: {source}")]
+    MovementCommitted { oid: String, source: Box<CoreError> },
     #[error("{0}")]
     Cancelled(String),
     #[error(transparent)]
@@ -77,6 +79,7 @@ impl CoreError {
     pub fn to_rpc_error(&self) -> RpcError {
         let (code, message, cancelled) = match self {
             CoreError::Git(e) => (codes::GIT_FAILED, e.message.clone(), None),
+            CoreError::MovementCommitted { .. } => (codes::GIT_FAILED, self.to_string(), None),
             CoreError::Cancelled(msg) => (codes::CANCELLED, msg.clone(), Some(true)),
             CoreError::Io(e) => (codes::IO_FAILED, e.to_string(), None),
             CoreError::Store(e) => (codes::STORE_FAILED, e.to_string(), None),

@@ -734,6 +734,23 @@ impl CommitService {
                 let message = e.to_string();
                 // Only a real hook run can produce a hook failure.
                 let hook_failed = run_hooks && git_ops::is_hook_failure(Path::new(&root), &message);
+                if matches!(e, CoreError::MovementCommitted { .. }) {
+                    let _ = self.refresh().await;
+                    let prior = if succeeded.is_empty() {
+                        String::new()
+                    } else {
+                        format!("Committed {}; ", succeeded.join(", "))
+                    };
+                    succeeded.push(root.clone());
+                    return Ok(CommitOutcome {
+                        ok: false,
+                        error: Some(format!("{prior}{root}: {message}")),
+                        committed_roots: succeeded,
+                        push_targets,
+                        hook_failed,
+                        retry_token: None,
+                    });
+                }
                 if succeeded.is_empty() {
                     // An earlier movement commit may have landed before a later
                     // hook failed. Never offer a second commit on a changed HEAD.
@@ -2546,6 +2563,125 @@ mod tests {
         assert_eq!(out(&exec, &b, &["ls-files", "--stage"]).await, index);
         assert_eq!(fs::read(b.join("moved")).unwrap(), b"tip");
         assert!(!b.join("file").exists());
+        assert_eq!(amend_snapshot(&exec, &a).await, before_a);
+    }
+
+    #[tokio::test]
+    async fn movement_commits_preserve_literal_paths_and_unselected_glob_neighbors() {
+        for (old, new, edit) in [
+            ("[a] old", "[a] moved", false),
+            (":(top) name", ":[a] moved", true),
+        ] {
+            let dir = TempDir::new("literal-move");
+            let shelf = TempDir::new("literal-move-shelf");
+            let exec = test_executor();
+            let b = dir.path();
+            init_repo(&exec, b).await;
+            fs::write(b.join(old), "original\n").unwrap();
+            fs::write(b.join("a moved"), "neighbor\n").unwrap();
+            commit_all(&exec, b, "initial").await;
+            let base = out(&exec, b, &["rev-parse", "HEAD"]).await;
+            exec.run(Some(b), &["--literal-pathspecs", "mv", "--", old, new])
+                .await
+                .unwrap();
+            if edit {
+                fs::write(b.join(new), "edited\n").unwrap();
+            }
+            fs::write(b.join("a moved"), "staged\n").unwrap();
+            exec.run(Some(b), &["add", "a moved"]).await.unwrap();
+            fs::write(b.join("a moved"), "worktree\n").unwrap();
+            let mut service = service_with_repo(&exec, b, shelf.path()).await;
+            service
+                .set_options(&CommitOptionsState {
+                    extra_move_commit: true,
+                    ..default_options()
+                })
+                .unwrap();
+            let result = service
+                .commit(
+                    "chosen",
+                    false,
+                    None,
+                    &[change_key(b.to_str().unwrap(), new)],
+                )
+                .await
+                .unwrap();
+            assert!(result.ok, "{new}: {result:?}");
+            assert_eq!(out(&exec, b, &["show", "HEAD:a moved"]).await, "neighbor");
+            assert_eq!(out(&exec, b, &["show", ":a moved"]).await, "staged");
+            assert_eq!(fs::read(b.join("a moved")).unwrap(), b"worktree\n");
+            assert_eq!(
+                out(&exec, b, &["show", &format!("HEAD:{new}")]).await,
+                if edit { "edited" } else { "original" }
+            );
+            assert_eq!(
+                out(&exec, b, &["log", "--format=%s", &format!("{base}..HEAD")]).await,
+                if edit {
+                    "chosen\nMove 1 file"
+                } else {
+                    "chosen"
+                }
+            );
+            if edit {
+                assert_eq!(
+                    out(&exec, b, &["show", &format!("HEAD^:{new}")]).await,
+                    "original"
+                );
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn movement_commit_is_reported_when_edit_hook_rejects_the_second_stage() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_parent, exec, mut service, a, b) = amend_fixture().await;
+        let before_a = amend_snapshot(&exec, &a).await;
+        let root = b.to_str().unwrap();
+        fs::write(b.join("file"), "tip").unwrap();
+        exec.run(Some(&b), &["mv", "file", "moved"]).await.unwrap();
+        fs::write(b.join("moved"), "edited\n").unwrap();
+        let hook = b.join(".git/hooks/pre-commit");
+        fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        fs::write(&hook, "#!/bin/sh\necho 'pre-commit rejected' >&2\nexit 1\n").unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        service
+            .set_options(&CommitOptionsState {
+                extra_move_commit: true,
+                ..default_options()
+            })
+            .unwrap();
+        let tip = out(&exec, &b, &["rev-parse", "HEAD"]).await;
+        let index = out(&exec, &b, &["ls-files", "--stage"]).await;
+        let key = change_key(root, "moved");
+        let result = service
+            .commit("requested", false, None, std::slice::from_ref(&key))
+            .await
+            .unwrap();
+        let movement = out(&exec, &b, &["rev-parse", "HEAD"]).await;
+        assert_eq!(out(&exec, &b, &["rev-parse", "HEAD^"]).await, tip);
+        assert_eq!(out(&exec, &b, &["show", "HEAD:moved"]).await, "tip");
+        assert!(!result.ok && result.hook_failed, "{result:?}");
+        assert!(result.retry_token.is_none());
+        assert!(result.push_targets.is_empty());
+        assert_eq!(result.committed_roots, [root], "{result:?}");
+        let error = result.error.unwrap();
+        assert!(
+            error.contains(&movement)
+                && error.contains("remaining changes")
+                && error.contains("pre-commit rejected"),
+            "{error}"
+        );
+        assert_eq!(out(&exec, &b, &["ls-files", "--stage"]).await, index);
+        assert_eq!(fs::read(b.join("moved")).unwrap(), b"edited\n");
+        fs::write(&hook, "#!/bin/sh\nexit 0\n").unwrap();
+        let retry = service
+            .commit("requested", false, None, &[key])
+            .await
+            .unwrap();
+        assert!(retry.ok);
+        assert_eq!(out(&exec, &b, &["rev-parse", "HEAD^"]).await, movement);
+        assert_eq!(out(&exec, &b, &["show", "HEAD:moved"]).await, "edited");
         assert_eq!(amend_snapshot(&exec, &a).await, before_a);
     }
 

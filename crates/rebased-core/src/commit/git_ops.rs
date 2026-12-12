@@ -167,23 +167,24 @@ pub async fn commit_changes(
         repo.detect_operation(),
         OngoingOperation::Merge | OngoingOperation::CherryPick | OngoingOperation::Revert
     );
+    let has_rename = changes.iter().any(|c| c.status == ChangeStatus::Renamed);
+    if has_rename {
+        // A literal path can still match a directory, including a stale
+        // rename endpoint. Check the entire selection before staging anything.
+        require_file_targets(exec, repo, &paths, true).await?;
+    }
     add_files(exec, repo, &to_add, true).await?;
-    if opts.extra_move_commit && !merging && !opts.amend {
-        if commit_movements(exec, repo, changes).await? {
-            // The old paths are gone from HEAD now; only the new paths
-            // remain to commit.
-            paths = change_paths(
-                &changes
-                    .iter()
-                    .map(|c| Change {
-                        old_path: None,
-                        ..c.clone()
-                    })
-                    .collect::<Vec<_>>(),
-            );
-        }
+    let movement = if opts.extra_move_commit && has_rename && !merging && !opts.amend {
+        commit_movements(exec, repo, changes).await?
+    } else {
+        None
+    };
+    if movement.is_some() {
+        // The selected old names have already been removed by the move.
+        paths = changes.iter().map(|c| c.path.clone()).collect();
     }
     let mut args: Vec<String> = vec![
+        "--literal-pathspecs".into(),
         "-c".into(),
         // Request the full object ID without exceeding the SHA-1 limit on older Git.
         "core.abbrev=no".into(),
@@ -210,7 +211,13 @@ pub async fn commit_changes(
         if !paths.is_empty() {
             exec.run_with(
                 Some(repo.root()),
-                &["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"],
+                &[
+                    "--literal-pathspecs",
+                    "add",
+                    "-A",
+                    "--pathspec-from-file=-",
+                    "--pathspec-file-nul",
+                ],
                 ExecOptions {
                     input: Some(nul_list(&paths)),
                     ..ExecOptions::default()
@@ -218,7 +225,7 @@ pub async fn commit_changes(
             )
             .await?;
         }
-        exec.run(Some(repo.root()), &arg_refs(&args)).await?
+        exec.run(Some(repo.root()), &arg_refs(&args)).await
     } else if !paths.is_empty() {
         args.push("--only".into());
         args.push("--pathspec-from-file=-".into());
@@ -231,15 +238,22 @@ pub async fn commit_changes(
                 ..ExecOptions::default()
             },
         )
-        .await?
+        .await
     } else {
         // Amend of the message only (or an intentional empty commit).
         args.push("--only".into());
         if !opts.amend {
             args.push("--allow-empty".into());
         }
-        exec.run(Some(repo.root()), &arg_refs(&args)).await?
-    };
+        exec.run(Some(repo.root()), &arg_refs(&args)).await
+    }
+    .map_err(|source| match movement {
+        Some(oid) => CoreError::MovementCommitted {
+            oid,
+            source: Box::new(source),
+        },
+        None => source,
+    })?;
     Ok(commit_output_id(&output.stdout_utf8()))
 }
 
@@ -258,56 +272,70 @@ fn commit_output_id(output: &str) -> Option<String> {
 
 /// Commits only the file movements (old content at the new path), so that
 /// history follows renames even when the moved files were also changed.
-/// Uses a temporary `GIT_INDEX_FILE`; the real index keeps the rest of
-/// the changes. Returns whether a move commit was created.
-pub async fn commit_movements(
+/// Use a temporary index. Return the exact commit that landed so a
+/// subsequent rejection of the content edits is reported as a partial write.
+async fn commit_movements(
     exec: &GitExecutor,
     repo: &Repository,
     changes: &[Change],
-) -> Result<bool, CoreError> {
+) -> Result<Option<String>, CoreError> {
     let renames: Vec<&Change> = changes
         .iter()
-        .filter(|c| c.status == ChangeStatus::Renamed && c.old_path.is_some())
+        .filter(|c| c.status == ChangeStatus::Renamed)
         .collect();
-    if renames.is_empty() || !has_head(exec, repo).await? {
-        return Ok(false);
-    }
     let index = TempPath::file("rebased-move-index")?;
     let env = HashMap::from([("GIT_INDEX_FILE".to_string(), index.to_string())]);
+    let head = exec
+        .run(Some(repo.root()), &["rev-parse", "--verify", "HEAD"])
+        .await?
+        .stdout_utf8()
+        .trim()
+        .to_string();
     exec.run_with(
         Some(repo.root()),
-        &["read-tree", "HEAD"],
+        &["read-tree", &head],
         quiet_env(env.clone()),
     )
     .await?;
     let mut info = String::new();
+    let mut endpoints = HashSet::new();
+    let invalid = || CoreError::Invalid("File movement changed. Refresh and try again.".into());
     for c in &renames {
-        let old_path = c.old_path.as_deref().expect("checked above");
+        let old_path = c.old_path.as_deref().ok_or_else(invalid)?;
+        if !endpoints.insert(old_path) || !endpoints.insert(&c.path) {
+            return Err(invalid());
+        }
         let out = exec
             .run_with(
                 Some(repo.root()),
-                &["ls-tree", "HEAD", "--", old_path],
+                &[
+                    "--literal-pathspecs",
+                    "ls-tree",
+                    "-z",
+                    &head,
+                    "--",
+                    old_path,
+                ],
                 quiet_env(env.clone()),
             )
             .await?;
-        let Some((mode, blob)) = parse_ls_blob(out.stdout_utf8().trim()) else {
-            continue;
-        };
+        let row = std::str::from_utf8(&out.stdout)
+            .ok()
+            .and_then(|s| s.strip_suffix('\0'))
+            .ok_or_else(invalid)?;
+        let (mode, blob) = parse_ls_blob(row, old_path).ok_or_else(invalid)?;
         info.push_str(&format!(
-            "0 {}\t{}\n{} {}\t{}\n",
-            "0".repeat(40),
+            "0 {}\t{}\0{} {}\t{}\0",
+            "0".repeat(blob.len()),
             old_path,
             mode,
             blob,
             c.path
         ));
     }
-    if info.is_empty() {
-        return Ok(false);
-    }
     exec.run_with(
         Some(repo.root()),
-        &["update-index", "--index-info"],
+        &["update-index", "-z", "--index-info"],
         ExecOptions {
             quiet: true,
             env: env.clone(),
@@ -340,7 +368,7 @@ pub async fn commit_movements(
             )
             .await?;
         match diff.exit_code {
-            0 => return Ok(false),
+            0 => return Ok(None),
             1 => {}
             _ => {
                 return Err(CoreError::Other(format!(
@@ -366,7 +394,7 @@ pub async fn commit_movements(
     let commit = exec
         .run(
             Some(repo.root()),
-            &["commit-tree", &tree_arg, "-p", "HEAD", "-m", &message],
+            &["commit-tree", &tree_arg, "-p", &head, "-m", &message],
         )
         .await?
         .stdout_utf8()
@@ -374,10 +402,17 @@ pub async fn commit_movements(
         .to_string();
     exec.run(
         Some(repo.root()),
-        &["update-ref", "-m", "commit: move files", "HEAD", &commit],
+        &[
+            "update-ref",
+            "-m",
+            "commit: move files",
+            "HEAD",
+            &commit,
+            &head,
+        ],
     )
     .await?;
-    Ok(true)
+    Ok(Some(commit))
 }
 
 /// Amends an older commit of the current branch: `amend!` commit +
@@ -1003,18 +1038,18 @@ pub async fn accept_side(
 }
 
 /// Parses one `ls-tree` line: `<mode> blob <sha>\t<path>`.
-fn parse_ls_blob(line: &str) -> Option<(String, String)> {
-    let mut parts = line.splitn(3, ' ');
+fn parse_ls_blob(line: &str, expected: &str) -> Option<(String, String)> {
+    let (metadata, path) = line.split_once('\t')?;
+    let mut parts = metadata.splitn(3, ' ');
     let mode = parts.next()?;
-    if mode.is_empty() || !mode.bytes().all(|b| b.is_ascii_digit()) {
+    if path != expected
+        || !matches!(mode, "100644" | "100755" | "120000")
+        || parts.next()? != "blob"
+    {
         return None;
     }
-    if parts.next() != Some("blob") {
-        return None;
-    }
-    let rest = parts.next()?;
-    let sha = rest.split('\t').next()?;
-    if sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+    let sha = parts.next()?;
+    if !matches!(sha.len(), 40 | 64) || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     Some((mode.to_string(), sha.to_string()))
