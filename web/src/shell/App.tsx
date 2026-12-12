@@ -209,6 +209,7 @@ export function App() {
   const recentRequest = useRef(0);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [consoleLines, setConsoleLines] = useState<ConsoleLineEvent[]>([]);
+  const consoleClearEpoch = useRef(0);
   const [toasts, setToasts] = useState<ShellToast[]>([]);
   // `progress` notifications are not part of the typed event contract; the host never emits them.
   const progress: ProgressEvent[] = [];
@@ -816,6 +817,7 @@ export function App() {
       void (async () => {
         try {
           const request = ++recentRequest.current;
+          const clearEpoch = consoleClearEpoch.current;
           const state = await commands.appGetState();
           applyTheme(state.theme);
           setRepos(state.repos);
@@ -823,7 +825,8 @@ export function App() {
           if (request === recentRequest.current) setRecentRepos(state.recentRepos);
           setSettings(state.settings);
           settingsRef.current = state.settings;
-          setConsoleLines(await commands.appGetConsoleHistory());
+          const history = await commands.appGetConsoleHistory();
+          if (clearEpoch === consoleClearEpoch.current) setConsoleLines(history);
         } catch (e) {
           reportError(e);
         }
@@ -964,6 +967,7 @@ export function App() {
   closeRepoRef.current = closeRepo;
 
   const clearConsole = () => {
+    consoleClearEpoch.current++;
     fire(commands.appClearConsole());
     setConsoleLines([]);
   };

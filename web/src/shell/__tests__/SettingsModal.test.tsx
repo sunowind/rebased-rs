@@ -3,7 +3,7 @@ import { deferred } from '../../test/rpcMock';
 // settings (or the defaults), the partial `AppSettings` payload of Save, the custom editor / terminal
 // command rows, the console line limit validation, and the failure / Cancel paths.
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/preact';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AppSettings } from '../../types/bindings';
 import { SettingsModal } from '../SettingsModal';
@@ -92,6 +92,37 @@ describe('SettingsModal', () => {
     fireEvent.input(document.querySelector<HTMLInputElement>('#settings-editor-command')!, { target: { value: 'code --goto {path}:{line}' } });
     fireEvent.change(screen.getByLabelText('External editor'), { target: { value: 'vscode' } });
     expect(document.querySelector('#settings-editor-command')).toBeNull();
+  });
+
+  it.each([
+    ['A35', 'External editor', 'externalEditor', 'cursor', 'Cursor', 'editor'],
+    ['A38', 'External terminal', 'externalTerminal', 'auto', 'Auto (Herdr / Ghostty / iTerm2 / Terminal)', 'terminal'],
+    ['A39', 'External terminal', 'externalTerminal', 'herdr', 'Herdr', 'terminal'],
+    ['A41', 'External terminal', 'externalTerminal', 'iterm2', 'iTerm2', 'terminal'],
+    ['A42', 'External terminal', 'externalTerminal', 'terminal', 'Terminal', 'terminal'],
+  ] as const)('%s sends and reopens the selected %s value', async (_case, field, key, value, label, customKind) => {
+    const saved = vi.fn(async (_partial: Partial<AppSettings>) => true);
+    const original = appSettings({
+      externalEditor: 'custom', customEditorCommand: 'fixture editor',
+      externalTerminal: 'custom', customTerminalCommand: 'fixture terminal',
+    });
+    const { close } = renderModal(original, saved);
+    const select = () => screen.getByLabelText(field) as HTMLSelectElement;
+    const command = () => document.querySelector('#settings-' + customKind + '-command');
+    expect(select().value).toBe('custom');
+    expect(command()).not.toBeNull();
+    expect((within(select()).getByRole('option', { name: label }) as HTMLOptionElement).value).toBe(value);
+    fireEvent.change(select(), { target: { value } });
+    expect(command()).toBeNull();
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(close).toHaveBeenCalledOnce());
+    expect(saved).toHaveBeenCalledExactlyOnceWith({ ...original, [key]: value });
+    cleanup();
+    renderModal({ ...original, ...saved.mock.calls[0][0] });
+    expect(select().value).toBe(value);
+    expect(command()).toBeNull();
+    fireEvent.change(select(), { target: { value: 'custom' } });
+    expect((command() as HTMLInputElement)?.value).toBe('fixture ' + customKind);
   });
 
   it('refuses a non-positive console line limit', async () => {
