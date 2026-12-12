@@ -10,6 +10,7 @@ import { deferred, rpcTransport } from '../../test/rpcMock';
 import { installDomShims } from '../../test/dom';
 import { closePopup } from '../../lib/menu';
 import { FilterBar } from '../filterBar';
+import { BranchesPanel } from '../branches';
 import { LogTable } from '../table';
 import { createLogStore, LogStoreContext, type LogStore, type LogStoreCallbacks } from '../store';
 
@@ -699,6 +700,163 @@ describe('View Options: log table', () => {
     expect(highlighted('current-branch')).toEqual(headOnly ? [] : ['merge', 'namesake', 'alias']);
     await toggle('Current Branch', { highlightCurrentBranch: false });
     expect(highlighted('current-branch')).toEqual([]);
+  });
+});
+
+describe('Log branches pane: two roots sharing branch and tag names', () => {
+  const roots = ['/repo', '/other'];
+  const branch = 'refs/heads/feature/x';
+  const tag = 'refs/tags/feature/x';
+  const show = async (sharedHead = false) => {
+    const onError = vi.fn();
+    const refs = roots.flatMap((root, i) => [
+      { ...init().refs[0], root, hash: hash(4 * i) },
+      { ...init().refs[1], root, hash: hash(4 * i + 1) },
+      { ...init().refs[2], root, hash: hash(4 * i + 2) },
+      { type: 'tag' as const, root, fullName: tag, name: 'feature/x', hash: hash(4 * i + 3) },
+    ]);
+    const rows = refs.map((ref, i) => ({
+      h: ref.hash, s: 'subject ' + i, p: [], r: roots.indexOf(ref.root), refs: [],
+      an: 'Jane', ae: 'jane@example.com', cn: 'Jane', at: 1700000000, ct: 1700000000,
+      b: true, g: { lane: 0, color: 0, edges: [], width: 1 },
+    }));
+    // The selected branch can point to a SHA currently visible only in the other clone.
+    if (sharedHead) refs[5].hash = refs[1].hash;
+    const s = create({ multi: true, refs, filters: filters({ users: ['Jane'] }),
+      repos: roots.map((root, i) => ({ ...init().repos[0], root, name: i ? 'beta' : 'alpha', color: i })) }, { onError });
+    reply('rows', { start: 0, total: rows.length, done: true, gen: 1, rows } satisfies RowsResult);
+    reply('setFilters', ({ filters }: Record<string, unknown>) => {
+      const f = filters as LogFilters;
+      const scoped = rows.filter((r, i) => f.roots?.includes(roots[r.r]) && f.branches.includes(refs[i].fullName));
+      reply('rows', { start: 0, total: scoped.length, done: true, gen: 2, rows: scoped } satisfies RowsResult);
+      return { total: scoped.length, done: true, gen: 2, title: 'Scoped' };
+    });
+    reply('details', { details: [], changes: [] });
+    reply('setSettings', undefined);
+    await s.start();
+    render(
+      <LogStoreContext.Provider value={s}>
+        <BranchesPanel onHide={vi.fn()} />
+        <FilterBar onGoTo={vi.fn()} />
+        <LogTable />
+      </LogStoreContext.Provider>,
+    );
+    fireEvent.click(chip('Expand All'));
+    return onError;
+  };
+  const tree = () => within(screen.getByRole('tree'));
+  const labels = () => Array.from(screen.getByRole('tree').querySelectorAll('.label'), el => el.textContent);
+  const setting = (name: string) => {
+    fireEvent.click(chip('Branches Pane Settings'));
+    fireEvent.click(screen.getByRole('menuitem', { name }));
+  };
+  const local = (i: number) => tree().getAllByText('feature/x')[i];
+  const menu = (el: Element, name: string) => {
+    fireEvent.contextMenu(el);
+    fireEvent.click(screen.getByRole('menuitem', { name }));
+  };
+  const expectFilter = (branches: string[]) => {
+    expect(callsOf('setFilters')).toHaveLength(1);
+    expect(applied()).toEqual(filters({ users: ['Jane'], roots: ['/other'], branches }));
+    expect(callsOf('action')).toHaveLength(0);
+  };
+
+  it('searches nested refs across repository groups and restores the tree on Escape', async () => {
+    await show();
+    const original = labels();
+    const search = screen.getByPlaceholderText('Search');
+    fireEvent.input(search, { target: { value: 'FeATure/X' } });
+    expect(labels()).toEqual(['Local', 'alpha', 'feature/x', 'beta', 'feature/x', 'Tags', 'alpha', 'feature/x', 'beta', 'feature/x']);
+    fireEvent.keyDown(search, { key: 'Escape' });
+    expect(labels()).toEqual(original);
+    expect(callsOf('setFilters')).toHaveLength(0);
+    expect(callsOf('action')).toHaveLength(0);
+  });
+
+  it('switches between merged directories and separate repository rows, with independent tags', async () => {
+    await show();
+    setting('Group by Directory');
+    fireEvent.click(chip('Expand All'));
+    expect(labels()).toEqual(['HEAD (Current Branch)', 'Local', 'feature', 'x', 'main', 'Remote', 'origin', 'main', 'Tags', 'feature/x']);
+    expect(tree().getByText('x').closest('[role=treeitem]')?.textContent).toContain('(alpha, beta)');
+    setting('Group by Repository');
+    fireEvent.click(chip('Expand All'));
+    const grouped = labels();
+    expect(grouped).toEqual(['HEAD (Current Branch)', 'Local', 'alpha', 'main', 'feature/x', 'beta', 'main', 'feature/x',
+      'Remote', 'alpha', 'origin', 'main', 'beta', 'origin', 'main', 'Tags', 'alpha', 'feature/x', 'beta', 'feature/x']);
+    setting('Show Tags');
+    expect(labels()).toEqual(grouped.slice(0, -5));
+    setting('Show Tags');
+    expect(labels()).toEqual(grouped);
+    expect(callsOf('action')).toHaveLength(0);
+  });
+
+  it.each(['click', 'context', 'multi'])('filters only the chosen root and exact refs via %s', async source => {
+    await show();
+    if (source === 'click') {
+      setting('Update Branch Filter');
+      fireEvent.mouseDown(local(1));
+    } else {
+      fireEvent.mouseDown(local(1));
+      if (source === 'multi') fireEvent.mouseDown(tree().getAllByText('feature/x')[3], { metaKey: true });
+      menu(local(1), 'Update Branch Filter');
+    }
+    expectFilter(source === 'multi' ? [branch, tag] : [branch]);
+  });
+
+  it('shows the exact branch rather than the same-named tag when reopening the picker', async () => {
+    await show();
+    menu(local(1), 'Update Branch Filter');
+    await waitFor(() => expect(screen.getByText('subject 5').closest('[role=row]')?.getAttribute('aria-selected')).toBe('true'));
+    expect(screen.queryByText('subject 1')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /^Branch:/ }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Select…' }));
+    const picker = within(screen.getByRole('listbox', { name: 'Filter by Branch' }));
+    const selected = picker.getByRole('option', { name: /feature\/x.*local/ });
+    const other = picker.getByRole('option', { name: /feature\/x.*tag/ });
+    expect(selected.getAttribute('aria-selected')).toBe('true');
+    expect(other.getAttribute('aria-selected')).toBe('false');
+    fireEvent.click(selected);
+    fireEvent.click(other);
+    fireEvent.click(chip('OK'));
+    expect(applied()).toEqual(filters({ users: ['Jane'], roots: ['/other'], branches: [tag] }));
+  });
+
+  it('does not navigate to a matching SHA visible only in a sibling root', async () => {
+    const error = await show(true);
+    menu(local(1), 'Navigate Log to Branch Head');
+    expect(error).toHaveBeenCalledExactlyOnceWith(new Error('Branch head is not visible in this repository.'));
+    expect(store!.selectedRows().map(r => r.h)).toEqual([hash(0)]);
+  });
+
+  it('does not broaden a cross-root pair into four branches', async () => {
+    const error = await show();
+    fireEvent.mouseDown(local(0));
+    fireEvent.mouseDown(tree().getAllByText('main')[1], { metaKey: true });
+    menu(local(0), 'Update Branch Filter');
+    expect(callsOf('setFilters')).toHaveLength(0);
+    expect(error).toHaveBeenCalledOnce();
+  });
+
+  it.each(['click', 'context', 'toolbar'])('navigates to the second repository’s precise branch head via %s', async source => {
+    await show();
+    if (source === 'click') setting('Navigate Log to Branch Head');
+    fireEvent.mouseDown(local(1));
+    if (source === 'context') menu(local(1), 'Navigate Log to Branch Head');
+    if (source === 'toolbar') fireEvent.click(chip('Navigate Log to Selected Branch Head'));
+    expect(store!.selectedRows().map(r => [r.r, r.h])).toEqual([[1, hash(5)]]);
+    expect(screen.getByText('subject 5').closest('[role=row]')?.getAttribute('aria-selected')).toBe('true');
+    expect(callsOf('setFilters')).toHaveLength(0);
+    expect(callsOf('action')).toHaveLength(0);
+  });
+
+  it('does not navigate an ambiguous merged ref to the first repository', async () => {
+    const error = await show();
+    setting('Group by Directory');
+    fireEvent.click(chip('Expand All'));
+    menu(tree().getByText('x'), 'Navigate Log to Branch Head');
+    expect(store!.selectedRows().map(r => r.h)).toEqual([hash(0)]);
+    expect(error).toHaveBeenCalledOnce();
   });
 });
 

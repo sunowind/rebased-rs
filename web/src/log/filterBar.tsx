@@ -65,7 +65,8 @@ function BranchPicker({ store, close }: { store: LogStore; close: () => void }) 
   const [sel, setSel] = useState<string[]>(store.filters.branches);
   const [query, setQuery] = useState('');
   const q = query.trim().toLowerCase();
-  const matches = q ? store.refs.filter(r => r.name.toLowerCase().includes(q)) : store.refs;
+  const refs = [...new Map(store.refs.map(r => [r.fullName, r])).values()];
+  const matches = q ? refs.filter(r => r.name.toLowerCase().includes(q)) : refs;
   const shown = matches.slice(0, MENU_LIMIT);
   const apply = () => {
     remember(store, 'branch', sel);
@@ -90,15 +91,16 @@ function BranchPicker({ store, close }: { store: LogStore; close: () => void }) 
       />
       <div class="filter-popup-list" role="listbox" aria-multiselectable="true" aria-label={t('Filter by Branch')}>
         {shown.map(r => {
-          const on = sel.includes(r.name);
+          const on = sel.includes(r.name) || sel.includes(r.fullName);
+          const value = refs.some(other => other.name === r.name && other.fullName !== r.fullName) ? r.fullName : r.name;
           return (
             <button
-              key={`${r.type}:${r.name}`}
+              key={r.fullName}
               type="button"
               class={`filter-popup-row ${on ? 'selected' : ''}`}
               role="option"
               aria-selected={on}
-              onClick={() => setSel(prev => (on ? prev.filter(x => x !== r.name) : [...prev, r.name]))}
+              onClick={() => setSel(prev => (on ? prev.filter(x => x !== r.name && x !== r.fullName) : [...prev, value]))}
             >
               <span class="filter-popup-check">{on && <Icon name="general/greenCheckmark" size={12} />}</span>
               <span class="filter-popup-name">{r.name}</span>

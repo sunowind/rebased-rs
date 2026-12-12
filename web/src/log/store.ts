@@ -461,7 +461,7 @@ export class LogStore {
     return hashes;
   }
 
-  private selectionGuard() {
+  selectionGuard() {
     const { generation, selection, viewEpoch } = this;
     return () => generation !== this.generation || selection !== this.selection || viewEpoch !== this.viewEpoch;
   }

@@ -2294,6 +2294,10 @@ mod tests {
         let manager = Arc::new(RepositoryManager::new(exec.clone(), None));
         let a = temp_repo_tagged("multi-a", "[a]");
         let b = temp_repo_tagged("multi-b", "[b]");
+        for repo in [&a, &b] {
+            git(repo, &["branch", "feature/x", "HEAD~2"]);
+            git(repo, &["tag", "feature/x", "HEAD~1"]);
+        }
         manager.open(&a).await.unwrap();
         manager.open(&b).await.unwrap();
         let service = LogService::new(
@@ -2352,7 +2356,41 @@ mod tests {
         fs::write(a.join("a.txt"), "working\n").unwrap();
         let index_before = git(&a, &["ls-files", "--stage"]);
         let mut filters = initial_filters();
+        // The branches pane can select a branch and a tag with identical short
+        // names in just one root. The other clone, tag and current branch differ.
         filters.roots = Some(vec![b_canonical]);
+        let before = [&a, &b].map(|repo| git(repo, &["show-ref", "--head"]));
+        for names in [
+            vec!["refs/heads/feature/x"],
+            vec!["refs/tags/feature/x"],
+            vec!["refs/heads/feature/x", "refs/tags/feature/x"],
+        ] {
+            filters.branches = names.iter().map(|s| (*s).to_string()).collect();
+            service
+                .dispatch(&init.tab_id, "setFilters", json!({ "filters": filters }))
+                .await
+                .unwrap();
+            let actual = service
+                .dispatch(&init.tab_id, "rows", json!({ "start": 0, "count": 100 }))
+                .await
+                .unwrap();
+            let rows = actual["rows"].as_array().unwrap();
+            let mut args = vec!["rev-list", "--date-order"];
+            args.extend(names);
+            let expected = git(&b, &args);
+            assert!(rows.iter().all(|r| r["r"] == 1));
+            assert_eq!(
+                rows.iter()
+                    .map(|r| r["h"].as_str().unwrap())
+                    .collect::<Vec<_>>(),
+                expected.lines().collect::<Vec<_>>()
+            );
+        }
+        assert_eq!(
+            before,
+            [&a, &b].map(|repo| git(repo, &["show-ref", "--head"]))
+        );
+        filters.branches.clear();
         filters.text = "[a]".into();
         let empty = service
             .dispatch(&init.tab_id, "setFilters", json!({ "filters": filters }))

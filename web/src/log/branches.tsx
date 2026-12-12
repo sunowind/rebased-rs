@@ -203,25 +203,57 @@ export function BranchesPanel({ onHide }: { onHide: () => void }) {
     return out;
   };
 
-  const filterBy = (n: Node) => {
-    if (n.key === 'head') return void s.setFilters({ ...s.filters, branches: ['HEAD'] });
-    const r = n.data?.ref;
-    if (r) void s.setFilters({ ...s.filters, branches: [r.name] });
-    else if (n.data?.group && n.children) {
-      const names: string[] = [];
-      const walk = (ns: Node[]) => ns.forEach(c => (c.data?.ref ? names.push(c.data.ref.name) : c.children && walk(c.children)));
-      walk(n.children);
-      if (names.length) void s.setFilters({ ...s.filters, branches: names });
+  const filterBy = (...targets: Node[]) => {
+    const refs: Ref[] = [];
+    const collect = (node: Node) => {
+      const ref = node.data?.ref;
+      if (ref) refs.push(...(ref.all ?? [ref]));
+      else node.children?.forEach(collect);
+    };
+    targets.forEach(collect);
+    const branches = [...new Set(refs.map(r => r.fullName))];
+    if (targets.some(n => n.key === 'head')) branches.push('HEAD');
+    if (!branches.length) return;
+    if (!s.init.multi || !refs.length) return void s.setFilters({ ...s.filters, branches });
+
+    // The filter DTO is roots × branches. Never add a same-named ref from an
+    // unselected repository when that product cannot express the chosen rows.
+    const roots = new Set<string>();
+    const chosen = new Set<string>();
+    for (const r of refs) {
+      if (!r.root || !s.repos.some(repo => repo.root === r.root)) return s.cb.onError?.(new Error(t('Select branches from one repository')));
+      roots.add(r.root);
+      chosen.add(r.root + '\0' + r.fullName);
     }
+    if (chosen.size !== roots.size * branches.length && roots.size > 1) {
+      return s.cb.onError?.(new Error(t('Select branches from one repository')));
+    }
+    void s.setFilters({ ...s.filters, branches, roots: [...roots] });
   };
 
-  const navigate = (n: Node) => {
-    const hash = n.key === 'head' ? s.head.hash : n.data?.ref?.hash;
+  const navigate = async (n: Node) => {
+    const ref = n.data?.ref;
+    if (ref?.all && ref.all.length > 1) return s.cb.onError?.(new Error(t('Group by repository to navigate to a single branch head.')));
+    const head = n.key === 'head';
+    const hash = head ? s.head.hash : ref?.hash;
     if (!hash) return;
-    const i = s.indexOfHash(hash);
-    const label = n.key === 'head' ? 'HEAD' : n.data?.ref?.name;
-    if (i >= 0) void s.selectIndex(i);
-    else void s.findCommit(hash, label).then(r => r && s.selectIndex(r.index, { hash: r.hash }));
+    const root = head || !s.init.multi ? s.root : ref?.root;
+    const stale = s.selectionGuard();
+    let index = s.indexOfHash(hash);
+    if (index < 0) {
+      const hit = await s.findCommit(hash, head ? 'HEAD' : ref?.name).catch(() => undefined);
+      if (stale()) return;
+      if (hit?.hash === hash) {
+        index = hit.index;
+        await s.ensureRows(index, index + 1);
+        if (stale()) return;
+      }
+    }
+    const row = s.rows.get(index);
+    if (!row || row.h !== hash || !root || (s.init.multi && s.repoOf(row)?.root !== root)) {
+      return s.cb.onError?.(new Error(t('Branch head is not visible in this repository.')));
+    }
+    await s.selectIndex(index, { hash });
   };
 
   const byRepository = s.init.multi && settings.branchesGroupByRepository;
@@ -300,7 +332,7 @@ export function BranchesPanel({ onHide }: { onHide: () => void }) {
           selection={selection}
           onSelectionChange={(sel2, lead) => {
             setSelection(sel2);
-            if (lead && sel2.size === 1) {
+            if (lead && sel2.size === 1 && sel2.has(lead.key)) {
               if (settings.branchesSingleClickFilter) filterBy(lead);
               else if (settings.branchesSingleClickNavigate) navigate(lead);
             }
@@ -329,7 +361,7 @@ export function BranchesPanel({ onHide }: { onHide: () => void }) {
               const pairRoot = refs[0]?.root ?? s.root;
               showMenu(
                 [
-                  { label: t('Update Branch Filter'), action: () => void s.setFilters({ ...s.filters, branches: refs.map(x => x.name) }) },
+                  { label: t('Update Branch Filter'), action: () => filterBy(...selected) },
                   { separator: true },
                   { label: t('Compare Branches'), disabled: !pair, action: () => pair && s.sendCommand('ideagittool.compareRefs', { root: pairRoot, ...pair }) },
                   { label: t('Show Files Diff'), disabled: !pair, action: () => pair && s.sendCommand('ideagittool.compareRefs.files', { root: pairRoot, ...pair }) },
