@@ -184,7 +184,8 @@ pub async fn commit_changes(
     }
     let mut args: Vec<String> = vec![
         "-c".into(),
-        "core.abbrev=64".into(),
+        // Request the full object ID without exceeding the SHA-1 limit on older Git.
+        "core.abbrev=no".into(),
         "commit".into(),
         "-m".into(),
         message.into(),

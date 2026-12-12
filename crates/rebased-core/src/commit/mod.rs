@@ -149,7 +149,6 @@ impl Drop for TempPath {
 
 #[cfg(test)]
 pub(crate) mod testutil {
-    use std::ffi::OsString;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -161,10 +160,6 @@ pub(crate) mod testutil {
     use crate::exec::GitExecutor;
     use crate::repo::Repository;
 
-    /// PATH with the system git (all features the port relies on — incl.
-    /// `amend!` autosquash — need git ≥ 2.44; Apple git 2.54 qualifies).
-    pub const TEST_PATH: &str = "/usr/bin:/bin";
-
     pub fn test_executor() -> GitExecutor {
         GitExecutor::new(
             AppSettings {
@@ -174,7 +169,8 @@ pub(crate) mod testutil {
                 ..AppSettings::default()
             },
             ShellEnv {
-                path: OsString::from(TEST_PATH),
+                // Use the same Git as the fixture commands, including Homebrew Git on CI.
+                path: std::env::var_os("PATH").expect("Git tests require PATH"),
                 ssh_auth_sock: None,
                 gnupg_home: None,
             },

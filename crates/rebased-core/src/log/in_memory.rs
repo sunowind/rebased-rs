@@ -765,32 +765,11 @@ pub async fn add_commits_to_remote_branch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ffi::OsString;
+    use crate::commit::testutil::test_executor as test_exec;
     use std::fs;
     use std::path::PathBuf;
 
-    use rebased_types::{AppSettings, ChangeStatus, ThemeMode};
-
-    /// 1:1 port of test/logInMemory.test.ts (real repository fixtures).
-    ///
-    /// The code under test commits with its own environment, so the identity
-    /// must be in the repository config (exactly like the reference fixture).
-
-    fn test_exec() -> GitExecutor {
-        GitExecutor::new(
-            AppSettings {
-                git_path: None,
-                theme_mode: ThemeMode::Auto,
-                console_line_limit: crate::exec::DEFAULT_CONSOLE_LINE_LIMIT,
-                ..AppSettings::default()
-            },
-            crate::env::ShellEnv {
-                path: OsString::from("/usr/bin:/bin:/usr/local/bin"),
-                ssh_auth_sock: None,
-                gnupg_home: None,
-            },
-        )
-    }
+    use rebased_types::ChangeStatus;
 
     /// Unique temp dir (pid + nanos + process-local sequence — no extra
     /// deps; the sequence keeps parallel tests from colliding on the same
