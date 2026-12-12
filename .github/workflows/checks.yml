@@ -43,9 +43,7 @@ jobs:
             web/pnpm-lock.yaml
       - run: |
           test "$(uname -m)" = arm64
-          rustup default stable
-          rustup target add wasm32-unknown-unknown aarch64-apple-darwin
-          rustup component add rustfmt clippy
+          rustup toolchain install --no-self-update
       - run: cargo fmt --all -- --check
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: brew install wasm-pack
