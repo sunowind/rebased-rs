@@ -14,10 +14,11 @@ import { formatDate } from './format';
 
 export interface ShelfTabProps {
   state: CommitViewState;
+  activeRoot?: string;
 }
 
 /** The Shelf tab: shelved changelists, their files, and "Recently Deleted". */
-export function ShelfTab({ state }: ShelfTabProps) {
+export function ShelfTab({ state, activeRoot }: ShelfTabProps) {
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(persisted<string[]>('shelfExpanded', ['recycled'], 'commit')));
   const [selection, setSelection] = useState<Set<string>>(new Set());
   const { settings } = state;
@@ -122,12 +123,12 @@ export function ShelfTab({ state }: ShelfTabProps) {
       { label: t('Compare with Local'), disabled: !f, action: () => f && fire(commands.commitShelfCompareWithLocal(f)) },
       { label: t('Create Patch…'), icon: 'vcs/patch', disabled: !one, action: () => fire(commands.commitShelfCreatePatch({ id: one!, paths })) },
       { label: t('Copy as Patch to Clipboard'), disabled: !one, action: () => fire(commands.commitShelfCopyPatch({ id: one!, paths })) },
-      { label: t('Import Patches…'), action: () => fire(commands.commitImportPatches()) },
+      { label: t('Import Patches…'), action: () => fire(commands.commitImportPatches({ root: activeRoot })) },
       { separator: true },
       { label: t('Rename…'), shortcut: 'F2', disabled: !one || !!paths, action: () => fire(commands.commitRenameShelf({ id: one! })) },
       { label: t('Delete'), shortcut: 'Delete', disabled: !ids.length, action: () => del(sel) },
       { separator: true },
-      { label: t('Clean Already Unshelved…'), disabled: !state.shelves.some(s => s.deleted), action: () => fire(commands.commitCleanShelves()) },
+      { label: t('Clean Already Unshelved…'), disabled: !state.shelves.some(s => s.deleted), action: () => fire(commands.commitCleanShelves({ root: activeRoot })) },
     ];
     showMenu(entries, anchorAt(e));
   };

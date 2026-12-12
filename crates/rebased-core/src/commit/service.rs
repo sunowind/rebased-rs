@@ -1175,8 +1175,8 @@ impl CommitService {
     }
 
     /// `cleanShelves` — empties Recently Deleted.
-    pub fn clean_shelves(&mut self) -> Result<(), CoreError> {
-        self.shelf.clean_deleted()
+    pub fn clean_shelves(&mut self, root: &str) -> Result<(), CoreError> {
+        self.shelf.clean_deleted(root)
     }
 
     /// `renameShelf`.

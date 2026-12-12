@@ -49,7 +49,19 @@ export interface CommitPanelApi {
  * commit message history, the message editor and the Commit / Commit and Push… buttons with options.
  */
 export function CommitPanel({ state, activeRoot, included, commitTrigger, focusToken, draft, onSelectCommit, onCommitApi }: CommitPanelProps) {
-  const [message, setMessage] = useState<string>(() => persisted<string | undefined>('message', undefined, 'commit') ?? draft ?? '');
+  const messageKey = activeRoot ? `message:${activeRoot}` : 'message';
+  const [message, setMessage] = useState<string>(() => {
+    const saved = persisted<string | undefined>(messageKey, undefined, 'commit');
+    if (saved !== undefined) return saved;
+    // Only one repository can inherit the old workspace-wide draft.
+    if (activeRoot && persisted('draftMigrated', false, 'commit')) return '';
+    return persisted<string | undefined>('message', undefined, 'commit') ?? draft ?? '';
+  });
+  useEffect(() => {
+    if (!activeRoot) return;
+    persist(messageKey, message, 'commit');
+    persist('draftMigrated', true, 'commit');
+  }, [messageKey]);
   const messageRef = useRef(message);
   const [amend, setAmend] = useState(false);
   const [amendTarget, setAmendTarget] = useState<AmendCandidate | undefined>();
@@ -77,7 +89,7 @@ export function CommitPanel({ state, activeRoot, included, commitTrigger, focusT
     setMessage(m);
     setError(undefined);
     setHookFailed(false);
-    persist('message', m, 'commit');
+    persist(messageKey, m, 'commit');
     clearTimeout(saveTimer.current);
     saveTimer.current = window.setTimeout(() => fire(commands.commitSaveDraft({ message: m })), 500);
   };
@@ -104,7 +116,10 @@ export function CommitPanel({ state, activeRoot, included, commitTrigger, focusT
   useEffect(() => {
     if (focusToken) textRef.current?.focus();
   }, [focusToken]);
-  useEffect(() => () => clearTimeout(saveTimer.current), []);
+  useEffect(() => () => {
+    ++amendRequestGen.current;
+    clearTimeout(saveTimer.current);
+  }, []);
 
   const toggleAmend = async (value: boolean, target?: AmendCandidate) => {
     const gen = ++amendRequestGen.current;
@@ -181,7 +196,7 @@ export function CommitPanel({ state, activeRoot, included, commitTrigger, focusT
 
   const chooseAmendTarget = async (anchor: Element) => {
     const list = await commands.commitAmendCandidates().catch(() => [] as AmendCandidate[]);
-    const entries: MenuEntry[] = list.map((c, i) => ({
+    const entries: MenuEntry[] = list.filter(c => !activeRoot || c.root === activeRoot).map((c, i) => ({
       label: c.subject,
       hint: `${c.root} · ${c.hash.slice(0, 8)} ${c.author}`,
       checked: amend && (amendTarget ? amendTarget.hash === c.hash && amendTarget.root === c.root : i === 0),

@@ -98,7 +98,7 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
         hint: (
           <>
             {countText(state.conflicts.length)}
-            <button type="button" class="conflict-link" onClick={e => (e.stopPropagation(), fire(commands.commitResolveConflicts({})))}>
+            <button type="button" class="conflict-link" onClick={e => (e.stopPropagation(), fire(commands.commitResolveConflicts({ root: activeRoot })))}>
               {t('Resolve')}
             </button>
           </>
@@ -143,7 +143,7 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
       });
     }
     return out;
-  }, [state, settings.groupByDirectory, settings.groupByRepository]);
+  }, [state, activeRoot, settings.groupByDirectory, settings.groupByRepository]);
 
   // Changelists and conflict nodes start expanded; directory nodes too.
   useEffect(() => {
@@ -319,7 +319,7 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
       { label: t('Rollback…'), icon: 'vcs/revert', shortcut: 'Ctrl+Alt+Z', disabled: !tracked.length, action: () => fire(commands.commitRollback({ keys: keysOf(tracked) })) },
       rollbackFile,
       { separator: true },
-      { label: t('Resolve Conflicts…'), disabled: !state.conflicts.length, action: () => fire(commands.commitResolveConflicts({})) },
+      { label: t('Resolve Conflicts…'), disabled: !state.conflicts.length, action: () => fire(commands.commitResolveConflicts({ root: activeRoot })) },
       revertResolved,
     );
     entries.push({ label: 'Git', children: gitEntries });
@@ -457,7 +457,7 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
         <div class="banner warning">
           <span>{t('Cannot proceed due to merge conflicts')}</span>
           <span class="spacer" />
-          <button type="button" class="link" onClick={() => fire(commands.commitResolveConflicts({}))}>
+          <button type="button" class="link" onClick={() => fire(commands.commitResolveConflicts({ root: activeRoot }))}>
             {t('Resolve…')}
           </button>
         </div>
