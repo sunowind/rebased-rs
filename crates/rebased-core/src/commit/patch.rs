@@ -107,11 +107,17 @@ async fn has_head(exec: &GitExecutor, repo: &Repository) -> Result<bool, CoreErr
     Ok(out.exit_code == 0)
 }
 
-// Git's --binary still emits ordinary text hunks for legacy-encoded files
-// that Git classifies as text. Never replace bytes inside those hunks.
+// Git binary patch data is ASCII-armored. Literal NULs in a forced-text
+// diff and non-UTF-8 hunk bytes are not valid for our import/export format.
+fn decode_patch_text(bytes: Vec<u8>) -> Option<String> {
+    String::from_utf8(bytes)
+        .ok()
+        .filter(|text| !text.contains('\0'))
+}
+
 fn decode_generated_patch(bytes: Vec<u8>) -> Result<String, CoreError> {
-    String::from_utf8(bytes).map_err(|_| CoreError::Invalid(
-        "Git produced patch text that is not valid UTF-8. Convert the affected text files to UTF-8 or export these changes with Git directly to preserve their original bytes.".into()
+    decode_patch_text(bytes).ok_or_else(|| CoreError::Invalid(
+        "Git produced a patch that is not UTF-8 text without NUL bytes. Convert the affected text to UTF-8 or export these changes with Git directly to preserve their original bytes.".into()
     ))
 }
 
@@ -534,12 +540,11 @@ async fn stage_patch_paths(
 /// is safe to strip; guessing a legacy encoding can corrupt hunk text.
 /// Git binary patch data is ASCII-armored, so NULs are not valid here.
 pub(crate) fn read_patch_utf8(path: &Path) -> Result<String, CoreError> {
-    let bytes = std::fs::read(path)?;
-    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
-    if let Ok(text) = std::str::from_utf8(bytes) {
-        if !text.contains('\0') {
-            return Ok(text.to_owned());
+    if let Some(mut text) = decode_patch_text(std::fs::read(path)?) {
+        if text.starts_with('\u{feff}') {
+            text.drain(..'\u{feff}'.len_utf8());
         }
+        return Ok(text);
     }
     Err(CoreError::Invalid(format!(
         "Unsupported patch encoding for {}. Save the Git patch as UTF-8 and try again.",
@@ -1030,6 +1035,31 @@ diff --git a/old.txt b/new.txt\nsimilarity index 90%\nrename from old.txt\nrenam
             .await
             .expect_err("non-UTF-8 commit patch must not be rewritten");
         assert!(err.to_string().contains("UTF-8"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn patch_export_rejects_nul_when_attributes_force_a_text_diff() {
+        let temp = TempDir::new("patch-forced-text-nul");
+        let exec = test_executor();
+        let dir = temp.path();
+        init_repo(&exec, dir).await;
+        fs::write(dir.join(".gitattributes"), "data.bin diff\n").unwrap();
+        fs::write(dir.join("data.bin"), b"old\0value\n").unwrap();
+        commit_all(&exec, dir, "initial").await;
+        fs::write(dir.join("data.bin"), b"new\0value\n").unwrap();
+        let repo = open_repo(&exec, dir);
+        repo.refresh().await.unwrap();
+        let changes = repo.status().changes;
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].path, "data.bin");
+        let index = out(&exec, dir, &["ls-files", "--stage"]).await;
+
+        let err = create_patch_from_changes(&exec, &repo, &changes, &CreatePatchOptions::default())
+            .await
+            .expect_err("a forced-text NUL diff is not a portable patch");
+        assert!(err.to_string().contains("NUL"), "{err}");
+        assert_eq!(fs::read(dir.join("data.bin")).unwrap(), b"new\0value\n");
+        assert_eq!(out(&exec, dir, &["ls-files", "--stage"]).await, index);
     }
 
     #[tokio::test]
