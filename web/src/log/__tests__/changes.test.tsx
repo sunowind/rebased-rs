@@ -354,7 +354,7 @@ describe('RightPanel / ChangesTree', () => {
     expect(onOpenFile).toHaveBeenCalledWith('/repo', 'src/b.tsx');
   });
 
-  it('disables the toolbar diff action without changes and expands / collapses the tree', async () => {
+  it('keeps the directory visible on Collapse All and restores its children on Expand All', async () => {
     const s = create();
     await s.start();
     s.selection = new Set([hash(1)]);
@@ -363,11 +363,24 @@ describe('RightPanel / ChangesTree', () => {
 
     const showDiff = screen.getByRole('button', { name: 'Show Diff' });
     expect(showDiff.hasAttribute('disabled')).toBe(false);
+    expect(treeItem('src').getAttribute('aria-expanded')).toBe('true');
+    fireEvent.mouseDown(treeItem('b.tsx'));
+    expect(s.previewChange?.path).toBe('src/b.tsx');
+
     fireEvent.click(screen.getByRole('button', { name: 'Collapse All' }));
-    // Collapsing the group hides its files, not the group row itself.
+    // Check the parent while collapsed, not just after expanding again.
+    expect(treeItem('src').getAttribute('aria-expanded')).toBe('false');
     expect(screen.queryByText('b.tsx')).toBeNull();
+    expect(treeItem('a.ts')).toBeTruthy();
+
     fireEvent.click(screen.getByRole('button', { name: 'Expand All' }));
-    await waitFor(() => expect(screen.getByText('src')).toBeTruthy());
+    await waitFor(() => expect(treeItem('src').getAttribute('aria-expanded')).toBe('true'));
+    expect(treeItem('b.tsx')).toBeTruthy();
+    expect(callsOf('action')).toHaveLength(1);
+    expect(paramsOf('action')).toMatchObject({
+      command: 'change',
+      args: { id: 'followDiff', changes: [change('src/b.tsx')], left: 'left-tree', right: 'right-tree', hashes: [hash(1)] },
+    });
   });
 });
 
