@@ -4,7 +4,7 @@ import { buildDirectoryTree, Button, Checkbox, SplitButton, Tree, TreeNode, walk
 import { fileIconName, Icon } from '../../../lib/icons';
 import { t } from '../../../lib/l10n';
 import { anchorBelow, showMenu } from '../../../lib/menu';
-import { DialogFrame, useEscClaim } from '../../frame';
+import { DialogFrame, Row, useEscClaim } from '../../frame';
 import { commands } from '../../../lib/rpc';
 import { registerDialog } from '../../registry';
 import { formatDate } from './widgets';
@@ -195,6 +195,9 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
         </>
       }
     >
+      {repos.length === 1 && (
+        <Row label={t('Git root:')}><span style={{ overflowWrap: 'anywhere' }}>{repos[0].root}</span></Row>
+      )}
       <div class="push-body">
         <div class="push-left" tabIndex={0} ref={leftRef} onKeyDown={onKey}>
           {rows.map(row => {

@@ -407,6 +407,9 @@ registerDialog<{ method: string; saveChanges: string; repos: string[]; canReset?
         </>
       }
     >
+      {props.repos.length === 1 && (
+        <Row label={t('Git root:')}><span style={{ overflowWrap: 'anywhere' }}>{props.repos[0]}</span></Row>
+      )}
       {props.repos.length > 1 && <div class="secondary">{t('Update {0} repositories: {1}', props.repos.length, props.repos.join(', '))}</div>}
       <Group title={t('Update Type')}>
         <Radio name="method" checked={method === 'merge'} onChange={() => setMethod('merge')} label={t('Merge incoming changes into the current branch')} />

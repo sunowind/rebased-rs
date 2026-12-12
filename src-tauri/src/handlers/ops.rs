@@ -1043,6 +1043,19 @@ async fn confirm_reset_to_remote_branch(
     )
 }
 
+fn update_project_preview(state: &AppState, root: &str) -> Result<(String, Value), RpcError> {
+    let (root, repo) = require_repo(state, Some(root.to_string()))?;
+    let info = repo.info();
+    let can_reset = info.upstream.is_some() && !info.empty;
+    let props = json!({
+        "method": "merge",
+        "saveChanges": "stash",
+        "repos": [root],
+        "canReset": can_reset,
+    });
+    Ok((root, props))
+}
+
 /// Opens `ops.update` (`Git > Update Project…` / the toolbar `Update`):
 /// merge or rebase the incoming changes, optionally reset to the remote
 /// branch.
@@ -1051,16 +1064,7 @@ pub async fn open_update_project_dialog(
     state: &AppState,
     root: &str,
 ) -> Result<Option<Value>, RpcError> {
-    let (root, repo) = require_repo(state, Some(root.to_string()))?;
-    let info = repo.info();
-    let names = vec![info.name.clone()];
-    let can_reset = info.upstream.is_some() && !info.empty;
-    let props = json!({
-        "method": "merge",
-        "saveChanges": "stash",
-        "repos": names,
-        "canReset": can_reset,
-    });
+    let (root, props) = update_project_preview(state, root)?;
     let app_handle = app.clone();
     let root_owned = root.clone();
     let methods = dialog::submit_operation(move |payload: Value| {
@@ -2660,6 +2664,73 @@ mod tests {
         assert_eq!(commits.len(), 1);
         assert_eq!(commits[0]["subject"], "second commit");
         test_support::assert_clean(&dir);
+    }
+
+    #[tokio::test]
+    async fn toolbar_previews_use_the_requested_root_and_cancel_without_changing_either_clone() {
+        use test_support::git;
+
+        let mut cleanup = test_support::Cleanup::new();
+        let seed = cleanup.repo("toolbar-seed");
+        let base = cleanup.dir("toolbar").canonicalize().unwrap();
+        let bare = base.join("remote.git");
+        let a = base.join("a/project");
+        let b = base.join("b/project");
+        git(&seed, &["clone", "--bare", ".", bare.to_str().unwrap()]);
+        git(&bare, &["branch", "integration", "main"]);
+        git(&base, &["clone", "remote.git", "a/project"]);
+        git(
+            &base,
+            &["clone", "-o", "team/origin", "remote.git", "b/project"],
+        );
+        git(&b, &["branch", "-u", "team/origin/integration", "main"]);
+        test_support::write(&a, "a.txt", "local changes in A\n");
+        test_support::write(&b, "a.txt", "local changes in B\n");
+        git(&b, &["add", "a.txt"]);
+
+        let state = test_state();
+        state.repos.open(&a).await.unwrap().unwrap();
+        state.repos.open(&b).await.unwrap().unwrap();
+        let a_root = a.to_string_lossy().into_owned();
+        let b_root = b.to_string_lossy().into_owned();
+        state.set_active_root(Some(a_root.clone()));
+        let snapshot = || {
+            (
+                git(&a, &["show-ref"]),
+                git(&b, &["show-ref"]),
+                git(&bare, &["show-ref"]),
+                git(&a, &["diff", "--binary"]),
+                git(&b, &["diff", "--cached", "--binary"]),
+                git(&a, &["status", "--porcelain=v1"]),
+                git(&b, &["status", "--porcelain=v1"]),
+            )
+        };
+        let before = snapshot();
+
+        let (root, update) = update_project_preview(&state, &b_root).unwrap();
+        assert_eq!(root, b_root);
+        assert_eq!(update["repos"], json!([b_root]));
+        assert_eq!(update["canReset"], true);
+        let push = push_dialog_props_for_branches(&state, &[(b_root.clone(), None)])
+            .await
+            .unwrap();
+        assert_eq!(push["repos"].as_array().unwrap().len(), 1);
+        let row = &push["repos"][0];
+        assert_eq!(row["root"], b_root);
+        assert_eq!(row["remote"], "team/origin");
+        assert_eq!(row["source"], "main");
+        assert_eq!(row["target"], "integration");
+
+        for kind in ["ops.update", "ops.push"] {
+            let methods = dialog::submit_operation(|_| async { panic!("cancel must not submit") });
+            let (id, result) = state.dialogs.open(kind, Some(methods));
+            dialog::call_core(&state, &id, "cancel", Value::Null)
+                .await
+                .unwrap();
+            assert_eq!(result.await.unwrap(), None);
+            assert_eq!(state.active_root(), Some(a_root.clone()));
+            assert_eq!(snapshot(), before);
+        }
     }
 
     #[tokio::test]
