@@ -288,7 +288,9 @@ export function LogTable() {
       e.preventDefault();
       void (async () => {
         // ensureRows throttles the chunk RPCs, so selecting 10k commits does not flood the bridge.
+        const { generation, selection } = s;
         await s.ensureRows(0, s.total);
+        if (generation !== s.generation || selection !== s.selection) return;
         s.selection = new Set([...s.rows.values()].map(r => r.h));
         s.emit(['selection']);
         s.scheduleDetails();
@@ -447,22 +449,26 @@ export function LogTable() {
 }
 
 /** Go to Parent / Child Commit (Right / Left keys). */
-export async function goToRelative(store: LogStore, dir: 'parent' | 'child') {
-  const row = store.rows.get(store.lead);
-  if (!row) return;
+export async function goToRelative(store: LogStore, dir: 'parent' | 'child', row = store.rows.get(store.lead)) {
+  if (!row || (store.init.multi && !store.repoOf(row))) return;
+  // A popup may outlive its keyboard lead or even its model. Never follow another clone's edge.
+  const origin = store.indexOfHash(row.h);
+  if (store.rows.get(origin) !== row) return;
   if (dir === 'parent') {
     const p = row.p[0];
     if (!p) return;
+    const selection = store.selection;
     let i = store.indexOfHash(p);
     for (let n = 0; i < 0 && n < 20 && !store.done; n++) {
-      await store.ensureRows(store.lead, store.lead + 400 * (n + 1));
+      await store.ensureRows(origin, origin + 400 * (n + 1));
+      if (store.rows.get(origin) !== row || store.selection !== selection) return;
       i = store.indexOfHash(p);
     }
-    if (i >= 0) await store.selectIndex(i);
+    if (i >= 0 && store.rows.get(i)?.r === row.r) await store.selectIndex(i);
   } else {
-    for (let i = store.lead - 1; i >= 0; i--) {
+    for (let i = origin - 1; i >= 0; i--) {
       const r = store.rows.get(i);
-      if (r?.p.includes(row.h)) return store.selectIndex(i);
+      if (r && r.r === row.r && r.p.includes(row.h)) return store.selectIndex(i);
     }
   }
 }

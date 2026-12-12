@@ -702,22 +702,25 @@ describe('View Options: log table', () => {
   });
 });
 
-describe('Log table: revision comparisons', () => {
+describe('Log table: selection, navigation and comparisons', () => {
   const root = '/selected';
-  const show = async () => {
+  // A merge with its second parent ahead of its first, interleaved with a different root.
+  // The other clone shares an ancestor, but that row is only visible in /selected.
+  const row = (id: number, s: string, parents: number[], r = 1) => ({
+    h: hash(id), p: parents.map(hash), s, r,
+    an: 'Jane', ae: 'jane@example.com', cn: 'Jane', at: 1700000000, ct: 1700000000,
+    b: true, refs: [], g: { lane: 0, color: 0, edges: [], width: 1 },
+  });
+  const rows = [row(0, 'active', [], 0), row(1, 'tip', [2, 4]), row(5, 'other', [2], 0),
+    row(4, 'side', [3]), row(2, 'newer', [3]), row(3, 'older', [])];
+  const show = async (page = rows, next?: Promise<RowsResult>) => {
     const onError = vi.fn();
     const s = create({
       multi: true,
       repos: [...init().repos, { ...init().repos[0], root, name: 'selected', color: 2 }],
     }, { onError });
-    reply('rows', {
-      start: 0, total: 4, done: true, gen: 1,
-      rows: ['active', 'tip', 'newer', 'older'].map((subject, i) => ({
-        h: hash(i), p: i === 1 || i === 2 ? [hash(i + 1)] : [], s: subject, r: i === 0 ? 0 : 1,
-        an: 'Jane', ae: 'jane@example.com', cn: 'Jane', at: 1700000000, ct: 1700000000,
-        b: true, refs: [], g: { lane: 0, color: 0, edges: [], width: 1 },
-      })),
-    } satisfies RowsResult);
+    const first = { start: 0, total: page.length + (next ? 1 : 0), done: !next, gen: 1, rows: page } satisfies RowsResult;
+    reply('rows', ({ start }: Record<string, unknown>) => start === 0 ? first : next);
     reply('action', undefined);
     reply('details', { details: [], changes: [] });
     reply('context', { refs: [], inHead: true, operation: 'none' });
@@ -731,7 +734,7 @@ describe('Log table: revision comparisons', () => {
     return onError;
   };
   const select = (subject: string, metaKey = false) => fireEvent.mouseDown(screen.getByText(subject), { metaKey });
-  const compare = async (subject: string, name: string | RegExp) => {
+  const menuItem = async (subject: string, name: string | RegExp) => {
     fireEvent.contextMenu(screen.getByText(subject));
     return screen.findByRole('menuitem', { name });
   };
@@ -739,6 +742,99 @@ describe('Log table: revision comparisons', () => {
     expect(callsOf('action')).toHaveLength(1);
     expect(paramsOf('action')).toEqual({ command: 'commit', args: { id, root, hashes } });
   };
+
+  const key = (key: string) => {
+    screen.getByRole('grid').focus();
+    fireEvent.keyDown(document.activeElement!, { key });
+  };
+  const selected = (...ids: number[]) => {
+    const selectedRows = screen.getByRole('grid').querySelectorAll('[role=row][aria-selected=true]');
+    expect(Array.from(selectedRows, r => r.querySelector('.hash')?.textContent)).toEqual(ids.map(i => hash(i).slice(0, 8)));
+    expect(store!.selectedRows().map(r => r.h)).toEqual(ids.map(hash));
+    expect(callsOf('action')).toHaveLength(0);
+  };
+
+  it('retains the anchor commit across sorting, then Shift-selects visible rows 2–4', async () => {
+    await show();
+    select('side');
+    const sorted = [1, 3, 4, 5, 0, 2].map(i => rows[i]);
+    reply('setOptions', { total: sorted.length, done: true, gen: 2 });
+    reply('rows', { start: 0, total: sorted.length, done: true, gen: 2, rows: sorted } satisfies RowsResult);
+    fireEvent.click(chip('Graph Options'));
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'Topologically' })); });
+    expect(paramsOf('setOptions')).toMatchObject({ options: { sort: 'topo' } });
+    await waitFor(() => selected(4));
+    await act(async () => { fireEvent.mouseDown(screen.getByText('older'), { shiftKey: true }); });
+    await waitFor(() => selected(4, 2, 3));
+  });
+
+  it('limits Cmd+A to the focused table, including both roots in display order', async () => {
+    await show();
+    select('newer');
+    const cmdA = () => { fireEvent.keyDown(document.activeElement!, { key: 'a', metaKey: true }); };
+    searchInput().focus();
+    cmdA();
+    selected(2);
+    screen.getByRole('grid').focus();
+    await act(async () => { cmdA(); });
+    selected(0, 1, 5, 4, 2, 3);
+  });
+
+  it.each(['ArrowRight', 'Cmd+A'])('ignores a late page for %s after a new selection', async shortcut => {
+    const next = deferred<RowsResult>();
+    const page = [rows[1], rows[0], ...Array.from({ length: 198 }, (_, i) => row(i + 6, 'filler', []))];
+    await show(page, next.promise);
+    select('tip');
+    const load = vi.spyOn(store!, 'ensureRows');
+    if (shortcut === 'ArrowRight') key('ArrowRight');
+    else fireEvent.keyDown(screen.getByRole('grid'), { key: 'a', metaKey: true });
+    expect(paramsOf('rows')).toMatchObject({ start: 200 });
+    select('active');
+    await act(async () => {
+      next.resolve({ start: 200, total: 201, done: true, gen: 1, rows: [rows[4]] });
+      await load.mock.results[0].value;
+    });
+    expect(store!.indexOfHash(hash(2))).toBe(200);
+    selected(0);
+  });
+
+  it('follows visible neighbours up/down, clamping at both ends', async () => {
+    await show();
+    select('active');
+    key('ArrowUp'); selected(0);
+    key('ArrowDown'); selected(1);
+    key('ArrowDown'); selected(5);
+    key('ArrowUp'); selected(1);
+    select('older');
+    key('ArrowDown'); selected(3);
+  });
+
+  it('uses the first parent and actual child, not an adjacent row or another clone', async () => {
+    await show();
+    select('tip');
+    key('ArrowLeft'); selected(1);
+    key('ArrowRight'); selected(2);
+    key('ArrowLeft'); selected(1);
+    select('side');
+    key('ArrowLeft'); selected(1);
+    select('older');
+    key('ArrowRight'); selected(3);
+    select('other');
+    key('ArrowRight'); selected(5);
+  });
+
+  it.each([
+    { direction: 'Child', source: 'newer', from: 2, to: 1 },
+    { direction: 'Parent', source: 'tip', from: 1, to: 2 },
+  ])('navigates to the $direction of the menu row even if the keyboard lead moves', async ({ direction, source, from, to }) => {
+    await show();
+    select(source);
+    const item = await menuItem(source, new RegExp('^Go to ' + direction + ' Commit'));
+    expect(paramsOf('context')).toEqual({ hashes: [hash(from)] });
+    key('Home'); selected(0);
+    fireEvent.click(item);
+    selected(to);
+  });
 
   it.each(['Enter', 'F4', 'Cmd+D'])('opens exactly the selected revision via %s only when the table has focus', async shortcut => {
     await show();
@@ -757,7 +853,7 @@ describe('Log table: revision comparisons', () => {
     const pair = name === 'Compare Versions';
     select('older');
     if (pair) select('newer', true);
-    const item = await compare('older', name);
+    const item = await menuItem('older', name);
     const hashes = pair ? [hash(2), hash(3)] : [hash(3)];
     expect(paramsOf('context')).toEqual({ hashes });
     // Keyboard navigation while the popup is open must not retarget the command.
@@ -772,7 +868,7 @@ describe('Log table: revision comparisons', () => {
     const error = new Error('No changes to compare');
     reply('action', () => Promise.reject(error));
     select('newer');
-    fireEvent.click(await compare('newer', 'Compare with Local'));
+    fireEvent.click(await menuItem('newer', 'Compare with Local'));
     await waitFor(() => expect(onError).toHaveBeenCalledExactlyOnceWith(error));
     expectDiff('compareWithLocal', [hash(2)]);
   });
@@ -784,7 +880,7 @@ describe('Log table: revision comparisons', () => {
   ])('refuses Compare Versions outside a same-repository pair ($subjects)', async ({ subjects }) => {
     const onError = await show();
     subjects.forEach((subject, i) => select(subject, i > 0));
-    const item = await compare('older', /^Compare Versions/);
+    const item = await menuItem('older', /^Compare Versions/);
     expect(item.getAttribute('aria-disabled')).toBe('true');
     fireEvent.click(item);
     if (subjects.length === 2) {

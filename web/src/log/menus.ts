@@ -137,8 +137,8 @@ export async function commitMenu(store: LogStore, anchor: Anchor) {
     { label: t('New Branch…'), disabled: !one, action: a('newBranch') },
     { label: t('New Tag…'), disabled: !one, action: a('newTag') },
     { separator: true },
-    { label: t('Go to Child Commit'), shortcut: '←', disabled: !one, action: () => void goToRelative(store, 'child') },
-    { label: t('Go to Parent Commit'), shortcut: '→', disabled: !one, action: () => void goToRelative(store, 'parent') },
+    { label: t('Go to Child Commit'), shortcut: '←', disabled: !one, action: () => void goToRelative(store, 'child', row) },
+    { label: t('Go to Parent Commit'), shortcut: '→', disabled: !one, action: () => void goToRelative(store, 'parent', row) },
   ];
   if (info.webUrl) {
     entries.push({ separator: true }, webEntry(info.webUrl, store));

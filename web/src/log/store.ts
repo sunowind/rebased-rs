@@ -78,7 +78,11 @@ export class LogStore {
   generation = 0;
   rows = new Map<number, RowData>();
   lead = -1;
-  anchor = -1;
+  // Sort/filter changes move the range anchor without changing the selected commit.
+  private anchorHash?: string;
+  get anchor() {
+    return this.anchorHash ? this.indexOfHash(this.anchorHash) : -1;
+  }
   details: DetailsResult | null = null;
   detailsLoading = false;
   showChangesToParents = false;
@@ -401,7 +405,8 @@ export class LogStore {
     else if (this.rows.size) {
       this.lead = 0;
       this.selection = new Set([this.rows.get(0)!.h]);
-    }
+    } else this.lead = -1;
+    if (!this.anchorHash || !this.selection.has(this.anchorHash)) this.anchorHash = this.rows.get(this.lead)?.h;
     this.emit(['selection', 'details']);
     void this.loadDetails();
   }
@@ -413,10 +418,13 @@ export class LogStore {
     if (!this.rows.has(i)) await this.ensureRows(i - CHUNK / 2, i + CHUNK / 2);
     const row = this.rows.get(i);
     if (!row) return;
-    if (opts.shift && this.anchor >= 0) {
+    const anchor = this.anchor;
+    if (opts.shift && anchor >= 0) {
       const sel = new Set<string>();
-      await this.ensureRows(Math.min(this.anchor, i), Math.max(this.anchor, i) + 1);
-      for (let j = Math.min(this.anchor, i); j <= Math.max(this.anchor, i); j++) {
+      const selection = this.selection;
+      await this.ensureRows(Math.min(anchor, i), Math.max(anchor, i) + 1);
+      if (selection !== this.selection || this.rows.get(i) !== row) return;
+      for (let j = Math.min(anchor, i); j <= Math.max(anchor, i); j++) {
         const r = this.rows.get(j);
         if (r) sel.add(r.h);
       }
@@ -426,10 +434,10 @@ export class LogStore {
       if (sel.has(row.h)) sel.delete(row.h);
       else sel.add(row.h);
       this.selection = sel;
-      this.anchor = i;
+      this.anchorHash = row.h;
     } else {
       this.selection = new Set([row.h]);
-      this.anchor = i;
+      this.anchorHash = row.h;
     }
     this.lead = i;
     if (!opts.noScroll) this.scrollTo = i;
