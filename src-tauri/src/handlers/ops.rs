@@ -1451,11 +1451,17 @@ async fn remote_rows(state: &AppState) -> Result<Vec<Value>, RpcError> {
         let root = repo.root().to_string_lossy().into_owned();
         let name = repo.name().to_string();
         for reference in remote::list_remotes(&state.executor, repo.root()).await? {
+            // The editor runs set-url (not --push). Use the stored fetch URL rather
+            // than the push endpoint or an expanded insteadOf URL from remote -v.
+            let url = repo
+                .get_config(&format!("remote.{}.url", reference.name))
+                .await?
+                .unwrap_or(reference.fetch_url);
             rows.push(json!({
                 "root": root,
                 "repo": name,
                 "name": reference.name,
-                "url": reference.push_url,
+                "url": url,
             }));
         }
     }
@@ -1470,7 +1476,27 @@ pub async fn open_remotes_dialog(
     state: &AppState,
     root: &str,
 ) -> Result<Option<Value>, RpcError> {
-    let _ = require_repo(state, Some(root.to_string()))?;
+    open_targeted_remotes_dialog(app, state, &json!({ "root": root })).await
+}
+
+async fn remotes_dialog_props(state: &AppState, target: &Value) -> Result<Value, RpcError> {
+    let root = require_open_repo(state, target["root"].as_str().unwrap_or_default())?;
+    let remotes = remote_rows(state).await?;
+    let remote = str_field(target, "remote");
+    let edit = bool_field(target, "edit");
+    if target.get("remote").is_some() || edit {
+        let name = remote
+            .as_deref()
+            .ok_or_else(|| invalid("Select a remote"))?;
+        if !remotes
+            .iter()
+            .any(|row| row["root"] == root && row["name"] == name)
+        {
+            return Err(invalid(
+                "The selected remote is no longer available in this repository",
+            ));
+        }
+    }
     let repos: Vec<Value> = state
         .repos
         .repositories()
@@ -1482,7 +1508,17 @@ pub async fn open_remotes_dialog(
             })
         })
         .collect();
-    let props = json!({ "remotes": remote_rows(state).await?, "repos": repos });
+    Ok(
+        json!({ "remotes": remotes, "repos": repos, "initialRoot": root, "initialRemote": remote, "edit": edit }),
+    )
+}
+
+pub(super) async fn open_targeted_remotes_dialog(
+    app: &AppHandle,
+    state: &AppState,
+    target: &Value,
+) -> Result<Option<Value>, RpcError> {
+    let props = remotes_dialog_props(state, target).await?;
     let app_handle = app.clone();
     let methods: DialogMethods = Arc::new(move |_id, method, payload| {
         let app = app_handle.clone();
@@ -2880,6 +2916,112 @@ mod tests {
         assert_eq!(row["commits"], json!([]));
         assert_eq!(props["forceAllowed"], true);
         test_support::assert_clean(&dir);
+    }
+
+    #[tokio::test]
+    async fn remotes_preview_uses_the_selected_clone_and_the_url_that_set_url_edits() {
+        use test_support::git;
+        let mut cleanup = test_support::Cleanup::new();
+        let seed = cleanup.repo("remotes-seed");
+        let base = cleanup.dir("remotes-preview").canonicalize().unwrap();
+        let a = base.join("a/project");
+        let b = base.join("b/project");
+        let state = test_state();
+        for (dir, url) in [(&a, "alpha.git"), (&b, "beta.git")] {
+            let bare = base.join(url);
+            git(&seed, &["clone", "--bare", ".", bare.to_str().unwrap()]);
+            git(&base, &["clone", url, dir.to_str().unwrap()]);
+            git(dir, &["tag", "topic"]);
+            git(dir, &["branch", "topic"]);
+            test_support::write(dir, "a.txt", url);
+            git(dir, &["add", "a.txt"]);
+            test_support::write(dir, "a.txt", "unstaged");
+            state.repos.open(dir).await.unwrap().unwrap();
+        }
+        git(
+            &b,
+            &[
+                "remote",
+                "set-url",
+                "--push",
+                "origin",
+                base.join("alpha.git").to_str().unwrap(),
+            ],
+        );
+        git(
+            &a,
+            &[
+                "remote",
+                "add",
+                "alice",
+                base.join("beta.git").to_str().unwrap(),
+            ],
+        );
+        state.set_active_root(Some(root_of(&a)));
+        let snapshot = || {
+            [&a, &b].map(|dir| {
+                (
+                    git(dir, &["show-ref", "--head"]),
+                    std::fs::read(dir.join(".git/config")).unwrap(),
+                    std::fs::read(dir.join(".git/index")).unwrap(),
+                    std::fs::read(dir.join("a.txt")).unwrap(),
+                )
+            })
+        };
+        let before = snapshot();
+        let target = json!({ "root": root_of(&b), "remote": "origin", "edit": true });
+        let props = remotes_dialog_props(&state, &target).await.unwrap();
+        assert_eq!(props["initialRoot"], root_of(&b));
+        assert_eq!(props["initialRemote"], "origin");
+        assert_eq!(props["edit"], true);
+        let rows = props["remotes"].as_array().unwrap();
+        let origin = rows
+            .iter()
+            .find(|row| row["root"] == root_of(&b) && row["name"] == "origin")
+            .unwrap();
+        assert_eq!(origin["url"], base.join("beta.git").to_str().unwrap());
+        for stale in [
+            json!({ "root": root_of(&b), "remote": "alice", "edit": true }),
+            json!({ "root": root_of(&b), "edit": true }),
+            json!({ "root": root_of(&seed) }),
+            json!({ "remote": "origin" }),
+        ] {
+            assert!(remotes_dialog_props(&state, &stale).await.is_err());
+        }
+        let manager = remotes_dialog_props(&state, &json!({ "root": root_of(&b) }))
+            .await
+            .unwrap();
+        assert_eq!(manager["initialRoot"], root_of(&b));
+        assert_eq!(manager["edit"], false);
+        assert_eq!(state.active_root(), Some(root_of(&a)));
+        assert_eq!(snapshot(), before);
+        // Exercise only the local set-url path on the disposable second clone.
+        let changed = base.join("beta  replacement.git");
+        git(&seed, &["clone", "--bare", ".", changed.to_str().unwrap()]);
+        remote::edit_remote(
+            &state.executor,
+            &b,
+            "origin",
+            "origin",
+            changed.to_str().unwrap(),
+        )
+        .await
+        .unwrap();
+        let rows = remote_rows(&state).await.unwrap();
+        let updated = rows
+            .iter()
+            .find(|row| row["root"] == root_of(&b) && row["name"] == "origin")
+            .unwrap();
+        assert_eq!(updated["url"], changed.to_str().unwrap());
+        assert_eq!(
+            git(&b, &["config", "--get", "remote.origin.pushurl"]).trim(),
+            base.join("alpha.git").to_str().unwrap()
+        );
+        let after = snapshot();
+        assert_eq!(after[0], before[0]);
+        assert_eq!(after[1].0, before[1].0);
+        assert_eq!(after[1].2, before[1].2);
+        assert_eq!(after[1].3, before[1].3);
     }
 
     /// `ops.remotes` rows and the remote branch names of one remote.

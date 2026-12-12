@@ -21,13 +21,29 @@ interface RemoteRow {
  * through the dialog's scoped RPC (`addRemote` / `editRemote` / `removeRemote`) and return the
  * updated remote rows.
  */
-registerDialog<{ remotes: RemoteRow[]; repos: { root: string; name: string }[] }>('ops.remotes', ({ props, submit, cancel, dialogId }) => {
+interface RemoteProps {
+  remotes: RemoteRow[];
+  repos: { root: string; name: string }[];
+  initialRoot: string;
+  initialRemote?: string | null;
+  edit?: boolean;
+}
+
+type Draft = { mode: 'add' | 'edit'; root: string; oldName?: string; name: string; url: string; error?: string };
+const editDraft = (r: RemoteRow): Draft => ({ mode: 'edit', root: r.root, oldName: r.name, name: r.name, url: r.url });
+
+registerDialog<RemoteProps>('ops.remotes', ({ props, submit, cancel, dialogId }) => {
   const [rows, setRows] = useState<RemoteRow[]>(props.remotes);
-  const [sel, setSel] = useState(0);
-  const [editing, setEditing] = useState<{ mode: 'add' | 'edit'; root: string; oldName?: string; name: string; url: string; error?: string } | null>(null);
+  const [sel, setSel] = useState(() => rows.findIndex(r => r.root === props.initialRoot && (!props.initialRemote || r.name === props.initialRemote)));
+  const [editing, setEditing] = useState<Draft | null>(() => props.edit && props.initialRemote && rows[sel] ? editDraft(rows[sel]) : null);
   const [error, setError] = useState<string>();
   const multi = props.repos.length > 1;
   const current = rows[sel];
+  const repoLabel = (r: { name: string; root: string }) => props.repos.some(other => other.name === r.name && other.root !== r.root) ? r.root : r.name;
+  const add = () => {
+    const root = current?.root ?? props.initialRoot;
+    setEditing({ mode: 'add', root, name: rows.some(r => r.root === root && r.name === 'origin') ? '' : 'origin', url: '' });
+  };
 
   // Escape is intercepted by <DialogFrame> in the capture phase; claim it to leave the inline editor.
   useEscClaim(editing !== null, () => {
@@ -46,6 +62,7 @@ registerDialog<{ remotes: RemoteRow[]; repos: { root: string; name: string }[] }
     try {
       const updated = (await commands.dialogMethod(dialogId, editing.mode === 'add' ? 'addRemote' : 'editRemote', { root: editing.root, oldName: editing.oldName ?? null, name, url })) as unknown as RemoteRow[];
       setRows(updated);
+      setSel(updated.findIndex(r => r.root === editing.root && r.name === name));
       setEditing(null);
       setError(undefined);
     } catch (e) {
@@ -82,17 +99,22 @@ registerDialog<{ remotes: RemoteRow[]; repos: { root: string; name: string }[] }
       >
         {multi && editing.mode === 'add' && (
           <Row label={t('Repository:')}>
-            <select class="combo" value={editing.root} onChange={e => setEditing({ ...editing, root: (e.currentTarget as HTMLSelectElement).value })}>
+            <select class="combo" value={editing.root} onChange={e => setEditing({ ...editing, root: (e.currentTarget as HTMLSelectElement).value, error: undefined })}>
               {props.repos.map(r => (
-                <option value={r.root}>{r.name}</option>
+                <option value={r.root}>{repoLabel(r)}</option>
               ))}
             </select>
+          </Row>
+        )}
+        {multi && editing.mode === 'edit' && (
+          <Row label={t('Repository:')}>
+            <span title={editing.root} style={{ overflowWrap: 'anywhere' }}>{editing.root}</span>
           </Row>
         )}
         <Row label={t('Name:')}>
           <input class="text-field" value={editing.name} autofocus spellcheck={false} onInput={e => setEditing({ ...editing, name: (e.currentTarget as HTMLInputElement).value, error: undefined })} />
         </Row>
-        <Row label="URL:">
+        <Row label={editing.mode === 'edit' ? t('Fetch URL:') : 'URL:'}>
           <input class="text-field" value={editing.url} spellcheck={false} onInput={e => setEditing({ ...editing, url: (e.currentTarget as HTMLInputElement).value, error: undefined })} />
         </Row>
       </DialogFrame>
@@ -121,7 +143,7 @@ registerDialog<{ remotes: RemoteRow[]; repos: { root: string; name: string }[] }
             class="action-button"
             data-tip={t('Add')}
             aria-label={t('Add')}
-            onClick={() => setEditing({ mode: 'add', root: current?.root ?? props.repos[0].root, name: rows.some(r => r.name === 'origin') ? '' : 'origin', url: '' })}
+            onClick={add}
           >
             <Icon name="general/add" />
           </button>
@@ -134,7 +156,7 @@ registerDialog<{ remotes: RemoteRow[]; repos: { root: string; name: string }[] }
             data-tip={t('Edit')}
             aria-label={t('Edit')}
             disabled={!current}
-            onClick={() => current && setEditing({ mode: 'edit', root: current.root, oldName: current.name, name: current.name, url: current.url })}
+            onClick={() => current && setEditing(editDraft(current))}
           >
             <Icon name="general/edit" />
           </button>
@@ -145,7 +167,7 @@ registerDialog<{ remotes: RemoteRow[]; repos: { root: string; name: string }[] }
               <tr>
                 {multi && <th>{t('Repository')}</th>}
                 <th>{t('Name')}</th>
-                <th style={{ width: '100%' }}>URL</th>
+                <th style={{ width: '100%' }}>{t('Fetch URL')}</th>
               </tr>
             </thead>
             <tbody>
@@ -154,9 +176,9 @@ registerDialog<{ remotes: RemoteRow[]; repos: { root: string; name: string }[] }
                   key={`${r.root}:${r.name}`}
                   class={i === sel ? 'selected' : ''}
                   onMouseDown={() => setSel(i)}
-                  onDblClick={() => setEditing({ mode: 'edit', root: r.root, oldName: r.name, name: r.name, url: r.url })}
+                  onDblClick={() => setEditing(editDraft(r))}
                 >
-                  {multi && <td class="secondary">{r.repo}</td>}
+                  {multi && <td class="secondary" title={r.root}>{repoLabel({ name: r.repo, root: r.root })}</td>}
                   <td>{r.name}</td>
                   <td class="mono" style={{ maxWidth: '380px' }}>
                     {r.url}

@@ -129,6 +129,8 @@
   "Show History": "显示历史记录",
   "Update Project": "更新项目",
   "Fetch": "获取",
+  "Fetch URL": "获取地址",
+  "Fetch URL:": "获取地址：",
   "Merge…": "合并…",
   "Resolve Conflicts…": "解决冲突…",
   "Branches…": "分支…",

@@ -14,6 +14,7 @@ import { getDialog } from '../registry';
 import type { InteractiveRebaseProps } from '../dialogs/ops/interactiveRebase';
 import type { NewBranchProps } from '../dialogs/ops/simple';
 import '../dialogs/ops/simple';
+import '../dialogs/ops/remotes';
 import '../dialogs/ops/interactiveRebase';
 
 vi.mock('../../lib/rpc', async () => (await import('../../test/rpcMock')).rpcModule());
@@ -39,6 +40,101 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+});
+
+describe('ops.remotes', () => {
+  const repos = [{ root: '/a/project', name: 'project' }, { root: '/b/project', name: 'project' }];
+  const remotes = [
+    { root: repos[0].root, repo: 'project', name: 'origin', url: '/a.git' },
+    { root: repos[1].root, repo: 'project', name: 'backup', url: '/backup.git' },
+    { root: repos[1].root, repo: 'project', name: 'origin', url: '/b.git' },
+  ];
+  const props = { repos, remotes, initialRoot: repos[1].root };
+  const fields = () => screen.getAllByRole('textbox') as HTMLInputElement[];
+  const selected = () => document.querySelector('.remote-table tr.selected .mono')?.textContent;
+
+  it('selects a row in the requested repository, then edits the exact clicked row', () => {
+    open('ops.remotes', props);
+    expect(selected()).toBe('/backup.git');
+    fireEvent.mouseDown(screen.getByText('/b.git'));
+    expect(selected()).toBe('/b.git');
+    fireEvent.click(button('Edit'));
+    expect(fields().map(f => f.value)).toEqual(['origin', '/b.git']);
+    expect(screen.getByText('Fetch URL:')).toBeTruthy();
+    expect(screen.getByText('/b/project')).toBeTruthy();
+    expect(rpcTransport.calls).toEqual([]);
+  });
+
+  it('opens the chosen origin in edit mode; Cancel discards the draft and keeps its row selected', () => {
+    const { submit, cancel } = open('ops.remotes', { ...props, initialRemote: 'origin', edit: true });
+    expect(fields().map(f => f.value)).toEqual(['origin', '/b.git']);
+    fireEvent.input(fields()[1], { target: { value: '/draft.git' } });
+    fireEvent.click(button('Cancel'));
+    expect(selected()).toBe('/b.git');
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(rpcTransport.calls).toEqual([]);
+    expect(submit).not.toHaveBeenCalled();
+    expect(cancel).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('opens Add on the requested repository even if it has no remotes: %s', empty => {
+    open('ops.remotes', { ...props, remotes: empty ? remotes.slice(0, 1) : remotes });
+    if (empty) {
+      expect(selected()).toBeUndefined();
+      expect(button('Edit').disabled).toBe(true);
+      expect(button('Remove').disabled).toBe(true);
+    }
+    fireEvent.click(button('Add'));
+    expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('/b/project');
+    expect(fields().map(f => f.value)).toEqual([empty ? 'origin' : '', '']);
+    fireEvent.click(button('Cancel'));
+    expect(selected()).toBe(empty ? undefined : '/backup.git');
+    expect(rpcTransport.calls).toEqual([]);
+  });
+
+  it('validates Add in the selected repository and only submits the local path after switching', async () => {
+    open('ops.remotes', props);
+    fireEvent.click(button('Add'));
+    const [name, url] = fields();
+    const local = '/tmp/local remote.git';
+    const invalid = (next: string, path: string, message: string) => {
+      fireEvent.input(name, { target: { value: next } });
+      fireEvent.input(url, { target: { value: path } });
+      fireEvent.click(button('OK'));
+      expect(screen.getByText(message)).toBeTruthy();
+      expect(rpcTransport.calls).toEqual([]);
+    };
+    invalid('  ', local, 'Remote name cannot be empty');
+    invalid('bad:ref', local, 'Remote name contains illegal characters');
+    invalid('backup', '  ', 'Remote URL cannot be empty');
+    invalid('backup', local, "Remote name 'backup' is already used");
+    // Only B has a backup; changing to A should clear the stale duplicate error.
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: '/a/project' } });
+    expect(screen.queryByText("Remote name 'backup' is already used")).toBeNull();
+    rpcTransport.reply('dialogMethod', [...remotes, { ...remotes[0], name: 'backup', url: local }]);
+    fireEvent.click(button('OK'));
+    await waitFor(() => expect(selected()).toBe(local));
+    expect(rpcTransport.calls.map(c => c.args)).toEqual([['d1', 'addRemote', {
+      root: '/a/project', oldName: null, name: 'backup', url: local,
+    }]]);
+  });
+
+  it('retains the edited remote across reordering and closes with OK without replaying the edit', async () => {
+    const { submit } = open('ops.remotes', { ...props, initialRemote: 'origin' });
+    expect(selected()).toBe('/b.git');
+    fireEvent.click(button('Edit'));
+    fireEvent.input(fields()[0], { target: { value: 'alpha' } });
+    rpcTransport.reply('dialogMethod', [remotes[0], { ...remotes[2], name: 'alpha' }, remotes[1]]);
+    fireEvent.click(button('OK'));
+    await waitFor(() => expect(selected()).toBe('/b.git'));
+    expect(screen.getByText('alpha').closest('tr')?.classList.contains('selected')).toBe(true);
+    expect(submit).not.toHaveBeenCalled();
+    fireEvent.click(button('OK'));
+    expect(submit).toHaveBeenCalledExactlyOnceWith({});
+    expect(rpcTransport.calls.map(c => c.args)).toEqual([['d1', 'editRemote', {
+      root: '/b/project', oldName: 'origin', name: 'alpha', url: '/b.git',
+    }]]);
+  });
 });
 
 describe('ops.tag', () => {

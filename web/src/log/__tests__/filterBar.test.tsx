@@ -775,6 +775,35 @@ describe('Log branches pane: two roots sharing branch and tag names', () => {
     expect(callsOf('action')).toHaveLength(0);
   };
 
+  it.each([
+    { level: 'all', args: { root: '/repo' } },
+    { level: 'repository', args: { root: '/other' } },
+    { level: 'manage', args: { root: '/other', remote: 'origin' } },
+    { level: 'origin', args: { root: '/other', remote: 'origin', edit: true } },
+    { level: 'remove', args: { root: '/other', remote: 'origin' } },
+  ])('routes $level to the requested remote without mutating configuration', async ({ level, args }) => {
+    await show();
+    reply('action', undefined);
+    if (level === 'all') menu(tree().getByText('Remote'), 'Manage Remotes…');
+    else if (level === 'repository') menu(tree().getAllByText('beta')[1], 'Manage Remotes…');
+    else menu(tree().getAllByText('origin')[1], level === 'origin' ? 'Edit Remote…' : level === 'manage' ? 'Manage Remotes…' : 'Remove Remote');
+    expect(callsOf('action')).toHaveLength(1);
+    expect(paramsOf('action')).toEqual({ command: 'command', args: { id: 'ideagittool.remotes', args } });
+  });
+
+  it('never borrows the first root for an origin merged across repositories', async () => {
+    await show();
+    setting('Group by Repository');
+    fireEvent.click(chip('Expand All'));
+    fireEvent.contextMenu(tree().getByText('origin'));
+    for (const name of ['Edit Remote…', 'Remove Remote']) {
+      const item = screen.getByRole('menuitem', { name });
+      expect(item.getAttribute('aria-disabled')).toBe('true');
+      fireEvent.click(item);
+    }
+    expect(callsOf('action')).toHaveLength(0);
+  });
+
   it('searches nested refs across repository groups and restores the tree on Escape', async () => {
     await show();
     const original = labels();

@@ -1677,6 +1677,10 @@ fn continue_log_root(state: &AppState, args: &Value) -> Result<String, RpcError>
 
 async fn host_command(app: &AppHandle, state: &AppState, args: &Value) -> Result<Value, RpcError> {
     let id = str_field(args, "id").ok_or_else(|| invalid("log.action command requires id"))?;
+    if id == "ideagittool.remotes" {
+        crate::handlers::ops::open_targeted_remotes_dialog(app, state, &args["args"]).await?;
+        return Ok(Value::Null);
+    }
     let root = if id == "ideagittool.continueOperation" {
         continue_log_root(state, args)?
     } else {
@@ -1776,7 +1780,6 @@ async fn host_command(app: &AppHandle, state: &AppState, args: &Value) -> Result
         other @ ("ideagittool.commit"
         | "ideagittool.push"
         | "ideagittool.updateProject"
-        | "ideagittool.remotes"
         | "ideagittool.interactiveRebase"
         | "ideagittool.checkoutTagOrRevision"
         | "ideagittool.compareRefs.files") => Err(crate::errors::unsupported(format!(

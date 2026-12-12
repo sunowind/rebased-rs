@@ -142,7 +142,7 @@ export function BranchesPanel({ onHide }: { onHide: () => void }) {
               text: repo.name,
               icon: 'nodes/folder',
               tip: repo.root,
-              data: { group: `${prefix}@${repo.root}` },
+              data: { group: `${prefix}@${repo.root}`, root: repo.root },
               children: build(
                 refs.filter(r => r.root === repo.root),
                 `${prefix}@${repo.root}`,
@@ -161,16 +161,21 @@ export function BranchesPanel({ onHide }: { onHide: () => void }) {
       data: { group: 'local' },
     });
     const remoteNodes = (list: Ref[], key: string): Node[] => {
-      const byRemote = new Map<string, Ref[]>();
+      const byRemote = new Map<string, MergedRef[]>();
       for (const r of list) byRemote.set(r.remote ?? '', [...(byRemote.get(r.remote ?? '') ?? []), r]);
-      return [...byRemote.entries()].map(([remote, refs]) => ({
-        key: `${key}/${remote}`,
-        label: remote,
-        text: remote,
-        icon: 'nodes/folder',
-        data: { group: remote, remote, root: refs[0]?.root ?? undefined },
-        children: groupByDirectory(refs, `${key}/${remote}`, r => r.name.slice(remote.length + 1), leaf, byDirectory),
-      }));
+      return [...byRemote.entries()].map(([remote, refs]) => {
+        // A merged group may span repositories even when each branch is unique.
+        const roots = new Set(refs.flatMap(r => (r.all ?? [r]).map(x => s.init.multi ? x.root : s.root)));
+        const root = roots.size === 1 ? [...roots][0] ?? undefined : undefined;
+        return {
+          key: `${key}/${remote}`,
+          label: remote,
+          text: remote,
+          icon: 'nodes/folder',
+          data: { group: remote, remote, root },
+          children: groupByDirectory(refs, `${key}/${remote}`, r => r.name.slice(remote.length + 1), leaf, byDirectory),
+        };
+      });
     };
     if (remotes.length || (!q && !settings.showMyBranches && s.refs.some(r => r.type === 'remote')))
       out.push({ key: 'remote', label: t('Remote'), text: t('Remote'), icon: 'nodes/folder', data: { group: 'remote' }, children: perRepo(remotes, 'remote', remoteNodes) });
@@ -385,19 +390,23 @@ export function BranchesPanel({ onHide }: { onHide: () => void }) {
                 ],
                 anchorAt(e),
               );
-            } else if (selected[0]?.key === 'remote') {
-              showMenu([{ label: t('Manage Remotes…'), action: () => s.sendCommand('ideagittool.remotes', { root: s.root }) }], anchorAt(e));
             } else if (selected[0]?.data?.remote) {
-              const root = selected[0].data.root ?? s.root;
+              const { root, remote } = selected[0].data;
+              const manage = () => root && s.sendCommand('ideagittool.remotes', { root, remote });
               showMenu(
                 [
                   { label: t('Update Branch Filter'), action: () => filterBy(selected[0]) },
                   { separator: true },
-                  { label: t('Edit Remote…'), action: () => s.sendCommand('ideagittool.remotes', { root }) },
-                  { label: t('Remove Remote'), action: () => s.sendCommand('ideagittool.remotes', { root }) },
+                  { label: t('Manage Remotes…'), disabled: !root, action: manage },
+                  { label: t('Edit Remote…'), disabled: !root, action: () => root && s.sendCommand('ideagittool.remotes', { root, remote, edit: true }) },
+                  // Only reveal the target; removal still requires using the manager.
+                  { label: t('Remove Remote'), disabled: !root, action: manage },
                 ],
                 anchorAt(e),
               );
+            } else if (selected[0]?.key === 'remote' || (selected[0]?.data?.root && selected[0].key === `remote@${selected[0].data.root}`)) {
+              const root = selected[0].data?.root ?? s.root;
+              showMenu([{ label: t('Manage Remotes…'), action: () => s.sendCommand('ideagittool.remotes', { root }) }], anchorAt(e));
             } else if (selected[0]?.key === 'head') {
               showMenu([{ label: t('Update Branch Filter'), action: () => filterBy(selected[0]) }, { label: t('New Branch…'), action: () => s.sendCommand('ideagittool.createBranch', { root: s.root }) }], anchorAt(e));
             }
