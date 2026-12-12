@@ -799,6 +799,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn push_runs_the_selected_roots_hook_unless_explicitly_disabled() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (bare_a, a, _clone_a, exec) = remote_setup("pre-push-a").await;
+        let (bare_b, b, _clone_b, _) = remote_setup("pre-push-b").await;
+        let mut before = Vec::new();
+        for (repo, bare) in [(&a, &bare_a), (&b, &bare_b)] {
+            sh(
+                &exec,
+                repo.path(),
+                &["config", "core.hooksPath", ".git/hooks"],
+            )
+            .await;
+            let hook = repo.path().join(".git/hooks/pre-push");
+            std::fs::write(&hook, "#!/bin/sh\nprintf 'ran' >> .git/pre-push-witness\n").unwrap();
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o700)).unwrap();
+            before.push(sh(&exec, bare.path(), &["rev-parse", "refs/heads/master"]).await);
+        }
+        let a_status = sh(&exec, a.path(), &["status", "--porcelain=v1", "--branch"]).await;
+        for (no_verify, name) in [(false, "checked"), (true, "unchecked")] {
+            let prior = sh(&exec, bare_b.path(), &["rev-parse", "refs/heads/master"]).await;
+            commit_file(&exec, b.path(), name, name).await;
+            let expected = sh(&exec, b.path(), &["rev-parse", "HEAD"]).await;
+            assert_ne!(expected, prior);
+            let result = push(
+                &exec,
+                b.path(),
+                &PushSpec {
+                    remote: "origin".into(),
+                    source: "master".into(),
+                    target: "master".into(),
+                    no_verify,
+                    ..Default::default()
+                },
+                &RunOptions::default(),
+            )
+            .await
+            .unwrap();
+            assert!(result.is_ok(), "{:?}", result.output);
+            assert_eq!(
+                sh(&exec, bare_b.path(), &["rev-parse", "refs/heads/master"]).await,
+                expected
+            );
+            assert_eq!(
+                std::fs::read_to_string(b.path().join(".git/pre-push-witness")).unwrap(),
+                "ran"
+            );
+            assert!(!a.path().join(".git/pre-push-witness").exists());
+            assert_eq!(
+                sh(&exec, bare_a.path(), &["rev-parse", "refs/heads/master"]).await,
+                before[0]
+            );
+            assert_eq!(
+                sh(&exec, a.path(), &["status", "--porcelain=v1", "--branch"]).await,
+                a_status
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn push_to_bare_remote_rejected_update_and_retry() {
         let (_bare, a, b, exec) = remote_setup("push").await;
         // b commits and pushes; a commits on the same branch.

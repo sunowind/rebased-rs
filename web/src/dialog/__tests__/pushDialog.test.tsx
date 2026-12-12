@@ -88,6 +88,20 @@ describe('Push preview owns its repository, destination and files', () => {
     });
   });
 
+  it.each([true, false])('C12.15 scopes the Run Git hooks setting to the checked push: %s', runHooks => {
+    const { submit } = open();
+    fireEvent.click(group(0).getByRole('checkbox'));
+    const hooks = screen.getByRole('checkbox', { name: 'Run Git hooks' }) as HTMLInputElement;
+    expect(hooks.checked).toBe(true);
+    if (!runHooks) fireEvent.click(hooks);
+    expect(hooks.checked).toBe(runHooks);
+    fireEvent.click(button('Push'));
+    expect(submit).toHaveBeenCalledExactlyOnceWith({
+      repos: [{ root: b, source: 'main', remote: 'origin', target: 'main', setUpstream: false, isNew: false, count: 2 }],
+      force: undefined, tags: 'none', runHooks,
+    });
+  });
+
   it('does not let another checked root mask a pending or failed preview; switching targets retries', async () => {
     const pending = deferred<unknown>();
     rpcTransport.reply('dialogMethod', pending.promise);
