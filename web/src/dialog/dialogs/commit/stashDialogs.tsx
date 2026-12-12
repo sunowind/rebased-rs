@@ -12,12 +12,12 @@ interface RepoChoice {
   branch?: string;
 }
 
-function RootRows({ repos, root, setRoot }: { repos: RepoChoice[]; root: string; setRoot: (r: string) => void }) {
+function RootRows({ repos, root, setRoot, disabled }: { repos: RepoChoice[]; root: string; setRoot: (r: string) => void; disabled?: boolean }) {
   const repo = repos.find(r => r.root === root);
   return (
     <>
       <Row label={t('Git root:')}>
-        <select class="combo" value={root} onChange={e => setRoot((e.currentTarget as HTMLSelectElement).value)} disabled={repos.length < 2}>
+        <select class="combo" value={root} onChange={e => setRoot((e.currentTarget as HTMLSelectElement).value)} disabled={disabled || repos.length < 2}>
           {repos.map(r => (
             <option value={r.root} key={r.root}>
               {r.root}
@@ -101,26 +101,51 @@ registerDialog<{ repos: RepoChoice[]; root: string; ref?: string; stashes: Stash
       if (token === generation.current) setLoading(false);
     }
   }, []);
-  const reload = useCallback(() => refresh(commands.dialogStashList(dialogId, { root: currentRoot.current })), [dialogId, refresh]);
+  // Drop/Clear may renumber refs. A return to this root needs a fresh list
+  // after the mutation settles, not a snapshot taken while it was pending.
+  const deleting = useRef(new Map<string, Promise<unknown>>());
+  const remove = async (request: Promise<unknown>) => {
+    deleting.current.set(root, request);
+    try {
+      await refresh(request);
+    } finally {
+      deleting.current.delete(root);
+    }
+  };
+  const reload = useCallback(() => {
+    const r = currentRoot.current;
+    const pending = deleting.current.get(r);
+    const read = () => commands.dialogStashList(dialogId, { root: r });
+    return refresh(pending ? pending.then(read, read) : read());
+  }, [dialogId, refresh]);
   useEffect(() => listenEvent(events.appDialogOpenEvent, p => { if (p.dialogId === dialogId) void reload(); }), [dialogId, reload]);
 
-  const stash = stashes.find(s => s.ref === selected);
+  const submitLock = useRef(false);
+  const [submitting, setSubmitting] = useState(false);
+  const stash = submitting ? undefined : stashes.find(s => s.ref === selected);
   const buttonText = branch.trim() ? t('Branch') : pop ? t('Pop Stash') : t('Apply Stash');
   const ok = async () => {
-    if (!stash) return;
-    setError(await submit({ root, ref: stash.ref, pop, reinstateIndex: reinstate, branch }));
+    if (!stash || submitLock.current) return;
+    submitLock.current = true;
+    setSubmitting(true);
+    try {
+      setError(await submit({ root, ref: stash.ref, pop, reinstateIndex: reinstate, branch }));
+    } finally {
+      submitLock.current = false;
+      setSubmitting(false);
+    }
   };
   return (
     <DialogFrame
       title={t('Unstash Changes')}
       width={620}
-      onCancel={cancel}
+      onCancel={() => { if (!submitLock.current) cancel(); }}
       onOk={ok}
       okDisabled={!stash}
       error={error}
       buttons={
         <>
-          <Button onClick={cancel}>{t('Cancel')}</Button>
+          <Button onClick={cancel} disabled={submitting}>{t('Cancel')}</Button>
           <Button primary disabled={!stash} onClick={ok}>
             {buttonText}
           </Button>
@@ -130,8 +155,10 @@ registerDialog<{ repos: RepoChoice[]; root: string; ref?: string; stashes: Stash
       <div class="wide-labels" style={{ display: 'contents' }}>
         <RootRows
           repos={props.repos}
+          disabled={submitting}
           root={root}
           setRoot={r => {
+            if (submitLock.current) return;
             currentRoot.current = r;
             setRoot(r);
             setSelected(undefined);
@@ -143,7 +170,7 @@ registerDialog<{ repos: RepoChoice[]; root: string; ref?: string; stashes: Stash
             <table class="table">
               <tbody>
                 {stashes.map(s => (
-                  <tr key={s.ref} class={s.ref === selected ? 'selected' : ''} onMouseDown={() => setSelected(s.ref)} onDblClick={() => void commands.dialogStashView(dialogId, { root, hash: s.hash })}>
+                  <tr key={s.ref} class={s.ref === selected ? 'selected' : ''} onMouseDown={() => !submitting && setSelected(s.ref)} onDblClick={() => !submitting && void commands.dialogStashView(dialogId, { root, hash: s.hash })}>
                     <td class="mono" style={{ width: '1%' }}>
                       {s.ref}
                     </td>
@@ -164,20 +191,20 @@ registerDialog<{ repos: RepoChoice[]; root: string; ref?: string; stashes: Stash
             <Button
               disabled={!stash}
               tip={t('Delete selected stash')}
-              onClick={() => stash && void refresh(commands.dialogStashDrop(dialogId, { root, ref: stash.ref }))}
+              onClick={() => stash && void remove(commands.dialogStashDrop(dialogId, { root, ref: stash.ref }))}
             >
               {t('Drop')}
             </Button>
-            <Button disabled={!stashes.length} tip={t('Delete all stashes in the repository')} onClick={() => void refresh(commands.dialogStashClear(dialogId, { root }))}>
+            <Button disabled={submitting || !stashes.length} tip={t('Delete all stashes in the repository')} onClick={() => void remove(commands.dialogStashClear(dialogId, { root }))}>
               {t('Clear')}
             </Button>
           </div>
         </Row>
         <Row label={t('As new branch:')}>
-          <input class="text-field" placeholder="" value={branch} onInput={e => setBranch((e.currentTarget as HTMLInputElement).value)} />
+          <input class="text-field" placeholder="" disabled={submitting} value={branch} onInput={e => setBranch((e.currentTarget as HTMLInputElement).value)} />
         </Row>
-        <Checkbox checked={pop} onChange={setPop} label={t('Pop stash')} tip={t('If selected the stash is dropped after it is applied')} disabled={!!branch.trim()} />
-        <Checkbox checked={reinstate} onChange={setReinstate} label={t('Reinstate index')} tip={t('Attempt to reinstate index as well as working tree changes')} disabled={!!branch.trim()} />
+        <Checkbox checked={pop} onChange={setPop} label={t('Pop stash')} tip={t('If selected the stash is dropped after it is applied')} disabled={submitting || !!branch.trim()} />
+        <Checkbox checked={reinstate} onChange={setReinstate} label={t('Reinstate index')} tip={t('Attempt to reinstate index as well as working tree changes')} disabled={submitting || !!branch.trim()} />
       </div>
     </DialogFrame>
   );

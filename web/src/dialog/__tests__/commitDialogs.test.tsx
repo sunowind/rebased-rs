@@ -198,6 +198,42 @@ describe('commit.unstash', () => {
     expect(screen.getByText(beta.message)).toBeTruthy();
   });
 
+  it.each(['Drop', 'Clear'])('waits for %s to settle before reloading a revisited root', async action => {
+    const pending = deferred<typeof alpha[]>();
+    rpcTransport.reply('dialogStash' + action, pending.promise).reply('dialogStashList', [beta]);
+    open('commit.unstash', props);
+    fireEvent.click(button(action));
+    switchTo('/b');
+    await screen.findByText(beta.message);
+    rpcTransport.reply('dialogStashList', [alpha]);
+    switchTo('/a');
+    await act(async () => {});
+    expect(button('Apply Stash').disabled).toBe(true);
+    expect(rpcTransport.callsOf('dialogStashList').map(c => c.params.root)).toEqual(['/b']);
+
+    rpcTransport.reply('dialogStashList', [{ ...alpha, message: 'replacement at same ref' }]);
+    await act(async () => { pending.resolve([]); });
+    await screen.findByText('replacement at same ref');
+    expect(rpcTransport.callsOf('dialogStashList').map(c => c.params.root)).toEqual(['/b', '/a']);
+  });
+
+  it('locks repository and actions during Apply until the host reports failure', async () => {
+    const pending = deferred<string | undefined>();
+    const submit = vi.fn(() => pending.promise);
+    const { cancel } = open('commit.unstash', props, submit);
+    const apply = button('Apply Stash');
+    act(() => { apply.click(); apply.click(); });
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect((screen.getByRole('combobox') as HTMLSelectElement).disabled).toBe(true);
+    for (const action of ['Apply Stash', 'Drop', 'Clear', 'Cancel']) expect(button(action).disabled).toBe(true);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(cancel).not.toHaveBeenCalled();
+    await act(async () => { pending.resolve('Apply failed'); });
+    expect(screen.getByText('Apply failed')).toBeTruthy();
+    expect((screen.getByRole('combobox') as HTMLSelectElement).disabled).toBe(false);
+    expect(button('Apply Stash').disabled).toBe(false);
+  });
+
   it('leaves actions disabled on a failed switch and recovers when switching back', async () => {
     rpcTransport.reply('dialogStashList', () => { throw new Error('Cannot load beta'); });
     open('commit.unstash', props);
