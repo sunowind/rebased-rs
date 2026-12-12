@@ -388,7 +388,8 @@ export class MergeController {
     this.settings = settings;
     for (const v of Object.values(this.views)) v.destroy();
     this.expandedGroups.clear();
-    this.mount(this.hosts, this.dividers, undefined);
+    // undefined would default to the original, now discarded checkpoint.
+    this.mount(this.hosts, this.dividers, null);
   }
 
   // ---------------------------------------------------------------- selected changes (ApplySelectedChangesActionBase)

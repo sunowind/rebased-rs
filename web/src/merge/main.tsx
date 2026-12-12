@@ -266,14 +266,18 @@ export function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
     if (changingIgnore.current || finished.current) return;
     const next = { ...settings, ignore };
     changingIgnore.current = true;
+    c.setResultLocked(true);
     try {
       // Drain earlier progress and block pending callbacks while binding the
       // new editor model to its host-side whitespace setting.
       await pendingProgress.current;
       await commands.mergeSaveSettings(winId, next);
+      // The remount is synchronous; unlock before it can auto-apply non-conflicting hunks.
+      c.setResultLocked(false);
       setSettings(next);
       c.restart(next);
     } catch (error) {
+      c.setResultLocked(false);
       showSaveError(error);
     } finally {
       changingIgnore.current = false;
