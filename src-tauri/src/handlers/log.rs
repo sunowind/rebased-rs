@@ -1200,30 +1200,90 @@ pub(crate) async fn branch_action(
             Ok(Value::Null)
         }
         "push" => {
-            let repo = state
-                .repos
-                .get(&root)
-                .ok_or_else(|| not_found(format!("repository is not open: {root}")))?;
-            let remotes =
-                rebased_core::ops::remote::list_remotes(exec, root_path).await?;
-            let remote = rebased_core::ops::remote::default_remote(&remotes)
-                .ok_or_else(|| invalid("log.action push: no remote"))?;
-            let spec = rebased_core::ops::remote::PushSpec {
-                remote,
-                source: name.clone(),
-                target: name.clone(),
-                ..Default::default()
+            let raw_roots = str_list_field(args, "roots");
+            let target_roots: Vec<String> = if raw_roots.is_empty() {
+                vec![root.clone()]
+            } else {
+                let mut validated = Vec::with_capacity(raw_roots.len());
+                for item in raw_roots {
+                    validated.push(require_open_repo(state, &item)?);
+                }
+                validated
             };
-            match crate::handlers::ops::push_with_recovery(app, state, &root, &spec).await {
-                Ok(outcome) => {
-                    let _ = repo.refresh().await;
-                    Ok(json!({ "ok": outcome.is_ok(), "output": outcome.output }))
+            if kind == rebased_types::branches::BranchRefKind::Tag {
+                let tag_ref = format!("refs/tags/{name}");
+                let multi = target_roots.len() > 1;
+                let mut any_ok = true;
+                for target_root in &target_roots {
+                    let target_path = Path::new(target_root);
+                    let repo_label = state
+                        .repos
+                        .get(target_root)
+                        .map(|r| r.info().name)
+                        .unwrap_or_else(|| target_root.clone());
+                    let title = if multi {
+                        format!("Push Tag '{name}' ({repo_label})")
+                    } else {
+                        format!("Push Tag '{name}'")
+                    };
+                    let remotes =
+                        rebased_core::ops::remote::list_remotes(exec, target_path).await?;
+                    let Some(remote) = rebased_core::ops::remote::default_remote(&remotes) else {
+                        any_ok = false;
+                        events::emit_error_toast(
+                            app,
+                            &title,
+                            "The repository has no remote".to_string(),
+                        );
+                        continue;
+                    };
+                    let spec = rebased_core::ops::remote::PushSpec {
+                        remote: remote.clone(),
+                        source: tag_ref.clone(),
+                        target: tag_ref.clone(),
+                        ..Default::default()
+                    };
+                    match rebased_core::ops::remote::push(
+                        exec,
+                        target_path,
+                        &spec,
+                        &RunOptions::default(),
+                    )
+                    .await
+                    {
+                        Ok(outcome) if outcome.is_ok() => {
+                            crate::handlers::ops::after_dialog_operation(app, state, target_root)
+                                .await;
+                            events::emit_info_toast(
+                                app,
+                                &title,
+                                format!("Pushed tag '{name}' to {remote}."),
+                            );
+                        }
+                        Ok(outcome) => {
+                            any_ok = false;
+                            let detail = outcome
+                                .error
+                                .as_ref()
+                                .map(|e| e.message.trim().to_string())
+                                .filter(|m| !m.is_empty())
+                                .unwrap_or_else(|| outcome.output.trim().to_string());
+                            events::emit_error_toast(app, &title, detail);
+                        }
+                        Err(err) => {
+                            any_ok = false;
+                            events::emit_error_toast(app, &title, err.to_string());
+                        }
+                    }
                 }
-                Err(e) => {
-                    events::emit_error_toast(app, "Push", e.message);
-                    Ok(json!({ "ok": false }))
-                }
+                return Ok(json!({ "ok": any_ok }));
             }
+            if kind != rebased_types::branches::BranchRefKind::Local {
+                return Err(invalid("Only local branches or tags can be pushed"));
+            }
+            crate::handlers::ops::open_push_dialog_for_branch(app, state, &target_roots, &name)
+                .await?;
+            Ok(Value::Null)
         }
         "pullMerge" | "pullRebase" => {
             if kind != rebased_types::branches::BranchRefKind::Remote {

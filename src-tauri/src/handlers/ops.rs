@@ -468,12 +468,13 @@ fn toast_outcome_error(app: &AppHandle, title: &str, outcome: &OperationOutcome)
     }
 }
 
-/// `ops.push` dialog props (`web/src/dialog/dialogs/ops/push.tsx`).
-pub async fn push_dialog_props(
+/// One repository entry in `ops.push` dialog props (`web/src/dialog/dialogs/ops/push.tsx`).
+async fn push_dialog_repo_entry(
     state: &AppState,
     root: &str,
     info: &rebased_types::RepoInfo,
-) -> Result<Value, RpcError> {
+    branch_override: Option<&str>,
+) -> Result<(Value, bool), RpcError> {
     let remotes = remote::list_remotes(&state.executor, Path::new(root)).await?;
     let names: Vec<String> = remotes.iter().map(|r| r.name.clone()).collect();
     let mut remote_branches = serde_json::Map::new();
@@ -483,7 +484,8 @@ pub async fn push_dialog_props(
             json!(remote_branch_names(state, root, name).await?),
         );
     }
-    let (upstream_remote, upstream_branch) = if let (Some(branch), Some(repo)) = (info.branch.as_deref(), state.repos.get(root)) {
+    let branch = branch_override.map(str::to_owned).or_else(|| info.branch.clone());
+    let (upstream_remote, upstream_branch) = if let (Some(branch), Some(repo)) = (branch.as_deref(), state.repos.get(root)) {
         let remote = repo.get_config(&format!("branch.{branch}.remote")).await?;
         let merge = repo.get_config(&format!("branch.{branch}.merge")).await?;
         (remote, merge.and_then(|name| name.strip_prefix("refs/heads/").map(str::to_owned)))
@@ -493,17 +495,22 @@ pub async fn push_dialog_props(
     let missing_upstream_remote = upstream_remote.as_ref().is_some_and(|name| !names.contains(name));
     let upstream_remote = upstream_remote.filter(|name| names.contains(name));
     let upstream_branch = upstream_remote.as_ref().and(upstream_branch);
+    let has_upstream = if branch_override.is_some() {
+        upstream_remote.is_some() && upstream_branch.is_some()
+    } else {
+        info.upstream.is_some()
+    };
     let remote_name = upstream_remote
         .or_else(|| (!missing_upstream_remote).then(|| remote::default_remote(&remotes)).flatten())
         .unwrap_or_default();
     let target = upstream_branch
-        .or_else(|| info.branch.clone())
+        .or_else(|| branch.clone())
         .unwrap_or_default();
     let problem = if missing_upstream_remote {
         Some("The configured upstream remote is unavailable")
     } else if info.empty {
         Some("The repository has no commits")
-    } else if info.branch.is_none() {
+    } else if branch.is_none() {
         Some("Checkout a branch to push")
     } else if remote_name.is_empty() {
         Some("The repository has no remote")
@@ -518,30 +525,76 @@ pub async fn push_dialog_props(
                 root,
                 &remote_name,
                 &target,
-                info.branch.as_deref().unwrap_or("HEAD"),
+                branch.as_deref().unwrap_or("HEAD"),
             )
             .await?
         }
     };
+    let force_allowed = branch.is_some();
+    let entry = json!({
+        "root": root,
+        "name": info.name,
+        "source": branch.unwrap_or_else(|| "HEAD".to_string()),
+        "remote": remote_name,
+        "target": target,
+        "remotes": names,
+        "remoteBranches": remote_branches,
+        "commits": commits,
+        "isNew": is_new,
+        "hasUpstream": has_upstream,
+        "checked": true,
+        "problem": problem,
+    });
+    Ok((entry, force_allowed))
+}
+
+/// `ops.push` dialog props (`web/src/dialog/dialogs/ops/push.tsx`).
+#[cfg(test)]
+pub async fn push_dialog_props(
+    state: &AppState,
+    root: &str,
+    info: &rebased_types::RepoInfo,
+) -> Result<Value, RpcError> {
+    let (entry, force_allowed) = push_dialog_repo_entry(state, root, info, None).await?;
     Ok(json!({
         "title": format!("Push — {}", info.name),
-        "repos": [{
-            "root": root,
-            "name": info.name,
-            "source": info.branch.clone().unwrap_or_else(|| "HEAD".to_string()),
-            "remote": remote_name,
-            "target": target,
-            "remotes": names,
-            "remoteBranches": remote_branches,
-            "commits": commits,
-            "isNew": is_new,
-            "hasUpstream": info.upstream.is_some(),
-            "checked": true,
-            "problem": problem,
-        }],
+        "repos": [entry],
         "tagsMode": "none",
         "runHooks": true,
-        "forceAllowed": info.branch.is_some(),
+        "forceAllowed": force_allowed,
+    }))
+}
+
+/// `ops.push` dialog props for one or more repositories targeting a specific branch.
+pub async fn push_dialog_props_for_branches(
+    state: &AppState,
+    targets: &[(String, Option<String>)],
+) -> Result<Value, RpcError> {
+    let mut entries = Vec::with_capacity(targets.len());
+    let mut single_name: Option<String> = None;
+    let mut force_allowed = false;
+    for (root, branch_override) in targets {
+        let (root, repo) = require_repo(state, Some(root.clone()))?;
+        let info = repo.info();
+        if single_name.is_none() {
+            single_name = Some(info.name.clone());
+        }
+        let (entry, allowed) =
+            push_dialog_repo_entry(state, &root, &info, branch_override.as_deref()).await?;
+        force_allowed |= allowed;
+        entries.push(entry);
+    }
+    let title = if entries.len() == 1 {
+        format!("Push — {}", single_name.unwrap_or_default())
+    } else {
+        "Push".to_string()
+    };
+    Ok(json!({
+        "title": title,
+        "repos": entries,
+        "tagsMode": "none",
+        "runHooks": true,
+        "forceAllowed": force_allowed,
     }))
 }
 
@@ -646,6 +699,7 @@ async fn push_submit(
         .get("runHooks")
         .and_then(Value::as_bool)
         .unwrap_or(true);
+    let multi = entries.len() > 1;
     let mut results = Vec::new();
     for entry in entries {
         let root = require_open_repo(state, &str_field(&entry, "root").unwrap_or_default())?;
@@ -662,6 +716,8 @@ async fn push_submit(
         validate_git_arg(&source, "The source branch")?;
         validate_git_arg(&target, "The target branch")?;
         let set_upstream = bool_field(&entry, "setUpstream");
+        let is_new = bool_field(&entry, "isNew");
+        let count = entry.get("count").and_then(Value::as_u64).unwrap_or(0) as u32;
         let spec = PushSpec {
             remote: remote_name,
             source: expected.map_or_else(|| source.clone(), |target| target.head.clone()),
@@ -677,6 +733,23 @@ async fn push_submit(
         if let Some(expected) = expected.filter(|_| set_upstream && outcome.is_ok()) {
             let upstream = format!("{}/{}", spec.remote, spec.target);
             state.executor.run(Some(Path::new(&root)), &["branch", "--set-upstream-to", &upstream, &expected.branch]).await.map_err(|error| invalid(format!("Pushed successfully, but setting upstream failed: {error}")))?;
+        }
+        if outcome.is_ok() {
+            let repo_label = state
+                .repos
+                .get(&root)
+                .map(|r| r.info().name)
+                .unwrap_or_else(|| root.clone());
+            let title = if multi {
+                format!("Push ({repo_label})")
+            } else {
+                "Push".to_string()
+            };
+            events::emit_info_toast(
+                app,
+                &title,
+                remote::push_success_message(&spec, count, is_new, force.is_some()),
+            );
         }
         results.push(json!({
             "root": root,
@@ -697,7 +770,20 @@ pub async fn open_push_dialog(
     state: &AppState,
     root: &str,
 ) -> Result<Option<Value>, RpcError> {
-    open_push_dialog_inner(app, state, root, None).await
+    open_push_dialog_inner(app, state, vec![(root.to_string(), None)], None).await
+}
+
+pub async fn open_push_dialog_for_branch(
+    app: &AppHandle,
+    state: &AppState,
+    roots: &[String],
+    branch: &str,
+) -> Result<Option<Value>, RpcError> {
+    let targets: Vec<(String, Option<String>)> = roots
+        .iter()
+        .map(|root| (root.clone(), Some(branch.to_string())))
+        .collect();
+    open_push_dialog_inner(app, state, targets, None).await
 }
 
 pub async fn open_push_dialog_for_commit(
@@ -706,7 +792,13 @@ pub async fn open_push_dialog_for_commit(
     target: &rebased_core::commit::service::CommitPushTarget,
 ) -> Result<Option<Value>, RpcError> {
     verify_commit_push_target(state, target).await?;
-    open_push_dialog_inner(app, state, &target.root, Some(target.clone())).await
+    open_push_dialog_inner(
+        app,
+        state,
+        vec![(target.root.clone(), None)],
+        Some(target.clone()),
+    )
+    .await
 }
 
 async fn verify_commit_push_target(
@@ -725,11 +817,15 @@ async fn verify_commit_push_target(
 async fn open_push_dialog_inner(
     app: &AppHandle,
     state: &AppState,
-    root: &str,
+    targets: Vec<(String, Option<String>)>,
     expected: Option<rebased_core::commit::service::CommitPushTarget>,
 ) -> Result<Option<Value>, RpcError> {
-    let (root, repo) = require_repo(state, Some(root.to_string()))?;
-    let props = push_dialog_props(state, &root, &repo.info()).await?;
+    let first_root = targets
+        .first()
+        .map(|(root, _)| root.clone())
+        .ok_or_else(|| invalid("ops.push: select a repository to push"))?;
+    let (root, _) = require_repo(state, Some(first_root))?;
+    let props = push_dialog_props_for_branches(state, &targets).await?;
     let app_handle = app.clone();
     let root_owned = root.clone();
     let methods: DialogMethods = Arc::new(move |_id, method, payload| {
@@ -2456,6 +2552,44 @@ mod tests {
         let props = push_dialog_props(&state, &root, &repo.info()).await.unwrap();
         assert_eq!(props["repos"][0]["remote"], "");
         assert_eq!(props["repos"][0]["problem"], "The configured upstream remote is unavailable");
+    }
+
+    #[tokio::test]
+    async fn push_dialog_props_for_branches_targets_non_current_branch() {
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.repo("ops-push-branch-override");
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let bare = cleanup.dir("ops-push-branch-remote").join("origin.git");
+        test_support::git(&dir, &["clone", "--bare", ".", bare.to_str().unwrap()]);
+        test_support::git(&dir, &["remote", "add", "origin", bare.to_str().unwrap()]);
+        test_support::git(&dir, &["push", "-q", "-u", "origin", "main"]);
+        test_support::git(&dir, &["checkout", "-q", "-b", "topic"]);
+        test_support::write(&dir, "topic.txt", "topic\n");
+        test_support::commit_all(&dir, "topic commit");
+        test_support::git(&dir, &["push", "-q", "-u", "origin", "topic:topic-remote"]);
+        test_support::write(&dir, "topic2.txt", "topic2\n");
+        test_support::commit_all(&dir, "unpushed topic commit");
+        // Switch back to `main` so `topic` is non-current when Push… is invoked on it.
+        test_support::git(&dir, &["checkout", "-q", "main"]);
+
+        let state = test_state();
+        state.repos.open(Path::new(&root)).await.unwrap();
+        let props = push_dialog_props_for_branches(
+            &state,
+            &[(root.clone(), Some("topic".to_string()))],
+        )
+        .await
+        .unwrap();
+
+        let row = &props["repos"][0];
+        assert_eq!(row["source"], "topic");
+        assert_eq!(row["remote"], "origin");
+        assert_eq!(row["target"], "topic-remote");
+        assert_eq!(row["hasUpstream"], true);
+        let commits = row["commits"].as_array().unwrap();
+        assert_eq!(commits.len(), 1);
+        assert_eq!(commits[0]["subject"], "unpushed topic commit");
+        test_support::assert_clean(&dir);
     }
 
     #[tokio::test]

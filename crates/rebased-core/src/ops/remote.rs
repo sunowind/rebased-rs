@@ -147,7 +147,12 @@ pub async fn push(
     } else {
         format!("refs/heads/{}", spec.source)
     };
-    let refspec = format!("{src}:refs/heads/{}", spec.target);
+    let dst = if spec.target.starts_with("refs/") {
+        spec.target.clone()
+    } else {
+        format!("refs/heads/{}", spec.target)
+    };
+    let refspec = format!("{src}:{dst}");
     args.push(spec.remote.clone());
     args.push(refspec);
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -1478,5 +1483,41 @@ mod tests {
             sh(&exec, bare.path(), &["rev-parse", "refs/heads/master"]).await,
             remote_head_before
         );
+    }
+
+    #[tokio::test]
+    async fn push_preserves_explicit_tag_refspecs() {
+        let (bare, a, exec) = (
+            TempDir::new("push-tag-bare"),
+            TempDir::new("push-tag-a"),
+            test_executor(),
+        );
+        exec.run(Some(bare.path()), &["init", "-q", "--bare", "-b", "master", "."])
+            .await
+            .unwrap();
+        crate::ops::test_support::init_repo(&exec, a.path()).await;
+        commit_file(&exec, a.path(), "a.txt", "a").await;
+        sh(&exec, a.path(), &["remote", "add", "origin", &bare.path().to_string_lossy()]).await;
+        sh(&exec, a.path(), &["push", "-q", "-u", "origin", "master"]).await;
+        sh(&exec, a.path(), &["tag", "v1.0.0"]).await;
+
+        let out = push(
+            &exec,
+            a.path(),
+            &PushSpec {
+                remote: "origin".into(),
+                source: "refs/tags/v1.0.0".into(),
+                target: "refs/tags/v1.0.0".into(),
+                ..Default::default()
+            },
+            &RunOptions::default(),
+        )
+        .await
+        .unwrap();
+
+        assert!(out.is_ok(), "tag push failed: {:?}", out.output);
+        let local_tag = sh(&exec, a.path(), &["rev-parse", "refs/tags/v1.0.0"]).await;
+        let remote_tag = sh(&exec, bare.path(), &["rev-parse", "refs/tags/v1.0.0"]).await;
+        assert_eq!(remote_tag, local_tag);
     }
 }
