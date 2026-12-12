@@ -1503,12 +1503,27 @@ async fn stash_diff_request(
     let path = crate::handlers::validate_repo_content_path(&root, &file.path)?;
     let with_local = str_field(params, "withLocal");
     let request = stash_file_diff_request(&root, &file, with_local.as_deref())?;
-    if with_local.is_some() && path.is_dir() {
-        return Err(invalid("The selected stash file is now a local directory"));
-    }
+    let local_exists = if with_local.is_some() {
+        match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_file() => true,
+            Ok(_) => {
+                return Err(invalid(
+                    "The selected stash path is not a regular local file",
+                ))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => {
+                return Err(invalid(format!(
+                    "Cannot inspect the local stash path: {error}"
+                )))
+            }
+        }
+    } else {
+        false
+    };
     // The tree-to-worktree Git diff omits untracked files. Never present
     // one as a deletion when there is actually a same-name file on disk.
-    if with_local.is_some() && path.exists() {
+    if local_exists {
         let index = state
             .executor
             .run(
@@ -4449,6 +4464,79 @@ mod tests {
             std::fs::read(dir.join(path)).unwrap(),
             b"CURRENT-WORKTREE\n"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stash_local_diff_refuses_symlink_and_fifo_without_git_mutation() {
+        use crate::handlers::test_support as fixture;
+        use std::os::unix::fs::{symlink, FileTypeExt};
+
+        let mut cleanup = fixture::Cleanup::new();
+        let dir = cleanup.repo("stash-local-metadata");
+        fixture::write(&dir, "a.txt", "stored file\n");
+        fixture::git(&dir, &["stash", "push", "-q", "-m", "metadata"]);
+        let hash = fixture::git(&dir, &["rev-parse", "stash@{0}"]);
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let state = test_state();
+        crate::handlers::app::open_repo(&state, &root)
+            .await
+            .unwrap();
+        let files = state
+            .commit
+            .lock()
+            .await
+            .stash_files(&root, hash.trim())
+            .await
+            .unwrap();
+        let file = files.iter().find(|file| file.path == "a.txt").unwrap();
+        let params = json!({ "file": file, "withLocal": "before" });
+        let refs = fixture::git(&dir, &["show-ref"]);
+        let objects = fixture::git(&dir, &["count-objects", "-v"]);
+        let index = std::fs::read(dir.join(".git/index")).unwrap();
+        let path = dir.join("a.txt");
+        std::fs::remove_file(&path).unwrap();
+        assert!(
+            stash_diff_request(&state, &params).await.is_ok(),
+            "true absence is a valid deletion"
+        );
+        let missing = Path::new("no-such-target");
+        symlink(missing, &path).unwrap();
+        let error = stash_diff_request(&state, &params).await.unwrap_err();
+        assert!(error.message.contains("regular local file"), "{error:?}");
+        assert_eq!(std::fs::read_link(&path).unwrap(), missing);
+
+        std::fs::remove_file(&path).unwrap();
+        let existing = dir.join("regular-target.txt");
+        std::fs::write(&existing, b"leave this target alone").unwrap();
+        symlink("regular-target.txt", &path).unwrap();
+        assert!(stash_diff_request(&state, &params)
+            .await
+            .unwrap_err()
+            .message
+            .contains("regular local file"));
+        assert_eq!(
+            std::fs::read(&existing).unwrap(),
+            b"leave this target alone"
+        );
+        std::fs::remove_file(&path).unwrap();
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success());
+        assert!(stash_diff_request(&state, &params)
+            .await
+            .unwrap_err()
+            .message
+            .contains("regular local file"));
+        assert!(std::fs::symlink_metadata(&path)
+            .unwrap()
+            .file_type()
+            .is_fifo());
+        assert_eq!(fixture::git(&dir, &["show-ref"]), refs);
+        assert_eq!(fixture::git(&dir, &["count-objects", "-v"]), objects);
+        assert_eq!(std::fs::read(dir.join(".git/index")).unwrap(), index);
     }
 
     #[tokio::test]
