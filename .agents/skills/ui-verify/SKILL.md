@@ -1,58 +1,34 @@
 ---
 name: ui-verify
-description: Verify Rebased-rs UI changes across build gates, desktop UI baseline checks, and macOS WKWebView inspection via tauri-pilot. Use after editing anything in web/src/**, src-tauri/tauri.conf.json, or src-tauri/src/windows.rs, or when the user asks to verify or review UI changes. Do not use for pure Rust backend logic changes with no UI impact.
+description: Choose and run the Rebased-rs verification gates for UI changes, and distinguish static, browser-mock, and isolated native macOS evidence. Use after editing web/src, Tauri capabilities/config, or native windows, or when asked to verify UI behavior.
 license: Apache-2.0
 allowed-tools: Read, Grep, Glob, Bash
 ---
 
-# Rebased-rs UI Verify
+# Rebased-rs UI Verification
 
-Project-specific verification loop combining build gates, desktop UI baseline checks, and live macOS `WKWebView` inspection via `tauri-pilot` (`.agents/skills/tauri-pilot/SKILL.md`, with `/usr/sbin/screencapture` as native fallback). For rapid screenshot-driven bugfixes during active iteration, use `ui-screenshot-fix` first and run this skill as the full pre-commit / post-feature gate.
+This skill owns the verification scope and handoff. Follow [AGENTS.md](../../../AGENTS.md) for repository-wide gates and redlines; this skill does not replace them. Use [tauri-pilot](../tauri-pilot/SKILL.md) for CLI commands and socket/window targeting.
 
-## 1. Static & Security Gates (Always Run First)
+## 1. Set the acceptance check
 
-Run from the repository root after the last edit:
+Write the affected entry point, starting state, action, expected visible result, and expected underlying state if Git or disk is involved. Name one relevant negative path, such as cancel, an empty selection, a dirty file, or a second repository. Use the entry the user actually uses; a toolbar and a context menu are distinct when they route differently.
 
-```bash
-pnpm --dir web typecheck
-pnpm --dir web build
-node scripts/l10n-check.mjs
-```
+## 2. Select and run the gates
 
-If `src-tauri/tauri.conf.json`, `src-tauri/capabilities/*`, or `src-tauri/src/windows.rs` changed, also run:
+Run the applicable gates from AGENTS.md after the last change. Targeted regressions supplement those gates; they do not replace them. Choose runtime checks by impact, not by screenshot count.
 
-```bash
-cargo check --workspace --all-targets
-cargo test -p rebased-rs
-```
+- **UI baseline:** run `pnpm --dir web typecheck`, `pnpm --dir web build`, and `node scripts/l10n-check.mjs`. Keep new user-facing strings in literal `t('...')` and do not edit generated bindings by hand.
+- **Frontend behavior:** use the closest component or store regression. Exercise the touched control and check the requested behavior, not just that it mounted.
+- **Git / IPC / lifecycle:** run a focused Rust or contract regression and verify the UI path against real state when it crosses into Git, disk, native menus, or window lifecycle. Check the result independently (for example, Git status, refs, index, or file content). Follow the additional Rust and binding checks in AGENTS.md when applicable.
+- **Visual changes:** inspect only the affected view and states; check keyboard/focus and overflow, themes, or narrow widths as affected. For native titlebar/drag, window close, or multi-window behavior, use an isolated native run rather than treating a browser render as proof.
 
-Security & CSS baseline: verify zero `innerHTML`, `outerHTML`, `dangerouslySetInnerHTML`, `document.write`, `eval`, or `new Function` in `web/src/**`, never hand-edit `web/src/types/bindings.ts`, and check touched CSS for bare unprefixed global class names (e.g. `.left`, `.right`, `.header`, `.title`) that could collide across modules.
+## 3. Verify on the right surface
 
-## 2. Live `WKWebView` DOM & Screenshot Check (`tauri-pilot`, Default)
+- **Static or component tests** prove only the code path or assertions exercised. **Browser mock** can prove rendering, selection, layout, and browser controls; it does not verify Rust IPC effects, Git mutations, or macOS window behavior.
+- **Native macOS** requires a debug build and verified isolation. Record the test process PID and unique bundle ID; verify its app-data directory is separate from the normal app. Before `ping` or `windows`, confirm the explicit Unix socket belongs to that PID, for example with `lsof -a -p "$pid" -U`. Then check the intended window and independently compare the displayed repository’s full path to the disposable fixture path, not just its name. Use only disposable repositories and a temporary local bare remote if needed. If anything mismatches or cannot be verified, stop without interacting; a socket ping or isolation flag alone is not proof.
+- Consult [tests/ui/README.md](../../../tests/ui/README.md) and the current runner before promising automation. The repository's scenario runner requires a prepared isolated app, the Pilot CLI, and explicit socket selection; it does not make a normal running app safe. If a separate launcher exists, verify its prerequisites and isolation rather than assuming it works. A passing fixture/runner self-test is not a native scenario run.
+- On the isolated instance, reproduce the acceptance path, check outcomes and console errors, and capture a screenshot only when it contributes useful evidence. Clean up only resources created for the run. If tooling, GUI access, or isolation is missing, report the native path as **not verified**, with the reason; do not imply mock or CI substituted for it.
 
-Read `.agents/skills/tauri-pilot/SKILL.md` for CLI syntax. Default to `tauri-pilot` against a running Tauri dev/debug app (`pnpm tauri dev`, or `pnpm --dir web dev` + `cargo run -p rebased-rs`):
+## 4. Report
 
-1. **Connect & enumerate windows**:
-   - Run `tauri-pilot ping` and `tauri-pilot windows` to inspect `main` plus any open `diff-*` / `merge-*` windows (use `--window <label>` to target secondary windows).
-   - If no running Tauri instance is reachable, note that live `tauri-pilot` checks were not run and ask the user to start `pnpm tauri dev` (or fall back to `/usr/sbin/screencapture` only for static visual confirmation if a window is open).
-2. **Interactive & DOM geometry checks**:
-   - `tauri-pilot snapshot -i` to verify interactive elements, roles, and accessible labels.
-   - `tauri-pilot eval - <<'EOF'` to verify zero horizontal overflow (`document.documentElement.scrollWidth <= document.documentElement.clientWidth`), no crushed buttons (`width < 24` when visible), and no clipped popups/menus/dialogs (`BranchesPopup`, `ModalHost`, context menus).
-   - Trigger touched buttons/actions end-to-end (e.g. modal open/submit/close, tab switch, popup menu) to confirm interactive wiring works rather than inspecting static DOM alone.
-3. **Runtime error check**:
-   - `tauri-pilot logs --level error` to verify zero uncaught JS/console errors after exercising touched flows.
-4. **Visual screenshot check**:
-   - `tauri-pilot screenshot /tmp/ui-verify-main.png` (and per-window / Light & Dark / narrow `1024x680` vs default `1280x800` when layout changed), then **read the PNG directly** to inspect alignment, spacing, contrast, and text truncation. Clean up temp screenshots when done.
-5. **macOS native chrome & multi-window checks**:
-   - Confirm left ~76px traffic-light clearance in `TopToolbar`, draggable empty `data-tauri-drag-region` titlebar areas, 3-pane `Merge` divider alignment, and `Esc` / `Cmd+Enter` / `Cmd+F` keyboard flows.
-
-## 3. Desktop UI & Accessibility Baseline
-
-On touched `web/src/**` files, verify Rebased-rs desktop standards (keep high-density macOS / IntelliJ desktop ergonomics — do not introduce marketing-web spacing):
-- **Contrast & Surface Hierarchy**: Primary/secondary text, branch pills, status colors, and selected rows remain clearly readable in both Light and Dark themes.
-- **Keyboard & Focus**: Interactive controls use semantic elements (`<button>` / proper ARIA roles), visible `:focus-visible` rings, and working `Esc` / `Cmd+Enter` / arrow navigation without focus traps leaking.
-- **Responsive Clamping & Motion**: No clipped icons/buttons at `1024x680`, splitters stay clamped within viewport bounds, and animations respect `prefers-reduced-motion: reduce`.
-
-## 4. Verification Reporting
-
-Report verified static gates, exact `tauri-pilot` commands/windows/themes inspected, and any unverified native or window states clearly (e.g., if `pnpm tauri dev` was not running).
+State the covered entry points, commands and pass/fail results, what the runtime actually verified, and any relevant check not run. Distinguish a check that is not applicable from one blocked by tooling or isolation.
