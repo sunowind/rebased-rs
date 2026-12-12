@@ -43,3 +43,37 @@ describe('Log historical push menu', () => {
     });
   });
 });
+
+describe('File History Get menu', () => {
+  it('uses the original revision when history selection changes while the menu opens', async () => {
+    const original = 'a'.repeat(40);
+    const refreshed = 'b'.repeat(40);
+    const later = 'c'.repeat(40);
+    let selection = [{ h: original, r: 0 }] as RowData[];
+    let finishContext!: (info: ContextInfo) => void;
+    const sendAction = vi.fn();
+    const contextInfo = vi.fn(() => new Promise<ContextInfo>(resolve => { finishContext = resolve; }));
+    const repos = [{ root: '/history', head: { branch: 'main', detached: false } }];
+    const store = {
+      init: { mode: 'history', repos }, root: '/history', repos, head: repos[0].head,
+      selectedRows: () => selection,
+      contextInfo,
+      sendAction,
+    } as unknown as LogStore;
+
+    const opened = commitMenu(store, { x: 0, y: 0 });
+    expect(contextInfo).toHaveBeenCalledExactlyOnceWith([original]);
+    selection = [{ h: refreshed, r: 0 }] as RowData[];
+    finishContext({ refs: [], inHead: true, pushed: false, hasMerges: false, isHead: false, operation: 'none' });
+    await opened;
+
+    const item = [...document.querySelectorAll<HTMLElement>('[role=menuitem]')]
+      .find(node => node.textContent?.trim() === 'Get');
+    expect(item).toBeDefined();
+    selection = [{ h: later, r: 0 }] as RowData[];
+    item!.click();
+    expect(sendAction).toHaveBeenCalledExactlyOnceWith('commit', {
+      id: 'historyGet', hashes: [original],
+    });
+  });
+});

@@ -116,19 +116,25 @@ export async function commitMenu(store: LogStore, anchor: Anchor) {
     { separator: true },
     ...externalToolEntries({ root: repoRootOf(store, rows[0]), hash: one ? hashes[0] : undefined }),
   );
-  showMenu(store.init.mode === 'history' ? historyMenu(store, info, rows.length, a) : entries, anchor);
+  showMenu(store.init.mode === 'history' ? historyMenu(store, info, hashes, a) : entries, anchor);
 }
 
 /** Vcs.FileHistory.ContextMenu */
-function historyMenu(store: LogStore, info: ContextInfo, count: number, a: (id: string) => () => void): MenuEntry[] {
+function historyMenu(store: LogStore, info: ContextInfo, hashes: string[], a: (id: string) => () => void): MenuEntry[] {
+  const count = hashes.length;
   const one = count === 1;
+  const getHash = one ? hashes[0] : undefined;
   const editable = info.inHead && info.operation === 'none' && !info.hasMerges;
   const entries: MenuEntry[] = [
     { label: t('Copy Revision Number'), icon: 'general/copy', shortcut: 'Ctrl+C', action: a('copy') },
     { label: t('Create Patch…'), icon: 'vcs/patch', action: a('createPatch') },
     { label: t('Cherry-Pick'), icon: 'dvcs/cherryPick', disabled: info.operation !== 'none', action: a('cherryPick') },
     { separator: true },
-    { label: t('Get'), icon: 'general/download', disabled: !one, action: a('historyGet') },
+    {
+      label: t('Get'), icon: 'general/download', disabled: !getHash,
+      // Get writes a file, so keep the revision that this menu was opened for.
+      action: () => { if (getHash) store.sendAction('commit', { id: 'historyGet', hashes: [getHash] }); },
+    },
     { label: t('Show File at Revision'), disabled: !one, action: a('historyShowFile') },
     { label: t('Compare with Local'), disabled: !one, action: a('historyCompareWithLocal') },
     { label: t('Show Diff'), icon: 'vcs/diff', shortcut: 'Ctrl+D', action: a('historyDiff') },
