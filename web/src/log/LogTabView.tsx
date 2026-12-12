@@ -213,6 +213,7 @@ function LogTabBody({ onOpenFile }: { onOpenFile?: (root: string, path: string, 
         e.preventDefault();
         s.refresh();
       } else if (e.altKey && !ctrl && !e.shiftKey && shortcutKey(e) === 'g') {
+        if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.repeat || document.querySelector('.palette-backdrop')) return;
         e.preventDefault();
         s.newTab();
       } else if (e.key === 'F5' && !ctrl && !e.altKey && !e.shiftKey) {

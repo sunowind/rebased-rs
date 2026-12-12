@@ -729,6 +729,7 @@ export function App() {
         if (quitHoldRef.current) return;
         switch (p.name) {
           case 'menu:openSettings':
+            if (modalsRef.current.length || document.querySelector('.palette-backdrop')) return;
             setModals(m =>
               m.some(x => x.key === 'settings')
                 ? m
@@ -741,6 +742,7 @@ export function App() {
           // View > Command Palette… opens (never toggles) the palette: a menu click and the key chord can
           // therefore never cancel each other into a no-op.
           case 'menu:openCommandPalette':
+            if (modalsRef.current.length) return;
             // The two popups never stack: the menu command closes Quick Open like the ⇧⌘P chord does.
             setQuickOpenRoot(null);
             setPalettePrefix(prev => (prev === null ? '' : prev));
@@ -943,12 +945,17 @@ export function App() {
 
   // ---------------------------------------------------------------- Repo actions
 
+  const pickingRepo = useRef(false);
   const pickAndOpenRepo = async () => {
+    if (pickingRepo.current) return;
+    pickingRepo.current = true;
     try {
       const repo = await commands.appPickAndOpenRepo();
       if (repo) setActiveRoot(repo.root); // the repos event brings the full list
     } catch (e) {
       reportError(e);
+    } finally {
+      pickingRepo.current = false;
     }
   };
 
@@ -1562,9 +1569,12 @@ export function App() {
     const onKey = (e: KeyboardEvent) => {
       // A modal dialog owns the keyboard (its frame handles Esc / Enter, the host traps Tab).
       if (quitHoldRef.current || modalsRef.current.length > 0) return;
+      // A visible Log can already have claimed Option+G at the document layer.
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.repeat || (e.ctrlKey && e.metaKey)) return;
       const mod = e.metaKey || e.ctrlKey;
       const key = e.key.toLowerCase();
-      const editable = isEditable(e.target);
+      // The native Branches accelerator is forwarded directly to window, not the focused field.
+      const editable = isEditable(e.target instanceof Element ? e.target : document.activeElement);
       const actions = shortcuts.current;
       // ⌘P / ⇧⌘P on macOS (Ctrl+P / Ctrl+Shift+P elsewhere): ⌘P opens Quick Open, ⇧⌘P the command
       // palette — before any focus check, so it also opens from editors without colliding with the
@@ -1576,6 +1586,8 @@ export function App() {
         else actions.openQuickOpen();
         return;
       }
+      // Both palettes are modal except for their own mode-switch chords.
+      if (document.querySelector('.palette-backdrop')) return;
       // IntelliJ macOS: ⌃V is the branches popup (⌘V stays paste; text fields keep their keys).
       const branchesChord = (e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && key === 'v' && !editable) ||
         (mod && e.shiftKey && !e.altKey && e.code === 'Backquote');
@@ -1600,7 +1612,7 @@ export function App() {
         actions.runTopAction('updateProject');
       } else if (mod && !e.shiftKey && !e.altKey && key === 'k') {
         e.preventDefault();
-        actions.focusCommit();
+        if (activeRootRef.current) actions.focusCommit();
       } else if (mod && e.shiftKey && !e.altKey && key === 'k') {
         e.preventDefault();
         actions.runTopAction('push');
