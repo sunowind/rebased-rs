@@ -19,10 +19,12 @@ export function useDiffWindowClose(enabled: boolean, path: string | undefined) {
   const onDirtyChange = useCallback((value: boolean) => { dirty.current = value; }, []);
   const onRegisterSave = useCallback((value: Save | null) => { save.current = value; }, []);
   const onError = useCallback((error: unknown) => { setFailure(errorText(error)); }, []);
-  const close = useCallback(() => {
+  const closeApprovedWindow = useCallback(() => {
     if (!enabled || closing.current) return;
     closing.current = true;
-    void getCurrentWindow().close().catch(error => {
+    // This guard has already approved the close. Destroy directly using the existing Tauri
+    // capability; close() requires a separate permission and would run the guard again.
+    void getCurrentWindow().destroy().catch(error => {
       closing.current = false;
       onError(error);
     });
@@ -31,8 +33,8 @@ export function useDiffWindowClose(enabled: boolean, path: string | undefined) {
   const requestClose = useCallback(() => {
     if (!enabled || closing.current || saving.current) return;
     if (dirty.current) setConfirming(true);
-    else close();
-  }, [enabled, close]);
+    else closeApprovedWindow();
+  }, [enabled, closeApprovedWindow]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -71,7 +73,7 @@ export function useDiffWindowClose(enabled: boolean, path: string | undefined) {
   const discard = () => {
     if (saving.current) return;
     setConfirming(false);
-    close();
+    closeApprovedWindow();
   };
   const saveAndClose = async () => {
     if (saving.current) return;
@@ -80,7 +82,7 @@ export function useDiffWindowClose(enabled: boolean, path: string | undefined) {
     setFailure(undefined);
     try {
       // FileViewer also checks for edits made while the write was in flight.
-      if (save.current && await save.current() && !dirty.current) close();
+      if (save.current && await save.current() && !dirty.current) closeApprovedWindow();
     } catch (error) {
       onError(error);
     } finally {

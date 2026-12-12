@@ -4,12 +4,12 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { useDiffWindowClose } from '../windowClose';
 
 const desktop = vi.hoisted(() => ({
-  close: vi.fn(async () => undefined),
+  destroy: vi.fn(async () => undefined),
   subscribe: vi.fn(),
   unlisten: vi.fn(),
 }));
 vi.mock('@tauri-apps/api/window', () => ({
-  getCurrentWindow: () => ({ close: desktop.close, onCloseRequested: desktop.subscribe }),
+  getCurrentWindow: () => ({ destroy: desktop.destroy, onCloseRequested: desktop.subscribe }),
 }));
 
 let requestNative: ((event: { preventDefault: () => void }) => void) | undefined;
@@ -68,7 +68,7 @@ afterAll(() => {
 
 beforeEach(() => {
   requestNative = undefined;
-  desktop.close.mockClear();
+  desktop.destroy.mockReset().mockResolvedValue(undefined);
   desktop.unlisten.mockClear();
   desktop.subscribe.mockReset().mockImplementation(async callback => {
     requestNative = callback;
@@ -83,20 +83,20 @@ describe('standalone Diff window close', () => {
     expect(nativeClose()).not.toHaveBeenCalled();
     expect(dialog()).toBeNull();
     escape();
-    expect(desktop.close).toHaveBeenCalledTimes(1);
+    expect(desktop.destroy).toHaveBeenCalledTimes(1);
   });
 
   it('guards native close and Escape; Cancel keeps the buffer and Discard closes', () => {
     render(<Harness />);
     edit();
     expect(nativeClose()).toHaveBeenCalledTimes(1);
-    expect(desktop.close).not.toHaveBeenCalled();
+    expect(desktop.destroy).not.toHaveBeenCalled();
     click('Cancel');
     expect(editor().value).toBe('unsaved work');
     escape();
     expect(screen.getByRole('dialog', { name: 'Unsaved changes in a.txt' })).not.toBeNull();
     click('Discard & Close');
-    expect(desktop.close).toHaveBeenCalledTimes(1);
+    expect(desktop.destroy).toHaveBeenCalledTimes(1);
     expect(nativeClose()).not.toHaveBeenCalled();
   });
 
@@ -108,11 +108,11 @@ describe('standalone Diff window close', () => {
     click('Save and Close');
     await waitFor(() => expect(dialog()).toBeNull());
     expect(screen.getByRole('alert').textContent).toContain('Permission denied');
-    expect(desktop.close).not.toHaveBeenCalled();
+    expect(desktop.destroy).not.toHaveBeenCalled();
     expect(editor().value).toBe('unsaved work');
     escape();
     click('Save and Close');
-    await waitFor(() => expect(desktop.close).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(desktop.destroy).toHaveBeenCalledTimes(1));
     expect(save).toHaveBeenCalledTimes(2);
   });
 
@@ -123,8 +123,22 @@ describe('standalone Diff window close', () => {
     escape();
     click('Save and Close');
     await waitFor(() => expect(dialog()).toBeNull());
-    expect(desktop.close).not.toHaveBeenCalled();
+    expect(desktop.destroy).not.toHaveBeenCalled();
     expect(nativeClose()).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps guarding the unsaved buffer if the approved native destroy is rejected', async () => {
+    desktop.destroy.mockRejectedValueOnce(new Error('Window could not close'));
+    render(<Harness />);
+    edit();
+    expect(nativeClose()).toHaveBeenCalledTimes(1);
+    click('Discard & Close');
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Window could not close'));
+    expect(editor().value).toBe('unsaved work');
+    expect(nativeClose()).toHaveBeenCalledTimes(1);
+    click('Cancel');
+    expect(desktop.destroy).toHaveBeenCalledTimes(1);
+    expect(editor().value).toBe('unsaved work');
   });
 
   it('unsubscribes from native close even if registration finishes after unmount', async () => {
