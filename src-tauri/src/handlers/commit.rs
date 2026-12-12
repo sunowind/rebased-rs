@@ -737,7 +737,7 @@ async fn unshelve(app: &AppHandle, state: &AppState, params: &Value) -> Result<V
         "shelf": to_json(&dialog_shelf)?,
         "selected": selected,
         "changelists": view.changelists.iter().map(|l| l.name.clone()).collect::<Vec<_>>(),
-        "changelist": "",
+        "changelist": view.changelists.iter().find(|l| l.is_default).map(|l| l.name.as_str()).unwrap_or(""),
     });
     let app_handle = app.clone();
     let shelf_id = id.clone();
@@ -747,6 +747,8 @@ async fn unshelve(app: &AppHandle, state: &AppState, params: &Value) -> Result<V
         let selected = selected.clone();
         async move {
             let paths = scoped_unshelve_paths(payload.get("paths"), &selected)?;
+            let list_name = str_field(&payload, "changelist")
+                .ok_or_else(|| invalid("Select an existing changelist"))?;
             let remove_applied = payload
                 .get("removeApplied")
                 .and_then(Value::as_bool)
@@ -754,6 +756,11 @@ async fn unshelve(app: &AppHandle, state: &AppState, params: &Value) -> Result<V
             let state = app.state::<AppState>();
             let mut commit = state.commit.lock().await;
             let current = commit.build_state().await?;
+            let destination = current
+                .changelists
+                .iter()
+                .find(|list| list.name == list_name)
+                .ok_or_else(|| invalid("Select an existing changelist"))?;
             let shelf = current
                 .shelves
                 .iter()
@@ -767,7 +774,9 @@ async fn unshelve(app: &AppHandle, state: &AppState, params: &Value) -> Result<V
                     "The shelf changed. Reopen Unshelve Changes and select the files again.",
                 ));
             }
-            commit.unshelve(&id, Some(&paths), remove_applied).await?;
+            commit
+                .unshelve_into_changelist(&id, &paths, remove_applied, &destination.id)
+                .await?;
             Ok(Value::Null)
         }
     });
