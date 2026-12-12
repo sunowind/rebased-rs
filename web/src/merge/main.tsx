@@ -173,7 +173,9 @@ function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
     if (changingIgnore.current || finished.current) return;
     setSettings(next);
     c.settings = next;
-    fire(commands.mergeSaveSettings(winId, next));
+    pendingProgress.current = pendingProgress.current
+      .then(() => commands.mergeSaveSettings(winId, next))
+      .catch(showSaveError);
   };
 
   const finish = async (result: MergeResult) => {
