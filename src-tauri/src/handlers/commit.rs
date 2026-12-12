@@ -1281,37 +1281,26 @@ async fn create_patch(
 ) -> Result<Value, RpcError> {
     let keys = crate::handlers::dialog::require_keys(params, "commit.createPatch")?;
     let view = state.commit.lock().await.build_state().await?;
+    let offered = changes_for_keys(&view, &keys);
+    if offered.len() != keys.len() {
+        return Err(invalid(
+            "The selected changes are no longer available. Refresh and reopen Create Patch.",
+        ));
+    }
     let props = create_patch_props(&view, &keys);
     let app_handle = app.clone();
-    let fallback = keys.clone();
     let methods: DialogMethods = Arc::new(move |_dialog_id, method, payload| {
         let app = app_handle.clone();
-        let fallback = fallback.clone();
+        let offered = offered.clone();
         Box::pin(async move {
             match method.as_str() {
                 "browseFile" => Ok(DialogStep::Reply(browse_file(&app, &payload).await?)),
                 "browseDir" => Ok(DialogStep::Reply(browse_dir(&app).await?)),
                 "submit" => {
-                    let keys = non_empty_list(&payload, "keys").unwrap_or(fallback);
-                    let to_clipboard = payload
-                        .get("toClipboard")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
-                    let path = str_field(&payload, "path");
-                    let base_path = str_field(&payload, "basePath").map(PathBuf::from);
-                    let reverse = bool_field(&payload, "reverse");
-                    let patch = app
-                        .state::<AppState>()
-                        .commit
-                        .lock()
-                        .await
-                        .create_patch(&keys, reverse, base_path.as_deref())
-                        .await?;
-                    if to_clipboard || path.is_none() {
-                        write_clipboard(&app, &patch)?;
-                    } else if let Some(path) = path {
-                        write_patch_file(Path::new(&path), &patch, payload.get("encoding"))?;
-                    }
+                    submit_local_patch(&app.state::<AppState>(), &offered, &payload, |patch| {
+                        write_clipboard(&app, patch)
+                    })
+                    .await?;
                     Ok(DialogStep::Resolve(Value::Null))
                 }
                 _ => Ok(DialogStep::KeepOpen),
@@ -1329,16 +1318,141 @@ async fn create_patch(
     Ok(Value::Null)
 }
 
-fn write_patch_file(path: &Path, patch: &str, encoding: Option<&Value>) -> Result<(), RpcError> {
-    if is_git_metadata_path(&path.to_string_lossy()) {
-        return Err(invalid(format!(
-            "refusing to write a patch into the git metadata directory: {}",
-            path.display()
-        )));
+async fn submit_local_patch(
+    state: &AppState,
+    offered: &[Change],
+    payload: &Value,
+    write_text: impl FnOnce(&str) -> Result<(), RpcError>,
+) -> Result<(), RpcError> {
+    let invalid_selection = || invalid("Select at least one of the files shown in Create Patch.");
+    let stale = || {
+        invalid("Selected changes disappeared or changed shape. Refresh and reopen Create Patch.")
+    };
+    let input = payload
+        .get("keys")
+        .and_then(Value::as_array)
+        .filter(|keys| !keys.is_empty())
+        .ok_or_else(invalid_selection)?;
+    let mut keys = Vec::with_capacity(input.len());
+    let mut shown = Vec::with_capacity(input.len());
+    let mut seen = std::collections::HashSet::new();
+    let mut roots = std::collections::HashSet::new();
+    for item in input {
+        let key = item
+            .as_str()
+            .filter(|key| seen.insert(*key))
+            .ok_or_else(invalid_selection)?;
+        let row = offered
+            .iter()
+            .find(|row| rebased_core::commit::change_key_of(row) == key)
+            .ok_or_else(invalid_selection)?;
+        keys.push(key.to_owned());
+        shown.push(row);
+        roots.insert(row.root.as_str());
     }
+    let to_clipboard = payload
+        .get("toClipboard")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| invalid("Choose whether to export the patch to a file or the clipboard."))?;
+    let path = if to_clipboard {
+        None
+    } else {
+        Some(
+            str_field(payload, "path")
+                .ok_or_else(|| invalid("Choose a file destination for the patch."))?,
+        )
+    };
+    let base = str_field(payload, "basePath").map(PathBuf::from);
+    let base = match base {
+        Some(path) if path.is_absolute() => Some(
+            path.canonicalize()
+                .ok()
+                .filter(|p| p.is_dir())
+                .ok_or_else(|| invalid("Choose an existing base directory."))?,
+        ),
+        Some(_) => return Err(invalid("Choose an absolute base directory.")),
+        None => None,
+    };
+    if base.is_none() && roots.len() > 1 {
+        return Err(invalid(
+            "Choose a common base directory when exporting changes from multiple repositories.",
+        ));
+    }
+    if let Some(base) = &base {
+        if roots.iter().any(|root| !Path::new(root).starts_with(base)) {
+            return Err(invalid(
+                "The base directory must contain every selected repository.",
+            ));
+        }
+    }
+    let reverse = bool_field(payload, "reverse");
+    let mut commit = state.commit.lock().await;
+    for root in roots {
+        state
+            .repos
+            .get(root)
+            .ok_or_else(stale)?
+            .refresh_checked()
+            .await?;
+    }
+    let view = commit.build_state().await?;
+    let confirmed = changes_for_keys(&view, &keys);
+    if confirmed.len() != shown.len()
+        || confirmed.iter().zip(shown).any(|(current, original)| {
+            current.root != original.root
+                || current.path != original.path
+                || current.old_path != original.old_path
+                || current.status != original.status
+        })
+    {
+        return Err(stale());
+    }
+    let patch = commit
+        .create_confirmed_patch(&confirmed, reverse, base.as_deref())
+        .await?;
+    drop(commit);
+    if patch.is_empty() {
+        return Err(invalid("There is no patch for the selected files."));
+    }
+    match path {
+        Some(path) => write_patch_file(Path::new(&path), &patch, payload.get("encoding")),
+        None => write_text(&patch),
+    }
+}
+
+fn write_patch_file(path: &Path, patch: &str, encoding: Option<&Value>) -> Result<(), RpcError> {
+    use std::io::Write;
+    if !path.is_absolute() || is_git_metadata_path(&path.to_string_lossy()) {
+        return Err(invalid(
+            "Choose an absolute patch filename outside Git metadata.",
+        ));
+    }
+    let parent = path
+        .parent()
+        .and_then(|parent| parent.canonicalize().ok())
+        .filter(|parent| parent.is_dir())
+        .ok_or_else(|| invalid("The patch destination folder is not available."))?;
+    if is_git_metadata_path(&parent.to_string_lossy()) {
+        return Err(invalid("Choose a patch filename outside Git metadata."));
+    }
+    let leaf = path
+        .file_name()
+        .ok_or_else(|| invalid("Choose a filename for the patch."))?;
+    let target = parent.join(leaf);
     let bytes = encode_patch(patch, encoding)?;
-    std::fs::write(path, bytes)
-        .map_err(|e| invalid(format!("cannot write {}: {e}", path.display())))
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&target)
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                invalid("The patch destination already exists. Choose a new filename.")
+            } else {
+                invalid(format!("Cannot create the patch file: {error}"))
+            }
+        })?;
+    file.write_all(&bytes)
+        .map_err(|error| invalid(format!("Cannot write the patch file: {error}")))
 }
 
 fn encode_patch(patch: &str, encoding: Option<&Value>) -> Result<Vec<u8>, RpcError> {
@@ -4783,8 +4897,11 @@ mod tests {
             assert_eq!(std::fs::read(&path).unwrap(), utf8);
         }
 
-        write_patch_file(&path, "+A\n", Some(&json!("ascii"))).unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), b"+A\n");
+        assert!(write_patch_file(&path, "+A\n", Some(&json!("ascii"))).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), utf8);
+        let ascii = path.with_file_name("new-ascii.patch");
+        write_patch_file(&ascii, "+A\n", Some(&json!("ascii"))).unwrap();
+        assert_eq!(std::fs::read(&ascii).unwrap(), b"+A\n");
     }
 
     #[tokio::test]
@@ -6467,3 +6584,7 @@ mod selection_tests;
 #[cfg(test)]
 #[path = "commit_shelf_clean_tests.rs"]
 mod shelf_clean_tests;
+
+#[cfg(test)]
+#[path = "commit_local_patch_tests.rs"]
+mod local_patch_tests;

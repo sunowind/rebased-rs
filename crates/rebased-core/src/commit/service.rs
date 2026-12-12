@@ -1171,8 +1171,41 @@ impl CommitService {
     ) -> Result<String, CoreError> {
         self.refresh().await?;
         let changes = self.changes_for_keys(keys);
+        self.render_local_patch(&changes, reverse, base_path).await
+    }
+
+    /// Render the exact selections already resolved by the Create Patch dialog.
+    pub async fn create_confirmed_patch(
+        &self,
+        changes: &[Change],
+        reverse: bool,
+        base_path: Option<&Path>,
+    ) -> Result<String, CoreError> {
+        for (root, list) in group_by_root(changes) {
+            let repo = self.manager.get(&root).ok_or_else(|| {
+                CoreError::NotFound("The selected repository is no longer open".into())
+            })?;
+            let head = git_ops::has_head(&self.exec, &repo).await?;
+            git_ops::require_file_targets(
+                &self.exec,
+                &repo,
+                &crate::commit::change_paths(&list),
+                head,
+            )
+            .await?;
+            git_ops::require_unoccupied_rollback_sources(&repo, &list)?;
+        }
+        self.render_local_patch(changes, reverse, base_path).await
+    }
+
+    async fn render_local_patch(
+        &self,
+        changes: &[Change],
+        reverse: bool,
+        base_path: Option<&Path>,
+    ) -> Result<String, CoreError> {
         let mut text = String::new();
-        for (root, list) in group_by_root(&changes) {
+        for (root, list) in group_by_root(changes) {
             let Some(repo) = self.manager.get(&root) else {
                 continue;
             };

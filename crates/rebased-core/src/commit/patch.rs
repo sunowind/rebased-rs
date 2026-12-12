@@ -894,9 +894,27 @@ pub fn rebase_patch_paths(patch: &str, repo_root: &Path, base_path: &Path) -> St
     }
     let fix = |p: &str| format!("{rel}/{p}");
     let mut out: Vec<String> = Vec::new();
+    let mut in_headers = false;
     for line in patch.split('\n') {
-        if let Some((a, b)) = match_diff_header(line) {
-            out.push(format!("diff --git a/{} b/{}", fix(&a), fix(&b)));
+        if line.starts_with("diff --git ") {
+            in_headers = true;
+            if let Some((a, b)) = match_diff_header(line) {
+                out.push(format!("diff --git a/{} b/{}", fix(&a), fix(&b)));
+            } else if let Some((old, new)) = line
+                .strip_prefix("diff --git b/")
+                .and_then(|line| line.rsplit_once(" a/"))
+            {
+                out.push(format!("diff --git b/{} a/{}", fix(old), fix(new)));
+            } else {
+                out.push(line.to_owned());
+            }
+            continue;
+        }
+        if line.starts_with("@@ ") || line == "GIT binary patch" {
+            in_headers = false;
+        }
+        if !in_headers {
+            out.push(line.to_owned());
             continue;
         }
         if let Some((marker, side, rest)) = parse_minus_plus_line(line) {
