@@ -543,7 +543,10 @@ pub(super) async fn require_file_targets(
     repo: &Repository,
     paths: &[String],
     check_head: bool,
-) -> Result<(), CoreError> {
+) -> Result<HashMap<String, Vec<String>>, CoreError> {
+    // Preserve exact stage/mode/object records for a dialog that must verify the
+    // same targets again. No worktree content is loaded into the snapshot.
+    let mut entries: HashMap<String, Vec<String>> = HashMap::new();
     let changed = || {
         CoreError::Invalid("A selected file or directory changed. Refresh and try again.".into())
     };
@@ -594,10 +597,14 @@ pub(super) async fn require_file_targets(
                 if !matches!(mode, "100644" | "100755" | "120000") || !names.contains(&path) {
                     return Err(changed());
                 }
+                entries
+                    .entry(path.to_owned())
+                    .or_default()
+                    .push(metadata.to_owned());
             }
         }
     }
-    Ok(())
+    Ok(entries)
 }
 
 /// Reverts changes to HEAD (Rollback): modified files are restored,

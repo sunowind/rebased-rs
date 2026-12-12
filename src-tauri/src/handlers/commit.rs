@@ -612,7 +612,9 @@ fn rollback_props(view: &CommitViewState, keys: &[String]) -> Result<Value, RpcE
 
 fn rollback_selection(allowed: &[String], payload: &Value) -> Result<Vec<String>, RpcError> {
     let keys = dialog::require_keys(payload, "commit.rollback")?;
-    if keys.iter().any(|key| !allowed.contains(key)) {
+    if payload["keys"].as_array().map(Vec::len) != Some(keys.len())
+        || keys.iter().any(|key| !allowed.contains(key))
+    {
         return Err(invalid(
             "Only files selected in this rollback dialog can be rolled back.",
         ));
@@ -620,28 +622,63 @@ fn rollback_selection(allowed: &[String], payload: &Value) -> Result<Vec<String>
     Ok(keys)
 }
 
+struct RollbackDialog {
+    allowed: Vec<String>,
+    snapshot: rebased_core::commit::service::RollbackSnapshot,
+}
+
+async fn prepare_rollback(
+    state: &AppState,
+    keys: Vec<String>,
+) -> Result<(Value, RollbackDialog), RpcError> {
+    let mut service = state.commit.lock().await;
+    let snapshot = service.rollback_snapshot(&keys).await?;
+    let view = service.build_state().await?;
+    let props = rollback_props(&view, &keys)?;
+    if snapshot.files() != changes_for_keys(&view, &keys) {
+        return Err(invalid(
+            "The rollback selection changed. Refresh and try again.",
+        ));
+    }
+    Ok((
+        props,
+        RollbackDialog {
+            allowed: keys,
+            snapshot,
+        },
+    ))
+}
+
+async fn apply_rollback(
+    state: &AppState,
+    dialog: &RollbackDialog,
+    payload: Value,
+) -> Result<Value, RpcError> {
+    let keys = rollback_selection(&dialog.allowed, &payload)?;
+    let delete_added = bool_field(&payload, "deleteAdded");
+    state
+        .commit
+        .lock()
+        .await
+        .rollback_confirmed(&dialog.snapshot, &keys, delete_added)
+        .await?;
+    Ok(Value::Null)
+}
+
 async fn rollback(app: &AppHandle, state: &AppState, params: &Value) -> Result<Value, RpcError> {
     let keys = crate::handlers::dialog::require_keys(params, "commit.rollback")?;
-    let view = state.commit.lock().await.build_state().await?;
-    let props = rollback_props(&view, &keys).map_err(|error| {
+    let (props, plan) = prepare_rollback(state, keys).await.map_err(|error| {
         crate::events::emit_error_toast(app, "Rollback", error.message.clone());
         error
     })?;
+    let plan = Arc::new(plan);
     let app_handle = app.clone();
     let methods = dialog::submit_operation(move |payload: Value| {
         let app = app_handle.clone();
-        let selected = rollback_selection(&keys, &payload);
+        let plan = Arc::clone(&plan);
         async move {
-            let keys = selected?;
-            let delete_added = bool_field(&payload, "deleteAdded");
             let state = app.state::<AppState>();
-            state
-                .commit
-                .lock()
-                .await
-                .rollback(&keys, delete_added)
-                .await?;
-            Ok(Value::Null)
+            apply_rollback(&state, &plan, payload).await
         }
     });
     show_dialog(app, &state.dialogs, "commit.rollback", props, Some(methods)).await?;
@@ -5823,5 +5860,7 @@ mod typed_wire_tests {
     }
 }
 
+#[cfg(test)]
+mod rollback_tests;
 #[cfg(test)]
 mod selection_tests;

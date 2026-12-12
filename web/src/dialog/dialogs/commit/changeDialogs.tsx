@@ -1,4 +1,4 @@
-import { useState } from 'preact/hooks';
+import { useRef, useState } from 'preact/hooks';
 import { Button, Checkbox } from '../../../lib/components';
 import { t } from '../../../lib/l10n';
 import type { Change, ShelfInfo } from '../../../types/bindings';
@@ -12,29 +12,51 @@ registerDialog<{ files: Change[]; selected: string[]; groupByDirectory: boolean 
   const [included, setIncluded] = useState(new Set(props.selected));
   const [deleteAdded, setDeleteAdded] = useState(false);
   const [error, setError] = useState<string>();
-  const hasAdded = props.files.some(f => included.has(changeKey(f)) && (f.status === 'A' || f.status === 'C'));
-  const ok = async () => setError(await submit({ keys: [...included], deleteAdded }));
+  const [busy, setBusy] = useState(false);
+  const submitting = useRef(false);
+  const additions = props.files.filter(f => f.status === 'A' || f.status === 'C').map(changeKey);
+  const hasAdded = additions.some(key => included.has(key));
+  const select = (next: Set<string>) => {
+    if (submitting.current) return;
+    // A destructive opt-in belongs only to the specific additions and copies on screen.
+    if (additions.some(key => next.has(key) !== included.has(key))) setDeleteAdded(false);
+    setIncluded(next);
+  };
+  const close = () => { if (!submitting.current) cancel(); };
+  const ok = async () => {
+    if (submitting.current || !included.size) return;
+    submitting.current = true;
+    setBusy(true);
+    try {
+      const failure = await submit({ keys: [...included], deleteAdded: hasAdded && deleteAdded });
+      if (failure) setDeleteAdded(false);
+      setError(failure);
+    } finally {
+      submitting.current = false;
+      setBusy(false);
+    }
+  };
   return (
     <DialogFrame
       title={t('Rollback Changes')}
       width={620}
       height={520}
       resizable
-      onCancel={cancel}
+      onCancel={close}
       onOk={ok}
-      okDisabled={!included.size}
+      okDisabled={busy || !included.size}
       error={error}
-      left={<Checkbox checked={deleteAdded} disabled={!hasAdded} onChange={setDeleteAdded} label={t('Delete local copies of added files')} />}
+      left={<Checkbox checked={deleteAdded} disabled={busy || !hasAdded} onChange={setDeleteAdded} label={t('Delete local copies of added files')} />}
       buttons={
         <>
-          <Button onClick={cancel}>{t('Cancel')}</Button>
-          <Button primary disabled={!included.size} onClick={ok}>
+          <Button disabled={busy} onClick={close}>{t('Cancel')}</Button>
+          <Button primary disabled={busy || !included.size} onClick={ok}>
             {t('Rollback')}
           </Button>
         </>
       }
     >
-      <ChangesSelector files={props.files} included={included} onIncludedChange={setIncluded} groupByDirectory={props.groupByDirectory} />
+      <ChangesSelector files={props.files} included={included} onIncludedChange={select} groupByDirectory={props.groupByDirectory} />
     </DialogFrame>
   );
 });

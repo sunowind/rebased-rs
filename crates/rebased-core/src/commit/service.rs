@@ -31,6 +31,9 @@ use crate::exec::GitExecutor;
 use crate::repo::{Repository, RepositoryManager};
 use crate::store::Store;
 
+mod rollback;
+pub use rollback::RollbackSnapshot;
+
 const SETTINGS_KV_KEY: &str = "commit.settings";
 const OPTIONS_KV_KEY: &str = "commit.options";
 const HISTORY_KV_KEY: &str = "commit.messageHistory";
