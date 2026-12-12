@@ -950,9 +950,10 @@ mod tests {
 
     #[test]
     fn mark_resolved_and_mark_all_resolved_commands() {
-        let m: Value =
-            serde_json::from_str(&create_merge_model_impl("a\nb\nc", "a1\nb\nc1", "a2\nb\nc2", "none").unwrap())
-                .unwrap();
+        let m: Value = serde_json::from_str(
+            &create_merge_model_impl("a\nb\nc", "a1\nb\nc1", "a2\nb\nc2", "none").unwrap(),
+        )
+        .unwrap();
         let snap = serde_json::to_string(&json!({
             "changes": m["changes"],
             "sides": m["sides"],
@@ -981,9 +982,10 @@ mod tests {
 
     #[test]
     fn user_edits_reject_impossible_negative_shift() {
-        let m: Value =
-            serde_json::from_str(&create_merge_model_impl("a\nb", "a1\nb", "a2\nb", "none").unwrap())
-                .unwrap();
+        let m: Value = serde_json::from_str(
+            &create_merge_model_impl("a\nb", "a1\nb", "a2\nb", "none").unwrap(),
+        )
+        .unwrap();
         let msg = err_message(apply_user_edits_impl(
             &m["changes"].to_string(),
             &m["sides"].to_string(),
@@ -995,20 +997,33 @@ mod tests {
     #[test]
     fn right_then_left_and_mixed_eol_roundtrip() {
         let model = created("a\nb\nc", "a\nL\nc", "a\nR\nc");
-        let first = run(&model, &json!({"kind":"replaceChange","index":0,"side":"right"}));
-        let second = run_chained(&model, &first, &json!({"kind":"replaceChange","index":0,"side":"left"}));
+        let first = run(
+            &model,
+            &json!({"kind":"replaceChange","index":0,"side":"right"}),
+        );
+        let second = run_chained(
+            &model,
+            &first,
+            &json!({"kind":"replaceChange","index":0,"side":"left"}),
+        );
         assert_eq!(second["lines"], json!(["a", "R", "L", "c"]));
         assert_eq!(second["resolvedCount"], 1);
         let mixed = created("a\nb\n", "a\r\nb\r\n", "a\nb");
         assert_eq!(mixed["crlf"], true);
-        assert_eq!(join_text_with_eol_impl(&mixed["lines"].to_string(), true).unwrap(), "a\r\nb\r\n");
+        assert_eq!(
+            join_text_with_eol_impl(&mixed["lines"].to_string(), true).unwrap(),
+            "a\r\nb\r\n"
+        );
     }
 
     #[test]
     fn cjk_and_emoji_offsets_cover_each_side() {
-        let out = compute_inner_differences_impl("量😀 = 🎉;", "量😀 = 🦄;", "量😀 = 🚀;", "default").unwrap();
+        let out =
+            compute_inner_differences_impl("量😀 = 🎉;", "量😀 = 🦄;", "量😀 = 🚀;", "default")
+                .unwrap();
         let v: Value = serde_json::from_str(&out).unwrap();
-        for side in ["base", "left", "right"] { assert_eq!(v[side], json!([[6, 8]])); }
+        for side in ["base", "left", "right"] {
+            assert_eq!(v[side], json!([[6, 8]]));
+        }
     }
-
 }

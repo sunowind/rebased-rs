@@ -416,15 +416,23 @@ mod tests {
         test_support::write(&dir, "a.txt", "a\nCOMMITTED\nc\n");
         test_support::commit_all(&dir, "committed");
         let out = test_support::git_may_fail(&dir, &["stash", "pop"]);
-        assert!(out.contains("CONFLICT"), "stash pop did not conflict:\n{out}");
+        assert!(
+            out.contains("CONFLICT"),
+            "stash pop did not conflict:\n{out}"
+        );
 
         let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
         let state = test_state();
-        crate::handlers::app::open_repo(&state, &root).await.unwrap();
+        crate::handlers::app::open_repo(&state, &root)
+            .await
+            .unwrap();
         let repo = state.repos.get(&root).unwrap();
         // No rebase / merge in progress: the repository alone would say the
         // sides are not reversed.
-        assert_eq!(repo.detect_operation(), rebased_types::OngoingOperation::None);
+        assert_eq!(
+            repo.detect_operation(),
+            rebased_types::OngoingOperation::None
+        );
         let context = rebased_core::conflicts::SessionContext {
             description: "Uncommitted changes from the stash".to_string(),
             left_title: vec![rebased_types::merge::TitlePart {
@@ -473,7 +481,11 @@ mod tests {
     /// A `MergeFinish` whose result lines and states mark every change as
     /// accepted on both sides (the merge window's "apply both" state).
     async fn resolved_finish(state: &crate::AppState, session_id: &str, path: &str) -> MergeFinish {
-        let init = state.conflicts.open_file_merge(session_id, path).await.unwrap();
+        let init = state
+            .conflicts
+            .open_file_merge(session_id, path)
+            .await
+            .unwrap();
         let progress = init.progress.expect("iterative merge progress");
         let states = progress
             .states
@@ -500,7 +512,9 @@ mod tests {
         let dir = test_support::init_conflicted_repo("merge-rows");
         let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
         let state = test_state();
-        crate::handlers::app::open_repo(&state, &root).await.unwrap();
+        crate::handlers::app::open_repo(&state, &root)
+            .await
+            .unwrap();
         let repo = state.repos.get(&root).unwrap();
         let session = state.conflicts.start_session(&repo, None).await.unwrap();
         let entry = entry(&session.session_id, &root, "a.txt", Some("dlg-42"), false);
@@ -553,19 +567,16 @@ mod tests {
         let dir = test_support::init_conflicted_repo("merge-single");
         let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
         let state = test_state();
-        crate::handlers::app::open_repo(&state, &root).await.unwrap();
+        crate::handlers::app::open_repo(&state, &root)
+            .await
+            .unwrap();
         let repo = state.repos.get(&root).unwrap();
         let session = state.conflicts.start_session(&repo, None).await.unwrap();
         let entry = entry(&session.session_id, &root, "a.txt", None, true);
 
-        let followup = after_merge_event(
-            &state,
-            &entry,
-            finish("LEFT"),
-            MergeEvent::Finish,
-        )
-        .await
-        .unwrap();
+        let followup = after_merge_event(&state, &entry, finish("LEFT"), MergeEvent::Finish)
+            .await
+            .unwrap();
         assert!(followup.session_ended);
         assert!(followup.rows.is_none());
         // The session is gone and the file is staged (no unmerged path left).
@@ -588,18 +599,15 @@ mod tests {
         let dir = test_support::init_conflicted_repo("merge-cancel");
         let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
         let state = test_state();
-        crate::handlers::app::open_repo(&state, &root).await.unwrap();
+        crate::handlers::app::open_repo(&state, &root)
+            .await
+            .unwrap();
         let repo = state.repos.get(&root).unwrap();
         let session = state.conflicts.start_session(&repo, None).await.unwrap();
         let entry = entry(&session.session_id, &root, "a.txt", None, true);
-        let followup = after_merge_event(
-            &state,
-            &entry,
-            finish("CANCEL"),
-            MergeEvent::Finish,
-        )
-        .await
-        .unwrap();
+        let followup = after_merge_event(&state, &entry, finish("CANCEL"), MergeEvent::Finish)
+            .await
+            .unwrap();
         assert!(followup.session_ended);
         assert!(state
             .conflicts
@@ -616,7 +624,9 @@ mod tests {
         let dir = test_support::init_conflicted_repo("merge-destroyed");
         let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
         let state = test_state();
-        crate::handlers::app::open_repo(&state, &root).await.unwrap();
+        crate::handlers::app::open_repo(&state, &root)
+            .await
+            .unwrap();
         let repo = state.repos.get(&root).unwrap();
         let session = state.conflicts.start_session(&repo, None).await.unwrap();
         let win_id = windows::merge_window_id(&session.session_id, "a.txt");

@@ -49,8 +49,8 @@ pub use ops::{ConflictContext, PushPlan, RebaseTodoAction, RebaseTodoItem, Workt
 pub use rpc::{
     AppSettings, AppState, ConsoleLineEvent, ConsoleLineKind, ExternalEditor, ExternalTerminal,
     ProgressEvent, RecentRepo, RepoFileContentKind, RepoListFilesResult, RepoReadFileBytesResult,
-    RepoReadFileResult, RepoSummary, RepoWriteFileResult, RpcError, RpcEvent, RpcRequest, RpcResponse,
-    ThemeClass, ThemeData, ThemeMode, Toast, ToastLevel,
+    RepoReadFileResult, RepoSummary, RepoWriteFileResult, RpcError, RpcEvent, RpcRequest,
+    RpcResponse, ThemeClass, ThemeData, ThemeMode, Toast, ToastLevel,
 };
 
 #[cfg(test)]

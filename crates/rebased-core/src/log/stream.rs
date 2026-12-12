@@ -356,7 +356,7 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
     use std::sync::Mutex;
-    use std::time::{Instant, Duration};
+    use std::time::{Duration, Instant};
 
     fn shell_env() -> ShellEnv {
         ShellEnv {
@@ -427,7 +427,10 @@ mod tests {
         fs::write(dir.join("main.txt"), "main").unwrap();
         git(&dir, &["add", "-A"]);
         git(&dir, &["commit", "-m", "main work"]);
-        git(&dir, &["merge", "--no-ff", "-m", "merge feature", "feature"]);
+        git(
+            &dir,
+            &["merge", "--no-ff", "-m", "merge feature", "feature"],
+        );
         dir
     }
 
@@ -479,14 +482,8 @@ mod tests {
         // Real repository: the workspace crate dir lives inside the repo.
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let root_str = root.to_string_lossy().into_owned();
-        let mut s = LogStream::new(
-            "git",
-            &shell_env(),
-            &root,
-            &["HEAD".to_string()],
-            None,
-        )
-        .unwrap();
+        let mut s =
+            LogStream::new("git", &shell_env(), &root, &["HEAD".to_string()], None).unwrap();
         let started = Instant::now();
         let (commits, done) = s.next(1).await.unwrap();
         assert_eq!(commits.len(), 1);
@@ -509,14 +506,7 @@ mod tests {
     #[tokio::test]
     async fn merge_commit_has_two_parents() {
         let dir = temp_merge_repo();
-        let mut s = LogStream::new(
-            "git",
-            &shell_env(),
-            &dir,
-            &["HEAD".to_string()],
-            None,
-        )
-        .unwrap();
+        let mut s = LogStream::new("git", &shell_env(), &dir, &["HEAD".to_string()], None).unwrap();
         let (commits, done) = s.next(1000).await.unwrap();
         assert!(done);
         let merge = commits
@@ -535,14 +525,7 @@ mod tests {
         git(&dir, &["init", "."]);
         git(&dir, &["config", "user.email", "test@example.com"]);
         git(&dir, &["config", "user.name", "Test"]);
-        let mut s = LogStream::new(
-            "git",
-            &shell_env(),
-            &dir,
-            &["HEAD".to_string()],
-            None,
-        )
-        .unwrap();
+        let mut s = LogStream::new("git", &shell_env(), &dir, &["HEAD".to_string()], None).unwrap();
         let err = s.next(10).await.unwrap_err();
         match err {
             CoreError::Git(e) => {
@@ -567,7 +550,12 @@ mod tests {
             "git",
             &shell_env(),
             &dir,
-            &["--branches".into(), "--remotes".into(), "--tags".into(), "HEAD".into()],
+            &[
+                "--branches".into(),
+                "--remotes".into(),
+                "--tags".into(),
+                "HEAD".into(),
+            ],
             None,
         )
         .unwrap();
@@ -638,14 +626,8 @@ mod tests {
     async fn successful_stream_emits_cmd_then_done_once() {
         let dir = temp_repo("done-ok", 2);
         let (sink, lines) = recording_sink();
-        let mut s = LogStream::new(
-            "git",
-            &shell_env(),
-            &dir,
-            &["HEAD".to_string()],
-            Some(sink),
-        )
-        .unwrap();
+        let mut s =
+            LogStream::new("git", &shell_env(), &dir, &["HEAD".to_string()], Some(sink)).unwrap();
         let (commits, done) = s.next(1000).await.unwrap();
         assert!(done);
         assert_eq!(commits.len(), 2);
@@ -680,14 +662,8 @@ mod tests {
         git(&dir, &["config", "user.email", "test@example.com"]);
         git(&dir, &["config", "user.name", "Test"]);
         let (sink, lines) = recording_sink();
-        let mut s = LogStream::new(
-            "git",
-            &shell_env(),
-            &dir,
-            &["HEAD".to_string()],
-            Some(sink),
-        )
-        .unwrap();
+        let mut s =
+            LogStream::new("git", &shell_env(), &dir, &["HEAD".to_string()], Some(sink)).unwrap();
         let err = s.next(10).await.unwrap_err();
         match err {
             CoreError::Git(e) => assert_eq!(e.exit_code, Some(128)),
@@ -703,7 +679,11 @@ mod tests {
             ]
         );
         let events = lines.lock().unwrap().clone();
-        assert!(!events[1].text.trim().is_empty(), "err text: {:?}", events[1]);
+        assert!(
+            !events[1].text.trim().is_empty(),
+            "err text: {:?}",
+            events[1]
+        );
         assert_eq!(events[1].exit_code, None);
         assert_eq!(events[2].exit_code, Some(128));
         assert!(events[2].text.is_empty());
@@ -723,14 +703,8 @@ mod tests {
     async fn disposed_stream_emits_no_completion_events() {
         let dir = temp_repo("done-dispose", 2);
         let (sink, lines) = recording_sink();
-        let mut s = LogStream::new(
-            "git",
-            &shell_env(),
-            &dir,
-            &["HEAD".to_string()],
-            Some(sink),
-        )
-        .unwrap();
+        let mut s =
+            LogStream::new("git", &shell_env(), &dir, &["HEAD".to_string()], Some(sink)).unwrap();
         s.dispose();
         let _ = s.next(10).await;
         let _ = s.next(1000).await;

@@ -160,10 +160,14 @@ pub async fn push(
     run_opts.env = opts.env.clone();
     run_opts.cancel = opts.cancel.clone();
     let r = exec
-        .run_with(Some(root), &arg_refs, ExecOptions {
-            allow_failure: true,
-            ..ExecOptions::from(run_opts)
-        })
+        .run_with(
+            Some(root),
+            &arg_refs,
+            ExecOptions {
+                allow_failure: true,
+                ..ExecOptions::from(run_opts)
+            },
+        )
         .await?;
 
     let refs = parse_push_porcelain(&r.stdout_utf8());
@@ -211,7 +215,12 @@ pub async fn push(
 
 /// IntelliJ's success text: "Pushed 1 commit to origin/master", "Pushed
 /// master to new branch origin/master".
-pub fn push_success_message(spec: &PushSpec, commit_count: u32, new_branch: bool, forced: bool) -> String {
+pub fn push_success_message(
+    spec: &PushSpec,
+    commit_count: u32,
+    new_branch: bool,
+    forced: bool,
+) -> String {
     let target = format!("{}/{}", spec.remote, spec.target);
     let source = spec
         .source
@@ -314,11 +323,15 @@ pub async fn outgoing_commits(
     }
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let out = exec
-        .run_with(Some(root), &arg_refs, ExecOptions {
-            quiet: true,
-            allow_failure: true,
-            ..Default::default()
-        })
+        .run_with(
+            Some(root),
+            &arg_refs,
+            ExecOptions {
+                quiet: true,
+                allow_failure: true,
+                ..Default::default()
+            },
+        )
         .await?;
     let mut commits = Vec::new();
     for rec in out.stdout_utf8().split('\u{1}') {
@@ -376,9 +389,7 @@ pub async fn build_push_plan(
         }
         seen
     };
-    let up_remote = upstream
-        .as_deref()
-        .and_then(|up| remote_of(&remotes, up));
+    let up_remote = upstream.as_deref().and_then(|up| remote_of(&remotes, up));
     let remote = up_remote.clone().or_else(|| {
         default_remote(
             &refs
@@ -404,7 +415,10 @@ pub async fn build_push_plan(
         }
         if let Some(remote) = &r.remote {
             let short = r.name[remote.len() + 1..].to_string();
-            remote_branches.entry(remote.clone()).or_default().push(short);
+            remote_branches
+                .entry(remote.clone())
+                .or_default()
+                .push(short);
         }
     }
     let (commits, is_new) = match &remote {
@@ -414,13 +428,19 @@ pub async fn build_push_plan(
     let ahead = count_commits(
         exec,
         root,
-        &format!("refs/remotes/{}/{target}..{source}", remote.clone().unwrap_or_default()),
+        &format!(
+            "refs/remotes/{}/{target}..{source}",
+            remote.clone().unwrap_or_default()
+        ),
     )
     .await;
     let behind = count_commits(
         exec,
         root,
-        &format!("{source}..refs/remotes/{}/{target}", remote.clone().unwrap_or_default()),
+        &format!(
+            "{source}..refs/remotes/{}/{target}",
+            remote.clone().unwrap_or_default()
+        ),
     )
     .await;
     let plan = PushPlan {
@@ -484,10 +504,14 @@ pub async fn fetch(
     run_opts.env = opts.env.clone();
     run_opts.cancel = opts.cancel.clone();
     let r = exec
-        .run_with(Some(root), &arg_refs, ExecOptions {
-            allow_failure: true,
-            ..ExecOptions::from(run_opts)
-        })
+        .run_with(
+            Some(root),
+            &arg_refs,
+            ExecOptions {
+                allow_failure: true,
+                ..ExecOptions::from(run_opts)
+            },
+        )
         .await?;
     let stderr = r.stderr.clone();
     let stdout = r.stdout_utf8();
@@ -587,13 +611,22 @@ pub async fn pull(
     let mut commits = 0;
     let mut files = 0;
     if outcome.is_success() && before.is_some() {
-        let range = format!("{}..{}", before.clone().unwrap(), after.clone().unwrap_or_default());
+        let range = format!(
+            "{}..{}",
+            before.clone().unwrap(),
+            after.clone().unwrap_or_default()
+        );
         commits = count_commits(exec, root, &range).await;
         if commits > 0 {
             let diff = exec
                 .run_with(
                     Some(root),
-                    &["diff", "--name-only", before.as_deref().unwrap(), after.as_deref().unwrap()],
+                    &[
+                        "diff",
+                        "--name-only",
+                        before.as_deref().unwrap(),
+                        after.as_deref().unwrap(),
+                    ],
                     ExecOptions {
                         quiet: true,
                         allow_failure: true,
@@ -602,11 +635,7 @@ pub async fn pull(
                 )
                 .await;
             if let Ok(out) = diff {
-                files = out
-                    .stdout_utf8()
-                    .lines()
-                    .filter(|l| !l.is_empty())
-                    .count() as u32;
+                files = out.stdout_utf8().lines().filter(|l| !l.is_empty()).count() as u32;
             }
         }
     }
@@ -627,10 +656,14 @@ pub async fn list_remotes(
     root: &Path,
 ) -> Result<Vec<rebased_types::Remote>, CoreError> {
     let out = exec
-        .run_with(Some(root), &["remote", "-v"], ExecOptions {
-            quiet: true,
-            ..Default::default()
-        })
+        .run_with(
+            Some(root),
+            &["remote", "-v"],
+            ExecOptions {
+                quiet: true,
+                ..Default::default()
+            },
+        )
         .await?;
     Ok(crate::repo::parse_remotes(&out.stdout_utf8()))
 }
@@ -643,7 +676,14 @@ pub async fn add_remote(
     url: &str,
 ) -> Result<(), CoreError> {
     exec.run(Some(root), &["remote", "add", name, url]).await?;
-    let _ = fetch(exec, root, &FetchRemote::One(name.to_string()), false, &RunOptions::default()).await;
+    let _ = fetch(
+        exec,
+        root,
+        &FetchRemote::One(name.to_string()),
+        false,
+        &RunOptions::default(),
+    )
+    .await;
     Ok(())
 }
 
@@ -688,7 +728,8 @@ pub async fn clone_repo(
     let mut run_opts = RunOptions::default();
     run_opts.env = opts.env.clone();
     run_opts.cancel = opts.cancel.clone();
-    exec.run_with(None, &arg_refs, ExecOptions::from(run_opts)).await?;
+    exec.run_with(None, &arg_refs, ExecOptions::from(run_opts))
+        .await?;
     Ok(())
 }
 
@@ -729,19 +770,17 @@ mod tests {
         let a = TempDir::new(&format!("{tag}-a"));
         let b = TempDir::new(&format!("{tag}-b"));
         let exec = test_executor();
-        exec.run(Some(bare.path()), &["init", "-q", "--bare", "-b", "master", "."])
-            .await
-            .unwrap();
+        exec.run(
+            Some(bare.path()),
+            &["init", "-q", "--bare", "-b", "master", "."],
+        )
+        .await
+        .unwrap();
         crate::ops::test_support::init_repo(&exec, a.path()).await;
         commit_file(&exec, a.path(), "base", "base").await;
         exec.run(
             Some(a.path()),
-            &[
-                "remote",
-                "add",
-                "origin",
-                &bare.path().to_string_lossy(),
-            ],
+            &["remote", "add", "origin", &bare.path().to_string_lossy()],
         )
         .await
         .unwrap();
@@ -793,9 +832,14 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(matches!(up.outcome, crate::ops::update::UpdateOutcome::Operation(
-            OperationOutcome::Success { .. }
-        )), "{:?}", up.outcome.output().to_string());
+        assert!(
+            matches!(
+                up.outcome,
+                crate::ops::update::UpdateOutcome::Operation(OperationOutcome::Success { .. })
+            ),
+            "{:?}",
+            up.outcome.output().to_string()
+        );
         assert_eq!(up.commits, 1);
         assert_eq!(up.files, 1);
         let out2 = push(
@@ -893,7 +937,12 @@ mod tests {
         let (bare, a, b, exec) = remote_setup("force").await;
         // b rewrites and force-pushes; a's normal push is rejected, a
         // force-with-lease push succeeds only after fetching.
-        sh(&exec, b.path(), &["commit", "-q", "--amend", "-m", "amended base"]).await;
+        sh(
+            &exec,
+            b.path(),
+            &["commit", "-q", "--amend", "-m", "amended base"],
+        )
+        .await;
         sh(&exec, b.path(), &["push", "-q", "--force"]).await;
         let remote_tip = sh(&exec, bare.path(), &["rev-parse", "refs/heads/master"]).await;
         commit_file(&exec, a.path(), "y", "from a").await;
@@ -912,7 +961,10 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(out.status, PushStatus::Rejected, "{}", out.output);
-        assert_eq!(sh(&exec, bare.path(), &["rev-parse", "refs/heads/master"]).await, remote_tip);
+        assert_eq!(
+            sh(&exec, bare.path(), &["rev-parse", "refs/heads/master"]).await,
+            remote_tip
+        );
         // A fetch refreshes the lease; the force push then goes through.
         fetch(
             &exec,
@@ -939,7 +991,10 @@ mod tests {
         .unwrap();
         assert!(out2.is_ok(), "{}", out2.output);
         assert!(out2.refs.iter().any(|r| r.flag == "+"), "forced update");
-        assert_eq!(sh(&exec, bare.path(), &["rev-parse", "refs/heads/master"]).await, sh(&exec, a.path(), &["rev-parse", "HEAD"]).await);
+        assert_eq!(
+            sh(&exec, bare.path(), &["rev-parse", "refs/heads/master"]).await,
+            sh(&exec, a.path(), &["rev-parse", "HEAD"]).await
+        );
     }
 
     #[tokio::test]
@@ -948,11 +1003,24 @@ mod tests {
         commit_file(&exec, a.path(), "first", "selected").await;
         let selected = sh(&exec, a.path(), &["rev-parse", "HEAD"]).await;
         commit_file(&exec, a.path(), "later", "later").await;
-        let result = push(&exec, a.path(), &PushSpec {
-            remote: "origin".into(), source: selected.clone(), target: "master".into(), ..Default::default()
-        }, &RunOptions::default()).await.unwrap();
+        let result = push(
+            &exec,
+            a.path(),
+            &PushSpec {
+                remote: "origin".into(),
+                source: selected.clone(),
+                target: "master".into(),
+                ..Default::default()
+            },
+            &RunOptions::default(),
+        )
+        .await
+        .unwrap();
         assert!(result.is_ok(), "{}", result.output);
-        assert_eq!(sh(&exec, bare.path(), &["rev-parse", "refs/heads/master"]).await, selected);
+        assert_eq!(
+            sh(&exec, bare.path(), &["rev-parse", "refs/heads/master"]).await,
+            selected
+        );
     }
 
     #[tokio::test]
@@ -965,12 +1033,20 @@ mod tests {
         let remotes = list_remotes(&exec, b.path()).await.unwrap();
         assert!(remotes.iter().any(|r| r.name == "upstream"));
         assert!(
-            sh(&exec, b.path(), &["branch", "-r"]).await.contains("upstream/master"),
+            sh(&exec, b.path(), &["branch", "-r"])
+                .await
+                .contains("upstream/master"),
             "fetch after add"
         );
-        edit_remote(&exec, b.path(), "upstream", "upstream", &bare.path().to_string_lossy())
-            .await
-            .unwrap();
+        edit_remote(
+            &exec,
+            b.path(),
+            "upstream",
+            "upstream",
+            &bare.path().to_string_lossy(),
+        )
+        .await
+        .unwrap();
         assert_eq!(list_remotes(&exec, b.path()).await.unwrap().len(), 2);
         remove_remote(&exec, b.path(), "upstream").await.unwrap();
         assert_eq!(list_remotes(&exec, b.path()).await.unwrap().len(), 1);
@@ -988,7 +1064,11 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(pull_result.outcome.is_success(), "{}", pull_result.outcome.output());
+        assert!(
+            pull_result.outcome.is_success(),
+            "{}",
+            pull_result.outcome.output()
+        );
         assert!(pull_result.commits >= 1);
         assert!(pull_result.files >= 1);
 
@@ -997,12 +1077,30 @@ mod tests {
         sh(&exec, a.path(), &["push", "-q"]).await;
         let shallow = TempDir::new("shallow");
         let bare_url = format!("file://{}", bare.path().to_string_lossy());
-        clone_repo(&exec, &bare_url, shallow.path(), Some(1), &RunOptions::default())
-            .await
-            .unwrap();
-        assert!(sh(&exec, shallow.path(), &["rev-parse", "--is-shallow-repository"]).await.contains("true"));
+        clone_repo(
+            &exec,
+            &bare_url,
+            shallow.path(),
+            Some(1),
+            &RunOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert!(sh(
+            &exec,
+            shallow.path(),
+            &["rev-parse", "--is-shallow-repository"]
+        )
+        .await
+        .contains("true"));
         unshallow(&exec, shallow.path()).await.unwrap();
-        assert!(sh(&exec, shallow.path(), &["rev-parse", "--is-shallow-repository"]).await.contains("false"));
+        assert!(sh(
+            &exec,
+            shallow.path(),
+            &["rev-parse", "--is-shallow-repository"]
+        )
+        .await
+        .contains("false"));
     }
 
     #[test]
@@ -1044,7 +1142,9 @@ mod tests {
         // The branch is untouched and no merge was started.
         assert_eq!(sh(&exec, a.path(), &["rev-parse", "HEAD"]).await, head);
         assert_eq!(subjects(&exec, a.path()).await, vec!["from a", "base"]);
-        assert!(!sh(&exec, a.path(), &["status", "--porcelain"]).await.contains("UU"));
+        assert!(!sh(&exec, a.path(), &["status", "--porcelain"])
+            .await
+            .contains("UU"));
     }
 
     #[tokio::test]
@@ -1078,7 +1178,12 @@ mod tests {
             vec!["from a", "from b", "base"]
         );
         assert_eq!(
-            sh(&exec, a.path(), &["rev-list", "--merges", "--count", "HEAD"]).await,
+            sh(
+                &exec,
+                a.path(),
+                &["rev-list", "--merges", "--count", "HEAD"]
+            )
+            .await,
             "0"
         );
     }
@@ -1109,7 +1214,9 @@ mod tests {
             other => panic!("expected Conflicts, got {other:?}"),
         }
         assert_eq!(r.commits, 0);
-        assert!(sh(&exec, a.path(), &["status", "--porcelain"]).await.contains("UU base.txt"));
+        assert!(sh(&exec, a.path(), &["status", "--porcelain"])
+            .await
+            .contains("UU base.txt"));
     }
 
     #[tokio::test]
@@ -1134,7 +1241,12 @@ mod tests {
         assert!(out.is_ok(), "{}", out.output);
         assert_eq!(out.refs[0].flag, "*", "a new remote branch");
         assert_eq!(
-            sh(&exec, a.path(), &["rev-parse", "--abbrev-ref", "topic@{upstream}"]).await,
+            sh(
+                &exec,
+                a.path(),
+                &["rev-parse", "--abbrev-ref", "topic@{upstream}"]
+            )
+            .await,
             "origin/topic"
         );
     }
@@ -1142,7 +1254,12 @@ mod tests {
     #[tokio::test]
     async fn push_force_overwrites_the_remote_history() {
         let (bare, a, b, exec) = remote_setup("plain-force").await;
-        sh(&exec, b.path(), &["commit", "-q", "--amend", "-m", "rewritten"]).await;
+        sh(
+            &exec,
+            b.path(),
+            &["commit", "-q", "--amend", "-m", "rewritten"],
+        )
+        .await;
         sh(&exec, b.path(), &["push", "-q", "--force"]).await;
         commit_file(&exec, a.path(), "y", "from a").await;
 
@@ -1166,10 +1283,7 @@ mod tests {
             sh(&exec, bare.path(), &["rev-parse", "master"]).await,
             sh(&exec, a.path(), &["rev-parse", "master"]).await
         );
-        assert_eq!(
-            subjects(&exec, bare.path()).await,
-            vec!["from a", "base"]
-        );
+        assert_eq!(subjects(&exec, bare.path()).await, vec!["from a", "base"]);
     }
 
     #[tokio::test]
@@ -1208,7 +1322,9 @@ mod tests {
         sh(&exec, a.path(), &["push", "-q", "-u", "origin", "feature"]).await;
         sh(&exec, a.path(), &["checkout", "-q", "master"]).await;
         assert!(
-            sh(&exec, a.path(), &["branch", "-r"]).await.contains("origin/feature"),
+            sh(&exec, a.path(), &["branch", "-r"])
+                .await
+                .contains("origin/feature"),
             "remote branch fetched"
         );
         sh(&exec, bare.path(), &["branch", "-D", "feature"]).await;
@@ -1225,7 +1341,9 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(sh(&exec, a.path(), &["branch", "-r"]).await.contains("origin/feature"));
+        assert!(sh(&exec, a.path(), &["branch", "-r"])
+            .await
+            .contains("origin/feature"));
         let pruned = fetch(
             &exec,
             a.path(),
@@ -1236,7 +1354,9 @@ mod tests {
         .await
         .unwrap();
         assert!(pruned.ok, "{}", pruned.output);
-        assert!(!sh(&exec, a.path(), &["branch", "-r"]).await.contains("origin/feature"));
+        assert!(!sh(&exec, a.path(), &["branch", "-r"])
+            .await
+            .contains("origin/feature"));
     }
 
     #[tokio::test]
@@ -1282,12 +1402,12 @@ mod tests {
         .await
         .unwrap();
         assert!(out.is_ok(), "{}", out.output);
-        assert_eq!(sh(&exec, bare.path(), &["rev-parse", "master"]).await, up_to);
-        // The local branch still has the commit that was not pushed.
         assert_eq!(
-            subjects(&exec, a.path()).await,
-            vec!["two", "one", "base"]
+            sh(&exec, bare.path(), &["rev-parse", "master"]).await,
+            up_to
         );
+        // The local branch still has the commit that was not pushed.
+        assert_eq!(subjects(&exec, a.path()).await, vec!["two", "one", "base"]);
     }
 
     #[tokio::test]
@@ -1316,7 +1436,9 @@ mod tests {
     async fn init_repo_creates_an_empty_repository_without_remotes() {
         let dir = TempDir::new("init");
         let exec = test_executor();
-        crate::ops::remote::init_repo(&exec, dir.path()).await.unwrap();
+        crate::ops::remote::init_repo(&exec, dir.path())
+            .await
+            .unwrap();
         assert!(dir.path().join(".git").is_dir());
         assert!(list_remotes(&exec, dir.path()).await.unwrap().is_empty());
         assert_eq!(
@@ -1406,7 +1528,12 @@ mod tests {
         .unwrap();
         assert!(r.outcome.is_success(), "{}", r.outcome.output());
         assert_eq!(
-            sh(&exec, a.path(), &["rev-list", "--merges", "--count", "HEAD"]).await,
+            sh(
+                &exec,
+                a.path(),
+                &["rev-list", "--merges", "--count", "HEAD"]
+            )
+            .await,
             "1"
         );
     }
@@ -1454,8 +1581,15 @@ mod tests {
         .unwrap();
 
         assert_eq!(out.status, PushStatus::Rejected);
-        assert!(out.needs_update, "expected fetch-first rejection: {:?}", out.output);
-        assert_eq!(sh(&exec, a.path(), &["rev-parse", "HEAD"]).await, head_before);
+        assert!(
+            out.needs_update,
+            "expected fetch-first rejection: {:?}",
+            out.output
+        );
+        assert_eq!(
+            sh(&exec, a.path(), &["rev-parse", "HEAD"]).await,
+            head_before
+        );
         assert_eq!(
             exec.run(Some(a.path()), &["ls-files", "--stage", "-z"])
                 .await
@@ -1478,7 +1612,10 @@ mod tests {
             std::fs::read(a.path().join("untracked.txt")).unwrap(),
             b"untracked-bytes\n"
         );
-        assert_eq!(sh(&exec, a.path(), &["rev-parse", "refs/stash"]).await, user_stash_before);
+        assert_eq!(
+            sh(&exec, a.path(), &["rev-parse", "refs/stash"]).await,
+            user_stash_before
+        );
         assert_eq!(
             sh(&exec, bare.path(), &["rev-parse", "refs/heads/master"]).await,
             remote_head_before
@@ -1492,12 +1629,20 @@ mod tests {
             TempDir::new("push-tag-a"),
             test_executor(),
         );
-        exec.run(Some(bare.path()), &["init", "-q", "--bare", "-b", "master", "."])
-            .await
-            .unwrap();
+        exec.run(
+            Some(bare.path()),
+            &["init", "-q", "--bare", "-b", "master", "."],
+        )
+        .await
+        .unwrap();
         crate::ops::test_support::init_repo(&exec, a.path()).await;
         commit_file(&exec, a.path(), "a.txt", "a").await;
-        sh(&exec, a.path(), &["remote", "add", "origin", &bare.path().to_string_lossy()]).await;
+        sh(
+            &exec,
+            a.path(),
+            &["remote", "add", "origin", &bare.path().to_string_lossy()],
+        )
+        .await;
         sh(&exec, a.path(), &["push", "-q", "-u", "origin", "master"]).await;
         sh(&exec, a.path(), &["tag", "v1.0.0"]).await;
 

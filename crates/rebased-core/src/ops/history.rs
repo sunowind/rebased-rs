@@ -117,14 +117,14 @@ pub async fn load_rebase_commits(
 
 /// Finds the rebase base for editing commits: the parent of the oldest one
 /// (`None` means `--root`).
-pub async fn rebase_base_for(
-    exec: &GitExecutor,
-    root: &Path,
-    oldest: &str,
-) -> Option<String> {
+pub async fn rebase_base_for(exec: &GitExecutor, root: &Path, oldest: &str) -> Option<String> {
     let spec = format!("{oldest}^");
     let out = exec
-        .run_with(Some(root), &["rev-parse", "-q", "--verify", &spec], quiet_allow())
+        .run_with(
+            Some(root),
+            &["rev-parse", "-q", "--verify", &spec],
+            quiet_allow(),
+        )
         .await
         .ok()?;
     if out.exit_code == 0 {
@@ -161,9 +161,7 @@ pub async fn sort_oldest_first(
     ];
     args.extend(hashes.iter().cloned());
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let out = exec
-        .run_with(Some(root), &arg_refs, quiet_allow())
-        .await?;
+    let out = exec.run_with(Some(root), &arg_refs, quiet_allow()).await?;
     let mut dates: HashMap<String, i64> = HashMap::new();
     for line in out.stdout_utf8().lines() {
         if let Some((hash, ct)) = line.split_once(' ') {
@@ -196,9 +194,7 @@ pub async fn commit_messages(
     ];
     args.extend(hashes.iter().cloned());
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let out = exec
-        .run_with(Some(root), &arg_refs, quiet_allow())
-        .await?;
+    let out = exec.run_with(Some(root), &arg_refs, quiet_allow()).await?;
     let mut commits = Vec::new();
     for rec in out.stdout_utf8().split('\u{1}') {
         let rec = rec.strip_prefix('\n').unwrap_or(rec);
@@ -291,7 +287,10 @@ pub async fn interactive_rebase(
     let editor = match &opts.sequence_editor {
         // A template with a `{spec}` placeholder receives the spec path
         // (tests use it to point a wrapper script at this spec).
-        Some(template) => template.replace("{spec}", &rebase_editor::shell_quote(&spec_path.to_string_lossy())),
+        Some(template) => template.replace(
+            "{spec}",
+            &rebase_editor::shell_quote(&spec_path.to_string_lossy()),
+        ),
         None => {
             let exe = std::env::current_exe().map_err(CoreError::Io)?;
             sequence_editor_command(&exe, &spec_path)
@@ -317,7 +316,10 @@ pub async fn interactive_rebase(
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let mut env = engine::non_interactive_env();
     env.insert("GIT_SEQUENCE_EDITOR".to_string(), editor);
-    let run_opts = RunOptions { env, ..RunOptions::default() };
+    let run_opts = RunOptions {
+        env,
+        ..RunOptions::default()
+    };
     run_conflict_aware(exec, root, &arg_refs, &run_opts).await
 }
 
@@ -354,7 +356,9 @@ pub async fn reword_commit(
     opts: &InteractiveRebaseOptions,
 ) -> Result<OperationOutcome, CoreError> {
     let head = rev_parse(exec, root, "HEAD").await;
-    let full = rev_parse(exec, root, hash).await.unwrap_or_else(|| hash.to_string());
+    let full = rev_parse(exec, root, hash)
+        .await
+        .unwrap_or_else(|| hash.to_string());
     if head.as_deref() == Some(full.as_str()) {
         return run_conflict_aware(
             exec,
@@ -498,7 +502,9 @@ pub async fn fixup_into(
     if !commit.is_success() {
         return Ok(commit);
     }
-    let full = rev_parse(exec, root, hash).await.unwrap_or_else(|| hash.to_string());
+    let full = rev_parse(exec, root, hash)
+        .await
+        .unwrap_or_else(|| hash.to_string());
     let base = rebase_base_for(exec, root, &full).await;
     // autosquash needs no editor at all: ':' silences the sequence editor.
     let env = engine::non_interactive_env();
@@ -511,7 +517,10 @@ pub async fn fixup_into(
     args.extend(opts.extra_args.iter().cloned());
     args.push(base.unwrap_or_else(|| "--root".into()));
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let run_opts = RunOptions { env, ..RunOptions::default() };
+    let run_opts = RunOptions {
+        env,
+        ..RunOptions::default()
+    };
     run_conflict_aware(exec, root, &arg_refs, &run_opts).await
 }
 
@@ -657,13 +666,9 @@ pub async fn rebase_branch(
     // branch checked out via the todo's base args).
     if !options.interactive {
         if let Some(branch) = &options.switch_branch {
-            let checkout = run_conflict_aware(
-                exec,
-                root,
-                &["checkout", branch],
-                &RunOptions::default(),
-            )
-            .await?;
+            let checkout =
+                run_conflict_aware(exec, root, &["checkout", branch], &RunOptions::default())
+                    .await?;
             if !checkout.is_success() {
                 return Ok(checkout);
             }
@@ -771,7 +776,10 @@ pub async fn rebase_branch(
         OperationOutcome::Conflicts { .. } | OperationOutcome::Stopped { .. }
     ) && engine::detect_operation(exec, root).await != OngoingOperation::None
     {
-        if let OperationOutcome::Conflicts { saved_changes_kept, .. } = &mut result {
+        if let OperationOutcome::Conflicts {
+            saved_changes_kept, ..
+        } = &mut result
+        {
             *saved_changes_kept = true;
         }
         return Ok(result);
@@ -784,11 +792,7 @@ pub async fn rebase_branch(
 }
 
 /// `git merge-base HEAD <ref>`.
-pub async fn merge_base(
-    exec: &GitExecutor,
-    root: &Path,
-    other: &str,
-) -> Option<String> {
+pub async fn merge_base(exec: &GitExecutor, root: &Path, other: &str) -> Option<String> {
     let out = exec
         .run_with(Some(root), &["merge-base", "HEAD", other], quiet_allow())
         .await
@@ -970,9 +974,7 @@ async fn parent_count(exec: &GitExecutor, root: &Path, hash: &str) -> usize {
         .await
         .ok();
     match out {
-        Some(o) if o.exit_code == 0 => {
-            o.stdout_utf8().trim().split(' ').count().saturating_sub(1)
-        }
+        Some(o) if o.exit_code == 0 => o.stdout_utf8().trim().split(' ').count().saturating_sub(1),
         _ => 0,
     }
 }
@@ -995,7 +997,9 @@ pub async fn undo_commit(
     root: &Path,
     hash: &str,
 ) -> Result<UndoResult, CoreError> {
-    let full = rev_parse(exec, root, hash).await.unwrap_or_else(|| hash.to_string());
+    let full = rev_parse(exec, root, hash)
+        .await
+        .unwrap_or_else(|| hash.to_string());
     let head = rev_parse(exec, root, "HEAD").await;
     if head.as_deref() != Some(full.as_str()) {
         return Err(CoreError::Invalid(
@@ -1010,16 +1014,16 @@ pub async fn undo_commit(
     }
     // Capture the message before the commit disappears.
     let messages = commit_messages(exec, root, &[full.clone()]).await?;
-    let message = messages
-        .first()
-        .map(|c| c.body.clone())
-        .unwrap_or_default();
+    let message = messages.first().map(|c| c.body.clone()).unwrap_or_default();
     if parents == 1 {
         exec.run(Some(root), &["reset", "--soft", "HEAD~1"]).await?;
     } else {
         exec.run(Some(root), &["update-ref", "-d", "HEAD"]).await?;
     }
-    Ok(UndoResult { hash: full, message })
+    Ok(UndoResult {
+        hash: full,
+        message,
+    })
 }
 
 // ------------------------------------------------------------------ guards
@@ -1107,8 +1111,13 @@ mod tests {
         let before = sh(&exec, root, &["status", "--porcelain=v2"]).await;
         let index = sh(&exec, root, &["ls-files", "--stage"]).await;
         let mut saver = StashSaver::new(true);
-        let options = MergeBranchOptions { smart_policy: SmartPolicy::Force, ..Default::default() };
-        let error = merge_branch(&exec, root, "side", &options, &mut saver).await.unwrap_err();
+        let options = MergeBranchOptions {
+            smart_policy: SmartPolicy::Force,
+            ..Default::default()
+        };
+        let error = merge_branch(&exec, root, "side", &options, &mut saver)
+            .await
+            .unwrap_err();
         assert!(error.to_string().contains("Force merge is unavailable"));
         assert_eq!(std::fs::read(root.join("a.txt")).unwrap(), b"blocked\n");
         assert_eq!(std::fs::read(root.join("b.txt")).unwrap(), b"staged\n");
@@ -1127,10 +1136,18 @@ mod tests {
         std::fs::write(root.join("new.txt"), b"keep untracked\n").unwrap();
         let before = sh(&exec, root, &["status", "--porcelain=v2"]).await;
         let mut saver = StashSaver::new(true);
-        let options = MergeBranchOptions { smart_policy: SmartPolicy::Force, ..Default::default() };
-        let error = merge_branch(&exec, root, "side", &options, &mut saver).await.unwrap_err();
+        let options = MergeBranchOptions {
+            smart_policy: SmartPolicy::Force,
+            ..Default::default()
+        };
+        let error = merge_branch(&exec, root, "side", &options, &mut saver)
+            .await
+            .unwrap_err();
         assert!(error.to_string().contains("Force merge is unavailable"));
-        assert_eq!(std::fs::read(root.join("new.txt")).unwrap(), b"keep untracked\n");
+        assert_eq!(
+            std::fs::read(root.join("new.txt")).unwrap(),
+            b"keep untracked\n"
+        );
         assert_eq!(sh(&exec, root, &["status", "--porcelain=v2"]).await, before);
     }
 
@@ -1169,24 +1186,48 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(matches!(switch_outcome, OperationOutcome::LocalChanges { untracked: false, .. }), "{switch_outcome:?}");
-        assert_eq!(sh(&exec, root, &["rev-parse", "--abbrev-ref", "HEAD"]).await, "master");
+        assert!(
+            matches!(
+                switch_outcome,
+                OperationOutcome::LocalChanges {
+                    untracked: false,
+                    ..
+                }
+            ),
+            "{switch_outcome:?}"
+        );
+        assert_eq!(
+            sh(&exec, root, &["rev-parse", "--abbrev-ref", "HEAD"]).await,
+            "master"
+        );
         assert_eq!(std::fs::read(root.join("a.txt")).unwrap(), b"blocked\n");
         assert_eq!(std::fs::read(root.join("b.txt")).unwrap(), b"staged\n");
         assert_eq!(std::fs::read(root.join("c.txt")).unwrap(), b"unstaged\n");
-        assert_eq!(std::fs::read(root.join("new.txt")).unwrap(), b"keep untracked\n");
+        assert_eq!(
+            std::fs::read(root.join("new.txt")).unwrap(),
+            b"keep untracked\n"
+        );
         assert_eq!(sh(&exec, root, &["status", "--porcelain=v2"]).await, before);
         assert_eq!(sh(&exec, root, &["ls-files", "--stage"]).await, index);
 
         // Rebasing onto `side` with a colliding untracked file leaves the untracked blocker and unrelated edits intact.
-        let untracked_outcome = rebase_branch(&exec, root, "side", &RebaseBranchOptions::default(), &mut saver)
-            .await
-            .unwrap();
+        let untracked_outcome = rebase_branch(
+            &exec,
+            root,
+            "side",
+            &RebaseBranchOptions::default(),
+            &mut saver,
+        )
+        .await
+        .unwrap();
         assert!(!untracked_outcome.is_success(), "{untracked_outcome:?}");
         assert_eq!(std::fs::read(root.join("a.txt")).unwrap(), b"blocked\n");
         assert_eq!(std::fs::read(root.join("b.txt")).unwrap(), b"staged\n");
         assert_eq!(std::fs::read(root.join("c.txt")).unwrap(), b"unstaged\n");
-        assert_eq!(std::fs::read(root.join("new.txt")).unwrap(), b"keep untracked\n");
+        assert_eq!(
+            std::fs::read(root.join("new.txt")).unwrap(),
+            b"keep untracked\n"
+        );
         assert_eq!(sh(&exec, root, &["status", "--porcelain=v2"]).await, before);
         assert_eq!(sh(&exec, root, &["ls-files", "--stage"]).await, index);
     }
@@ -1223,8 +1264,15 @@ mod tests {
             subjects(&exec, dir.path()).await,
             vec!["commit D!", "commit c", "commit B!", "commit a"]
         );
-        assert!(sh(&exec, dir.path(), &["log", "-1", "--format=%B", "HEAD~2"]).await.contains("body"));
-        assert_eq!(sh(&exec, dir.path(), &["rev-parse", "HEAD^{tree}"]).await, tree);
+        assert!(
+            sh(&exec, dir.path(), &["log", "-1", "--format=%B", "HEAD~2"])
+                .await
+                .contains("body")
+        );
+        assert_eq!(
+            sh(&exec, dir.path(), &["rev-parse", "HEAD^{tree}"]).await,
+            tree
+        );
     }
 
     #[tokio::test]
@@ -1241,12 +1289,27 @@ mod tests {
 
         let outcome = drop_commits(&exec, root, &[target], &opts).await.unwrap();
         assert!(outcome.is_success(), "{}", outcome.output());
-        assert_eq!(sh(&exec, root, &["rev-parse", ":staged.txt"]).await, staged_blob);
-        assert_eq!(std::fs::read(root.join("staged.txt")).unwrap(), b"staged contents\n");
-        assert_eq!(std::fs::read(root.join("d.txt")).unwrap(), b"unstaged contents\n");
-        let status = exec.run(Some(root), &["status", "--porcelain=v1"]).await.unwrap();
+        assert_eq!(
+            sh(&exec, root, &["rev-parse", ":staged.txt"]).await,
+            staged_blob
+        );
+        assert_eq!(
+            std::fs::read(root.join("staged.txt")).unwrap(),
+            b"staged contents\n"
+        );
+        assert_eq!(
+            std::fs::read(root.join("d.txt")).unwrap(),
+            b"unstaged contents\n"
+        );
+        let status = exec
+            .run(Some(root), &["status", "--porcelain=v1"])
+            .await
+            .unwrap();
         assert_eq!(status.stdout_utf8(), " M d.txt\nA  staged.txt\n");
-        assert_eq!(subjects(&exec, root).await, vec!["commit d", "commit c", "commit a"]);
+        assert_eq!(
+            subjects(&exec, root).await,
+            vec!["commit d", "commit c", "commit a"]
+        );
     }
 
     #[tokio::test]
@@ -1266,10 +1329,28 @@ mod tests {
             .await
             .unwrap();
         assert!(r.is_success(), "{}", r.output());
-        assert_eq!(subjects(&exec, dir.path()).await, vec!["commit d", "b and e", "commit a"]);
-        assert_eq!(exec.run(Some(dir.path()), &["show", "HEAD~1:e.txt"]).await.unwrap().stdout_utf8(), "e\n");
-        assert_eq!(exec.run(Some(dir.path()), &["show", "HEAD:d.txt"]).await.unwrap().stdout_utf8(), "d\n");
-        assert_eq!(sh(&exec, dir.path(), &["ls-tree", "--name-only", "HEAD"]).await, "a.txt\nb.txt\nd.txt\ne.txt");
+        assert_eq!(
+            subjects(&exec, dir.path()).await,
+            vec!["commit d", "b and e", "commit a"]
+        );
+        assert_eq!(
+            exec.run(Some(dir.path()), &["show", "HEAD~1:e.txt"])
+                .await
+                .unwrap()
+                .stdout_utf8(),
+            "e\n"
+        );
+        assert_eq!(
+            exec.run(Some(dir.path()), &["show", "HEAD:d.txt"])
+                .await
+                .unwrap()
+                .stdout_utf8(),
+            "d\n"
+        );
+        assert_eq!(
+            sh(&exec, dir.path(), &["ls-tree", "--name-only", "HEAD"]).await,
+            "a.txt\nb.txt\nd.txt\ne.txt"
+        );
     }
 
     #[tokio::test]
@@ -1311,11 +1392,26 @@ mod tests {
         // The whole message (title + body) survived, not just its subject.
         let body = sh(&exec, dir.path(), &["log", "-1", "--format=%B", "HEAD~1"]).await;
         assert_eq!(body, "merged title\n\nmerged body");
-        assert_eq!(sh(&exec, dir.path(), &["ls-tree", "--name-only", "HEAD~1"]).await, "a.txt\nb.txt\nc.txt");
+        assert_eq!(
+            sh(&exec, dir.path(), &["ls-tree", "--name-only", "HEAD~1"]).await,
+            "a.txt\nb.txt\nc.txt"
+        );
         for file in ["a", "b", "c"] {
-            assert_eq!(exec.run(Some(dir.path()), &["show", &format!("HEAD~1:{file}.txt")]).await.unwrap().stdout_utf8(), format!("{file}\n"));
+            assert_eq!(
+                exec.run(Some(dir.path()), &["show", &format!("HEAD~1:{file}.txt")])
+                    .await
+                    .unwrap()
+                    .stdout_utf8(),
+                format!("{file}\n")
+            );
         }
-        assert_eq!(exec.run(Some(dir.path()), &["show", "HEAD:d.txt"]).await.unwrap().stdout_utf8(), "d\n");
+        assert_eq!(
+            exec.run(Some(dir.path()), &["show", "HEAD:d.txt"])
+                .await
+                .unwrap()
+                .stdout_utf8(),
+            "d\n"
+        );
     }
 
     #[tokio::test]
@@ -1325,7 +1421,12 @@ mod tests {
         commit_file(&exec, dir.path(), "s", "commit s").await;
         sh(&exec, dir.path(), &["checkout", "-q", "master"]).await;
         commit_file(&exec, dir.path(), "c", "commit c").await;
-        sh(&exec, dir.path(), &["merge", "-q", "--no-ff", "side", "-m", "merge side"]).await;
+        sh(
+            &exec,
+            dir.path(),
+            &["merge", "-q", "--no-ff", "side", "-m", "merge side"],
+        )
+        .await;
         commit_file(&exec, dir.path(), "d", "commit d").await;
         let (opts, _editor_dir) = editor_opts("merges");
 
@@ -1341,17 +1442,43 @@ mod tests {
         assert!(log.contains(&"merge side".to_string()), "{log:?}");
         assert!(log.contains(&"commit B!".to_string()), "{log:?}");
         assert!(!log.contains(&"commit c".to_string()), "{log:?}");
-        assert_eq!(sh(&exec, dir.path(), &["rev-list", "--merges", "--count", "HEAD"]).await, "1");
+        assert_eq!(
+            sh(
+                &exec,
+                dir.path(),
+                &["rev-list", "--merges", "--count", "HEAD"]
+            )
+            .await,
+            "1"
+        );
         let merge = sh(&exec, dir.path(), &["rev-parse", "HEAD^1"]).await;
         let parents = sh(&exec, dir.path(), &["rev-list", "--parents", "-1", &merge]).await;
         let p: Vec<_> = parents.split_whitespace().collect();
         assert_eq!(p.len(), 3);
-        assert_eq!(sh(&exec, dir.path(), &["log", "-1", "--format=%s", p[1]]).await, "commit B!");
-        assert_eq!(sh(&exec, dir.path(), &["log", "-1", "--format=%s", p[2]]).await, "commit s");
-        assert_eq!(sh(&exec, dir.path(), &["rev-parse", &format!("{}^", p[2])]).await, p[1]);
-        assert_eq!(sh(&exec, dir.path(), &["ls-tree", "--name-only", &merge]).await, "a.txt\nb.txt\ns.txt");
+        assert_eq!(
+            sh(&exec, dir.path(), &["log", "-1", "--format=%s", p[1]]).await,
+            "commit B!"
+        );
+        assert_eq!(
+            sh(&exec, dir.path(), &["log", "-1", "--format=%s", p[2]]).await,
+            "commit s"
+        );
+        assert_eq!(
+            sh(&exec, dir.path(), &["rev-parse", &format!("{}^", p[2])]).await,
+            p[1]
+        );
+        assert_eq!(
+            sh(&exec, dir.path(), &["ls-tree", "--name-only", &merge]).await,
+            "a.txt\nb.txt\ns.txt"
+        );
         for (file, expected) in [("a", "a\n"), ("b", "b\n"), ("s", "s\n")] {
-            assert_eq!(exec.run(Some(dir.path()), &["show", &format!("{merge}:{file}.txt")]).await.unwrap().stdout_utf8(), expected);
+            assert_eq!(
+                exec.run(Some(dir.path()), &["show", &format!("{merge}:{file}.txt")])
+                    .await
+                    .unwrap()
+                    .stdout_utf8(),
+                expected
+            );
         }
     }
 
@@ -1363,9 +1490,24 @@ mod tests {
         let r = drop_commits(&exec, dir.path(), &[a], &opts).await.unwrap();
         assert!(r.is_success(), "{}", r.output());
         assert_eq!(subjects(&exec, dir.path()).await, vec!["commit b"]);
-        assert_eq!(sh(&exec, dir.path(), &["rev-list", "--parents", "-1", "HEAD"]).await.split_whitespace().count(), 1);
-        assert_eq!(sh(&exec, dir.path(), &["ls-tree", "--name-only", "HEAD"]).await, "b.txt");
-        assert_eq!(exec.run(Some(dir.path()), &["show", "HEAD:b.txt"]).await.unwrap().stdout_utf8(), "b\n");
+        assert_eq!(
+            sh(&exec, dir.path(), &["rev-list", "--parents", "-1", "HEAD"])
+                .await
+                .split_whitespace()
+                .count(),
+            1
+        );
+        assert_eq!(
+            sh(&exec, dir.path(), &["ls-tree", "--name-only", "HEAD"]).await,
+            "b.txt"
+        );
+        assert_eq!(
+            exec.run(Some(dir.path()), &["show", "HEAD:b.txt"])
+                .await
+                .unwrap()
+                .stdout_utf8(),
+            "b\n"
+        );
     }
 
     #[tokio::test]
@@ -1373,7 +1515,9 @@ mod tests {
         let (dir, exec) = make_repo("editstop", &["a", "b", "c", "d"]).await;
         let (opts, _editor_dir) = editor_opts("ed");
         let a = hash_of(&exec, dir.path(), "commit a").await;
-        let commits = load_rebase_commits(&exec, dir.path(), Some(&a)).await.unwrap();
+        let commits = load_rebase_commits(&exec, dir.path(), Some(&a))
+            .await
+            .unwrap();
         let entries: Vec<RebaseEntry> = commits
             .iter()
             .map(|c| RebaseEntry {
@@ -1390,15 +1534,34 @@ mod tests {
         let r = interactive_rebase(&exec, dir.path(), Some(&a), entries, &opts)
             .await
             .unwrap();
-        assert!(matches!(r, OperationOutcome::Stopped { .. }), "{}", r.output());
-        assert_eq!(sh(&exec, dir.path(), &["log", "-1", "--format=%s"]).await, "commit c");
+        assert!(
+            matches!(r, OperationOutcome::Stopped { .. }),
+            "{}",
+            r.output()
+        );
+        assert_eq!(
+            sh(&exec, dir.path(), &["log", "-1", "--format=%s"]).await,
+            "commit c"
+        );
         std::fs::write(dir.path().join("c.txt"), b"edited\n").unwrap();
         sh(&exec, dir.path(), &["add", "c.txt"]).await;
         sh(&exec, dir.path(), &["commit", "-q", "--amend", "--no-edit"]).await;
         let continued = engine::continue_operation(&exec, dir.path()).await.unwrap();
         assert!(continued.is_success(), "{}", continued.output());
-        assert_eq!(exec.run(Some(dir.path()), &["show", "HEAD:c.txt"]).await.unwrap().stdout_utf8(), "edited\n");
-        assert_eq!(exec.run(Some(dir.path()), &["show", "HEAD:d.txt"]).await.unwrap().stdout_utf8(), "d\n");
+        assert_eq!(
+            exec.run(Some(dir.path()), &["show", "HEAD:c.txt"])
+                .await
+                .unwrap()
+                .stdout_utf8(),
+            "edited\n"
+        );
+        assert_eq!(
+            exec.run(Some(dir.path()), &["show", "HEAD:d.txt"])
+                .await
+                .unwrap()
+                .stdout_utf8(),
+            "d\n"
+        );
         assert!(matches!(
             engine::detect_operation(&exec, dir.path()).await,
             OngoingOperation::None
@@ -1412,14 +1575,30 @@ mod tests {
         let head = sh(&exec, dir.path(), &["rev-parse", "HEAD"]).await;
         let tree = sh(&exec, dir.path(), &["rev-parse", "HEAD^{tree}"]).await;
         let a = hash_of(&exec, dir.path(), "commit a").await;
-        let mut entries = load_rebase_commits(&exec, dir.path(), Some(&a)).await.unwrap().iter().map(|c| RebaseEntry {
-            hash: c.hash.clone(), subject: c.subject.clone(), action: RebaseTodoAction::Pick, message: None,
-        }).collect::<Vec<_>>();
+        let mut entries = load_rebase_commits(&exec, dir.path(), Some(&a))
+            .await
+            .unwrap()
+            .iter()
+            .map(|c| RebaseEntry {
+                hash: c.hash.clone(),
+                subject: c.subject.clone(),
+                action: RebaseTodoAction::Pick,
+                message: None,
+            })
+            .collect::<Vec<_>>();
         entries[0].action = RebaseTodoAction::Edit;
-        assert!(matches!(interactive_rebase(&exec, dir.path(), Some(&a), entries, &opts).await.unwrap(), OperationOutcome::Stopped { .. }));
+        assert!(matches!(
+            interactive_rebase(&exec, dir.path(), Some(&a), entries, &opts)
+                .await
+                .unwrap(),
+            OperationOutcome::Stopped { .. }
+        ));
         engine::abort_operation(&exec, dir.path()).await.unwrap();
         assert_eq!(sh(&exec, dir.path(), &["rev-parse", "HEAD"]).await, head);
-        assert_eq!(sh(&exec, dir.path(), &["rev-parse", "HEAD^{tree}"]).await, tree);
+        assert_eq!(
+            sh(&exec, dir.path(), &["rev-parse", "HEAD^{tree}"]).await,
+            tree
+        );
         assert_eq!(sh(&exec, dir.path(), &["status", "--porcelain"]).await, "");
     }
 
@@ -1436,18 +1615,37 @@ mod tests {
         std::fs::write(root.join("untracked.txt"), b"untracked\n").unwrap();
         let index = sh(&exec, root, &["rev-parse", ":staged.txt"]).await;
         let a = hash_of(&exec, root, "commit a").await;
-        let mut entries = load_rebase_commits(&exec, root, Some(&a)).await.unwrap().iter().map(|c| RebaseEntry {
-            hash: c.hash.clone(), subject: c.subject.clone(), action: RebaseTodoAction::Pick, message: None,
-        }).collect::<Vec<_>>();
+        let mut entries = load_rebase_commits(&exec, root, Some(&a))
+            .await
+            .unwrap()
+            .iter()
+            .map(|c| RebaseEntry {
+                hash: c.hash.clone(),
+                subject: c.subject.clone(),
+                action: RebaseTodoAction::Pick,
+                message: None,
+            })
+            .collect::<Vec<_>>();
         entries[0].action = RebaseTodoAction::Edit;
-        assert!(matches!(interactive_rebase(&exec, root, Some(&a), entries, &opts).await.unwrap(), OperationOutcome::Stopped { .. }));
+        assert!(matches!(
+            interactive_rebase(&exec, root, Some(&a), entries, &opts)
+                .await
+                .unwrap(),
+            OperationOutcome::Stopped { .. }
+        ));
         engine::abort_operation(&exec, root).await.unwrap();
         assert_eq!(sh(&exec, root, &["rev-parse", "HEAD"]).await, head);
         assert_eq!(sh(&exec, root, &["rev-parse", ":staged.txt"]).await, index);
         assert_eq!(std::fs::read(root.join("staged.txt")).unwrap(), b"staged\n");
         assert_eq!(std::fs::read(root.join("c.txt")).unwrap(), b"unstaged\n");
-        assert_eq!(std::fs::read(root.join("untracked.txt")).unwrap(), b"untracked\n");
-        assert_eq!(engine::detect_operation(&exec, root).await, OngoingOperation::None);
+        assert_eq!(
+            std::fs::read(root.join("untracked.txt")).unwrap(),
+            b"untracked\n"
+        );
+        assert_eq!(
+            engine::detect_operation(&exec, root).await,
+            OngoingOperation::None
+        );
     }
 
     #[tokio::test]
@@ -1459,16 +1657,36 @@ mod tests {
         std::fs::write(dir.path().join("untracked"), b"untracked\n").unwrap();
         let (opts, _editor_dir) = editor_opts("ed");
         let b = hash_of(&exec, dir.path(), "commit b").await;
-        let r = fixup_into(&exec, dir.path(), &b, false, &opts).await.unwrap();
+        let r = fixup_into(&exec, dir.path(), &b, false, &opts)
+            .await
+            .unwrap();
         assert!(r.is_success(), "{}", r.output());
         assert_eq!(
             subjects(&exec, dir.path()).await,
             vec!["commit d", "commit c", "commit b", "commit a"]
         );
-        assert_eq!(exec.run(Some(dir.path()), &["show", "HEAD~2:b.txt"]).await.unwrap().stdout_utf8(), "b\nfix\n");
-        assert_eq!(exec.run(Some(dir.path()), &["show", "HEAD:d.txt"]).await.unwrap().stdout_utf8(), "d\n");
-        assert_eq!(std::fs::read(dir.path().join("d.txt")).unwrap(), b"unrelated dirty\n");
-        assert_eq!(std::fs::read(dir.path().join("untracked")).unwrap(), b"untracked\n");
+        assert_eq!(
+            exec.run(Some(dir.path()), &["show", "HEAD~2:b.txt"])
+                .await
+                .unwrap()
+                .stdout_utf8(),
+            "b\nfix\n"
+        );
+        assert_eq!(
+            exec.run(Some(dir.path()), &["show", "HEAD:d.txt"])
+                .await
+                .unwrap()
+                .stdout_utf8(),
+            "d\n"
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join("d.txt")).unwrap(),
+            b"unrelated dirty\n"
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join("untracked")).unwrap(),
+            b"untracked\n"
+        );
     }
 
     #[tokio::test]
@@ -1518,7 +1736,9 @@ mod tests {
         );
         // The undone change (the revert's deletion of s.txt) is staged
         // again (soft reset).
-        assert!(sh(&exec, dir.path(), &["status", "--porcelain"]).await.contains("D  s.txt"));
+        assert!(sh(&exec, dir.path(), &["status", "--porcelain"])
+            .await
+            .contains("D  s.txt"));
         // Undoing a non-HEAD commit fails.
         let a = hash_of(&exec, dir.path(), "commit a").await;
         assert!(undo_commit(&exec, dir.path(), &a).await.is_err());
@@ -1529,9 +1749,16 @@ mod tests {
         sh(&exec, dir.path(), &["checkout", "-qb", "side2"]).await;
         commit_file(&exec, dir.path(), "s2", "commit s2").await;
         sh(&exec, dir.path(), &["checkout", "-q", "master"]).await;
-        sh(&exec, dir.path(), &["merge", "-q", "--no-ff", "side2", "-m", "merge side2"]).await;
+        sh(
+            &exec,
+            dir.path(),
+            &["merge", "-q", "--no-ff", "side2", "-m", "merge side2"],
+        )
+        .await;
         let merge_head = sh(&exec, dir.path(), &["rev-parse", "HEAD"]).await;
-        let err = undo_commit(&exec, dir.path(), &merge_head).await.unwrap_err();
+        let err = undo_commit(&exec, dir.path(), &merge_head)
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains("merge commit"));
 
         // Reset HEAD keep.
@@ -1539,17 +1766,24 @@ mod tests {
             .await
             .unwrap();
         assert!(r.is_success(), "{}", r.output());
-        assert_eq!(subjects(&exec, dir.path()).await, vec!["commit s", "commit b", "commit a"]);
+        assert_eq!(
+            subjects(&exec, dir.path()).await,
+            vec!["commit s", "commit b", "commit a"]
+        );
 
         // Annotated tag + tag guards.
         create_tag(&exec, dir.path(), "v1", Some("release one"), None, false)
             .await
             .unwrap();
         assert!(sh(&exec, dir.path(), &["tag", "-l"]).await.contains("v1"));
-        assert!(sh(&exec, dir.path(), &["cat-file", "tag", "v1"]).await.contains("release one"));
+        assert!(sh(&exec, dir.path(), &["cat-file", "tag", "v1"])
+            .await
+            .contains("release one"));
         // Guards: a non-HEAD commit is rejected.
         let b = hash_of(&exec, dir.path(), "commit b").await;
-        assert!(ensure_in_current_branch(&exec, dir.path(), &[b.clone()]).await.is_ok());
+        assert!(ensure_in_current_branch(&exec, dir.path(), &[b.clone()])
+            .await
+            .is_ok());
     }
 
     #[tokio::test]
@@ -1572,7 +1806,9 @@ mod tests {
         .await
         .unwrap();
         assert!(r.is_success(), "{}", r.output());
-        assert!(sh(&exec, dir.path(), &["log", "-1", "--format=%s"]).await.starts_with("Merge branch"));
+        assert!(sh(&exec, dir.path(), &["log", "-1", "--format=%s"])
+            .await
+            .starts_with("Merge branch"));
 
         // Rebase master content onto side in a fresh branch.
         sh(&exec, dir.path(), &["checkout", "-qb", "other", "master"]).await;

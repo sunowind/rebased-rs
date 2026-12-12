@@ -471,9 +471,7 @@ fn spawn_git_dialog(app: &AppHandle, dialog: GitDialog) {
                 handlers::ops::open_update_project_dialog(&app, &state, &root).await
             }
             GitDialog::Pull => handlers::ops::open_pull_dialog(&app, &state, &root).await,
-            GitDialog::Merge => {
-                handlers::ops::open_merge_dialog(&app, &state, &root, None).await
-            }
+            GitDialog::Merge => handlers::ops::open_merge_dialog(&app, &state, &root, None).await,
             GitDialog::Rebase => handlers::ops::open_rebase_dialog(&app, &state, &root).await,
             GitDialog::CheckoutRevision => {
                 handlers::ops::open_checkout_revision_dialog(&app, &state, &root).await
@@ -536,14 +534,11 @@ fn spawn_interactive_rebase(app: &AppHandle) {
     tauri::async_runtime::spawn(async move {
         let state = app.state::<AppState>();
         let Some(root) = state.active_root() else {
-            events::emit_error_toast(
-                &app,
-                "Interactive Rebase",
-                "No repository is open".into(),
-            );
+            events::emit_error_toast(&app, "Interactive Rebase", "No repository is open".into());
             return;
         };
-        if let Err(e) = handlers::log::open_interactive_rebase_dialog(&app, &state, &root, None).await
+        if let Err(e) =
+            handlers::log::open_interactive_rebase_dialog(&app, &state, &root, None).await
         {
             events::emit_error_toast(&app, "Interactive Rebase", e.message);
         }

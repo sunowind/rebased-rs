@@ -33,10 +33,7 @@ pub async fn load_details(
     if hashes.is_empty() {
         return Ok(Vec::new());
     }
-    let fmt = format!(
-        "{}%x00%B%x00%G?%x00%GS%x01",
-        LOG_FORMAT.replace("%x01", "")
-    );
+    let fmt = format!("{}%x00%B%x00%G?%x00%GS%x01", LOG_FORMAT.replace("%x01", ""));
     let mut args: Vec<String> = vec![
         "show".into(),
         "-s".into(),
@@ -127,7 +124,9 @@ pub fn parse_name_status(root: &str, out: &str) -> Vec<Change> {
     let mut changes = Vec::new();
     let mut i = 0;
     while i < parts.len() {
-        let Some(letter) = parts[i].chars().next() else { break };
+        let Some(letter) = parts[i].chars().next() else {
+            break;
+        };
         if letter == 'R' || letter == 'C' {
             if i + 2 >= parts.len() {
                 break;
@@ -365,7 +364,11 @@ pub fn remote_web_url(url: &str) -> Option<String> {
     {
         Some(rest) => {
             let sep = rest.find(|c| c == ':' || c == '/')?;
-            return Some(format!("https://{}/{}", &rest[..sep], strip(&rest[sep + 1..])));
+            return Some(format!(
+                "https://{}/{}",
+                &rest[..sep],
+                strip(&rest[sep + 1..])
+            ));
         }
         None => url,
     };
@@ -380,7 +383,11 @@ pub fn remote_web_url(url: &str) -> Option<String> {
     let at = rest.find('@').filter(|&i| rest[..i].find('/').is_none());
     let rest = at.map(|i| &rest[i + 1..]).unwrap_or(rest);
     let slash = rest.find('/')?;
-    Some(format!("{scheme}://{}/{}", &rest[..slash], strip(&rest[slash + 1..])))
+    Some(format!(
+        "{scheme}://{}/{}",
+        &rest[..slash],
+        strip(&rest[slash + 1..])
+    ))
 }
 
 /// Parses absolute (`YYYY-MM-DD`, UTC like JS `Date.parse`) and simple
@@ -570,10 +577,7 @@ mod tests {
     #[test]
     fn parses_name_status_with_renames() {
         // Port of test/logHost.test.ts 'parses name-status with renames'.
-        let c = parse_name_status(
-            "/r",
-            "M\0a.txt\0R100\0old.txt\0new.txt\0D\0gone.txt\0",
-        );
+        let c = parse_name_status("/r", "M\0a.txt\0R100\0old.txt\0new.txt\0D\0gone.txt\0");
         assert_eq!(c.len(), 3);
         assert_eq!(c[0].root, "/r");
         assert_eq!(c[0].path, "a.txt");
@@ -637,7 +641,10 @@ mod tests {
         git(&dir, &["add", "-A"]);
         git(&dir, &["commit", "-m", "feature work"]);
         git(&dir, &["checkout", "-"]);
-        git(&dir, &["merge", "--no-ff", "-m", "merge feature", "feature"]);
+        git(
+            &dir,
+            &["merge", "--no-ff", "-m", "merge feature", "feature"],
+        );
 
         let head = head(&dir);
         let all = load_details(&exec, &dir, &[head.clone(), root.clone()])
@@ -661,10 +668,9 @@ mod tests {
         let base = git(&dir, &["rev-parse", "HEAD~2"]).trim().to_string();
 
         // Single commit: diff to its first parent.
-        let (changes, left, right) =
-            load_changes(&exec, &dir, &[head.clone()], |_| None)
-                .await
-                .unwrap();
+        let (changes, left, right) = load_changes(&exec, &dir, &[head.clone()], |_| None)
+            .await
+            .unwrap();
         assert_eq!(left, mid);
         assert_eq!(right, head);
         assert_eq!(changes.len(), 1);
@@ -673,19 +679,18 @@ mod tests {
 
         // Multi selection: from the parent of the oldest to the newest.
         let (changes, left, right) =
-            load_changes(&exec, &dir, &[head.clone(), mid.clone()], |_| {
-                None
-            })
-            .await
-            .unwrap();
+            load_changes(&exec, &dir, &[head.clone(), mid.clone()], |_| None)
+                .await
+                .unwrap();
         assert_eq!(left, base);
         assert_eq!(right, head);
         let paths: Vec<&str> = changes.iter().map(|c| c.path.as_str()).collect();
         assert!(paths.contains(&"a.txt") && paths.contains(&"c.txt") && paths.contains(&"d.txt"));
 
         // Root commit: left is the empty tree, everything is added.
-        let (changes, left, right) =
-            load_changes(&exec, &dir, &[base.clone()], |_| None).await.unwrap();
+        let (changes, left, right) = load_changes(&exec, &dir, &[base.clone()], |_| None)
+            .await
+            .unwrap();
         assert_eq!(left, EMPTY_TREE);
         assert_eq!(right, base);
         assert!(changes.iter().all(|c| c.status == ChangeStatus::Added));
@@ -702,13 +707,12 @@ mod tests {
         let exec = test_exec();
         let head = head(&dir);
         let root = git(&dir, &["rev-parse", "HEAD~2"]).trim().to_string();
-        let (changes, left, _) =
-            load_changes(&exec, &dir, &[head.clone()], |h| {
-                assert_eq!(h, head.as_str());
-                Some(vec![root.clone()])
-            })
-            .await
-            .unwrap();
+        let (changes, left, _) = load_changes(&exec, &dir, &[head.clone()], |h| {
+            assert_eq!(h, head.as_str());
+            Some(vec![root.clone()])
+        })
+        .await
+        .unwrap();
         assert_eq!(left, root);
         assert_eq!(changes.len(), 3, "{:?}", changes);
         let _ = fs::remove_dir_all(&dir);
@@ -732,7 +736,10 @@ mod tests {
         fs::write(dir.join("main.txt"), "main\n").unwrap();
         git(&dir, &["add", "-A"]);
         git(&dir, &["commit", "-m", "main work"]);
-        git(&dir, &["merge", "--no-ff", "-m", "merge feature", "feature"]);
+        git(
+            &dir,
+            &["merge", "--no-ff", "-m", "merge feature", "feature"],
+        );
 
         let merge = head(&dir);
         let parents: Vec<String> = git(&dir, &["rev-parse", "HEAD^@"])
@@ -789,7 +796,10 @@ mod tests {
             Some("https://gitlab.com/a/b".into())
         );
         assert_eq!(remote_web_url("/local/path"), None);
-        assert_eq!(remote_web_url("https://user@bitbucket.org/team/repo/"), Some("https://bitbucket.org/team/repo".into()));
+        assert_eq!(
+            remote_web_url("https://user@bitbucket.org/team/repo/"),
+            Some("https://bitbucket.org/team/repo".into())
+        );
     }
 
     #[test]
@@ -835,7 +845,10 @@ mod tests {
         assert_eq!(parse_date("2026-6-1"), None);
         assert_eq!(parse_date("2026-13-01"), None);
         // A timestamp with a time is accepted (UTC).
-        assert_eq!(parse_date("2026-06-01 12:30:15"), Some(1780272000 + 12 * 3600 + 30 * 60 + 15));
+        assert_eq!(
+            parse_date("2026-06-01 12:30:15"),
+            Some(1780272000 + 12 * 3600 + 30 * 60 + 15)
+        );
     }
 
     #[tokio::test]

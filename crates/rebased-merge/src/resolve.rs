@@ -53,7 +53,10 @@ fn code_point_at(u: &[u16], offset: usize) -> (u32, usize) {
     if (0xD800..0xDC00).contains(&hi) && offset + 1 < u.len() {
         let lo = u[offset + 1];
         if (0xDC00..0xE000).contains(&lo) {
-            return (0x10000 + (((hi as u32 - 0xD800) << 10) | (lo as u32 - 0xDC00)), 2);
+            return (
+                0x10000 + (((hi as u32 - 0xD800) << 10) | (lo as u32 - 0xDC00)),
+                2,
+            );
         }
     }
     (hi as u32, 1)
@@ -116,13 +119,23 @@ fn changes_of(it: &Iterable2) -> Vec<Range> {
     let mut p2 = 0i64;
     for u in &it.unchanged {
         if u.s1 > p1 || u.s2 > p2 {
-            out.push(Range { s1: p1, e1: u.s1, s2: p2, e2: u.s2 });
+            out.push(Range {
+                s1: p1,
+                e1: u.s1,
+                s2: p2,
+                e2: u.s2,
+            });
         }
         p1 = u.e1;
         p2 = u.e2;
     }
     if p1 < it.len1 || p2 < it.len2 {
-        out.push(Range { s1: p1, e1: it.len1, s2: p2, e2: it.len2 });
+        out.push(Range {
+            s1: p1,
+            e1: it.len1,
+            s2: p2,
+            e2: it.len2,
+        });
     }
     out
 }
@@ -431,7 +444,10 @@ fn is_equal_texts16(a: &[u16], b: &[u16], policy: ComparisonPolicy) -> bool {
             .iter()
             .copied()
             .filter(|&u| !is_space_enter_or_tab_unit(u))
-            .eq(b.iter().copied().filter(|&u| !is_space_enter_or_tab_unit(u))),
+            .eq(b
+                .iter()
+                .copied()
+                .filter(|&u| !is_space_enter_or_tab_unit(u))),
     }
 }
 
@@ -445,7 +461,14 @@ fn get_chunk(words: &[InlineChunk], i: i64) -> Option<&InlineChunk> {
     }
 }
 
-fn expand_forward_list(d1: &[InlineChunk], d2: &[InlineChunk], s1: i64, s2: i64, e1: i64, e2: i64) -> i64 {
+fn expand_forward_list(
+    d1: &[InlineChunk],
+    d2: &[InlineChunk],
+    s1: i64,
+    s2: i64,
+    e1: i64,
+    e2: i64,
+) -> i64 {
     let old = s1;
     let mut s1 = s1;
     let mut s2 = s2;
@@ -461,7 +484,14 @@ fn expand_forward_list(d1: &[InlineChunk], d2: &[InlineChunk], s1: i64, s2: i64,
     s1 - old
 }
 
-fn expand_backward_list(d1: &[InlineChunk], d2: &[InlineChunk], s1: i64, s2: i64, e1: i64, e2: i64) -> i64 {
+fn expand_backward_list(
+    d1: &[InlineChunk],
+    d2: &[InlineChunk],
+    s1: i64,
+    s2: i64,
+    e1: i64,
+    e2: i64,
+) -> i64 {
     let old = e1;
     let mut e1 = e1;
     let mut e2 = e2;
@@ -485,7 +515,10 @@ fn is_separated_with_whitespace(text: &[u16], w1: &InlineChunk, w2: &InlineChunk
     }
     let mut i = w1.end as i64;
     while i < w2.start as i64 {
-        if text.get(i as usize).is_some_and(|&u| is_space_enter_or_tab_unit(u)) {
+        if text
+            .get(i as usize)
+            .is_some_and(|&u| is_space_enter_or_tab_unit(u))
+        {
             return true;
         }
         i += 1;
@@ -493,7 +526,13 @@ fn is_separated_with_whitespace(text: &[u16], w1: &InlineChunk, w2: &InlineChunk
     false
 }
 
-fn find_sequence_edge_shift(text: &[u16], words: &[InlineChunk], offset: i64, count: i64, left_to_right: bool) -> i64 {
+fn find_sequence_edge_shift(
+    text: &[u16],
+    words: &[InlineChunk],
+    offset: i64,
+    count: i64,
+    left_to_right: bool,
+) -> i64 {
     for i in 0..count {
         let (w1i, w2i) = if left_to_right {
             (offset + i, offset + i + 1)
@@ -563,8 +602,10 @@ fn process(
     }
     let count1 = r1.e1 - r1.s1;
     let count2 = r2.e1 - r2.s1;
-    let equal_forward = expand_forward_list(words1, words2, r1.e1, r1.e2, r1.e1 + count2, r1.e2 + count2);
-    let equal_backward = expand_backward_list(words1, words2, r2.s1 - count1, r2.s2 - count1, r2.s1, r2.s2);
+    let equal_forward =
+        expand_forward_list(words1, words2, r1.e1, r1.e2, r1.e1 + count2, r1.e2 + count2);
+    let equal_backward =
+        expand_backward_list(words1, words2, r2.s1 - count1, r2.s2 - count1, r2.s1, r2.s2);
     if equal_forward == 0 && equal_backward == 0 {
         return Ok(());
     }
@@ -591,7 +632,16 @@ fn process(
         return process(ranges, text1, text2, words1, words2);
     }
     let touch_left = r1.e1 == r2.s1;
-    let shift = get_shift(touch_left, equal_forward, equal_backward, r2, text1, text2, words1, words2)?;
+    let shift = get_shift(
+        touch_left,
+        equal_forward,
+        equal_backward,
+        r2,
+        text1,
+        text2,
+        words1,
+        words2,
+    )?;
     if shift != 0 {
         let ra = Range {
             s1: r1.s1,
@@ -652,7 +702,10 @@ fn compare_punctuation(text1: &[u16], text2: &[u16]) -> Iterable2 {
     let mut b = ChangeBuilder::new(text1.len() as i64, text2.len() as i64);
     for r in &it.unchanged {
         for i in 0..(r.e1 - r.s1) {
-            b.mark_equal(p1[(r.s1 + i) as usize] as i64, p2[(r.s2 + i) as usize] as i64);
+            b.mark_equal(
+                p1[(r.s1 + i) as usize] as i64,
+                p2[(r.s2 + i) as usize] as i64,
+            );
         }
     }
     b.finish()
@@ -660,7 +713,11 @@ fn compare_punctuation(text1: &[u16], text2: &[u16]) -> Iterable2 {
 
 /// Compare one sequence with two others as if they were one
 /// (`ByWordRt.comparePunctuation2Side`).
-fn compare_punctuation2_side(text1: &[u16], text21: &[u16], text22: &[u16]) -> (Iterable2, Iterable2) {
+fn compare_punctuation2_side(
+    text1: &[u16],
+    text21: &[u16],
+    text22: &[u16],
+) -> (Iterable2, Iterable2) {
     let mut combined: Vec<u16> = Vec::with_capacity(text21.len() + text22.len());
     combined.extend_from_slice(text21);
     combined.extend_from_slice(text22);
@@ -710,7 +767,15 @@ fn compare_punctuation2_side(text1: &[u16], text21: &[u16], text22: &[u16]) -> (
 
 // ---------------------------------------------------------------- ByWordRt.AdjustmentPunctuationMatcher
 
-fn match_range(builder: &mut ChangeBuilder, text1: &[u16], text2: &[u16], s1: i64, s2: i64, e1: i64, e2: i64) {
+fn match_range(
+    builder: &mut ChangeBuilder,
+    text1: &[u16],
+    text2: &[u16],
+    s1: i64,
+    s2: i64,
+    e1: i64,
+    e2: i64,
+) {
     if s1 == e1 && s2 == e2 {
         return;
     }
@@ -782,7 +847,12 @@ struct LastGap {
 
 impl LastGap {
     fn unset() -> Self {
-        LastGap { s1: -1, s2: -1, e1: -1, e2: -1 }
+        LastGap {
+            s1: -1,
+            s2: -1,
+            e1: -1,
+            e2: -1,
+        }
     }
 }
 
@@ -828,21 +898,61 @@ fn match_backward_fn(
     i1: i64,
     i2: i64,
 ) -> Result<(), ResolveError> {
-    let s1 = if i1 == 0 { 0 } else { words1[(i1 - 1) as usize].end as i64 };
-    let s2 = if i2 == 0 { 0 } else { words2[(i2 - 1) as usize].end as i64 };
-    let e1 = if i1 == words1.len() as i64 { text1.len() as i64 } else { words1[i1 as usize].start as i64 };
-    let e2 = if i2 == words2.len() as i64 { text2.len() as i64 } else { words2[i2 as usize].start as i64 };
+    let s1 = if i1 == 0 {
+        0
+    } else {
+        words1[(i1 - 1) as usize].end as i64
+    };
+    let s2 = if i2 == 0 {
+        0
+    } else {
+        words2[(i2 - 1) as usize].end as i64
+    };
+    let e1 = if i1 == words1.len() as i64 {
+        text1.len() as i64
+    } else {
+        words1[i1 as usize].start as i64
+    };
+    let e2 = if i2 == words2.len() as i64 {
+        text2.len() as i64
+    } else {
+        words2[i2 as usize].start as i64
+    };
     match_backward_range(builder, text1, text2, s1, s2, e1, e2, *last)?;
     *last = LastGap::unset();
     Ok(())
 }
 
 /// The TS `matchForward`: remembers the gap after chunk pair `(i1, i2)`.
-fn match_forward_fn(last: &mut LastGap, words1: &[InlineChunk], words2: &[InlineChunk], len1: i64, len2: i64, i1: i64, i2: i64) {
-    last.s1 = if i1 == -1 { 0 } else { words1[i1 as usize].end as i64 };
-    last.s2 = if i2 == -1 { 0 } else { words2[i2 as usize].end as i64 };
-    last.e1 = if i1 + 1 == words1.len() as i64 { len1 } else { words1[(i1 + 1) as usize].start as i64 };
-    last.e2 = if i2 + 1 == words2.len() as i64 { len2 } else { words2[(i2 + 1) as usize].start as i64 };
+fn match_forward_fn(
+    last: &mut LastGap,
+    words1: &[InlineChunk],
+    words2: &[InlineChunk],
+    len1: i64,
+    len2: i64,
+    i1: i64,
+    i2: i64,
+) {
+    last.s1 = if i1 == -1 {
+        0
+    } else {
+        words1[i1 as usize].end as i64
+    };
+    last.s2 = if i2 == -1 {
+        0
+    } else {
+        words2[i2 as usize].end as i64
+    };
+    last.e1 = if i1 + 1 == words1.len() as i64 {
+        len1
+    } else {
+        words1[(i1 + 1) as usize].start as i64
+    };
+    last.e2 = if i2 + 1 == words2.len() as i64 {
+        len2
+    } else {
+        words2[(i2 + 1) as usize].start as i64
+    };
 }
 
 fn match_adjustment_delimiters(
@@ -863,7 +973,16 @@ fn match_adjustment_delimiters(
         while i < ch.e1 - ch.s1 {
             let i1 = ch.s1 + i;
             let i2 = ch.s2 + i;
-            match_backward_fn(&mut builder, text1, text2, words1, words2, &mut last, i1, i2)?;
+            match_backward_fn(
+                &mut builder,
+                text1,
+                text2,
+                words1,
+                words2,
+                &mut last,
+                i1,
+                i2,
+            )?;
             builder.mark_equal_range(
                 words1[i1 as usize].start as i64,
                 words2[i2 as usize].start as i64,
@@ -896,7 +1015,9 @@ fn expand_ignored_forward2(t1: &[u16], t2: &[u16], s1: i64, s2: i64, e1: i64, e2
     while s1 < e1
         && s2 < e2
         && t1.get(s1 as usize) == t2.get(s2 as usize)
-        && t1.get(s1 as usize).is_some_and(|&u| is_space_enter_or_tab_unit(u))
+        && t1
+            .get(s1 as usize)
+            .is_some_and(|&u| is_space_enter_or_tab_unit(u))
     {
         s1 += 1;
         s2 += 1;
@@ -911,7 +1032,9 @@ fn expand_ignored_backward2(t1: &[u16], t2: &[u16], s1: i64, s2: i64, e1: i64, e
     while s1 < e1
         && s2 < e2
         && t1.get((e1 - 1) as usize) == t2.get((e2 - 1) as usize)
-        && t1.get((e1 - 1) as usize).is_some_and(|&u| is_space_enter_or_tab_unit(u))
+        && t1
+            .get((e1 - 1) as usize)
+            .is_some_and(|&u| is_space_enter_or_tab_unit(u))
     {
         e1 -= 1;
         e2 -= 1;
@@ -921,7 +1044,10 @@ fn expand_ignored_backward2(t1: &[u16], t2: &[u16], s1: i64, s2: i64, e1: i64, e
 
 fn trim_start(t: &[u16], s: i64, e: i64) -> i64 {
     let mut s = s;
-    while s < e && t.get(s as usize).is_some_and(|&u| is_space_enter_or_tab_unit(u)) {
+    while s < e
+        && t.get(s as usize)
+            .is_some_and(|&u| is_space_enter_or_tab_unit(u))
+    {
         s += 1;
     }
     s
@@ -929,7 +1055,10 @@ fn trim_start(t: &[u16], s: i64, e: i64) -> i64 {
 
 fn trim_end(t: &[u16], s: i64, e: i64) -> i64 {
     let mut e = e;
-    while s < e && t.get((e - 1) as usize).is_some_and(|&u| is_space_enter_or_tab_unit(u)) {
+    while s < e
+        && t.get((e - 1) as usize)
+            .is_some_and(|&u| is_space_enter_or_tab_unit(u))
+    {
         e -= 1;
     }
     e
@@ -941,8 +1070,14 @@ fn correct2(text1: &[u16], text2: &[u16], it: &Iterable2, policy: ComparisonPoli
         match policy {
             ComparisonPolicy::Default => {
                 let end_cut = expand_ignored_backward2(text1, text2, r.s1, r.s2, r.e1, r.e2);
-                let start_cut =
-                    expand_ignored_forward2(text1, text2, r.s1, r.s2, r.e1 - end_cut, r.e2 - end_cut);
+                let start_cut = expand_ignored_forward2(
+                    text1,
+                    text2,
+                    r.s1,
+                    r.s2,
+                    r.e1 - end_cut,
+                    r.e2 - end_cut,
+                );
                 let x = Range {
                     s1: r.s1 + start_cut,
                     e1: r.e1 - end_cut,
@@ -990,7 +1125,9 @@ fn expand_ignored3(t1: &[u16], t2: &[u16], t3: &[u16], r: &MergeRange, forward: 
             && s3 < r.e3
             && t1.get(s1 as usize) == t2.get(s2 as usize)
             && t1.get(s1 as usize) == t3.get(s3 as usize)
-            && t1.get(s1 as usize).is_some_and(|&u| is_space_enter_or_tab_unit(u))
+            && t1
+                .get(s1 as usize)
+                .is_some_and(|&u| is_space_enter_or_tab_unit(u))
         {
             s1 += 1;
             s2 += 1;
@@ -1007,7 +1144,9 @@ fn expand_ignored3(t1: &[u16], t2: &[u16], t3: &[u16], r: &MergeRange, forward: 
             && r.s3 < e3
             && t1.get((e1 - 1) as usize) == t2.get((e2 - 1) as usize)
             && t1.get((e1 - 1) as usize) == t3.get((e3 - 1) as usize)
-            && t1.get((e1 - 1) as usize).is_some_and(|&u| is_space_enter_or_tab_unit(u))
+            && t1
+                .get((e1 - 1) as usize)
+                .is_some_and(|&u| is_space_enter_or_tab_unit(u))
         {
             e1 -= 1;
             e2 -= 1;
@@ -1095,7 +1234,14 @@ fn build_simple(f1: &Iterable2, f2: &Iterable2) -> Vec<MergeRange> {
         if s1 == e1 && s2 == e2 && s3 == e3 {
             return;
         }
-        out.push(MergeRange { s1, e1, s2, e2, s3, e3 });
+        out.push(MergeRange {
+            s1,
+            e1,
+            s2,
+            e2,
+            s3,
+            e3,
+        });
     }
     let mut out: Vec<MergeRange> = Vec::new();
     let mut i1 = 0i64;
@@ -1138,7 +1284,11 @@ fn build_simple(f1: &Iterable2, f2: &Iterable2) -> Vec<MergeRange> {
 // ---------------------------------------------------------------- ByWordRt.compare
 
 /// Two-way word comparison: changed ranges (1 = text1, 2 = text2).
-fn compare_words2_u16(text1: &[u16], text2: &[u16], policy: ComparisonPolicy) -> Result<Vec<Range>, ResolveError> {
+fn compare_words2_u16(
+    text1: &[u16],
+    text2: &[u16],
+    policy: ComparisonPolicy,
+) -> Result<Vec<Range>, ResolveError> {
     let w1 = get_inline_chunks_u16(text1);
     let w2 = get_inline_chunks_u16(text2);
     let mut ch = diff_keys(&chunk_keys(&w1), &chunk_keys(&w2));
@@ -1149,7 +1299,11 @@ fn compare_words2_u16(text1: &[u16], text2: &[u16], policy: ComparisonPolicy) ->
 
 /// Two-way word comparison: changed ranges (1 = text1, 2 = text2), UTF-16
 /// code unit offsets.
-pub fn compare_words2(text1: &str, text2: &str, policy: ComparisonPolicy) -> Result<Vec<Range>, ResolveError> {
+pub fn compare_words2(
+    text1: &str,
+    text2: &str,
+    policy: ComparisonPolicy,
+) -> Result<Vec<Range>, ResolveError> {
     compare_words2_u16(&to_utf16(text1), &to_utf16(text2), policy)
 }
 
@@ -1196,7 +1350,11 @@ pub struct ConflictType {
 }
 
 /// `texts` is `[left, base, right]`.
-fn word_merge_type(r: &MergeRange, texts: [&[u16]; 3], policy: ComparisonPolicy) -> Result<ConflictType, ResolveError> {
+fn word_merge_type(
+    r: &MergeRange,
+    texts: [&[u16]; 3],
+    policy: ComparisonPolicy,
+) -> Result<ConflictType, ResolveError> {
     let eq = |a: usize, b: usize| -> bool {
         let (sa, ea) = r.content_range(a);
         let (sb, eb) = r.content_range(b);
@@ -1207,19 +1365,39 @@ fn word_merge_type(r: &MergeRange, texts: [&[u16]; 3], policy: ComparisonPolicy)
     let is_right_empty = r.s3 == r.e3;
     if is_base_empty {
         if is_left_empty {
-            return Ok(ConflictType { conflict: false, left: false, right: true });
+            return Ok(ConflictType {
+                conflict: false,
+                left: false,
+                right: true,
+            });
         }
         if is_right_empty {
-            return Ok(ConflictType { conflict: false, left: true, right: false });
+            return Ok(ConflictType {
+                conflict: false,
+                left: true,
+                right: false,
+            });
         }
         return Ok(if eq(0, 2) {
-            ConflictType { conflict: false, left: true, right: true }
+            ConflictType {
+                conflict: false,
+                left: true,
+                right: true,
+            }
         } else {
-            ConflictType { conflict: true, left: true, right: true }
+            ConflictType {
+                conflict: true,
+                left: true,
+                right: true,
+            }
         });
     }
     if is_left_empty && is_right_empty {
-        return Ok(ConflictType { conflict: false, left: true, right: true });
+        return Ok(ConflictType {
+            conflict: false,
+            left: true,
+            right: true,
+        });
     }
     let unchanged_left = eq(1, 0);
     let unchanged_right = eq(1, 2);
@@ -1227,22 +1405,43 @@ fn word_merge_type(r: &MergeRange, texts: [&[u16]; 3], policy: ComparisonPolicy)
         return Err(ResolveError::TrueEquality);
     }
     if unchanged_left {
-        return Ok(ConflictType { conflict: false, left: false, right: true });
+        return Ok(ConflictType {
+            conflict: false,
+            left: false,
+            right: true,
+        });
     }
     if unchanged_right {
-        return Ok(ConflictType { conflict: false, left: true, right: false });
+        return Ok(ConflictType {
+            conflict: false,
+            left: true,
+            right: false,
+        });
     }
     if eq(0, 2) {
-        return Ok(ConflictType { conflict: false, left: true, right: true });
+        return Ok(ConflictType {
+            conflict: false,
+            left: true,
+            right: true,
+        });
     }
-    Ok(ConflictType { conflict: true, left: true, right: true })
+    Ok(ConflictType {
+        conflict: true,
+        left: true,
+        right: true,
+    })
 }
 
 // ---------------------------------------------------------------- MergeResolveUtil
 
 /// The TS `simpleResolve`: word-level merge; `Ok(None)` when the conflict
 /// cannot be resolved.
-fn simple_resolve(left: &[u16], base: &[u16], right: &[u16], policy: ComparisonPolicy) -> Result<Option<String>, ResolveError> {
+fn simple_resolve(
+    left: &[u16],
+    base: &[u16],
+    right: &[u16],
+    policy: ComparisonPolicy,
+) -> Result<Option<String>, ResolveError> {
     let texts = [left, base, right];
     let changes = compare_words3_u16(left, base, right, policy)?;
     let mut out: Vec<u16> = Vec::new();
@@ -1251,13 +1450,27 @@ fn simple_resolve(left: &[u16], base: &[u16], right: &[u16], policy: ComparisonP
     let mut l3 = 0i64;
     for f in &changes {
         // appendBase(next(f.s1, f.s2, f.s3))
-        let r = MergeRange { s1: l1, e1: f.s1, s2: l2, e2: f.s2, s3: l3, e3: f.s3 };
+        let r = MergeRange {
+            s1: l1,
+            e1: f.s1,
+            s2: l2,
+            e2: f.s2,
+            s3: l3,
+            e3: f.s3,
+        };
         l1 = f.s1;
         l2 = f.s2;
         l3 = f.s3;
         append_base(&mut out, left, base, right, texts, &r)?;
         // conflict = next(f.e1, f.e2, f.e3)
-        let conflict = MergeRange { s1: l1, e1: f.e1, s2: l2, e2: f.e2, s3: l3, e3: f.e3 };
+        let conflict = MergeRange {
+            s1: l1,
+            e1: f.e1,
+            s2: l2,
+            e2: f.e2,
+            s3: l3,
+            e3: f.e3,
+        };
         l1 = f.e1;
         l2 = f.e2;
         l3 = f.e3;
@@ -1267,7 +1480,11 @@ fn simple_resolve(left: &[u16], base: &[u16], right: &[u16], policy: ComparisonP
         }
         // TS: append(conflict, t.left ? 0 : 2) — side 0 slices left with
         // s1/e1, side 2 slices right with s3/e3.
-        let (cs, ce) = if t.left { (conflict.s1, conflict.e1) } else { (conflict.s3, conflict.e3) };
+        let (cs, ce) = if t.left {
+            (conflict.s1, conflict.e1)
+        } else {
+            (conflict.s3, conflict.e3)
+        };
         let src = if t.left { left } else { right };
         out.extend_from_slice(slice16(src, cs, ce));
     }
@@ -1322,7 +1539,12 @@ fn inserted(fr: &[Range], s: usize, e: usize, text: &[u16]) -> Vec<u16> {
 
 /// The TS `greedyResolve`: merges non-conflicting word-level changes in the
 /// order they appear in the base.
-fn greedy_resolve(left: &[u16], base: &[u16], right: &[u16], policy: ComparisonPolicy) -> Result<Option<String>, ResolveError> {
+fn greedy_resolve(
+    left: &[u16],
+    base: &[u16],
+    right: &[u16],
+    policy: ComparisonPolicy,
+) -> Result<Option<String>, ResolveError> {
     let f1 = compare_words2_u16(base, left, policy)?;
     let f2 = compare_words2_u16(base, right, policy)?;
     let mut out: Vec<u16> = Vec::new();
@@ -1387,7 +1609,11 @@ fn greedy_resolve(left: &[u16], base: &[u16], right: &[u16], policy: ComparisonP
             continue;
         }
         if is_equal_texts16(&ins1, &ins2, policy) {
-            out.extend_from_slice(if ins1.len() <= ins2.len() { &ins1 } else { &ins2 });
+            out.extend_from_slice(if ins1.len() <= ins2.len() {
+                &ins1
+            } else {
+                &ins2
+            });
             continue;
         }
         return Ok(None);
@@ -1405,7 +1631,9 @@ pub fn try_resolve(left: &str, base: &str, right: &str) -> Option<String> {
         Ok(Some(s)) => Some(s),
         // The JS try/catch: a thrown error skips the 'ignoreWhitespaces'
         // attempt entirely (None is Option's default).
-        Ok(None) => simple_resolve(&l, &b, &r, ComparisonPolicy::IgnoreWhitespaces).unwrap_or_default(),
+        Ok(None) => {
+            simple_resolve(&l, &b, &r, ComparisonPolicy::IgnoreWhitespaces).unwrap_or_default()
+        }
         Err(_) => None,
     }
 }
@@ -1417,7 +1645,9 @@ pub fn try_greedy_resolve(left: &str, base: &str, right: &str) -> Option<String>
     let r = to_utf16(right);
     match greedy_resolve(&l, &b, &r, ComparisonPolicy::Default) {
         Ok(Some(s)) => Some(s),
-        Ok(None) => greedy_resolve(&l, &b, &r, ComparisonPolicy::IgnoreWhitespaces).unwrap_or_default(),
+        Ok(None) => {
+            greedy_resolve(&l, &b, &r, ComparisonPolicy::IgnoreWhitespaces).unwrap_or_default()
+        }
         Err(_) => None,
     }
 }
@@ -1463,7 +1693,11 @@ pub fn inner_differences_utf16(
     for f in &fragments {
         let t = match word_merge_type(f, texts, policy) {
             Ok(t) => t,
-            Err(_) => ConflictType { conflict: false, left: true, right: true },
+            Err(_) => ConflictType {
+                conflict: false,
+                left: true,
+                right: true,
+            },
         };
         if f.e2 > f.s2 {
             out.base.push(pair_at(f.s2, f.e2));
@@ -1545,7 +1779,12 @@ mod tests {
         greedy("x X x", "x x", "x Y X x", Some("x Y x"));
         greedy("x X Y x", "x X x", "x Y x", Some("x x"));
         greedy("x X Y Z x", "x X x", "x Z x", Some("x x"));
-        greedy("x A B C D E F G H K x", "x C F K x", "x A D H x", Some("x x"));
+        greedy(
+            "x A B C D E F G H K x",
+            "x C F K x",
+            "x A D H x",
+            Some("x x"),
+        );
     }
 
     #[test]
@@ -1566,13 +1805,13 @@ mod tests {
     #[test]
     fn golden_regressions() {
         both("i\n", "i", "\ni", Some("i"));
-        simple(
-            "Y X Y",
-            "Y C\nX\nC Y",
-            "Y \nX\n Y",
-            Some("Y \nC\nX\nC Y"),
+        simple("Y X Y", "Y C\nX\nC Y", "Y \nX\n Y", Some("Y \nC\nX\nC Y"));
+        both(
+            REGRESSION_BASE,
+            REGRESSION_LEFT,
+            REGRESSION_RIGHT,
+            Some(REGRESSION_EXPECTED),
         );
-        both(REGRESSION_BASE, REGRESSION_LEFT, REGRESSION_RIGHT, Some(REGRESSION_EXPECTED));
     }
 
     // The four template literals of the last `both(...)` of
@@ -1815,7 +2054,12 @@ mod tests {
         // reference).
         assert_eq!(
             compare_words2("x X x", "x x", ComparisonPolicy::Default).unwrap(),
-            vec![Range { s1: 1, e1: 3, s2: 1, e2: 1 }]
+            vec![Range {
+                s1: 1,
+                e1: 3,
+                s2: 1,
+                e2: 1
+            }]
         );
     }
 
@@ -1889,7 +2133,10 @@ mod tests {
     #[test]
     fn resolve_error_is_displayable() {
         assert_eq!(ResolveError::IllegalState.to_string(), "IllegalState");
-        assert_eq!(ResolveError::TrueEquality.to_string(), "trueEquality required");
+        assert_eq!(
+            ResolveError::TrueEquality.to_string(),
+            "trueEquality required"
+        );
     }
     #[test]
     fn cjk_and_multiple_emoji_ranges_cover_all_three_sides() {
@@ -1903,7 +2150,4 @@ mod tests {
             assert_eq!(String::from_utf16(&utf16[6..8]).unwrap(), expected);
         }
     }
-
 }
-
-

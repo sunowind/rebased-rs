@@ -87,11 +87,7 @@ fn quiet_fail() -> ExecOptions {
     }
 }
 
-async fn run_text(
-    exec: &GitExecutor,
-    root: &Path,
-    args: &[&str],
-) -> Result<String, CoreError> {
+async fn run_text(exec: &GitExecutor, root: &Path, args: &[&str]) -> Result<String, CoreError> {
     let out = exec.run_with(Some(root), args, quiet()).await?;
     Ok(out.stdout_utf8())
 }
@@ -239,20 +235,26 @@ pub async fn cherry_pick_in_memory(
             return Err(InMemoryError::Conflict(files));
         }
         if out.exit_code != 0 {
-            return Err(InMemoryError::Error(
-                if out.stderr.trim().is_empty() {
-                    "merge-tree failed".to_string()
-                } else {
-                    out.stderr.trim().to_string()
-                },
-            ));
+            return Err(InMemoryError::Error(if out.stderr.trim().is_empty() {
+                "merge-tree failed".to_string()
+            } else {
+                out.stderr.trim().to_string()
+            }));
         }
         split_nul(&out.stdout_utf8())[0].trim().to_string()
     };
     if tree == onto_tree {
         return Ok(None);
     }
-    let hash = commit_tree(exec, root, &tree, &[onto.to_string()], &commit.message, commit).await?;
+    let hash = commit_tree(
+        exec,
+        root,
+        &tree,
+        &[onto.to_string()],
+        &commit.message,
+        commit,
+    )
+    .await?;
     Ok(Some(hash))
 }
 
@@ -291,7 +293,12 @@ pub async fn range_to_head(
     let rest = run_text(
         exec,
         root,
-        &["rev-list", "--reverse", "--parents", &format!("{base}..HEAD")],
+        &[
+            "rev-list",
+            "--reverse",
+            "--parents",
+            &format!("{base}..HEAD"),
+        ],
     )
     .await?;
     let mut prev = out[0].hash.clone();
@@ -344,35 +351,22 @@ pub async fn tree_with_paths_from(
         o
     };
     let result: Result<String, InMemoryError> = async {
-        exec.run_with(
-            Some(root),
-            &["read-tree", tree],
-            with_env(quiet()),
-        )
-        .await?;
+        exec.run_with(Some(root), &["read-tree", tree], with_env(quiet()))
+            .await?;
         let mut entries: HashMap<String, String> = HashMap::new();
         if let Some(from) = from {
             let ls = run_text(
                 exec,
                 root,
-                &[
-                    "ls-tree",
-                    "-r",
-                    "-z",
-                    "--full-tree",
-                    from,
-                    "--",
-                ],
+                &["ls-tree", "-r", "-z", "--full-tree", from, "--"],
             )
             .await?;
             for e in split_nul(&ls) {
                 if let Some(tab) = e.find('\t') {
                     let meta: Vec<&str> = e[..tab].split(' ').collect();
                     if meta.len() >= 3 {
-                        entries.insert(
-                            e[tab + 1..].to_string(),
-                            format!("{} {}", meta[0], meta[2]),
-                        );
+                        entries
+                            .insert(e[tab + 1..].to_string(), format!("{} {}", meta[0], meta[2]));
                     }
                 }
             }
@@ -439,7 +433,11 @@ async fn rev_parse_optional(
     rev: &str,
 ) -> Result<Option<String>, InMemoryError> {
     let r = exec
-        .run_with(Some(root), &["rev-parse", "--verify", "-q", rev], quiet_fail())
+        .run_with(
+            Some(root),
+            &["rev-parse", "--verify", "-q", rev],
+            quiet_fail(),
+        )
         .await?;
     if r.exit_code == 0 {
         let oid = String::from_utf8_lossy(&r.stdout).trim().to_string();
@@ -538,19 +536,23 @@ pub async fn move_head(
         )
         .await?;
     if stash.exit_code != 0 {
-        return Err(InMemoryError::Error(if read_tree.stderr.trim().is_empty() {
-            stash.stderr.trim().to_string()
-        } else {
-            read_tree.stderr.trim().to_string()
-        }));
+        return Err(InMemoryError::Error(
+            if read_tree.stderr.trim().is_empty() {
+                stash.stderr.trim().to_string()
+            } else {
+                read_tree.stderr.trim().to_string()
+            },
+        ));
     }
     let new_stash = rev_parse_optional(exec, root, "refs/stash").await?;
     let Some(stash_oid) = new_stash.filter(|oid| prev_stash.as_ref() != Some(oid)) else {
-        return Err(InMemoryError::Error(if read_tree.stderr.trim().is_empty() {
-            "Could not update working tree without overwriting local changes".into()
-        } else {
-            read_tree.stderr.trim().to_string()
-        }));
+        return Err(InMemoryError::Error(
+            if read_tree.stderr.trim().is_empty() {
+                "Could not update working tree without overwriting local changes".into()
+            } else {
+                read_tree.stderr.trim().to_string()
+            },
+        ));
     };
     let reset = exec
         .run_with(
@@ -589,7 +591,11 @@ pub async fn move_head(
             apply.stderr.trim()
         )));
     }
-    if rev_parse_optional(exec, root, "refs/stash").await?.as_deref() == Some(stash_oid.as_str()) {
+    if rev_parse_optional(exec, root, "refs/stash")
+        .await?
+        .as_deref()
+        == Some(stash_oid.as_str())
+    {
         exec.run_with(Some(root), &["stash", "drop", "-q", "stash@{0}"], quiet())
             .await?;
     }
@@ -599,7 +605,10 @@ pub async fn move_head(
 fn paths_of(changes: &[Change]) -> Vec<String> {
     let mut paths: Vec<String> = Vec::new();
     for c in changes {
-        for p in [c.old_path.as_deref(), Some(c.path.as_str())].into_iter().flatten() {
+        for p in [c.old_path.as_deref(), Some(c.path.as_str())]
+            .into_iter()
+            .flatten()
+        {
             if !paths.iter().any(|x| x == p) {
                 paths.push(p.to_string());
             }
@@ -621,15 +630,8 @@ pub async fn drop_selected_changes(
     let (target, rest) = split_range(range, "Changes of a merge commit can not be dropped")?;
     let from = target.parents.first().map(String::as_str);
     let tree = tree_with_paths_from(exec, root, &target.tree, from, &paths_of(changes)).await?;
-    let rewritten = commit_tree(
-        exec,
-        root,
-        &tree,
-        &target.parents,
-        &target.message,
-        &target,
-    )
-    .await?;
+    let rewritten =
+        commit_tree(exec, root, &tree, &target.parents, &target.message, &target).await?;
     let (head, _) = chain_commits(exec, root, &rewritten, &rest).await?;
     move_head(exec, root, &old_head, &head, "drop selected changes", true).await?;
     Ok(EditResult {
@@ -652,20 +654,33 @@ pub async fn extract_selected_changes(
 ) -> Result<EditResult, InMemoryError> {
     let old_head = head_hash(exec, root).await?;
     let range = range_to_head(exec, root, hash).await?;
-    let (target, rest) = split_range(
-        range,
-        "Changes of a merge commit can not be extracted",
-    )?;
+    let (target, rest) = split_range(range, "Changes of a merge commit can not be extracted")?;
     let from = target.parents.first().map(String::as_str);
-    let remaining = tree_with_paths_from(exec, root, &target.tree, from, &paths_of(changes)).await?;
-    let first =
-        commit_tree(exec, root, &remaining, &target.parents, &target.message, &target).await?;
+    let remaining =
+        tree_with_paths_from(exec, root, &target.tree, from, &paths_of(changes)).await?;
+    let first = commit_tree(
+        exec,
+        root,
+        &remaining,
+        &target.parents,
+        &target.message,
+        &target,
+    )
+    .await?;
     let second = commit_tree(exec, root, &target.tree, &[first.clone()], message, &target).await?;
     let mut head = second.clone();
     for c in &rest {
         head = commit_tree(exec, root, &c.tree, &[head], &c.message, c).await?;
     }
-    move_head(exec, root, &old_head, &head, "extract selected changes", false).await?;
+    move_head(
+        exec,
+        root,
+        &old_head,
+        &head,
+        "extract selected changes",
+        false,
+    )
+    .await?;
     Ok(EditResult {
         old_head,
         new_head: head,
@@ -681,9 +696,9 @@ fn split_range(
     merge_message: &str,
 ) -> Result<(CommitInfo, Vec<CommitInfo>), InMemoryError> {
     let mut it = range.into_iter();
-    let target = it.next().ok_or_else(|| {
-        InMemoryError::Error("The repository has no commits".into())
-    })?;
+    let target = it
+        .next()
+        .ok_or_else(|| InMemoryError::Error("The repository has no commits".into()))?;
     if target.parents.len() > 1 {
         return Err(InMemoryError::Error(merge_message.to_string()));
     }
@@ -723,8 +738,12 @@ pub async fn add_commits_to_remote_branch(
         f("Fetching remote branch…");
     }
     let refspec = format!("refs/heads/{branch}:refs/remotes/{remote}/{branch}");
-    exec.run_with(Some(root), &["fetch", remote, &refspec], ExecOptions::default())
-        .await?;
+    exec.run_with(
+        Some(root),
+        &["fetch", remote, &refspec],
+        ExecOptions::default(),
+    )
+    .await?;
     let verify = format!("refs/remotes/{remote}/{branch}^{{commit}}");
     let tip = run_text(exec, root, &["rev-parse", "--verify", &verify])
         .await?
@@ -809,7 +828,10 @@ mod tests {
 
     fn make_repo() -> PathBuf {
         let dir = temp_dir("repo");
-        sh(&dir, "git init -q -b main && git config user.name a && git config user.email a@x");
+        sh(
+            &dir,
+            "git init -q -b main && git config user.name a && git config user.email a@x",
+        );
         fs::write(dir.join("a.txt"), "a1\n").unwrap();
         fs::write(dir.join("b.txt"), "b1\n").unwrap();
         sh(&dir, "git add -A && git commit -qm base");
@@ -846,27 +868,29 @@ mod tests {
         let index = sh(&dir, "git ls-files --stage");
         let base = sh(&dir, "git rev-parse HEAD~2");
         let target = sh(&dir, "git rev-parse HEAD~1").trim().to_string();
-        let result = drop_selected_changes(
-            &exec,
-            &dir,
-            &target,
-            &[change("b.txt"), change("c.txt")],
-        )
-        .await
-        .unwrap();
+        let result =
+            drop_selected_changes(&exec, &dir, &target, &[change("b.txt"), change("c.txt")])
+                .await
+                .unwrap();
         // Independent expectation: the subject line of HEAD~1 loses b/c.
         assert_eq!(
             sh(&dir, "git log --format=%s").trim().replace('\n', "|"),
             "add d|change a b c|base"
         );
-        assert_eq!(sh(&dir, "git show --name-only --format= HEAD~1").trim(), "a.txt");
+        assert_eq!(
+            sh(&dir, "git show --name-only --format= HEAD~1").trim(),
+            "a.txt"
+        );
         assert_eq!(fs::read_to_string(dir.join("b.txt")).unwrap(), "b1\n");
         assert!(!dir.join("c.txt").exists());
         assert_eq!(
             fs::read_to_string(dir.join("local.txt")).unwrap(),
             "untracked\n"
         );
-        assert_eq!(sh(&dir, "git rev-parse main"), sh(&dir, "git rev-parse HEAD"));
+        assert_eq!(
+            sh(&dir, "git rev-parse main"),
+            sh(&dir, "git rev-parse HEAD")
+        );
         assert_eq!(sh(&dir, "git rev-parse HEAD~2"), base);
         assert_eq!(sh(&dir, "git show HEAD~1:a.txt"), "a2\n");
         assert_eq!(sh(&dir, "git show HEAD~1:b.txt"), "b1\n");
@@ -893,9 +917,10 @@ mod tests {
         let staged_index_before = sh(&dir, "git ls-files --stage -z staged.txt");
         let original_head = sh(&dir, "git rev-parse HEAD");
         let target = sh(&dir, "git rev-parse HEAD~1").trim().to_string();
-        let result = drop_selected_changes(&exec, &dir, &target, &[change("b.txt"), change("c.txt")])
-            .await
-            .unwrap();
+        let result =
+            drop_selected_changes(&exec, &dir, &target, &[change("b.txt"), change("c.txt")])
+                .await
+                .unwrap();
         assert_eq!(
             sh(&dir, "git ls-files --stage -z staged.txt"),
             staged_index_before,
@@ -933,15 +958,9 @@ mod tests {
         let base = sh(&dir, "git rev-parse HEAD~2");
         let tree_before = sh(&dir, "git rev-parse 'HEAD^{tree}'").trim().to_string();
         let target = sh(&dir, "git rev-parse HEAD~1").trim().to_string();
-        let result = extract_selected_changes(
-            &exec,
-            &dir,
-            &target,
-            &[change("c.txt")],
-            "add c",
-        )
-        .await
-        .unwrap();
+        let result = extract_selected_changes(&exec, &dir, &target, &[change("c.txt")], "add c")
+            .await
+            .unwrap();
         assert_eq!(
             sh(&dir, "git rev-parse 'HEAD^{tree}'").trim(),
             tree_before,
@@ -951,9 +970,14 @@ mod tests {
             sh(&dir, "git log --format=%s").trim().replace('\n', "|"),
             "add d|add c|change a b c|base"
         );
-        assert_eq!(sh(&dir, "git show --name-only --format= HEAD~1").trim(), "c.txt");
         assert_eq!(
-            sh(&dir, "git show --name-only --format= HEAD~2").trim().replace('\n', ","),
+            sh(&dir, "git show --name-only --format= HEAD~1").trim(),
+            "c.txt"
+        );
+        assert_eq!(
+            sh(&dir, "git show --name-only --format= HEAD~2")
+                .trim()
+                .replace('\n', ","),
             "a.txt,b.txt"
         );
         assert_eq!(
@@ -961,11 +985,16 @@ mod tests {
             "add c"
         );
         assert_eq!(sh(&dir, "git status --porcelain").trim(), "");
-        assert_eq!(sh(&dir, "git rev-parse main"), sh(&dir, "git rev-parse HEAD"));
+        assert_eq!(
+            sh(&dir, "git rev-parse main"),
+            sh(&dir, "git rev-parse HEAD")
+        );
         assert_eq!(sh(&dir, "git rev-parse HEAD~3"), base);
         assert_eq!(sh(&dir, "git show HEAD~2:a.txt"), "a2\n");
         assert_eq!(sh(&dir, "git show HEAD~1:c.txt"), "c2\n");
-        undo_edit(&exec, &dir, &result, "extract selected changes").await.unwrap();
+        undo_edit(&exec, &dir, &result, "extract selected changes")
+            .await
+            .unwrap();
         assert_eq!(sh(&dir, "git rev-parse HEAD"), old_head);
         assert_eq!(sh(&dir, "git rev-parse main"), old_head);
         assert_eq!(sh(&dir, "git ls-files --stage"), old_index);
@@ -978,21 +1007,30 @@ mod tests {
         let dir = make_repo();
         let bare = temp_dir("bare");
         sh(&bare, "git init -q --bare -b main");
-        sh(&dir, &format!("git remote add origin {bare:?} && git push -q origin HEAD~2:refs/heads/release"));
+        sh(
+            &dir,
+            &format!(
+                "git remote add origin {bare:?} && git push -q origin HEAD~2:refs/heads/release"
+            ),
+        );
         let exec = test_exec();
         let hash = sh(&dir, "git rev-parse HEAD").trim().to_string();
         let before_refs = sh(&dir, "git show-ref --heads");
         let before_index = sh(&dir, "git ls-files --stage");
         let remote_before = sh(&bare, "git rev-parse refs/heads/release");
-        let tip = add_commits_to_remote_branch(&exec, &dir, &[hash.clone()], "origin", "release", None)
-            .await
-            .unwrap()
-            .expect("new tip");
+        let tip =
+            add_commits_to_remote_branch(&exec, &dir, &[hash.clone()], "origin", "release", None)
+                .await
+                .unwrap()
+                .expect("new tip");
         assert_eq!(
             sh(&dir, &format!("git log -1 --format=%s {tip}")).trim(),
             "add d"
         );
-        assert_eq!(sh(&dir, &format!("git show --name-only --format= {tip}")).trim(), "d.txt");
+        assert_eq!(
+            sh(&dir, &format!("git show --name-only --format= {tip}")).trim(),
+            "d.txt"
+        );
         assert_eq!(sh(&dir, &format!("git rev-parse {tip}^")), remote_before);
         assert_eq!(sh(&dir, &format!("git show {tip}:a.txt")), "a1\n");
         assert_eq!(sh(&dir, &format!("git show {tip}:b.txt")), "b1\n");
@@ -1003,7 +1041,10 @@ mod tests {
         assert_eq!(sh(&bare, "git rev-parse refs/heads/release"), remote_before);
         assert_eq!(sh(&dir, "git status --porcelain"), "");
         // Already present: nothing to add.
-        sh(&dir, &format!("git push -q origin {tip}:refs/heads/release"));
+        sh(
+            &dir,
+            &format!("git push -q origin {tip}:refs/heads/release"),
+        );
         let again = add_commits_to_remote_branch(&exec, &dir, &[hash], "origin", "release", None)
             .await
             .unwrap();
@@ -1145,16 +1186,9 @@ mod tests {
         let err = move_head(&exec, &dir, &old, &old, "test", false).await;
         assert!(err.is_ok());
         // A bogus old_head does not match HEAD.
-        let err = move_head(
-            &exec,
-            &dir,
-            &"0".repeat(40),
-            &old,
-            "test",
-            false,
-        )
-        .await
-        .unwrap_err();
+        let err = move_head(&exec, &dir, &"0".repeat(40), &old, "test", false)
+            .await
+            .unwrap_err();
         match err {
             InMemoryError::Error(msg) => assert!(msg.contains("HEAD moved"), "{msg}"),
             other => panic!("expected Error, got {other:?}"),
@@ -1226,9 +1260,10 @@ mod tests {
 
         // Drop b.txt and c.txt from the "change a b c" commit (now HEAD~2).
         let target = sh(&dir, "git rev-parse HEAD~2").trim().to_string();
-        let result = drop_selected_changes(&exec, &dir, &target, &[change("b.txt"), change("c.txt")])
-            .await
-            .unwrap();
+        let result =
+            drop_selected_changes(&exec, &dir, &target, &[change("b.txt"), change("c.txt")])
+                .await
+                .unwrap();
 
         // Target paths updated properly.
         assert_eq!(fs::read_to_string(dir.join("b.txt")).unwrap(), "b1\n");
@@ -1358,7 +1393,10 @@ mod tests {
     async fn drop_overlapping_non_conflicting_edit_restores_and_drops_temp_stash() {
         let dir = temp_dir("overlap-ok");
         let exec = test_exec();
-        sh(&dir, "git init -q -b main && git config user.name a && git config user.email a@x");
+        sh(
+            &dir,
+            "git init -q -b main && git config user.name a && git config user.email a@x",
+        );
         fs::write(dir.join("b.txt"), "1\n2\n3\n4\n5\n6\n7\n8\n").unwrap();
         sh(&dir, "git add -A && git commit -qm base");
         fs::write(dir.join("b.txt"), "1-changed\n2\n3\n4\n5\n6\n7\n8\n").unwrap();

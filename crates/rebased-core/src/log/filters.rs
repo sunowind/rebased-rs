@@ -243,33 +243,72 @@ mod tests {
 
     #[test]
     fn real_git_regex_and_follow_rename_history() {
-        let dir = std::env::temp_dir().join(format!("rebased-filters-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let dir = std::env::temp_dir().join(format!(
+            "rebased-filters-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let root = dir.as_path();
         let git = |args: &[&str]| {
-            let output = std::process::Command::new("git").args(args).current_dir(root).output().unwrap();
-            assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+            let output = std::process::Command::new("git")
+                .args(args)
+                .current_dir(root)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
             String::from_utf8(output.stdout).unwrap()
         };
         git(&["init", "-q", "-b", "main"]);
         git(&["config", "user.name", "Test"]);
         git(&["config", "user.email", "test@example.com"]);
         std::fs::write(root.join("old.txt"), "line\n").unwrap();
-        git(&["add", "-A"]); git(&["commit", "-q", "-m", "feat: initial"]);
-        git(&["mv", "old.txt", "new.txt"]); git(&["commit", "-q", "-m", "rename file"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "feat: initial"]);
+        git(&["mv", "old.txt", "new.txt"]);
+        git(&["commit", "-q", "-m", "rename file"]);
         std::fs::write(root.join("new.txt"), "line\nmore\n").unwrap();
-        git(&["add", "-A"]); git(&["commit", "-q", "-m", "fix: updated"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "fix: updated"]);
         let mut f = empty_filters();
-        f.text = "^(feat|fix):".into(); f.regex = true;
+        f.text = "^(feat|fix):".into();
+        f.regex = true;
         let args = log_args(&f, &opts(LogSort::Topo, false));
-        let output = std::process::Command::new("git").arg("log").arg("--format=%s").args(&args).current_dir(root).output().unwrap();
+        let output = std::process::Command::new("git")
+            .arg("log")
+            .arg("--format=%s")
+            .args(&args)
+            .current_dir(root)
+            .output()
+            .unwrap();
         assert!(output.status.success());
-        assert_eq!(String::from_utf8(output.stdout).unwrap(), "fix: updated\nfeat: initial\n");
-        f.text.clear(); f.paths = vec!["new.txt".into()]; f.follow = Some(true);
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            "fix: updated\nfeat: initial\n"
+        );
+        f.text.clear();
+        f.paths = vec!["new.txt".into()];
+        f.follow = Some(true);
         let args = log_args(&f, &opts(LogSort::Topo, false));
-        let output = std::process::Command::new("git").arg("log").arg("--format=%s").args(&args).current_dir(root).output().unwrap();
+        let output = std::process::Command::new("git")
+            .arg("log")
+            .arg("--format=%s")
+            .args(&args)
+            .current_dir(root)
+            .output()
+            .unwrap();
         assert!(output.status.success());
-        assert_eq!(String::from_utf8(output.stdout).unwrap(), "fix: updated\nrename file\nfeat: initial\n");
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            "fix: updated\nrename file\nfeat: initial\n"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -277,7 +316,14 @@ mod tests {
     fn default_log_shows_all_refs_in_topological_order() {
         assert_eq!(
             log_args(&empty_filters(), &opts(LogSort::Topo, false)),
-            vec!["--topo-order", "--branches", "--remotes", "--tags", "HEAD", "--"]
+            vec![
+                "--topo-order",
+                "--branches",
+                "--remotes",
+                "--tags",
+                "HEAD",
+                "--"
+            ]
         );
     }
 

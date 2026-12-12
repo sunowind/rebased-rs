@@ -215,9 +215,17 @@ mod tests {
     #[test]
     fn missing_paths_are_rejected() {
         assert!(parse_args_with_cwd(["rebased-rs", "--rebase-editor"], None).is_err());
-        assert!(parse_args_with_cwd(["rebased-rs", "--rebase-editor", "/tmp/spec.json"], None).is_err());
+        assert!(
+            parse_args_with_cwd(["rebased-rs", "--rebase-editor", "/tmp/spec.json"], None).is_err()
+        );
         assert!(parse_args_with_cwd(
-            ["rebased-rs", "--rebase-editor", "/tmp/spec.json", "/tmp/todo", "extra"],
+            [
+                "rebased-rs",
+                "--rebase-editor",
+                "/tmp/spec.json",
+                "/tmp/todo",
+                "extra"
+            ],
             None,
         )
         .is_err());

@@ -131,7 +131,10 @@ impl MergeWindowRegistry {
                 file_path: file_path.to_string(),
                 conflicts_dialog_id: conflicts_dialog_id.map(str::to_string),
                 standalone_single_file,
-                state: MergeWindowState { destroying: false, ..state },
+                state: MergeWindowState {
+                    destroying: false,
+                    ..state
+                },
             },
         );
         is_new
@@ -228,7 +231,14 @@ impl DiffWindowRequest {
         let mut push = |key: &str, value: &str| {
             parts.push(format!("{key}={}", encode_component(value)));
         };
-        push("mode", if self.mode.is_empty() { "diff" } else { &self.mode });
+        push(
+            "mode",
+            if self.mode.is_empty() {
+                "diff"
+            } else {
+                &self.mode
+            },
+        );
         push("repoRoot", &self.repo_root);
         push("path", &self.path);
         if let Some(old_path) = &self.old_path {
@@ -281,10 +291,7 @@ impl DiffWindowRequest {
 }
 
 /// Opens (or focuses) the standalone diff / blame window.
-pub fn open_diff_window(
-    app: &AppHandle,
-    request: &DiffWindowRequest,
-) -> Result<String, RpcError> {
+pub fn open_diff_window(app: &AppHandle, request: &DiffWindowRequest) -> Result<String, RpcError> {
     let window_id = request.stable_id();
     let label = diff_window_label(&window_id);
     if let Some(existing) = app.get_webview_window(&label) {
@@ -301,12 +308,7 @@ pub fn open_diff_window(
         .theme(native_theme)
         .background_color(bg)
         .build()
-        .map_err(|e| {
-            RpcError::new(
-                "window.failed",
-                format!("cannot open the diff window: {e}"),
-            )
-        })?;
+        .map_err(|e| RpcError::new("window.failed", format!("cannot open the diff window: {e}")))?;
     let _ = window.set_focus();
     Ok(label)
 }
@@ -394,10 +396,7 @@ pub fn open_merge_window(
 }
 
 /// The registry entry of `win_id` (cloned so no lock is held across await).
-pub fn merge_entry(
-    state: &crate::AppState,
-    win_id: &str,
-) -> Result<MergeWindowEntry, RpcError> {
+pub fn merge_entry(state: &crate::AppState, win_id: &str) -> Result<MergeWindowEntry, RpcError> {
     state
         .merge_windows
         .lock()
@@ -484,7 +483,11 @@ fn window_theme_and_bg(app: &AppHandle) -> (Option<tauri::Theme>, tauri::window:
     let mode = settings["themeMode"].as_str().unwrap_or("auto");
     let dark = app
         .get_webview_window(MAIN_WINDOW)
-        .map(|main| resolve_theme_data(&main, &settings)["dark"].as_bool().unwrap_or(true))
+        .map(|main| {
+            resolve_theme_data(&main, &settings)["dark"]
+                .as_bool()
+                .unwrap_or(true)
+        })
         .unwrap_or_else(|| theme_data_for(mode, true)["dark"].as_bool().unwrap_or(true));
     (theme_for_mode(mode), background_color_for_dark(dark))
 }
@@ -572,7 +575,10 @@ pub fn clamp_bounds_to_monitors(
         // the following clamp keeps it inside the chosen monitor anyway.
         ox >= 100 && oy >= 60 && bounds.y >= my.saturating_sub(40)
     };
-    let target = monitors.iter().find(|m| overlaps(m)).unwrap_or(&monitors[0]);
+    let target = monitors
+        .iter()
+        .find(|m| overlaps(m))
+        .unwrap_or(&monitors[0]);
     let (mx, my, mw, mh) = *target;
     let width = bounds.width.max(min_width).min(mw.max(min_width));
     let height = bounds.height.max(min_height).min(mh.max(min_height));
@@ -580,7 +586,12 @@ pub fn clamp_bounds_to_monitors(
     let max_y = my.saturating_add((mh.saturating_sub(height)) as i32);
     let x = bounds.x.clamp(mx, max_x.max(mx));
     let y = bounds.y.clamp(my, max_y.max(my));
-    Some(WindowBounds { x, y, width, height })
+    Some(WindowBounds {
+        x,
+        y,
+        width,
+        height,
+    })
 }
 
 /// Restores the main window's saved size and position when valid for the
@@ -614,7 +625,10 @@ pub fn restore_main_window_bounds(app: &AppHandle, store: &Store) {
         .collect();
     if let Some(clamped) = clamp_bounds_to_monitors(saved, &rects, 1024, 680) {
         let _ = window.set_position(LogicalPosition::new(clamped.x as f64, clamped.y as f64));
-        let _ = window.set_size(LogicalSize::new(clamped.width as f64, clamped.height as f64));
+        let _ = window.set_size(LogicalSize::new(
+            clamped.width as f64,
+            clamped.height as f64,
+        ));
     }
 }
 
@@ -706,21 +720,46 @@ mod tests {
     #[test]
     fn clamp_bounds_keeps_visible_window_and_rescues_offscreen_window() {
         let monitors = vec![(0, 0, 2560, 1440)];
-        let ok = WindowBounds { x: 200, y: 120, width: 1280, height: 800 };
+        let ok = WindowBounds {
+            x: 200,
+            y: 120,
+            width: 1280,
+            height: 800,
+        };
         assert_eq!(clamp_bounds_to_monitors(ok, &monitors, 1024, 680), Some(ok));
 
         // Off-screen (disconnected secondary display) clamps back onto primary monitor.
-        let offscreen = WindowBounds { x: 3200, y: 200, width: 1200, height: 800 };
+        let offscreen = WindowBounds {
+            x: 3200,
+            y: 200,
+            width: 1200,
+            height: 800,
+        };
         assert_eq!(
             clamp_bounds_to_monitors(offscreen, &monitors, 1024, 680),
-            Some(WindowBounds { x: 1360, y: 200, width: 1200, height: 800 })
+            Some(WindowBounds {
+                x: 1360,
+                y: 200,
+                width: 1200,
+                height: 800
+            })
         );
 
         // Undersized bounds are raised to minimum dimensions.
-        let tiny = WindowBounds { x: -50, y: -20, width: 640, height: 480 };
+        let tiny = WindowBounds {
+            x: -50,
+            y: -20,
+            width: 640,
+            height: 480,
+        };
         assert_eq!(
             clamp_bounds_to_monitors(tiny, &monitors, 1024, 680),
-            Some(WindowBounds { x: 0, y: 0, width: 1024, height: 680 })
+            Some(WindowBounds {
+                x: 0,
+                y: 0,
+                width: 1024,
+                height: 680
+            })
         );
 
         assert_eq!(clamp_bounds_to_monitors(ok, &[], 1024, 680), None);
@@ -733,24 +772,49 @@ mod tests {
     fn clamp_bounds_keeps_a_window_on_a_monitor_above_the_primary() {
         // Primary 2560x1440 at (0,0), a 1920x1080 display above it.
         let monitors = vec![(0, 0, 2560, 1440), (0, -1200, 1920, 1080)];
-        let upper = WindowBounds { x: 100, y: -1220, width: 1600, height: 900 };
+        let upper = WindowBounds {
+            x: 100,
+            y: -1220,
+            width: 1600,
+            height: 900,
+        };
         assert_eq!(
             clamp_bounds_to_monitors(upper, &monitors, 1024, 680),
-            Some(WindowBounds { x: 100, y: -1200, width: 1600, height: 900 })
+            Some(WindowBounds {
+                x: 100,
+                y: -1200,
+                width: 1600,
+                height: 900
+            })
         );
 
         // A window well inside the upper display is untouched.
-        let inside = WindowBounds { x: 40, y: -1100, width: 1280, height: 800 };
+        let inside = WindowBounds {
+            x: 40,
+            y: -1100,
+            width: 1280,
+            height: 800,
+        };
         assert_eq!(
             clamp_bounds_to_monitors(inside, &monitors, 1024, 680),
             Some(inside)
         );
 
         // Far above every monitor it still falls back onto the primary one.
-        let gone = WindowBounds { x: 100, y: -4000, width: 1280, height: 800 };
+        let gone = WindowBounds {
+            x: 100,
+            y: -4000,
+            width: 1280,
+            height: 800,
+        };
         assert_eq!(
             clamp_bounds_to_monitors(gone, &monitors, 1024, 680),
-            Some(WindowBounds { x: 100, y: 0, width: 1280, height: 800 })
+            Some(WindowBounds {
+                x: 100,
+                y: 0,
+                width: 1280,
+                height: 800
+            })
         );
     }
 
@@ -780,13 +844,19 @@ mod tests {
 
     #[test]
     fn merge_query_round_trips_special_characters() {
-        let request = DiffWindowRequest::diff("/Users/me/a b", "docs/Café ü.md", "HEAD", "WORKTREE");
+        let request =
+            DiffWindowRequest::diff("/Users/me/a b", "docs/Café ü.md", "HEAD", "WORKTREE");
         let query = request.query();
-        assert!(query.starts_with("mode=diff&repoRoot=%2FUsers%2Fme%2Fa%20b&path=docs%2FCaf%C3%A9%20%C3%BC.md"));
+        assert!(query.starts_with(
+            "mode=diff&repoRoot=%2FUsers%2Fme%2Fa%20b&path=docs%2FCaf%C3%A9%20%C3%BC.md"
+        ));
         assert!(query.ends_with("&before=HEAD&after=WORKTREE"));
         // Blame requests carry the revision instead of a before/after pair.
         let blame = DiffWindowRequest::blame("/r", "a.rs", Some("HEAD~2"));
-        assert_eq!(blame.query(), "mode=blame&repoRoot=%2Fr&path=a.rs&revision=HEAD~2");
+        assert_eq!(
+            blame.query(),
+            "mode=blame&repoRoot=%2Fr&path=a.rs&revision=HEAD~2"
+        );
     }
 
     #[test]
@@ -807,11 +877,11 @@ mod tests {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
         // Only the file path differentiates windows of one session.
-        assert_ne!(
-            merge_window_id("s", "a.rs"),
-            merge_window_id("s", "b.rs")
+        assert_ne!(merge_window_id("s", "a.rs"), merge_window_id("s", "b.rs"));
+        assert_eq!(
+            merge_win_id_of_label(&merge_window_label(&id)),
+            Some(id.as_str())
         );
-        assert_eq!(merge_win_id_of_label(&merge_window_label(&id)), Some(id.as_str()));
     }
 
     /// The four-step close handshake as a state machine: prevent once, emit

@@ -145,7 +145,9 @@ pub enum EditorSpec {
     Replace { todo: String },
     /// Rewrite git's own todo line by line (`--rebase-merges` mode): only the
     /// matching `pick` lines change, structure lines are preserved.
-    Transform { map: BTreeMap<String, TransformEntry> },
+    Transform {
+        map: BTreeMap<String, TransformEntry>,
+    },
 }
 
 /// Serializes `spec` into `<dir>/spec.json` and returns its path (the
@@ -269,10 +271,7 @@ pub fn make_transform_map(
             RebaseTodoAction::Squash => RebaseTodoAction::Fixup,
             other => other,
         };
-        map.insert(
-            entry.hash.clone(),
-            TransformEntry { action, exec },
-        );
+        map.insert(entry.hash.clone(), TransformEntry { action, exec });
     }
     Ok(map)
 }
@@ -317,7 +316,12 @@ pub fn run_rebase_editor(spec_path: &Path, todo_path: &Path) -> Result<(), CoreE
                     out.push(line.to_string());
                     continue;
                 };
-                out.push(format!("{} {}{}", todo_action_name(entry.action), hash, rest));
+                out.push(format!(
+                    "{} {}{}",
+                    todo_action_name(entry.action),
+                    hash,
+                    rest
+                ));
                 if let Some(exec) = &entry.exec {
                     out.push(exec.clone());
                 }
@@ -425,18 +429,28 @@ mod tests {
         let dir = TempDir::new("adjacent groups ' ");
         let first = "quote ' $HOME `echo no` \\ emoji 🦀\n\nbody";
         let second = "second \"message\"\nline";
-        let todo = build_todo(vec![
-            entry("a", RebaseTodoAction::Pick, Some(first)),
-            entry("b", RebaseTodoAction::Fixup, None),
-            entry("c", RebaseTodoAction::Pick, Some(second)),
-            entry("d", RebaseTodoAction::Squash, None),
-        ], dir.path()).unwrap();
+        let todo = build_todo(
+            vec![
+                entry("a", RebaseTodoAction::Pick, Some(first)),
+                entry("b", RebaseTodoAction::Fixup, None),
+                entry("c", RebaseTodoAction::Pick, Some(second)),
+                entry("d", RebaseTodoAction::Squash, None),
+            ],
+            dir.path(),
+        )
+        .unwrap();
         let lines: Vec<_> = todo.lines().collect();
         assert_eq!(lines.len(), 6);
         assert!(lines[2].starts_with("exec git commit --amend"));
         assert!(lines[5].starts_with("exec git commit --amend"));
-        assert_eq!(std::fs::read_to_string(dir.path().join("msg-0.txt")).unwrap(), first);
-        assert_eq!(std::fs::read_to_string(dir.path().join("msg-1.txt")).unwrap(), second);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("msg-0.txt")).unwrap(),
+            first
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("msg-1.txt")).unwrap(),
+            second
+        );
     }
 
     #[test]

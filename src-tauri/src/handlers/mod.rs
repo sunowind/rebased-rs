@@ -256,13 +256,10 @@ pub(crate) fn resolve_repo_relative_path(
             if metadata.file_type().is_symlink() {
                 hops += 1;
                 if hops > MAX_SYMLINK_HOPS {
-                    return Err(invalid(format!(
-                        "too many symlink levels: {rel_path}"
-                    )));
+                    return Err(invalid(format!("too many symlink levels: {rel_path}")));
                 }
-                let target = std::fs::read_link(&candidate).map_err(|e| {
-                    invalid(format!("the symlink cannot be read: {rel_path}: {e}"))
-                })?;
+                let target = std::fs::read_link(&candidate)
+                    .map_err(|e| invalid(format!("the symlink cannot be read: {rel_path}: {e}")))?;
                 if target.is_absolute() {
                     let norm = target
                         .canonicalize()
@@ -372,11 +369,7 @@ pub(crate) fn validate_repo_content_path(
         root_canonical,
         walked,
     } = resolved;
-    let forbidden = || {
-        invalid(format!(
-            "accessing .git metadata is forbidden: {rel_path}"
-        ))
-    };
+    let forbidden = || invalid(format!("accessing .git metadata is forbidden: {rel_path}"));
     // 1. The requested path itself (lexical, before any symlink walk so the
     //    rejection never depends on the target existing).
     if has_git_metadata_segment(rel_path) || has_git_metadata_component(Path::new(rel_path)) {
@@ -390,9 +383,7 @@ pub(crate) fn validate_repo_content_path(
     // 3. The deepest existing ancestor of the joined path (`git-dir-link/hooks`
     //    canonicalizes into `.git/hooks`).
     if let Some(ancestor) = canonical_ancestor(&absolute) {
-        if has_git_metadata_component(
-            ancestor.strip_prefix(&root_canonical).unwrap_or(&ancestor),
-        ) {
+        if has_git_metadata_component(ancestor.strip_prefix(&root_canonical).unwrap_or(&ancestor)) {
             return Err(forbidden());
         }
     }
@@ -854,7 +845,12 @@ mod tests {
         std::os::unix::fs::symlink(dir.join(".git/config"), dir.join("leak-abs")).unwrap();
         std::os::unix::fs::symlink(".git/config", dir.join("leak-rel")).unwrap();
         std::os::unix::fs::symlink(dir.join(".git"), dir.join("git-dir-link")).unwrap();
-        for bad in ["leak-abs", "leak-rel", "git-dir-link", "git-dir-link/config"] {
+        for bad in [
+            "leak-abs",
+            "leak-rel",
+            "git-dir-link",
+            "git-dir-link/config",
+        ] {
             let error = validate_repo_content_path(&root, bad).unwrap_err();
             assert_eq!(error.code, "invalid", "path {bad:?}");
             assert!(

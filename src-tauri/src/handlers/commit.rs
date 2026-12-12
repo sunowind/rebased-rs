@@ -26,8 +26,8 @@ use crate::errors::{
 use crate::handlers::dialog::{self, confirm_props};
 use crate::handlers::ops::outcome_json;
 use crate::handlers::{
-    change_rows, changes_for_keys, open_external_path, require_open_repo,
-    split_change_key, validate_repo_relative_path, write_clipboard,
+    change_rows, changes_for_keys, open_external_path, require_open_repo, split_change_key,
+    validate_repo_relative_path, write_clipboard,
 };
 use crate::rpc::RpcError;
 use crate::windows::{self, DiffWindowRequest};
@@ -85,7 +85,12 @@ pub async fn dispatch(
             Value::String(author)
         }
         "identity" => {
-            let identity = state.commit.lock().await.identity_for_root(str_field(&params, "root").as_deref()).await?;
+            let identity = state
+                .commit
+                .lock()
+                .await
+                .identity_for_root(str_field(&params, "root").as_deref())
+                .await?;
             to_json(&identity)?
         }
         "setOptions" => {
@@ -113,9 +118,27 @@ pub async fn dispatch(
             let view = state.commit.lock().await.build_state().await?;
             let changes = changes_for_keys(&view, &keys);
             if !changes.is_empty() {
-                let details = changes.iter().map(|c| format!("{}: {}", c.root, c.path)).collect::<Vec<_>>().join("\n");
-                let props = confirm_props("Delete Files", &format!("Permanently delete {} file(s)? This cannot be undone.", changes.len()), &[("Delete", true), ("Cancel", false)], Some(&details));
-                if show_dialog(app, &state.dialogs, "confirm", props, None).await?.as_ref().and_then(dialog::chosen_button).as_deref() == Some("Delete") {
+                let details = changes
+                    .iter()
+                    .map(|c| format!("{}: {}", c.root, c.path))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let props = confirm_props(
+                    "Delete Files",
+                    &format!(
+                        "Permanently delete {} file(s)? This cannot be undone.",
+                        changes.len()
+                    ),
+                    &[("Delete", true), ("Cancel", false)],
+                    Some(&details),
+                );
+                if show_dialog(app, &state.dialogs, "confirm", props, None)
+                    .await?
+                    .as_ref()
+                    .and_then(dialog::chosen_button)
+                    .as_deref()
+                    == Some("Delete")
+                {
                     state.commit.lock().await.delete_files(&keys)?;
                 }
             }
@@ -210,7 +233,12 @@ pub async fn dispatch(
                 .commit
                 .lock()
                 .await
-                .stash_apply(&root, &ref_name, bool_field(&params, "pop"), bool_field(&params, "reinstateIndex"))
+                .stash_apply(
+                    &root,
+                    &ref_name,
+                    bool_field(&params, "pop"),
+                    bool_field(&params, "reinstateIndex"),
+                )
                 .await?;
             if let Some(repo) = state.repos.get(&root) {
                 let _ = repo.refresh().await;
@@ -384,12 +412,19 @@ async fn commit(app: &AppHandle, state: &AppState, params: &Value) -> Result<Val
     if push && amend {
         if let Some(hash) = amend_hash.as_deref() {
             let Some(root) = amend_root.as_deref() else {
-                return Ok(json!({ "ok": false, "error": "Select the repository before amending and pushing", "hookFailed": false }));
+                return Ok(
+                    json!({ "ok": false, "error": "Select the repository before amending and pushing", "hookFailed": false }),
+                );
             };
-            let repo = state.repos.get(root).ok_or_else(|| not_found("repository is not open"))?;
+            let repo = state
+                .repos
+                .get(root)
+                .ok_or_else(|| not_found("repository is not open"))?;
             repo.refresh_checked().await?;
             if repo.info().head_hash.as_deref() != Some(hash) {
-                return Ok(json!({ "ok": false, "error": "Amending an older commit and pushing in one step is unavailable. Amend first, then review Push separately.", "hookFailed": false }));
+                return Ok(
+                    json!({ "ok": false, "error": "Amending an older commit and pushing in one step is unavailable. Amend first, then review Push separately.", "hookFailed": false }),
+                );
             }
         }
     }
@@ -398,23 +433,57 @@ async fn commit(app: &AppHandle, state: &AppState, params: &Value) -> Result<Val
     let outcome = {
         let mut commit = state.commit.lock().await;
         commit
-            .commit_with_target(&message, amend, amend_hash.as_deref(), amend_root.as_deref(), &keys, false, no_verify)
+            .commit_with_target(
+                &message,
+                amend,
+                amend_hash.as_deref(),
+                amend_root.as_deref(),
+                &keys,
+                false,
+                no_verify,
+            )
             .await?
     };
     if outcome.ok && push {
         for (index, root) in outcome.committed_roots.iter().enumerate() {
-            let Some(target) = outcome.push_targets.iter().find(|target| &target.root == root) else {
-                crate::events::emit_error_toast(app, "Committed, not pushed", format!("Could not verify the committed branch. Use Push to review: {}", outcome.committed_roots[index..].join(", ")));
+            let Some(target) = outcome
+                .push_targets
+                .iter()
+                .find(|target| &target.root == root)
+            else {
+                crate::events::emit_error_toast(
+                    app,
+                    "Committed, not pushed",
+                    format!(
+                        "Could not verify the committed branch. Use Push to review: {}",
+                        outcome.committed_roots[index..].join(", ")
+                    ),
+                );
                 break;
             };
             match crate::handlers::ops::open_push_dialog_for_commit(app, state, target).await {
                 Ok(Some(_)) => {}
                 Ok(None) => {
-                    crate::events::emit_error_toast(app, "Committed, not pushed", format!("Push was cancelled. Use Push to retry: {}", outcome.committed_roots[index..].join(", ")));
+                    crate::events::emit_error_toast(
+                        app,
+                        "Committed, not pushed",
+                        format!(
+                            "Push was cancelled. Use Push to retry: {}",
+                            outcome.committed_roots[index..].join(", ")
+                        ),
+                    );
                     break;
                 }
                 Err(error) => {
-                    crate::events::emit_error_toast(app, "Committed, not pushed", format!("Push failed for {root}: {}. Use Push to retry: {}", error.message, outcome.committed_roots[index..].join(", ")));
+                    crate::events::emit_error_toast(
+                        app,
+                        "Committed, not pushed",
+                        format!(
+                            "Push failed for {root}: {}. Use Push to retry: {}",
+                            error.message,
+                            outcome.committed_roots[index..].join(", ")
+                        ),
+                    );
                     break;
                 }
             }
@@ -491,7 +560,14 @@ async fn new_changelist(
             Ok(Value::Null)
         }
     });
-    show_dialog(app, &state.dialogs, "commit.changelist", props, Some(methods)).await?;
+    show_dialog(
+        app,
+        &state.dialogs,
+        "commit.changelist",
+        props,
+        Some(methods),
+    )
+    .await?;
     Ok(Value::Null)
 }
 
@@ -548,7 +624,14 @@ async fn edit_changelist(
             Ok(Value::Null)
         }
     });
-    show_dialog(app, &state.dialogs, "commit.changelist", props, Some(methods)).await?;
+    show_dialog(
+        app,
+        &state.dialogs,
+        "commit.changelist",
+        props,
+        Some(methods),
+    )
+    .await?;
     Ok(Value::Null)
 }
 
@@ -595,7 +678,13 @@ async fn shelve(app: &AppHandle, state: &AppState, params: &Value) -> Result<Val
             let keys = non_empty_list(&payload, "keys").unwrap_or(fallback_keys);
             let name = str_field(&payload, "name").unwrap_or_default();
             let changes = {
-                let view = app.state::<AppState>().commit.lock().await.build_state().await?;
+                let view = app
+                    .state::<AppState>()
+                    .commit
+                    .lock()
+                    .await
+                    .build_state()
+                    .await?;
                 let resolved = changes_for_keys(&view, &keys);
                 if resolved.is_empty() {
                     fallback_files
@@ -833,7 +922,14 @@ async fn create_patch(
             }
         })
     });
-    show_dialog(app, &state.dialogs, "commit.createPatch", props, Some(methods)).await?;
+    show_dialog(
+        app,
+        &state.dialogs,
+        "commit.createPatch",
+        props,
+        Some(methods),
+    )
+    .await?;
     Ok(Value::Null)
 }
 
@@ -912,25 +1008,66 @@ pub async fn stash_list(state: &AppState, root: &str) -> Result<Value, RpcError>
     to_json(&repo.stashes())
 }
 
-async fn confirmed_stash_delete(app: &AppHandle, state: &AppState, root: &str, reference: Option<&str>) -> Result<bool, RpcError> {
+async fn confirmed_stash_delete(
+    app: &AppHandle,
+    state: &AppState,
+    root: &str,
+    reference: Option<&str>,
+) -> Result<bool, RpcError> {
     let root = require_open_repo(state, root)?;
-    let repo = state.repos.get(&root).ok_or_else(|| not_found("repository is not open"))?;
+    let repo = state
+        .repos
+        .get(&root)
+        .ok_or_else(|| not_found("repository is not open"))?;
     repo.refresh_checked().await?;
     let before = repo.stashes();
-    let selected: Vec<_> = before.iter().filter(|stash| reference.is_none_or(|value| stash.ref_name == value)).collect();
-    if selected.is_empty() { return Err(not_found("stash is no longer available")); }
-    let details = selected.iter().map(|stash| format!("{}: {}", stash.ref_name, stash.message)).collect::<Vec<_>>().join("\n");
-    let props = confirm_props("Delete Stashes", &format!("Permanently delete {} stash(es) from {}?", selected.len(), root), &[("Delete", true), ("Cancel", false)], Some(&details));
-    if show_dialog(app, &state.dialogs, "confirm", props, None).await?.as_ref().and_then(dialog::chosen_button).as_deref() != Some("Delete") {
+    let selected: Vec<_> = before
+        .iter()
+        .filter(|stash| reference.is_none_or(|value| stash.ref_name == value))
+        .collect();
+    if selected.is_empty() {
+        return Err(not_found("stash is no longer available"));
+    }
+    let details = selected
+        .iter()
+        .map(|stash| format!("{}: {}", stash.ref_name, stash.message))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let props = confirm_props(
+        "Delete Stashes",
+        &format!(
+            "Permanently delete {} stash(es) from {}?",
+            selected.len(),
+            root
+        ),
+        &[("Delete", true), ("Cancel", false)],
+        Some(&details),
+    );
+    if show_dialog(app, &state.dialogs, "confirm", props, None)
+        .await?
+        .as_ref()
+        .and_then(dialog::chosen_button)
+        .as_deref()
+        != Some("Delete")
+    {
         return Ok(false);
     }
     repo.refresh_checked().await?;
     let after = repo.stashes();
-    if before.iter().map(|s| (&s.ref_name, &s.hash)).ne(after.iter().map(|s| (&s.ref_name, &s.hash))) {
-        return Err(invalid("Stashes changed while confirming; review them and try again"));
+    if before
+        .iter()
+        .map(|s| (&s.ref_name, &s.hash))
+        .ne(after.iter().map(|s| (&s.ref_name, &s.hash)))
+    {
+        return Err(invalid(
+            "Stashes changed while confirming; review them and try again",
+        ));
     }
-    if let Some(reference) = reference { stash_drop_and_list(state, &root, reference).await?; }
-    else { stash_clear_all(state, &root).await?; }
+    if let Some(reference) = reference {
+        stash_drop_and_list(state, &root, reference).await?;
+    } else {
+        stash_clear_all(state, &root).await?;
+    }
     Ok(true)
 }
 
@@ -974,10 +1111,10 @@ pub fn stash_view_request(root: &str, files: &[StashFile]) -> Option<DiffWindowR
 }
 
 async fn unstash_as(app: &AppHandle, state: &AppState, params: &Value) -> Result<Value, RpcError> {
-    let root = str_field(params, "root")
-        .ok_or_else(|| invalid("commit.unstashAs requires a root"))?;
-    let ref_name = str_field(params, "ref")
-        .ok_or_else(|| invalid("commit.unstashAs requires a ref"))?;
+    let root =
+        str_field(params, "root").ok_or_else(|| invalid("commit.unstashAs requires a root"))?;
+    let ref_name =
+        str_field(params, "ref").ok_or_else(|| invalid("commit.unstashAs requires a ref"))?;
     let view = state.commit.lock().await.build_state().await?;
     let repos: Vec<Value> = view
         .repos
@@ -1112,8 +1249,8 @@ async fn shelf_diff(
     with_local: bool,
 ) -> Result<Value, RpcError> {
     let id = require_id(params, "commit.shelfDiff")?;
-    let path = str_field(params, "path")
-        .ok_or_else(|| invalid("commit.shelfDiff requires a path"))?;
+    let path =
+        str_field(params, "path").ok_or_else(|| invalid("commit.shelfDiff requires a path"))?;
     let view = state.commit.lock().await.build_state().await?;
     let shelf = view
         .shelves
@@ -1193,8 +1330,8 @@ async fn show_diff(app: &AppHandle, state: &AppState, params: &Value) -> Result<
     // One view state for the whole selection (never one build per window).
     let view = state.commit.lock().await.build_state().await.ok();
     for (i, key) in keys.iter().enumerate() {
-        let (root, path) = split_change_key(key)
-            .ok_or_else(|| invalid(format!("invalid change key: {key}")))?;
+        let (root, path) =
+            split_change_key(key).ok_or_else(|| invalid(format!("invalid change key: {key}")))?;
         let root = require_open_repo(state, &root)?;
         validate_repo_relative_path(&root, &path)?;
         let mut request = DiffWindowRequest::diff(&root, &path, "HEAD", "WORKTREE");
@@ -1218,8 +1355,8 @@ fn open_source(state: &AppState, params: &Value) -> Result<Value, RpcError> {
         return Err(invalid("commit.openSource requires a file"));
     }
     for key in keys {
-        let (root, path) = split_change_key(&key)
-            .ok_or_else(|| invalid(format!("invalid change key: {key}")))?;
+        let (root, path) =
+            split_change_key(&key).ok_or_else(|| invalid(format!("invalid change key: {key}")))?;
         // Only opened repositories, only paths that stay inside them.
         let root = require_open_repo(state, &root)?;
         let abs = validate_repo_relative_path(&root, &path)?;
@@ -1241,7 +1378,12 @@ async fn copy_path(app: &AppHandle, state: &AppState, params: &Value) -> Result<
     let mut lines: Vec<String> = Vec::new();
     for change in &changes {
         let line = match kind.as_str() {
-            "name" => change.path.rsplit('/').next().unwrap_or(&change.path).to_string(),
+            "name" => change
+                .path
+                .rsplit('/')
+                .next()
+                .unwrap_or(&change.path)
+                .to_string(),
             "contentRoot" => change.path.clone(),
             "repo" => change.path.clone(),
             "reference" => {
@@ -1275,22 +1417,14 @@ async fn merge_conflict(
 ) -> Result<Value, RpcError> {
     let key = str_field(params, "key")
         .ok_or_else(|| invalid("commit.mergeConflict requires a change key"))?;
-    let (root, path) = split_change_key(&key)
-        .ok_or_else(|| invalid(format!("invalid change key: {key}")))?;
+    let (root, path) =
+        split_change_key(&key).ok_or_else(|| invalid(format!("invalid change key: {key}")))?;
     let (root, repo) = crate::handlers::require_repo(state, Some(root))?;
     crate::handlers::validate_repo_relative_path(&root, &path)?;
     let snapshot = state.conflicts.start_session(&repo, None).await?;
     // Opened straight from the context menu: the window finishes its own
     // single-file session (no Conflicts dialog is behind it).
-    windows::open_merge_window(
-        app,
-        state,
-        &snapshot.session_id,
-        &root,
-        &path,
-        None,
-        true,
-    )?;
+    windows::open_merge_window(app, state, &snapshot.session_id, &root, &path, None, true)?;
     Ok(json!({ "sessionId": snapshot.session_id }))
 }
 
@@ -1318,9 +1452,11 @@ async fn operation(app: &AppHandle, state: &AppState, params: &Value) -> Result<
 /// it then removes it for good instead of moving it again.
 pub fn shelves_in_recycle_bin(shelves: &[ShelfInfo], ids: &[String]) -> bool {
     !ids.is_empty()
-        && ids
-            .iter()
-            .all(|id| shelves.iter().any(|s| &s.id == id && s.deleted == Some(true)))
+        && ids.iter().all(|id| {
+            shelves
+                .iter()
+                .any(|s| &s.id == id && s.deleted == Some(true))
+        })
 }
 
 fn require_id(params: &Value, context: &str) -> Result<String, RpcError> {
@@ -1359,10 +1495,12 @@ fn _type_anchors(_: &Change, _: &CommitViewState) {}
 /// an arbitrary absolute path, so this is a component check, not a
 /// repository-relative validation.
 fn is_git_metadata_path(path: &str) -> bool {
-    Path::new(path).components().any(|component| match component {
-        Component::Normal(segment) => segment.eq_ignore_ascii_case(".git"),
-        _ => false,
-    })
+    Path::new(path)
+        .components()
+        .any(|component| match component {
+            Component::Normal(segment) => segment.eq_ignore_ascii_case(".git"),
+            _ => false,
+        })
 }
 
 // ---------------------------------------------------------------- Stage 2 typed commands
@@ -2380,7 +2518,9 @@ mod tests {
             crate::handlers::test_support::git(&dir, &["config", key, value]);
         }
         let state = test_state();
-        crate::handlers::app::open_repo(&state, &root).await.unwrap();
+        crate::handlers::app::open_repo(&state, &root)
+            .await
+            .unwrap();
 
         let identity = state.commit.lock().await.identity().await.unwrap();
         let value = to_json(&identity).unwrap();
@@ -2394,7 +2534,10 @@ mod tests {
     #[test]
     fn required_ids_are_validated() {
         assert!(require_id(&json!({}), "x").is_err());
-        assert_eq!(require_id(&json!({ "id": "shelf-1" }), "x").unwrap(), "shelf-1");
+        assert_eq!(
+            require_id(&json!({ "id": "shelf-1" }), "x").unwrap(),
+            "shelf-1"
+        );
     }
 
     #[test]
@@ -2600,7 +2743,9 @@ mod tests {
         crate::handlers::test_support::git(&dir, &["stash", "push", "-q", "-m", "wip"]);
 
         let state = test_state();
-        crate::handlers::app::open_repo(&state, &root).await.unwrap();
+        crate::handlers::app::open_repo(&state, &root)
+            .await
+            .unwrap();
 
         let list = stash_list(&state, &root).await.unwrap();
         let stashes = list.as_array().unwrap();
@@ -2610,7 +2755,13 @@ mod tests {
         assert_eq!(stashes[0]["message"], "wip");
 
         // `view` loads the files of the stash (no window in a headless test).
-        let files = state.commit.lock().await.stash_files(&root, &hash).await.unwrap();
+        let files = state
+            .commit
+            .lock()
+            .await
+            .stash_files(&root, &hash)
+            .await
+            .unwrap();
         assert!(files.iter().any(|f| f.path == "a.txt"));
         let request = stash_view_request(&root, &files).expect("diff request");
         assert_eq!(request.path, "a.txt");
@@ -2620,9 +2771,22 @@ mod tests {
         // A second stash can be cleared in bulk.
         crate::handlers::test_support::write(&dir, "a.txt", "again\n");
         crate::handlers::test_support::git(&dir, &["stash", "push", "-q", "-m", "again"]);
-        assert_eq!(stash_list(&state, &root).await.unwrap().as_array().unwrap().len(), 1);
+        assert_eq!(
+            stash_list(&state, &root)
+                .await
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
         assert_eq!(stash_clear_all(&state, &root).await.unwrap(), json!([]));
-        assert!(stash_list(&state, &root).await.unwrap().as_array().unwrap().is_empty());
+        assert!(stash_list(&state, &root)
+            .await
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .is_empty());
     }
 }
 
@@ -2855,8 +3019,7 @@ mod typed_wire_tests {
             right: "RIGHT".into(),
         };
         let value = serde_json::to_value(&file).unwrap();
-        let parsed: rebased_core::commit::stash::StashFile =
-            serde_json::from_value(value).unwrap();
+        let parsed: rebased_core::commit::stash::StashFile = serde_json::from_value(value).unwrap();
         assert_eq!(parsed.root, "/repo");
         assert_eq!(parsed.path, "a.txt");
         assert_eq!(parsed.left, "LEFT");

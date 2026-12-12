@@ -14,7 +14,9 @@ use tokio::sync::broadcast;
 
 use crate::error::CoreError;
 use crate::exec::{ExecOptions, GitExecutor};
-use crate::repo::paths::{file_candidates, is_inside, lexical_absolute, path_relative, resolve_directory_path};
+use crate::repo::paths::{
+    file_candidates, is_inside, lexical_absolute, path_relative, resolve_directory_path,
+};
 use crate::repo::repository::{RepoChangeEvent, Repository};
 use crate::store::Store;
 
@@ -59,8 +61,13 @@ impl RepositoryManager {
 
     /// The tracked repositories, sorted by root.
     pub fn repositories(&self) -> Vec<Arc<Repository>> {
-        let mut repos: Vec<Arc<Repository>> =
-            self.repos.lock().expect("repos map").values().cloned().collect();
+        let mut repos: Vec<Arc<Repository>> = self
+            .repos
+            .lock()
+            .expect("repos map")
+            .values()
+            .cloned()
+            .collect();
         repos.sort_by(|a, b| a.root().to_string_lossy().cmp(&b.root().to_string_lossy()));
         repos
     }
@@ -153,7 +160,9 @@ impl RepositoryManager {
     /// watcher and refresh driver.
     pub fn close(&self, root: &str) -> bool {
         let mut repos = self.repos.lock().expect("repos map");
-        let key = lexical_absolute(Path::new(root)).to_string_lossy().into_owned();
+        let key = lexical_absolute(Path::new(root))
+            .to_string_lossy()
+            .into_owned();
         if repos.remove(&key).is_some() {
             return true;
         }
@@ -166,7 +175,9 @@ impl RepositoryManager {
     /// The repository at `root`, if open.
     pub fn get(&self, root: &str) -> Option<Arc<Repository>> {
         let repos = self.repos.lock().expect("repos map");
-        let key = lexical_absolute(Path::new(root)).to_string_lossy().into_owned();
+        let key = lexical_absolute(Path::new(root))
+            .to_string_lossy()
+            .into_owned();
         if let Some(repo) = repos.get(&key) {
             return Some(Arc::clone(repo));
         }
@@ -190,9 +201,9 @@ impl RepositoryManager {
             let mut best: Option<Arc<Repository>> = None;
             for repo in self.repos.lock().expect("repos map").values() {
                 if is_inside(&path_relative(repo.root(), &candidate))
-                    && best.as_ref().is_none_or(|b| {
-                        repo.root().as_os_str().len() > b.root().as_os_str().len()
-                    })
+                    && best
+                        .as_ref()
+                        .is_none_or(|b| repo.root().as_os_str().len() > b.root().as_os_str().len())
                 {
                     best = Some(Arc::clone(repo));
                 }
@@ -344,7 +355,9 @@ mod tests {
             .unwrap();
         fs::write(dir.join("a.txt"), "a\n").unwrap();
         exec.run(Some(dir), &["add", "-A"]).await.unwrap();
-        exec.run(Some(dir), &["commit", "-m", "init"]).await.unwrap();
+        exec.run(Some(dir), &["commit", "-m", "init"])
+            .await
+            .unwrap();
     }
 
     /// The fixture of `test/repoPaths.test.ts` (issue #13): a repository
@@ -395,7 +408,10 @@ mod tests {
             .await
             .unwrap()
             .expect("the real path is a repository");
-        assert!(Arc::ptr_eq(&repo, &again), "alias and real path are the same repository");
+        assert!(
+            Arc::ptr_eq(&repo, &again),
+            "alias and real path are the same repository"
+        );
     }
 
     /// A file opened through a symlinked ancestor belongs to the repository
@@ -409,18 +425,20 @@ mod tests {
         assert_eq!(manager.repositories().len(), 1);
 
         let file = fx.alias_repo.join("src").join("a.ts");
-        assert!(Arc::ptr_eq(
-            &manager.get_for_file(&file).unwrap(),
-            &repo
-        ));
+        assert!(Arc::ptr_eq(&manager.get_for_file(&file).unwrap(), &repo));
         assert_eq!(repo.rel_path(&file), "src/a.ts");
         // The same file through the real path.
         assert!(Arc::ptr_eq(
-            &manager.get_for_file(&fx.real_repo.join("src").join("a.ts")).unwrap(),
+            &manager
+                .get_for_file(&fx.real_repo.join("src").join("a.ts"))
+                .unwrap(),
             &repo
         ));
         // The aliased root folder itself.
-        assert!(Arc::ptr_eq(&manager.get_for_file(&fx.alias_repo).unwrap(), &repo));
+        assert!(Arc::ptr_eq(
+            &manager.get_for_file(&fx.alias_repo).unwrap(),
+            &repo
+        ));
         assert_eq!(repo.rel_path(&fx.alias_repo), "");
     }
 
@@ -458,10 +476,16 @@ mod tests {
         let fx = AliasFixture::new(&exec, "outside").await;
         let manager = RepositoryManager::new(exec.clone(), None);
         manager.open(&fx.alias_repo).await.unwrap().unwrap();
-        assert!(manager.get_for_file(&fx.base.join("home").join("other.ts")).is_none());
-        assert!(manager.get_for_file(&fx.base.join("elsewhere").join("x.ts")).is_none());
+        assert!(manager
+            .get_for_file(&fx.base.join("home").join("other.ts"))
+            .is_none());
+        assert!(manager
+            .get_for_file(&fx.base.join("elsewhere").join("x.ts"))
+            .is_none());
         assert!(manager.get_for_file(Path::new("")).is_none());
-        assert!(manager.get_for_file(&fx.alias_repo.join("..ignored-name.ts")).is_some());
+        assert!(manager
+            .get_for_file(&fx.alias_repo.join("..ignored-name.ts"))
+            .is_some());
     }
 
     #[tokio::test]
@@ -529,27 +553,31 @@ mod tests {
         let branch = repo.info().branch.expect("branch");
         let full = format!("refs/heads/{branch}");
         assert!(repo.favorites().contains(&full));
-        assert!(
-            repo.refs()
-                .iter()
-                .find(|r| r.full_name == full)
-                .expect("branch ref")
-                .favorite
-                .unwrap_or(false)
-        );
+        assert!(repo
+            .refs()
+            .iter()
+            .find(|r| r.full_name == full)
+            .expect("branch ref")
+            .favorite
+            .unwrap_or(false));
 
         // Toggle off, then on.
-        manager.toggle_favorite(&dir.to_string_lossy(), &full).await.unwrap();
+        manager
+            .toggle_favorite(&dir.to_string_lossy(), &full)
+            .await
+            .unwrap();
         assert!(!repo.favorites().contains(&full));
-        assert!(
-            !repo.refs()
-                .iter()
-                .find(|r| r.full_name == full)
-                .expect("branch ref")
-                .favorite
-                .unwrap_or(true)
-        );
-        manager.toggle_favorite(&dir.to_string_lossy(), &full).await.unwrap();
+        assert!(!repo
+            .refs()
+            .iter()
+            .find(|r| r.full_name == full)
+            .expect("branch ref")
+            .favorite
+            .unwrap_or(true));
+        manager
+            .toggle_favorite(&dir.to_string_lossy(), &full)
+            .await
+            .unwrap();
         assert!(repo.favorites().contains(&full));
 
         // Persisted: a fresh manager over the same store restores the list.
@@ -563,7 +591,10 @@ mod tests {
         assert!(persisted.to_string().contains(&full));
 
         // Toggling a repository that is not open fails.
-        assert!(manager.toggle_favorite("/no/such/repo", "refs/heads/x").await.is_err());
+        assert!(manager
+            .toggle_favorite("/no/such/repo", "refs/heads/x")
+            .await
+            .is_err());
     }
 
     #[tokio::test]
@@ -608,9 +639,12 @@ mod tests {
         let wt = temp_dir("worktree-wt");
         // `git worktree add` wants a path that does not exist yet.
         let wt_path = wt.parent().unwrap().join(wt.file_name().unwrap());
-        exec.run(Some(&dir), &["worktree", "add", wt_path.to_string_lossy().as_ref()])
-            .await
-            .unwrap();
+        exec.run(
+            Some(&dir),
+            &["worktree", "add", wt_path.to_string_lossy().as_ref()],
+        )
+        .await
+        .unwrap();
 
         let manager = RepositoryManager::new(exec.clone(), None);
         let repo = manager
@@ -620,23 +654,25 @@ mod tests {
             .expect("the worktree is a repository");
         assert_ne!(repo.git_dir(), repo.common_dir());
         assert_eq!(repo.common_dir(), dir.join(".git"));
-        assert!(repo
-            .git_dir()
-            .to_string_lossy()
-            .contains(".git/worktrees/"));
+        assert!(repo.git_dir().to_string_lossy().contains(".git/worktrees/"));
 
         // A ref created in the main repository updates the shared refs and
         // notifies the worktree repository (status untouched).
         let mut rx = manager.subscribe_changes();
         tokio::time::sleep(Duration::from_millis(400)).await;
         while rx.try_recv().is_ok() {}
-        exec.run(Some(&dir), &["branch", "from-main"]).await.unwrap();
+        exec.run(Some(&dir), &["branch", "from-main"])
+            .await
+            .unwrap();
         let event = tokio::time::timeout(Duration::from_millis(1500), rx.recv())
             .await
             .expect("a shared refs change must notify the worktree")
             .unwrap();
         assert!(event.refs, "{event:?}");
-        assert!(!event.status, "common refs do not touch the worktree status: {event:?}");
+        assert!(
+            !event.status,
+            "common refs do not touch the worktree status: {event:?}"
+        );
     }
 
     #[tokio::test]

@@ -92,10 +92,15 @@ struct RepoCache {
 
 enum DriverMsg {
     /// A watcher hint: these parts of the state may have changed.
-    Event { status: bool, refs: bool },
+    Event {
+        status: bool,
+        refs: bool,
+    },
     WatchError(String),
     /// A full refresh was requested; reply after it completed.
-    RefreshNow { done: oneshot::Sender<Result<(), String>> },
+    RefreshNow {
+        done: oneshot::Sender<Result<(), String>>,
+    },
 }
 
 impl Repository {
@@ -136,12 +141,15 @@ impl Repository {
         };
         let on_error = {
             let tx = driver_tx.clone();
-            Arc::new(move |error| { let _ = tx.send(DriverMsg::WatchError(error)); })
+            Arc::new(move |error| {
+                let _ = tx.send(DriverMsg::WatchError(error));
+            })
         };
-        let (watcher, watch_error) = match RepoWatcher::new(&root, &git_dir, &common_dir, on_event, on_error) {
-            Ok(watcher) => (Some(watcher), None),
-            Err(error) => (None, Some(error.to_string())),
-        };
+        let (watcher, watch_error) =
+            match RepoWatcher::new(&root, &git_dir, &common_dir, on_event, on_error) {
+                Ok(watcher) => (Some(watcher), None),
+                Err(error) => (None, Some(error.to_string())),
+            };
         let inner = Arc::new(RepoInner {
             exec,
             root,
@@ -222,7 +230,12 @@ impl Repository {
 
     /// Favorite branch full names (set by the manager).
     pub fn favorites(&self) -> HashSet<String> {
-        self.inner.cache.lock().expect("repo cache").favorites.clone()
+        self.inner
+            .cache
+            .lock()
+            .expect("repo cache")
+            .favorites
+            .clone()
     }
 
     pub fn set_favorites(&self, favorites: HashSet<String>) {
@@ -237,7 +250,12 @@ impl Repository {
     /// Diagnostics: the last refresh error, if any (refreshes swallow
     /// errors to keep the cached state usable).
     pub fn last_refresh_error(&self) -> Option<String> {
-        self.inner.cache.lock().expect("repo cache").last_error.clone()
+        self.inner
+            .cache
+            .lock()
+            .expect("repo cache")
+            .last_error
+            .clone()
     }
 
     /// Live change notifications of this repository.
@@ -283,7 +301,8 @@ impl Repository {
             .driver_tx
             .send(DriverMsg::RefreshNow { done })
             .map_err(|_| CoreError::Other("repository closed".into()))?;
-        rx.await.map_err(|_| CoreError::Other("repository refresh cancelled".into()))
+        rx.await
+            .map_err(|_| CoreError::Other("repository refresh cancelled".into()))
     }
 
     // ---- State loaders --------------------------------------------------------
@@ -385,8 +404,11 @@ impl Repository {
     /// (falls back to the plain relative path when outside, like the
     /// reference).
     pub fn rel_path(&self, abs: &Path) -> String {
-        relative_to_root(&self.inner.root, abs)
-            .unwrap_or_else(|| path_relative(&self.inner.root, abs).to_string_lossy().into_owned())
+        relative_to_root(&self.inner.root, abs).unwrap_or_else(|| {
+            path_relative(&self.inner.root, abs)
+                .to_string_lossy()
+                .into_owned()
+        })
     }
 
     /// Frozen `RepoSummary` DTO (docs/CONTRACTS.md §4) of the cached state.
@@ -487,14 +509,15 @@ impl RepoInner {
 
         // A rebase in progress: the rebased branch is recorded in the state dir.
         if info.operation == OngoingOperation::Rebase {
-            info.rebase_head_name = ["rebase-merge", "rebase-apply"]
-                .iter()
-                .find_map(|dir| {
-                    let f = self.git_dir.join(dir).join("head-name");
-                    std::fs::read_to_string(&f)
-                        .ok()
-                        .map(|s| s.trim().strip_prefix("refs/heads/").unwrap_or(s.trim()).to_string())
-                });
+            info.rebase_head_name = ["rebase-merge", "rebase-apply"].iter().find_map(|dir| {
+                let f = self.git_dir.join(dir).join("head-name");
+                std::fs::read_to_string(&f).ok().map(|s| {
+                    s.trim()
+                        .strip_prefix("refs/heads/")
+                        .unwrap_or(s.trim())
+                        .to_string()
+                })
+            });
         } else {
             info.rebase_head_name = None;
         }
@@ -533,7 +556,13 @@ impl RepoInner {
             .exec
             .run_with(
                 Some(&self.root),
-                &["for-each-ref", &format!("--format={fmt}"), "refs/heads", "refs/remotes", "refs/tags"],
+                &[
+                    "for-each-ref",
+                    &format!("--format={fmt}"),
+                    "refs/heads",
+                    "refs/remotes",
+                    "refs/tags",
+                ],
                 exec_opts(true, false),
             )
             .await?;
@@ -661,7 +690,11 @@ async fn driver_loop(inner: Weak<RepoInner>, mut rx: mpsc::UnboundedReceiver<Dri
             DriverMsg::WatchError(error) => {
                 let Some(inner) = inner.upgrade() else { break };
                 inner.cache.lock().expect("repo cache").watch_error = Some(error);
-                let _ = inner.event_tx.send(RepoChangeEvent { root: inner.root_str.clone(), status: false, refs: false });
+                let _ = inner.event_tx.send(RepoChangeEvent {
+                    root: inner.root_str.clone(),
+                    status: false,
+                    refs: false,
+                });
             }
             DriverMsg::Event { status, refs } => {
                 let Some(inner) = inner.upgrade() else {
@@ -761,7 +794,10 @@ mod tests {
         init_repo(&exec, dir.path()).await;
         let repo = open_repo(&exec, dir.path());
         repo.refresh().await.unwrap();
-        repo.inner.driver_tx.send(DriverMsg::WatchError("watch failed".into())).unwrap();
+        repo.inner
+            .driver_tx
+            .send(DriverMsg::WatchError("watch failed".into()))
+            .unwrap();
         repo.refresh().await.unwrap();
         assert_eq!(repo.summary().watch_error.as_deref(), Some("watch failed"));
         assert!(repo.summary().refresh_error.is_none());
@@ -792,11 +828,14 @@ mod tests {
         let exec = test_executor();
         init_repo(&exec, dir.path()).await;
         let repo = open_repo(&exec, dir.path());
-        let value = repo.batch(async {
-            fs::write(dir.path().join("completed"), b"saved").unwrap();
-            fs::rename(dir.path().join(".git"), dir.path().join("git-disabled")).unwrap();
-            Ok::<_, CoreError>(42)
-        }).await.unwrap();
+        let value = repo
+            .batch(async {
+                fs::write(dir.path().join("completed"), b"saved").unwrap();
+                fs::rename(dir.path().join(".git"), dir.path().join("git-disabled")).unwrap();
+                Ok::<_, CoreError>(42)
+            })
+            .await
+            .unwrap();
         assert_eq!(value, 42);
         assert_eq!(fs::read(dir.path().join("completed")).unwrap(), b"saved");
         assert!(repo.summary().refresh_error.is_some());
@@ -847,7 +886,9 @@ mod tests {
 
     async fn commit_all(exec: &GitExecutor, dir: &Path, message: &str) {
         exec.run(Some(dir), &["add", "-A"]).await.unwrap();
-        exec.run(Some(dir), &["commit", "-m", message]).await.unwrap();
+        exec.run(Some(dir), &["commit", "-m", message])
+            .await
+            .unwrap();
     }
 
     fn open_repo(exec: &GitExecutor, dir: &Path) -> Repository {
@@ -908,7 +949,11 @@ mod tests {
 
         let repo = open_repo(&exec, &dir);
         repo.refresh().await.unwrap();
-        assert!(repo.last_refresh_error().is_none(), "{:?}", repo.last_refresh_error());
+        assert!(
+            repo.last_refresh_error().is_none(),
+            "{:?}",
+            repo.last_refresh_error()
+        );
 
         let info = repo.info();
         let branch = current_branch(&exec, &dir).await;
@@ -976,7 +1021,11 @@ mod tests {
         let repo = open_repo(&exec, &dir);
         repo.refresh().await.unwrap();
         let snapshot = repo.status();
-        assert!(repo.last_refresh_error().is_none(), "{:?}", repo.last_refresh_error());
+        assert!(
+            repo.last_refresh_error().is_none(),
+            "{:?}",
+            repo.last_refresh_error()
+        );
 
         let find = |p: &str| snapshot.changes.iter().find(|c| c.path == p);
         let modified = find("a.txt").expect("a.txt modified");
@@ -1021,7 +1070,9 @@ mod tests {
         commit_all(&exec, &dir, "base").await;
         let main = current_branch(&exec, &dir).await;
 
-        exec.run(Some(&dir), &["checkout", "-b", "feature"]).await.unwrap();
+        exec.run(Some(&dir), &["checkout", "-b", "feature"])
+            .await
+            .unwrap();
         fs::write(dir.join("f.txt"), "feature\n").unwrap();
         commit_all(&exec, &dir, "feature").await;
         exec.run(Some(&dir), &["checkout", &main]).await.unwrap();
@@ -1067,7 +1118,9 @@ mod tests {
         commit_all(&exec, &dir, "base").await;
         let main = current_branch(&exec, &dir).await;
 
-        exec.run(Some(&dir), &["checkout", "-b", "side"]).await.unwrap();
+        exec.run(Some(&dir), &["checkout", "-b", "side"])
+            .await
+            .unwrap();
         fs::write(dir.join("f.txt"), "side\n").unwrap();
         commit_all(&exec, &dir, "side").await;
         let cherry = exec
@@ -1117,14 +1170,21 @@ mod tests {
 
         // Local branch + annotated tag.
         exec.run(Some(&dir), &["branch", "dev"]).await.unwrap();
-        exec.run(Some(&dir), &["tag", "-a", "v1", "-m", "release"]).await.unwrap();
+        exec.run(Some(&dir), &["tag", "-a", "v1", "-m", "release"])
+            .await
+            .unwrap();
 
         // A bare "origin" the repository can track and push to.
         let origin = temp_dir("refs-origin");
-        exec.run(Some(&origin), &["init", "--bare", "."]).await.unwrap();
-        exec.run(Some(&dir), &["remote", "add", "origin", origin.to_string_lossy().as_ref()])
+        exec.run(Some(&origin), &["init", "--bare", "."])
             .await
             .unwrap();
+        exec.run(
+            Some(&dir),
+            &["remote", "add", "origin", origin.to_string_lossy().as_ref()],
+        )
+        .await
+        .unwrap();
         exec.run(Some(&dir), &["push", "-u", "origin", main.as_str()])
             .await
             .unwrap();
@@ -1139,12 +1199,19 @@ mod tests {
 
         let repo = open_repo(&exec, &dir);
         repo.refresh().await.unwrap();
-        assert!(repo.last_refresh_error().is_none(), "{:?}", repo.last_refresh_error());
+        assert!(
+            repo.last_refresh_error().is_none(),
+            "{:?}",
+            repo.last_refresh_error()
+        );
 
         let info = repo.info();
         assert_eq!(info.ahead, 1, "ahead: {info:?}");
         assert_eq!(info.behind, 0, "behind: {info:?}");
-        assert_eq!(info.upstream.as_deref(), Some(format!("origin/{main}").as_str()));
+        assert_eq!(
+            info.upstream.as_deref(),
+            Some(format!("origin/{main}").as_str())
+        );
 
         let refs = repo.refs();
         let local = refs
@@ -1166,11 +1233,16 @@ mod tests {
         assert_eq!(remote.remote.as_deref(), Some("origin"));
         // The annotated tag points at the tagged commit (peeled), not the
         // tag object.
-        let tag = refs.iter().find(|r| r.full_name == "refs/tags/v1").expect("tag");
+        let tag = refs
+            .iter()
+            .find(|r| r.full_name == "refs/tags/v1")
+            .expect("tag");
         assert_eq!(tag.hash, base_hash);
         assert!(tag.date.is_some());
         // The remote's HEAD symref is not listed.
-        assert!(!refs.iter().any(|r| r.full_name == "refs/remotes/origin/HEAD"));
+        assert!(!refs
+            .iter()
+            .any(|r| r.full_name == "refs/remotes/origin/HEAD"));
 
         let remotes = repo.remotes();
         assert_eq!(remotes.len(), 1);
@@ -1218,7 +1290,10 @@ mod tests {
             .stdout_utf8()
             .trim()
             .to_string();
-        assert_eq!(repo.show(&format!("blob:{oid}"), "").await.unwrap(), b"hello\n");
+        assert_eq!(
+            repo.show(&format!("blob:{oid}"), "").await.unwrap(),
+            b"hello\n"
+        );
 
         // The index spelling (`:0`) after staging an edit.
         fs::write(dir.join("a.txt"), "staged\n").unwrap();

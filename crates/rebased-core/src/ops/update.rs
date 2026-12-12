@@ -139,7 +139,11 @@ impl ChangesSaver for ShelveSaver {
             if let Some(fallback) = self.fallback.as_mut() {
                 return fallback.restore(exec, root).await;
             }
-            match self.backend.unshelve(root, self.id.as_deref().unwrap_or_default()).await {
+            match self
+                .backend
+                .unshelve(root, self.id.as_deref().unwrap_or_default())
+                .await
+            {
                 Ok(result) if result.ok => Ok(OperationOutcome::success()),
                 Ok(result) => {
                     let files = if result.conflicts.is_empty() {
@@ -270,7 +274,12 @@ pub async fn update_repository(
     let upstream = exec
         .run_with(
             Some(root),
-            &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"],
+            &[
+                "rev-parse",
+                "--abbrev-ref",
+                "--symbolic-full-name",
+                "@{upstream}",
+            ],
             quiet_allow(),
         )
         .await?;
@@ -292,7 +301,14 @@ pub async fn update_repository(
     let up_before = engine::rev_parse(exec, root, &up).await;
     let remote_name = engine::get_config(exec, root, &format!("branch.{branch_name}.remote")).await;
     if let Some(remote) = remote_name.as_deref().filter(|r| *r != ".") {
-        let f = fetch(exec, root, &FetchRemote::One(remote.to_string()), false, &opts).await?;
+        let f = fetch(
+            exec,
+            root,
+            &FetchRemote::One(remote.to_string()),
+            false,
+            &opts,
+        )
+        .await?;
         if !f.ok {
             return Ok(UpdateResult {
                 outcome: UpdateOutcome::Operation(OperationOutcome::Error {
@@ -345,7 +361,11 @@ pub async fn update_repository(
     if let Some(saver) = saver.as_deref_mut() {
         saved = saver.save(exec, root, "update").await?;
     }
-    let auto: &[&str] = if saver.is_some() { &[] } else { &["--autostash"] };
+    let auto: &[&str] = if saver.is_some() {
+        &[]
+    } else {
+        &["--autostash"]
+    };
     let args: Vec<String> = match method {
         UpdateMethod::Rebase => {
             let mut a = vec!["rebase".to_string()];
@@ -363,7 +383,9 @@ pub async fn update_repository(
     };
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let op_outcome = engine::run_conflict_aware(exec, root, &arg_refs, &opts).await?;
-    let after = engine::rev_parse(exec, root, "HEAD").await.or_else(|| before.clone());
+    let after = engine::rev_parse(exec, root, "HEAD")
+        .await
+        .or_else(|| before.clone());
     let mut files = 0;
     if op_outcome.is_success() {
         if let (Some(b), Some(a)) = (&before, &after) {
@@ -376,7 +398,11 @@ pub async fn update_repository(
                 )
                 .await;
             if let Ok(o) = out {
-                files = o.stdout_utf8().split('\0').filter(|s| !s.is_empty()).count() as u32;
+                files = o
+                    .stdout_utf8()
+                    .split('\0')
+                    .filter(|s| !s.is_empty())
+                    .count() as u32;
             }
         }
     }
@@ -458,9 +484,7 @@ pub async fn update_project(
         }
         let mut saver = make_saver(policy, shelf.clone());
         let result = match saver.as_mut() {
-            Some(boxed) => {
-                update_repository(exec, root, method, Some(boxed.as_mut())).await?
-            }
+            Some(boxed) => update_repository(exec, root, method, Some(boxed.as_mut())).await?,
             None => update_repository(exec, root, method, None).await?,
         };
         results.push(RootUpdateResult {
@@ -493,7 +517,12 @@ pub async fn reset_to_remote_branch(
     let upstream = exec
         .run_with(
             Some(root),
-            &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"],
+            &[
+                "rev-parse",
+                "--abbrev-ref",
+                "--symbolic-full-name",
+                "@{upstream}",
+            ],
             quiet_allow(),
         )
         .await?;
@@ -509,8 +538,14 @@ pub async fn reset_to_remote_branch(
     let up = upstream.stdout_utf8().trim().to_string();
     let remote = engine::get_config(exec, root, &format!("branch.{branch}.remote")).await;
     if let Some(remote) = remote.as_deref().filter(|r| *r != ".") {
-        let f = fetch(exec, root, &FetchRemote::One(remote.to_string()), false, &RunOptions::default())
-            .await?;
+        let f = fetch(
+            exec,
+            root,
+            &FetchRemote::One(remote.to_string()),
+            false,
+            &RunOptions::default(),
+        )
+        .await?;
         if !f.ok {
             return Ok(ResetRemoteResult {
                 outcome: UpdateOutcome::Operation(OperationOutcome::Error {
@@ -603,7 +638,12 @@ pub async fn update_force_pushed_branch(
     let upstream = exec
         .run_with(
             Some(root),
-            &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"],
+            &[
+                "rev-parse",
+                "--abbrev-ref",
+                "--symbolic-full-name",
+                "@{upstream}",
+            ],
             quiet_allow(),
         )
         .await?;
@@ -619,7 +659,11 @@ pub async fn update_force_pushed_branch(
     // fetching.
     let range = format!("{up}..{branch}");
     let log = exec
-        .run_with(Some(root), &["log", "--format=%H %P", &range], quiet_allow())
+        .run_with(
+            Some(root),
+            &["log", "--format=%H %P", &range],
+            quiet_allow(),
+        )
         .await?;
     let local: Vec<Vec<String>> = log
         .stdout_utf8()
@@ -647,8 +691,14 @@ pub async fn update_force_pushed_branch(
         None
     };
     let remote_name = remote.expect("checked above");
-    let f = fetch(exec, root, &FetchRemote::One(remote_name.clone()), false, &RunOptions::default())
-        .await?;
+    let f = fetch(
+        exec,
+        root,
+        &FetchRemote::One(remote_name.clone()),
+        false,
+        &RunOptions::default(),
+    )
+    .await?;
     if !f.ok {
         delete_backup(exec, root, &backup).await;
         return Ok(ForcePushedUpdateResult {
@@ -704,7 +754,8 @@ pub async fn update_force_pushed_branch(
         let arg_refs: Vec<&str> = std::iter::once("cherry-pick")
             .chain(hashes.iter().map(String::as_str))
             .collect();
-        let outcome = engine::run_conflict_aware(exec, root, &arg_refs, &RunOptions::default()).await?;
+        let outcome =
+            engine::run_conflict_aware(exec, root, &arg_refs, &RunOptions::default()).await?;
         if !outcome.is_success() {
             return Ok(ForcePushedUpdateResult {
                 status: ForcePushedStatus::Incomplete,
@@ -818,9 +869,12 @@ mod tests {
         let a = TempDir::new(&format!("{tag}-a"));
         let b = TempDir::new(&format!("{tag}-b"));
         let exec = test_executor();
-        exec.run(Some(bare.path()), &["init", "-q", "--bare", "-b", "master", "."])
-            .await
-            .unwrap();
+        exec.run(
+            Some(bare.path()),
+            &["init", "-q", "--bare", "-b", "master", "."],
+        )
+        .await
+        .unwrap();
         init_repo(&exec, a.path()).await;
         commit_file(&exec, a.path(), "base", "base").await;
         exec.run(
@@ -966,12 +1020,29 @@ mod tests {
             .unwrap();
         assert!(r.outcome.is_success(), "{}", r.outcome.output());
         assert_eq!(subjects(&exec, a.path()).await, vec!["remote", "base"]);
-        assert_eq!(sh(&exec, a.path(), &["rev-parse", "HEAD"]).await, sh(&exec, bare.path(), &["rev-parse", "master"]).await);
-        assert_eq!(exec.run(Some(a.path()), &["show", ":remote.txt"]).await.unwrap().stdout_utf8(), "remote\n");
-        assert_eq!(std::fs::read(a.path().join("remote.txt")).unwrap(), b"remote\n");
+        assert_eq!(
+            sh(&exec, a.path(), &["rev-parse", "HEAD"]).await,
+            sh(&exec, bare.path(), &["rev-parse", "master"]).await
+        );
+        assert_eq!(
+            exec.run(Some(a.path()), &["show", ":remote.txt"])
+                .await
+                .unwrap()
+                .stdout_utf8(),
+            "remote\n"
+        );
+        assert_eq!(
+            std::fs::read(a.path().join("remote.txt")).unwrap(),
+            b"remote\n"
+        );
         assert!(!a.path().join("local.txt").exists());
         assert_eq!(
-            sh(&exec, a.path(), &["rev-parse", "--abbrev-ref", "@{upstream}"]).await,
+            sh(
+                &exec,
+                a.path(),
+                &["rev-parse", "--abbrev-ref", "@{upstream}"]
+            )
+            .await,
             "origin/master"
         );
     }
@@ -1022,7 +1093,11 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(results.len(), 2);
-        assert!(results[0].result.outcome.is_success(), "{}", results[0].result.outcome.output());
+        assert!(
+            results[0].result.outcome.is_success(),
+            "{}",
+            results[0].result.outcome.output()
+        );
         assert_eq!(results[0].result.commits, 1);
         match &results[1].result.outcome {
             UpdateOutcome::Skipped { reason } => assert_eq!(reason, "no tracked branch"),
@@ -1118,15 +1193,19 @@ mod tests {
         assert!(up.files == 0, "a conflicted merge counts no changed files");
         assert!(up.restore.is_none());
         assert!(up.commits >= 1);
-        assert!(
-            sh(&exec, a.path(), &["stash", "list"])
-                .await
-                .contains("Uncommitted changes before update")
+        assert!(sh(&exec, a.path(), &["stash", "list"])
+            .await
+            .contains("Uncommitted changes before update"));
+        assert_eq!(
+            engine::detect_operation(&exec, a.path()).await,
+            OngoingOperation::Merge
         );
-        assert_eq!(engine::detect_operation(&exec, a.path()).await, OngoingOperation::Merge);
         // Aborting the merge leaves the branch as it was.
         engine::abort_operation(&exec, a.path()).await.unwrap();
-        assert_eq!(subjects(&exec, a.path()).await, vec!["local change", "base"]);
+        assert_eq!(
+            subjects(&exec, a.path()).await,
+            vec!["local change", "base"]
+        );
         assert_eq!(
             std::fs::read_to_string(a.path().join("base.txt")).unwrap(),
             "local\n"
@@ -1144,9 +1223,17 @@ mod tests {
             .await
             .unwrap();
         assert!(up.outcome.is_success(), "{}", up.outcome.output());
-        assert_eq!(subjects(&exec, a.path()).await, vec!["from a", "from b", "base"]);
         assert_eq!(
-            sh(&exec, a.path(), &["rev-list", "--merges", "--count", "HEAD"]).await,
+            subjects(&exec, a.path()).await,
+            vec!["from a", "from b", "base"]
+        );
+        assert_eq!(
+            sh(
+                &exec,
+                a.path(),
+                &["rev-list", "--merges", "--count", "HEAD"]
+            )
+            .await,
             "0",
             "a rebase creates no merge commit"
         );
@@ -1203,7 +1290,10 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(results.len(), 1);
-        assert_eq!(results[0].name, a.path().file_name().unwrap().to_string_lossy());
+        assert_eq!(
+            results[0].name,
+            a.path().file_name().unwrap().to_string_lossy()
+        );
         let result = &results[0].result;
         assert!(result.outcome.is_success(), "{}", result.outcome.output());
         assert_eq!(result.commits, 1);
@@ -1219,7 +1309,9 @@ mod tests {
             "the stashed change was restored"
         );
         assert_eq!(sh(&exec, a.path(), &["stash", "list"]).await, "");
-        assert!(sh(&exec, a.path(), &["status", "--porcelain"]).await.contains("M base.txt"));
+        assert!(sh(&exec, a.path(), &["status", "--porcelain"])
+            .await
+            .contains("M base.txt"));
     }
 
     #[tokio::test]
@@ -1236,15 +1328,35 @@ mod tests {
         std::fs::write(a.path().join("base.txt"), b"base\nstaged\nunstaged\n").unwrap();
         std::fs::write(a.path().join("untracked"), b"untracked\n").unwrap();
         let mut saver = StashSaver::new(false);
-        let result = update_repository(&exec, a.path(), UpdateMethod::Rebase, Some(&mut saver)).await.unwrap();
+        let result = update_repository(&exec, a.path(), UpdateMethod::Rebase, Some(&mut saver))
+            .await
+            .unwrap();
         assert!(result.outcome.is_success(), "{}", result.outcome.output());
-        assert!(matches!(result.restore, Some(OperationOutcome::Success { .. })));
+        assert!(matches!(
+            result.restore,
+            Some(OperationOutcome::Success { .. })
+        ));
         assert!(!result.saved_changes_kept);
-        assert_eq!(subjects(&exec, a.path()).await, vec!["mine", "remote", "base"]);
+        assert_eq!(
+            subjects(&exec, a.path()).await,
+            vec!["mine", "remote", "base"]
+        );
         assert_eq!(sh(&exec, a.path(), &["rev-parse", "refs/stash"]).await, old);
-        assert_eq!(exec.run(Some(a.path()), &["show", ":base.txt"]).await.unwrap().stdout_utf8(), "base\nstaged\n");
-        assert_eq!(std::fs::read(a.path().join("base.txt")).unwrap(), b"base\nstaged\nunstaged\n");
-        assert_eq!(std::fs::read(a.path().join("untracked")).unwrap(), b"untracked\n");
+        assert_eq!(
+            exec.run(Some(a.path()), &["show", ":base.txt"])
+                .await
+                .unwrap()
+                .stdout_utf8(),
+            "base\nstaged\n"
+        );
+        assert_eq!(
+            std::fs::read(a.path().join("base.txt")).unwrap(),
+            b"base\nstaged\nunstaged\n"
+        );
+        assert_eq!(
+            std::fs::read(a.path().join("untracked")).unwrap(),
+            b"untracked\n"
+        );
     }
 
     #[tokio::test]
@@ -1255,13 +1367,28 @@ mod tests {
         sh(&exec, b.path(), &["push", "-q"]).await;
         std::fs::write(a.path().join("base.txt"), b"local\n").unwrap();
         let mut saver = StashSaver::new(false);
-        let result = update_repository(&exec, a.path(), UpdateMethod::Rebase, Some(&mut saver)).await.unwrap();
+        let result = update_repository(&exec, a.path(), UpdateMethod::Rebase, Some(&mut saver))
+            .await
+            .unwrap();
         assert!(result.outcome.is_success());
-        assert!(matches!(result.restore, Some(OperationOutcome::Conflicts { .. })), "{:?}", result.restore);
+        assert!(
+            matches!(result.restore, Some(OperationOutcome::Conflicts { .. })),
+            "{:?}",
+            result.restore
+        );
         // Current implementation only marks Error, not Conflicts, as kept.
         assert!(!result.saved_changes_kept);
-        assert_eq!(exec.run(Some(a.path()), &["show", "refs/stash:base.txt"]).await.unwrap().stdout_utf8(), "local\n");
-        assert_eq!(sh(&exec, a.path(), &["diff", "--name-only", "--diff-filter=U"]).await, "base.txt");
+        assert_eq!(
+            exec.run(Some(a.path()), &["show", "refs/stash:base.txt"])
+                .await
+                .unwrap()
+                .stdout_utf8(),
+            "local\n"
+        );
+        assert_eq!(
+            sh(&exec, a.path(), &["diff", "--name-only", "--diff-filter=U"]).await,
+            "base.txt"
+        );
     }
 
     #[tokio::test]
@@ -1276,13 +1403,21 @@ mod tests {
         sh(&exec, b.path(), &["commit", "-qam", "rewritten", "--amend"]).await;
         sh(&exec, b.path(), &["push", "-q", "--force"]).await;
         let remote = sh(&exec, bare.path(), &["rev-parse", "master"]).await;
-        let result = update_force_pushed_branch(&exec, a.path(), UpdateMethod::Rebase, None).await.unwrap();
+        let result = update_force_pushed_branch(&exec, a.path(), UpdateMethod::Rebase, None)
+            .await
+            .unwrap();
         assert_eq!(result.status, ForcePushedStatus::Success);
         assert_ne!(sh(&exec, a.path(), &["rev-parse", "HEAD"]).await, old);
         assert_eq!(sh(&exec, a.path(), &["rev-parse", "HEAD^"]).await, remote);
         assert_eq!(std::fs::read(a.path().join("mine.txt")).unwrap(), b"mine\n");
-        assert_eq!(std::fs::read(a.path().join("one.txt")).unwrap(), b"rewritten\n");
-        assert_eq!(sh(&exec, a.path(), &["branch", "--list", "master-*"]).await, "");
+        assert_eq!(
+            std::fs::read(a.path().join("one.txt")).unwrap(),
+            b"rewritten\n"
+        );
+        assert_eq!(
+            sh(&exec, a.path(), &["branch", "--list", "master-*"]).await,
+            ""
+        );
     }
 
     #[tokio::test]
@@ -1299,25 +1434,57 @@ mod tests {
         sh(&exec, b.path(), &["commit", "-qam", "rewritten", "--amend"]).await;
         sh(&exec, b.path(), &["push", "-q", "--force"]).await;
         let mut saver = StashSaver::new(false);
-        let result = update_force_pushed_branch(&exec, a.path(), UpdateMethod::Rebase, Some(&mut saver)).await.unwrap();
+        let result =
+            update_force_pushed_branch(&exec, a.path(), UpdateMethod::Rebase, Some(&mut saver))
+                .await
+                .unwrap();
         assert_eq!(result.status, ForcePushedStatus::Incomplete);
-        assert!(matches!(result.cherry_pick, Some(OperationOutcome::Conflicts { .. })));
+        assert!(matches!(
+            result.cherry_pick,
+            Some(OperationOutcome::Conflicts { .. })
+        ));
         let backup = result.backup.unwrap();
         assert_eq!(sh(&exec, a.path(), &["rev-parse", &backup]).await, old);
-        assert_eq!(exec.run(Some(a.path()), &["show", "refs/stash:base.txt"]).await.unwrap().stdout_utf8(), "saved\n");
+        assert_eq!(
+            exec.run(Some(a.path()), &["show", "refs/stash:base.txt"])
+                .await
+                .unwrap()
+                .stdout_utf8(),
+            "saved\n"
+        );
         engine::abort_operation(&exec, a.path()).await.unwrap();
         assert_eq!(sh(&exec, a.path(), &["rev-parse", &backup]).await, old);
-        assert_eq!(exec.run(Some(a.path()), &["show", "refs/stash:base.txt"]).await.unwrap().stdout_utf8(), "saved\n");
-        assert_eq!(std::fs::read(a.path().join("one.txt")).unwrap(), b"remote\n");
+        assert_eq!(
+            exec.run(Some(a.path()), &["show", "refs/stash:base.txt"])
+                .await
+                .unwrap()
+                .stdout_utf8(),
+            "saved\n"
+        );
+        assert_eq!(
+            std::fs::read(a.path().join("one.txt")).unwrap(),
+            b"remote\n"
+        );
     }
 
     struct FailingSaver;
     impl ChangesSaver for FailingSaver {
-        fn method(&self) -> SaverMethod { SaverMethod::Shelve }
-        fn save<'a>(&'a mut self, _: &'a GitExecutor, _: &'a Path, _: &'a str) -> BoxFuture<'a, Result<bool, CoreError>> {
+        fn method(&self) -> SaverMethod {
+            SaverMethod::Shelve
+        }
+        fn save<'a>(
+            &'a mut self,
+            _: &'a GitExecutor,
+            _: &'a Path,
+            _: &'a str,
+        ) -> BoxFuture<'a, Result<bool, CoreError>> {
             Box::pin(async { Err(CoreError::Other("save failed".into())) })
         }
-        fn restore<'a>(&'a mut self, _: &'a GitExecutor, _: &'a Path) -> BoxFuture<'a, Result<OperationOutcome, CoreError>> {
+        fn restore<'a>(
+            &'a mut self,
+            _: &'a GitExecutor,
+            _: &'a Path,
+        ) -> BoxFuture<'a, Result<OperationOutcome, CoreError>> {
             Box::pin(async { panic!("restore after failed save") })
         }
     }
@@ -1331,11 +1498,27 @@ mod tests {
         std::fs::write(a.path().join("base.txt"), b"staged\n").unwrap();
         sh(&exec, a.path(), &["add", "base.txt"]).await;
         std::fs::write(a.path().join("base.txt"), b"unstaged\n").unwrap();
-        let err = update_repository(&exec, a.path(), UpdateMethod::Rebase, Some(&mut FailingSaver)).await.unwrap_err();
+        let err = update_repository(
+            &exec,
+            a.path(),
+            UpdateMethod::Rebase,
+            Some(&mut FailingSaver),
+        )
+        .await
+        .unwrap_err();
         assert!(err.to_string().contains("save failed"));
         assert_eq!(sh(&exec, a.path(), &["rev-parse", "HEAD"]).await, head);
-        assert_eq!(exec.run(Some(a.path()), &["show", ":base.txt"]).await.unwrap().stdout_utf8(), "staged\n");
-        assert_eq!(std::fs::read(a.path().join("base.txt")).unwrap(), b"unstaged\n");
+        assert_eq!(
+            exec.run(Some(a.path()), &["show", ":base.txt"])
+                .await
+                .unwrap()
+                .stdout_utf8(),
+            "staged\n"
+        );
+        assert_eq!(
+            std::fs::read(a.path().join("base.txt")).unwrap(),
+            b"unstaged\n"
+        );
     }
 
     #[tokio::test]
@@ -1369,15 +1552,17 @@ mod tests {
         .await
         .unwrap();
         match &results[0].result.outcome {
-            UpdateOutcome::Operation(OperationOutcome::Error { output, .. }) => assert!(
-                output.contains("unfinished operation"),
-                "{output}"
-            ),
+            UpdateOutcome::Operation(OperationOutcome::Error { output, .. }) => {
+                assert!(output.contains("unfinished operation"), "{output}")
+            }
             other => panic!("expected an error outcome, got {other:?}"),
         }
         assert!(!results[0].result.outcome.is_success());
         // The conflicts are untouched and the merge stays open.
-        assert_eq!(engine::detect_operation(&exec, dir.path()).await, OngoingOperation::Merge);
+        assert_eq!(
+            engine::detect_operation(&exec, dir.path()).await,
+            OngoingOperation::Merge
+        );
     }
 
     #[tokio::test]
@@ -1401,9 +1586,12 @@ mod tests {
                 .unwrap(),
             UpdateMethod::Merge
         );
-        exec.run(Some(a.path()), &["config", "branch.master.rebase", "merges"])
-            .await
-            .unwrap();
+        exec.run(
+            Some(a.path()),
+            &["config", "branch.master.rebase", "merges"],
+        )
+        .await
+        .unwrap();
         assert_eq!(
             method_for(&exec, a.path(), UpdateMethodChoice::BranchDefault)
                 .await
@@ -1447,13 +1635,23 @@ mod tests {
         let (_bare, a, b, exec) = remote_setup("force-regular").await;
         commit_file(&exec, b.path(), "one", "one").await;
         sh(&exec, b.path(), &["push", "-q"]).await;
-        sh(&exec, b.path(), &["commit", "-q", "--amend", "-m", "rewritten"]).await;
+        sh(
+            &exec,
+            b.path(),
+            &["commit", "-q", "--amend", "-m", "rewritten"],
+        )
+        .await;
         sh(&exec, b.path(), &["push", "-q", "--force"]).await;
         // A local merge commit among the local-only commits.
         sh(&exec, a.path(), &["checkout", "-qb", "topic"]).await;
         commit_file(&exec, a.path(), "t", "topic work").await;
         sh(&exec, a.path(), &["checkout", "-q", "master"]).await;
-        sh(&exec, a.path(), &["merge", "-q", "--no-ff", "topic", "-m", "merge topic"]).await;
+        sh(
+            &exec,
+            a.path(),
+            &["merge", "-q", "--no-ff", "topic", "-m", "merge topic"],
+        )
+        .await;
 
         let r = update_force_pushed_branch(&exec, a.path(), UpdateMethod::Merge, None)
             .await
@@ -1463,8 +1661,12 @@ mod tests {
         let update = r.update.expect("a regular update was performed");
         assert!(update.outcome.is_success(), "{}", update.outcome.output());
         // The regular merge kept the local commits.
-        assert!(subjects(&exec, a.path()).await.contains(&"topic work".to_string()));
-        assert!(subjects(&exec, a.path()).await.contains(&"merge topic".to_string()));
+        assert!(subjects(&exec, a.path())
+            .await
+            .contains(&"topic work".to_string()));
+        assert!(subjects(&exec, a.path())
+            .await
+            .contains(&"merge topic".to_string()));
     }
 
     #[tokio::test]

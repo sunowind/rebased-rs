@@ -403,21 +403,24 @@ filename new-name.txt\n\
             String::from_utf8_lossy(&show.stdout).split('\n').count() - 1
         };
         assert_eq!(parsed.lines.len(), expected_lines);
-        assert!(parsed
-            .lines
-            .iter()
-            .all(|l| l
-                .as_ref()
-                .is_some_and(|c| !c.author.is_empty() && c.author_time > 0 && !c.summary.is_empty())));
+        assert!(parsed.lines.iter().all(|l| l
+            .as_ref()
+            .is_some_and(|c| !c.author.is_empty() && c.author_time > 0 && !c.summary.is_empty())));
     }
 
     #[tokio::test]
     async fn blame_file_attributes_lines_to_their_commits() {
         let (dir, hashes) = blamed_repo();
         let exec = test_exec();
-        let lines = blame_file(&exec, &dir, "file.txt", Some("HEAD"), BlameOptions::default())
-            .await
-            .unwrap();
+        let lines = blame_file(
+            &exec,
+            &dir,
+            "file.txt",
+            Some("HEAD"),
+            BlameOptions::default(),
+        )
+        .await
+        .unwrap();
         // Independent expectation: three lines, one per commit, oldest first.
         assert_eq!(lines.len(), 3);
         assert_eq!(lines[0].hash, hashes[0]);
@@ -431,9 +434,15 @@ filename new-name.txt\n\
         assert_eq!(lines[0].filename, "file.txt");
 
         // An older revision blames fewer lines.
-        let lines = blame_file(&exec, &dir, "file.txt", Some(&hashes[1]), BlameOptions::default())
-            .await
-            .unwrap();
+        let lines = blame_file(
+            &exec,
+            &dir,
+            "file.txt",
+            Some(&hashes[1]),
+            BlameOptions::default(),
+        )
+        .await
+        .unwrap();
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[1].hash, hashes[1]);
 
@@ -473,9 +482,15 @@ filename new-name.txt\n\
     async fn blame_of_a_missing_file_fails() {
         let (dir, _hashes) = blamed_repo();
         let exec = test_exec();
-        let err = blame_file(&exec, &dir, "nope.txt", Some("HEAD"), BlameOptions::default())
-            .await
-            .unwrap_err();
+        let err = blame_file(
+            &exec,
+            &dir,
+            "nope.txt",
+            Some("HEAD"),
+            BlameOptions::default(),
+        )
+        .await
+        .unwrap_err();
         assert!(matches!(err, CoreError::Git(_)));
         let _ = fs::remove_dir_all(&dir);
     }

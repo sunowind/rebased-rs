@@ -46,7 +46,7 @@ pub fn change_paths(changes: &[Change]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     for c in changes {
-        for p in [&c.path] .into_iter().chain(c.old_path.iter()) {
+        for p in [&c.path].into_iter().chain(c.old_path.iter()) {
             if seen.insert(p.clone()) {
                 out.push(p.clone());
             }
@@ -119,14 +119,13 @@ impl TempPath {
     /// A not-yet-existing temp file path (git creates it on first write).
     pub(crate) fn file(prefix: &str) -> Result<TempPath, CoreError> {
         Ok(TempPath {
-            path: std::env::temp_dir().join(format!(
-                "{prefix}-{}-{}",
-                std::process::id(),
-                unix_now_millis()
-            )).with_extension(format!(
-                "{}",
-                TMP_SEQ.fetch_add(1, Ordering::Relaxed)
-            )),
+            path: std::env::temp_dir()
+                .join(format!(
+                    "{prefix}-{}-{}",
+                    std::process::id(),
+                    unix_now_millis()
+                ))
+                .with_extension(format!("{}", TMP_SEQ.fetch_add(1, Ordering::Relaxed))),
             dir: false,
         })
     }

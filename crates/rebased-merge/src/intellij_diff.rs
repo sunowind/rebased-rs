@@ -95,7 +95,14 @@ impl<'a> MyersLcs<'a> {
         );
     }
 
-    fn run(&mut self, old_start: i64, old_end: i64, new_start: i64, new_end: i64, difference_estimate: i64) {
+    fn run(
+        &mut self,
+        old_start: i64,
+        old_end: i64,
+        new_start: i64,
+        new_end: i64,
+        difference_estimate: i64,
+    ) {
         if !(old_start < old_end && new_start < new_end) {
             return;
         }
@@ -105,7 +112,13 @@ impl<'a> MyersLcs<'a> {
         let mut kk: i64 = -1;
         let mut td: i64 = -1;
         {
-            let MyersLcs { first, second, vf, vb, .. } = self;
+            let MyersLcs {
+                first,
+                second,
+                vf,
+                vb,
+                ..
+            } = self;
             let first: &[i32] = first;
             let second: &[i32] = second;
             let vf: &mut Vec<i32> = vf;
@@ -125,14 +138,13 @@ impl<'a> MyersLcs<'a> {
                         vfg(vf, k - 1) as i64 + 1
                     };
                     let y = x - k + new_length;
-                    let x = x
-                        + Self::forward(
-                            first,
-                            second,
-                            old_start + x,
-                            new_start + y,
-                            (old_end - old_start - x).min(new_end - new_start - y),
-                        );
+                    let x = x + Self::forward(
+                        first,
+                        second,
+                        old_start + x,
+                        new_start + y,
+                        (old_end - old_start - x).min(new_end - new_start - y),
+                    );
                     vf[k as usize] = x as i32;
                     k += 2;
                 }
@@ -141,7 +153,8 @@ impl<'a> MyersLcs<'a> {
                     while k <= r {
                         if old_length - (d - 1) <= k
                             && k <= old_length + (d - 1)
-                            && vfg(vf, k) as i64 + vfg(vb, new_length + old_length - k) as i64 >= old_length
+                            && vfg(vf, k) as i64 + vfg(vb, new_length + old_length - k) as i64
+                                >= old_length
                         {
                             xx = vfg(vf, k) as i64;
                             kk = k;
@@ -159,14 +172,13 @@ impl<'a> MyersLcs<'a> {
                         vfg(vb, k - 1) as i64 + 1
                     };
                     let y = x - k + new_length;
-                    let x = x
-                        + Self::backward(
-                            first,
-                            second,
-                            old_end - 1 - x,
-                            new_end - 1 - y,
-                            (old_end - old_start - x).min(new_end - new_start - y),
-                        );
+                    let x = x + Self::backward(
+                        first,
+                        second,
+                        old_end - 1 - x,
+                        new_end - 1 - y,
+                        (old_end - old_start - x).min(new_end - new_start - y),
+                    );
                     vb[k as usize] = x as i32;
                     k += 2;
                 }
@@ -175,7 +187,8 @@ impl<'a> MyersLcs<'a> {
                     while k <= r {
                         if old_length - d <= k
                             && k <= old_length + d
-                            && vfg(vf, old_length + new_length - k) as i64 + vfg(vb, k) as i64 >= old_length
+                            && vfg(vf, old_length + new_length - k) as i64 + vfg(vb, k) as i64
+                                >= old_length
                         {
                             xx = old_length - vfg(vb, k) as i64;
                             kk = old_length + new_length - k;
@@ -191,10 +204,22 @@ impl<'a> MyersLcs<'a> {
             let yy = xx - kk + new_length;
             let old_diff = (td + 1) / 2;
             if 0 < xx && 0 < yy {
-                self.run(old_start, old_start + xx, new_start, new_start + yy, old_diff);
+                self.run(
+                    old_start,
+                    old_start + xx,
+                    new_start,
+                    new_start + yy,
+                    old_diff,
+                );
             }
             if old_start + xx < old_end && new_start + yy < new_end {
-                self.run(old_start + xx, old_end, new_start + yy, new_end, td - old_diff);
+                self.run(
+                    old_start + xx,
+                    old_end,
+                    new_start + yy,
+                    new_end,
+                    td - old_diff,
+                );
             }
         } else if td >= 0 {
             let mut x = old_start;
@@ -223,7 +248,13 @@ impl<'a> MyersLcs<'a> {
     }
 
     /// The TS `forward`: count of equal elements starting at the given indices.
-    fn forward(first: &[i32], second: &[i32], old_index: i64, new_index: i64, max_length: i64) -> i64 {
+    fn forward(
+        first: &[i32],
+        second: &[i32],
+        old_index: i64,
+        new_index: i64,
+        max_length: i64,
+    ) -> i64 {
         let max_length = max_length
             .min(first.len() as i64 - old_index)
             .min(second.len() as i64 - new_index);
@@ -243,7 +274,13 @@ impl<'a> MyersLcs<'a> {
     }
 
     /// The TS `backward`: count of equal elements ending at the given indices.
-    fn backward(first: &[i32], second: &[i32], old_index: i64, new_index: i64, max_length: i64) -> i64 {
+    fn backward(
+        first: &[i32],
+        second: &[i32],
+        old_index: i64,
+        new_index: i64,
+        max_length: i64,
+    ) -> i64 {
         let max_length = max_length.min(old_index.min(new_index) + 1);
         let mut x = old_index;
         let mut y = new_index;
@@ -314,7 +351,11 @@ fn build_core(ints1: &[i32], ints2: &[i32]) -> Vec<DiffChange> {
         let mut x = 0usize;
         let mut y = 0usize;
         while x < disc1.len() || y < disc2.len() {
-            if x < disc1.len() && y < disc2.len() && !lcs.changes1.get(x as i64) && !lcs.changes2.get(y as i64) {
+            if x < disc1.len()
+                && y < disc2.len()
+                && !lcs.changes1.get(x as i64)
+                && !lcs.changes2.get(y as i64)
+            {
                 x = increment(&old1, x, &mut changes1, len1);
                 y = increment(&old2, y, &mut changes2, len2);
             } else if x < disc1.len() && lcs.changes1.get(x as i64) {
@@ -378,7 +419,10 @@ fn build_core(ints1: &[i32], ints2: &[i32]) -> Vec<DiffChange> {
 
 /// The TS `id` closure of `buildChanges`: a stable per-value id (only equality
 /// matters, the exact numbers are irrelevant).
-fn id_of<'a, T: Eq + std::hash::Hash>(ids: &mut std::collections::HashMap<&'a T, i32>, v: &'a T) -> i32 {
+fn id_of<'a, T: Eq + std::hash::Hash>(
+    ids: &mut std::collections::HashMap<&'a T, i32>,
+    v: &'a T,
+) -> i32 {
     if let Some(&n) = ids.get(v) {
         return n;
     }
@@ -413,8 +457,14 @@ pub fn build_changes<T: Eq + std::hash::Hash>(a: &[T], b: &[T]) -> Vec<DiffChang
         }];
     }
     let mut ids: std::collections::HashMap<&T, i32> = std::collections::HashMap::new();
-    let i1: Vec<i32> = a[start..start + l1].iter().map(|v| id_of(&mut ids, v)).collect();
-    let i2: Vec<i32> = b[start..start + l2].iter().map(|v| id_of(&mut ids, v)).collect();
+    let i1: Vec<i32> = a[start..start + l1]
+        .iter()
+        .map(|v| id_of(&mut ids, v))
+        .collect();
+    let i2: Vec<i32> = b[start..start + l2]
+        .iter()
+        .map(|v| id_of(&mut ids, v))
+        .collect();
     build_core(&i1, &i2)
         .into_iter()
         .map(|c| DiffChange {
@@ -443,7 +493,12 @@ mod tests {
         let b = ["a", "X", "c"];
         assert_eq!(
             build_changes(&a, &b),
-            vec![DiffChange { line0: 1, deleted: 1, line1: 1, inserted: 1 }]
+            vec![DiffChange {
+                line0: 1,
+                deleted: 1,
+                line1: 1,
+                inserted: 1
+            }]
         );
     }
 
@@ -453,11 +508,21 @@ mod tests {
         let b = ["a", "b", "c"];
         assert_eq!(
             build_changes(&a, &b),
-            vec![DiffChange { line0: 1, deleted: 0, line1: 1, inserted: 1 }]
+            vec![DiffChange {
+                line0: 1,
+                deleted: 0,
+                line1: 1,
+                inserted: 1
+            }]
         );
         assert_eq!(
             build_changes(&b, &a),
-            vec![DiffChange { line0: 1, deleted: 1, line1: 1, inserted: 0 }]
+            vec![DiffChange {
+                line0: 1,
+                deleted: 1,
+                line1: 1,
+                inserted: 0
+            }]
         );
     }
 
@@ -470,8 +535,18 @@ mod tests {
         assert_eq!(
             build_changes(&a, &b),
             vec![
-                DiffChange { line0: 1, deleted: 1, line1: 1, inserted: 0 },
-                DiffChange { line0: 3, deleted: 0, line1: 2, inserted: 1 },
+                DiffChange {
+                    line0: 1,
+                    deleted: 1,
+                    line1: 1,
+                    inserted: 0
+                },
+                DiffChange {
+                    line0: 3,
+                    deleted: 0,
+                    line1: 2,
+                    inserted: 1
+                },
             ]
         );
     }
@@ -484,7 +559,12 @@ mod tests {
         let b = ["a", "a"];
         assert_eq!(
             build_changes(&a, &b),
-            vec![DiffChange { line0: 1, deleted: 1, line1: 1, inserted: 0 }]
+            vec![DiffChange {
+                line0: 1,
+                deleted: 1,
+                line1: 1,
+                inserted: 0
+            }]
         );
     }
 

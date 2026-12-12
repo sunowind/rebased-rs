@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 
 use crate::error::CoreError;
 use crate::exec::{ExecOptions, GitExecutor};
-use crate::ops::engine::{list_refs, run_conflict_aware, RunOptions, OperationOutcome};
+use crate::ops::engine::{list_refs, run_conflict_aware, OperationOutcome, RunOptions};
 use rebased_types::ops::WorktreeInfo;
-use rebased_types::{RefType, Ref};
+use rebased_types::{Ref, RefType};
 
 /// One worktree entry (mirrors the reference `Worktree`; converts to the
 /// frozen [`WorktreeInfo`] DTO with [`Worktree::info`]).
@@ -113,7 +113,9 @@ pub async fn list_worktrees(exec: &GitExecutor, root: &Path) -> Vec<Worktree> {
 /// trailing slash; case-insensitive on macOS / Windows).
 pub fn same_path(a: &str, b: &str) -> bool {
     let norm = |p: &str| {
-        let resolved = Path::new(p).canonicalize().unwrap_or_else(|_| PathBuf::from(p));
+        let resolved = Path::new(p)
+            .canonicalize()
+            .unwrap_or_else(|_| PathBuf::from(p));
         let s = resolved.to_string_lossy().replace('\\', "/");
         s.trim_end_matches('/').to_lowercase()
     };
@@ -122,11 +124,7 @@ pub fn same_path(a: &str, b: &str) -> bool {
 
 /// The worktree other than this repository's own where `branch` is checked
 /// out.
-pub async fn worktree_of_branch(
-    exec: &GitExecutor,
-    root: &Path,
-    branch: &str,
-) -> Option<Worktree> {
+pub async fn worktree_of_branch(exec: &GitExecutor, root: &Path, branch: &str) -> Option<Worktree> {
     let root_str = root.to_string_lossy().into_owned();
     list_worktrees(exec, root)
         .await
@@ -189,9 +187,9 @@ pub async fn create_worktree(
         // A remote ref whose local branch does not exist yet gets a
         // tracking branch named like the remote branch.
         let refs = list_refs(exec, root, &Default::default()).await?;
-        let remote_ref = refs.iter().find(|r: &&Ref| {
-            r.ref_type == RefType::Remote && r.name == request.reference
-        });
+        let remote_ref = refs
+            .iter()
+            .find(|r: &&Ref| r.ref_type == RefType::Remote && r.name == request.reference);
         let local_exists = refs
             .iter()
             .any(|r| r.ref_type == RefType::Local && r.name == request.reference);
@@ -299,11 +297,21 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![
                 (true, Some("master".into()), false, None, false, false),
-                (false, Some("feature".into()), true, Some("busy".into()), false, false),
+                (
+                    false,
+                    Some("feature".into()),
+                    true,
+                    Some("busy".into()),
+                    false,
+                    false
+                ),
                 (false, None, false, None, true, true),
             ]
         );
-        assert_eq!(parsed[2].prunable_reason.as_deref(), Some("gitdir file points to non-existent location"));
+        assert_eq!(
+            parsed[2].prunable_reason.as_deref(),
+            Some("gitdir file points to non-existent location")
+        );
         // The DTO conversion keeps the optional reason fields.
         let info = parsed[1].info();
         assert_eq!(info.locked.as_deref(), Some("busy"));
@@ -314,7 +322,9 @@ mod tests {
     #[tokio::test]
     async fn create_find_lock_prune_and_remove_worktrees() {
         let (dir, exec) = make_repo("wt", &["a"]).await;
-        exec.run(Some(dir.path()), &["branch", "feature"]).await.unwrap();
+        exec.run(Some(dir.path()), &["branch", "feature"])
+            .await
+            .unwrap();
         let target = TempDir::new("wt-feature");
         let target_path = target.path().join("wt-feature");
         let created = create_worktree(
@@ -330,20 +340,31 @@ mod tests {
         .await
         .unwrap();
         assert!(created.is_success(), "{}", created.output());
-        let found = worktree_of_branch(&exec, dir.path(), "feature").await.unwrap();
-        assert!(same_path(&found.path, &target_path.to_string_lossy()), "{}", found.path);
+        let found = worktree_of_branch(&exec, dir.path(), "feature")
+            .await
+            .unwrap();
+        assert!(
+            same_path(&found.path, &target_path.to_string_lossy()),
+            "{}",
+            found.path
+        );
 
         // A branch checked out elsewhere is a worktree conflict; creating
         // the same worktree again without --force fails.
         assert!(matches!(
-            check_worktree_conflict(&exec, dir.path(), "feature").await.unwrap(),
+            check_worktree_conflict(&exec, dir.path(), "feature")
+                .await
+                .unwrap(),
             WorktreeConflict::Conflict { .. }
         ));
         let dup = create_worktree(
             &exec,
             dir.path(),
             &CreateWorktreeRequest {
-                path: target_path.with_extension("dup").to_string_lossy().into_owned(),
+                path: target_path
+                    .with_extension("dup")
+                    .to_string_lossy()
+                    .into_owned(),
                 reference: "feature".into(),
                 ..Default::default()
             },
@@ -395,9 +416,15 @@ mod tests {
 
         // Untracked files block removal; --force goes through.
         std::fs::write(target_path.join("dirty.txt"), "x").unwrap();
-        let r1 = remove_worktree(&exec, dir.path(), &found.path, false, &RunOptions::default())
-            .await
-            .unwrap();
+        let r1 = remove_worktree(
+            &exec,
+            dir.path(),
+            &found.path,
+            false,
+            &RunOptions::default(),
+        )
+        .await
+        .unwrap();
         assert!(!r1.is_success(), "untracked files block removal");
         assert!(target_path.is_dir());
         assert_eq!(std::fs::read(target_path.join("dirty.txt")).unwrap(), b"x");
@@ -421,9 +448,12 @@ mod tests {
         let bare = TempDir::new(&format!("{tag}-bare"));
         let dir = TempDir::new(&format!("{tag}-repo"));
         let exec = test_executor();
-        exec.run(Some(bare.path()), &["init", "-q", "--bare", "-b", "master", "."])
-            .await
-            .unwrap();
+        exec.run(
+            Some(bare.path()),
+            &["init", "-q", "--bare", "-b", "master", "."],
+        )
+        .await
+        .unwrap();
         init_repo(&exec, dir.path()).await;
         commit_file(&exec, dir.path(), "base", "base").await;
         exec.run(
@@ -468,10 +498,7 @@ mod tests {
         assert_eq!(list.len(), 2);
         assert!(list[0].main, "the repository itself is the main worktree");
         assert!(same_path(&list[0].path, &dir.path().to_string_lossy()));
-        let linked = list
-            .iter()
-            .find(|w| !w.main)
-            .expect("one linked worktree");
+        let linked = list.iter().find(|w| !w.main).expect("one linked worktree");
         assert!(same_path(&linked.path, &wt_path));
         assert_eq!(linked.branch.as_deref(), Some("feature"));
         assert_eq!(linked.head.as_deref(), Some(head.as_str()));
@@ -497,14 +524,22 @@ mod tests {
         assert_eq!(locked.lock_reason.as_deref(), Some("in use"));
 
         // A locked worktree cannot be removed (even with one --force).
-        let locked_remove = remove_worktree(&exec, dir.path(), &wt_path, false, &RunOptions::default())
-            .await
-            .unwrap();
-        assert!(!locked_remove.is_success(), "locked worktrees are protected");
-        let forced_locked = remove_worktree(&exec, dir.path(), &wt_path, true, &RunOptions::default())
-            .await
-            .unwrap();
-        assert!(!forced_locked.is_success(), "a single --force is not enough");
+        let locked_remove =
+            remove_worktree(&exec, dir.path(), &wt_path, false, &RunOptions::default())
+                .await
+                .unwrap();
+        assert!(
+            !locked_remove.is_success(),
+            "locked worktrees are protected"
+        );
+        let forced_locked =
+            remove_worktree(&exec, dir.path(), &wt_path, true, &RunOptions::default())
+                .await
+                .unwrap();
+        assert!(
+            !forced_locked.is_success(),
+            "a single --force is not enough"
+        );
         assert_eq!(list_worktrees(&exec, dir.path()).await.len(), 2);
 
         // unlock → remove succeeds and the branch is free again.
@@ -553,10 +588,18 @@ mod tests {
         let (_bare, dir, exec) = repo_with_origin("remote-branch").await;
         commit_file(&exec, dir.path(), "x", "feature work").await;
         sh(&exec, dir.path(), &["checkout", "-qb", "feature"]).await;
-        sh(&exec, dir.path(), &["push", "-q", "-u", "origin", "feature"]).await;
+        sh(
+            &exec,
+            dir.path(),
+            &["push", "-q", "-u", "origin", "feature"],
+        )
+        .await;
         sh(&exec, dir.path(), &["checkout", "-q", "master"]).await;
         sh(&exec, dir.path(), &["branch", "-qD", "feature"]).await;
-        assert_eq!(sh(&exec, dir.path(), &["branch", "--list", "feature"]).await, "");
+        assert_eq!(
+            sh(&exec, dir.path(), &["branch", "--list", "feature"]).await,
+            ""
+        );
 
         let (_holder, wt_path) = new_worktree_path("tracking");
         let created = create_worktree(
@@ -573,9 +616,16 @@ mod tests {
         .unwrap();
         assert!(created.is_success(), "{}", created.output());
         // A local tracking branch named like the remote branch was created.
-        assert!(!sh(&exec, dir.path(), &["branch", "--list", "feature"]).await.is_empty());
+        assert!(!sh(&exec, dir.path(), &["branch", "--list", "feature"])
+            .await
+            .is_empty());
         assert_eq!(
-            sh(&exec, dir.path(), &["rev-parse", "--abbrev-ref", "feature@{upstream}"]).await,
+            sh(
+                &exec,
+                dir.path(),
+                &["rev-parse", "--abbrev-ref", "feature@{upstream}"]
+            )
+            .await,
             "origin/feature"
         );
         let linked = list_worktrees(&exec, dir.path())
@@ -586,7 +636,11 @@ mod tests {
         assert_eq!(linked.branch.as_deref(), Some("feature"));
         assert_eq!(
             linked.head.as_deref(),
-            Some(sh(&exec, dir.path(), &["rev-parse", "origin/feature"]).await.as_str())
+            Some(
+                sh(&exec, dir.path(), &["rev-parse", "origin/feature"])
+                    .await
+                    .as_str()
+            )
         );
     }
 
@@ -647,7 +701,10 @@ mod tests {
         .unwrap();
         assert!(!blocked.is_success(), "a branch is checked out once");
         assert!(
-            blocked.output().to_lowercase().contains("already checked out")
+            blocked
+                .output()
+                .to_lowercase()
+                .contains("already checked out")
                 || blocked.output().to_lowercase().contains("is already used"),
             "{}",
             blocked.output()
@@ -674,30 +731,44 @@ mod tests {
     async fn remove_worktree_rejects_the_main_tree_and_unknown_paths() {
         let (_bare, dir, exec) = repo_with_origin("remove-edge").await;
         let main_path = dir.path().to_string_lossy().into_owned();
-        let main_removal = remove_worktree(&exec, dir.path(), &main_path, true, &RunOptions::default())
-            .await
-            .unwrap();
-        assert!(!main_removal.is_success(), "the main worktree cannot be removed");
+        let main_removal =
+            remove_worktree(&exec, dir.path(), &main_path, true, &RunOptions::default())
+                .await
+                .unwrap();
+        assert!(
+            !main_removal.is_success(),
+            "the main worktree cannot be removed"
+        );
         assert_eq!(list_worktrees(&exec, dir.path()).await.len(), 1);
 
         let (_holder, missing) = new_worktree_path("missing");
-        let missing_removal = remove_worktree(&exec, dir.path(), &missing, false, &RunOptions::default())
-            .await
-            .unwrap();
-        assert!(!missing_removal.is_success(), "unknown path reported as failure");
+        let missing_removal =
+            remove_worktree(&exec, dir.path(), &missing, false, &RunOptions::default())
+                .await
+                .unwrap();
+        assert!(
+            !missing_removal.is_success(),
+            "unknown path reported as failure"
+        );
     }
 
     #[tokio::test]
     async fn worktree_of_branch_ignores_the_main_worktree() {
         let (_bare, dir, exec) = repo_with_origin("main-branch").await;
         // `master` is checked out in the main worktree only.
-        assert!(worktree_of_branch(&exec, dir.path(), "master").await.is_none());
+        assert!(worktree_of_branch(&exec, dir.path(), "master")
+            .await
+            .is_none());
         assert_eq!(
-            check_worktree_conflict(&exec, dir.path(), "master").await.unwrap(),
+            check_worktree_conflict(&exec, dir.path(), "master")
+                .await
+                .unwrap(),
             WorktreeConflict::None
         );
         // An unknown branch has no worktree either.
-        assert!(worktree_of_branch(&exec, dir.path(), "nope").await.is_none());
+        assert!(worktree_of_branch(&exec, dir.path(), "nope")
+            .await
+            .is_none());
     }
 
     #[test]

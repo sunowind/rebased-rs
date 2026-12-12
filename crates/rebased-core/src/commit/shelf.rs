@@ -150,11 +150,12 @@ impl Shelf {
     ) -> Result<ShelfInfo, CoreError> {
         #[cfg(not(unix))]
         if rollback && !changes.is_empty() {
-            return Err(CoreError::Invalid("safe deletion is not supported on this platform".into()));
+            return Err(CoreError::Invalid(
+                "safe deletion is not supported on this platform".into(),
+            ));
         }
         let result =
-            create_patch_from_changes(exec, repo, changes, &CreatePatchOptions::default())
-                .await?;
+            create_patch_from_changes(exec, repo, changes, &CreatePatchOptions::default()).await?;
         if result.files.is_empty() {
             return Err(CoreError::Invalid(
                 "The selected changes affect only directories and no files, so they cannot be shelved"
@@ -189,7 +190,11 @@ impl Shelf {
                 .collect();
             delete_paths(repo, &unversioned)?;
         }
-        Ok(self.list().into_iter().find(|s| s.id == id).expect("just added"))
+        Ok(self
+            .list()
+            .into_iter()
+            .find(|s| s.id == id)
+            .expect("just added"))
     }
 
     /// Applies shelved files to the work tree. `paths` limits the files
@@ -219,7 +224,13 @@ impl Shelf {
             .collect();
         let patch = files
             .iter()
-            .map(|f| sections.iter().find(|(k, _)| k == &f.path).map(|(_, s)| s.as_str()).unwrap_or(""))
+            .map(|f| {
+                sections
+                    .iter()
+                    .find(|(k, _)| k == &f.path)
+                    .map(|(_, s)| s.as_str())
+                    .unwrap_or("")
+            })
             .collect::<Vec<_>>()
             .join("");
         let conflicts = apply_patch(exec, repo, &patch, &files).await?;
@@ -307,9 +318,7 @@ impl Shelf {
             return Ok(());
         };
         let sections = split_patch(&self.read_patch(id));
-        self.items[idx]
-            .files
-            .retain(|f| !paths.contains(&f.path));
+        self.items[idx].files.retain(|f| !paths.contains(&f.path));
         if self.items[idx].files.is_empty() {
             return self.delete(&[id.to_string()], false);
         }
@@ -387,10 +396,10 @@ impl Shelf {
                 ChangeStatus::Added
             } else if section.lines().any(|l| l.starts_with("deleted file mode")) {
                 ChangeStatus::Deleted
-            } else if let Some(old) = section
-                .lines()
-                .find_map(|l| l.strip_prefix("rename from ").or_else(|| l.strip_prefix("copy from ")))
-            {
+            } else if let Some(old) = section.lines().find_map(|l| {
+                l.strip_prefix("rename from ")
+                    .or_else(|| l.strip_prefix("copy from "))
+            }) {
                 let _ = old;
                 ChangeStatus::Renamed
             } else {
@@ -510,7 +519,13 @@ mod tests {
 
         // Partial unshelve: the applied part goes to Recently Deleted.
         shelf
-            .unshelve(&exec, &repo, &item.id, Some(&["a.txt".into(), "new.txt".into()]), true)
+            .unshelve(
+                &exec,
+                &repo,
+                &item.id,
+                Some(&["a.txt".into(), "new.txt".into()]),
+                true,
+            )
             .await
             .unwrap();
         assert_eq!(fs::read_to_string(dir.path().join("a.txt")).unwrap(), "A\n");
@@ -520,8 +535,7 @@ mod tests {
         assert_eq!(out(&exec, dir.path(), &["show", ":new.txt"]).await, "new");
         let list = shelf.list();
         let remaining = list.iter().find(|s| s.id == item.id).unwrap();
-        let remaining_paths: Vec<String> =
-            remaining.files.iter().map(|f| f.path.clone()).collect();
+        let remaining_paths: Vec<String> = remaining.files.iter().map(|f| f.path.clone()).collect();
         assert_eq!(
             remaining_paths,
             vec!["b.txt".to_string(), "blob.bin".to_string()],
@@ -585,7 +599,9 @@ mod tests {
         assert_eq!(shelf.get(&item.id).unwrap().name, "renamed");
 
         // Remove one file from the shelf; the other stays.
-        shelf.delete_files(&item.id, &["a.txt".to_string()]).unwrap();
+        shelf
+            .delete_files(&item.id, &["a.txt".to_string()])
+            .unwrap();
         assert_eq!(shelf.get(&item.id).unwrap().files.len(), 1);
         assert_eq!(shelf.get(&item.id).unwrap().files[0].path, "b.txt");
 
@@ -597,7 +613,9 @@ mod tests {
 
         // Deleting the last file soft-deletes the shelf; permanent delete
         // removes the patch file too.
-        shelf.delete_files(&item.id, &["b.txt".to_string()]).unwrap();
+        shelf
+            .delete_files(&item.id, &["b.txt".to_string()])
+            .unwrap();
         assert_eq!(shelf.get(&item.id).unwrap().deleted, Some(true));
         shelf.delete(&[item.id.clone()], true).unwrap();
         assert!(shelf.get(&item.id).is_none());
@@ -620,17 +638,15 @@ mod tests {
         let repo = open_repo(&exec, dir.path());
         repo.refresh().await.unwrap();
         let changes = local_changes(&repo);
-        let result = create_patch_from_changes(
-            &exec,
-            &repo,
-            &changes,
-            &CreatePatchOptions::default(),
-        )
-        .await
-        .unwrap();
+        let result =
+            create_patch_from_changes(&exec, &repo, &changes, &CreatePatchOptions::default())
+                .await
+                .unwrap();
         let patch_path = storage.path().join("changes.patch");
         fs::write(&patch_path, &result.patch).unwrap();
-        rollback_changes(&exec, &repo, &changes, true).await.unwrap();
+        rollback_changes(&exec, &repo, &changes, true)
+            .await
+            .unwrap();
         delete_paths(&repo, &["extra.txt".to_string()]).unwrap();
         assert_eq!(out(&exec, dir.path(), &["status", "--porcelain"]).await, "");
 
@@ -649,7 +665,11 @@ mod tests {
         let a = imported.files.iter().find(|f| f.path == "a.txt").unwrap();
         assert_eq!(a.status, ChangeStatus::Modified);
         assert!(a.old_blob.is_some() && a.new_blob.is_some());
-        let extra = imported.files.iter().find(|f| f.path == "extra.txt").unwrap();
+        let extra = imported
+            .files
+            .iter()
+            .find(|f| f.path == "extra.txt")
+            .unwrap();
         assert_eq!(extra.status, ChangeStatus::Added);
         assert!(extra.new_blob.is_some());
 
@@ -836,18 +856,35 @@ mod tests {
         let repo = open_repo(&exec, dir.path());
         repo.refresh().await.unwrap();
         let mut shelf = Shelf::new(storage.path().to_path_buf()).unwrap();
-        let item = shelf.shelve(&exec, &repo, &local_changes(&repo), "conflict", true).await.unwrap();
+        let item = shelf
+            .shelve(&exec, &repo, &local_changes(&repo), "conflict", true)
+            .await
+            .unwrap();
         let original_patch = shelf.read_patch(&item.id);
         fs::write(dir.path().join("a"), b"current\n").unwrap();
         exec.run(Some(dir.path()), &["add", "a"]).await.unwrap();
-        assert!(shelf.unshelve(&exec, &repo, &item.id, None, true).await.unwrap());
-        assert_eq!(out(&exec, dir.path(), &["ls-files", "-u", "--", "a"]).await.lines().count(), 3);
+        assert!(shelf
+            .unshelve(&exec, &repo, &item.id, None, true)
+            .await
+            .unwrap());
+        assert_eq!(
+            out(&exec, dir.path(), &["ls-files", "-u", "--", "a"])
+                .await
+                .lines()
+                .count(),
+            3
+        );
         let mut reloaded = Shelf::new(storage.path().to_path_buf()).unwrap();
         assert_eq!(reloaded.get(&item.id).unwrap().deleted, Some(true));
         assert_eq!(reloaded.read_patch(&item.id), original_patch);
         reloaded.restore(&[item.id.clone()]).unwrap();
-        exec.run(Some(dir.path()), &["reset", "--hard", "HEAD"]).await.unwrap();
-        assert!(!reloaded.unshelve(&exec, &repo, &item.id, None, false).await.unwrap());
+        exec.run(Some(dir.path()), &["reset", "--hard", "HEAD"])
+            .await
+            .unwrap();
+        assert!(!reloaded
+            .unshelve(&exec, &repo, &item.id, None, false)
+            .await
+            .unwrap());
         assert_eq!(fs::read(dir.path().join("a")).unwrap(), b"shelved\n");
     }
 
@@ -871,9 +908,11 @@ mod tests {
         let blocker = storage.path().join("blocker");
         fs::write(&blocker, b"file").unwrap();
         shelf.dir = blocker;
-        assert!(shelf.shelve(&exec, &repo, &local_changes(&repo), "fails", true).await.is_err());
+        assert!(shelf
+            .shelve(&exec, &repo, &local_changes(&repo), "fails", true)
+            .await
+            .is_err());
         assert_eq!(fs::read(dir.path().join("a")).unwrap(), b"worktree\n");
         assert_eq!(out(&exec, dir.path(), &["show", ":a"]).await, "index");
     }
-
 }

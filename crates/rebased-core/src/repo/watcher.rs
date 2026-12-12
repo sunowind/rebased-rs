@@ -41,21 +41,24 @@ impl RepoWatcher {
         let mut watchers = Vec::with_capacity(3);
 
         // 1. The git dir: index, refs, HEAD, in-progress-operation markers.
-        let callback = {
-            let on_event = Arc::clone(&on_event);
-            let on_error = Arc::clone(&on_error);
-            let git_dir = git_dir.to_path_buf();
-            move |res: Result<notify::Event, notify::Error>| {
-                if let Err(e) = &res { on_error(e.to_string()); }
-                if let Ok(ev) = res {
-                    if ev.paths.iter().any(|p| {
-                        rel_slash(&git_dir, p).is_some_and(|rel| !is_git_dir_noise(&rel))
-                    }) {
-                        on_event(true, true);
+        let callback =
+            {
+                let on_event = Arc::clone(&on_event);
+                let on_error = Arc::clone(&on_error);
+                let git_dir = git_dir.to_path_buf();
+                move |res: Result<notify::Event, notify::Error>| {
+                    if let Err(e) = &res {
+                        on_error(e.to_string());
+                    }
+                    if let Ok(ev) = res {
+                        if ev.paths.iter().any(|p| {
+                            rel_slash(&git_dir, p).is_some_and(|rel| !is_git_dir_noise(&rel))
+                        }) {
+                            on_event(true, true);
+                        }
                     }
                 }
-            }
-        };
+            };
         let mut git_dir_watcher = notify::recommended_watcher(callback)
             .map_err(|e| CoreError::Other(format!("git dir watcher: {e}")))?;
         git_dir_watcher
@@ -68,9 +71,11 @@ impl RepoWatcher {
             let common_refs = common_dir.join("refs");
             let callback = {
                 let on_event = Arc::clone(&on_event);
-            let on_error = Arc::clone(&on_error);
+                let on_error = Arc::clone(&on_error);
                 move |res: Result<notify::Event, notify::Error>| {
-                if let Err(e) = &res { on_error(e.to_string()); }
+                    if let Err(e) = &res {
+                        on_error(e.to_string());
+                    }
                     if res.is_ok() {
                         on_event(false, true);
                     }
@@ -86,23 +91,24 @@ impl RepoWatcher {
 
         // 3. The working tree (the git dir watcher above already covers the
         //    nested `.git` in a plain repository).
-        let callback = {
-            let on_event = Arc::clone(&on_event);
-            let on_error = Arc::clone(&on_error);
-            let root = root.to_path_buf();
-            move |res: Result<notify::Event, notify::Error>| {
-                if let Err(e) = &res { on_error(e.to_string()); }
-                if let Ok(ev) = res {
-                    if ev
-                        .paths
-                        .iter()
-                        .any(|p| rel_slash(&root, p).is_some_and(|rel| !is_worktree_noise(&rel)))
-                    {
-                        on_event(true, false);
+        let callback =
+            {
+                let on_event = Arc::clone(&on_event);
+                let on_error = Arc::clone(&on_error);
+                let root = root.to_path_buf();
+                move |res: Result<notify::Event, notify::Error>| {
+                    if let Err(e) = &res {
+                        on_error(e.to_string());
+                    }
+                    if let Ok(ev) = res {
+                        if ev.paths.iter().any(|p| {
+                            rel_slash(&root, p).is_some_and(|rel| !is_worktree_noise(&rel))
+                        }) {
+                            on_event(true, false);
+                        }
                     }
                 }
-            }
-        };
+            };
         let mut worktree_watcher = notify::recommended_watcher(callback)
             .map_err(|e| CoreError::Other(format!("worktree watcher: {e}")))?;
         worktree_watcher
@@ -208,8 +214,14 @@ mod tests {
     #[test]
     fn rel_slash_computes_forward_slash_relative_paths() {
         let base = Path::new("/repo");
-        assert_eq!(rel_slash(base, &PathBuf::from("/repo/src/a.ts")).as_deref(), Some("src/a.ts"));
-        assert_eq!(rel_slash(base, &PathBuf::from("/repo")).as_deref(), Some(""));
+        assert_eq!(
+            rel_slash(base, &PathBuf::from("/repo/src/a.ts")).as_deref(),
+            Some("src/a.ts")
+        );
+        assert_eq!(
+            rel_slash(base, &PathBuf::from("/repo")).as_deref(),
+            Some("")
+        );
         assert_eq!(rel_slash(base, &PathBuf::from("/other/x.txt")), None);
         assert_eq!(
             rel_slash(&PathBuf::from("/repo/sub"), &PathBuf::from("/repo/x.txt")),

@@ -28,7 +28,7 @@ pub use model::{
     Sides, SplitText, ThreeSide,
 };
 pub use resolve::{
-    compare_words2, compare_words3, get_inline_chunks, inner_differences,
-    inner_differences_utf16, is_punctuation, try_greedy_resolve, try_resolve, ComparisonPolicy,
-    ConflictType, InlineChunk, InnerDifferences, Iterable2, MergeRange, Range, ResolveError,
+    compare_words2, compare_words3, get_inline_chunks, inner_differences, inner_differences_utf16,
+    is_punctuation, try_greedy_resolve, try_resolve, ComparisonPolicy, ConflictType, InlineChunk,
+    InnerDifferences, Iterable2, MergeRange, Range, ResolveError,
 };

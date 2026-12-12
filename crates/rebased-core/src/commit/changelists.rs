@@ -165,8 +165,7 @@ impl ChangeLists {
         for c in changes {
             let k = change_key_of(c);
             keys.insert(k.clone());
-            if self.auto_include && !self.seen.contains(&k) && self.list_of(&k) == self.active_id
-            {
+            if self.auto_include && !self.seen.contains(&k) && self.list_of(&k) == self.active_id {
                 self.included.insert(k.clone());
             }
             let valid = self
@@ -195,8 +194,11 @@ impl ChangeLists {
             self.save()?;
         }
 
-        let mut by_list: HashMap<String, Vec<Change>> =
-            self.lists.iter().map(|l| (l.id.clone(), Vec::new())).collect();
+        let mut by_list: HashMap<String, Vec<Change>> = self
+            .lists
+            .iter()
+            .map(|l| (l.id.clone(), Vec::new()))
+            .collect();
         for c in changes {
             let id = self.list_of(&change_key_of(c));
             by_list.get_mut(&id).expect("list exists").push(c.clone());
@@ -263,14 +265,11 @@ impl ChangeLists {
 
     /// A changelist by stored or displayed name.
     pub fn find_by_name(&self, name: &str) -> Option<&StoredList> {
-        self.lists
-            .iter()
-            .find(|l| l.name == name)
-            .or_else(|| {
-                self.lists
-                    .iter()
-                    .find(|l| changelist_display_name(&l.name, &l.id) == name)
-            })
+        self.lists.iter().find(|l| l.name == name).or_else(|| {
+            self.lists
+                .iter()
+                .find(|l| changelist_display_name(&l.name, &l.id) == name)
+        })
     }
 
     /// The stored name of a changelist by id.
@@ -282,12 +281,7 @@ impl ChangeLists {
     }
 
     /// Renames a changelist / sets its comment.
-    pub fn edit(
-        &mut self,
-        id: &str,
-        name: &str,
-        comment: Option<&str>,
-    ) -> Result<(), CoreError> {
+    pub fn edit(&mut self, id: &str, name: &str, comment: Option<&str>) -> Result<(), CoreError> {
         let Some(l) = self.lists.iter_mut().find(|l| l.id == id) else {
             return Ok(());
         };
@@ -474,5 +468,4 @@ mod tests {
         assert_eq!(reloaded.list_of(&two), DEFAULT_ID);
         assert_eq!(reloaded.get_included(), vec![two]);
     }
-
 }

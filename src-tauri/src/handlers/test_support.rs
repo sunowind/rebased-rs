@@ -138,7 +138,9 @@ pub fn commit_all(dir: &Path, message: &str) {
 pub fn assert_clean(dir: &Path) {
     let status = git(dir, &["status", "--porcelain"]);
     assert!(
-        !status.lines().any(|l| l.starts_with("UU") || l.starts_with("AA")),
+        !status
+            .lines()
+            .any(|l| l.starts_with("UU") || l.starts_with("AA")),
         "unexpected conflicts:\n{status}"
     );
 }

@@ -15,8 +15,8 @@ use crate::error::CoreError;
 use crate::exec::GitExecutor;
 use crate::ops::engine::{
     self, checkout as git_checkout, current_branch, is_ancestor, list_refs, rev_parse,
-    run_conflict_aware, validate_new_branch, with_smart_operation, CheckoutSpec,
-    OperationOutcome, RunOptions, SmartPolicy, StashSaver,
+    run_conflict_aware, validate_new_branch, with_smart_operation, CheckoutSpec, OperationOutcome,
+    RunOptions, SmartPolicy, StashSaver,
 };
 use crate::ops::history;
 use crate::ops::remote::{self, PushSpec};
@@ -54,8 +54,17 @@ pub fn shortcut(keys: &str, mac: bool) -> String {
     let order = ["Ctrl", "Alt", "Shift", "Cmd"];
     parts.sort_by_key(|m| order.iter().position(|o| *o == *m).unwrap_or(usize::MAX));
     // On macOS ⌘ replaces Ctrl and is printed after ⌥ / ⇧.
-    let mut printed: Vec<&str> = parts.iter().copied().filter(|m| *m != "Ctrl" && *m != "Cmd").collect();
-    printed.extend(parts.iter().copied().filter(|m| *m == "Ctrl" || *m == "Cmd"));
+    let mut printed: Vec<&str> = parts
+        .iter()
+        .copied()
+        .filter(|m| *m != "Ctrl" && *m != "Cmd")
+        .collect();
+    printed.extend(
+        parts
+            .iter()
+            .copied()
+            .filter(|m| *m == "Ctrl" || *m == "Cmd"),
+    );
     let glyph = |m: &str| match m {
         "Ctrl" | "Cmd" => "⌘".to_string(),
         "Alt" => "⌥".to_string(),
@@ -145,14 +154,27 @@ pub fn top_action_model(ops: &[OngoingOperation], mac: bool) -> Vec<ActionItem> 
         }
     }
     let mut items = vec![
-        item_shortcut("Update Project…", "Ctrl+T", mac, "ideagittool.updateProject"),
+        item_shortcut(
+            "Update Project…",
+            "Ctrl+T",
+            mac,
+            "ideagittool.updateProject",
+        ),
         item_shortcut("Commit…", "Ctrl+K", mac, "ideagittool.commit"),
         item_shortcut("Push…", "Ctrl+Shift+K", mac, "ideagittool.push"),
         sep(),
     ];
     items.extend(ongoing);
-    items.push(item_shortcut("New Branch…", "Ctrl+Alt+N", mac, "ideagittool.createBranch"));
-    items.push(item("Checkout Tag or Revision…", "ideagittool.checkoutTagOrRevision"));
+    items.push(item_shortcut(
+        "New Branch…",
+        "Ctrl+Alt+N",
+        mac,
+        "ideagittool.createBranch",
+    ));
+    items.push(item(
+        "Checkout Tag or Revision…",
+        "ideagittool.checkoutTagOrRevision",
+    ));
     clean_separators(items)
 }
 
@@ -195,7 +217,11 @@ pub fn ref_action_model(ctx: &RefMenuContext) -> Vec<ActionItem> {
     let cur = ctx.current_branch.clone();
     let current = ctx.kind == BranchRefKind::Local && ctx.current;
     let is_tag = ctx.kind == BranchRefKind::Tag;
-    let namespace = if is_tag { "ideagittool.tag" } else { "ideagittool.branch" };
+    let namespace = if is_tag {
+        "ideagittool.tag"
+    } else {
+        "ideagittool.branch"
+    };
     let mut items: Vec<ActionItem> = Vec::new();
     if !current {
         items.push(item("Checkout", &format!("{namespace}.checkout")));
@@ -210,12 +236,18 @@ pub fn ref_action_model(ctx: &RefMenuContext) -> Vec<ActionItem> {
     ));
     if !current && !is_tag && cur.is_some() {
         items.push(item(
-            &format!("Checkout and Rebase onto '{}'", cur.clone().unwrap_or_default()),
+            &format!(
+                "Checkout and Rebase onto '{}'",
+                cur.clone().unwrap_or_default()
+            ),
             "ideagittool.branch.checkoutAndRebase",
         ));
     }
     if ctx.kind == BranchRefKind::Local && !current && ctx.upstream.is_some() {
-        items.push(item("Checkout and Update", "ideagittool.branch.checkoutAndUpdate"));
+        items.push(item(
+            "Checkout and Update",
+            "ideagittool.branch.checkoutAndUpdate",
+        ));
     }
     if !current && !ctx.other_worktree && !ctx.sync {
         items.push(item_icon(
@@ -231,25 +263,50 @@ pub fn ref_action_model(ctx: &RefMenuContext) -> Vec<ActionItem> {
             "ideagittool.branch.compare",
         ));
     }
-    items.push(item_icon("Show Diff with Working Tree", "vcs/diff", "ideagittool.branch.showDiffWithWorkingTree"));
+    items.push(item_icon(
+        "Show Diff with Working Tree",
+        "vcs/diff",
+        "ideagittool.branch.showDiffWithWorkingTree",
+    ));
     items.push(sep());
     if !current && cur.is_some() {
         items.push(item(
-            &format!("Rebase '{}' onto '{}'", cur.clone().unwrap_or_default(), ctx.name),
+            &format!(
+                "Rebase '{}' onto '{}'",
+                cur.clone().unwrap_or_default(),
+                ctx.name
+            ),
             "ideagittool.branch.rebaseCurrentOnto",
         ));
         items.push(item_icon(
-            &format!("Merge '{}' into '{}'", ctx.name, cur.clone().unwrap_or_default()),
+            &format!(
+                "Merge '{}' into '{}'",
+                ctx.name,
+                cur.clone().unwrap_or_default()
+            ),
             "vcs/merge",
-            if is_tag { "ideagittool.tag.mergeIntoCurrent" } else { "ideagittool.branch.mergeIntoCurrent" },
+            if is_tag {
+                "ideagittool.tag.mergeIntoCurrent"
+            } else {
+                "ideagittool.branch.mergeIntoCurrent"
+            },
         ));
     }
     items.push(sep());
     if ctx.kind == BranchRefKind::Local {
         if ctx.upstream.is_some() || current {
-            items.push(item_icon("Update", "vcs/update", "ideagittool.branch.update"));
+            items.push(item_icon(
+                "Update",
+                "vcs/update",
+                "ideagittool.branch.update",
+            ));
         }
-        items.push(item_shortcut("Push…", "Ctrl+Shift+K", ctx.mac, "ideagittool.branch.push"));
+        items.push(item_shortcut(
+            "Push…",
+            "Ctrl+Shift+K",
+            ctx.mac,
+            "ideagittool.branch.push",
+        ));
         items.push(item(
             &match &ctx.upstream {
                 Some(upstream) => format!("Tracked Branch '{upstream}'…"),
@@ -260,11 +317,17 @@ pub fn ref_action_model(ctx: &RefMenuContext) -> Vec<ActionItem> {
     }
     if ctx.kind == BranchRefKind::Remote && cur.is_some() {
         items.push(item(
-            &format!("Pull into '{}' Using Rebase", cur.clone().unwrap_or_default()),
+            &format!(
+                "Pull into '{}' Using Rebase",
+                cur.clone().unwrap_or_default()
+            ),
             "ideagittool.branch.pullRebase",
         ));
         items.push(item(
-            &format!("Pull into '{}' Using Merge", cur.clone().unwrap_or_default()),
+            &format!(
+                "Pull into '{}' Using Merge",
+                cur.clone().unwrap_or_default()
+            ),
             "ideagittool.branch.pullMerge",
         ));
     }
@@ -286,7 +349,11 @@ pub fn ref_action_model(ctx: &RefMenuContext) -> Vec<ActionItem> {
         items.push(ActionItem {
             label: "Delete".to_string(),
             icon: Some("general/delete".to_string()),
-            shortcut: Some(if ctx.mac { "⌫".to_string() } else { "Delete".to_string() }),
+            shortcut: Some(if ctx.mac {
+                "⌫".to_string()
+            } else {
+                "Delete".to_string()
+            }),
             action: Some(format!("{namespace}.delete")),
             separator: None,
         });
@@ -298,12 +365,22 @@ pub fn ref_action_model(ctx: &RefMenuContext) -> Vec<ActionItem> {
 pub fn clean_separators(items: Vec<ActionItem>) -> Vec<ActionItem> {
     let mut out: Vec<ActionItem> = Vec::new();
     for it in items {
-        if it.separator == Some(true) && (out.is_empty() || out.last().map(|l| l.separator == Some(true)).unwrap_or(false)) {
+        if it.separator == Some(true)
+            && (out.is_empty()
+                || out
+                    .last()
+                    .map(|l| l.separator == Some(true))
+                    .unwrap_or(false))
+        {
             continue;
         }
         out.push(it);
     }
-    while out.last().map(|l| l.separator == Some(true)).unwrap_or(false) {
+    while out
+        .last()
+        .map(|l| l.separator == Some(true))
+        .unwrap_or(false)
+    {
         out.pop();
     }
     out
@@ -479,9 +556,9 @@ pub async fn branches_state(
                     r.current
                 },
                 favorite: Some(rows.iter().all(|repo| {
-                    repo.refs.iter().any(|x| {
-                        x.full_name == r.full_name && x.favorite.unwrap_or(false)
-                    })
+                    repo.refs
+                        .iter()
+                        .any(|x| x.full_name == r.full_name && x.favorite.unwrap_or(false))
                 })),
                 ahead: None,
                 behind: None,
@@ -522,7 +599,11 @@ pub async fn ref_actions(
     let Some(reference) = reference else {
         return Err(CoreError::NotFound(format!(
             "{} {name} not found",
-            if kind == BranchRefKind::Tag { "Tag" } else { "Branch" }
+            if kind == BranchRefKind::Tag {
+                "Tag"
+            } else {
+                "Branch"
+            }
         )));
     };
     let current_branch_name = current_branch(exec, root).await;
@@ -588,10 +669,15 @@ pub enum CheckoutRefOutcome {
     Outcome(OperationOutcome),
     /// The local branch diverged from its remote counterpart: the host
     /// offers Rebase / Drop Local Commits.
-    Diverged { local: String, remote: String },
+    Diverged {
+        local: String,
+        remote: String,
+    },
     /// The branch is checked out in another worktree; the host offers
     /// Checkout Anyway / Open Existing.
-    WorktreeConflict { path: String },
+    WorktreeConflict {
+        path: String,
+    },
 }
 
 /// Checkout of a ref (branch / remote branch / tag), port of the reference
@@ -618,7 +704,9 @@ pub async fn checkout_ref(
     let mut target = name.to_string();
     let mut spec = CheckoutSpec::default();
     let mut label = name.to_string();
-    if let Some(reference) = reference.filter(|r| kind == BranchRefKind::Remote && r.ref_type == RefType::Remote) {
+    if let Some(reference) =
+        reference.filter(|r| kind == BranchRefKind::Remote && r.ref_type == RefType::Remote)
+    {
         let remote = reference.remote.clone().unwrap_or_default();
         let local_name = name[remote.len() + 1..].to_string();
         let local = refs
@@ -705,8 +793,14 @@ pub async fn checkout_ref(
                                             new_branch: Some(local_name),
                                             ..Default::default()
                                         };
-                                        git_checkout(exec, root, &drop_target, &drop_spec, &run_opts)
-                                            .await
+                                        git_checkout(
+                                            exec,
+                                            root,
+                                            &drop_target,
+                                            &drop_spec,
+                                            &run_opts,
+                                        )
+                                        .await
                                     }
                                 },
                                 &mut StashSaver::new(true),
@@ -857,9 +951,9 @@ pub async fn checkout_and_rebase(
     kind: BranchRefKind,
     saver: &mut dyn engine::ChangesSaver,
 ) -> Result<OperationOutcome, CoreError> {
-    let current = current_branch(exec, root)
-        .await
-        .ok_or_else(|| CoreError::Invalid("Rebase is not possible in the detached HEAD state".into()))?;
+    let current = current_branch(exec, root).await.ok_or_else(|| {
+        CoreError::Invalid("Rebase is not possible in the detached HEAD state".into())
+    })?;
     let mut branch = name.to_string();
     if kind == BranchRefKind::Remote {
         let refs = list_refs(exec, root, &Default::default()).await?;
@@ -879,7 +973,8 @@ pub async fn checkout_and_rebase(
         }
     }
     // git checkout <branch> && git rebase <current>
-    let checkout = run_conflict_aware(exec, root, &["checkout", &branch], &RunOptions::default()).await?;
+    let checkout =
+        run_conflict_aware(exec, root, &["checkout", &branch], &RunOptions::default()).await?;
     if !checkout.is_success() {
         return Ok(checkout);
     }
@@ -979,7 +1074,9 @@ pub async fn pull_into(
     let remotes = remote::list_remotes(exec, root).await?;
     let names: Vec<String> = remotes.iter().map(|r| r.name.clone()).collect();
     let Some(remote) = remote::remote_of(&names, remote_branch) else {
-        return Err(CoreError::Invalid(format!("{remote_branch} is not a remote branch")));
+        return Err(CoreError::Invalid(format!(
+            "{remote_branch} is not a remote branch"
+        )));
     };
     let branch = remote_branch[remote.len() + 1..].to_string();
     remote::pull(
@@ -1050,9 +1147,7 @@ pub async fn update_branch(
         .await?;
         let result = results.remove(0);
         return Ok(match &result.result.outcome {
-            update::UpdateOutcome::Operation(op) if op.is_success() => {
-                UpdateBranchOutcome::Success
-            }
+            update::UpdateOutcome::Operation(op) if op.is_success() => UpdateBranchOutcome::Success,
             update::UpdateOutcome::Operation(OperationOutcome::Error { output, error }) => {
                 let msg = if error.message.trim().is_empty() {
                     output.trim().to_string()
@@ -1075,10 +1170,9 @@ pub async fn update_branch(
         .iter()
         .find(|r| r.ref_type == RefType::Local && r.name == name)
         .ok_or_else(|| CoreError::NotFound(format!("Branch {name} not found")))?;
-    let upstream = reference
-        .upstream
-        .clone()
-        .ok_or_else(|| CoreError::Invalid(format!("Tracked branch is not configured for {name}")))?;
+    let upstream = reference.upstream.clone().ok_or_else(|| {
+        CoreError::Invalid(format!("Tracked branch is not configured for {name}"))
+    })?;
     let remotes = remote::list_remotes(exec, root).await?;
     let names: Vec<String> = remotes.iter().map(|r| r.name.clone()).collect();
     let Some(remote) = remote::remote_of(&names, &upstream) else {
@@ -1134,7 +1228,9 @@ pub enum DeleteBranchOutcome {
     /// `git branch -d` refused: these local commits would be lost; the
     /// host shows the "Branch Was Not Fully Merged" dialog and can retry
     /// with `force`.
-    NotFullyMerged { commits: Vec<engine::UnmergedCommit> },
+    NotFullyMerged {
+        commits: Vec<engine::UnmergedCommit>,
+    },
     Failed(String),
 }
 
@@ -1173,10 +1269,14 @@ pub async fn delete_branch(
         }
         BranchRefKind::Tag => {
             let out = exec
-                .run_with(Some(root), &["tag", "-d", name], crate::exec::ExecOptions {
-                    allow_failure: true,
-                    ..Default::default()
-                })
+                .run_with(
+                    Some(root),
+                    &["tag", "-d", name],
+                    crate::exec::ExecOptions {
+                        allow_failure: true,
+                        ..Default::default()
+                    },
+                )
                 .await?;
             if out.exit_code == 0 {
                 Ok(DeleteBranchOutcome::Deleted)
@@ -1193,10 +1293,14 @@ pub async fn delete_branch(
             }
             let flag = if force { "-D" } else { "-d" };
             let out = exec
-                .run_with(Some(root), &["branch", flag, name], crate::exec::ExecOptions {
-                    allow_failure: true,
-                    ..Default::default()
-                })
+                .run_with(
+                    Some(root),
+                    &["branch", flag, name],
+                    crate::exec::ExecOptions {
+                        allow_failure: true,
+                        ..Default::default()
+                    },
+                )
                 .await?;
             if out.exit_code == 0 {
                 return Ok(DeleteBranchOutcome::Deleted);
@@ -1400,7 +1504,12 @@ mod tests {
         );
         let top = top_action_model(&[OngoingOperation::Rebase, OngoingOperation::None], false);
         assert_eq!(
-            labels(&top).iter().skip(4).take(3).cloned().collect::<Vec<_>>(),
+            labels(&top)
+                .iter()
+                .skip(4)
+                .take(3)
+                .cloned()
+                .collect::<Vec<_>>(),
             vec!["Abort Rebase", "Continue Rebase", "Skip Commit"]
         );
         assert_eq!(top[0].shortcut.as_deref(), Some("Ctrl+T"));
@@ -1530,7 +1639,10 @@ mod tests {
         .await
         .unwrap();
         assert!(outcome.is_success(), "{}", outcome.output());
-        assert_eq!(current_branch(&exec, root).await.as_deref(), Some("feature"));
+        assert_eq!(
+            current_branch(&exec, root).await.as_deref(),
+            Some("feature")
+        );
 
         // Validation catches duplicates.
         let err = create_branch(
@@ -1558,7 +1670,9 @@ mod tests {
         assert!(!labels(&items).contains(&"Delete".to_string()));
 
         // Rename, then track a remote branch of a bare remote.
-        rename_branch(&exec, root, "feature", "feature2").await.unwrap();
+        rename_branch(&exec, root, "feature", "feature2")
+            .await
+            .unwrap();
         let outcome = checkout_ref(
             &exec,
             root,
@@ -1570,12 +1684,17 @@ mod tests {
         .await
         .unwrap();
         assert!(matches!(outcome, CheckoutRefOutcome::Outcome(ref o) if o.is_success()));
-        rename_branch(&exec, root, "feature2", "feature").await.unwrap();
-
-        let bare = TempDir::new("crud-bare");
-        exec.run(Some(bare.path()), &["init", "-q", "--bare", "-b", "master", "."])
+        rename_branch(&exec, root, "feature2", "feature")
             .await
             .unwrap();
+
+        let bare = TempDir::new("crud-bare");
+        exec.run(
+            Some(bare.path()),
+            &["init", "-q", "--bare", "-b", "master", "."],
+        )
+        .await
+        .unwrap();
         exec.run(
             Some(root),
             &["remote", "add", "origin", &bare.path().to_string_lossy()],
@@ -1609,7 +1728,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            config(&exec, root, "branch.feature.remote").await.as_deref(),
+            config(&exec, root, "branch.feature.remote")
+                .await
+                .as_deref(),
             Some("origin")
         );
 
@@ -1619,18 +1740,27 @@ mod tests {
         sh(&exec, root, &["checkout", "-q", "-b", "topic"]).await;
         commit_file(&exec, root, "t", "on topic").await;
         sh(&exec, root, &["checkout", "-q", "master"]).await;
-        sh(&exec, root, &["branch", "--set-upstream-to=origin/master", "topic"])
-            .await;
+        sh(
+            &exec,
+            root,
+            &["branch", "--set-upstream-to=origin/master", "topic"],
+        )
+        .await;
         let diverged = update_branch(&exec, root, "topic", UpdateMethodChoice::Merge)
             .await
             .unwrap();
-        assert!(matches!(diverged, UpdateBranchOutcome::Diverged), "{diverged:?}");
+        assert!(
+            matches!(diverged, UpdateBranchOutcome::Diverged),
+            "{diverged:?}"
+        );
 
         // Delete: current branch refused, unmerged branch lists commits,
         // force deletes.
-        assert!(delete_branch(&exec, root, "master", BranchRefKind::Local, false)
-            .await
-            .is_err());
+        assert!(
+            delete_branch(&exec, root, "master", BranchRefKind::Local, false)
+                .await
+                .is_err()
+        );
         match delete_branch(&exec, root, "topic", BranchRefKind::Local, false)
             .await
             .unwrap()
@@ -1645,7 +1775,9 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(forced, DeleteBranchOutcome::Deleted));
-        assert!(!sh(&exec, root, &["branch", "--list", "topic"]).await.contains("topic"));
+        assert!(!sh(&exec, root, &["branch", "--list", "topic"])
+            .await
+            .contains("topic"));
     }
 
     #[tokio::test]
@@ -1653,9 +1785,12 @@ mod tests {
         let (dir, exec) = make_repo("remote", &["a"]).await;
         let root = dir.path();
         let bare = TempDir::new("remote-bare");
-        exec.run(Some(bare.path()), &["init", "-q", "--bare", "-b", "master", "."])
-            .await
-            .unwrap();
+        exec.run(
+            Some(bare.path()),
+            &["init", "-q", "--bare", "-b", "master", "."],
+        )
+        .await
+        .unwrap();
         exec.run(
             Some(root),
             &["remote", "add", "origin", &bare.path().to_string_lossy()],
@@ -1713,7 +1848,10 @@ mod tests {
             .await
             .unwrap();
         assert!(outcome.is_success(), "{}", outcome.output());
-        assert_eq!(sh(&exec, root, &["rev-parse", "--abbrev-ref", "HEAD"]).await, "HEAD");
+        assert_eq!(
+            sh(&exec, root, &["rev-parse", "--abbrev-ref", "HEAD"]).await,
+            "HEAD"
+        );
         sh(&exec, root, &["checkout", "-q", "master"]).await;
 
         let push_outcome = push_tag(&exec, root, "v1", "origin", &RunOptions::default())
@@ -1730,9 +1868,10 @@ mod tests {
         assert_eq!(sh(&exec, bare.path(), &["tag", "-l"]).await, "");
 
         // Checkout Tag or Revision with an invalid revision returns None.
-        let none = checkout_tag_or_revision(&exec, root, "no-such-ref", SmartPolicy::Smart, &mut saver)
-            .await
-            .unwrap();
+        let none =
+            checkout_tag_or_revision(&exec, root, "no-such-ref", SmartPolicy::Smart, &mut saver)
+                .await
+                .unwrap();
         assert!(none.is_none());
         let some = checkout_tag_or_revision(&exec, root, "HEAD~1", SmartPolicy::Smart, &mut saver)
             .await
@@ -1747,16 +1886,39 @@ mod tests {
         let (b, _) = make_repo("sync-b", &["a"]).await;
         for root in [a.path(), b.path()] {
             sh(&exec, root, &["branch", "dev"]).await;
-            let outcome = checkout_ref(&exec, root, "dev", BranchRefKind::Local, &CheckoutRefOptions::default(), None).await.unwrap();
+            let outcome = checkout_ref(
+                &exec,
+                root,
+                "dev",
+                BranchRefKind::Local,
+                &CheckoutRefOptions::default(),
+                None,
+            )
+            .await
+            .unwrap();
             assert!(matches!(outcome, CheckoutRefOutcome::Outcome(ref o) if o.is_success()));
             assert_eq!(current_branch(&exec, root).await.as_deref(), Some("dev"));
         }
         let before_a = sh(&exec, a.path(), &["rev-parse", "HEAD"]).await;
         let before_b = sh(&exec, b.path(), &["rev-parse", "HEAD"]).await;
-        let failure = checkout_ref(&exec, b.path(), "missing-branch", BranchRefKind::Local, &CheckoutRefOptions::default(), None).await;
+        let failure = checkout_ref(
+            &exec,
+            b.path(),
+            "missing-branch",
+            BranchRefKind::Local,
+            &CheckoutRefOptions::default(),
+            None,
+        )
+        .await;
         assert!(!matches!(failure, Ok(CheckoutRefOutcome::Outcome(ref o)) if o.is_success()));
-        assert_eq!(current_branch(&exec, a.path()).await.as_deref(), Some("dev"));
-        assert_eq!(current_branch(&exec, b.path()).await.as_deref(), Some("dev"));
+        assert_eq!(
+            current_branch(&exec, a.path()).await.as_deref(),
+            Some("dev")
+        );
+        assert_eq!(
+            current_branch(&exec, b.path()).await.as_deref(),
+            Some("dev")
+        );
         assert_eq!(sh(&exec, a.path(), &["rev-parse", "HEAD"]).await, before_a);
         assert_eq!(sh(&exec, b.path(), &["rev-parse", "HEAD"]).await, before_b);
     }
@@ -1788,14 +1950,24 @@ mod tests {
             sync_control: true,
         };
         let repo = std::sync::Arc::new(repo);
-        let state = branches_state(&exec, &[repo.clone()], settings.clone(), Some(&store), false)
-            .await
-            .unwrap();
+        let state = branches_state(
+            &exec,
+            &[repo.clone()],
+            settings.clone(),
+            Some(&store),
+            false,
+        )
+        .await
+        .unwrap();
         assert_eq!(state.repos.len(), 1);
         assert!(!state.sync, "a single repository is never sync");
         assert_eq!(state.repos[0].branch.as_deref(), Some("master"));
         assert_eq!(state.repos[0].recent, vec!["dev".to_string()]);
-        let names: Vec<&str> = state.repos[0].refs.iter().map(|r| r.name.as_str()).collect();
+        let names: Vec<&str> = state.repos[0]
+            .refs
+            .iter()
+            .map(|r| r.name.as_str())
+            .collect();
         assert!(names.contains(&"master") && names.contains(&"dev"));
 
         // A second, identical repository turns sync on and intersects the
@@ -1833,10 +2005,18 @@ mod tests {
 
     #[tokio::test]
     async fn push_branch_reports_rejected_and_pull_into_uses_rebase() {
-        let (bare, a, b, exec) = (TempDir::new("pb-bare"), TempDir::new("pb-a"), TempDir::new("pb-b"), test_executor());
-        exec.run(Some(bare.path()), &["init", "-q", "--bare", "-b", "master", "."])
-            .await
-            .unwrap();
+        let (bare, a, b, exec) = (
+            TempDir::new("pb-bare"),
+            TempDir::new("pb-a"),
+            TempDir::new("pb-b"),
+            test_executor(),
+        );
+        exec.run(
+            Some(bare.path()),
+            &["init", "-q", "--bare", "-b", "master", "."],
+        )
+        .await
+        .unwrap();
         init_repo(&exec, a.path()).await;
         commit_file(&exec, a.path(), "base", "base").await;
         exec.run(
@@ -1882,9 +2062,12 @@ mod tests {
             TempDir::new("ub-b"),
             test_executor(),
         );
-        exec.run(Some(bare.path()), &["init", "-q", "--bare", "-b", "master", "."])
-            .await
-            .unwrap();
+        exec.run(
+            Some(bare.path()),
+            &["init", "-q", "--bare", "-b", "master", "."],
+        )
+        .await
+        .unwrap();
         init_repo(&exec, a.path()).await;
         commit_file(&exec, a.path(), "base", "base").await;
         exec.run(
@@ -1915,21 +2098,37 @@ mod tests {
         let outcome = update_branch(&exec, a.path(), "master", UpdateMethodChoice::BranchDefault)
             .await
             .unwrap();
-        assert!(matches!(outcome, UpdateBranchOutcome::Success), "{outcome:?}");
+        assert!(
+            matches!(outcome, UpdateBranchOutcome::Success),
+            "{outcome:?}"
+        );
         assert_eq!(
             sh(&exec, a.path(), &["rev-parse", "refs/heads/master"]).await,
             expected_master
         );
         assert_eq!(
-            sh(&exec, a.path(), &["rev-parse", "refs/remotes/origin/master"]).await,
+            sh(
+                &exec,
+                a.path(),
+                &["rev-parse", "refs/remotes/origin/master"]
+            )
+            .await,
             expected_master
         );
-        assert_eq!(current_branch(&exec, a.path()).await.as_deref(), Some("feature"));
+        assert_eq!(
+            current_branch(&exec, a.path()).await.as_deref(),
+            Some("feature")
+        );
 
         // Updating the current branch with no tracked branch reports Failed rather than Success.
-        let skipped = update_branch(&exec, a.path(), "feature", UpdateMethodChoice::BranchDefault)
-            .await
-            .unwrap();
+        let skipped = update_branch(
+            &exec,
+            a.path(),
+            "feature",
+            UpdateMethodChoice::BranchDefault,
+        )
+        .await
+        .unwrap();
         assert!(
             matches!(skipped, UpdateBranchOutcome::Failed(ref msg) if msg.contains("no tracked branch")),
             "{skipped:?}"

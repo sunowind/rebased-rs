@@ -12,8 +12,8 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 
-use rebased_types::ops::ConflictContext;
 use rebased_types::merge::TitlePart;
+use rebased_types::ops::ConflictContext;
 use rebased_types::{OngoingOperation, Ref, RefType};
 use tokio::sync::watch;
 
@@ -47,7 +47,9 @@ pub struct RunOptions {
 /// `OperationOutcome`).
 #[derive(Debug, Clone)]
 pub enum OperationOutcome {
-    Success { output: String },
+    Success {
+        output: String,
+    },
     /// The operation stopped with conflicts in `files`.
     Conflicts {
         output: String,
@@ -63,13 +65,20 @@ pub enum OperationOutcome {
         untracked: bool,
     },
     /// A rebase stopped at an `edit` entry.
-    Stopped { output: String },
-    Error { output: String, error: GitError },
+    Stopped {
+        output: String,
+    },
+    Error {
+        output: String,
+        error: GitError,
+    },
 }
 
 impl OperationOutcome {
     pub fn success() -> OperationOutcome {
-        OperationOutcome::Success { output: String::new() }
+        OperationOutcome::Success {
+            output: String::new(),
+        }
     }
 
     pub fn is_success(&self) -> bool {
@@ -225,7 +234,10 @@ pub async fn run_conflict_aware(
 ) -> Result<OperationOutcome, CoreError> {
     let mut env = non_interactive_env();
     env.extend(opts.env.clone());
-    let run_opts = RunOptions { env, ..RunOptions::default() };
+    let run_opts = RunOptions {
+        env,
+        ..RunOptions::default()
+    };
     let r = run_args(exec, root, args, &run_opts).await?;
     let output = format!("{}\n{}", r.stdout_utf8(), r.stderr);
     let output = output.trim().to_string();
@@ -248,7 +260,12 @@ pub async fn run_conflict_aware(
     if !files.is_empty()
         || contains_any_ci(
             &output,
-            &["CONFLICT", "Merge conflict", "could not apply", "after resolving the conflicts"],
+            &[
+                "CONFLICT",
+                "Merge conflict",
+                "could not apply",
+                "after resolving the conflicts",
+            ],
         )
     {
         return Ok(OperationOutcome::Conflicts {
@@ -257,7 +274,8 @@ pub async fn run_conflict_aware(
             saved_changes_kept: false,
         });
     }
-    if detect_operation(exec, root).await == OngoingOperation::Rebase && output.contains("Stopped at")
+    if detect_operation(exec, root).await == OngoingOperation::Rebase
+        && output.contains("Stopped at")
     {
         return Ok(OperationOutcome::Stopped { output });
     }
@@ -336,7 +354,11 @@ pub async fn rev_parse(exec: &GitExecutor, root: &Path, rev: &str) -> Option<Str
 /// Commit count of a `git rev-list --count` range (0 on failure).
 pub async fn count_commits(exec: &GitExecutor, root: &Path, range: &str) -> u32 {
     let out = exec
-        .run_with(Some(root), &["rev-list", "--count", range], quiet_allow_opts())
+        .run_with(
+            Some(root),
+            &["rev-list", "--count", range],
+            quiet_allow_opts(),
+        )
         .await;
     match out {
         Ok(o) if o.exit_code == 0 => o.stdout_utf8().trim().parse().unwrap_or(0),
@@ -353,7 +375,7 @@ pub async fn is_ancestor(exec: &GitExecutor, root: &Path, a: &str, b: &str) -> b
             quiet_allow_opts(),
         )
         .await;
-        matches!(out, Ok(o) if o.exit_code == 0)
+    matches!(out, Ok(o) if o.exit_code == 0)
 }
 
 /// Current branch short name, `None` in detached HEAD.
@@ -398,8 +420,7 @@ pub fn is_valid_branch_name(name: &str) -> Option<String> {
         return Some("HEAD is a reserved keyword".into());
     }
     let bad_char = |c: char| {
-        matches!(c, '\0'..=' ' | '~' | '^' | ':' | '?' | '*' | '[' | '\\')
-            || (c as u32) == 0x7f
+        matches!(c, '\0'..=' ' | '~' | '^' | ':' | '?' | '*' | '[' | '\\') || (c as u32) == 0x7f
     };
     if name.starts_with('/')
         || name.starts_with('-')
@@ -424,7 +445,10 @@ pub fn validate_new_branch(refs: &[Ref], name: &str, overwrite: bool) -> Result<
     if let Some(err) = is_valid_branch_name(name) {
         return Err(err);
     }
-    let locals: Vec<&Ref> = refs.iter().filter(|r| r.ref_type == RefType::Local).collect();
+    let locals: Vec<&Ref> = refs
+        .iter()
+        .filter(|r| r.ref_type == RefType::Local)
+        .collect();
     if !overwrite && locals.iter().any(|r| r.name == name) {
         return Err(format!("Branch name {name} already exists"));
     }
@@ -484,7 +508,11 @@ pub async fn checkout(
         args.push("--ignore-other-worktrees".into());
     }
     if let Some(branch) = &spec.new_branch {
-        args.push(if spec.overwrite { "-B".into() } else { "-b".into() });
+        args.push(if spec.overwrite {
+            "-B".into()
+        } else {
+            "-b".into()
+        });
         args.push(branch.clone());
     }
     if spec.track == Some(false) {
@@ -499,11 +527,7 @@ pub async fn checkout(
 // ------------------------------------------------------------------ preserving local changes
 
 /// Does the work tree have tracked changes (or untracked ones when asked)?
-pub async fn has_local_changes(
-    exec: &GitExecutor,
-    root: &Path,
-    include_untracked: bool,
-) -> bool {
+pub async fn has_local_changes(exec: &GitExecutor, root: &Path, include_untracked: bool) -> bool {
     let mode = if include_untracked { "normal" } else { "no" };
     let spec = format!("--untracked-files={mode}");
     let out = exec
@@ -630,10 +654,7 @@ impl ChangesSaver for StashSaver {
                     )
                     .await;
                 if let Ok(o) = out {
-                    if let Some(line) = o
-                        .stdout_utf8()
-                        .lines()
-                        .find(|l| l.ends_with(hash.as_str()))
+                    if let Some(line) = o.stdout_utf8().lines().find(|l| l.ends_with(hash.as_str()))
                     {
                         if let Some((name, _)) = line.split_once(' ') {
                             reference = name.to_string();
@@ -697,9 +718,7 @@ where
     match policy {
         SmartPolicy::Fail => Ok(first),
         SmartPolicy::Force => run(true).await,
-        SmartPolicy::Smart => {
-            smart_operation(exec, root, || run(false), saver).await
-        }
+        SmartPolicy::Smart => smart_operation(exec, root, || run(false), saver).await,
     }
 }
 
@@ -743,7 +762,10 @@ where
     if matches!(result, OperationOutcome::Conflicts { .. })
         && detect_operation(exec, root).await != OngoingOperation::None
     {
-        if let OperationOutcome::Conflicts { saved_changes_kept, .. } = &mut result {
+        if let OperationOutcome::Conflicts {
+            saved_changes_kept, ..
+        } = &mut result
+        {
             *saved_changes_kept = true;
         }
         return Ok(result);
@@ -765,7 +787,11 @@ async fn conflict_stages(
     path: &str,
 ) -> Result<(Option<String>, Option<String>), CoreError> {
     let out = exec
-        .run_with(Some(root), &["ls-files", "-u", "-z", "--", path], quiet_allow_opts())
+        .run_with(
+            Some(root),
+            &["ls-files", "-u", "-z", "--", path],
+            quiet_allow_opts(),
+        )
         .await?;
     let mut ours = None;
     let mut theirs = None;
@@ -855,14 +881,22 @@ pub async fn abort_operation(exec: &GitExecutor, root: &Path) -> Result<(), Core
             "There is no operation in progress".into(),
         )),
         OngoingOperation::Bisect => {
-            exec.run_with(Some(root), &["bisect", "reset"], allow_opts(&RunOptions::default()))
-                .await?;
+            exec.run_with(
+                Some(root),
+                &["bisect", "reset"],
+                allow_opts(&RunOptions::default()),
+            )
+            .await?;
             Ok(())
         }
         other => {
             let name = operation_word(other);
-            exec.run_with(Some(root), &[name, "--abort"], allow_opts(&RunOptions::default()))
-                .await?;
+            exec.run_with(
+                Some(root),
+                &[name, "--abort"],
+                allow_opts(&RunOptions::default()),
+            )
+            .await?;
             Ok(())
         }
     }
@@ -887,7 +921,11 @@ pub async fn continue_operation(
         OngoingOperation::Rebase => vec!["rebase", "--continue"],
         OngoingOperation::CherryPick => vec!["cherry-pick", "--continue"],
         OngoingOperation::Revert => vec!["revert", "--continue"],
-        _ => return Err(CoreError::Invalid("There is no operation in progress".into())),
+        _ => {
+            return Err(CoreError::Invalid(
+                "There is no operation in progress".into(),
+            ))
+        }
     };
     let mut outcome = run_conflict_aware(exec, root, &args, &RunOptions::default()).await?;
     if let OperationOutcome::Error { ref output, .. } = outcome {
@@ -906,20 +944,11 @@ pub async fn continue_operation(
 
 /// Skip the current commit of the rebase / cherry-pick / revert in
 /// progress.
-pub async fn skip_commit(
-    exec: &GitExecutor,
-    root: &Path,
-) -> Result<OperationOutcome, CoreError> {
+pub async fn skip_commit(exec: &GitExecutor, root: &Path) -> Result<OperationOutcome, CoreError> {
     let op = detect_operation(exec, root).await;
     match op {
-        OngoingOperation::Rebase
-        | OngoingOperation::CherryPick
-        | OngoingOperation::Revert => {}
-        _ => {
-            return Err(CoreError::Invalid(
-                "There is no rebase in progress".into(),
-            ))
-        }
+        OngoingOperation::Rebase | OngoingOperation::CherryPick | OngoingOperation::Revert => {}
+        _ => return Err(CoreError::Invalid("There is no rebase in progress".into())),
     }
     let name = operation_word(op);
     run_conflict_aware(exec, root, &[name, "--skip"], &RunOptions::default()).await
@@ -1056,13 +1085,22 @@ mod tests {
     async fn branch_prefix_conflicts_use_real_refs_in_both_directions() {
         let (dir, exec) = make_repo("prefix-refs", &["a"]).await;
         sh(&exec, dir.path(), &["branch", "feature/x"]).await;
-        let refs = list_refs(&exec, dir.path(), &Default::default()).await.unwrap();
-        assert!(validate_new_branch(&refs, "feature", false).unwrap_err().contains("directory"));
+        let refs = list_refs(&exec, dir.path(), &Default::default())
+            .await
+            .unwrap();
+        assert!(validate_new_branch(&refs, "feature", false)
+            .unwrap_err()
+            .contains("directory"));
         sh(&exec, dir.path(), &["branch", "-D", "feature/x"]).await;
         sh(&exec, dir.path(), &["branch", "feature"]).await;
-        let refs = list_refs(&exec, dir.path(), &Default::default()).await.unwrap();
+        let refs = list_refs(&exec, dir.path(), &Default::default())
+            .await
+            .unwrap();
         assert!(validate_new_branch(&refs, "feature/x", false).is_err());
-        assert_eq!(sh(&exec, dir.path(), &["branch", "--list", "feature*"]).await, "feature");
+        assert_eq!(
+            sh(&exec, dir.path(), &["branch", "--list", "feature*"]).await,
+            "feature"
+        );
     }
 
     #[tokio::test]
@@ -1072,15 +1110,37 @@ mod tests {
         let head = sh(&exec, dir.path(), &["rev-parse", "HEAD"]).await;
         let before = std::fs::read(dir.path().join("a.txt")).unwrap();
         std::fs::write(dir.path().join("untracked"), b"keep\0bytes").unwrap();
-        let outcome = run_conflict_aware(&exec, dir.path(), &["rebase", "master"], &RunOptions::default()).await.unwrap();
+        let outcome = run_conflict_aware(
+            &exec,
+            dir.path(),
+            &["rebase", "master"],
+            &RunOptions::default(),
+        )
+        .await
+        .unwrap();
         assert!(matches!(outcome, OperationOutcome::Conflicts { .. }));
         abort_operation(&exec, dir.path()).await.unwrap();
         assert_eq!(sh(&exec, dir.path(), &["rev-parse", "HEAD"]).await, head);
-        assert_eq!(current_branch(&exec, dir.path()).await.as_deref(), Some("feat"));
+        assert_eq!(
+            current_branch(&exec, dir.path()).await.as_deref(),
+            Some("feat")
+        );
         assert_eq!(std::fs::read(dir.path().join("a.txt")).unwrap(), before);
-        assert_eq!(exec.run(Some(dir.path()), &["show", ":a.txt"]).await.unwrap().stdout, before);
-        assert_eq!(std::fs::read(dir.path().join("untracked")).unwrap(), b"keep\0bytes");
-        assert_eq!(detect_operation(&exec, dir.path()).await, OngoingOperation::None);
+        assert_eq!(
+            exec.run(Some(dir.path()), &["show", ":a.txt"])
+                .await
+                .unwrap()
+                .stdout,
+            before
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join("untracked")).unwrap(),
+            b"keep\0bytes"
+        );
+        assert_eq!(
+            detect_operation(&exec, dir.path()).await,
+            OngoingOperation::None
+        );
     }
 
     #[tokio::test]
@@ -1103,7 +1163,9 @@ mod tests {
         .await
         .unwrap();
         match &r {
-            OperationOutcome::LocalChanges { files, untracked, .. } => {
+            OperationOutcome::LocalChanges {
+                files, untracked, ..
+            } => {
                 assert_eq!(files, &vec!["a.txt".to_string()]);
                 assert!(!untracked);
             }
@@ -1153,7 +1215,11 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(matches!(s, OperationOutcome::Conflicts { .. }), "{:?}", s.output());
+        assert!(
+            matches!(s, OperationOutcome::Conflicts { .. }),
+            "{:?}",
+            s.output()
+        );
         let files = conflicted_files(&exec, dir.path()).await;
         assert_eq!(files, vec!["a.txt".to_string()]);
         let contexts = conflict_contexts(
@@ -1178,7 +1244,9 @@ mod tests {
         assert!(contexts[0].left_title[0].text.contains("stash"));
         // The stash entry is kept when it could not be applied cleanly.
         assert!(
-            sh(&exec, dir.path(), &["stash", "list"]).await.contains("Uncommitted changes before checkout"),
+            sh(&exec, dir.path(), &["stash", "list"])
+                .await
+                .contains("Uncommitted changes before checkout"),
             "stash kept"
         );
     }
@@ -1189,9 +1257,9 @@ mod tests {
         std::fs::write(dir.path().join("a.txt"), "dirty\n").unwrap();
         let mut saver = StashSaver::new(false);
         assert!(saver.save(&exec, dir.path(), "test").await.unwrap());
-        assert!(
-            sh(&exec, dir.path(), &["stash", "list"]).await.contains("Uncommitted changes before test")
-        );
+        assert!(sh(&exec, dir.path(), &["stash", "list"])
+            .await
+            .contains("Uncommitted changes before test"));
         assert!(!has_local_changes(&exec, dir.path(), false).await);
         saver.restore(&exec, dir.path()).await.unwrap();
         assert_eq!(
@@ -1245,13 +1313,25 @@ mod tests {
         let head = sh(&exec, dir.path(), &["rev-parse", "HEAD"]).await;
 
         let outcome = merge_feat(&exec, dir.path()).await;
-        assert!(matches!(outcome, OperationOutcome::Conflicts { .. }), "{outcome:?}");
-        assert_eq!(detect_operation(&exec, dir.path()).await, OngoingOperation::Merge);
-        assert_eq!(conflicted_files(&exec, dir.path()).await, vec!["a.txt".to_string()]);
+        assert!(
+            matches!(outcome, OperationOutcome::Conflicts { .. }),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            detect_operation(&exec, dir.path()).await,
+            OngoingOperation::Merge
+        );
+        assert_eq!(
+            conflicted_files(&exec, dir.path()).await,
+            vec!["a.txt".to_string()]
+        );
         assert!(has_local_changes(&exec, dir.path(), false).await);
 
         abort_operation(&exec, dir.path()).await.unwrap();
-        assert_eq!(detect_operation(&exec, dir.path()).await, OngoingOperation::None);
+        assert_eq!(
+            detect_operation(&exec, dir.path()).await,
+            OngoingOperation::None
+        );
         assert!(conflicted_files(&exec, dir.path()).await.is_empty());
         assert_eq!(sh(&exec, dir.path(), &["rev-parse", "HEAD"]).await, head);
         assert_eq!(
@@ -1264,16 +1344,31 @@ mod tests {
     #[tokio::test]
     async fn continue_operation_commits_a_resolved_merge() {
         let (dir, exec) = conflicting_branches("merge-continue").await;
-        assert!(matches!(merge_feat(&exec, dir.path()).await, OperationOutcome::Conflicts { .. }));
+        assert!(matches!(
+            merge_feat(&exec, dir.path()).await,
+            OperationOutcome::Conflicts { .. }
+        ));
 
         std::fs::write(dir.path().join("a.txt"), "merged\n").unwrap();
         sh(&exec, dir.path(), &["add", "a.txt"]).await;
         let outcome = continue_operation(&exec, dir.path()).await.unwrap();
         assert!(outcome.is_success(), "{}", outcome.output());
-        assert_eq!(detect_operation(&exec, dir.path()).await, OngoingOperation::None);
-        assert_eq!(conflicted_files(&exec, dir.path()).await, Vec::<String>::new());
+        assert_eq!(
+            detect_operation(&exec, dir.path()).await,
+            OngoingOperation::None
+        );
+        assert_eq!(
+            conflicted_files(&exec, dir.path()).await,
+            Vec::<String>::new()
+        );
         // The merge commit carries both parents.
-        assert_eq!(sh(&exec, dir.path(), &["rev-list", "--parents", "-1", "HEAD"]).await.split(' ').count(), 3);
+        assert_eq!(
+            sh(&exec, dir.path(), &["rev-list", "--parents", "-1", "HEAD"])
+                .await
+                .split(' ')
+                .count(),
+            3
+        );
         assert_eq!(
             std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
             "merged\n"
@@ -1294,8 +1389,14 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(matches!(outcome, OperationOutcome::Conflicts { .. }), "{outcome:?}");
-        assert_eq!(detect_operation(&exec, dir.path()).await, OngoingOperation::Rebase);
+        assert!(
+            matches!(outcome, OperationOutcome::Conflicts { .. }),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            detect_operation(&exec, dir.path()).await,
+            OngoingOperation::Rebase
+        );
 
         // Resolved and staged, but with a further unstaged edit: the first
         // attempt refuses ("You have unstaged changes"), the retry stages it
@@ -1305,10 +1406,25 @@ mod tests {
         std::fs::write(dir.path().join("a.txt"), "kept\nunstaged\n").unwrap();
         let outcome = continue_operation(&exec, dir.path()).await.unwrap();
         assert!(outcome.is_success(), "{}", outcome.output());
-        assert_eq!(detect_operation(&exec, dir.path()).await, OngoingOperation::None);
+        assert_eq!(
+            detect_operation(&exec, dir.path()).await,
+            OngoingOperation::None
+        );
         assert!(conflicted_files(&exec, dir.path()).await.is_empty());
-        assert_eq!(exec.run(Some(dir.path()), &["show", "HEAD:a.txt"]).await.unwrap().stdout_utf8(), "kept\nunstaged\n");
-        assert_eq!(exec.run(Some(dir.path()), &["show", ":a.txt"]).await.unwrap().stdout_utf8(), "kept\nunstaged\n");
+        assert_eq!(
+            exec.run(Some(dir.path()), &["show", "HEAD:a.txt"])
+                .await
+                .unwrap()
+                .stdout_utf8(),
+            "kept\nunstaged\n"
+        );
+        assert_eq!(
+            exec.run(Some(dir.path()), &["show", ":a.txt"])
+                .await
+                .unwrap()
+                .stdout_utf8(),
+            "kept\nunstaged\n"
+        );
         assert_eq!(current_branch(&exec, dir.path()).await, Some("feat".into()));
         assert_eq!(
             std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
@@ -1333,15 +1449,27 @@ mod tests {
 
         let skipped = skip_commit(&exec, dir.path()).await.unwrap();
         assert!(skipped.is_success(), "{}", skipped.output());
-        assert_eq!(detect_operation(&exec, dir.path()).await, OngoingOperation::None);
+        assert_eq!(
+            detect_operation(&exec, dir.path()).await,
+            OngoingOperation::None
+        );
         // The only feature commit was skipped: feat is now master's tip.
-        assert_eq!(sh(&exec, dir.path(), &["rev-parse", "HEAD"]).await, master_tip);
+        assert_eq!(
+            sh(&exec, dir.path(), &["rev-parse", "HEAD"]).await,
+            master_tip
+        );
         assert_eq!(
             std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
             "master\n"
         );
 
-        assert_eq!(exec.run(Some(dir.path()), &["show", ":a.txt"]).await.unwrap().stdout_utf8(), "master\n");
+        assert_eq!(
+            exec.run(Some(dir.path()), &["show", ":a.txt"])
+                .await
+                .unwrap()
+                .stdout_utf8(),
+            "master\n"
+        );
         assert_eq!(sh(&exec, dir.path(), &["status", "--porcelain"]).await, "");
         // A skipped commit is not recoverable through continue.
         assert!(continue_operation(&exec, dir.path()).await.is_err());
@@ -1350,7 +1478,10 @@ mod tests {
     #[tokio::test]
     async fn abort_and_skip_reject_operations_that_cannot_be_skipped() {
         let (dir, exec) = conflicting_branches("no-skip-merge").await;
-        assert!(matches!(merge_feat(&exec, dir.path()).await, OperationOutcome::Conflicts { .. }));
+        assert!(matches!(
+            merge_feat(&exec, dir.path()).await,
+            OperationOutcome::Conflicts { .. }
+        ));
         // A merge cannot be skipped (only aborted).
         let err = skip_commit(&exec, dir.path()).await.unwrap_err();
         assert!(err.to_string().contains("no rebase in progress"), "{err}");
@@ -1373,12 +1504,21 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(matches!(outcome, OperationOutcome::Conflicts { .. }), "{outcome:?}");
-        assert_eq!(detect_operation(&exec, dir.path()).await, OngoingOperation::CherryPick);
+        assert!(
+            matches!(outcome, OperationOutcome::Conflicts { .. }),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            detect_operation(&exec, dir.path()).await,
+            OngoingOperation::CherryPick
+        );
         assert_eq!(operation_word(OngoingOperation::CherryPick), "cherry-pick");
 
         abort_operation(&exec, dir.path()).await.unwrap();
-        assert_eq!(detect_operation(&exec, dir.path()).await, OngoingOperation::None);
+        assert_eq!(
+            detect_operation(&exec, dir.path()).await,
+            OngoingOperation::None
+        );
         assert_eq!(sh(&exec, dir.path(), &["rev-parse", "HEAD"]).await, head);
         assert!(!has_local_changes(&exec, dir.path(), true).await);
     }
@@ -1413,7 +1553,10 @@ mod tests {
         .await
         .unwrap();
         assert!(outcome.is_success(), "{}", outcome.output());
-        assert_eq!(current_branch(&exec, dir.path()).await, Some("topic".into()));
+        assert_eq!(
+            current_branch(&exec, dir.path()).await,
+            Some("topic".into())
+        );
         assert_eq!(sh(&exec, dir.path(), &["stash", "list"]).await, "");
     }
 
@@ -1443,13 +1586,19 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(matches!(outcome, OperationOutcome::Error { .. }), "{outcome:?}");
+        assert!(
+            matches!(outcome, OperationOutcome::Error { .. }),
+            "{outcome:?}"
+        );
         assert_eq!(
             std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
             "local\n"
         );
         assert_eq!(sh(&exec, dir.path(), &["stash", "list"]).await, "");
-        assert_eq!(sh(&exec, dir.path(), &["status", "--porcelain"]).await, "M a.txt");
+        assert_eq!(
+            sh(&exec, dir.path(), &["status", "--porcelain"]).await,
+            "M a.txt"
+        );
     }
 
     #[tokio::test]
@@ -1468,20 +1617,28 @@ mod tests {
         .await
         .unwrap();
         match &outcome {
-            OperationOutcome::Conflicts { files, saved_changes_kept, .. } => {
+            OperationOutcome::Conflicts {
+                files,
+                saved_changes_kept,
+                ..
+            } => {
                 assert_eq!(files, &vec!["a.txt".to_string()]);
-                assert!(saved_changes_kept, "the stash is kept while the merge is open");
+                assert!(
+                    saved_changes_kept,
+                    "the stash is kept while the merge is open"
+                );
             }
             other => panic!("expected Conflicts, got {other:?}"),
         }
         // The saved untracked file stays in the stash, the merge is open.
         assert!(!dir.path().join("untracked.txt").exists());
-        assert!(
-            sh(&exec, dir.path(), &["stash", "list"])
-                .await
-                .contains("Uncommitted changes before checkout")
+        assert!(sh(&exec, dir.path(), &["stash", "list"])
+            .await
+            .contains("Uncommitted changes before checkout"));
+        assert_eq!(
+            detect_operation(&exec, dir.path()).await,
+            OngoingOperation::Merge
         );
-        assert_eq!(detect_operation(&exec, dir.path()).await, OngoingOperation::Merge);
     }
 
     #[tokio::test]
@@ -1513,19 +1670,33 @@ mod tests {
         let failed = with_smart_operation(exec_ref, &root, SmartPolicy::Fail, run, &mut saver)
             .await
             .unwrap();
-        assert!(matches!(failed, OperationOutcome::LocalChanges { .. }), "{failed:?}");
-        assert_eq!(std::fs::read_to_string(dir.path().join("a.txt")).unwrap(), "local\n");
-        assert_eq!(current_branch(&exec, dir.path()).await, Some("master".into()));
+        assert!(
+            matches!(failed, OperationOutcome::LocalChanges { .. }),
+            "{failed:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            "local\n"
+        );
+        assert_eq!(
+            current_branch(&exec, dir.path()).await,
+            Some("master".into())
+        );
 
         // Force: the same operation reruns with --force and overwrites.
         let mut saver = StashSaver::new(false);
-        let forced =
-            with_smart_operation(exec_ref, &root, SmartPolicy::Force, run, &mut saver)
-                .await
-                .unwrap();
+        let forced = with_smart_operation(exec_ref, &root, SmartPolicy::Force, run, &mut saver)
+            .await
+            .unwrap();
         assert!(forced.is_success(), "{}", forced.output());
-        assert_eq!(current_branch(&exec, dir.path()).await, Some("other".into()));
-        assert_eq!(std::fs::read_to_string(dir.path().join("a.txt")).unwrap(), "other\n");
+        assert_eq!(
+            current_branch(&exec, dir.path()).await,
+            Some("other".into())
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            "other\n"
+        );
     }
 
     // ---------------------------------------------------------- conflict contexts / helpers
@@ -1541,7 +1712,10 @@ mod tests {
         sh(&exec, dir.path(), &["checkout", "-q", "master"]).await;
         std::fs::write(dir.path().join("gone.txt"), "changed\n").unwrap();
         commit_all(&exec, dir.path(), "modify it").await;
-        assert!(matches!(merge_feat_like(&exec, dir.path()).await, OperationOutcome::Conflicts { .. }));
+        assert!(matches!(
+            merge_feat_like(&exec, dir.path()).await,
+            OperationOutcome::Conflicts { .. }
+        ));
 
         let files = conflicted_files(&exec, dir.path()).await;
         assert_eq!(files, vec!["gone.txt".to_string()]);
@@ -1587,11 +1761,17 @@ mod tests {
         assert_eq!(count_commits(&exec, dir.path(), "nonsense..range").await, 0);
         assert!(is_ancestor(&exec, dir.path(), "HEAD~2", "HEAD").await);
         assert!(!is_ancestor(&exec, dir.path(), "HEAD", "HEAD~2").await);
-        assert_eq!(current_branch(&exec, dir.path()).await, Some("master".into()));
+        assert_eq!(
+            current_branch(&exec, dir.path()).await,
+            Some("master".into())
+        );
         sh(&exec, dir.path(), &["checkout", "-q", "--detach", "HEAD~1"]).await;
         assert_eq!(current_branch(&exec, dir.path()).await, None);
         assert_eq!(get_config(&exec, dir.path(), "no.such.key").await, None);
-        assert_eq!(get_config(&exec, dir.path(), "user.email").await.as_deref(), Some("test@example.com"));
+        assert_eq!(
+            get_config(&exec, dir.path(), "user.email").await.as_deref(),
+            Some("test@example.com")
+        );
     }
 
     #[tokio::test]
@@ -1618,15 +1798,18 @@ mod tests {
         assert_eq!(limited.len(), 1);
         assert_eq!(limited[0].subject, "feat c");
         // A fully merged branch has no entries.
-        assert!(commits_not_merged(&exec, dir.path(), "master", "master", 10)
-            .await
-            .unwrap()
-            .is_empty());
+        assert!(
+            commits_not_merged(&exec, dir.path(), "master", "master", 10)
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
     fn restore_conflict_titles_follows_the_saver_method() {
-        let (stash_left, stash_right) = restore_conflict_titles(SaverMethod::Stash, "merge", "main");
+        let (stash_left, stash_right) =
+            restore_conflict_titles(SaverMethod::Stash, "merge", "main");
         assert_eq!(stash_left.len(), 1);
         assert_eq!(stash_left[0].text, "Uncommitted changes from the stash");
         assert_eq!(stash_right[0].text, "Changes from ");
@@ -1648,7 +1831,12 @@ mod tests {
         // Pre-existing user stash that smart_operation must never pop or drop.
         std::fs::write(dir.path().join("user-stash.txt"), b"from user stash\n").unwrap();
         sh(&exec, dir.path(), &["add", "user-stash.txt"]).await;
-        sh(&exec, dir.path(), &["stash", "push", "-m", "user own stash"]).await;
+        sh(
+            &exec,
+            dir.path(),
+            &["stash", "push", "-m", "user own stash"],
+        )
+        .await;
         let user_stash_hash = sh(&exec, dir.path(), &["rev-parse", "refs/stash"]).await;
 
         // Local dirty + untracked edits.
@@ -1676,14 +1864,24 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(matches!(err_outcome, OperationOutcome::Error { .. }), "{err_outcome:?}");
-        assert_eq!(std::fs::read(dir.path().join("keep.txt")).unwrap(), b"local-dirty\n");
-        assert_eq!(std::fs::read(dir.path().join("untracked.txt")).unwrap(), b"local-untracked\n");
-        let stashes_after_err: Vec<String> = sh(&exec, dir.path(), &["stash", "list", "--format=%H"])
-            .await
-            .lines()
-            .map(str::to_string)
-            .collect();
+        assert!(
+            matches!(err_outcome, OperationOutcome::Error { .. }),
+            "{err_outcome:?}"
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join("keep.txt")).unwrap(),
+            b"local-dirty\n"
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join("untracked.txt")).unwrap(),
+            b"local-untracked\n"
+        );
+        let stashes_after_err: Vec<String> =
+            sh(&exec, dir.path(), &["stash", "list", "--format=%H"])
+                .await
+                .lines()
+                .map(str::to_string)
+                .collect();
         assert_eq!(stashes_after_err, vec![user_stash_hash.clone()]);
 
         // 2) Conflicted smart_operation keeps both smart stash and user's stash;
@@ -1714,9 +1912,17 @@ mod tests {
         assert_eq!(stashes_after_conflict.last(), Some(&user_stash_hash));
 
         abort_operation(&exec, dir.path()).await.unwrap();
-        assert_eq!(detect_operation(&exec, dir.path()).await, OngoingOperation::None);
         assert_eq!(
-            sh(&exec, dir.path(), &["show", &format!("{user_stash_hash}:user-stash.txt")]).await,
+            detect_operation(&exec, dir.path()).await,
+            OngoingOperation::None
+        );
+        assert_eq!(
+            sh(
+                &exec,
+                dir.path(),
+                &["show", &format!("{user_stash_hash}:user-stash.txt")]
+            )
+            .await,
             "from user stash"
         );
     }

@@ -71,7 +71,11 @@ pub async fn stash_push(
     opts: &StashPushOptions,
 ) -> Result<(), CoreError> {
     let mut args: Vec<String> = vec!["stash".into(), "push".into()];
-    if let Some(message) = opts.message.as_deref().map(str::trim).filter(|m| !m.is_empty())
+    if let Some(message) = opts
+        .message
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
     {
         args.push("-m".into());
         args.push(message.to_string());
@@ -247,11 +251,8 @@ pub async fn stash_branch(
     name: &str,
     ref_name: &str,
 ) -> Result<(), CoreError> {
-    exec.run(
-        Some(repo.root()),
-        &["stash", "branch", name, ref_name],
-    )
-    .await?;
+    exec.run(Some(repo.root()), &["stash", "branch", name, ref_name])
+        .await?;
     Ok(())
 }
 
@@ -275,9 +276,7 @@ pub async fn stash_clear(exec: &GitExecutor, repo: &Repository) -> Result<(), Co
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commit::testutil::{
-        commit_all, init_repo, open_repo, out, test_executor, TempDir,
-    };
+    use crate::commit::testutil::{commit_all, init_repo, open_repo, out, test_executor, TempDir};
     use std::fs;
 
     async fn stash_hash(exec: &GitExecutor, dir: &std::path::Path) -> String {
@@ -388,7 +387,11 @@ mod tests {
             .unwrap();
         assert!(!outcome.ok);
         assert!(!outcome.conflicts, "outcome: {outcome:?}");
-        assert!(outcome.error.as_deref().unwrap_or("").contains("overwritten"));
+        assert!(outcome
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("overwritten"));
 
         // A staged colliding edit: the stash merge conflicts.
         exec.run(Some(dir.path()), &["add", "a.txt"]).await.unwrap();
@@ -489,7 +492,13 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(out(&exec, dir.path(), &["stash", "list"]).await.lines().count(), 2);
+        assert_eq!(
+            out(&exec, dir.path(), &["stash", "list"])
+                .await
+                .lines()
+                .count(),
+            2
+        );
 
         stash_drop(&exec, &repo, "stash@{1}").await.unwrap();
         let list = out(&exec, dir.path(), &["stash", "list"]).await;
@@ -526,10 +535,21 @@ mod tests {
         fs::write(dir.path().join("tracked"), b"stashed\n").unwrap();
         fs::write(dir.path().join("二 file.bin"), b"\0\xff\x01payload").unwrap();
         let repo = open_repo(&exec, dir.path());
-        stash_push(&exec, &repo, &StashPushOptions { include_untracked: true, ..Default::default() }).await.unwrap();
+        stash_push(
+            &exec,
+            &repo,
+            &StashPushOptions {
+                include_untracked: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
         let hash = stash_hash(&exec, dir.path()).await;
         fs::write(dir.path().join("tracked"), b"blocking\n").unwrap();
-        let failure = stash_apply_or_pop(&exec, &repo, "stash@{0}", true, false).await.unwrap();
+        let failure = stash_apply_or_pop(&exec, &repo, "stash@{0}", true, false)
+            .await
+            .unwrap();
         assert!(!failure.ok);
         assert_eq!(stash_hash(&exec, dir.path()).await, hash);
         assert_eq!(fs::read(dir.path().join("tracked")).unwrap(), b"blocking\n");
@@ -540,11 +560,17 @@ mod tests {
             assert_eq!(fs::read(&binary).unwrap(), b"\0\xff\x01payload");
             fs::remove_file(&binary).unwrap();
         }
-        exec.run(Some(dir.path()), &["checkout", "--", "tracked"]).await.unwrap();
-        let restored = stash_apply_or_pop(&exec, &repo, "stash@{0}", true, false).await.unwrap();
+        exec.run(Some(dir.path()), &["checkout", "--", "tracked"])
+            .await
+            .unwrap();
+        let restored = stash_apply_or_pop(&exec, &repo, "stash@{0}", true, false)
+            .await
+            .unwrap();
         assert!(restored.ok);
-        assert_eq!(fs::read(dir.path().join("二 file.bin")).unwrap(), b"\0\xff\x01payload");
+        assert_eq!(
+            fs::read(dir.path().join("二 file.bin")).unwrap(),
+            b"\0\xff\x01payload"
+        );
         assert_eq!(fs::read(dir.path().join("tracked")).unwrap(), b"stashed\n");
     }
-
 }

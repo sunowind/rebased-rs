@@ -126,15 +126,29 @@ pub async fn create_patch_from_changes(
     };
     let paths = change_paths(changes);
     if head == "HEAD" {
-        exec.run_with(Some(repo.root()), &["read-tree", "HEAD"], quiet_env(env.clone()))
-            .await?;
+        exec.run_with(
+            Some(repo.root()),
+            &["read-tree", "HEAD"],
+            quiet_env(env.clone()),
+        )
+        .await?;
     } else {
-        exec.run_with(Some(repo.root()), &["read-tree", "--empty"], quiet_env(env.clone()))
-            .await?;
+        exec.run_with(
+            Some(repo.root()),
+            &["read-tree", "--empty"],
+            quiet_env(env.clone()),
+        )
+        .await?;
     }
     exec.run_with(
         Some(repo.root()),
-        &["add", "-A", "-f", "--pathspec-from-file=-", "--pathspec-file-nul"],
+        &[
+            "add",
+            "-A",
+            "-f",
+            "--pathspec-from-file=-",
+            "--pathspec-file-nul",
+        ],
         ExecOptions {
             quiet: true,
             env: env.clone(),
@@ -157,7 +171,11 @@ pub async fn create_patch_from_changes(
     diff_args.push("--".into());
     diff_args.extend(paths.iter().cloned());
     let patch = exec
-        .run_with(Some(repo.root()), &arg_refs(&diff_args), quiet_env(env.clone()))
+        .run_with(
+            Some(repo.root()),
+            &arg_refs(&diff_args),
+            quiet_env(env.clone()),
+        )
         .await?
         .stdout_utf8();
 
@@ -173,7 +191,11 @@ pub async fn create_patch_from_changes(
     ];
     raw_args.extend(paths.iter().cloned());
     let raw = exec
-        .run_with(Some(repo.root()), &arg_refs(&raw_args), quiet_env(env.clone()))
+        .run_with(
+            Some(repo.root()),
+            &arg_refs(&raw_args),
+            quiet_env(env.clone()),
+        )
         .await?
         .stdout_utf8();
     Ok(PatchResult {
@@ -282,9 +304,7 @@ pub fn split_patch(patch: &str) -> Vec<(String, String)> {
 /// The new-path ("b/" side) of a `diff --git` header line, unquoting
 /// quoted paths (port of `parseDiffHeaderPath`).
 fn parse_diff_header_path(header: &str) -> String {
-    let rest = header
-        .strip_prefix("diff --git ")
-        .unwrap_or(header);
+    let rest = header.strip_prefix("diff --git ").unwrap_or(header);
     if rest.ends_with('"') {
         if let Some(start) = rest.rfind(" \"b/") {
             let decoded = unquote(&rest[start + 1..]);
@@ -422,7 +442,12 @@ pub async fn apply_patch(
             if !clean.is_empty() {
                 exec.run_with(
                     Some(repo.root()),
-                    &["reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul"],
+                    &[
+                        "reset",
+                        "-q",
+                        "--pathspec-from-file=-",
+                        "--pathspec-file-nul",
+                    ],
                     ExecOptions {
                         input: Some(nul_list(&clean)),
                         allow_failure: true,
@@ -494,7 +519,11 @@ pub async fn create_patch_from_commits(
     ];
     rev_args.extend(hashes.iter().cloned());
     let order_out = exec
-        .run_with(Some(repo.root()), &arg_refs(&rev_args), quiet_env(HashMap::new()))
+        .run_with(
+            Some(repo.root()),
+            &arg_refs(&rev_args),
+            quiet_env(HashMap::new()),
+        )
         .await?;
     let order: Vec<String> = order_out
         .stdout_utf8()
@@ -502,10 +531,7 @@ pub async fn create_patch_from_commits(
         .filter(|l| !l.is_empty())
         .map(str::to_string)
         .collect();
-    let oldest = order
-        .first()
-        .cloned()
-        .unwrap_or_else(|| hashes[0].clone());
+    let oldest = order.first().cloned().unwrap_or_else(|| hashes[0].clone());
     let newest = order
         .last()
         .cloned()
@@ -529,14 +555,7 @@ pub async fn create_patch_from_commits(
     let name_status = exec
         .run_with(
             Some(repo.root()),
-            &[
-                "diff",
-                "--name-status",
-                "-z",
-                "-M",
-                &base,
-                &newest,
-            ],
+            &["diff", "--name-status", "-z", "-M", &base, &newest],
             quiet_env(HashMap::new()),
         )
         .await?
@@ -627,7 +646,11 @@ pub async fn create_patch_from_commits(
     diff_args.push("--".into());
     diff_args.extend(paths);
     let patch = exec
-        .run_with(Some(repo.root()), &arg_refs(&diff_args), quiet_env(HashMap::new()))
+        .run_with(
+            Some(repo.root()),
+            &arg_refs(&diff_args),
+            quiet_env(HashMap::new()),
+        )
         .await?
         .stdout_utf8();
     Ok(CommitsPatch {
@@ -738,7 +761,11 @@ fn parse_hunk_header(line: &str) -> Option<(String, String, String)> {
     let end = after.find(" @@")?;
     let new_range = &after[..end];
     let tail = &after[end + 3..];
-    Some((old_range.to_string(), new_range.to_string(), tail.to_string()))
+    Some((
+        old_range.to_string(),
+        new_range.to_string(),
+        tail.to_string(),
+    ))
 }
 
 /// Rewrites the paths of a git patch produced in `repo_root` so that they
@@ -807,8 +834,8 @@ fn parse_minus_plus_line(line: &str) -> Option<(&'static str, &'static str, &str
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commit::git_ops::rollback_changes;
     use crate::commit::git_ops::delete_paths;
+    use crate::commit::git_ops::rollback_changes;
     use crate::commit::testutil::{
         commit_all, find, init_repo, open_repo, out, test_executor, TempDir,
     };
@@ -829,17 +856,17 @@ diff --git a/dir/with space.txt b/dir/with space.txt\nnew file mode 100644\n";
         assert_eq!(parse_diff_header_path(header), "ä.txt");
         // Multi-byte UTF-8 names (3- and 4-byte sequences) round-trip too.
         let cjk = "diff --git \"a/\\344\\270\\255.txt\" \"b/\\344\\270\\255.txt\"\n";
-        assert_eq!(parse_diff_header_path(cjk.lines().next().unwrap()), "中.txt");
+        assert_eq!(
+            parse_diff_header_path(cjk.lines().next().unwrap()),
+            "中.txt"
+        );
         let emoji = "diff --git \"a/\\360\\237\\230\\200.png\" \"b/\\360\\237\\230\\200.png\"\n";
         assert_eq!(
             parse_diff_header_path(emoji.lines().next().unwrap()),
             "😀.png"
         );
         // No " b/" at all: kept as-is (tolerated).
-        assert_eq!(
-            parse_diff_header_path("diff --git a/single"),
-            "a/single"
-        );
+        assert_eq!(parse_diff_header_path("diff --git a/single"), "a/single");
     }
 
     #[test]
@@ -885,8 +912,14 @@ diff --git a/old.txt b/new.txt\nsimilarity index 90%\nrename from old.txt\nrenam
         // After the swap "rename from" comes first, "rename to" second.
         assert!(lines.contains(&"rename from new.txt"));
         assert!(lines.contains(&"rename to old.txt"));
-        let from_idx = lines.iter().position(|l| *l == "rename from new.txt").unwrap();
-        let to_idx = lines.iter().position(|l| *l == "rename to old.txt").unwrap();
+        let from_idx = lines
+            .iter()
+            .position(|l| *l == "rename from new.txt")
+            .unwrap();
+        let to_idx = lines
+            .iter()
+            .position(|l| *l == "rename to old.txt")
+            .unwrap();
         assert_eq!(from_idx + 1, to_idx);
         // New/deleted file modes swap.
         let modes = reverse_patch("new file mode 100644\ndeleted file mode 100755\n");
@@ -915,14 +948,9 @@ diff --git a/old.txt b/new.txt\nsimilarity index 90%\nrename from old.txt\nrenam
             find(&snap.changes, "a.txt").clone(),
             find(&snap.unversioned, "u.bin").clone(),
         ];
-        let result = create_patch_from_changes(
-            &exec,
-            &repo,
-            &sel,
-            &CreatePatchOptions::default(),
-        )
-        .await
-        .unwrap();
+        let result = create_patch_from_changes(&exec, &repo, &sel, &CreatePatchOptions::default())
+            .await
+            .unwrap();
 
         assert_eq!(result.files.len(), 2);
         let u = result.files.iter().find(|f| f.path == "u.bin").unwrap();
@@ -931,7 +959,8 @@ diff --git a/old.txt b/new.txt\nsimilarity index 90%\nrename from old.txt\nrenam
         assert!(u.old_blob.is_none());
         // The real index was untouched.
         assert_eq!(
-            out(&exec, dir.path(), &["status", "--porcelain"]).await
+            out(&exec, dir.path(), &["status", "--porcelain"])
+                .await
                 .lines()
                 .count(),
             2,
@@ -944,14 +973,7 @@ diff --git a/old.txt b/new.txt\nsimilarity index 90%\nrename from old.txt\nrenam
         assert_eq!(sorted, vec!["a.txt".to_string(), "u.bin".to_string()]);
 
         // Revert the work tree, then apply the sections back one by one.
-        rollback_changes(
-            &exec,
-            &repo,
-            &sel,
-            true,
-        )
-        .await
-        .unwrap();
+        rollback_changes(&exec, &repo, &sel, true).await.unwrap();
         delete_paths(&repo, &["u.bin".to_string()]).unwrap();
         assert_eq!(out(&exec, dir.path(), &["status", "--porcelain"]).await, "");
 
@@ -1020,14 +1042,10 @@ diff --git a/old.txt b/new.txt\nsimilarity index 90%\nrename from old.txt\nrenam
         repo.refresh().await.unwrap();
         let mut changes = repo.status().changes.clone();
         changes.extend(repo.status().unversioned.clone());
-        let result = create_patch_from_changes(
-            &exec,
-            &repo,
-            &changes,
-            &CreatePatchOptions::default(),
-        )
-        .await
-        .unwrap();
+        let result =
+            create_patch_from_changes(&exec, &repo, &changes, &CreatePatchOptions::default())
+                .await
+                .unwrap();
         // git diff -R produces a reversed patch too.
         let git_reverse = create_patch_from_changes(
             &exec,
@@ -1089,7 +1107,9 @@ diff --git a/old.txt b/new.txt\nsimilarity index 90%\nrename from old.txt\nrenam
         .unwrap();
         fs::write(dir.path().join("drop.txt"), "drop\n").unwrap();
         commit_all(&exec, dir.path(), "base").await;
-        exec.run(Some(dir.path()), &["rm", "drop.txt"]).await.unwrap();
+        exec.run(Some(dir.path()), &["rm", "drop.txt"])
+            .await
+            .unwrap();
         exec.run(Some(dir.path()), &["mv", "a.txt", "renamed.txt"])
             .await
             .unwrap();
@@ -1103,23 +1123,24 @@ diff --git a/old.txt b/new.txt\nsimilarity index 90%\nrename from old.txt\nrenam
 
         let repo = open_repo(&exec, dir.path());
         let second = out(&exec, dir.path(), &["rev-parse", "HEAD"]).await;
-        let result = create_patch_from_commits(
-            &exec,
-            &repo,
-            &[second.clone()],
-            None,
-            false,
-        )
-        .await
-        .unwrap();
-        assert_eq!(result.base, out(&exec, dir.path(), &["rev-parse", "HEAD~1"]).await);
+        let result = create_patch_from_commits(&exec, &repo, &[second.clone()], None, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            result.base,
+            out(&exec, dir.path(), &["rev-parse", "HEAD~1"]).await
+        );
         assert_eq!(result.newest, second);
         let paths: Vec<&String> = result.files.iter().map(|c| &c.path).collect();
         assert!(paths.contains(&&"renamed.txt".to_string()));
         assert!(paths.contains(&&"drop.txt".to_string()));
         assert!(result.patch.contains("+seven"));
         // Renames keep their old path.
-        let renamed = result.files.iter().find(|c| c.path == "renamed.txt").unwrap();
+        let renamed = result
+            .files
+            .iter()
+            .find(|c| c.path == "renamed.txt")
+            .unwrap();
         assert_eq!(renamed.old_path.as_deref(), Some("a.txt"));
         assert_eq!(renamed.status, ChangeStatus::Renamed);
 
@@ -1137,15 +1158,9 @@ diff --git a/old.txt b/new.txt\nsimilarity index 90%\nrename from old.txt\nrenam
         assert!(limited.patch.contains("drop.txt"));
 
         // Reverse flag produces the undo patch.
-        let reversed = create_patch_from_commits(
-            &exec,
-            &repo,
-            &[second],
-            None,
-            true,
-        )
-        .await
-        .unwrap();
+        let reversed = create_patch_from_commits(&exec, &repo, &[second], None, true)
+            .await
+            .unwrap();
         assert!(reversed.patch.lines().any(|l| l == "-seven"));
     }
 
@@ -1173,7 +1188,10 @@ diff --git a/old.txt b/new.txt\nsimilarity index 90%\nrename from old.txt\nrenam
         exec.run(Some(dir.path()), &["checkout", "--", "."])
             .await
             .unwrap();
-        assert_eq!(fs::read_to_string(dir.path().join("a.txt")).unwrap(), "one\n");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            "one\n"
+        );
 
         let conflicts = apply_patch_file(&exec, &repo, &patch_path, &result.files)
             .await
@@ -1229,13 +1247,19 @@ diff --git a/old.txt b/new.txt\nsimilarity index 90%\nrename from old.txt\nrenam
         let dir = TempDir::new("patch-index-binary");
         let exec = test_executor();
         init_repo(&exec, dir.path()).await;
-        for (name, bytes) in [("keep", &b"base\n"[..]), ("改 file.bin", &b"\0old\xff"[..]), ("deleted.bin", &b"\0delete\xfe"[..])] {
+        for (name, bytes) in [
+            ("keep", &b"base\n"[..]),
+            ("改 file.bin", &b"\0old\xff"[..]),
+            ("deleted.bin", &b"\0delete\xfe"[..]),
+        ] {
             fs::write(dir.path().join(name), bytes).unwrap();
         }
         commit_all(&exec, dir.path(), "base").await;
         fs::write(dir.path().join("keep"), b"staged\0content").unwrap();
         exec.run(Some(dir.path()), &["add", "keep"]).await.unwrap();
-        exec.run(Some(dir.path()), &["update-index", "--chmod=+x", "keep"]).await.unwrap();
+        exec.run(Some(dir.path()), &["update-index", "--chmod=+x", "keep"])
+            .await
+            .unwrap();
         let before = out(&exec, dir.path(), &["ls-files", "--stage", "--", "keep"]).await;
         fs::write(dir.path().join("keep"), b"unstaged\0content").unwrap();
         fs::write(dir.path().join("改 file.bin"), b"\0new\xfe").unwrap();
@@ -1243,18 +1267,44 @@ diff --git a/old.txt b/new.txt\nsimilarity index 90%\nrename from old.txt\nrenam
         let repo = open_repo(&exec, dir.path());
         repo.refresh().await.unwrap();
         let snap = repo.status();
-        let selected = vec![find(&snap.changes, "改 file.bin").clone(), find(&snap.changes, "deleted.bin").clone()];
-        let patch = create_patch_from_changes(&exec, &repo, &selected, &CreatePatchOptions::default()).await.unwrap();
-        assert_eq!(out(&exec, dir.path(), &["ls-files", "--stage", "--", "keep"]).await, before);
+        let selected = vec![
+            find(&snap.changes, "改 file.bin").clone(),
+            find(&snap.changes, "deleted.bin").clone(),
+        ];
+        let patch =
+            create_patch_from_changes(&exec, &repo, &selected, &CreatePatchOptions::default())
+                .await
+                .unwrap();
+        assert_eq!(
+            out(&exec, dir.path(), &["ls-files", "--stage", "--", "keep"]).await,
+            before
+        );
         assert!(before.starts_with("100755 "));
-        let index = std::process::Command::new("git").current_dir(dir.path()).args(["show", ":keep"]).output().unwrap();
+        let index = std::process::Command::new("git")
+            .current_dir(dir.path())
+            .args(["show", ":keep"])
+            .output()
+            .unwrap();
         assert_eq!(index.stdout, b"staged\0content");
-        rollback_changes(&exec, &repo, &selected, true).await.unwrap();
-        assert!(!apply_patch(&exec, &repo, &patch.patch, &patch.files).await.unwrap());
-        assert_eq!(fs::read(dir.path().join("改 file.bin")).unwrap(), b"\0new\xfe");
+        rollback_changes(&exec, &repo, &selected, true)
+            .await
+            .unwrap();
+        assert!(!apply_patch(&exec, &repo, &patch.patch, &patch.files)
+            .await
+            .unwrap());
+        assert_eq!(
+            fs::read(dir.path().join("改 file.bin")).unwrap(),
+            b"\0new\xfe"
+        );
         assert!(!dir.path().join("deleted.bin").exists());
-        assert_eq!(out(&exec, dir.path(), &["ls-files", "--stage", "--", "keep"]).await, before);
-        assert_eq!(fs::read(dir.path().join("keep")).unwrap(), b"unstaged\0content");
+        assert_eq!(
+            out(&exec, dir.path(), &["ls-files", "--stage", "--", "keep"]).await,
+            before
+        );
+        assert_eq!(
+            fs::read(dir.path().join("keep")).unwrap(),
+            b"unstaged\0content"
+        );
     }
 
     // Space and UTF-8 names must survive reverse and parent-directory
@@ -1266,21 +1316,37 @@ diff --git a/old.txt b/new.txt\nsimilarity index 90%\nrename from old.txt\nrenam
         fs::create_dir_all(&dir).unwrap();
         let exec = test_executor();
         init_repo(&exec, &dir).await;
-        exec.run(Some(&dir), &["config", "core.quotePath", "false"]).await.unwrap();
+        exec.run(Some(&dir), &["config", "core.quotePath", "false"])
+            .await
+            .unwrap();
         fs::write(dir.join("名 space.txt"), b"before\n").unwrap();
         commit_all(&exec, &dir, "base").await;
         fs::write(dir.join("名 space.txt"), b"after\n").unwrap();
         let repo = open_repo(&exec, &dir);
         repo.refresh().await.unwrap();
-        let patch = create_patch_from_changes(&exec, &repo, &repo.status().changes, &CreatePatchOptions::default()).await.unwrap();
+        let patch = create_patch_from_changes(
+            &exec,
+            &repo,
+            &repo.status().changes,
+            &CreatePatchOptions::default(),
+        )
+        .await
+        .unwrap();
         let reverse = parent.path().join("reverse.patch");
         fs::write(&reverse, reverse_patch(&patch.patch)).unwrap();
-        exec.run(Some(&dir), &["apply", "../reverse.patch"]).await.unwrap();
+        exec.run(Some(&dir), &["apply", "../reverse.patch"])
+            .await
+            .unwrap();
         assert_eq!(fs::read(dir.join("名 space.txt")).unwrap(), b"before\n");
         let rebased = parent.path().join("rebased.patch");
-        fs::write(&rebased, rebase_patch_paths(&patch.patch, &dir, parent.path())).unwrap();
-        exec.run(Some(parent.path()), &["apply", "rebased.patch"]).await.unwrap();
+        fs::write(
+            &rebased,
+            rebase_patch_paths(&patch.patch, &dir, parent.path()),
+        )
+        .unwrap();
+        exec.run(Some(parent.path()), &["apply", "rebased.patch"])
+            .await
+            .unwrap();
         assert_eq!(fs::read(dir.join("名 space.txt")).unwrap(), b"after\n");
     }
-
 }

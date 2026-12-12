@@ -25,7 +25,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use rebased_types::log::{LogColumns, LogColumnWidths, LogRepo};
+use rebased_types::log::{LogColumnWidths, LogColumns, LogRepo};
 use rebased_types::{
     BlameLine, CommitDetails, ContextInfo, DetailsResult, DiffPreviewLocation, FileDiffResult,
     LogCompare, LogFilters, LogInit, LogMe, LogMode, LogOptions, LogUiSettings, RefreshEvent,
@@ -133,10 +133,7 @@ pub struct FoundCommit {
 #[derive(Debug, Clone)]
 pub enum LogTabEvent {
     /// `refresh`: repository state refreshed; the webview resets its cache.
-    Refresh {
-        tab_id: String,
-        event: RefreshEvent,
-    },
+    Refresh { tab_id: String, event: RefreshEvent },
     /// `selectCommit`: the host asks the webview to select a commit.
     SelectCommit {
         tab_id: String,
@@ -165,10 +162,7 @@ pub enum LogTabEvent {
         gen: u32,
     },
     /// `filtersReset`: host-side filter reset pushed back.
-    FiltersReset {
-        tab_id: String,
-        filters: LogFilters,
-    },
+    FiltersReset { tab_id: String, filters: LogFilters },
     /// Startup command of a streaming `git log` process. The
     /// `GitExecutor` has no public console-inject API, so the host layer
     /// bridges these into the Git console (`app` / `console` events).
@@ -444,7 +438,12 @@ impl LogTab {
             }
             details.sort_by_key(|d| inner.model.index_of(&d.hash));
             let first = revs
-                .get(&inner.repos[inner.repo_of(&ordered[0])].root().to_string_lossy().into_owned())
+                .get(
+                    &inner.repos[inner.repo_of(&ordered[0])]
+                        .root()
+                        .to_string_lossy()
+                        .into_owned(),
+                )
                 .cloned()
                 .unwrap_or(RevRange {
                     left: crate::log::details::EMPTY_TREE.to_string(),
@@ -469,8 +468,10 @@ impl LogTab {
         if to_parents && ordered.len() == 1 {
             if let Some(parents) = inner.parents_of(&ordered[0]) {
                 if parents.len() > 1 {
-                    to_parents_result =
-                        Some(load_changes_to_parents(self.exec(), repo.root(), &ordered[0], &parents).await?);
+                    to_parents_result = Some(
+                        load_changes_to_parents(self.exec(), repo.root(), &ordered[0], &parents)
+                            .await?,
+                    );
                 }
             }
         }
@@ -503,10 +504,7 @@ impl LogTab {
             {
                 pushed = true;
             }
-            if inner
-                .parents_of(h)
-                .is_some_and(|parents| parents.len() > 1)
-            {
+            if inner.parents_of(h).is_some_and(|parents| parents.len() > 1) {
                 has_merges = true;
             }
         }
@@ -733,12 +731,7 @@ impl LogTab {
 }
 
 /// `git merge-base --is-ancestor a b`.
-async fn is_ancestor(
-    exec: &GitExecutor,
-    root: &Path,
-    a: &str,
-    b: &str,
-) -> Result<bool, CoreError> {
+async fn is_ancestor(exec: &GitExecutor, root: &Path, a: &str, b: &str) -> Result<bool, CoreError> {
     let out = exec
         .run_with(
             Some(root),
@@ -762,7 +755,10 @@ async fn resolve_query(
 ) -> Result<Option<String>, CoreError> {
     for repo in &inner.repos {
         let refs = repo.refs();
-        if let Some(r) = refs.iter().find(|r| r.name == query || r.full_name == query) {
+        if let Some(r) = refs
+            .iter()
+            .find(|r| r.name == query || r.full_name == query)
+        {
             return Ok(Some(r.hash.clone()));
         }
         let spec = format!("{query}^{{commit}}");
@@ -835,13 +831,7 @@ impl LogService {
     }
 
     pub fn tab_ids(&self) -> Vec<String> {
-        self.shared
-            .tabs
-            .lock()
-            .unwrap()
-            .keys()
-            .cloned()
-            .collect()
+        self.shared.tabs.lock().unwrap().keys().cloned().collect()
     }
 
     /// Namespace-level `log.openTab`: creates the tab, loads its first page
@@ -851,16 +841,18 @@ impl LogService {
             .repo_roots
             .first()
             .ok_or_else(|| CoreError::Invalid("openTab: no repository root".into()))?;
-        let primary = self
-            .shared
-            .repos
-            .get(primary_root)
-            .ok_or_else(|| CoreError::NotFound(format!("repository not open: {primary_root}")))?;
+        let primary =
+            self.shared.repos.get(primary_root).ok_or_else(|| {
+                CoreError::NotFound(format!("repository not open: {primary_root}"))
+            })?;
         let repos = tab_repos(&self.shared, &primary, req.multi);
         let name = primary.get_config("user.name").await?.unwrap_or_default();
         let email = primary.get_config("user.email").await?.unwrap_or_default();
         let me = LogMe { name, email };
-        let id = format!("log{}", self.shared.counter.fetch_add(1, Ordering::SeqCst) + 1);
+        let id = format!(
+            "log{}",
+            self.shared.counter.fetch_add(1, Ordering::SeqCst) + 1
+        );
         let console: ConsoleSink = {
             let tx = self.shared.event_tx.clone();
             Arc::new(move |e: &rebased_types::ConsoleLineEvent| {
@@ -904,11 +896,7 @@ impl LogService {
             let inner = tab.inner.lock().await;
             inner.init_data(&id, self.settings())
         };
-        self.shared
-            .tabs
-            .lock()
-            .unwrap()
-            .insert(id.clone(), tab);
+        self.shared.tabs.lock().unwrap().insert(id.clone(), tab);
         Ok(init)
     }
 
@@ -929,9 +917,8 @@ impl LogService {
     /// merges the patch into the persisted settings and broadcasts a
     /// `settings` event to every open tab.
     pub fn set_settings(&self, patch: &Value) -> Result<LogUiSettings, CoreError> {
-        let mut current = serde_json::to_value(self.settings()).map_err(|e| {
-            CoreError::Other(format!("cannot serialize log settings: {e}"))
-        })?;
+        let mut current = serde_json::to_value(self.settings())
+            .map_err(|e| CoreError::Other(format!("cannot serialize log settings: {e}")))?;
         merge_json(&mut current, patch);
         let merged: LogUiSettings = serde_json::from_value(current)
             .map_err(|e| CoreError::Invalid(format!("invalid log settings patch: {e}")))?;
@@ -981,9 +968,7 @@ impl LogService {
             }
             "containingBranches" => {
                 let p: ContainingParams = parse_params(method, params)?;
-                let r = tab
-                    .containing_branches(&p.hash, p.root.as_deref())
-                    .await?;
+                let r = tab.containing_branches(&p.hash, p.root.as_deref()).await?;
                 Ok(serde_json::to_value(r).expect("branches serialize"))
             }
             "signatures" => {
@@ -1083,7 +1068,14 @@ impl LogService {
         revision: Option<&str>,
         opts: BlameOptions,
     ) -> Result<Vec<BlameLine>, CoreError> {
-        blame::blame_file(&self.shared.exec, Path::new(repo_root), path, revision, opts).await
+        blame::blame_file(
+            &self.shared.exec,
+            Path::new(repo_root),
+            path,
+            revision,
+            opts,
+        )
+        .await
     }
 
     /// `blame.fileContent { repoRoot, path, revision? }`.
@@ -1093,8 +1085,7 @@ impl LogService {
         path: &str,
         revision: Option<&str>,
     ) -> Result<String, CoreError> {
-        file_diff::read_revision_text(&self.shared.exec, Path::new(repo_root), path, revision)
-            .await
+        file_diff::read_revision_text(&self.shared.exec, Path::new(repo_root), path, revision).await
     }
 }
 
@@ -1133,7 +1124,9 @@ fn merge_json(base: &mut Value, patch: &Value) {
         (Value::Object(b), Value::Object(p)) => {
             for (k, v) in p {
                 match b.get_mut(k) {
-                    Some(existing) if existing.is_object() && v.is_object() => merge_json(existing, v),
+                    Some(existing) if existing.is_object() && v.is_object() => {
+                        merge_json(existing, v)
+                    }
                     _ => {
                         b.insert(k.clone(), v.clone());
                     }
@@ -1144,10 +1137,12 @@ fn merge_json(base: &mut Value, patch: &Value) {
     }
 }
 
-fn parse_params<T: serde::de::DeserializeOwned>(method: &str, params: Value) -> Result<T, CoreError> {
-    serde_json::from_value(params).map_err(|e| {
-        CoreError::Invalid(format!("log:{method}: invalid params: {e}"))
-    })
+fn parse_params<T: serde::de::DeserializeOwned>(
+    method: &str,
+    params: Value,
+) -> Result<T, CoreError> {
+    serde_json::from_value(params)
+        .map_err(|e| CoreError::Invalid(format!("log:{method}: invalid params: {e}")))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1369,16 +1364,19 @@ mod tests {
         assert_eq!(init.mode, LogMode::Log);
         assert_eq!(init.title, "Log");
         assert!(!init.multi);
-        assert_eq!(
-            init.root,
-            dir.canonicalize().unwrap().to_string_lossy()
-        );
+        assert_eq!(init.root, dir.canonicalize().unwrap().to_string_lossy());
         assert_eq!(init.repos.len(), 1);
-        assert_eq!(init.repos[0].name, dir.file_name().unwrap().to_string_lossy());
+        assert_eq!(
+            init.repos[0].name,
+            dir.file_name().unwrap().to_string_lossy()
+        );
         assert_eq!(init.repos[0].color, 0);
         assert_eq!(init.repos[0].head.branch.as_deref(), Some("main"));
         assert!(init.repos[0].head.hash.is_some());
-        assert_eq!(init.repos[0].head.operation, rebased_types::OngoingOperation::None);
+        assert_eq!(
+            init.repos[0].head.operation,
+            rebased_types::OngoingOperation::None
+        );
         assert_eq!(init.me.name, "Test");
         assert_eq!(init.me.email, "test@example.com");
         assert!(init.refs.iter().any(|r| r.full_name == "refs/heads/main"));
@@ -1502,7 +1500,11 @@ mod tests {
 
         // Single commit: changes against its first parent.
         let r = service
-            .dispatch(&tab_id, "details", json!({ "hashes": [head], "toParents": false }))
+            .dispatch(
+                &tab_id,
+                "details",
+                json!({ "hashes": [head], "toParents": false }),
+            )
             .await
             .unwrap();
         assert_eq!(r["details"].as_array().unwrap().len(), 1);
@@ -1519,7 +1521,11 @@ mod tests {
         let mid = git(&dir, &["rev-parse", "HEAD~2"]).trim().to_string();
         let base = git(&dir, &["rev-parse", "HEAD~3"]).trim().to_string();
         let r = service
-            .dispatch(&tab_id, "details", json!({ "hashes": [head, mid], "toParents": false }))
+            .dispatch(
+                &tab_id,
+                "details",
+                json!({ "hashes": [head, mid], "toParents": false }),
+            )
             .await
             .unwrap();
         assert_eq!(r["left"], base);
@@ -1557,7 +1563,11 @@ mod tests {
         assert_eq!(r["mixedRoots"], false);
         assert_eq!(r["hasRemoteBranches"], false);
         assert!(
-            r["refs"].as_array().unwrap().iter().any(|x| x["fullName"] == "refs/heads/main"),
+            r["refs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|x| x["fullName"] == "refs/heads/main"),
             "{r}"
         );
         assert_eq!(r["webUrl"], Value::Null, "no remote configured");
@@ -1571,7 +1581,12 @@ mod tests {
             )
             .await
             .unwrap();
-        let list: Vec<&str> = branches.as_array().unwrap().iter().filter_map(|b| b.as_str()).collect();
+        let list: Vec<&str> = branches
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|b| b.as_str())
+            .collect();
         assert_eq!(list.first(), Some(&"HEAD"));
         assert!(list.contains(&"main"));
 
@@ -1611,7 +1626,10 @@ mod tests {
             .unwrap();
         assert_eq!(value["operation"], "none");
         assert_eq!(init.head.operation, rebased_types::OngoingOperation::None);
-        assert_eq!(serde_json::to_value(&init.head).unwrap()["operation"], "none");
+        assert_eq!(
+            serde_json::to_value(&init.head).unwrap()["operation"],
+            "none"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1660,7 +1678,10 @@ mod tests {
         git(&dir, &["add", "-A"]);
         git(&dir, &["commit", "-q", "-m", "add e"]);
 
-        service.dispatch(&tab_id, "refresh", json!({})).await.unwrap();
+        service
+            .dispatch(&tab_id, "refresh", json!({}))
+            .await
+            .unwrap();
         // The streaming log process reports its startup command first
         // (Console events); wait for the Refresh event itself.
         let event = tokio::time::timeout(std::time::Duration::from_secs(10), async {
@@ -1703,7 +1724,9 @@ mod tests {
         .expect("selectCommit event within 10s")
         .expect("sender alive");
         match event {
-            LogTabEvent::SelectCommit { hash, index, total, .. } => {
+            LogTabEvent::SelectCommit {
+                hash, index, total, ..
+            } => {
                 assert_eq!(hash, head);
                 assert_eq!(index, 1, "second newest after the refresh commit");
                 assert_eq!(total, 5);
@@ -1711,7 +1734,10 @@ mod tests {
             other => panic!("expected SelectCommit event, got {other:?}"),
         }
         // select of something not in the log reports false.
-        assert!(!tab.select("0123456789abcdef0123456789abcdef01234567").await.unwrap());
+        assert!(!tab
+            .select("0123456789abcdef0123456789abcdef01234567")
+            .await
+            .unwrap());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1748,7 +1774,12 @@ mod tests {
             .dispatch(&tab_id, "myBranches", json!({}))
             .await
             .unwrap();
-        let mine: Vec<&str> = mine.as_array().unwrap().iter().filter_map(|m| m.as_str()).collect();
+        let mine: Vec<&str> = mine
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m.as_str())
+            .collect();
         assert!(mine.contains(&"refs/heads/main"), "{mine:?}");
         assert!(mine.contains(&"refs/heads/side"), "{mine:?}");
 
@@ -1756,7 +1787,12 @@ mod tests {
             .dispatch(&tab_id, "authors", json!({}))
             .await
             .unwrap();
-        let authors: Vec<&str> = authors.as_array().unwrap().iter().filter_map(|a| a.as_str()).collect();
+        let authors: Vec<&str> = authors
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|a| a.as_str())
+            .collect();
         assert_eq!(authors, vec!["Test <test@example.com>"]);
 
         // The side commit is not cherry-picked into main yet.
@@ -1765,7 +1801,12 @@ mod tests {
             .dispatch(&tab_id, "cherryPicked", json!({ "branch": "side" }))
             .await
             .unwrap();
-        let non_picked: Vec<&str> = r["nonPicked"].as_array().unwrap().iter().filter_map(|h| h.as_str()).collect();
+        let non_picked: Vec<&str> = r["nonPicked"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|h| h.as_str())
+            .collect();
         assert_eq!(non_picked, vec![side_head.as_str()]);
 
         // After applying the same change on main (empty commit with the
@@ -1822,7 +1863,10 @@ mod tests {
         assert_eq!(lines[0].author, "Test");
         assert_eq!(lines[0].line, 0);
 
-        let content = service.file_content(&root, "a.txt", Some(&head)).await.unwrap();
+        let content = service
+            .file_content(&root, "a.txt", Some(&head))
+            .await
+            .unwrap();
         assert_eq!(content, "a2\n");
         let _ = fs::remove_dir_all(&dir);
     }

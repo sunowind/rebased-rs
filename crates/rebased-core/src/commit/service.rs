@@ -13,17 +13,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rebased_types::{
-    Change, ChangeStatus, CommitIdentity, CommitOptionsState, CommitRepoInfo, CommitViewState,
-    CommitViewSettings, DoubleClickAction, OngoingOperation, ShelfInfo, StashInfo,
+    Change, ChangeStatus, CommitIdentity, CommitOptionsState, CommitRepoInfo, CommitViewSettings,
+    CommitViewState, DoubleClickAction, OngoingOperation, ShelfInfo, StashInfo,
 };
 use serde_json::Value;
 
+use crate::commit::change_key_of;
 use crate::commit::changelists::{ChangeLists, DEFAULT_CHANGELIST_NAME};
 use crate::commit::git_ops::{self, AmendCandidate, CommitOptions, Side};
 use crate::commit::patch::{self, CreatePatchOptions};
 use crate::commit::shelf::{import_patch_files, Shelf};
 use crate::commit::stash::{self, StashApplyOutcome, StashFile, StashPushOptions};
-use crate::commit::change_key_of;
 use crate::error::CoreError;
 use crate::exec::GitExecutor;
 use crate::repo::{Repository, RepositoryManager};
@@ -288,7 +288,9 @@ impl CommitService {
                 .map(|s| s.trim().to_string())
         };
         let target = match info.operation {
-            OngoingOperation::Rebase => read("rebase-merge/onto").or_else(|| read("rebase-apply/onto")),
+            OngoingOperation::Rebase => {
+                read("rebase-merge/onto").or_else(|| read("rebase-apply/onto"))
+            }
             OngoingOperation::Merge => read("MERGE_MSG")
                 .and_then(|msg| merge_msg_branch(&msg))
                 .or_else(|| read("MERGE_HEAD")),
@@ -354,7 +356,8 @@ impl CommitService {
 
     /// `saveDraft`: persists the commit message draft (SQLite KV).
     pub fn save_draft(&self, message: &str) -> Result<(), CoreError> {
-        self.store.set_kv(DRAFT_KV_KEY, Value::String(message.to_string()))
+        self.store
+            .set_kv(DRAFT_KV_KEY, Value::String(message.to_string()))
     }
 
     /// The persisted message draft (empty when never saved).
@@ -382,7 +385,9 @@ impl CommitService {
 
     /// The view settings (per-field merge over the defaults).
     pub fn settings(&self) -> Result<CommitViewSettings, CoreError> {
-        Ok(view_settings_from(self.store.get_kv(SETTINGS_KV_KEY)?.as_ref()))
+        Ok(view_settings_from(
+            self.store.get_kv(SETTINGS_KV_KEY)?.as_ref(),
+        ))
     }
 
     /// `setOptions`: persists the Commit options.
@@ -463,7 +468,16 @@ impl CommitService {
         allow_conflicts: bool,
         no_verify: bool,
     ) -> Result<CommitOutcome, CoreError> {
-        self.commit_with_target(message, amend, amend_hash, None, keys, allow_conflicts, no_verify).await
+        self.commit_with_target(
+            message,
+            amend,
+            amend_hash,
+            None,
+            keys,
+            allow_conflicts,
+            no_verify,
+        )
+        .await
     }
 
     pub async fn commit_with_target(
@@ -517,13 +531,19 @@ impl CommitService {
         let mut groups = group_by_root(&included);
         if amend {
             if let Some(root) = amend_root {
-                if self.manager.get(root).is_none() || groups.iter().any(|(selected, _)| selected != root) {
-                    return Ok(CommitOutcome::err("Amend target does not match the selected repository"));
+                if self.manager.get(root).is_none()
+                    || groups.iter().any(|(selected, _)| selected != root)
+                {
+                    return Ok(CommitOutcome::err(
+                        "Amend target does not match the selected repository",
+                    ));
                 }
                 if groups.is_empty() {
                     groups.push((root.to_string(), Vec::new()));
                 }
-            } else if groups.len() > 1 || (groups.is_empty() && self.manager.repositories().len() != 1) {
+            } else if groups.len() > 1
+                || (groups.is_empty() && self.manager.repositories().len() != 1)
+            {
                 return Ok(CommitOutcome::err("Select one repository to amend"));
             }
         }
@@ -567,10 +587,10 @@ impl CommitService {
                             &message,
                             &opts,
                         )
-                        .await.map(|_| None)
+                        .await
+                        .map(|_| None)
                     } else {
-                        git_ops::commit_changes(&exec, &repo_in_batch, &list, &message, &opts)
-                            .await
+                        git_ops::commit_changes(&exec, &repo_in_batch, &list, &message, &opts).await
                     }
                 })
                 .await;
@@ -578,8 +598,7 @@ impl CommitService {
             if let Err(e) = result {
                 let message = e.to_string();
                 // Only a real hook run can produce a hook failure.
-                let hook_failed =
-                    run_hooks && git_ops::is_hook_failure(Path::new(&root), &message);
+                let hook_failed = run_hooks && git_ops::is_hook_failure(Path::new(&root), &message);
                 if succeeded.is_empty() {
                     return Ok(CommitOutcome {
                         ok: false,
@@ -601,9 +620,7 @@ impl CommitService {
                     .unwrap_or_else(|| root.clone());
                 return Ok(CommitOutcome {
                     ok: false,
-                    error: Some(format!(
-                        "Committed {done}; {failed_name} failed: {message}"
-                    )),
+                    error: Some(format!("Committed {done}; {failed_name} failed: {message}")),
                     committed_roots: succeeded,
                     push_targets,
                     hook_failed,
@@ -613,7 +630,11 @@ impl CommitService {
                 let info = repo.info();
                 if info.branch == original_branch && info.head_hash == committed_oid {
                     if let (Some(branch), Some(head)) = (info.branch, committed_oid) {
-                        push_targets.push(CommitPushTarget { root: root.clone(), branch, head });
+                        push_targets.push(CommitPushTarget {
+                            root: root.clone(),
+                            branch,
+                            head,
+                        });
                     }
                 }
             }
@@ -702,7 +723,9 @@ impl CommitService {
         let repos = self.manager.repositories();
         let mut candidates = Vec::new();
         for repo in repos {
-            if repo.info().empty { continue; }
+            if repo.info().empty {
+                continue;
+            }
             candidates.extend(git_ops::amend_candidates(&self.exec, &repo).await?);
         }
         Ok(candidates)
@@ -753,9 +776,9 @@ impl CommitService {
                 let paths: Vec<String> = list.iter().map(|c| c.path.clone()).collect();
                 let exec = self.exec.clone();
                 let repo_in_batch = Arc::clone(&repo);
-                repo.batch(async move {
-                    git_ops::add_files(&exec, &repo_in_batch, &paths, true).await
-                })
+                repo.batch(
+                    async move { git_ops::add_files(&exec, &repo_in_batch, &paths, true).await },
+                )
                 .await?;
             }
         }
@@ -785,7 +808,10 @@ impl CommitService {
             git_ops::validate_pathspec(&path)?;
             // Unversioned / ignored files have nothing to remove.
             if let Some(change) = self.changes_for_keys(std::slice::from_ref(key)).first() {
-                if matches!(change.status, ChangeStatus::Unversioned | ChangeStatus::Ignored) {
+                if matches!(
+                    change.status,
+                    ChangeStatus::Unversioned | ChangeStatus::Ignored
+                ) {
                     continue;
                 }
             }
@@ -801,9 +827,9 @@ impl CommitService {
                 let paths = by_root.remove(&root).unwrap_or_default();
                 let exec = self.exec.clone();
                 let repo_in_batch = Arc::clone(&repo);
-                repo.batch(async move {
-                    git_ops::remove_from_vcs(&exec, &repo_in_batch, &paths).await
-                })
+                repo.batch(
+                    async move { git_ops::remove_from_vcs(&exec, &repo_in_batch, &paths).await },
+                )
                 .await?;
             }
         }
@@ -873,9 +899,9 @@ impl CommitService {
             };
             let exec = self.exec.clone();
             let repo_in_batch = Arc::clone(&repo);
-            repo.batch(async move {
-                git_ops::accept_side(&exec, &repo_in_batch, &list, side).await
-            })
+            repo.batch(
+                async move { git_ops::accept_side(&exec, &repo_in_batch, &list, side).await },
+            )
             .await?;
         }
         Ok(())
@@ -884,10 +910,7 @@ impl CommitService {
     /// `revertResolved` — brings back merge conflicts of files that were
     /// resolved during the ongoing operation. Returns how many files were
     /// reverted.
-    pub async fn revert_resolved(
-        &mut self,
-        keys: Option<&[String]>,
-    ) -> Result<usize, CoreError> {
+    pub async fn revert_resolved(&mut self, keys: Option<&[String]>) -> Result<usize, CoreError> {
         let mut done = 0usize;
         for repo in self.manager.repositories() {
             if repo.info().operation == OngoingOperation::None {
@@ -967,7 +990,9 @@ impl CommitService {
         reverse: bool,
     ) -> Result<patch::CommitsPatch, CoreError> {
         let Some(repo) = self.manager.get(root) else {
-            return Err(CoreError::NotFound(format!("Repository {root} is not available")));
+            return Err(CoreError::NotFound(format!(
+                "Repository {root} is not available"
+            )));
         };
         patch::create_patch_from_commits(&self.exec, &repo, hashes, only, reverse).await
     }
@@ -987,7 +1012,10 @@ impl CommitService {
             let Some(repo) = self.manager.get(&root) else {
                 continue;
             };
-            let item = self.shelf.shelve(&self.exec, &repo, &list, name, rollback).await?;
+            let item = self
+                .shelf
+                .shelve(&self.exec, &repo, &list, name, rollback)
+                .await?;
             created.push(item);
         }
         Ok(created)
@@ -1024,7 +1052,9 @@ impl CommitService {
         name: &str,
     ) -> Result<Option<String>, CoreError> {
         let Some(repo) = self.manager.get(root) else {
-            return Err(CoreError::NotFound(format!("Repository {root} is not available")));
+            return Err(CoreError::NotFound(format!(
+                "Repository {root} is not available"
+            )));
         };
         repo.refresh().await?;
         let changes: Vec<Change> = repo
@@ -1037,7 +1067,10 @@ impl CommitService {
         if changes.is_empty() {
             return Ok(None);
         }
-        let item = self.shelf.shelve(&self.exec, &repo, &changes, name, true).await?;
+        let item = self
+            .shelf
+            .shelve(&self.exec, &repo, &changes, name, true)
+            .await?;
         Ok(Some(item.id))
     }
 
@@ -1058,10 +1091,14 @@ impl CommitService {
         remove_applied: bool,
     ) -> Result<bool, CoreError> {
         let Some(root) = self.shelf.root_of(id).map(str::to_string) else {
-            return Err(CoreError::NotFound(format!("Shelved changeList {id} not found")));
+            return Err(CoreError::NotFound(format!(
+                "Shelved changeList {id} not found"
+            )));
         };
         let Some(repo) = self.repo_for(&root).await? else {
-            return Err(CoreError::NotFound(format!("Repository {root} is not available")));
+            return Err(CoreError::NotFound(format!(
+                "Repository {root} is not available"
+            )));
         };
         let exec = self.exec.clone();
         let repo_in_batch = Arc::clone(&repo);
@@ -1101,7 +1138,10 @@ impl CommitService {
                 conflicts: Vec::new(),
             });
         };
-        let conflicts = self.shelf.unshelve(&self.exec, &repo, id, None, true).await?;
+        let conflicts = self
+            .shelf
+            .unshelve(&self.exec, &repo, id, None, true)
+            .await?;
         repo.refresh().await?;
         let conflicted: Vec<String> = if conflicts {
             repo.status()
@@ -1167,29 +1207,21 @@ impl CommitService {
     // ---- Stash -----------------------------------------------------------------
 
     /// Stash Changes (dialog-free core).
-    pub async fn stash_push(
-        &self,
-        root: &str,
-        opts: &StashPushOptions,
-    ) -> Result<(), CoreError> {
+    pub async fn stash_push(&self, root: &str, opts: &StashPushOptions) -> Result<(), CoreError> {
         let Some(repo) = self.manager.get(root) else {
-            return Err(CoreError::NotFound(format!("Repository {root} is not available")));
+            return Err(CoreError::NotFound(format!(
+                "Repository {root} is not available"
+            )));
         };
         let exec = self.exec.clone();
         let repo_in_batch = Arc::clone(&repo);
         let opts = opts.clone();
-        repo.batch(async move {
-            stash::stash_push(&exec, &repo_in_batch, &opts).await
-        })
-        .await
+        repo.batch(async move { stash::stash_push(&exec, &repo_in_batch, &opts).await })
+            .await
     }
 
     /// `stashFiles` — the files of one stash.
-    pub async fn stash_files(
-        &self,
-        root: &str,
-        hash: &str,
-    ) -> Result<Vec<StashFile>, CoreError> {
+    pub async fn stash_files(&self, root: &str, hash: &str) -> Result<Vec<StashFile>, CoreError> {
         let Some(repo) = self.manager.get(root) else {
             return Ok(Vec::new());
         };
@@ -1205,7 +1237,9 @@ impl CommitService {
         reinstate_index: bool,
     ) -> Result<StashApplyOutcome, CoreError> {
         let Some(repo) = self.manager.get(root) else {
-            return Err(CoreError::NotFound(format!("Repository {root} is not available")));
+            return Err(CoreError::NotFound(format!(
+                "Repository {root} is not available"
+            )));
         };
         let exec = self.exec.clone();
         let repo_in_batch = Arc::clone(&repo);
@@ -1223,7 +1257,9 @@ impl CommitService {
         ref_name: &str,
     ) -> Result<(), CoreError> {
         let Some(repo) = self.manager.get(root) else {
-            return Err(CoreError::NotFound(format!("Repository {root} is not available")));
+            return Err(CoreError::NotFound(format!(
+                "Repository {root} is not available"
+            )));
         };
         let exec = self.exec.clone();
         let repo_in_batch = Arc::clone(&repo);
@@ -1234,7 +1270,9 @@ impl CommitService {
     /// `stashDrop`.
     pub async fn stash_drop(&self, root: &str, ref_name: &str) -> Result<(), CoreError> {
         let Some(repo) = self.manager.get(root) else {
-            return Err(CoreError::NotFound(format!("Repository {root} is not available")));
+            return Err(CoreError::NotFound(format!(
+                "Repository {root} is not available"
+            )));
         };
         let exec = self.exec.clone();
         let repo_in_batch = Arc::clone(&repo);
@@ -1245,7 +1283,9 @@ impl CommitService {
     /// `stashClear`.
     pub async fn stash_clear(&self, root: &str) -> Result<(), CoreError> {
         let Some(repo) = self.manager.get(root) else {
-            return Err(CoreError::NotFound(format!("Repository {root} is not available")));
+            return Err(CoreError::NotFound(format!(
+                "Repository {root} is not available"
+            )));
         };
         let exec = self.exec.clone();
         let repo_in_batch = Arc::clone(&repo);
@@ -1273,17 +1313,13 @@ fn merge_msg_branch(msg: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commit::changelists::DEFAULT_ID;
     use crate::commit::change_key;
+    use crate::commit::changelists::DEFAULT_ID;
     use crate::commit::testutil::{commit_all, init_repo, out, test_executor, TempDir};
     use std::fs;
 
     /// A `CommitService` over one freshly-opened repository.
-    async fn service_with_repo(
-        exec: &GitExecutor,
-        dir: &Path,
-        shelf_dir: &Path,
-    ) -> CommitService {
+    async fn service_with_repo(exec: &GitExecutor, dir: &Path, shelf_dir: &Path) -> CommitService {
         let manager = Arc::new(RepositoryManager::new(exec.clone(), None));
         manager.open(dir).await.unwrap().unwrap();
         let store = Arc::new(Store::open_in_memory().unwrap());
@@ -1333,11 +1369,16 @@ mod tests {
         let root = dir.path().to_string_lossy().into_owned();
         let a_key = change_key(&root, "a.txt");
         let new_key = change_key(&root, "new.txt");
-        service.set_included(&[a_key.clone(), new_key.clone()], true).unwrap();
+        service
+            .set_included(&[a_key.clone(), new_key.clone()], true)
+            .unwrap();
         assert_eq!(service.changelists().get_included().len(), 2);
 
         // Empty message with files: refused with the exact reason.
-        let outcome = service.commit("  ", false, None, &[a_key.clone()]).await.unwrap();
+        let outcome = service
+            .commit("  ", false, None, &[a_key.clone()])
+            .await
+            .unwrap();
         assert!(!outcome.ok);
         assert_eq!(outcome.error.as_deref(), Some("Specify commit message"));
 
@@ -1346,7 +1387,12 @@ mod tests {
         assert_eq!(draft, "");
 
         let outcome = service
-            .commit("feat: checked only\n\nbody", false, None, &[a_key.clone(), new_key.clone()])
+            .commit(
+                "feat: checked only\n\nbody",
+                false,
+                None,
+                &[a_key.clone(), new_key.clone()],
+            )
             .await
             .unwrap();
         assert!(outcome.ok, "{outcome:?}");
@@ -1355,9 +1401,12 @@ mod tests {
             "feat: checked only\n\nbody"
         );
         // Only the checked paths were committed.
-        let changed: Vec<String> = out(&exec, dir.path(), &[
-            "show", "--name-status", "--format=", "HEAD",
-        ]).await
+        let changed: Vec<String> = out(
+            &exec,
+            dir.path(),
+            &["show", "--name-status", "--format=", "HEAD"],
+        )
+        .await
         .lines()
         .map(str::to_string)
         .collect();
@@ -1382,7 +1431,11 @@ mod tests {
             service.amend_message(None, None).await.unwrap(),
             "feat: checked only\n\nbody"
         );
-        assert!(service.default_author().await.unwrap().starts_with("Test <"));
+        assert!(service
+            .default_author()
+            .await
+            .unwrap()
+            .starts_with("Test <"));
         let candidates = service.amend_candidates().await.unwrap();
         assert_eq!(candidates.len(), 2);
     }
@@ -1427,21 +1480,28 @@ mod tests {
             .await
             .unwrap();
         assert!(!outcome.ok);
-        assert!(
-            outcome
-                .error
-                .as_deref()
-                .unwrap()
-                .contains("unresolved merge conflicts")
-        );
+        assert!(outcome
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("unresolved merge conflicts"));
         // The host may confirm: allow_conflicts commits the whole index.
         let outcome = service
             .commit_with("merge it", false, None, &[key], true)
             .await
             .unwrap();
         assert!(outcome.ok, "{outcome:?}");
-        assert_eq!(out(&exec, dir.path(), &["log", "-1", "--format=%s"]).await, "merge it");
-        assert_eq!(out(&exec, dir.path(), &["log", "-1", "--format=%P"]).await.split(' ').count(), 2);
+        assert_eq!(
+            out(&exec, dir.path(), &["log", "-1", "--format=%s"]).await,
+            "merge it"
+        );
+        assert_eq!(
+            out(&exec, dir.path(), &["log", "-1", "--format=%P"])
+                .await
+                .split(' ')
+                .count(),
+            2
+        );
     }
 
     #[tokio::test]
@@ -1477,7 +1537,10 @@ mod tests {
         let result = service.unshelve_all(&id).await.unwrap();
         assert!(result.ok, "{result:?}");
         assert!(result.conflicts.is_empty());
-        assert_eq!(fs::read_to_string(dir.path().join("a.txt")).unwrap(), "wip\n");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            "wip\n"
+        );
         // Fully applied → moved to Recently Deleted.
         let state = service.build_state().await.unwrap();
         assert_eq!(state.shelves[0].deleted, Some(true));
@@ -1580,7 +1643,10 @@ mod tests {
             .unwrap();
         let state = service.build_state().await.unwrap();
         assert_eq!(state.stashes.len(), 1);
-        assert_eq!(state.stashes[0].repo_name, dir.path().file_name().unwrap().to_string_lossy());
+        assert_eq!(
+            state.stashes[0].repo_name,
+            dir.path().file_name().unwrap().to_string_lossy()
+        );
         assert!(state.stashes[0].message.contains("svc"));
 
         let hash = out(&exec, dir.path(), &["rev-parse", "stash@{0}"]).await;
@@ -1593,7 +1659,10 @@ mod tests {
             .await
             .unwrap();
         assert!(outcome.ok);
-        assert_eq!(fs::read_to_string(dir.path().join("a.txt")).unwrap(), "wip\n");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            "wip\n"
+        );
         assert_eq!(out(&exec, dir.path(), &["stash", "list"]).await, "");
 
         // Dropping requires a live stash (git rejects empty stacks);
@@ -1622,9 +1691,15 @@ mod tests {
         let root = dir.path().to_string_lossy().into_owned();
         let a_key = change_key(&root, "a.txt");
 
-        let patch = service.create_patch(&[a_key.clone()], false, None).await.unwrap();
+        let patch = service
+            .create_patch(&[a_key.clone()], false, None)
+            .await
+            .unwrap();
         assert!(patch.contains("+changed"));
-        let reversed = service.create_patch(&[a_key.clone()], true, None).await.unwrap();
+        let reversed = service
+            .create_patch(&[a_key.clone()], true, None)
+            .await
+            .unwrap();
         assert!(reversed.contains("-changed"));
 
         service.rollback(&[a_key], true).await.unwrap();
@@ -1675,15 +1750,24 @@ mod tests {
         // External resolution must enter the candidate list only after add.
         let repo = crate::commit::testutil::open_repo(&exec, dir.path());
         repo.refresh().await.unwrap();
-        assert!(crate::commit::git_ops::revertable_resolved_files(&exec, &repo).await.is_empty());
+        assert!(
+            crate::commit::git_ops::revertable_resolved_files(&exec, &repo)
+                .await
+                .is_empty()
+        );
         assert_eq!(service.revert_resolved(None).await.unwrap(), 0);
 
         // Resolve by hand, then bring the conflict back.
         fs::write(dir.path().join("old.txt"), "resolved\n").unwrap();
-        exec.run(Some(dir.path()), &["add", "old.txt"]).await.unwrap();
+        exec.run(Some(dir.path()), &["add", "old.txt"])
+            .await
+            .unwrap();
         service.refresh().await.unwrap();
         repo.refresh().await.unwrap();
-        assert_eq!(crate::commit::git_ops::revertable_resolved_files(&exec, &repo).await, vec!["old.txt"]);
+        assert_eq!(
+            crate::commit::git_ops::revertable_resolved_files(&exec, &repo).await,
+            vec!["old.txt"]
+        );
         let done = service.revert_resolved(None).await.unwrap();
         assert_eq!(done, 1);
         service.refresh().await.unwrap();
@@ -1796,7 +1880,11 @@ mod tests {
         let hooks = dir.path().join(".git/hooks");
         fs::create_dir_all(&hooks).unwrap();
         let hook = hooks.join("pre-commit");
-        fs::write(&hook, "#!/bin/sh\necho 'blocked by pre-commit' >&2\nexit 1\n").unwrap();
+        fs::write(
+            &hook,
+            "#!/bin/sh\necho 'blocked by pre-commit' >&2\nexit 1\n",
+        )
+        .unwrap();
         fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
 
         let mut service = service_with_repo(&exec, dir.path(), shelf_dir.path()).await;
@@ -1812,8 +1900,15 @@ mod tests {
             .unwrap();
         assert!(!outcome.ok);
         assert!(outcome.hook_failed, "{outcome:?}");
-        assert!(outcome.error.as_deref().unwrap_or("").contains("pre-commit"));
-        assert_eq!(out(&exec, dir.path(), &["log", "-1", "--format=%s"]).await, "init");
+        assert!(outcome
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("pre-commit"));
+        assert_eq!(
+            out(&exec, dir.path(), &["log", "-1", "--format=%s"]).await,
+            "init"
+        );
 
         // A silent hook is still recognized (an executable hook is active).
         fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
@@ -1823,7 +1918,10 @@ mod tests {
             .unwrap();
         assert!(!outcome.ok);
         assert!(outcome.hook_failed, "{outcome:?}");
-        assert_eq!(out(&exec, dir.path(), &["log", "-1", "--format=%s"]).await, "init");
+        assert_eq!(
+            out(&exec, dir.path(), &["log", "-1", "--format=%s"]).await,
+            "init"
+        );
 
         // "Skip Hooks & Retry (--no-verify)" commits.
         let outcome = service
@@ -1893,7 +1991,10 @@ mod tests {
         assert_eq!(outcome.committed_roots, vec![root_a.clone()]);
         assert!(error.contains(&root_a), "names the committed repo: {error}");
         assert!(error.contains("beta"), "names the failing repo: {error}");
-        assert!(error.contains("policy failure"), "keeps git's message: {error}");
+        assert!(
+            error.contains("policy failure"),
+            "keeps git's message: {error}"
+        );
 
         // alpha landed, beta did not.
         assert_eq!(
@@ -1934,25 +2035,67 @@ mod tests {
         manager.open(&repo_a).await.unwrap().unwrap();
         manager.open(&repo_b).await.unwrap().unwrap();
         let shelf = TempDir::new("svc-commit-roots-shelf");
-        let mut service = CommitService::new(exec.clone(), manager, Arc::new(Store::open_in_memory().unwrap()), shelf.path().to_path_buf(), "test").unwrap();
+        let mut service = CommitService::new(
+            exec.clone(),
+            manager,
+            Arc::new(Store::open_in_memory().unwrap()),
+            shelf.path().to_path_buf(),
+            "test",
+        )
+        .unwrap();
         let root_a = repo_a.to_string_lossy().into_owned();
         let root_b = repo_b.to_string_lossy().into_owned();
-        let mismatch = service.commit_with_target("wrong repo", true, None, Some(&root_b), &[change_key(&root_a, "file")], false, false).await.unwrap();
+        let mismatch = service
+            .commit_with_target(
+                "wrong repo",
+                true,
+                None,
+                Some(&root_b),
+                &[change_key(&root_a, "file")],
+                false,
+                false,
+            )
+            .await
+            .unwrap();
         assert!(!mismatch.ok);
-        assert_eq!(out(&exec, &repo_a, &["log", "-1", "--format=%s"]).await, "initial");
-        let outcome = service.commit("only alpha", false, None, &[change_key(&root_a, "file")]).await.unwrap();
+        assert_eq!(
+            out(&exec, &repo_a, &["log", "-1", "--format=%s"]).await,
+            "initial"
+        );
+        let outcome = service
+            .commit("only alpha", false, None, &[change_key(&root_a, "file")])
+            .await
+            .unwrap();
         assert!(outcome.ok, "{outcome:?}");
         assert_eq!(outcome.committed_roots, vec![root_a]);
-        assert_eq!(out(&exec, &repo_a, &["log", "-1", "--format=%s"]).await, "only alpha");
-        assert_eq!(out(&exec, &repo_b, &["log", "-1", "--format=%s"]).await, "initial");
+        assert_eq!(
+            out(&exec, &repo_a, &["log", "-1", "--format=%s"]).await,
+            "only alpha"
+        );
+        assert_eq!(
+            out(&exec, &repo_b, &["log", "-1", "--format=%s"]).await,
+            "initial"
+        );
         let ambiguous = service.commit("amended", true, None, &[]).await.unwrap();
         assert!(!ambiguous.ok);
-        assert_eq!(out(&exec, &repo_a, &["log", "-1", "--format=%s"]).await, "only alpha");
-        let amended = service.commit_with_target("beta amended", true, None, Some(&root_b), &[], false, false).await.unwrap();
+        assert_eq!(
+            out(&exec, &repo_a, &["log", "-1", "--format=%s"]).await,
+            "only alpha"
+        );
+        let amended = service
+            .commit_with_target("beta amended", true, None, Some(&root_b), &[], false, false)
+            .await
+            .unwrap();
         assert!(amended.ok, "{amended:?}");
         assert_eq!(amended.committed_roots, vec![root_b]);
-        assert_eq!(out(&exec, &repo_a, &["log", "-1", "--format=%s"]).await, "only alpha");
-        assert_eq!(out(&exec, &repo_b, &["log", "-1", "--format=%s"]).await, "beta amended");
+        assert_eq!(
+            out(&exec, &repo_a, &["log", "-1", "--format=%s"]).await,
+            "only alpha"
+        );
+        assert_eq!(
+            out(&exec, &repo_b, &["log", "-1", "--format=%s"]).await,
+            "beta amended"
+        );
     }
 
     /// `remove_from_vcs` rejects keys whose path escapes the repository, names

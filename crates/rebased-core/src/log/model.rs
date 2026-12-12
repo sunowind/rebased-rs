@@ -14,7 +14,9 @@ use crate::env::ShellEnv;
 use crate::error::CoreError;
 use crate::exec::{ExecOptions, GitExecutor};
 use crate::graph::{visualize_row, GraphLayout, Segment, LONG_EDGE_SIZE};
-use crate::log::filters::{empty_filters, filters_for_repo, is_hash, is_structure_broken, log_args};
+use crate::log::filters::{
+    empty_filters, filters_for_repo, is_hash, is_structure_broken, log_args,
+};
 use crate::log::stream::{ConsoleSink, LogStream};
 use crate::repo::Repository;
 
@@ -261,13 +263,25 @@ impl LogModel {
     /// Visualized graph row for row `i`, with long edges folded per
     /// `show_long_edges`.
     pub fn visualize(&self, i: usize, show_long_edges: bool) -> rebased_types::GraphRow {
-        visualize_row(&self.rows[i].graph, i as i64, self.segments(), show_long_edges)
+        visualize_row(
+            &self.rows[i].graph,
+            i as i64,
+            self.segments(),
+            show_long_edges,
+        )
     }
 
     /// Rows are loaded ahead by this margin so the length of edges near the
     /// requested window is known (long edges are cut).
     pub fn load_ahead(&self, start: usize, count: usize, show_long_edges: bool) -> usize {
-        start + count + if show_long_edges { 1000 } else { LONG_EDGE_SIZE as usize } + 3
+        start
+            + count
+            + if show_long_edges {
+                1000
+            } else {
+                LONG_EDGE_SIZE as usize
+            }
+            + 3
     }
 
     // ---- Loading ---------------------------------------------------------------
@@ -308,7 +322,8 @@ impl LogModel {
         } else {
             GraphMode::Full
         };
-        self.collapse_linear = options.collapse_linear == Some(true) && self.graph_mode == GraphMode::Full;
+        self.collapse_linear =
+            options.collapse_linear == Some(true) && self.graph_mode == GraphMode::Full;
 
         // The `me` user filter expands to the configured authors.
         let mut resolved = filters.clone();
@@ -665,10 +680,7 @@ impl LogModel {
                     )
                     .await?;
                 let mut stdout = out.stdout_utf8();
-                let mut authors: Vec<&str> = stdout
-                    .split('\n')
-                    .filter(|l| !l.is_empty())
-                    .collect();
+                let mut authors: Vec<&str> = stdout.split('\n').filter(|l| !l.is_empty()).collect();
                 if authors.is_empty() {
                     // When all commits of this branch are also reachable from
                     // another branch or tag (e.g. `main` with a tag or side
@@ -700,16 +712,11 @@ impl LogModel {
                 }
                 let all_mine = authors.iter().all(|a| {
                     let f: Vec<&str> = a.split('\0').collect();
-                    f.first().is_some_and(|e| *e == email)
-                        || f.get(1).is_some_and(|n| *n == name)
+                    f.first().is_some_and(|e| *e == email) || f.get(1).is_some_and(|n| *n == name)
                 });
                 if all_mine {
                     mine.push(if multi {
-                        format!(
-                            "{}\0{}",
-                            repo.root().to_string_lossy(),
-                            r.full_name
-                        )
+                        format!("{}\0{}", repo.root().to_string_lossy(), r.full_name)
                     } else {
                         r.full_name.clone()
                     });
@@ -765,9 +772,7 @@ impl LogModel {
 /// `git shortlog` lines start with the commit count: `  12\tName <mail>`.
 fn strip_shortlog_count(line: &str) -> String {
     let s = line.trim_start();
-    let digits_end = s
-        .find(|c: char| !c.is_ascii_digit())
-        .unwrap_or(s.len());
+    let digits_end = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
     if digits_end == 0 {
         return s.trim().to_string();
     }
@@ -923,17 +928,14 @@ mod tests {
         git(&dir, &["config", "user.email", "test@example.com"]);
         git(&dir, &["config", "user.name", "Test"]);
         for (date, subject) in dates_and_subjects {
-            fs::write(dir.join(format!("{}.txt", subject.replace(' ', "_"))), subject).unwrap();
+            fs::write(
+                dir.join(format!("{}.txt", subject.replace(' ', "_"))),
+                subject,
+            )
+            .unwrap();
             git(&dir, &["add", "-A"]);
             let out = std::process::Command::new("git")
-                .args([
-                    "commit",
-                    "-q",
-                    "-m",
-                    subject,
-                    "--date",
-                    date,
-                ])
+                .args(["commit", "-q", "-m", subject, "--date", date])
                 .env("GIT_COMMITTER_DATE", date)
                 .current_dir(&dir)
                 .output()
@@ -983,13 +985,27 @@ mod tests {
 
     #[tokio::test]
     async fn merged_stream_pages_across_refills_with_stable_equal_dates() {
-        let dates_a: Vec<(String, String)> = (0..205).map(|i| ("2020-01-01T10:00:00".into(), format!("a {i}"))).collect();
-        let dates_b: Vec<(String, String)> = (0..205).map(|i| ("2020-01-01T10:00:00".into(), format!("b {i}"))).collect();
-        let refs_a: Vec<(&str, &str)> = dates_a.iter().map(|(d, s)| (d.as_str(), s.as_str())).collect();
-        let refs_b: Vec<(&str, &str)> = dates_b.iter().map(|(d, s)| (d.as_str(), s.as_str())).collect();
+        let dates_a: Vec<(String, String)> = (0..205)
+            .map(|i| ("2020-01-01T10:00:00".into(), format!("a {i}")))
+            .collect();
+        let dates_b: Vec<(String, String)> = (0..205)
+            .map(|i| ("2020-01-01T10:00:00".into(), format!("b {i}")))
+            .collect();
+        let refs_a: Vec<(&str, &str)> = dates_a
+            .iter()
+            .map(|(d, s)| (d.as_str(), s.as_str()))
+            .collect();
+        let refs_b: Vec<(&str, &str)> = dates_b
+            .iter()
+            .map(|(d, s)| (d.as_str(), s.as_str()))
+            .collect();
         let a = dated_repo("pages-a", &refs_a);
         let b = dated_repo("pages-b", &refs_b);
-        let env = crate::env::ShellEnv { path: OsString::from("/usr/bin:/bin:/usr/local/bin"), ssh_auth_sock: None, gnupg_home: None };
+        let env = crate::env::ShellEnv {
+            path: OsString::from("/usr/bin:/bin:/usr/local/bin"),
+            ssh_auth_sock: None,
+            gnupg_home: None,
+        };
         let stream_a = LogStream::new("git", &env, &a, &["HEAD".to_string()], None).unwrap();
         let stream_b = LogStream::new("git", &env, &b, &["HEAD".to_string()], None).unwrap();
         let mut merged = MergedStream::new(vec![stream_a, stream_b]);
@@ -998,10 +1014,19 @@ mod tests {
         loop {
             let (page, done) = merged.next(37).await.unwrap();
             assert!(!page.is_empty() || done);
-            for c in page { assert!(hashes.insert(c.hash)); subjects.push(c.subject); }
-            if done { break; }
+            for c in page {
+                assert!(hashes.insert(c.hash));
+                subjects.push(c.subject);
+            }
+            if done {
+                break;
+            }
         }
-        let expected: Vec<String> = (0..205).rev().map(|i| format!("a {i}")).chain((0..205).rev().map(|i| format!("b {i}"))).collect();
+        let expected: Vec<String> = (0..205)
+            .rev()
+            .map(|i| format!("a {i}"))
+            .chain((0..205).rev().map(|i| format!("b {i}")))
+            .collect();
         assert_eq!(subjects, expected);
         assert_eq!(hashes.len(), 410);
         let (empty, done) = merged.next(37).await.unwrap();
@@ -1022,15 +1047,31 @@ mod tests {
         };
         commit("base");
         git(&dir, &["checkout", "-q", "-b", "side"]);
-        for i in 1..=5 { commit(&format!("side {i}")); }
+        for i in 1..=5 {
+            commit(&format!("side {i}"));
+        }
         git(&dir, &["checkout", "-q", "main"]);
         commit("main 1");
         git(&dir, &["merge", "-q", "--no-ff", "side", "-m", "merge"]);
         let exec = test_exec();
         let repo = open_repo(&exec, &dir).await;
         let mut model = model_for(&exec, vec![repo]);
-        model.reset(&initial_filters(), &LogOptions { collapse_linear: Some(true), ..default_options() }, None).await.unwrap();
-        let subjects: Vec<&str> = model.rows().iter().map(|r| r.commit.subject.as_str()).collect();
+        model
+            .reset(
+                &initial_filters(),
+                &LogOptions {
+                    collapse_linear: Some(true),
+                    ..default_options()
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        let subjects: Vec<&str> = model
+            .rows()
+            .iter()
+            .map(|r| r.commit.subject.as_str())
+            .collect();
         assert!(subjects.contains(&"side 5") && subjects.contains(&"side 1"));
         assert!(!subjects.contains(&"side 3"));
         assert_eq!(model.hidden_count(), 2);
@@ -1086,11 +1127,7 @@ mod tests {
         assert_eq!(m.rows().len(), 3);
         let subjects: Vec<&str> = m.rows().iter().map(|r| r.commit.subject.as_str()).collect();
         assert_eq!(subjects, vec!["a new", "b mid", "a old"]);
-        let roots: Vec<&str> = m
-            .rows()
-            .iter()
-            .map(|r| r.commit.root.as_str())
-            .collect();
+        let roots: Vec<&str> = m.rows().iter().map(|r| r.commit.root.as_str()).collect();
         assert_eq!(roots[1], b.canonicalize().unwrap().to_string_lossy());
         let _ = fs::remove_dir_all(&a);
         let _ = fs::remove_dir_all(&b);
@@ -1202,7 +1239,10 @@ mod tests {
             .unwrap();
         assert!(!side.in_head, "side branch commit is not in HEAD");
         // After merging the side branch everything is reachable from HEAD.
-        git(&dir, &["merge", "-q", "--no-ff", "-m", "merge side", "side"]);
+        git(
+            &dir,
+            &["merge", "-q", "--no-ff", "-m", "merge side", "side"],
+        );
         // The watcher debounce is asynchronous; refresh the cached state
         // explicitly like the host would before notifying the tab.
         m.repositories()[0].refresh().await.unwrap();
@@ -1282,7 +1322,12 @@ mod tests {
                 .iter()
                 .filter(|e| e.from_y == 1 && e.to_y == 2)
                 .collect();
-            assert_eq!(down.len(), 1, "row {i} edges: {:?}", m.rows()[i].graph.edges);
+            assert_eq!(
+                down.len(),
+                1,
+                "row {i} edges: {:?}",
+                m.rows()[i].graph.edges
+            );
             assert_eq!(down[0].from_lane, down[0].to_lane);
         }
         // The last commit (flushed without parents) has no outgoing edge.
@@ -1404,7 +1449,10 @@ mod tests {
         let m = model_for(&exec, vec![repo]);
         let authors = m.authors().await.unwrap();
         assert!(authors.contains(&"Me <me@x>".to_string()), "{authors:?}");
-        assert!(authors.contains(&"Other <other@x>".to_string()), "{authors:?}");
+        assert!(
+            authors.contains(&"Other <other@x>".to_string()),
+            "{authors:?}"
+        );
         assert_eq!(authors.len(), 2, "{authors:?}");
 
         let me = LogMe {
@@ -1415,7 +1463,10 @@ mod tests {
         // main and mine-side are mine; other is not (exclusive commit by
         // someone else).
         assert!(mine.contains(&"refs/heads/main".to_string()), "{mine:?}");
-        assert!(mine.contains(&"refs/heads/mine-side".to_string()), "{mine:?}");
+        assert!(
+            mine.contains(&"refs/heads/mine-side".to_string()),
+            "{mine:?}"
+        );
         assert!(!mine.contains(&"refs/heads/other".to_string()), "{mine:?}");
 
         // Commits of `other` not yet in main.

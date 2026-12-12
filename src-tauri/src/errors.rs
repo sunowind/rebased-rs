@@ -19,10 +19,7 @@ pub fn not_found(message: impl Into<String>) -> RpcError {
 
 /// `unknownMethod` — the namespace does not know `method`.
 pub fn unknown_method(scope: &str, method: &str) -> RpcError {
-    RpcError::new(
-        "unknownMethod",
-        format!("unknown method {scope}.{method}"),
-    )
+    RpcError::new("unknownMethod", format!("unknown method {scope}.{method}"))
 }
 
 /// `unsupported` — a host-side capability that does not exist on this
@@ -48,8 +45,7 @@ pub fn parse_value<T: DeserializeOwned>(value: Value, context: &str) -> Result<T
     if value.is_null() {
         return Err(invalid(format!("{context} requires params")));
     }
-    serde_json::from_value(value)
-        .map_err(|e| invalid(format!("invalid params for {context}: {e}")))
+    serde_json::from_value(value).map_err(|e| invalid(format!("invalid params for {context}: {e}")))
 }
 
 /// Serializes a DTO result.
@@ -156,15 +152,14 @@ mod tests {
         assert!(error.message.starts_with("invalid params for ops.remote: "));
         let error = parse_value::<Params>(json!({}), "branches.runRef").unwrap_err();
         assert_eq!(error.code, "invalid");
-        assert!(error.message.starts_with("invalid params for branches.runRef: "));
+        assert!(error
+            .message
+            .starts_with("invalid params for branches.runRef: "));
     }
 
     #[test]
     fn to_json_reports_serialization_failures() {
-        assert_eq!(
-            to_json(&json!({ "a": 1 })).unwrap(),
-            json!({ "a": 1 })
-        );
+        assert_eq!(to_json(&json!({ "a": 1 })).unwrap(), json!({ "a": 1 }));
         // A map with a non-string key cannot be serialized.
         let mut map: BTreeMap<(u8, u8), u8> = BTreeMap::new();
         map.insert((1, 2), 3);

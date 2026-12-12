@@ -393,7 +393,11 @@ mod tests {
         git(&dir, &["init", "."]);
         git(&dir, &["config", "user.email", "test@example.com"]);
         git(&dir, &["config", "user.name", "Test"]);
-        fs::write(dir.join("a.txt"), "one\ntwo\nthree\nfour\nfive\nsix\nseven\n").unwrap();
+        fs::write(
+            dir.join("a.txt"),
+            "one\ntwo\nthree\nfour\nfive\nsix\nseven\n",
+        )
+        .unwrap();
         fs::write(dir.join("bin.dat"), [0u8, 159, 146, 150, 1, 2, 3]).unwrap();
         git(&dir, &["add", "-A"]);
         git(&dir, &["commit", "-m", "base"]);
@@ -501,17 +505,35 @@ mod tests {
         let head = git(&dir, &["rev-parse", "HEAD"]).trim().to_string();
 
         // Added file: everything is new, old side empty.
-        let r = file_diff(&exec, &dir, "b.txt", None, Some(ChangeStatus::Added), &base, &head, 3)
-            .await
-            .unwrap();
+        let r = file_diff(
+            &exec,
+            &dir,
+            "b.txt",
+            None,
+            Some(ChangeStatus::Added),
+            &base,
+            &head,
+            3,
+        )
+        .await
+        .unwrap();
         assert_eq!(r.old_total, 0);
         assert_eq!(r.new_total, 1);
         assert!(r.hunks[0].lines.iter().any(|l| l.t == DiffLineKind::Added));
 
         // Deleted file: everything is old.
-        let r = file_diff(&exec, &dir, "a.txt", None, Some(ChangeStatus::Deleted), &base, &head, 3)
-            .await
-            .unwrap();
+        let r = file_diff(
+            &exec,
+            &dir,
+            "a.txt",
+            None,
+            Some(ChangeStatus::Deleted),
+            &base,
+            &head,
+            3,
+        )
+        .await
+        .unwrap();
         assert_eq!(r.old_total, 2);
         assert_eq!(r.new_total, 0);
 
@@ -634,24 +656,41 @@ mod tests {
         let (dir, left, right) = temp_repo("readtext").await;
         let exec = test_exec();
         assert_eq!(
-            read_revision_text(&exec, &dir, "a.txt", Some(&left)).await.unwrap(),
+            read_revision_text(&exec, &dir, "a.txt", Some(&left))
+                .await
+                .unwrap(),
             "one\ntwo\nthree\nfour\nfive\nsix\nseven\n"
         );
         assert_eq!(
-            read_revision_text(&exec, &dir, "a.txt", Some(&right)).await.unwrap(),
+            read_revision_text(&exec, &dir, "a.txt", Some(&right))
+                .await
+                .unwrap(),
             "one\ntwo\nTHREE\nfour\nfive\nsix\nSEVEN\neight\n"
         );
         // WORKTREE (and an empty revision) read the file from disk.
         assert_eq!(
-            read_revision_text(&exec, &dir, "a.txt", Some(WORKTREE)).await.unwrap(),
+            read_revision_text(&exec, &dir, "a.txt", Some(WORKTREE))
+                .await
+                .unwrap(),
             "one\ntwo\nTHREE\nfour\nfive\nsix\nSEVEN\neight\n"
         );
-        assert_eq!(read_revision_text(&exec, &dir, "a.txt", None).await.unwrap(),
-            "one\ntwo\nTHREE\nfour\nfive\nsix\nSEVEN\neight\n");
-        // Empty tree and missing objects are empty; blobs are served raw.
-        assert_eq!(read_revision_text(&exec, &dir, "a.txt", Some(EMPTY_TREE)).await.unwrap(), "");
         assert_eq!(
-            read_revision_text(&exec, &dir, "missing.txt", Some(&right)).await.unwrap(),
+            read_revision_text(&exec, &dir, "a.txt", None)
+                .await
+                .unwrap(),
+            "one\ntwo\nTHREE\nfour\nfive\nsix\nSEVEN\neight\n"
+        );
+        // Empty tree and missing objects are empty; blobs are served raw.
+        assert_eq!(
+            read_revision_text(&exec, &dir, "a.txt", Some(EMPTY_TREE))
+                .await
+                .unwrap(),
+            ""
+        );
+        assert_eq!(
+            read_revision_text(&exec, &dir, "missing.txt", Some(&right))
+                .await
+                .unwrap(),
             ""
         );
         let _ = fs::remove_dir_all(&dir);

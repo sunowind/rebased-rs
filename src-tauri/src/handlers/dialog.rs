@@ -4,10 +4,8 @@
 
 use std::sync::Arc;
 
+use rebased_core::conflicts::{ConflictKind, ConflictRow, ConflictSessionSnapshot, SideStatus};
 use rebased_types::merge::Side;
-use rebased_core::conflicts::{
-    ConflictKind, ConflictRow, ConflictSessionSnapshot, SideStatus,
-};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager, State};
@@ -72,18 +70,20 @@ pub async fn call_core(
             Ok(DialogCall::Resolved)
         }
         "submit" => match host.methods(dialog_id) {
-            Some(handler) => match handler(dialog_id.to_string(), "submit".into(), params.clone()).await? {
-                DialogStep::Resolve(value) => {
-                    host.resolve(dialog_id, Some(value));
-                    Ok(DialogCall::Resolved)
+            Some(handler) => {
+                match handler(dialog_id.to_string(), "submit".into(), params.clone()).await? {
+                    DialogStep::Resolve(value) => {
+                        host.resolve(dialog_id, Some(value));
+                        Ok(DialogCall::Resolved)
+                    }
+                    DialogStep::ResolveCancel => {
+                        host.resolve(dialog_id, None);
+                        Ok(DialogCall::Resolved)
+                    }
+                    // Validation failed / handled inline: the dialog stays open.
+                    DialogStep::KeepOpen | DialogStep::Reply(_) => Ok(DialogCall::Ignored),
                 }
-                DialogStep::ResolveCancel => {
-                    host.resolve(dialog_id, None);
-                    Ok(DialogCall::Resolved)
-                }
-                // Validation failed / handled inline: the dialog stays open.
-                DialogStep::KeepOpen | DialogStep::Reply(_) => Ok(DialogCall::Ignored),
-            },
+            }
             // Static dialogs resolve with the submitted payload as-is.
             None => {
                 host.resolve(dialog_id, Some(params));
@@ -91,7 +91,8 @@ pub async fn call_core(
             }
         },
         other => match host.methods(dialog_id) {
-            Some(handler) => match handler(dialog_id.to_string(), other.to_string(), params).await? {
+            Some(handler) => match handler(dialog_id.to_string(), other.to_string(), params).await?
+            {
                 DialogStep::Reply(value) => Ok(DialogCall::Value(value)),
                 DialogStep::Resolve(value) => {
                     host.resolve(dialog_id, Some(value));
@@ -250,11 +251,7 @@ pub fn conflicts_methods(app: &AppHandle, session_id: &str) -> DialogMethods {
                     Ok(DialogStep::Reply(payload))
                 }
                 "open" => {
-                    let root = state
-                        .conflicts
-                        .session_snapshot(&session_id)
-                        .await?
-                        .root;
+                    let root = state.conflicts.session_snapshot(&session_id).await?.root;
                     for path in paths(&params) {
                         // The window is linked to this dialog: every saved
                         // checkpoint refreshes its `rows` (resolved state and
@@ -399,14 +396,8 @@ pub async fn input_message(
     ok_text: &str,
 ) -> Result<Option<String>, RpcError> {
     let props = json!({ "label": label, "message": initial, "okText": ok_text });
-    let outcome = dialog_host::show_dialog(
-        app,
-        &state.dialogs,
-        "log.newCommitMessage",
-        props,
-        None,
-    )
-    .await?;
+    let outcome =
+        dialog_host::show_dialog(app, &state.dialogs, "log.newCommitMessage", props, None).await?;
     Ok(outcome.and_then(|value| str_field(&value, "message")))
 }
 

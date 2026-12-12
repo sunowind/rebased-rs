@@ -205,9 +205,11 @@ mod tests {
 
         assert_eq!(max_version(&conn), 2);
         let value: String = conn
-            .query_row("SELECT value_json FROM kv_settings WHERE key = 'app'", [], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT value_json FROM kv_settings WHERE key = 'app'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(value, "{\"theme\":\"dark\"}");
         let repos: i64 = conn

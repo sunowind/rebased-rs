@@ -159,11 +159,7 @@ impl DialogHost {
     /// Delivers the outcome (`Some(value)` = submit, `None` = cancel) and
     /// removes the dialog. Returns `false` when it was already resolved.
     pub fn resolve(&self, dialog_id: &str, value: Option<Value>) -> bool {
-        let pending = self
-            .pending
-            .lock()
-            .expect("dialog host")
-            .remove(dialog_id);
+        let pending = self.pending.lock().expect("dialog host").remove(dialog_id);
         match pending {
             Some(mut p) => match p.tx.take() {
                 Some(tx) => {
@@ -267,10 +263,7 @@ mod tests {
         assert_eq!(host.pending_kinds(), vec!["commit.shelve".to_string()]);
         // Submit resolves with the payload.
         assert!(host.resolve(&id, Some(json!({ "keys": ["/r\u{0}a.txt"] }))));
-        assert_eq!(
-            rx.await.unwrap(),
-            Some(json!({ "keys": ["/r\u{0}a.txt"] }))
-        );
+        assert_eq!(rx.await.unwrap(), Some(json!({ "keys": ["/r\u{0}a.txt"] })));
         assert!(!host.is_pending(&id));
         // A second resolve is a no-op, not a panic.
         assert!(!host.resolve(&id, None));
@@ -302,7 +295,10 @@ mod tests {
         let methods: DialogMethods = Arc::new(move |dialog_id, method, params| {
             let captured = Arc::clone(&captured);
             Box::pin(async move {
-                captured.lock().unwrap().push(format!("{dialog_id}:{method}"));
+                captured
+                    .lock()
+                    .unwrap()
+                    .push(format!("{dialog_id}:{method}"));
                 if method == "submit" {
                     // The operation validates and resolves with the accepted value.
                     let name = params["name"].as_str().unwrap_or_default().to_string();
@@ -330,7 +326,9 @@ mod tests {
         assert_eq!(rx.await.unwrap(), Some(json!({ "accepted": "wip" })));
 
         // Sub-methods of interactive dialogs route through the same handler.
-        let sub = methods(id.clone(), "rows".into(), Value::Null).await.unwrap();
+        let sub = methods(id.clone(), "rows".into(), Value::Null)
+            .await
+            .unwrap();
         assert_eq!(sub, DialogStep::Reply(json!({ "rows": [] })));
         assert_eq!(
             calls.lock().unwrap().as_slice(),

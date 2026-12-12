@@ -196,9 +196,20 @@ mod tests {
         assert!(ancestor.contains(&outside.join("file")));
         assert_eq!(fs::read(outside.join("file")).unwrap(), b"outside\n");
         // Membership helpers report spellings, not authorization to write.
-        assert_eq!(relative_to_root(&fx.real_repo, &fx.real_repo.join("../outside/file")), None);
-        for path in [".GiT/config", "nested/.GiT/config", "../outside/file", "nested/../../outside/file"] {
-            assert!(crate::commit::git_ops::validate_rel_path(path).is_err(), "{path}");
+        assert_eq!(
+            relative_to_root(&fx.real_repo, &fx.real_repo.join("../outside/file")),
+            None
+        );
+        for path in [
+            ".GiT/config",
+            "nested/.GiT/config",
+            "../outside/file",
+            "nested/../../outside/file",
+        ] {
+            assert!(
+                crate::commit::git_ops::validate_rel_path(path).is_err(),
+                "{path}"
+            );
         }
     }
 
@@ -214,7 +225,10 @@ mod tests {
         // the missing tail is kept as-is.
         let fx = AliasFixture::new("missing");
         let gone = fx.alias_repo.join("gone").join("deeper");
-        assert_eq!(resolve_directory_path(&gone), fx.real_repo.join("gone/deeper"));
+        assert_eq!(
+            resolve_directory_path(&gone),
+            fx.real_repo.join("gone/deeper")
+        );
     }
 
     #[test]
@@ -280,7 +294,10 @@ mod tests {
             Some("src/a.ts".into())
         );
         // The aliased root folder itself maps to the empty relative path.
-        assert_eq!(relative_to_root(&fx.real_repo, &fx.alias_repo), Some("".into()));
+        assert_eq!(
+            relative_to_root(&fx.real_repo, &fx.alias_repo),
+            Some("".into())
+        );
         // A tracked symlink keeps its own path, not its target.
         assert_eq!(
             relative_to_root(&fx.real_repo, &fx.alias_repo.join("link.ts")),

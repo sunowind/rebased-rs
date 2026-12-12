@@ -58,7 +58,8 @@ pub fn diff_lines(a: &[String], b: &[String]) -> Vec<DiffBlock> {
         pre += 1;
     }
     let mut suf = 0usize;
-    while suf < a.len() - pre && suf < b.len() - pre && a[a.len() - 1 - suf] == b[b.len() - 1 - suf] {
+    while suf < a.len() - pre && suf < b.len() - pre && a[a.len() - 1 - suf] == b[b.len() - 1 - suf]
+    {
         suf += 1;
     }
     myers(&a[pre..a.len() - suf], &b[pre..b.len() - suf])
@@ -79,7 +80,12 @@ fn myers(a: &[String], b: &[String]) -> Vec<DiffBlock> {
         return Vec::new();
     }
     if n == 0 || m == 0 {
-        return vec![DiffBlock { a0: 0, a1: n, b0: 0, b1: m }];
+        return vec![DiffBlock {
+            a0: 0,
+            a1: n,
+            b0: 0,
+            b1: m,
+        }];
     }
     // Hash lines to ints for fast comparison.
     fn id_of<'a>(ids: &mut std::collections::HashMap<&'a String, i32>, s: &'a String) -> i32 {
@@ -102,7 +108,8 @@ fn myers(a: &[String], b: &[String]) -> Vec<DiffBlock> {
         trace.push(v.clone());
         let mut k = -d;
         while k <= d {
-            let x = if k == -d || (k != d && v[(off + k - 1) as usize] < v[(off + k + 1) as usize]) {
+            let x = if k == -d || (k != d && v[(off + k - 1) as usize] < v[(off + k + 1) as usize])
+            {
                 v[(off + k + 1) as usize] as i64
             } else {
                 v[(off + k - 1) as usize] as i64 + 1
@@ -122,7 +129,12 @@ fn myers(a: &[String], b: &[String]) -> Vec<DiffBlock> {
         }
     }
     if found < 0 {
-        return vec![DiffBlock { a0: 0, a1: n, b0: 0, b1: m }];
+        return vec![DiffBlock {
+            a0: 0,
+            a1: n,
+            b0: 0,
+            b1: m,
+        }];
     }
     // Backtrack to a list of matched pairs.
     let mut matches: Vec<(i64, i64)> = Vec::new();
@@ -131,11 +143,12 @@ fn myers(a: &[String], b: &[String]) -> Vec<DiffBlock> {
     for d in (1..=found).rev() {
         let vv = &trace[d as usize];
         let k = x - y;
-        let prev_k = if k == -d || (k != d && vv[(off + k - 1) as usize] < vv[(off + k + 1) as usize]) {
-            k + 1
-        } else {
-            k - 1
-        };
+        let prev_k =
+            if k == -d || (k != d && vv[(off + k - 1) as usize] < vv[(off + k + 1) as usize]) {
+                k + 1
+            } else {
+                k - 1
+            };
         let prev_x = vv[(off + prev_k) as usize] as i64;
         let prev_y = prev_x - prev_k;
         while x > prev_x && y > prev_y {
@@ -168,7 +181,12 @@ fn myers(a: &[String], b: &[String]) -> Vec<DiffBlock> {
         pb = my as usize + 1;
     }
     if pa < n || pb < m {
-        blocks.push(DiffBlock { a0: pa, a1: n, b0: pb, b1: m });
+        blocks.push(DiffBlock {
+            a0: pa,
+            a1: n,
+            b0: pb,
+            b1: m,
+        });
     }
     blocks
 }
@@ -244,8 +262,12 @@ pub fn unified_diff(
     }
     out.push_str(&format!(
         "--- {}\n+++ {}\n",
-        old_path.map(|p| format!("a/{p}")).unwrap_or_else(|| "/dev/null".to_string()),
-        new_path.map(|p| format!("b/{p}")).unwrap_or_else(|| "/dev/null".to_string())
+        old_path
+            .map(|p| format!("a/{p}"))
+            .unwrap_or_else(|| "/dev/null".to_string()),
+        new_path
+            .map(|p| format!("b/{p}"))
+            .unwrap_or_else(|| "/dev/null".to_string())
     ));
     // Group blocks into hunks with context.
     let mut i = 0usize;
@@ -321,15 +343,35 @@ mod tests {
         assert_eq!(
             diff_lines(&a, &b),
             vec![
-                DiffBlock { a0: 1, a1: 2, b0: 1, b1: 2 },
-                DiffBlock { a0: 3, a1: 4, b0: 3, b1: 3 },
-                DiffBlock { a0: 5, a1: 5, b0: 4, b1: 5 },
+                DiffBlock {
+                    a0: 1,
+                    a1: 2,
+                    b0: 1,
+                    b1: 2
+                },
+                DiffBlock {
+                    a0: 3,
+                    a1: 4,
+                    b0: 3,
+                    b1: 3
+                },
+                DiffBlock {
+                    a0: 5,
+                    a1: 5,
+                    b0: 4,
+                    b1: 5
+                },
             ]
         );
         assert_eq!(diff_lines(&a, &a), Vec::<DiffBlock>::new());
         assert_eq!(
             diff_lines(&[], &["x".to_string()]),
-            vec![DiffBlock { a0: 0, a1: 0, b0: 0, b1: 1 }]
+            vec![DiffBlock {
+                a0: 0,
+                a1: 0,
+                b0: 0,
+                b1: 1
+            }]
         );
     }
 
@@ -395,9 +437,13 @@ mod tests {
         assert_eq!(map_range_back(&deleted, 1, 2), (3, 4));
         assert_eq!(map_range_back(&deleted, 1, 1), (3, 3));
         // split_lines intentionally discards terminal line separators.
-        assert_eq!(unified_diff_default(Some("f"), Some("f"), &sl("a\n"), &sl("a")), "");
-        assert_eq!(unified_diff_default(Some("f"), Some("f"), &sl("a\n"), &sl("b")),
-            "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n-a\n+b\n");
+        assert_eq!(
+            unified_diff_default(Some("f"), Some("f"), &sl("a\n"), &sl("a")),
+            ""
+        );
+        assert_eq!(
+            unified_diff_default(Some("f"), Some("f"), &sl("a\n"), &sl("b")),
+            "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n-a\n+b\n"
+        );
     }
-
 }

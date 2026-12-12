@@ -199,13 +199,23 @@ fn unchanged_ranges(a: &[String], b: &[String]) -> Vec<Unchanged> {
     let mut p2 = 0usize;
     for c in build_changes(a, b) {
         if c.line0 > p1 {
-            out.push(Unchanged { s1: p1, e1: c.line0, s2: p2, e2: c.line1 });
+            out.push(Unchanged {
+                s1: p1,
+                e1: c.line0,
+                s2: p2,
+                e2: c.line1,
+            });
         }
         p1 = c.line0 + c.deleted;
         p2 = c.line1 + c.inserted;
     }
     if p1 < a.len() {
-        out.push(Unchanged { s1: p1, e1: a.len(), s2: p2, e2: b.len() });
+        out.push(Unchanged {
+            s1: p1,
+            e1: a.len(),
+            s2: p2,
+            e2: b.len(),
+        });
     }
     out
 }
@@ -237,11 +247,21 @@ fn merge_fragments(base: &[String], left: &[String], right: &[String]) -> Vec<Fr
     let mut i_l = 0usize;
     let mut i_b = 0usize;
     let mut i_r = 0usize;
-    let add = |out: &mut Vec<Fragment>, i_l: &mut usize, i_b: &mut usize, i_r: &mut usize, l: usize, b: usize, r: usize| {
+    let add = |out: &mut Vec<Fragment>,
+               i_l: &mut usize,
+               i_b: &mut usize,
+               i_r: &mut usize,
+               l: usize,
+               b: usize,
+               r: usize| {
         if *i_l == l && *i_b == b && *i_r == r {
             return;
         }
-        out.push(Fragment { base: (*i_b, b), left: (*i_l, l), right: (*i_r, r) });
+        out.push(Fragment {
+            base: (*i_b, b),
+            left: (*i_l, l),
+            right: (*i_r, r),
+        });
     };
     let mut a = 0usize;
     let mut c = 0usize;
@@ -270,7 +290,15 @@ fn merge_fragments(base: &[String], left: &[String], right: &[String]) -> Vec<Fr
             c += 1;
         }
     }
-    add(&mut out, &mut i_l, &mut i_b, &mut i_r, left.len(), base.len(), right.len());
+    add(
+        &mut out,
+        &mut i_l,
+        &mut i_b,
+        &mut i_r,
+        left.len(),
+        base.len(),
+        right.len(),
+    );
     out
 }
 
@@ -353,7 +381,11 @@ fn merge_type(f: &Fragment, texts: &Sides, n: IgnorePolicy) -> TypeResult {
     }
     if unchanged_left {
         return result(
-            if right_empty { ChangeKind::Deleted } else { ChangeKind::Modified },
+            if right_empty {
+                ChangeKind::Deleted
+            } else {
+                ChangeKind::Modified
+            },
             false,
             true,
             false,
@@ -361,7 +393,11 @@ fn merge_type(f: &Fragment, texts: &Sides, n: IgnorePolicy) -> TypeResult {
     }
     if unchanged_right {
         return result(
-            if left_empty { ChangeKind::Deleted } else { ChangeKind::Modified },
+            if left_empty {
+                ChangeKind::Deleted
+            } else {
+                ChangeKind::Modified
+            },
             true,
             false,
             false,
@@ -407,7 +443,12 @@ impl Sides {
 }
 
 /// Builds the merge changes (ComparisonManager.mergeLines + getLineMergeType).
-pub fn build_merge_changes(base: &[String], left: &[String], right: &[String], ignore: IgnorePolicy) -> Vec<MergeChange> {
+pub fn build_merge_changes(
+    base: &[String],
+    left: &[String],
+    right: &[String],
+    ignore: IgnorePolicy,
+) -> Vec<MergeChange> {
     let nb: Vec<String> = base.iter().map(|s| normalize(s, ignore)).collect();
     let nl: Vec<String> = left.iter().map(|s| normalize(s, ignore)).collect();
     let nr: Vec<String> = right.iter().map(|s| normalize(s, ignore)).collect();
@@ -438,7 +479,11 @@ pub fn build_merge_changes(base: &[String], left: &[String], right: &[String], i
 }
 
 /// [`build_merge_changes`] with the default ignore policy.
-pub fn build_merge_changes_default(base: &[String], left: &[String], right: &[String]) -> Vec<MergeChange> {
+pub fn build_merge_changes_default(
+    base: &[String],
+    left: &[String],
+    right: &[String],
+) -> Vec<MergeChange> {
     build_merge_changes(base, left, right, IgnorePolicy::None)
 }
 
@@ -483,24 +528,54 @@ pub struct ModifiedRange {
     pub damaged: bool,
 }
 
-pub fn update_range_on_modification(start: i64, end: i64, change_start: i64, change_end: i64, shift: i64) -> ModifiedRange {
+pub fn update_range_on_modification(
+    start: i64,
+    end: i64,
+    change_start: i64,
+    change_end: i64,
+    shift: i64,
+) -> ModifiedRange {
     if end <= change_start {
-        return ModifiedRange { start, end, damaged: false };
+        return ModifiedRange {
+            start,
+            end,
+            damaged: false,
+        };
     }
     if start >= change_end {
-        return ModifiedRange { start: start + shift, end: end + shift, damaged: false };
+        return ModifiedRange {
+            start: start + shift,
+            end: end + shift,
+            damaged: false,
+        };
     }
     if start <= change_start && end >= change_end {
-        return ModifiedRange { start, end: end + shift, damaged: false };
+        return ModifiedRange {
+            start,
+            end: end + shift,
+            damaged: false,
+        };
     }
     let new_change_end = change_end + shift;
     if start >= change_start && end <= change_end {
-        return ModifiedRange { start: new_change_end, end: new_change_end, damaged: true };
+        return ModifiedRange {
+            start: new_change_end,
+            end: new_change_end,
+            damaged: true,
+        };
     }
     if start < change_start {
-        return ModifiedRange { start, end: change_start, damaged: true };
+        return ModifiedRange {
+            start,
+            end: change_start,
+            damaged: true,
+        };
     }
-    ModifiedRange { start: new_change_end, end: end + shift, damaged: true }
+    ModifiedRange {
+        start: new_change_end,
+        end: end + shift,
+        damaged: true,
+    }
 }
 
 // ---------------------------------------------------------------- the model
@@ -520,7 +595,12 @@ pub struct MergeModel {
 }
 
 impl MergeModel {
-    pub fn create(base: &[String], left: &[String], right: &[String], ignore: IgnorePolicy) -> MergeModel {
+    pub fn create(
+        base: &[String],
+        left: &[String],
+        right: &[String],
+        ignore: IgnorePolicy,
+    ) -> MergeModel {
         let changes = build_merge_changes(base, left, right, ignore);
         MergeModel {
             states: initial_states(&changes),
@@ -597,9 +677,9 @@ impl MergeModel {
     }
 
     pub fn has_non_conflicted_changes(&self, side: ThreeSide) -> bool {
-        self.changes
-            .iter()
-            .any(|c| c.kind != ChangeKind::Conflict && self.can_resolve_automatically(c.index, side))
+        self.changes.iter().any(|c| {
+            c.kind != ChangeKind::Conflict && self.can_resolve_automatically(c.index, side)
+        })
     }
 
     pub fn has_auto_resolvable_changes(&self) -> bool {
@@ -613,7 +693,14 @@ impl MergeModel {
     /// Replaces result lines `[start, end)` of change `index` and keeps the
     /// other change ranges in sync (MergeModelBase.replaceChange /
     /// appendChange / moveChangesAfterInsertion).
-    fn apply_lines(&mut self, index: usize, start: i64, end: i64, new_lines: Vec<String>, keep_start: i64) {
+    fn apply_lines(
+        &mut self,
+        index: usize,
+        start: i64,
+        end: i64,
+        new_lines: Vec<String>,
+        keep_start: i64,
+    ) {
         let new_len = new_lines.len() as i64;
         let shift = new_len - (end - start);
         let count = (end - start).max(0) as usize;
@@ -773,7 +860,10 @@ impl MergeModel {
         if c.kind == ChangeKind::Conflict {
             let resolved = try_resolve(
                 &lines_content(&self.sides.left, c.left),
-                &lines_content(&self.lines, (s.start.max(0) as usize, s.end.max(0) as usize)),
+                &lines_content(
+                    &self.lines,
+                    (s.start.max(0) as usize, s.end.max(0) as usize),
+                ),
                 &lines_content(&self.sides.right, c.right),
             );
             let Some(resolved) = resolved else {
@@ -937,7 +1027,11 @@ pub fn iterative_unprocessed_message(conflicts: usize, changes: usize) -> String
     } else {
         ch
     };
-    let singular = if conflicts == 0 { changes <= 1 } else { changes == 0 };
+    let singular = if conflicts == 0 {
+        changes <= 1
+    } else {
+        changes == 0
+    };
     if singular {
         format!("{what} still remains. The file will be saved exactly as shown in the Result pane.")
     } else {
@@ -966,7 +1060,9 @@ mod tests {
     }
 
     fn flags(ch: &[MergeChange]) -> Vec<(ChangeKind, bool, bool)> {
-        ch.iter().map(|c| (c.kind, c.left_change, c.right_change)).collect()
+        ch.iter()
+            .map(|c| (c.kind, c.left_change, c.right_change))
+            .collect()
     }
 
     #[test]
@@ -990,7 +1086,11 @@ mod tests {
     #[test]
     fn golden_identical_changes_and_conflicts() {
         assert_eq!(
-            flags(&build_merge_changes_default(&l("a,b,c"), &l("a,X,c"), &l("a,X,c"))),
+            flags(&build_merge_changes_default(
+                &l("a,b,c"),
+                &l("a,X,c"),
+                &l("a,X,c")
+            )),
             vec![(ChangeKind::Modified, true, true)]
         );
         let conflict = build_merge_changes_default(&l("a,b,c"), &l("a,X,c"), &l("a,Y,c"));
@@ -1009,7 +1109,13 @@ mod tests {
         assert!(model.changes[0].can_resolve);
         assert!(model.resolve_change_automatically(0, ThreeSide::Base));
         assert_eq!(model.lines, vec!["const x = 10, y = 20;".to_string()]);
-        assert_eq!(model.stats(), MergeStats { changes: 0, conflicts: 0 });
+        assert_eq!(
+            model.stats(),
+            MergeStats {
+                changes: 0,
+                conflicts: 0
+            }
+        );
     }
 
     #[test]
@@ -1022,7 +1128,13 @@ mod tests {
         assert!(model.replace_change(0, Side::Right, false));
         assert_eq!(model.lines, l("a,L,R,c"));
         assert_eq!((model.states[0].start, model.states[0].end), (1, 3));
-        assert_eq!(model.stats(), MergeStats { changes: 0, conflicts: 0 });
+        assert_eq!(
+            model.stats(),
+            MergeStats {
+                changes: 0,
+                conflicts: 0
+            }
+        );
     }
 
     #[test]
@@ -1030,13 +1142,22 @@ mod tests {
         let mut model = m("a,b,c", "a,L,c", "a,R,c");
         model.replace_change(0, Side::Right, true);
         assert_eq!(model.lines, l("a,R,c"));
-        assert_eq!(model.stats(), MergeStats { changes: 0, conflicts: 0 });
+        assert_eq!(
+            model.stats(),
+            MergeStats {
+                changes: 0,
+                conflicts: 0
+            }
+        );
     }
 
     #[test]
     fn golden_ranges_of_later_changes_move_with_the_edits() {
         let mut model = m("a,b,c,d,e", "a,b1,b2,b3,c,d,e", "a,b,c,d,E");
-        assert_eq!(kinds(&model.changes), vec![ChangeKind::Modified, ChangeKind::Modified]);
+        assert_eq!(
+            kinds(&model.changes),
+            vec![ChangeKind::Modified, ChangeKind::Modified]
+        );
         model.apply_non_conflicted_changes(ThreeSide::Left);
         assert_eq!(model.lines, l("a,b1,b2,b3,c,d,e"));
         assert_eq!((model.states[1].start, model.states[1].end), (6, 7));
@@ -1048,25 +1169,46 @@ mod tests {
     fn golden_user_edits_intellij_range_update_rules() {
         assert_eq!(
             update_range_on_modification(5, 8, 1, 2, 2),
-            ModifiedRange { start: 7, end: 10, damaged: false }
+            ModifiedRange {
+                start: 7,
+                end: 10,
+                damaged: false
+            }
         );
         assert_eq!(
             update_range_on_modification(5, 8, 6, 7, 1),
-            ModifiedRange { start: 5, end: 9, damaged: false }
+            ModifiedRange {
+                start: 5,
+                end: 9,
+                damaged: false
+            }
         );
         assert_eq!(
             update_range_on_modification(5, 8, 4, 6, -1),
-            ModifiedRange { start: 5, end: 7, damaged: true }
+            ModifiedRange {
+                start: 5,
+                end: 7,
+                damaged: true
+            }
         );
         let mut model = m("a,b,c,d", "a,b,c,d", "a,x,c");
         // right: b -> x, d deleted
-        assert_eq!(kinds(&model.changes), vec![ChangeKind::Modified, ChangeKind::Deleted]);
+        assert_eq!(
+            kinds(&model.changes),
+            vec![ChangeKind::Modified, ChangeKind::Deleted]
+        );
         // The user deletes line 3 ("d") by hand: the deleted change becomes
         // resolved.
         model.lines.remove(3);
         model.on_user_edit(2, 4, -1);
         assert_eq!(model.states[1].start, model.states[1].end);
-        assert_eq!(model.stats(), MergeStats { changes: 1, conflicts: 0 });
+        assert_eq!(
+            model.stats(),
+            MergeStats {
+                changes: 1,
+                conflicts: 0
+            }
+        );
     }
 
     #[test]
@@ -1084,13 +1226,22 @@ mod tests {
         model.replace_change(0, Side::Right, true);
         model.accept_revision_for_side(Side::Left);
         assert_eq!(model.lines, l("a,L,c,d"));
-        assert_eq!(model.stats(), MergeStats { changes: 0, conflicts: 0 });
+        assert_eq!(
+            model.stats(),
+            MergeStats {
+                changes: 0,
+                conflicts: 0
+            }
+        );
     }
 
     #[test]
     fn golden_document_lines_keep_final_newline_and_crlf() {
         let t = split_text("a\r\nb\r\n");
-        assert_eq!(t.lines, vec!["a".to_string(), "b".to_string(), String::new()]);
+        assert_eq!(
+            t.lines,
+            vec!["a".to_string(), "b".to_string(), String::new()]
+        );
         assert_eq!(join_text(&t.lines, t.crlf), "a\r\nb\r\n");
         let mut model = MergeModel::create_default(
             &split_text("a\nb\nx\n").lines,
@@ -1104,11 +1255,17 @@ mod tests {
     #[test]
     fn golden_intellij_status_texts() {
         assert_eq!(
-            status_text(&MergeStats { changes: 2, conflicts: 1 }),
+            status_text(&MergeStats {
+                changes: 2,
+                conflicts: 1
+            }),
             "2 changes, 1 conflict"
         );
         assert_eq!(
-            status_text(&MergeStats { changes: 0, conflicts: 0 }),
+            status_text(&MergeStats {
+                changes: 0,
+                conflicts: 0
+            }),
             "No changes, No conflicts"
         );
         assert_eq!(
@@ -1167,7 +1324,11 @@ mod tests {
         let edits = model.take_edits();
         assert_eq!(
             edits,
-            vec![LineEdit { start: 1, end: 2, lines: vec!["B".to_string()] }]
+            vec![LineEdit {
+                start: 1,
+                end: 2,
+                lines: vec!["B".to_string()]
+            }]
         );
         assert_eq!(model.take_edits(), Vec::<LineEdit>::new());
     }
@@ -1180,9 +1341,17 @@ mod tests {
         assert!(model.replace_change(0, Side::Left, false));
         assert_eq!(model.lines, l("a,R,L,c"));
         assert_eq!((model.states[0].start, model.states[0].end), (1, 3));
-        assert_eq!(model.stats(), MergeStats { changes: 0, conflicts: 0 });
-        assert_eq!(join_text(&split_text("a\r\nb\r\n").lines, true), "a\r\nb\r\n");
+        assert_eq!(
+            model.stats(),
+            MergeStats {
+                changes: 0,
+                conflicts: 0
+            }
+        );
+        assert_eq!(
+            join_text(&split_text("a\r\nb\r\n").lines, true),
+            "a\r\nb\r\n"
+        );
         assert_eq!(join_text(&split_text("a\nb").lines, false), "a\nb");
     }
-
 }

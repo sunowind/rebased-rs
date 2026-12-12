@@ -7,7 +7,7 @@
 use rebased_core::ops::branches;
 use rebased_core::ops::engine::{self};
 use rebased_core::ops::remote::{self, FetchRemote};
-use rebased_types::branches::{BranchesSettings, BranchRefKind, RefAddress};
+use rebased_types::branches::{BranchRefKind, BranchesSettings, RefAddress};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -89,15 +89,9 @@ fn mac() -> bool {
 pub async fn build_state(state: &AppState) -> Result<rebased_types::BranchesState, RpcError> {
     let settings = load_settings(state);
     let repos = state.repos.repositories();
-    branches::branches_state(
-        &state.executor,
-        &repos,
-        settings,
-        Some(&state.store),
-        mac(),
-    )
-    .await
-    .map_err(Into::into)
+    branches::branches_state(&state.executor, &repos, settings, Some(&state.store), mac())
+        .await
+        .map_err(Into::into)
 }
 
 async fn emit_state(app: &AppHandle, state: &AppState) -> Result<(), RpcError> {
@@ -156,8 +150,7 @@ fn parse_address(params: &Value) -> Result<RefAddress, RpcError> {
     if str_field(params, "name").is_none() {
         return Err(invalid("a ref name is required"));
     }
-    serde_json::from_value(params.clone())
-        .map_err(|e| invalid(format!("invalid ref address: {e}")))
+    serde_json::from_value(params.clone()).map_err(|e| invalid(format!("invalid ref address: {e}")))
 }
 
 fn full_ref_name(address: &RefAddress) -> String {
@@ -206,8 +199,8 @@ async fn fetch(app: &AppHandle, state: &AppState) -> Result<Value, RpcError> {
 }
 
 async fn run_top(app: &AppHandle, state: &AppState, params: &Value) -> Result<Value, RpcError> {
-    let action = str_field(params, "action")
-        .ok_or_else(|| invalid("branches.runTop requires an action"))?;
+    let action =
+        str_field(params, "action").ok_or_else(|| invalid("branches.runTop requires an action"))?;
     // The shell passes the repository of the popup; the active repository is
     // only the fallback (multi-repository workbenches).
     let root = crate::handlers::require_root(state, str_field(params, "root"))?;
@@ -282,8 +275,7 @@ async fn run_top(app: &AppHandle, state: &AppState, params: &Value) -> Result<Va
             Ok(crate::handlers::ops::outcome_json(&outcome))
         }
         "skipCommit" => {
-            let outcome =
-                engine::skip_commit(&state.executor, std::path::Path::new(&root)).await?;
+            let outcome = engine::skip_commit(&state.executor, std::path::Path::new(&root)).await?;
             dialog::open_conflicts_if_any(app, state, &root).await?;
             let _ = emit_state(app, state).await;
             Ok(crate::handlers::ops::outcome_json(&outcome))
@@ -393,14 +385,7 @@ pub async fn open_new_branch_dialog(
             Ok(DialogStep::Resolve(json!({ "name": name })))
         })
     });
-    let outcome = show_dialog(
-        app,
-        &state.dialogs,
-        "ops.newBranch",
-        props,
-        Some(methods),
-    )
-    .await?;
+    let outcome = show_dialog(app, &state.dialogs, "ops.newBranch", props, Some(methods)).await?;
     Ok(outcome.and_then(|v| str_field(&v, "name")))
 }
 
@@ -659,8 +644,8 @@ pub async fn open_new_worktree_dialog(
 
 async fn run_ref(app: &AppHandle, state: &AppState, params: &Value) -> Result<Value, RpcError> {
     let address = parse_address(params)?;
-    let action = str_field(params, "action")
-        .ok_or_else(|| invalid("branches.runRef requires an action"))?;
+    let action =
+        str_field(params, "action").ok_or_else(|| invalid("branches.runRef requires an action"))?;
     let root = match &address.root {
         Some(root) => root.clone(),
         None => crate::handlers::require_root(state, None)?,
@@ -1015,7 +1000,9 @@ mod tests {
             "showTags",
         ] {
             // Flip away from the default so a no-op would be visible.
-            let before = serde_json::to_value(&settings).unwrap()[key].as_bool().unwrap_or(false);
+            let before = serde_json::to_value(&settings).unwrap()[key]
+                .as_bool()
+                .unwrap_or(false);
             let flipped = !before;
             apply_setting(&mut settings, key, flipped).unwrap();
             assert_eq!(
@@ -1037,7 +1024,10 @@ mod tests {
         state.store.set_kv(SETTINGS_KEY, json!("garbage")).unwrap();
         assert_eq!(load_settings(&state), default_settings());
         // A partial object is not a `BranchesSettings` either.
-        state.store.set_kv(SETTINGS_KEY, json!({ "showTags": 1 })).unwrap();
+        state
+            .store
+            .set_kv(SETTINGS_KEY, json!({ "showTags": 1 }))
+            .unwrap();
         assert_eq!(load_settings(&state), default_settings());
         // A complete object wins.
         let mut saved = default_settings();
@@ -1084,7 +1074,10 @@ mod tests {
                 name: "x".into(),
                 ref_type: kind,
             };
-            assert_eq!(ref_action_args(&address, "chart", "/r", &json!({}))["type"], wire);
+            assert_eq!(
+                ref_action_args(&address, "chart", "/r", &json!({}))["type"],
+                wire
+            );
         }
     }
 
@@ -1194,10 +1187,7 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.code, "notFound");
-        assert_eq!(
-            error.message,
-            "worktree.open requires a path or a branch"
-        );
+        assert_eq!(error.message, "worktree.open requires a path or a branch");
 
         // A path that `git worktree list` does not report is refused.
         let error = open_worktree_path(&state, &root, &json!({ "path": "/tmp/elsewhere" }))
@@ -1211,7 +1201,9 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.code, "notFound");
-        assert!(error.message.contains("not checked out in another worktree"));
+        assert!(error
+            .message
+            .contains("not checked out in another worktree"));
         test_support::assert_clean(&dir);
     }
 

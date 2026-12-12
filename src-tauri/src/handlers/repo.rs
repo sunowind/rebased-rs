@@ -291,14 +291,10 @@ fn validate_revision(rev: &str) -> Result<(), RpcError> {
         return Err(invalid("a revision is required"));
     }
     if rev.starts_with('-') {
-        return Err(invalid(format!(
-            "a revision cannot start with '-': {rev}"
-        )));
+        return Err(invalid(format!("a revision cannot start with '-': {rev}")));
     }
     if rev.contains(':') {
-        return Err(invalid(format!(
-            "a revision cannot contain ':': {rev}"
-        )));
+        return Err(invalid(format!("a revision cannot contain ':': {rev}")));
     }
     if rev.contains('\0') || rev.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return Err(invalid(format!(
@@ -487,7 +483,9 @@ pub(crate) fn write_file_at(
         .map(|meta| meta.file_type().is_symlink())
         .unwrap_or(false)
     {
-        return Err(invalid(format!("refusing to write through a symlink: {path}")));
+        return Err(invalid(format!(
+            "refusing to write through a symlink: {path}"
+        )));
     }
     let existing = match std::fs::metadata(&absolute) {
         Ok(meta) => Some(meta),
@@ -516,10 +514,7 @@ pub(crate) fn write_file_at(
     if let Some(expected) = expected_mtime_ms {
         let current = existing.as_ref().and_then(modified_ms);
         if current != Some(expected) {
-            return Err(RpcError::new(
-                "file.conflict",
-                "File was modified on disk",
-            ));
+            return Err(RpcError::new("file.conflict", "File was modified on disk"));
         }
     }
     write_atomically(&absolute, content.as_bytes(), existing.as_ref())?;
@@ -541,9 +536,12 @@ fn write_atomically(
     existing: Option<&std::fs::Metadata>,
 ) -> Result<(), RpcError> {
     static SEQ: AtomicU64 = AtomicU64::new(0);
-    let parent = absolute
-        .parent()
-        .ok_or_else(|| invalid(format!("the path has no parent folder: {}", absolute.display())))?;
+    let parent = absolute.parent().ok_or_else(|| {
+        invalid(format!(
+            "the path has no parent folder: {}",
+            absolute.display()
+        ))
+    })?;
     let tmp = parent.join(format!(
         ".rebased-tmp-{}-{}",
         std::process::id(),
@@ -573,10 +571,7 @@ fn write_atomically(
     })();
     if let Err(e) = written {
         let _ = std::fs::remove_file(&tmp);
-        return Err(invalid(format!(
-            "cannot write {}: {e}",
-            absolute.display()
-        )));
+        return Err(invalid(format!("cannot write {}: {e}", absolute.display())));
     }
     Ok(())
 }
@@ -824,7 +819,9 @@ mod tests {
         let dir = test_support::init_repo(tag);
         let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
         let state = test_state();
-        crate::handlers::app::open_repo(&state, &root).await.unwrap();
+        crate::handlers::app::open_repo(&state, &root)
+            .await
+            .unwrap();
         (dir, state, root)
     }
 
@@ -894,7 +891,9 @@ mod tests {
 
         // A directory and a missing file are reported distinctly.
         std::fs::create_dir_all(dir.join("folder")).unwrap();
-        let error = read_file_at(&state, &root, "folder", None).await.unwrap_err();
+        let error = read_file_at(&state, &root, "folder", None)
+            .await
+            .unwrap_err();
         assert_eq!(error.code, "invalid");
         let error = read_file_at(&state, &root, "nope.txt", None)
             .await
@@ -925,7 +924,10 @@ mod tests {
         std::fs::write(&edge, vec![b'b'; MAX_TEXT_FILE_BYTES as usize]).unwrap();
         let result = read_file_at(&state, &root, "edge.txt", None).await.unwrap();
         assert_eq!(result.kind, RepoFileContentKind::Text);
-        assert_eq!(result.content.map(|c| c.len()), Some(MAX_TEXT_FILE_BYTES as usize));
+        assert_eq!(
+            result.content.map(|c| c.len()),
+            Some(MAX_TEXT_FILE_BYTES as usize)
+        );
     }
 
     #[tokio::test]
@@ -937,7 +939,10 @@ mod tests {
 
         // The worktree keeps the local edit...
         let worktree = read_file_at(&state, &root, "a.txt", None).await.unwrap();
-        assert_eq!(worktree.content.as_deref(), Some("changed in the worktree\n"));
+        assert_eq!(
+            worktree.content.as_deref(),
+            Some("changed in the worktree\n")
+        );
 
         // ... while HEAD still serves the committed blob, read-only.
         let committed = read_file_at(&state, &root, "a.txt", Some("HEAD"))
@@ -985,14 +990,7 @@ mod tests {
     #[tokio::test]
     async fn read_file_rejects_option_injection_and_git_metadata() {
         let (_dir, state, root) = open_repo("repo-read-guards").await;
-        for bad in [
-            "--help",
-            "-p",
-            "--",
-            "HE\u{7}AD",
-            "HEAD:main",
-            "HEAD main",
-        ] {
+        for bad in ["--help", "-p", "--", "HE\u{7}AD", "HEAD:main", "HEAD main"] {
             let error = read_file_at(&state, &root, "a.txt", Some(bad))
                 .await
                 .unwrap_err();
@@ -1221,7 +1219,10 @@ mod tests {
         assert_eq!(result.path, "a.txt");
         assert_eq!(result.size, 7);
         assert!(result.mtime_ms > 0);
-        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "edited\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "edited\n"
+        );
 
         // A new file is created as long as the parent folder exists.
         let created = write_file_at(&root, "sub/new.txt", "fresh\n", None).unwrap();
@@ -1244,12 +1245,15 @@ mod tests {
         let error = write_file_at(&root, "no-such-dir/x.txt", "x", None).unwrap_err();
         assert_eq!(error.code, "notFound");
         let error = write_file_at(&root, "sub", "x", None).unwrap_err();
-        assert_eq!(error.code, "invalid");        // Oversized content is refused before touching the disk.
+        assert_eq!(error.code, "invalid"); // Oversized content is refused before touching the disk.
         let huge = "a".repeat(MAX_TEXT_FILE_BYTES as usize + 1);
         let error = write_file_at(&root, "a.txt", &huge, None).unwrap_err();
         assert_eq!(error.code, "invalid");
         assert!(error.message.contains("2 MB"));
-        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "edited\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "edited\n"
+        );
     }
 
     #[tokio::test]
@@ -1311,9 +1315,15 @@ mod tests {
         // The link is still a link, pointing at the same target...
         let link_meta = std::fs::symlink_metadata(dir.join("link.txt")).unwrap();
         assert!(link_meta.file_type().is_symlink());
-        assert_eq!(std::fs::read_link(dir.join("link.txt")).unwrap(), link_before);
+        assert_eq!(
+            std::fs::read_link(dir.join("link.txt")).unwrap(),
+            link_before
+        );
         // ... and the target was never touched.
-        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "hello\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "hello\n"
+        );
 
         // Reads still serve the link content, but mark it read-only.
         let read = read_file_at(&state, &root, "link.txt", None).await.unwrap();
@@ -1326,7 +1336,10 @@ mod tests {
 
     #[test]
     fn mime_types_come_from_the_extension() {
-        assert_eq!(mime_from_path("README.md").as_deref(), Some("text/markdown"));
+        assert_eq!(
+            mime_from_path("README.md").as_deref(),
+            Some("text/markdown")
+        );
         assert_eq!(mime_from_path("data.CSV").as_deref(), Some("text/csv"));
         assert_eq!(mime_from_path("icon.svg").as_deref(), Some("image/svg+xml"));
         assert_eq!(

@@ -18,13 +18,11 @@
 
 use std::path::Path;
 
+use rebased_merge::model::{ChangeState as MChangeState, IgnorePolicy as MIgnorePolicy};
 use rebased_types::git::{OngoingOperation, Ref, RefType, RepoInfo};
 use rebased_types::merge::{
     ChangeState as DChangeState, HighlightMode, IgnorePolicy as DIgnorePolicy, MergeSettings,
     MergeTitles, TitlePart,
-};
-use rebased_merge::model::{
-    ChangeState as MChangeState, IgnorePolicy as MIgnorePolicy,
 };
 
 use crate::error::CoreError;
@@ -135,7 +133,10 @@ pub fn load_context_lines(store: Option<&Store>) -> Result<i32, CoreError> {
 /// Persists the context-lines setting (invalid values store the default 4,
 /// exactly like what `contextLines()` hands out on the next read).
 pub fn save_context_lines(store: &Store, v: i64) -> Result<(), CoreError> {
-    store.set_kv(CONTEXT_LINES_KEY, serde_json::json!(sanitize_context_lines(v)))?;
+    store.set_kv(
+        CONTEXT_LINES_KEY,
+        serde_json::json!(sanitize_context_lines(v)),
+    )?;
     Ok(())
 }
 
@@ -299,9 +300,7 @@ fn merge_msg_branch(msg: &str) -> Option<String> {
 /// `branchAt(hash)`: the local / remote ref name that points at `hash`.
 fn branch_at(refs: &[Ref], hash: &str) -> Option<String> {
     refs.iter()
-        .find(|r| {
-            (r.ref_type == RefType::Local || r.ref_type == RefType::Remote) && r.hash == hash
-        })
+        .find(|r| (r.ref_type == RefType::Local || r.ref_type == RefType::Remote) && r.hash == hash)
         .map(|r| r.name.clone())
 }
 
@@ -431,10 +430,12 @@ pub fn window_titles(
         };
     }
     let read = |rel: &str| read_trim(git_dir, rel);
-    let current = info
-        .branch
-        .clone()
-        .unwrap_or_else(|| info.head_hash.as_deref().map(short_hash).unwrap_or_default());
+    let current = info.branch.clone().unwrap_or_else(|| {
+        info.head_hash
+            .as_deref()
+            .map(short_hash)
+            .unwrap_or_default()
+    });
     match info.operation {
         OngoingOperation::Merge => {
             let merge_head = read("MERGE_HEAD").lines().next().unwrap_or("").to_string();
@@ -535,7 +536,10 @@ mod tests {
 
     #[test]
     fn fill_replaces_placeholders_in_order() {
-        assert_eq!(fill("Changes from {0}", &["feature"]), "Changes from feature");
+        assert_eq!(
+            fill("Changes from {0}", &["feature"]),
+            "Changes from feature"
+        );
         assert_eq!(
             fill("Rebasing {0} from {1}", &["abc12345", "feature"]),
             "Rebasing abc12345 from feature"
@@ -552,22 +556,37 @@ mod tests {
         assert_eq!(
             bold_title(&fill("Changes from {0}", &[BOLD]), "feature"),
             vec![
-                TitlePart { text: "Changes from ".to_string(), bold: None },
-                TitlePart { text: "feature".to_string(), bold: Some(true) },
+                TitlePart {
+                    text: "Changes from ".to_string(),
+                    bold: None
+                },
+                TitlePart {
+                    text: "feature".to_string(),
+                    bold: Some(true)
+                },
             ]
         );
         // Value at the start and end leaves no empty plain parts.
         assert_eq!(
             bold_title(&fill("{0}:", &[BOLD]), "master"),
             vec![
-                TitlePart { text: "master".to_string(), bold: Some(true) },
-                TitlePart { text: ":".to_string(), bold: None },
+                TitlePart {
+                    text: "master".to_string(),
+                    bold: Some(true)
+                },
+                TitlePart {
+                    text: ":".to_string(),
+                    bold: None
+                },
             ]
         );
         // No placeholder: one plain part.
         assert_eq!(
             bold_title("Already rebased commits", "x"),
-            vec![TitlePart { text: "Already rebased commits".to_string(), bold: None }]
+            vec![TitlePart {
+                text: "Already rebased commits".to_string(),
+                bold: None
+            }]
         );
     }
 

@@ -182,7 +182,13 @@ pub async fn commit_changes(
             );
         }
     }
-    let mut args: Vec<String> = vec!["-c".into(), "core.abbrev=64".into(), "commit".into(), "-m".into(), message.into()];
+    let mut args: Vec<String> = vec![
+        "-c".into(),
+        "core.abbrev=64".into(),
+        "commit".into(),
+        "-m".into(),
+        message.into(),
+    ];
     if opts.amend {
         args.push("--amend".into());
     }
@@ -202,12 +208,7 @@ pub async fn commit_changes(
         if !paths.is_empty() {
             exec.run_with(
                 Some(repo.root()),
-                &[
-                    "add",
-                    "-A",
-                    "--pathspec-from-file=-",
-                    "--pathspec-file-nul",
-                ],
+                &["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"],
                 ExecOptions {
                     input: Some(nul_list(&paths)),
                     ..ExecOptions::default()
@@ -241,11 +242,16 @@ pub async fn commit_changes(
 }
 
 fn commit_output_id(output: &str) -> Option<String> {
-    output.lines().filter_map(|line| {
-        let header = line.strip_prefix('[')?.split_once(']')?.0;
-        let hash = header.split_whitespace().last()?;
-        ((hash.len() == 40 || hash.len() == 64) && hash.bytes().all(|byte| byte.is_ascii_hexdigit())).then(|| hash.to_ascii_lowercase())
-    }).last()
+    output
+        .lines()
+        .filter_map(|line| {
+            let header = line.strip_prefix('[')?.split_once(']')?.0;
+            let hash = header.split_whitespace().last()?;
+            ((hash.len() == 40 || hash.len() == 64)
+                && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .then(|| hash.to_ascii_lowercase())
+        })
+        .last()
 }
 
 /// Commits only the file movements (old content at the new path), so that
@@ -265,12 +271,13 @@ pub async fn commit_movements(
         return Ok(false);
     }
     let index = TempPath::file("rebased-move-index")?;
-    let env = HashMap::from([(
-        "GIT_INDEX_FILE".to_string(),
-        index.to_string(),
-    )]);
-    exec.run_with(Some(repo.root()), &["read-tree", "HEAD"], quiet_env(env.clone()))
-        .await?;
+    let env = HashMap::from([("GIT_INDEX_FILE".to_string(), index.to_string())]);
+    exec.run_with(
+        Some(repo.root()),
+        &["read-tree", "HEAD"],
+        quiet_env(env.clone()),
+    )
+    .await?;
     let mut info = String::new();
     for c in &renames {
         let old_path = c.old_path.as_deref().expect("checked above");
@@ -419,12 +426,9 @@ pub async fn amend_candidates(
             continue;
         }
         let mut parts = line.splitn(4, '\0');
-        let (Some(hash), Some(subject), Some(author), Some(date)) = (
-            parts.next(),
-            parts.next(),
-            parts.next(),
-            parts.next(),
-        ) else {
+        let (Some(hash), Some(subject), Some(author), Some(date)) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
             continue;
         };
         out_vec.push(AmendCandidate {
@@ -475,7 +479,9 @@ pub async fn rollback_changes(
     }
     #[cfg(not(unix))]
     if !remove.is_empty() {
-        return Err(CoreError::Invalid("safe deletion is not supported on this platform".into()));
+        return Err(CoreError::Invalid(
+            "safe deletion is not supported on this platform".into(),
+        ));
     }
     if !unstage.is_empty() {
         exec.run_with(
@@ -531,15 +537,22 @@ pub fn delete_paths(repo: &Repository, paths: &[String]) -> Result<(), CoreError
         let result = (|| -> Result<(), CoreError> {
             validate_rel_path(p)?;
             if p.ends_with('/') || p.ends_with("/.") {
-                return Err(CoreError::Invalid(format!("ambiguous directory path is not allowed: {p}")));
+                return Err(CoreError::Invalid(format!(
+                    "ambiguous directory path is not allowed: {p}"
+                )));
             }
             let rel = Path::new(p);
-            let names: Vec<_> = rel.components().filter_map(|component| match component {
-                Component::Normal(name) => Some(name),
-                _ => None,
-            }).collect();
+            let names: Vec<_> = rel
+                .components()
+                .filter_map(|component| match component {
+                    Component::Normal(name) => Some(name),
+                    _ => None,
+                })
+                .collect();
             if names.is_empty() {
-                return Err(CoreError::Invalid(format!("repository root cannot be deleted: {p}")));
+                return Err(CoreError::Invalid(format!(
+                    "repository root cannot be deleted: {p}"
+                )));
             }
             delete_relative(repo.root(), &names)?;
             Ok(())
@@ -548,7 +561,11 @@ pub fn delete_paths(repo: &Repository, paths: &[String]) -> Result<(), CoreError
             failures.push(format!("{p}: {error}"));
         }
     }
-    if failures.is_empty() { Ok(()) } else { Err(CoreError::Invalid(failures.join("; "))) }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(CoreError::Invalid(failures.join("; ")))
+    }
 }
 
 #[cfg(unix)]
@@ -564,11 +581,18 @@ fn delete_relative(root: &Path, names: &[&std::ffi::OsStr]) -> std::io::Result<(
             Err(err) if err == rustix::io::Errno::ISDIR || err == rustix::io::Errno::PERM => {}
             Err(err) => return Err(err.into()),
         }
-        let child = openat(&parent, name, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())?;
+        let child = openat(
+            &parent,
+            name,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
         for entry in Dir::read_from(&child)? {
             let entry = entry?;
             let bytes = entry.file_name().to_bytes();
-            if bytes == b"." || bytes == b".." { continue; }
+            if bytes == b"." || bytes == b".." {
+                continue;
+            }
             if bytes.eq_ignore_ascii_case(b".git") {
                 return Err(std::io::Error::other("refusing to delete Git metadata"));
             }
@@ -588,7 +612,9 @@ fn delete_relative(root: &Path, names: &[&std::ffi::OsStr]) -> std::io::Result<(
 
 #[cfg(not(unix))]
 fn delete_relative(_root: &Path, _names: &[&std::ffi::OsStr]) -> std::io::Result<()> {
-    Err(std::io::Error::other("safe deletion is not supported on this platform"))
+    Err(std::io::Error::other(
+        "safe deletion is not supported on this platform",
+    ))
 }
 
 /// Rejects a repository-relative path that must never reach git or the
@@ -701,10 +727,7 @@ pub fn add_to_gitignore(repo: &Repository, rel_paths: &[String]) -> Result<(), C
 
 /// Files resolved during the ongoing operation that still have
 /// resolve-undo information (port of `revertableResolvedFiles`).
-pub async fn revertable_resolved_files(
-    exec: &GitExecutor,
-    repo: &Repository,
-) -> Vec<String> {
+pub async fn revertable_resolved_files(exec: &GitExecutor, repo: &Repository) -> Vec<String> {
     let Ok(out) = exec
         .run_with(
             Some(repo.root()),
@@ -732,7 +755,10 @@ pub async fn revertable_resolved_files(
             }
         }
     }
-    paths.into_iter().filter(|p| !unresolved.contains(p)).collect()
+    paths
+        .into_iter()
+        .filter(|p| !unresolved.contains(p))
+        .collect()
 }
 
 /// Accepts one side for conflicted files (`checkout --ours/--theirs` +
@@ -1018,15 +1044,25 @@ mod tests {
         let committed = commit_changes(&exec, &repo, &sel, "my commit\n\nbody", &opts())
             .await
             .unwrap();
-        assert_eq!(committed.as_deref(), Some(out(&exec, dir.path(), &["rev-parse", "HEAD"]).await.as_str()));
+        assert_eq!(
+            committed.as_deref(),
+            Some(
+                out(&exec, dir.path(), &["rev-parse", "HEAD"])
+                    .await
+                    .as_str()
+            )
+        );
 
         assert_eq!(
             out(&exec, dir.path(), &["log", "-1", "--format=%B"]).await,
             "my commit\n\nbody"
         );
-        let mut changed: Vec<String> = out(&exec, dir.path(), &[
-            "show", "--name-status", "--format=", "HEAD",
-        ]).await
+        let mut changed: Vec<String> = out(
+            &exec,
+            dir.path(),
+            &["show", "--name-status", "--format=", "HEAD"],
+        )
+        .await
         .lines()
         .map(str::to_string)
         .collect();
@@ -1061,7 +1097,9 @@ mod tests {
         }
         commit_all(&exec, dir.path(), "base").await;
         fs::write(dir.path().join("keep.bin"), b"staged\0value\xff").unwrap();
-        exec.run(Some(dir.path()), &["add", "--", "keep.bin"]).await.unwrap();
+        exec.run(Some(dir.path()), &["add", "--", "keep.bin"])
+            .await
+            .unwrap();
         fs::write(dir.path().join("keep.bin"), b"worktree\0value\xfe").unwrap();
         for name in ["space 名.txt", "-leading.txt", "literal[1].txt"] {
             fs::write(dir.path().join(name), b"chosen\0value\xff").unwrap();
@@ -1070,21 +1108,37 @@ mod tests {
         repo.refresh().await.unwrap();
         let snap = repo.status();
         let selected: Vec<_> = ["space 名.txt", "-leading.txt", "literal[1].txt"]
-            .iter().map(|name| find(&snap.changes, name).clone()).collect();
-        commit_changes(&exec, &repo, &selected, "selected", &opts()).await.unwrap();
+            .iter()
+            .map(|name| find(&snap.changes, name).clone())
+            .collect();
+        commit_changes(&exec, &repo, &selected, "selected", &opts())
+            .await
+            .unwrap();
         for name in ["space 名.txt", "-leading.txt", "literal[1].txt"] {
-            let output = std::process::Command::new("git").current_dir(dir.path())
-                .args(["show", &format!("HEAD:{name}")]).output().unwrap();
+            let output = std::process::Command::new("git")
+                .current_dir(dir.path())
+                .args(["show", &format!("HEAD:{name}")])
+                .output()
+                .unwrap();
             assert!(output.status.success());
             assert_eq!(output.stdout, b"chosen\0value\xff");
         }
-        let index = std::process::Command::new("git").current_dir(dir.path())
-            .args(["show", ":keep.bin"]).output().unwrap();
+        let index = std::process::Command::new("git")
+            .current_dir(dir.path())
+            .args(["show", ":keep.bin"])
+            .output()
+            .unwrap();
         assert!(index.status.success());
         assert_eq!(index.stdout, b"staged\0value\xff");
-        assert_eq!(fs::read(dir.path().join("keep.bin")).unwrap(), b"worktree\0value\xfe");
-        let head = std::process::Command::new("git").current_dir(dir.path())
-            .args(["show", "HEAD:keep.bin"]).output().unwrap();
+        assert_eq!(
+            fs::read(dir.path().join("keep.bin")).unwrap(),
+            b"worktree\0value\xfe"
+        );
+        let head = std::process::Command::new("git")
+            .current_dir(dir.path())
+            .args(["show", "HEAD:keep.bin"])
+            .output()
+            .unwrap();
         assert_eq!(head.stdout, b"base\0bytes\n");
     }
 
@@ -1108,7 +1162,9 @@ mod tests {
         let repo = open_repo(&exec, dir.path());
         repo.refresh().await.unwrap();
         let selected = repo.status().changes.clone();
-        assert!(commit_changes(&exec, &repo, &selected, "fails", &opts()).await.is_err());
+        assert!(commit_changes(&exec, &repo, &selected, "fails", &opts())
+            .await
+            .is_err());
         assert_eq!(out(&exec, dir.path(), &["rev-parse", "HEAD"]).await, head);
         assert_eq!(out(&exec, dir.path(), &["show", ":a"]).await, "index");
         assert_eq!(fs::read(dir.path().join("a")).unwrap(), b"worktree\n");
@@ -1125,16 +1181,35 @@ mod tests {
         fs::write(dir.path().join("keep"), b"staged\n").unwrap();
         fs::write(dir.path().join("remove"), b"remove\n").unwrap();
         fs::write(dir.path().join("retain"), b"retain\n").unwrap();
-        exec.run(Some(dir.path()), &["add", "keep", "remove", "retain"]).await.unwrap();
+        exec.run(Some(dir.path()), &["add", "keep", "remove", "retain"])
+            .await
+            .unwrap();
         let repo = open_repo(&exec, dir.path());
         repo.refresh().await.unwrap();
         let snap = repo.status();
-        rollback_changes(&exec, &repo, &[find(&snap.changes, "remove").clone()], true).await.unwrap();
-        rollback_changes(&exec, &repo, &[find(&snap.changes, "retain").clone()], false).await.unwrap();
+        rollback_changes(&exec, &repo, &[find(&snap.changes, "remove").clone()], true)
+            .await
+            .unwrap();
+        rollback_changes(
+            &exec,
+            &repo,
+            &[find(&snap.changes, "retain").clone()],
+            false,
+        )
+        .await
+        .unwrap();
         assert!(!dir.path().join("remove").exists());
         assert_eq!(fs::read(dir.path().join("retain")).unwrap(), b"retain\n");
         assert_eq!(out(&exec, dir.path(), &["show", ":keep"]).await, "staged");
-        assert_eq!(out(&exec, dir.path(), &["status", "--porcelain", "--", "retain"]).await, "?? retain");
+        assert_eq!(
+            out(
+                &exec,
+                dir.path(),
+                &["status", "--porcelain", "--", "retain"]
+            )
+            .await,
+            "?? retain"
+        );
     }
 
     #[tokio::test]
@@ -1183,10 +1258,7 @@ mod tests {
         rollback_changes(&exec, &repo, &repo.status().changes, true)
             .await
             .unwrap();
-        assert_eq!(
-            fs::read_to_string(dir.path().join("a.txt")).unwrap(),
-            "a\n"
-        );
+        assert_eq!(fs::read_to_string(dir.path().join("a.txt")).unwrap(), "a\n");
         assert!(dir.path().join("b.txt").exists());
         assert!(!dir.path().join("added.txt").exists());
         assert_eq!(out(&exec, dir.path(), &["status", "--porcelain"]).await, "");
@@ -1208,10 +1280,7 @@ mod tests {
         rollback_changes(&exec, &repo, &repo.status().changes, true)
             .await
             .unwrap();
-        assert_eq!(
-            fs::read_to_string(dir.path().join("a.txt")).unwrap(),
-            "a\n"
-        );
+        assert_eq!(fs::read_to_string(dir.path().join("a.txt")).unwrap(), "a\n");
         assert!(!dir.path().join("moved.txt").exists());
         assert_eq!(out(&exec, dir.path(), &["status", "--porcelain"]).await, "");
     }
@@ -1225,7 +1294,9 @@ mod tests {
         fs::write(dir.path().join("other.bin"), b"base\0").unwrap();
         commit_all(&exec, dir.path(), "init").await;
         fs::write(dir.path().join("other.bin"), b"staged\0\xff").unwrap();
-        exec.run(Some(dir.path()), &["add", "other.bin"]).await.unwrap();
+        exec.run(Some(dir.path()), &["add", "other.bin"])
+            .await
+            .unwrap();
         fs::write(dir.path().join("other.bin"), b"unstaged\0\xfe").unwrap();
         exec.run(Some(dir.path()), &["mv", "a.txt", "moved.txt"])
             .await
@@ -1247,16 +1318,26 @@ mod tests {
             out(&exec, dir.path(), &["log", "--format=%s", "-2"]).await,
             "edit moved\nMove 1 file"
         );
-        let name_status = out(&exec, dir.path(), &[
-            "show", "--name-status", "--format=", "HEAD~1",
-        ]).await;
+        let name_status = out(
+            &exec,
+            dir.path(),
+            &["show", "--name-status", "--format=", "HEAD~1"],
+        )
+        .await;
         assert_eq!(
             name_status.replace(|c: char| c.is_ascii_digit(), ""),
             "R\ta.txt\tmoved.txt"
         );
         // Both commit trees must preserve exact bytes across the split.
-        for (rev, expected) in [("HEAD~1:moved.txt", &b"a\n"[..]), ("HEAD:moved.txt", &b"a\nmore\n"[..])] {
-            let blob = std::process::Command::new("git").current_dir(dir.path()).args(["show", rev]).output().unwrap();
+        for (rev, expected) in [
+            ("HEAD~1:moved.txt", &b"a\n"[..]),
+            ("HEAD:moved.txt", &b"a\nmore\n"[..]),
+        ] {
+            let blob = std::process::Command::new("git")
+                .current_dir(dir.path())
+                .args(["show", rev])
+                .output()
+                .unwrap();
             assert!(blob.status.success());
             assert_eq!(blob.stdout, expected);
         }
@@ -1268,12 +1349,23 @@ mod tests {
         );
         // Neither move nor edit commit absorbs the unrelated index entry.
         for rev in ["HEAD~1:other.bin", "HEAD:other.bin"] {
-            let blob = std::process::Command::new("git").current_dir(dir.path()).args(["show", rev]).output().unwrap();
+            let blob = std::process::Command::new("git")
+                .current_dir(dir.path())
+                .args(["show", rev])
+                .output()
+                .unwrap();
             assert_eq!(blob.stdout, b"base\0");
         }
-        let blob = std::process::Command::new("git").current_dir(dir.path()).args(["show", ":other.bin"]).output().unwrap();
+        let blob = std::process::Command::new("git")
+            .current_dir(dir.path())
+            .args(["show", ":other.bin"])
+            .output()
+            .unwrap();
         assert_eq!(blob.stdout, b"staged\0\xff");
-        assert_eq!(fs::read(dir.path().join("other.bin")).unwrap(), b"unstaged\0\xfe");
+        assert_eq!(
+            fs::read(dir.path().join("other.bin")).unwrap(),
+            b"unstaged\0\xfe"
+        );
     }
 
     #[tokio::test]
@@ -1462,7 +1554,9 @@ mod tests {
         );
         let first = out(&exec, dir.path(), &["rev-parse", "HEAD~1"]).await;
         assert_eq!(
-            last_commit_message(&exec, &repo, Some(&first)).await.unwrap(),
+            last_commit_message(&exec, &repo, Some(&first))
+                .await
+                .unwrap(),
             "first\n\nbody"
         );
         assert_eq!(
@@ -1615,7 +1709,10 @@ mod tests {
         let root = dir.path();
         assert!(!is_hook_failure(root, "Author identity unknown"));
         assert!(!is_hook_failure(root, "fatal: gpg failed to sign the data"));
-        assert!(!is_hook_failure(root, "nothing to commit, working tree clean"));
+        assert!(!is_hook_failure(
+            root,
+            "nothing to commit, working tree clean"
+        ));
         assert!(!is_hook_failure(root, "unable to create '.git/index.lock'"));
         // No hooks on disk and no hook name: not a hook failure.
         assert!(!is_hook_failure(root, "git commit failed with exit code 1"));
@@ -1639,14 +1736,13 @@ mod tests {
         fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(is_hook_failure(root, "git commit failed with exit code 1"));
         // Git's own errors stay non-hook even with the hook in place.
-        assert!(!is_hook_failure(root, "nothing to commit, working tree clean"));
+        assert!(!is_hook_failure(
+            root,
+            "nothing to commit, working tree clean"
+        ));
 
         // `core.hooksPath` points elsewhere: the repository hooks no longer run.
-        std::fs::write(
-            root.join(".git/config"),
-            "[core]\n\thooksPath = my-hooks\n",
-        )
-        .unwrap();
+        std::fs::write(root.join(".git/config"), "[core]\n\thooksPath = my-hooks\n").unwrap();
         assert!(!is_hook_failure(root, "git commit failed with exit code 1"));
         fs::create_dir_all(root.join("my-hooks")).unwrap();
         let custom = root.join("my-hooks/commit-msg");
@@ -1703,7 +1799,8 @@ mod tests {
                 ".GIT/config".to_string(),
                 "/etc/hosts-does-not-matter".to_string(),
             ],
-        ).is_err());
+        )
+        .is_err());
 
         assert!(parent.path().join("outside.txt").exists());
         assert!(dir.join("a.txt").exists());
@@ -1723,10 +1820,22 @@ mod tests {
         std::os::unix::fs::symlink(&outside, dir.join("outside-link")).unwrap();
         std::os::unix::fs::symlink(dir.join(".git"), dir.join("metadata-link")).unwrap();
         let repo = open_repo(&exec, &dir);
-        for path in ["outside-link/sentinel", "metadata-link/config", "outside-link/.", "outside-link/./", "metadata-link/.", "metadata-link/./", ".", "./"] {
+        for path in [
+            "outside-link/sentinel",
+            "metadata-link/config",
+            "outside-link/.",
+            "outside-link/./",
+            "metadata-link/.",
+            "metadata-link/./",
+            ".",
+            "./",
+        ] {
             assert!(delete_paths(&repo, &[path.to_owned()]).is_err(), "{path}");
         }
-        assert_eq!(fs::read_to_string(outside.join("sentinel")).unwrap(), "keep");
+        assert_eq!(
+            fs::read_to_string(outside.join("sentinel")).unwrap(),
+            "keep"
+        );
         assert!(dir.join(".git/config").exists());
         fs::write(dir.join("ordinary"), "x").unwrap();
         delete_paths(&repo, &["ordinary".into(), "outside-link".into()]).unwrap();
@@ -1741,7 +1850,12 @@ mod tests {
         init_repo(&exec, dir.path()).await;
         fs::write(dir.path().join("ordinary"), "x").unwrap();
         let repo = open_repo(&exec, dir.path());
-        let err = delete_paths(&repo, &["missing-a".into(), "ordinary".into(), "missing-b".into()]).unwrap_err().to_string();
+        let err = delete_paths(
+            &repo,
+            &["missing-a".into(), "ordinary".into(), "missing-b".into()],
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("missing-a"));
         assert!(err.contains("missing-b"));
         assert!(!dir.path().join("ordinary").exists());
@@ -1771,16 +1885,15 @@ mod tests {
             let err = remove_from_vcs(&exec, &repo, &[bad.to_string()])
                 .await
                 .expect_err(bad);
-            assert!(
-                matches!(err, CoreError::Invalid(_)),
-                "{bad:?} → {err:?}"
-            );
+            assert!(matches!(err, CoreError::Invalid(_)), "{bad:?} → {err:?}");
         }
 
         remove_from_vcs(&exec, &repo, &["a.txt".to_string()])
             .await
             .unwrap();
-        assert!(!out(&exec, dir.path(), &["ls-files", "a.txt"]).await.contains("a.txt"));
+        assert!(!out(&exec, dir.path(), &["ls-files", "a.txt"])
+            .await
+            .contains("a.txt"));
         assert!(dir.path().join("a.txt").exists());
     }
 }

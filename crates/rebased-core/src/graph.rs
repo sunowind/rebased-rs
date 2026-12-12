@@ -109,7 +109,10 @@ impl GraphLayout {
 
         let is_new_lane = !lanes.iter().any(|h| h.as_deref() == Some(hash));
         let node_lane = if !is_new_lane {
-            lanes.iter().position(|h| h.as_deref() == Some(hash)).unwrap()
+            lanes
+                .iter()
+                .position(|h| h.as_deref() == Some(hash))
+                .unwrap()
         } else {
             // New lane: reuse a free one or append at the end.
             let l = lanes
@@ -234,7 +237,9 @@ impl GraphLayout {
         let mut edges: Vec<GraphEdge> = Vec::new();
         // Top half: lanes from the row above.
         for j in 0..before {
-            let Some(h) = lanes[j].as_deref() else { continue };
+            let Some(h) = lanes[j].as_deref() else {
+                continue;
+            };
             if h == hash {
                 if !is_new_lane || j != node_lane {
                     edges.push(GraphEdge {
@@ -370,14 +375,14 @@ pub fn visualize_row(
         .map(|(j, &id)| {
             j as u32 == raw.lane
                 || id < 0
-                || (visible_in_row(Some(id), row_index - 1)
-                    && visible_in_row(Some(id), row_index))
+                || (visible_in_row(Some(id), row_index - 1) && visible_in_row(Some(id), row_index))
         })
         .collect();
     let bottom_vis: Vec<bool> = bottom
         .iter()
         .map(|&id| {
-            id < 0 || (visible_in_row(Some(id), row_index) && visible_in_row(Some(id), row_index + 1))
+            id < 0
+                || (visible_in_row(Some(id), row_index) && visible_in_row(Some(id), row_index + 1))
         })
         .collect();
     let (top_pos, top_count) = rank(&top_vis);
@@ -389,7 +394,10 @@ pub fn visualize_row(
         if !visible_in_row(e.seg, row_index) {
             continue;
         }
-        let seg = e.seg.filter(|s| *s >= 0).and_then(|s| segments.get(s as usize));
+        let seg = e
+            .seg
+            .filter(|s| *s >= 0)
+            .and_then(|s| segments.get(s as usize));
         let mut arrow: Option<EdgeArrow> = None;
         if let Some(seg) = seg {
             let size = end_of(seg) - seg.start;
@@ -663,14 +671,13 @@ mod tests {
         let known: HashSet<String> = ["a".to_string()].into_iter().collect();
         let mut g = GraphLayout::new(Some(known));
         let r = g.add("x", &["a", "b"]);
-        let dashed: Vec<&GraphEdge> = r
-            .edges
-            .iter()
-            .filter(|e| e.dashed == Some(true))
-            .collect();
+        let dashed: Vec<&GraphEdge> = r.edges.iter().filter(|e| e.dashed == Some(true)).collect();
         assert_eq!(dashed.len(), 1);
         assert_eq!(dashed[0].to_lane, 1, "second parent got a new lane");
-        assert_eq!(dashed[0].seg.map(|s| g.segments()[s as usize].to.as_str()), Some("b"));
+        assert_eq!(
+            dashed[0].seg.map(|s| g.segments()[s as usize].to.as_str()),
+            Some("b")
+        );
     }
 
     #[test]
@@ -754,13 +761,24 @@ mod tests {
             let mut rows = vec![g.add("X", &["P"])];
             for i in 1..span {
                 let name = format!("M{i}");
-                let parent = if i == span - 1 { "P".to_string() } else { format!("M{}", i + 1) };
+                let parent = if i == span - 1 {
+                    "P".to_string()
+                } else {
+                    format!("M{}", i + 1)
+                };
                 rows.push(g.add(&name, &[&parent]));
             }
             rows.push(g.add("P", &[]));
             let mid = span / 2;
-            for (show, expected) in [(false, if span >= 30 { 1 } else { 2 }), (true, if span >= 1000 { 1 } else { 2 })] {
-                assert_eq!(visualize_row(&rows[mid], mid as i64, g.segments(), show).width, expected, "span {span}, show {show}");
+            for (show, expected) in [
+                (false, if span >= 30 { 1 } else { 2 }),
+                (true, if span >= 1000 { 1 } else { 2 }),
+            ] {
+                assert_eq!(
+                    visualize_row(&rows[mid], mid as i64, g.segments(), show).width,
+                    expected,
+                    "span {span}, show {show}"
+                );
             }
             if span == 40 {
                 for i in 3..37 {
@@ -768,16 +786,27 @@ mod tests {
                     assert_eq!((row.edges.len(), row.width), (2, 1), "row {i}");
                 }
                 for i in 2..38 {
-                    assert_eq!(visualize_row(&rows[i], i as i64, g.segments(), true).width, 2, "row {i}");
+                    assert_eq!(
+                        visualize_row(&rows[i], i as i64, g.segments(), true).width,
+                        2,
+                        "row {i}"
+                    );
                 }
-                assert!(visualize_row(&rows[1], 1, g.segments(), true).edges.iter().any(|e| e.arrow == Some(EdgeArrow::Down)));
+                assert!(visualize_row(&rows[1], 1, g.segments(), true)
+                    .edges
+                    .iter()
+                    .any(|e| e.arrow == Some(EdgeArrow::Down)));
             }
         }
         let mut g = GraphLayout::new(None);
         let raw = [g.add("a", &["c"]), g.add("b", &["c"]), g.add("c", &[])];
         for (i, row) in raw.iter().enumerate() {
-            assert_eq!(visualize_row(row, i as i64, g.segments(), false).edges.len(), row.edges.len());
+            assert_eq!(
+                visualize_row(row, i as i64, g.segments(), false)
+                    .edges
+                    .len(),
+                row.edges.len()
+            );
         }
     }
-
 }

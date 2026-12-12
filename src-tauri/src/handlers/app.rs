@@ -1391,7 +1391,10 @@ pub async fn app_refresh_repo(
     state: tauri::State<'_, crate::AppState>,
     root: String,
 ) -> Result<(), crate::rpc::RpcError> {
-    let repo = state.repos.get(&root).ok_or_else(|| not_found("repository is not open"))?;
+    let repo = state
+        .repos
+        .get(&root)
+        .ok_or_else(|| not_found("repository is not open"))?;
     repo.refresh_checked().await?;
     Ok(())
 }

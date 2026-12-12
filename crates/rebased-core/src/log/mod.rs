@@ -21,7 +21,10 @@ pub mod model;
 pub mod service;
 pub mod stream;
 
-pub use details::{commit_web_url, containing_branches, load_changes, load_changes_to_parents, load_details, parse_name_status, remote_web_url, EMPTY_TREE};
+pub use details::{
+    commit_web_url, containing_branches, load_changes, load_changes_to_parents, load_details,
+    parse_name_status, remote_web_url, EMPTY_TREE,
+};
 pub use file_diff::{file_diff, parse_unified_diff, read_revision_text, WORKTREE};
 pub use in_memory::{
     add_commits_to_remote_branch, drop_selected_changes, extract_selected_changes, undo_edit,

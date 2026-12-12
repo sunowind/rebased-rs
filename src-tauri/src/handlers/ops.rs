@@ -22,9 +22,7 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
 use crate::dialog_host::{self, DialogMethods, DialogStep};
-use crate::errors::{
-    bool_field, invalid, str_field, str_list_field, to_json, unknown_method,
-};
+use crate::errors::{bool_field, invalid, str_field, str_list_field, to_json, unknown_method};
 use crate::events;
 use crate::handlers::app::{typed_params, typed_result};
 use crate::handlers::dialog;
@@ -185,10 +183,7 @@ async fn worktrees_op(state: &AppState, params: Value) -> Result<Value, RpcError
                 &state.executor,
                 root_path,
                 &path,
-                params
-                    .get("lock")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true),
+                params.get("lock").and_then(Value::as_bool).unwrap_or(true),
                 str_field(&params, "reason").as_deref(),
             )
             .await?;
@@ -201,7 +196,10 @@ async fn worktrees_op(state: &AppState, params: Value) -> Result<Value, RpcError
 async fn clone_repo(state: &AppState, params: Value) -> Result<Value, RpcError> {
     let url = str_field(&params, "url").ok_or_else(|| invalid("ops.clone requires a url"))?;
     let dir = str_field(&params, "dir").ok_or_else(|| invalid("ops.clone requires a dir"))?;
-    let depth = params.get("depth").and_then(Value::as_u64).map(|d| d as u32);
+    let depth = params
+        .get("depth")
+        .and_then(Value::as_u64)
+        .map(|d| d as u32);
     remote::clone_repo(
         &state.executor,
         &url,
@@ -424,9 +422,7 @@ fn outcome_error_message(outcome: &OperationOutcome) -> String {
             }
         }
         OperationOutcome::Conflicts { .. } => "The operation stopped with conflicts".to_string(),
-        OperationOutcome::LocalChanges { .. } => {
-            "Local changes would be overwritten".to_string()
-        }
+        OperationOutcome::LocalChanges { .. } => "Local changes would be overwritten".to_string(),
         other => crate::handlers::ops::outcome_json(other)["output"]
             .as_str()
             .unwrap_or_default()
@@ -484,15 +480,23 @@ async fn push_dialog_repo_entry(
             json!(remote_branch_names(state, root, name).await?),
         );
     }
-    let branch = branch_override.map(str::to_owned).or_else(|| info.branch.clone());
-    let (upstream_remote, upstream_branch) = if let (Some(branch), Some(repo)) = (branch.as_deref(), state.repos.get(root)) {
-        let remote = repo.get_config(&format!("branch.{branch}.remote")).await?;
-        let merge = repo.get_config(&format!("branch.{branch}.merge")).await?;
-        (remote, merge.and_then(|name| name.strip_prefix("refs/heads/").map(str::to_owned)))
-    } else {
-        (None, None)
-    };
-    let missing_upstream_remote = upstream_remote.as_ref().is_some_and(|name| !names.contains(name));
+    let branch = branch_override
+        .map(str::to_owned)
+        .or_else(|| info.branch.clone());
+    let (upstream_remote, upstream_branch) =
+        if let (Some(branch), Some(repo)) = (branch.as_deref(), state.repos.get(root)) {
+            let remote = repo.get_config(&format!("branch.{branch}.remote")).await?;
+            let merge = repo.get_config(&format!("branch.{branch}.merge")).await?;
+            (
+                remote,
+                merge.and_then(|name| name.strip_prefix("refs/heads/").map(str::to_owned)),
+            )
+        } else {
+            (None, None)
+        };
+    let missing_upstream_remote = upstream_remote
+        .as_ref()
+        .is_some_and(|name| !names.contains(name));
     let upstream_remote = upstream_remote.filter(|name| names.contains(name));
     let upstream_branch = upstream_remote.as_ref().and(upstream_branch);
     let has_upstream = if branch_override.is_some() {
@@ -501,7 +505,11 @@ async fn push_dialog_repo_entry(
         info.upstream.is_some()
     };
     let remote_name = upstream_remote
-        .or_else(|| (!missing_upstream_remote).then(|| remote::default_remote(&remotes)).flatten())
+        .or_else(|| {
+            (!missing_upstream_remote)
+                .then(|| remote::default_remote(&remotes))
+                .flatten()
+        })
         .unwrap_or_default();
     let target = upstream_branch
         .or_else(|| branch.clone())
@@ -607,8 +615,13 @@ pub(crate) async fn push_with_recovery(
     root: &str,
     spec: &PushSpec,
 ) -> Result<remote::PushOutcome, RpcError> {
-    let first =
-        remote::push(&state.executor, Path::new(root), spec, &RunOptions::default()).await?;
+    let first = remote::push(
+        &state.executor,
+        Path::new(root),
+        spec,
+        &RunOptions::default(),
+    )
+    .await?;
     if first.is_ok() {
         after_dialog_operation(app, state, root).await;
         return Ok(first);
@@ -661,8 +674,13 @@ pub(crate) async fn push_with_recovery(
     if !pulled.outcome.is_success() {
         return Err(invalid(outcome_error_message(&pulled.outcome)));
     }
-    let retry =
-        remote::push(&state.executor, Path::new(root), spec, &RunOptions::default()).await?;
+    let retry = remote::push(
+        &state.executor,
+        Path::new(root),
+        spec,
+        &RunOptions::default(),
+    )
+    .await?;
     after_dialog_operation(app, state, root).await;
     if !retry.is_ok() {
         return Err(invalid(push_error_message(&retry)));
@@ -727,12 +745,32 @@ async fn push_submit(
             no_verify: !run_hooks,
             set_upstream: expected.is_none() && set_upstream,
         };
-        let outcome = push_with_recovery(app, state, &root, &spec).await.map_err(|error| {
-            if expected.is_some() { invalid(format!("Committed, not pushed: {}. Retry Push or cancel to review later.", error.message)) } else { error }
-        })?;
+        let outcome = push_with_recovery(app, state, &root, &spec)
+            .await
+            .map_err(|error| {
+                if expected.is_some() {
+                    invalid(format!(
+                        "Committed, not pushed: {}. Retry Push or cancel to review later.",
+                        error.message
+                    ))
+                } else {
+                    error
+                }
+            })?;
         if let Some(expected) = expected.filter(|_| set_upstream && outcome.is_ok()) {
             let upstream = format!("{}/{}", spec.remote, spec.target);
-            state.executor.run(Some(Path::new(&root)), &["branch", "--set-upstream-to", &upstream, &expected.branch]).await.map_err(|error| invalid(format!("Pushed successfully, but setting upstream failed: {error}")))?;
+            state
+                .executor
+                .run(
+                    Some(Path::new(&root)),
+                    &["branch", "--set-upstream-to", &upstream, &expected.branch],
+                )
+                .await
+                .map_err(|error| {
+                    invalid(format!(
+                        "Pushed successfully, but setting upstream failed: {error}"
+                    ))
+                })?;
         }
         if outcome.is_ok() {
             let repo_label = state
@@ -808,8 +846,12 @@ async fn verify_commit_push_target(
     let (_, repo) = require_repo(state, Some(target.root.clone()))?;
     repo.refresh_checked().await?;
     let info = repo.info();
-    if info.branch.as_deref() != Some(&target.branch) || info.head_hash.as_deref() != Some(&target.head) {
-        return Err(invalid("The committed branch or HEAD changed. Open Push again to review the current target."));
+    if info.branch.as_deref() != Some(&target.branch)
+        || info.head_hash.as_deref() != Some(&target.head)
+    {
+        return Err(invalid(
+            "The committed branch or HEAD changed. Open Push again to review the current target.",
+        ));
     }
     Ok(())
 }
@@ -836,22 +878,20 @@ async fn open_push_dialog_inner(
             let state = app.state::<AppState>();
             match method.as_str() {
                 "commits" => {
-                    let repo_root = require_open_repo(
-                        &state,
-                        &str_field(&payload, "root").unwrap_or(root),
-                    )?;
+                    let repo_root =
+                        require_open_repo(&state, &str_field(&payload, "root").unwrap_or(root))?;
                     let remote_name = str_field(&payload, "remote").unwrap_or_default();
                     let target = str_field(&payload, "target").unwrap_or_default();
                     let source = str_field(&payload, "source").unwrap_or_default();
                     let (commits, is_new) =
                         push_commits(&state, &repo_root, &remote_name, &target, &source).await?;
-                    Ok(DialogStep::Reply(json!({ "commits": commits, "isNew": is_new })))
+                    Ok(DialogStep::Reply(
+                        json!({ "commits": commits, "isNew": is_new }),
+                    ))
                 }
                 "commitChanges" => {
-                    let repo_root = require_open_repo(
-                        &state,
-                        &str_field(&payload, "root").unwrap_or(root),
-                    )?;
+                    let repo_root =
+                        require_open_repo(&state, &str_field(&payload, "root").unwrap_or(root))?;
                     let hashes = str_list_field(&payload, "hashes");
                     let mut changes: Vec<Value> = Vec::new();
                     if let Some(newest) = hashes.first() {
@@ -865,10 +905,7 @@ async fn open_push_dialog_inner(
                         for change in &loaded {
                             if let Ok(mut value) = serde_json::to_value(change) {
                                 if let Value::Object(map) = &mut value {
-                                    map.insert(
-                                        "hash".to_string(),
-                                        Value::String(newest.clone()),
-                                    );
+                                    map.insert("hash".to_string(), Value::String(newest.clone()));
                                 }
                                 changes.push(value);
                             }
@@ -879,10 +916,8 @@ async fn open_push_dialog_inner(
                 "showDiff" => {
                     let change = payload.get("change").cloned().unwrap_or(Value::Null);
                     let hash = str_field(&payload, "hash").unwrap_or_default();
-                    let repo_root = require_open_repo(
-                        &state,
-                        &str_field(&change, "root").unwrap_or(root),
-                    )?;
+                    let repo_root =
+                        require_open_repo(&state, &str_field(&change, "root").unwrap_or(root))?;
                     let path = str_field(&change, "path")
                         .ok_or_else(|| invalid("showDiff requires a path"))?;
                     crate::handlers::validate_repo_relative_path(&repo_root, &path)?;
@@ -904,8 +939,14 @@ async fn open_push_dialog_inner(
                 }
                 "submit" => {
                     if let Some(target) = &expected {
-                        let entries = payload.get("repos").and_then(Value::as_array).ok_or_else(|| invalid("Push requires the committed repository"))?;
-                        if entries.len() != 1 || str_field(&entries[0], "root").as_deref() != Some(&target.root) || str_field(&entries[0], "source").as_deref() != Some(&target.branch) {
+                        let entries = payload
+                            .get("repos")
+                            .and_then(Value::as_array)
+                            .ok_or_else(|| invalid("Push requires the committed repository"))?;
+                        if entries.len() != 1
+                            || str_field(&entries[0], "root").as_deref() != Some(&target.root)
+                            || str_field(&entries[0], "source").as_deref() != Some(&target.branch)
+                        {
                             return Err(invalid("Push target does not match the committed branch"));
                         }
                         verify_commit_push_target(&state, target).await?;
@@ -930,7 +971,13 @@ async fn reset_confirm_details(
     let out = exec
         .run(
             Some(Path::new(root)),
-            &["log", "--format=%h %s", "-n", "20", &format!("{upstream}..HEAD")],
+            &[
+                "log",
+                "--format=%h %s",
+                "-n",
+                "20",
+                &format!("{upstream}..HEAD"),
+            ],
         )
         .await
         .ok()?;
@@ -959,7 +1006,10 @@ async fn reset_confirm_details(
     if commits.is_empty() {
         details.push("Local-only commits leaving branch: (none)".to_string());
     } else {
-        details.push(format!("Local-only commits leaving branch ({}):", commits.len()));
+        details.push(format!(
+            "Local-only commits leaving branch ({}):",
+            commits.len()
+        ));
         details.extend(commits.into_iter().map(|line| format!("  {line}")));
     }
     Some((message, details.join("\n")))
@@ -972,7 +1022,9 @@ async fn confirm_reset_to_remote_branch(
 ) -> Result<bool, RpcError> {
     let (root, repo) = require_repo(state, Some(root.to_string()))?;
     repo.refresh_checked().await?;
-    let Some((message, details)) = reset_confirm_details(&state.executor, &root, &repo.info()).await else {
+    let Some((message, details)) =
+        reset_confirm_details(&state.executor, &root, &repo.info()).await
+    else {
         return Ok(true);
     };
     let props = dialog::confirm_props(
@@ -1280,11 +1332,16 @@ pub async fn ask_smart_operation(
     });
     let value =
         dialog_host::show_dialog(app, &state.dialogs, "ops.smartOperation", props, None).await?;
-    Ok(match value.and_then(|value| str_field(&value, "button")).as_deref() {
-        Some("smart") => Some(SmartPolicy::Smart),
-        Some("force") => Some(SmartPolicy::Force),
-        _ => None,
-    })
+    Ok(
+        match value
+            .and_then(|value| str_field(&value, "button"))
+            .as_deref()
+        {
+            Some("smart") => Some(SmartPolicy::Smart),
+            Some("force") => Some(SmartPolicy::Force),
+            _ => None,
+        },
+    )
 }
 
 async fn apply_merge_smart_policy(
@@ -1527,7 +1584,10 @@ pub async fn open_merge_dialog(
     let current = info.branch.clone();
     let items = branch_items(
         &repo,
-        &[rebased_types::RefType::Local, rebased_types::RefType::Remote],
+        &[
+            rebased_types::RefType::Local,
+            rebased_types::RefType::Remote,
+        ],
         current.as_deref(),
     );
     let mut branches = serde_json::Map::new();
@@ -1545,10 +1605,8 @@ pub async fn open_merge_dialog(
         let root = root_owned.clone();
         async move {
             let state = app.state::<AppState>();
-            let repo_root = require_open_repo(
-                &state,
-                &str_field(&payload, "root").unwrap_or(root),
-            )?;
+            let repo_root =
+                require_open_repo(&state, &str_field(&payload, "root").unwrap_or(root))?;
             let branch = str_field(&payload, "branch")
                 .map(|branch| branch.trim().to_string())
                 .filter(|branch| !branch.is_empty())
@@ -1558,7 +1616,8 @@ pub async fn open_merge_dialog(
             let message = str_field(&payload, "message")
                 .map(|message| message.trim().to_string())
                 .filter(|message| !message.is_empty());
-            let options = |policy: SmartPolicy| merge_options_from_flags(&flags, message.clone(), policy);
+            let options =
+                |policy: SmartPolicy| merge_options_from_flags(&flags, message.clone(), policy);
             let mut saver = StashSaver::new(true);
             let mut outcome = history::merge_branch(
                 &state.executor,
@@ -1569,7 +1628,8 @@ pub async fn open_merge_dialog(
             )
             .await?;
             if matches!(outcome, OperationOutcome::LocalChanges { .. }) {
-                let policy = ask_smart_operation(&app, &state, &repo_root, "merge", &outcome).await?;
+                let policy =
+                    ask_smart_operation(&app, &state, &repo_root, "merge", &outcome).await?;
                 match apply_merge_smart_policy(
                     &state.executor,
                     Path::new(&repo_root),
@@ -1644,10 +1704,8 @@ pub async fn open_pull_dialog(
         let root = root_owned.clone();
         async move {
             let state = app.state::<AppState>();
-            let repo_root = require_open_repo(
-                &state,
-                &str_field(&payload, "root").unwrap_or(root),
-            )?;
+            let repo_root =
+                require_open_repo(&state, &str_field(&payload, "root").unwrap_or(root))?;
             let remote_name = str_field(&payload, "remote")
                 .filter(|name| !name.trim().is_empty())
                 .ok_or_else(|| invalid("Select a remote to pull from"))?;
@@ -1755,10 +1813,8 @@ pub async fn open_rebase_dialog(
         let root = root_owned.clone();
         async move {
             let state = app.state::<AppState>();
-            let repo_root = require_open_repo(
-                &state,
-                &str_field(&payload, "root").unwrap_or(root),
-            )?;
+            let repo_root =
+                require_open_repo(&state, &str_field(&payload, "root").unwrap_or(root))?;
             let flags = str_list_field(&payload, "options");
             if flags.iter().any(|flag| flag == "keep-empty") {
                 return Err(invalid("ops.rebase: --keep-empty is not supported yet"));
@@ -1783,7 +1839,11 @@ pub async fn open_rebase_dialog(
             let upstream = match upstream {
                 Some(upstream) => upstream,
                 None if root_flag => "HEAD".to_string(),
-                None => return Err(invalid("ops.rebase: select a branch or hash to rebase onto")),
+                None => {
+                    return Err(invalid(
+                        "ops.rebase: select a branch or hash to rebase onto",
+                    ))
+                }
             };
             let switch = flags.iter().any(|flag| flag == "switch");
             let switch_branch = if switch {
@@ -1829,7 +1889,8 @@ pub async fn open_rebase_dialog(
             )
             .await?;
             if matches!(outcome, OperationOutcome::LocalChanges { .. }) {
-                let policy = ask_smart_operation(&app, &state, &repo_root, "rebase", &outcome).await?;
+                let policy =
+                    ask_smart_operation(&app, &state, &repo_root, "rebase", &outcome).await?;
                 match apply_rebase_smart_policy(
                     &state.executor,
                     Path::new(&repo_root),
@@ -2051,11 +2112,20 @@ mod tests {
 
     #[test]
     fn update_outcome_contract_exposes_conflicts_and_skips() {
-        let skipped = update_outcome_json(&update::UpdateOutcome::Skipped { reason: "no upstream".into() });
-        assert_eq!(skipped, json!({"status": "skipped", "reason": "no upstream"}));
-        let conflicts = update_outcome_json(&update::UpdateOutcome::Operation(OperationOutcome::Conflicts {
-            output: "conflict".into(), files: vec!["a.txt".into()], saved_changes_kept: true,
-        }));
+        let skipped = update_outcome_json(&update::UpdateOutcome::Skipped {
+            reason: "no upstream".into(),
+        });
+        assert_eq!(
+            skipped,
+            json!({"status": "skipped", "reason": "no upstream"})
+        );
+        let conflicts = update_outcome_json(&update::UpdateOutcome::Operation(
+            OperationOutcome::Conflicts {
+                output: "conflict".into(),
+                files: vec!["a.txt".into()],
+                saved_changes_kept: true,
+            },
+        ));
         assert_eq!(conflicts["status"], "conflicts");
         assert_eq!(conflicts["files"], json!(["a.txt"]));
         assert_eq!(conflicts["savedChangesKept"], true);
@@ -2142,7 +2212,10 @@ mod tests {
         assert_eq!(error.message, "Remote URL cannot be empty");
         for bad in ["a~b", "a^b", "a?b", "a*b", "a[b", "a\\b", "-x", "a\tb"] {
             let error = validate_remote(bad, "https://example.com/r.git").unwrap_err();
-            assert_eq!(error.message, "Remote name contains illegal characters", "{bad:?}");
+            assert_eq!(
+                error.message, "Remote name contains illegal characters",
+                "{bad:?}"
+            );
         }
         // URLs: local paths and scp-like syntaxes are fine, control bytes are not.
         assert!(validate_remote("origin", "/tmp/bare.git").is_ok());
@@ -2307,7 +2380,11 @@ mod tests {
         )
         .await
         .unwrap();
-        let root = target.canonicalize().unwrap().to_string_lossy().into_owned();
+        let root = target
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
         assert_eq!(summary["root"], root);
         assert_eq!(summary["activeBranch"], "main");
         assert_eq!(
@@ -2317,7 +2394,9 @@ mod tests {
         assert_eq!(state.store.list_open_repos().unwrap().len(), 1);
 
         // A missing `url` / `dir` is rejected before git runs.
-        let error = clone_repo(&state, json!({ "dir": "/tmp/x" })).await.unwrap_err();
+        let error = clone_repo(&state, json!({ "dir": "/tmp/x" }))
+            .await
+            .unwrap_err();
         assert_eq!(error.message, "ops.clone requires a url");
         let error = clone_repo(&state, json!({ "url": "u" })).await.unwrap_err();
         assert_eq!(error.message, "ops.clone requires a dir");
@@ -2429,9 +2508,12 @@ mod tests {
         assert_eq!(error.code, "invalid");
         assert!(error.message.contains("unknown op"));
         // A repository that is not open is refused up front.
-        let error = worktrees_op(&state, json!({ "root": "/tmp/rebased-not-open", "op": "list" }))
-            .await
-            .unwrap_err();
+        let error = worktrees_op(
+            &state,
+            json!({ "root": "/tmp/rebased-not-open", "op": "list" }),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(error.code, "notFound");
         test_support::assert_clean(&dir);
     }
@@ -2465,7 +2547,10 @@ mod tests {
         assert_eq!(summaries[1]["subject"], "initial");
 
         // Nothing selected, nothing to describe.
-        assert!(commit_summaries(&state, &root, &[]).await.unwrap().is_empty());
+        assert!(commit_summaries(&state, &root, &[])
+            .await
+            .unwrap()
+            .is_empty());
 
         // An option-like hash never reaches git.
         let error = commit_summaries(&state, &root, &["--all".to_string()])
@@ -2486,19 +2571,19 @@ mod tests {
         let bare = cleanup.dir("ops-push-remote").join("origin.git");
         test_support::git(
             &dir,
-            &[
-                "clone",
-                "--bare",
-                ".",
-                bare.to_string_lossy().as_ref(),
-            ],
+            &["clone", "--bare", ".", bare.to_string_lossy().as_ref()],
         );
-        test_support::git(&dir, &["remote", "add", "origin", bare.to_string_lossy().as_ref()]);
+        test_support::git(
+            &dir,
+            &["remote", "add", "origin", bare.to_string_lossy().as_ref()],
+        );
         test_support::git(&dir, &["push", "-q", "-u", "origin", "main"]);
         let state = test_state();
         let repo = state.repos.open(Path::new(&root)).await.unwrap().unwrap();
 
-        let props = push_dialog_props(&state, &root, &repo.info()).await.unwrap();
+        let props = push_dialog_props(&state, &root, &repo.info())
+            .await
+            .unwrap();
         let row = &props["repos"][0];
         assert_eq!(row["remote"], "origin");
         assert_eq!(row["source"], "main");
@@ -2516,7 +2601,9 @@ mod tests {
         test_support::write(&dir, "b.txt", "second\n");
         test_support::commit_all(&dir, "second commit");
         let repo = state.repos.open(Path::new(&root)).await.unwrap().unwrap();
-        let props = push_dialog_props(&state, &root, &repo.info()).await.unwrap();
+        let props = push_dialog_props(&state, &root, &repo.info())
+            .await
+            .unwrap();
         let commits = props["repos"][0]["commits"].as_array().unwrap();
         assert_eq!(commits.len(), 1);
         assert_eq!(commits[0]["subject"], "second commit");
@@ -2530,11 +2617,19 @@ mod tests {
         let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
         let bare = cleanup.dir("ops-push-remote-slash").join("remote.git");
         test_support::git(&dir, &["clone", "--bare", ".", bare.to_str().unwrap()]);
-        test_support::git(&dir, &["remote", "add", "team/origin", bare.to_str().unwrap()]);
-        test_support::git(&dir, &["push", "-q", "-u", "team/origin", "main:remote-branch"]);
+        test_support::git(
+            &dir,
+            &["remote", "add", "team/origin", bare.to_str().unwrap()],
+        );
+        test_support::git(
+            &dir,
+            &["push", "-q", "-u", "team/origin", "main:remote-branch"],
+        );
         let state = test_state();
         let repo = state.repos.open(Path::new(&root)).await.unwrap().unwrap();
-        let props = push_dialog_props(&state, &root, &repo.info()).await.unwrap();
+        let props = push_dialog_props(&state, &root, &repo.info())
+            .await
+            .unwrap();
         assert_eq!(props["repos"][0]["remote"], "team/origin");
         assert_eq!(props["repos"][0]["target"], "remote-branch");
     }
@@ -2549,9 +2644,14 @@ mod tests {
         test_support::git(&dir, &["config", "branch.main.merge", "refs/heads/main"]);
         let state = test_state();
         let repo = state.repos.open(Path::new(&root)).await.unwrap().unwrap();
-        let props = push_dialog_props(&state, &root, &repo.info()).await.unwrap();
+        let props = push_dialog_props(&state, &root, &repo.info())
+            .await
+            .unwrap();
         assert_eq!(props["repos"][0]["remote"], "");
-        assert_eq!(props["repos"][0]["problem"], "The configured upstream remote is unavailable");
+        assert_eq!(
+            props["repos"][0]["problem"],
+            "The configured upstream remote is unavailable"
+        );
     }
 
     #[tokio::test]
@@ -2574,12 +2674,10 @@ mod tests {
 
         let state = test_state();
         state.repos.open(Path::new(&root)).await.unwrap();
-        let props = push_dialog_props_for_branches(
-            &state,
-            &[(root.clone(), Some("topic".to_string()))],
-        )
-        .await
-        .unwrap();
+        let props =
+            push_dialog_props_for_branches(&state, &[(root.clone(), Some("topic".to_string()))])
+                .await
+                .unwrap();
 
         let row = &props["repos"][0];
         assert_eq!(row["source"], "topic");
@@ -2601,7 +2699,9 @@ mod tests {
         let repo = state.repos.open(Path::new(&root)).await.unwrap().unwrap();
         let info = repo.info();
         let target = rebased_core::commit::service::CommitPushTarget {
-            root, branch: info.branch.unwrap(), head: info.head_hash.unwrap(),
+            root,
+            branch: info.branch.unwrap(),
+            head: info.head_hash.unwrap(),
         };
         assert!(verify_commit_push_target(&state, &target).await.is_ok());
         test_support::git(&dir, &["checkout", "-q", "-b", "other"]);
@@ -2647,7 +2747,9 @@ mod tests {
         let state = test_state();
         let repo = state.repos.open(Path::new(&root)).await.unwrap().unwrap();
 
-        let props = push_dialog_props(&state, &root, &repo.info()).await.unwrap();
+        let props = push_dialog_props(&state, &root, &repo.info())
+            .await
+            .unwrap();
         let row = &props["repos"][0];
         assert_eq!(row["problem"], "The repository has no remote");
         assert_eq!(row["remote"], "");
@@ -2668,7 +2770,10 @@ mod tests {
             &dir,
             &["clone", "--bare", ".", bare.to_string_lossy().as_ref()],
         );
-        test_support::git(&dir, &["remote", "add", "origin", bare.to_string_lossy().as_ref()]);
+        test_support::git(
+            &dir,
+            &["remote", "add", "origin", bare.to_string_lossy().as_ref()],
+        );
         test_support::git(&dir, &["push", "-q", "origin", "main"]);
         let state = test_state();
         state.repos.open(Path::new(&root)).await.unwrap();
@@ -2686,8 +2791,14 @@ mod tests {
             remote_branch_names(&state, &root, "origin").await.unwrap(),
             vec!["main"]
         );
-        assert!(remote_branch_names(&state, &root, "nope").await.unwrap().is_empty());
-        assert!(remote_branch_names(&state, &root, "").await.unwrap().is_empty());
+        assert!(remote_branch_names(&state, &root, "nope")
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(remote_branch_names(&state, &root, "")
+            .await
+            .unwrap()
+            .is_empty());
         test_support::assert_clean(&dir);
     }
 
@@ -2771,10 +2882,17 @@ mod tests {
         assert!(merge_opts.no_verify);
         assert!(merge_opts.autostash);
 
-        let rebase_flags: Vec<String> = ["rebase", "ff-only", "no-ff", "squash", "no-commit", "no-verify"]
-            .into_iter()
-            .map(str::to_string)
-            .collect();
+        let rebase_flags: Vec<String> = [
+            "rebase",
+            "ff-only",
+            "no-ff",
+            "squash",
+            "no-commit",
+            "no-verify",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
         let rebase_opts = pull_options_from_flags(&rebase_flags);
         assert!(rebase_opts.rebase);
         assert!(!rebase_opts.ff_only);
@@ -2786,7 +2904,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn merge_and_rebase_smart_policy_preserve_unrelated_changes_across_force_cancel_and_smart() {
+    async fn merge_and_rebase_smart_policy_preserve_unrelated_changes_across_force_cancel_and_smart(
+    ) {
         let mut cleanup = test_support::Cleanup::new();
         let dir = cleanup.repo("ops-smart-policy");
         test_support::write(&dir, "a.txt", "line1\nline2\nline3\nline4\nline5\n");
@@ -2819,28 +2938,45 @@ mod tests {
         let state = test_state();
 
         // Force & cancel both reject/abort without touching tracked, staged, or untracked edits.
-        let force_merge = apply_merge_smart_policy(&state.executor, &dir, "side", &[], None, Some(SmartPolicy::Force))
-            .await
-            .unwrap_err();
+        let force_merge = apply_merge_smart_policy(
+            &state.executor,
+            &dir,
+            "side",
+            &[],
+            None,
+            Some(SmartPolicy::Force),
+        )
+        .await
+        .unwrap_err();
         assert!(force_merge.message.contains("Force merge is unavailable"));
-        assert!(apply_merge_smart_policy(&state.executor, &dir, "side", &[], None, None)
-            .await
-            .unwrap()
-            .is_none());
+        assert!(
+            apply_merge_smart_policy(&state.executor, &dir, "side", &[], None, None)
+                .await
+                .unwrap()
+                .is_none()
+        );
 
         let rebase_opts = history::RebaseBranchOptions {
             switch_branch: Some("side".into()),
             ..Default::default()
         };
-        let force_rebase = apply_rebase_smart_policy(&state.executor, &dir, "main", &rebase_opts, Some(SmartPolicy::Force))
-            .await
-            .unwrap_err();
+        let force_rebase = apply_rebase_smart_policy(
+            &state.executor,
+            &dir,
+            "main",
+            &rebase_opts,
+            Some(SmartPolicy::Force),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(force_rebase.code, "invalid");
         assert!(force_rebase.message.contains("Force rebase is unavailable"));
-        assert!(apply_rebase_smart_policy(&state.executor, &dir, "main", &rebase_opts, None)
-            .await
-            .unwrap()
-            .is_none());
+        assert!(
+            apply_rebase_smart_policy(&state.executor, &dir, "main", &rebase_opts, None)
+                .await
+                .unwrap()
+                .is_none()
+        );
 
         for (file, expected) in [
             ("a.txt", "line1\nline2\nline3\nline4\nline5-dirty\n"),
@@ -2862,19 +2998,37 @@ mod tests {
         assert_eq!(status_after_refusal, status_before);
 
         // Smart Rebase stashes, switches/rebases, and restores tracked, staged, and untracked changes.
-        let rebased = apply_rebase_smart_policy(&state.executor, &dir, "main", &rebase_opts, Some(SmartPolicy::Smart))
-            .await
-            .unwrap()
-            .expect("smart rebase outcome");
+        let rebased = apply_rebase_smart_policy(
+            &state.executor,
+            &dir,
+            "main",
+            &rebase_opts,
+            Some(SmartPolicy::Smart),
+        )
+        .await
+        .unwrap()
+        .expect("smart rebase outcome");
         assert!(rebased.is_success(), "{rebased:?}");
-        assert_eq!(std::fs::read_to_string(dir.join("m.txt")).unwrap(), "main-m\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("m.txt")).unwrap(),
+            "main-m\n"
+        );
         assert_eq!(
             std::fs::read_to_string(dir.join("a.txt")).unwrap(),
             "line1-side\nline2\nline3\nline4\nline5-dirty\n"
         );
-        assert_eq!(std::fs::read_to_string(dir.join("b.txt")).unwrap(), "staged-b\n");
-        assert_eq!(std::fs::read_to_string(dir.join("c.txt")).unwrap(), "unstaged-c\n");
-        assert_eq!(std::fs::read_to_string(dir.join("u.txt")).unwrap(), "untracked-u\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("b.txt")).unwrap(),
+            "staged-b\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("c.txt")).unwrap(),
+            "unstaged-c\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("u.txt")).unwrap(),
+            "untracked-u\n"
+        );
         let porcelain = String::from_utf8_lossy(
             &std::process::Command::new("git")
                 .args(["status", "--porcelain"])
@@ -2896,26 +3050,50 @@ mod tests {
         test_support::write(&merge_dir, "c.txt", "base-c\n");
         test_support::commit_all(&merge_dir, "base");
         test_support::git(&merge_dir, &["checkout", "-qb", "side"]);
-        test_support::write(&merge_dir, "a.txt", "line1-side\nline2\nline3\nline4\nline5\n");
+        test_support::write(
+            &merge_dir,
+            "a.txt",
+            "line1-side\nline2\nline3\nline4\nline5\n",
+        );
         test_support::commit_all(&merge_dir, "side-a");
         test_support::git(&merge_dir, &["checkout", "-q", "main"]);
-        test_support::write(&merge_dir, "a.txt", "line1\nline2\nline3\nline4\nline5-dirty\n");
+        test_support::write(
+            &merge_dir,
+            "a.txt",
+            "line1\nline2\nline3\nline4\nline5-dirty\n",
+        );
         test_support::write(&merge_dir, "b.txt", "staged-b\n");
         test_support::git(&merge_dir, &["add", "b.txt"]);
         test_support::write(&merge_dir, "c.txt", "unstaged-c\n");
         test_support::write(&merge_dir, "u.txt", "untracked-u\n");
-        let merged = apply_merge_smart_policy(&state.executor, &merge_dir, "side", &[], None, Some(SmartPolicy::Smart))
-            .await
-            .unwrap()
-            .expect("smart merge outcome");
+        let merged = apply_merge_smart_policy(
+            &state.executor,
+            &merge_dir,
+            "side",
+            &[],
+            None,
+            Some(SmartPolicy::Smart),
+        )
+        .await
+        .unwrap()
+        .expect("smart merge outcome");
         assert!(merged.is_success(), "{merged:?}");
         assert_eq!(
             std::fs::read_to_string(merge_dir.join("a.txt")).unwrap(),
             "line1-side\nline2\nline3\nline4\nline5-dirty\n"
         );
-        assert_eq!(std::fs::read_to_string(merge_dir.join("b.txt")).unwrap(), "staged-b\n");
-        assert_eq!(std::fs::read_to_string(merge_dir.join("c.txt")).unwrap(), "unstaged-c\n");
-        assert_eq!(std::fs::read_to_string(merge_dir.join("u.txt")).unwrap(), "untracked-u\n");
+        assert_eq!(
+            std::fs::read_to_string(merge_dir.join("b.txt")).unwrap(),
+            "staged-b\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(merge_dir.join("c.txt")).unwrap(),
+            "unstaged-c\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(merge_dir.join("u.txt")).unwrap(),
+            "untracked-u\n"
+        );
         let merge_porcelain = String::from_utf8_lossy(
             &std::process::Command::new("git")
                 .args(["status", "--porcelain"])

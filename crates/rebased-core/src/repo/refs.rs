@@ -85,7 +85,11 @@ pub fn parse_for_each_ref(favorites: &HashSet<String>, out: &str) -> Vec<Ref> {
                 remote: None,
                 current: None,
                 // Tags: creator date first (annotated tag date).
-                date: Some(if creator_date != 0 { creator_date } else { cdate }),
+                date: Some(if creator_date != 0 {
+                    creator_date
+                } else {
+                    cdate
+                }),
                 favorite: Some(favorites.contains(full_name)),
                 root: None,
             });
@@ -122,8 +126,7 @@ fn upstream_option(upstream: &str) -> Option<String> {
 /// URL, two lines per remote by default).
 pub fn parse_remotes(out: &str) -> Vec<Remote> {
     let mut order: Vec<String> = Vec::new();
-    let mut map: std::collections::HashMap<String, Remote> =
-        std::collections::HashMap::new();
+    let mut map: std::collections::HashMap<String, Remote> = std::collections::HashMap::new();
     for line in out.split('\n') {
         let Some((head, kind)) = strip_url_kind(line) else {
             continue;
@@ -133,16 +136,14 @@ pub fn parse_remotes(out: &str) -> Vec<Remote> {
         // The URL is everything between the name and the "(fetch|push)" tail
         // — it may contain spaces.
         let url: String = tokens.collect::<Vec<_>>().join(" ");
-        let entry = map
-            .entry(name.to_string())
-            .or_insert_with(|| {
-                order.push(name.to_string());
-                Remote {
-                    name: name.to_string(),
-                    fetch_url: String::new(),
-                    push_url: String::new(),
-                }
-            });
+        let entry = map.entry(name.to_string()).or_insert_with(|| {
+            order.push(name.to_string());
+            Remote {
+                name: name.to_string(),
+                fetch_url: String::new(),
+                push_url: String::new(),
+            }
+        });
         if kind == "fetch" {
             entry.fetch_url = url;
         } else {
@@ -179,10 +180,7 @@ pub fn parse_stashes(out: &str) -> Vec<Stash> {
             let ref_name = f.first().copied().unwrap_or_default().to_string();
             let hash = f.get(1).copied().unwrap_or_default().to_string();
             let gs = f.get(2).copied().unwrap_or_default();
-            let date: i64 = f
-                .get(3)
-                .and_then(|ct| ct.parse().ok())
-                .unwrap_or(0);
+            let date: i64 = f.get(3).and_then(|ct| ct.parse().ok()).unwrap_or(0);
             // "WIP on master: abc123 subject" or "On master: message".
             let (branch, message) = split_stash_subject(gs);
             Stash {

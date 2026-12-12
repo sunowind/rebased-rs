@@ -124,10 +124,7 @@ impl AppState {
     }
 
     pub fn active_root(&self) -> Option<String> {
-        self.active_repo
-            .read()
-            .expect("active repo lock")
-            .clone()
+        self.active_repo.read().expect("active repo lock").clone()
     }
 
     pub fn set_active_root(&self, root: Option<String>) {
@@ -595,13 +592,7 @@ fn spawn_background(app: tauri::AppHandle, initial_paths: Vec<PathBuf>) {
             }
         }
         if state.active_root().is_none() {
-            state.set_active_root(
-                state
-                    .repos
-                    .repo_summaries()
-                    .first()
-                    .map(|s| s.root.clone()),
-            );
+            state.set_active_root(state.repos.repo_summaries().first().map(|s| s.root.clone()));
         }
         handlers::app::broadcast_repos(&restore_app, &state);
         if !initial_paths.is_empty() {
@@ -729,10 +720,9 @@ fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
             let settings = serde_json::to_value(&settings).unwrap_or(Value::Null);
             let theme = match app.get_webview_window(windows::MAIN_WINDOW) {
                 Some(main) => windows::resolve_theme_data(&main, &settings),
-                None => windows::theme_data_for(
-                    settings["themeMode"].as_str().unwrap_or("auto"),
-                    true,
-                ),
+                None => {
+                    windows::theme_data_for(settings["themeMode"].as_str().unwrap_or("auto"), true)
+                }
             };
             let dark = theme["dark"].as_bool().unwrap_or(true);
             for w in app.webview_windows().values() {
@@ -887,14 +877,10 @@ mod tests {
         assert!(init["refs"].as_array().unwrap().len() >= 1);
 
         // log:<tabId> / rows → both commits, newest first.
-        let rows = handlers::log::tab_call(
-            &state,
-            &tab_id,
-            "rows",
-            json!({ "start": 0, "count": 20 }),
-        )
-        .await
-        .unwrap();
+        let rows =
+            handlers::log::tab_call(&state, &tab_id, "rows", json!({ "start": 0, "count": 20 }))
+                .await
+                .unwrap();
         let list = rows["rows"].as_array().unwrap();
         assert_eq!(list.len(), 2);
         assert_eq!(list[0]["s"], "second commit");
@@ -927,8 +913,7 @@ mod tests {
         assert_eq!(branches.repos.len(), 1);
         assert_eq!(branches.repos[0].root, root);
         assert_eq!(branches.repos[0].branch.as_deref(), Some("main"));
-        assert!(branches
-            .repos[0]
+        assert!(branches.repos[0]
             .refs
             .iter()
             .any(|r| r.name == "main" && r.current == Some(true)));

@@ -196,20 +196,16 @@ pub async fn tab_call(
     if state.log.tab(tab_id).is_none() {
         return Err(not_found(format!("no log tab: {tab_id}")));
     }
-    let params = if params.is_null() {
-        json!({})
-    } else {
-        params
-    };
-    state.log.dispatch(tab_id, method, params).await.map_err(Into::into)
+    let params = if params.is_null() { json!({}) } else { params };
+    state
+        .log
+        .dispatch(tab_id, method, params)
+        .await
+        .map_err(Into::into)
 }
 
 /// `pickPaths`: native multi-file picker, returned repository-relative.
-async fn pick_paths(
-    app: &AppHandle,
-    state: &AppState,
-    params: &Value,
-) -> Result<Value, RpcError> {
+async fn pick_paths(app: &AppHandle, state: &AppState, params: &Value) -> Result<Value, RpcError> {
     let root = require_root(state, str_field(params, "root"))?;
     let dialog_app = app.clone();
     let picked = tauri::async_runtime::spawn_blocking(move || {
@@ -367,8 +363,8 @@ pub async fn action(
     tab_id: &str,
     params: Value,
 ) -> Result<Value, RpcError> {
-    let command = str_field(&params, "command")
-        .ok_or_else(|| invalid("log.action requires a command"))?;
+    let command =
+        str_field(&params, "command").ok_or_else(|| invalid("log.action requires a command"))?;
     let args = params.get("args").cloned().unwrap_or(Value::Null);
     match command.as_str() {
         "copy" => {
@@ -692,8 +688,7 @@ async fn commit_action(
                 .info()
                 .branch
                 .ok_or_else(|| invalid("log.action push: detached HEAD"))?;
-            let remotes =
-                rebased_core::ops::remote::list_remotes(exec, Path::new(&root)).await?;
+            let remotes = rebased_core::ops::remote::list_remotes(exec, Path::new(&root)).await?;
             let remote = rebased_core::ops::remote::default_remote(&remotes)
                 .ok_or_else(|| invalid("log.action push: no remote"))?;
             let source = hashes.first().cloned().unwrap_or_else(|| branch.clone());
@@ -736,10 +731,8 @@ async fn commit_action(
                 }
                 // Otherwise the New Branch dialog collects the name.
                 None => {
-                    crate::handlers::branches::open_new_branch_dialog(
-                        app, state, &root, "", from,
-                    )
-                    .await?;
+                    crate::handlers::branches::open_new_branch_dialog(app, state, &root, "", from)
+                        .await?;
                     Ok(Value::Null)
                 }
             }
@@ -779,11 +772,7 @@ async fn commit_action(
     }
 }
 
-async fn change_action(
-    app: &AppHandle,
-    state: &AppState,
-    args: &Value,
-) -> Result<Value, RpcError> {
+async fn change_action(app: &AppHandle, state: &AppState, args: &Value) -> Result<Value, RpcError> {
     let id = str_field(args, "id").ok_or_else(|| invalid("log.action change requires id"))?;
     let root = args_root(state, args)?;
     let root = require_open_repo(state, &root)?;
@@ -809,12 +798,10 @@ async fn change_action(
     match id.as_str() {
         "diff" => {
             let change = first.ok_or_else(|| invalid("log.action diff requires a change"))?;
-            let before = normalize_revision(
-                &str_field(args, "left").unwrap_or_else(|| "HEAD".into()),
-            );
-            let after = normalize_revision(
-                &str_field(args, "right").unwrap_or_else(|| "WORKTREE".into()),
-            );
+            let before =
+                normalize_revision(&str_field(args, "left").unwrap_or_else(|| "HEAD".into()));
+            let after =
+                normalize_revision(&str_field(args, "right").unwrap_or_else(|| "WORKTREE".into()));
             let mut request = DiffWindowRequest::diff(&root, &change.path, &before, &after);
             request.old_path = change.old_path.clone();
             windows::open_diff_window(app, &request)?;
@@ -948,8 +935,8 @@ pub(crate) async fn branch_action(
     args: &Value,
 ) -> Result<Value, RpcError> {
     let id = str_field(args, "id").ok_or_else(|| invalid("log.action branch requires id"))?;
-    let name = str_field(args, "name")
-        .ok_or_else(|| invalid("log.action branch requires a name"))?;
+    let name =
+        str_field(args, "name").ok_or_else(|| invalid("log.action branch requires a name"))?;
     let kind = ref_kind_of(args);
     let root = args_root(state, args)?;
     let root = require_open_repo(state, &root)?;
@@ -1027,13 +1014,8 @@ pub(crate) async fn branch_action(
         }
         "trackRemote" => {
             let upstream = str_field(args, "arg");
-            rebased_core::ops::branches::track_remote(
-                exec,
-                root_path,
-                &name,
-                upstream.as_deref(),
-            )
-            .await?;
+            rebased_core::ops::branches::track_remote(exec, root_path, &name, upstream.as_deref())
+                .await?;
             Ok(Value::Null)
         }
         "update" => {
@@ -1143,11 +1125,7 @@ pub(crate) async fn branch_action(
         "checkoutAndRebase" => {
             let mut saver = StashSaver::new(true);
             let outcome = rebased_core::ops::branches::checkout_and_rebase(
-                exec,
-                root_path,
-                &name,
-                kind,
-                &mut saver,
+                exec, root_path, &name, kind, &mut saver,
             )
             .await?;
             dialog::open_conflicts_if_any(app, state, &root).await?;
@@ -1363,11 +1341,7 @@ async fn worktree_action(
     Ok(Value::Null)
 }
 
-async fn host_command(
-    app: &AppHandle,
-    state: &AppState,
-    args: &Value,
-) -> Result<Value, RpcError> {
+async fn host_command(app: &AppHandle, state: &AppState, args: &Value) -> Result<Value, RpcError> {
     let id = str_field(args, "id").ok_or_else(|| invalid("log.action command requires id"))?;
     let root = args_root(state, args)?;
     match id.as_str() {
@@ -2141,7 +2115,8 @@ mod tests {
         assert_eq!(req.filters.paths, vec!["a.rs".to_string()]);
         assert!(!req.multi);
 
-        let p = json!({ "mode": "compareRefs", "repoRoot": "/repo", "refs": ["main", "origin/main"] });
+        let p =
+            json!({ "mode": "compareRefs", "repoRoot": "/repo", "refs": ["main", "origin/main"] });
         let req = open_tab_request(&state, &p).unwrap();
         assert_eq!(req.mode, LogMode::Compare);
         assert_eq!(
@@ -2168,7 +2143,8 @@ mod tests {
     }
 
     #[test]
-    fn change_keys_resolve_inside_a_view_state() {        use crate::handlers::split_change_key;
+    fn change_keys_resolve_inside_a_view_state() {
+        use crate::handlers::split_change_key;
         use rebased_types::ChangeStatus;
         let change = Change {
             root: "/r".into(),
@@ -2207,10 +2183,11 @@ mod tests {
             loading: false,
         };
         // Not part of the view state → no match.
-        assert!(
-            crate::handlers::changes_for_keys(&state, &[rebased_core::commit::change_key_of(&change)])
-                .is_empty()
-        );
+        assert!(crate::handlers::changes_for_keys(
+            &state,
+            &[rebased_core::commit::change_key_of(&change)]
+        )
+        .is_empty());
         assert_eq!(
             split_change_key(&format!("/r\u{0}a.rs")),
             Some(("/r".to_string(), "a.rs".to_string()))
@@ -2285,14 +2262,21 @@ mod tests {
         assert_eq!(path, "only.txt");
         // An explicit path still wins.
         assert_eq!(
-            resolve_action_path(&state, &root, &json!({ "path": "only.txt" }), &[hash.clone()])
-                .await
-                .unwrap(),
+            resolve_action_path(
+                &state,
+                &root,
+                &json!({ "path": "only.txt" }),
+                &[hash.clone()]
+            )
+            .await
+            .unwrap(),
             "only.txt"
         );
         // A traversal path is rejected even when it is explicit.
         assert!(
-            resolve_action_path(&state, &root, &json!({ "path": "../x" }), &[hash]).await.is_err()
+            resolve_action_path(&state, &root, &json!({ "path": "../x" }), &[hash])
+                .await
+                .is_err()
         );
     }
 
@@ -2585,7 +2569,14 @@ mod tests {
         for good in ["HEAD", "HEAD~2", "v1.0", "abc123", " origin/main "] {
             assert!(validate_revision_arg(good).is_ok(), "revision {good:?}");
         }
-        for bad in ["", "   ", "-x", "--exec=touch /tmp/x", "HEAD HEAD", "HEAD\t-x"] {
+        for bad in [
+            "",
+            "   ",
+            "-x",
+            "--exec=touch /tmp/x",
+            "HEAD HEAD",
+            "HEAD\t-x",
+        ] {
             let error = validate_revision_arg(bad).unwrap_err();
             assert_eq!(error.code, "invalid", "revision {bad:?}");
         }
@@ -2607,16 +2598,18 @@ mod tests {
             ("compareRefs", LogMode::Compare),
             ("unknown", LogMode::Log),
         ] {
-            let req = open_tab_request(&state, &json!({ "mode": mode, "repoRoot": "/r" }))
-                .unwrap();
+            let req = open_tab_request(&state, &json!({ "mode": mode, "repoRoot": "/r" })).unwrap();
             assert!(req.mode == expected, "mode {mode:?}");
         }
 
         // Two roots imply a multi-repository tab unless `multi` is explicit.
         let req = open_tab_request(&state, &json!({ "repoRoots": ["/a", "/b"] })).unwrap();
         assert!(req.multi);
-        let req = open_tab_request(&state, &json!({ "repoRoots": ["/a", "/b"], "multi": false }))
-            .unwrap();
+        let req = open_tab_request(
+            &state,
+            &json!({ "repoRoots": ["/a", "/b"], "multi": false }),
+        )
+        .unwrap();
         assert!(!req.multi);
         let req = open_tab_request(&state, &json!({ "repoRoot": "/a" })).unwrap();
         assert!(!req.multi);
@@ -2665,7 +2658,9 @@ mod tests {
         test_support::commit_all(&dir, "second");
         let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
         let state = test_state();
-        crate::handlers::app::open_repo(&state, &root).await.unwrap();
+        crate::handlers::app::open_repo(&state, &root)
+            .await
+            .unwrap();
 
         let init = open_tab(
             &state,
@@ -2744,7 +2739,9 @@ mod tests {
         test_support::commit_all(&dir, "second");
         let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
         let state = test_state();
-        crate::handlers::app::open_repo(&state, &root).await.unwrap();
+        crate::handlers::app::open_repo(&state, &root)
+            .await
+            .unwrap();
 
         let init = open_tab(
             &state,
@@ -2820,8 +2817,11 @@ mod typed_wire_tests {
         assert_eq!(diff["oldPath"], "b.rs");
         assert!(!diff.as_object().unwrap().contains_key("left"));
 
-        let action =
-            serde_json::to_value(&LogActionParams { command: "copy".into(), args: None }).unwrap();
+        let action = serde_json::to_value(&LogActionParams {
+            command: "copy".into(),
+            args: None,
+        })
+        .unwrap();
         assert_eq!(action, json!({ "command": "copy" }));
 
         let result: LogSelectRowResult = parse_result(json!({ "selected": true })).unwrap();

@@ -79,7 +79,9 @@ pub async fn init_repo(exec: &GitExecutor, dir: &Path) {
     exec.run(Some(dir), &["config", "user.email", "test@example.com"])
         .await
         .unwrap();
-    exec.run(Some(dir), &["config", "user.name", "Test"]).await.unwrap();
+    exec.run(Some(dir), &["config", "user.name", "Test"])
+        .await
+        .unwrap();
     exec.run(Some(dir), &["config", "commit.gpgsign", "false"])
         .await
         .unwrap();
@@ -125,7 +127,13 @@ pub async fn hash_of(exec: &GitExecutor, dir: &Path, subject: &str) -> String {
     let out = exec
         .run(
             Some(dir),
-            &["log", "--all", "--format=%H", "--grep", &format!("^{subject}$")],
+            &[
+                "log",
+                "--all",
+                "--format=%H",
+                "--grep",
+                &format!("^{subject}$"),
+            ],
         )
         .await
         .unwrap();
@@ -168,7 +176,7 @@ with open(target, 'w') as fh:
     fh.write('\n'.join(out))
 "#;
     {
-                let mut f = fs::File::create(&script).unwrap();
+        let mut f = fs::File::create(&script).unwrap();
         write!(
             f,
             "#!/bin/sh\nexec python3 - \"$1\" <<'PYEOF'\n{python}PYEOF\n"

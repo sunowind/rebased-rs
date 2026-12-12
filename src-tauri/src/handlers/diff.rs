@@ -105,7 +105,8 @@ mod tests {
     #[test]
     fn get_diff_params_accept_both_root_spellings() {
         let a: GetDiffParams =
-            serde_json::from_value(serde_json::json!({ "repoRoot": "/r", "path": "a.rs" })).unwrap();
+            serde_json::from_value(serde_json::json!({ "repoRoot": "/r", "path": "a.rs" }))
+                .unwrap();
         assert_eq!(a.repo_root, "/r");
         let b: GetDiffParams =
             serde_json::from_value(serde_json::json!({ "root": "/r", "path": "a.rs" })).unwrap();
@@ -155,7 +156,9 @@ mod tests {
         test_support::write(&dir, "a.txt", "hello\nchanged\n");
         let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
         let state = test_state();
-        crate::handlers::app::open_repo(&state, &root).await.unwrap();
+        crate::handlers::app::open_repo(&state, &root)
+            .await
+            .unwrap();
 
         let (checked_root, absolute) = checked_repo_path(&state, &root, "a.txt").unwrap();
         assert_eq!(checked_root, root);
@@ -200,7 +203,9 @@ mod tests {
         let dir = cleanup.repo("diff-paths");
         let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
         let state = test_state();
-        crate::handlers::app::open_repo(&state, &root).await.unwrap();
+        crate::handlers::app::open_repo(&state, &root)
+            .await
+            .unwrap();
 
         for bad in [
             "../outside.txt",
@@ -215,8 +220,7 @@ mod tests {
         }
         // The namespace also refuses an empty path before any work.
         let p: GetDiffParams =
-            serde_json::from_value(serde_json::json!({ "repoRoot": "/r", "path": "  " }))
-                .unwrap();
+            serde_json::from_value(serde_json::json!({ "repoRoot": "/r", "path": "  " })).unwrap();
         assert!(p.path.trim().is_empty());
         test_support::assert_clean(&dir);
     }

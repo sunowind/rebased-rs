@@ -184,8 +184,7 @@ mod tests {
     #[test]
     fn params_accept_the_root_alias_and_an_absent_revision() {
         let p: BlameParams =
-            serde_json::from_value(serde_json::json!({ "root": "/r", "path": "a.rs" }))
-                .unwrap();
+            serde_json::from_value(serde_json::json!({ "root": "/r", "path": "a.rs" })).unwrap();
         assert_eq!(p.repo_root, "/r");
         assert_eq!(p.revision, None);
     }
@@ -201,8 +200,7 @@ mod tests {
         assert_eq!(error.message, "blame requires a repoRoot");
 
         let missing_path: BlameParams =
-            serde_json::from_value(serde_json::json!({ "repoRoot": "/r", "path": "" }))
-                .unwrap();
+            serde_json::from_value(serde_json::json!({ "repoRoot": "/r", "path": "" })).unwrap();
         let error = check(&missing_path).unwrap_err();
         assert_eq!(error.code, "invalid");
         assert_eq!(error.message, "blame requires a path");
@@ -229,7 +227,9 @@ mod tests {
             .to_string();
         let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
         let state = test_state();
-        crate::handlers::app::open_repo(&state, &root).await.unwrap();
+        crate::handlers::app::open_repo(&state, &root)
+            .await
+            .unwrap();
 
         // The gate of `blame.fileContent` / `blame.blameFile`.
         let (checked_root, absolute) = checked_repo_path(&state, &root, "a.txt").unwrap();
@@ -277,20 +277,16 @@ mod tests {
         );
 
         // Unknown revision and unknown path are errors, not empty results.
-        assert!(
-            state
-                .log
-                .blame_file(&root, "a.txt", Some("no-such-rev"), BlameOptions::default())
-                .await
-                .is_err()
-        );
-        assert!(
-            state
-                .log
-                .blame_file(&root, "missing.txt", None, BlameOptions::default())
-                .await
-                .is_err()
-        );
+        assert!(state
+            .log
+            .blame_file(&root, "a.txt", Some("no-such-rev"), BlameOptions::default())
+            .await
+            .is_err());
+        assert!(state
+            .log
+            .blame_file(&root, "missing.txt", None, BlameOptions::default())
+            .await
+            .is_err());
         test_support::assert_clean(&dir);
     }
 
@@ -302,7 +298,9 @@ mod tests {
         let dir = cleanup.repo("blame-paths");
         let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
         let state = test_state();
-        crate::handlers::app::open_repo(&state, &root).await.unwrap();
+        crate::handlers::app::open_repo(&state, &root)
+            .await
+            .unwrap();
 
         for bad in [
             "../outside.txt",

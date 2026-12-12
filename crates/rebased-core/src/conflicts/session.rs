@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rebased_merge::model::{Side as MSide, MergeModel};
+use rebased_merge::model::{MergeModel, Side as MSide};
 use rebased_merge::{join_text, split_text};
 use rebased_types::git::{Change, OngoingOperation};
 use rebased_types::merge::{
@@ -246,9 +246,20 @@ fn row_of(f: &FileConflictState, c: &Change, reverse: bool) -> ConflictRow {
     ConflictRow {
         path: f.path.clone(),
         kind: f.kind,
-        yours: if yd { SideStatus::Deleted } else { SideStatus::Modified },
-        theirs: if td { SideStatus::Deleted } else { SideStatus::Modified },
-        badge: f.model.as_ref().map(|m| (m.resolved_count(), m.changes.len())),
+        yours: if yd {
+            SideStatus::Deleted
+        } else {
+            SideStatus::Modified
+        },
+        theirs: if td {
+            SideStatus::Deleted
+        } else {
+            SideStatus::Modified
+        },
+        badge: f
+            .model
+            .as_ref()
+            .map(|m| (m.resolved_count(), m.changes.len())),
         resolved: f.model.as_ref().is_some_and(|m| m.unresolved().is_empty()),
         mergeable: !(yd || td),
         reviewed: f.model.is_some() && f.was_reviewed,
@@ -259,7 +270,12 @@ fn snapshot_of(sess: &ConflictSession, live: &[Change]) -> ConflictSessionSnapsh
     let st = sess.state.lock().expect("conflicts session state");
     let rows: Vec<ConflictRow> = live
         .iter()
-        .filter_map(|c| st.files.iter().find(|f| f.path == c.path).map(|f| row_of(f, c, sess.reverse)))
+        .filter_map(|c| {
+            st.files
+                .iter()
+                .find(|f| f.path == c.path)
+                .map(|f| row_of(f, c, sess.reverse))
+        })
         .collect();
     let all_resolved = !rows.is_empty() && rows.iter().all(|r| r.resolved);
     let auto_resolvable = st
@@ -268,9 +284,7 @@ fn snapshot_of(sess: &ConflictSession, live: &[Change]) -> ConflictSessionSnapsh
         .filter_map(|f| f.model.as_ref())
         .any(|m| m.has_auto_resolvable_changes());
     let can_resolve_automatically = auto_resolvable
-        || (!all_resolved
-            && !st.resolve_pressed_once
-            && rows.iter().any(|r| r.mergeable));
+        || (!all_resolved && !st.resolve_pressed_once && rows.iter().any(|r| r.mergeable));
     ConflictSessionSnapshot {
         session_id: sess.id.clone(),
         root: sess.root.to_string_lossy().into_owned(),
@@ -376,13 +390,8 @@ impl ConflictsService {
         let info = repo.info();
         let git_dir = repo.git_dir().to_path_buf();
         let refs = repo.refs();
-        let description = merge_window::description(
-            &info,
-            &git_dir,
-            &refs,
-            conflicts.len(),
-            context.as_ref(),
-        );
+        let description =
+            merge_window::description(&info, &git_dir, &refs, conflicts.len(), context.as_ref());
         let ignore = merge_window::ignore_from_dto(self.merge_settings()?.ignore);
         let mut files = Vec::with_capacity(conflicts.len());
         for c in &conflicts {
@@ -619,9 +628,10 @@ impl ConflictsService {
         finish: MergeFinish,
     ) -> Result<(), CoreError> {
         let sess = self.session(session_id)?;
-        let needs_model =
-            read_file(&sess, path, |f| f.kind == ConflictKind::Text && f.model.is_none())
-                .unwrap_or(false);
+        let needs_model = read_file(&sess, path, |f| {
+            f.kind == ConflictKind::Text && f.model.is_none()
+        })
+        .unwrap_or(false);
         if needs_model {
             self.prepare_model(&sess, path).await?;
         }
@@ -714,19 +724,14 @@ impl ConflictsService {
                 .iter()
                 .filter(|f| {
                     live.contains(&f.path)
-                        && !f
-                            .model
-                            .as_ref()
-                            .is_some_and(|m| m.unresolved().is_empty())
+                        && !f.model.as_ref().is_some_and(|m| m.unresolved().is_empty())
                 })
                 .map(|f| f.path.clone())
                 .collect()
         };
         for path in targets {
             // prepareModel: rebuild after a revert; skip non-mergeable.
-            let kind_missing = read_file(&sess, &path, |f| {
-                (f.kind, f.model.is_none())
-            });
+            let kind_missing = read_file(&sess, &path, |f| (f.kind, f.model.is_none()));
             match kind_missing {
                 Some((ConflictKind::Text, true)) => {
                     self.prepare_model(&sess, &path).await?;
@@ -1120,11 +1125,13 @@ fn nul_list(paths: &[String]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rebased_types::merge::{ChangeState as DChangeState, HighlightMode, IgnorePolicy as DIgnorePolicy, TitlePart};
+    use crate::env::ShellEnv;
+    use rebased_types::merge::{
+        ChangeState as DChangeState, HighlightMode, IgnorePolicy as DIgnorePolicy, TitlePart,
+    };
     use rebased_types::{AppSettings, ThemeMode};
     use std::ffi::OsString;
     use std::fs;
-    use crate::env::ShellEnv;
 
     // ------------------------------------------------------------ scaffolding
 
@@ -1212,10 +1219,7 @@ mod tests {
             .current_dir(dir)
             .output()
             .expect("spawn git");
-        assert!(
-            !out.status.success(),
-            "git {args:?} unexpectedly succeeded"
-        );
+        assert!(!out.status.success(), "git {args:?} unexpectedly succeeded");
     }
 
     fn read_file_bytes(dir: &Path, rel: &str) -> Vec<u8> {
@@ -1418,9 +1422,18 @@ mod tests {
             .open_file_merge(&snapshot.session_id, "f.txt")
             .await
             .unwrap();
-        assert_eq!(init.base, "intro\r\nx = 1\r\nsize = 10 x 20\r\nmid\r\ncolor = red\r\ntail\r\n");
-        assert_eq!(init.left, "intro-main\r\nx = 1\r\nsize = 30 x 20\r\nmid\r\ncolor = blue\r\ntail\r\n");
-        assert_eq!(init.right, "intro\r\nx = 1\r\nsize = 10 x 40\r\nmid\r\ncolor = green\r\ntail\r\n");
+        assert_eq!(
+            init.base,
+            "intro\r\nx = 1\r\nsize = 10 x 20\r\nmid\r\ncolor = red\r\ntail\r\n"
+        );
+        assert_eq!(
+            init.left,
+            "intro-main\r\nx = 1\r\nsize = 30 x 20\r\nmid\r\ncolor = blue\r\ntail\r\n"
+        );
+        assert_eq!(
+            init.right,
+            "intro\r\nx = 1\r\nsize = 10 x 40\r\nmid\r\ncolor = green\r\ntail\r\n"
+        );
         assert!(init.iterative);
         assert_eq!(init.file_name, "f.txt");
         assert_eq!(init.settings, merge_window::default_merge_settings());
@@ -1429,15 +1442,27 @@ mod tests {
         assert_eq!(
             init.titles.left,
             vec![
-                TitlePart { text: "Changes from ".to_string(), bold: None },
-                TitlePart { text: "main".to_string(), bold: Some(true) },
+                TitlePart {
+                    text: "Changes from ".to_string(),
+                    bold: None
+                },
+                TitlePart {
+                    text: "main".to_string(),
+                    bold: Some(true)
+                },
             ]
         );
         assert_eq!(
             init.titles.right,
             vec![
-                TitlePart { text: "Changes from ".to_string(), bold: None },
-                TitlePart { text: "feature".to_string(), bold: Some(true) },
+                TitlePart {
+                    text: "Changes from ".to_string(),
+                    bold: None
+                },
+                TitlePart {
+                    text: "feature".to_string(),
+                    bold: Some(true)
+                },
             ]
         );
         // Continuation state: the two auto-resolved changes are applied.
@@ -1454,7 +1479,10 @@ mod tests {
                 String::new(),
             ]
         );
-        assert_states_resolved(&progress.states, &[(true, true), (true, true), (false, false)]);
+        assert_states_resolved(
+            &progress.states,
+            &[(true, true), (true, true), (false, false)],
+        );
         assert!(progress.content_modified);
 
         // Frontend: accept the left side of the hard conflict ("color").
@@ -1501,7 +1529,10 @@ mod tests {
             read_file_bytes(&dir, "f.txt"),
             b"intro-main\r\nx = 1\r\nsize = 30 x 40\r\nmid\r\ncolor = blue\r\ntail\r\n"
         );
-        assert_eq!(git_out(&dir, &["log", "-1", "--format=%s"]), "merge feature");
+        assert_eq!(
+            git_out(&dir, &["log", "-1", "--format=%s"]),
+            "merge feature"
+        );
         assert_eq!(git_out(&dir, &["status", "--porcelain"]), "");
         assert!(svc.end_session(&snapshot.session_id));
     }
@@ -1546,7 +1577,10 @@ mod tests {
         assert_eq!(init.titles.result[0].text, "Result");
         // The onto commit is main's tip: "Already rebased commits and
         // commits from <b>main</b>".
-        assert_eq!(init.titles.right[0].text, "Already rebased commits and commits from ");
+        assert_eq!(
+            init.titles.right[0].text,
+            "Already rebased commits and commits from "
+        );
         assert_eq!(init.titles.right[1].text, "main");
         assert_eq!(init.titles.right[1].bold, Some(true));
 
@@ -1564,12 +1598,18 @@ mod tests {
         assert_eq!(outcome.remaining_conflicts, 0);
         assert!(outcome.completed_operation);
         // The rebase finished: feature on top of main, conflict content kept.
-        assert_eq!(git_out(&dir, &["symbolic-ref", "--short", "HEAD"]), "feature");
+        assert_eq!(
+            git_out(&dir, &["symbolic-ref", "--short", "HEAD"]),
+            "feature"
+        );
         assert_eq!(git_out(&dir, &["log", "-1", "--format=%s"]), "feat");
         assert_eq!(git_out(&dir, &["log", "--oneline"]).lines().count(), 3);
         // Continue must attach the rewritten commit to the onto commit and
         // commit the chosen bytes, not merely leave them in the worktree.
-        assert_eq!(git_out(&dir, &["rev-parse", "HEAD^"]), git_out(&dir, &["rev-parse", "main"]));
+        assert_eq!(
+            git_out(&dir, &["rev-parse", "HEAD^"]),
+            git_out(&dir, &["rev-parse", "main"])
+        );
         assert_eq!(git_out(&dir, &["show", "HEAD:f.txt"]), "a\nX\nc");
         assert_eq!(read_file_bytes(&dir, "f.txt"), b"a\nX\nc\n");
         assert_eq!(git_out(&dir, &["status", "--porcelain"]), "");
@@ -1713,13 +1753,9 @@ mod tests {
 
         // Accept Yours (left) of the binary and the deleted/modified file.
         // A regular merge: ours = main, theirs = feature.
-        svc.accept_side_quick(
-            &snapshot.session_id,
-            &["bin.dat", "del.txt"],
-            Side::Left,
-        )
-        .await
-        .unwrap();
+        svc.accept_side_quick(&snapshot.session_id, &["bin.dat", "del.txt"], Side::Left)
+            .await
+            .unwrap();
         assert_eq!(read_file_bytes(&dir, "bin.dat"), b"\x00\x01BIN-main\x04");
         // del.txt was deleted by them: accepting ours keeps the file.
         assert_eq!(read_file_bytes(&dir, "del.txt"), b"d2\n");
@@ -1734,7 +1770,10 @@ mod tests {
         assert_eq!(outcome.resolved_files, vec!["t.txt".to_string()]);
         assert_eq!(outcome.remaining_conflicts, 0);
         assert!(outcome.completed_operation);
-        assert_eq!(git_out(&dir, &["log", "-1", "--format=%s"]), "merge feature");
+        assert_eq!(
+            git_out(&dir, &["log", "-1", "--format=%s"]),
+            "merge feature"
+        );
         assert_eq!(git_out(&dir, &["status", "--porcelain"]), "");
     }
 
@@ -1772,7 +1811,10 @@ mod tests {
         assert_eq!(init.left, "a\nSTASH\nc\n");
         assert_eq!(init.right, "a\nCOMMITTED\nc\n");
         // The context supplies the pane titles.
-        assert_eq!(init.titles.left[0].text, "Uncommitted changes from the stash");
+        assert_eq!(
+            init.titles.left[0].text,
+            "Uncommitted changes from the stash"
+        );
         assert_eq!(init.titles.right[0].text, "Uncommitted changes");
 
         // Accept Theirs (right = the committed state) finishes the file.
@@ -1796,7 +1838,10 @@ mod tests {
         let svc = ConflictsService::new(exec.clone(), Some(Arc::clone(&store)));
 
         // Defaults before anything was persisted.
-        assert_eq!(svc.merge_settings().unwrap(), merge_window::default_merge_settings());
+        assert_eq!(
+            svc.merge_settings().unwrap(),
+            merge_window::default_merge_settings()
+        );
         assert_eq!(svc.context_lines().unwrap(), 4);
 
         let settings = rebased_types::merge::MergeSettings {
@@ -1990,7 +2035,12 @@ mod tests {
 
         // Stage 1 does not exist: the base pane is empty, both sides are
         // read from :2 / :3.
-        assert_eq!(git_out(&dir, &["ls-files", "-u", "--", "n.txt"]).lines().count(), 2);
+        assert_eq!(
+            git_out(&dir, &["ls-files", "-u", "--", "n.txt"])
+                .lines()
+                .count(),
+            2
+        );
         let init = svc
             .open_file_merge(&snapshot.session_id, "n.txt")
             .await
@@ -2014,7 +2064,10 @@ mod tests {
         assert_eq!(outcome.resolved_files, vec!["n.txt".to_string()]);
         assert_eq!(outcome.remaining_conflicts, 0);
         assert!(outcome.completed_operation);
-        assert_eq!(git_out(&dir, &["log", "-1", "--format=%s"]), "merge feature");
+        assert_eq!(
+            git_out(&dir, &["log", "-1", "--format=%s"]),
+            "merge feature"
+        );
     }
 
     #[tokio::test]
@@ -2095,7 +2148,10 @@ mod tests {
         assert_eq!(outcome.resolved_files, vec!["size.txt".to_string()]);
         assert_eq!(outcome.remaining_conflicts, 0);
         assert!(outcome.completed_operation);
-        assert_eq!(git_out(&dir, &["log", "-1", "--format=%s"]), "merge feature");
+        assert_eq!(
+            git_out(&dir, &["log", "-1", "--format=%s"]),
+            "merge feature"
+        );
         assert_eq!(git_out(&dir, &["status", "--porcelain"]), "");
     }
 
@@ -2276,10 +2332,10 @@ mod tests {
         let snapshot = svc.start_session(&repo, None).await.unwrap();
         let status_before = git_out(&dir, &["status", "--porcelain"]);
         let config_before = fs::read(dir.join(".git").join("config")).unwrap();
-        let escaped = dir
-            .parent()
-            .unwrap()
-            .join(format!("{}-escaped.txt", dir.file_name().unwrap().to_string_lossy()));
+        let escaped = dir.parent().unwrap().join(format!(
+            "{}-escaped.txt",
+            dir.file_name().unwrap().to_string_lossy()
+        ));
         let escaped_str = escaped.to_string_lossy().into_owned();
 
         let attempts = [
@@ -2335,7 +2391,10 @@ mod tests {
 
         // Nothing outside the session was written.
         assert!(!escaped.exists());
-        assert_eq!(fs::read(dir.join(".git").join("config")).unwrap(), config_before);
+        assert_eq!(
+            fs::read(dir.join(".git").join("config")).unwrap(),
+            config_before
+        );
         assert_eq!(git_out(&dir, &["status", "--porcelain"]), status_before);
         assert!(
             String::from_utf8_lossy(&read_file_bytes(&dir, "f.txt")).contains("<<<<<<<"),
@@ -2387,7 +2446,10 @@ mod tests {
     #[tokio::test]
     async fn real_shelf_conflict_reverses_both_accept_directions() {
         use crate::commit::shelf::Shelf;
-        for (side, expected) in [(Side::Left, &b"shelf\n"[..]), (Side::Right, &b"current\n"[..])] {
+        for (side, expected) in [
+            (Side::Left, &b"shelf\n"[..]),
+            (Side::Right, &b"current\n"[..]),
+        ] {
             let dir = TempDir::new("shelf-session");
             let storage = TempDir::new("shelf-session-storage");
             git(&dir, &["init", "-q", "-b", "main", "."]);
@@ -2400,16 +2462,30 @@ mod tests {
             let repo = open_repo(&exec, &dir);
             repo.refresh().await.unwrap();
             let mut shelf = Shelf::new(storage.0.clone()).unwrap();
-            let item = shelf.shelve(&exec, &repo, &repo.status().changes, "test", true).await.unwrap();
+            let item = shelf
+                .shelve(&exec, &repo, &repo.status().changes, "test", true)
+                .await
+                .unwrap();
             fs::write(dir.join("f.txt"), b"current\n").unwrap();
             git(&dir, &["add", "f.txt"]);
-            assert!(shelf.unshelve(&exec, &repo, &item.id, None, false).await.unwrap());
+            assert!(shelf
+                .unshelve(&exec, &repo, &item.id, None, false)
+                .await
+                .unwrap());
             let svc = service(&exec);
-            let snapshot = svc.start_session(&repo, Some(stash_context())).await.unwrap();
-            let view = svc.open_file_merge(&snapshot.session_id, "f.txt").await.unwrap();
+            let snapshot = svc
+                .start_session(&repo, Some(stash_context()))
+                .await
+                .unwrap();
+            let view = svc
+                .open_file_merge(&snapshot.session_id, "f.txt")
+                .await
+                .unwrap();
             assert_eq!(view.left, "shelf\n");
             assert_eq!(view.right, "current\n");
-            svc.accept_side_quick(&snapshot.session_id, &["f.txt"], side).await.unwrap();
+            svc.accept_side_quick(&snapshot.session_id, &["f.txt"], side)
+                .await
+                .unwrap();
             assert_eq!(read_file_bytes(&dir, "f.txt"), expected);
             let outcome = svc.accept_and_finish(&snapshot.session_id).await.unwrap();
             assert_eq!(outcome.remaining_conflicts, 0);
@@ -2426,12 +2502,22 @@ mod tests {
         let exec = test_executor();
         let repo = open_repo(&exec, &dir);
         let svc = service(&exec);
-        let snapshot = svc.start_session(&repo, Some(stash_context())).await.unwrap();
-        svc.accept_side_quick(&snapshot.session_id, &["bin.dat", "del.txt"], Side::Left).await.unwrap();
+        let snapshot = svc
+            .start_session(&repo, Some(stash_context()))
+            .await
+            .unwrap();
+        svc.accept_side_quick(&snapshot.session_id, &["bin.dat", "del.txt"], Side::Left)
+            .await
+            .unwrap();
         assert_eq!(read_file_bytes(&dir, "bin.dat"), b"\x00\x01BIN-feature\x03");
         assert!(!dir.join("del.txt").exists());
-        assert_eq!(git_out(&dir, &["ls-files", "-u", "--", "bin.dat", "del.txt"]), "");
-        assert_eq!(git_out(&dir, &["show", ":bin.dat"]), "\0\u{1}BIN-feature\u{3}");
+        assert_eq!(
+            git_out(&dir, &["ls-files", "-u", "--", "bin.dat", "del.txt"]),
+            ""
+        );
+        assert_eq!(
+            git_out(&dir, &["show", ":bin.dat"]),
+            "\0\u{1}BIN-feature\u{3}"
+        );
     }
-
 }
