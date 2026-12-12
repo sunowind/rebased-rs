@@ -55,7 +55,7 @@ export function refLabels(refs: string[], o: RefLabelOptions): RefLabel[] {
   for (const r of remotes) if (!usedRemotes.has(r)) out.push({ text: r, kinds: ['remote'], tip: r, names: [r] });
   if (tags.length) {
     if (o.showTagNames) for (const t of tags) out.push({ text: t, kinds: ['tag'], tip: t, names: [t] });
-    else out.push({ text: o.compact && out.length ? '' : tags.length > 1 ? `${tags[0]} +${tags.length - 1}` : tags[0], kinds: ['tag'], tip: tags.join(', '), names: tags });
+    else out.push({ text: '', kinds: ['tag'], tip: tags.join(', '), names: tags });
   }
   return out;
 }
@@ -83,7 +83,7 @@ export function RefLabels({ labels, left }: { labels: RefLabel[]; left?: boolean
     <span class={`refs ${left ? 'left' : ''}`}>
       {sorted.map(l => (
         // The ref type is part of the key: a branch and a tag of the same name are distinct labels.
-        <span class="ref-label" data-tip={l.tip} key={`${l.kinds.join('+')}:${l.tip}`}>
+        <span class="ref-label" data-tip={l.tip} role={l.text ? undefined : 'img'} aria-label={l.text ? undefined : l.tip} key={`${l.kinds.join('+')}:${l.tip}`}>
           <RefIcon kinds={l.kinds} />
           {l.text && <span>{l.text}</span>}
         </span>

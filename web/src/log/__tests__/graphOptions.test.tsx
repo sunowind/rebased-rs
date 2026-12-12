@@ -39,7 +39,8 @@ function rows(sequence: number[], longEdges: boolean): RowData[] {
     h: sha(n), p: parents[n].map(sha), s: titles[n],
     an: 'Fixture Author', ae: 'qa@example.invalid', at: 1_600_000_000 + n,
     cn: 'Fixture Committer', ct: 1_700_000_000 - n,
-    refs: n === 5 ? ['refs/tags/side-tag'] : [], b: true,
+    refs: n === 5 ? ['refs/tags/side-tag']
+      : n === 0 ? ['HEAD', 'refs/heads/main', 'refs/remotes/origin/main', 'refs/tags/v1', 'refs/tags/v2'] : [], b: true,
     g: {
       lane: 0, color: 0, width: 2,
       // A compact wire representation of the through-lane and jump stubs
@@ -83,7 +84,7 @@ async function open() {
       return { total: order.length, done: true, gen: ++gen };
     }
     if (method === 'setSettings') {
-      longEdges = !!(query.patch as { showLongEdges: boolean }).showLongEdges;
+      longEdges = (query.patch as { showLongEdges?: boolean }).showLongEdges ?? longEdges;
       return undefined;
     }
     if (method === 'details') return {};
@@ -156,4 +157,38 @@ it('switches real SVG graph rows between through-line and jump stub without chan
   await waitFor(() => expect(graph('main-02').querySelectorAll('line')).toHaveLength(2));
   await expectRows(date);
   expect(s.selectedRows().map(row => row.h)).toEqual([sha(5)]);
+});
+
+it.each([true, false])('toggles tag names but keeps tag markers, tooltips and branches (compact: %s)', async compact => {
+  const s = await open();
+  await expectRows(date);
+  if (!compact) await choose('Compact References View', 'View Options');
+  const row = (id: number) => screen.getByText(titles[id], { exact: true }).closest('[role=row]')!;
+  const tags = (id: number) => Array.from(row(id).querySelectorAll('.ref-icon.tag'), marker => {
+    const label = marker.closest('.ref-label')!;
+    return [label.textContent, label.getAttribute('data-tip')];
+  });
+  const branches = () => Array.from(row(0).querySelectorAll('.ref-label'))
+    .filter(label => !label.querySelector('.tag')).map(label => label.textContent);
+  const expectedBranches = compact ? ['origin & main'] : ['main', 'origin/main'];
+  const expectShown = () => {
+    expect(tags(0)).toEqual([['v1', 'v1'], ['v2', 'v2']]);
+    expect(tags(5)).toEqual([['side-tag', 'side-tag']]);
+    expect(branches()).toEqual(expectedBranches);
+  };
+  expectShown();
+  fireEvent.mouseDown(row(5));
+  await choose('Tag Names', 'View Options');
+  expect(tags(0)).toEqual([['', 'v1, v2']]);
+  expect(tags(5)).toEqual([['', 'side-tag']]);
+  expect(screen.getByRole('img', { name: 'v1, v2' })).toBeTruthy();
+  expect(screen.getByRole('img', { name: 'side-tag' })).toBeTruthy();
+  expect(branches()).toEqual(expectedBranches);
+  await choose('Tag Names', 'View Options');
+  expectShown();
+  await expectRows(date);
+  expect(s.selectedRows().map(r => r.h)).toEqual([sha(5)]);
+  const patches = rpcTransport.callsOf('logTabCall')
+    .filter(c => c.params.method === 'setSettings').map(c => c.params.params);
+  expect(patches.slice(-2)).toEqual([{ patch: { showTagNames: false } }, { patch: { showTagNames: true } }]);
 });
