@@ -569,8 +569,7 @@ export class MergeController {
       // Apply Changes runs on document keydown. Block CodeMirror's insertBlankLine
       // first, without stopping the event from reaching the merge window.
       { key: 'Mod-Enter', run: () => true },
-      { key: 'F7', run: () => (this.navigate(1), true) },
-      { key: 'Shift-F7', run: () => (this.navigate(-1), true) },
+      // F7 / Shift+F7 bubble to the window's document handler; never navigate twice.
       { key: 'Mod-Alt-ArrowDown', run: () => (this.navigate(1), true) },
       { key: 'Mod-Alt-ArrowUp', run: () => (this.navigate(-1), true) },
       // The physical-Control forms keep working where they already did (they were the only match before Mod-).

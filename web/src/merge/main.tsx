@@ -452,7 +452,7 @@ export function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
         return;
       }
       if (document.querySelector('.popup')) return;
-      if (e.key === 'F7') {
+      if (e.key === 'F7' && !e.ctrlKey && !e.altKey && !e.metaKey) {
         e.preventDefault();
         c.navigate(e.shiftKey ? -1 : 1);
       } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
