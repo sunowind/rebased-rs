@@ -1268,7 +1268,18 @@ pub async fn open_reset_dialog(
 ) -> Result<Option<Value>, RpcError> {
     let (root, repo) = require_repo(state, Some(root.to_string()))?;
     let info = repo.info();
+    let fixed = if editable {
+        None
+    } else {
+        let [commit] = commits.as_slice() else {
+            return Err(invalid("Select one commit to reset to."));
+        };
+        let hash =
+            str_field(commit, "hash").ok_or_else(|| invalid("No reset commit was found."))?;
+        Some((HistoryDialog::new(&repo, &info), hash))
+    };
     let props = json!({
+        "root": root,
         "commits": commits,
         "branch": info.branch.unwrap_or_else(|| "HEAD".to_string()),
         "mode": mode,
@@ -1279,6 +1290,7 @@ pub async fn open_reset_dialog(
     let methods = dialog::submit_operation(move |payload: Value| {
         let app = app_handle.clone();
         let root = root_owned.clone();
+        let fixed = fixed.clone();
         async move {
             let state = app.state::<AppState>();
             let root = require_open_repo(&state, &root)?;
@@ -1293,6 +1305,12 @@ pub async fn open_reset_dialog(
                 .filter(|target| !target.is_empty())
                 .ok_or_else(|| invalid("ops.reset: select a commit to reset to"))?;
             validate_git_arg(&target, "The reset target")?;
+            if let Some((pin, expected)) = fixed {
+                if target != expected {
+                    return Err(invalid("Reset target changed. Reopen the Log menu."));
+                }
+                pin.resolve_root(&state, &payload).await?;
+            }
             let outcome =
                 history::reset_head(&state.executor, Path::new(&root), mode, &target).await?;
             dialog::open_conflicts_if_any(&app, &state, &root).await?;

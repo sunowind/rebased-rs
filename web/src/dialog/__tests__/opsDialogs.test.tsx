@@ -259,6 +259,25 @@ describe('ops.tag', () => {
   });
 });
 
+describe('ops.reset from Log', () => {
+  it('shows the reviewed commit, branch and repository; changing mode then canceling never submits', () => {
+    const commits = [{ hash: hash(3), subject: 'B-target', author: 'Jane Doe', repo: 'beta' }];
+    const { submit, cancel } = open('ops.reset', { commits, branch: 'topic', root: '/selected/beta', editable: false });
+    expect(screen.getByText('/selected/beta')).toBeTruthy();
+    expect(screen.getByText(hash(3).slice(0, 8))).toBeTruthy();
+    expect(screen.getByText(/B-target/).textContent).toContain('beta');
+    expect(screen.getByText('topic')).toBeTruthy();
+    expect(screen.queryByRole('textbox')).toBeNull();
+    for (const mode of ['Soft', 'Mixed', 'Hard', 'Keep']) expect(screen.getByRole('radio', { name: mode })).toBeTruthy();
+    fireEvent.click(screen.getByRole('radio', { name: 'Hard' }));
+    expect(button('Hard Reset')).toBeTruthy();
+    fireEvent.click(button('Cancel'));
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(submit).not.toHaveBeenCalled();
+    expect(rpcTransport.calls).toEqual([]);
+  });
+});
+
 describe('ops.newBranch', () => {
   const props: NewBranchProps = {
     title: 'New Branch',
@@ -273,6 +292,19 @@ describe('ops.newBranch', () => {
   };
 
   const nameInput = () => document.querySelector<HTMLInputElement>('input.text-field')!;
+
+  it('discards a valid edited draft at a selected non-HEAD log commit on Cancel', () => {
+    const title = "New Branch from '" + hash(3) + "'";
+    const { submit, cancel } = open('ops.newBranch', { ...props, title, root: '/selected/beta', initial: '', showOverwrite: false });
+    expect(screen.getByText('/selected/beta')).toBeTruthy();
+    expect(screen.getByText(title)).toBeTruthy();
+    fireEvent.input(nameInput(), { target: { value: 'from-row' } });
+    expect(button('Create').disabled).toBe(false);
+    fireEvent.click(button('Cancel'));
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(submit).not.toHaveBeenCalled();
+    expect(rpcTransport.calls).toEqual([]);
+  });
 
   it('submits the prefilled name with Checkout on', async () => {
     const { submit } = open('ops.newBranch', props);

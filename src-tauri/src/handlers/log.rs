@@ -466,6 +466,11 @@ async fn commit_action(
         windows::open_diff_window(app, &request)?;
         return Ok(Value::Null);
     }
+    if matches!(id.as_str(), "newBranch" | "reset") {
+        let target = checkout::Target::capture(state, tab_id, args).await?;
+        target.open_dialog(app, state, tab_id, &id).await?;
+        return Ok(Value::Null);
+    }
     if matches!(id.as_str(), "checkoutBranch" | "checkoutRevision") {
         return checkout::run(app, state, tab_id, args).await;
     }
@@ -559,16 +564,6 @@ async fn commit_action(
             )?;
             Ok(Value::Null)
         }
-        "reset" => {
-            if hashes.is_empty() {
-                return Err(invalid("log.action reset requires a hash"));
-            }
-            let mode = str_field(args, "arg");
-            let commits = crate::handlers::ops::commit_summaries(state, &root, &hashes).await?;
-            crate::handlers::ops::open_reset_dialog(app, state, &root, commits, mode, false)
-                .await?;
-            Ok(Value::Null)
-        }
         "revert" => {
             let mut saver = StashSaver::new(true);
             let outcome = history::revert_commits(
@@ -653,36 +648,6 @@ async fn commit_action(
             .await?;
             dialog::open_conflicts_if_any(app, state, &root).await?;
             Ok(outcome_json(&outcome))
-        }
-        "newBranch" => {
-            let from = hashes.first().cloned();
-            match str_field(args, "arg") {
-                // A supplied name creates the branch directly.
-                Some(name) => {
-                    let options = rebased_core::ops::branches::CreateBranchOptions {
-                        name: &name,
-                        from: from.as_deref(),
-                        checkout: true,
-                        overwrite: false,
-                        track: false,
-                        smart_policy: SmartPolicy::Smart,
-                    };
-                    let outcome = rebased_core::ops::branches::create_branch(
-                        exec,
-                        Path::new(&root),
-                        &options,
-                        Some(&state.store),
-                    )
-                    .await?;
-                    Ok(outcome_json(&outcome))
-                }
-                // Otherwise the New Branch dialog collects the name.
-                None => {
-                    crate::handlers::branches::open_new_branch_dialog(app, state, &root, "", from)
-                        .await?;
-                    Ok(Value::Null)
-                }
-            }
         }
         "newTag" => {
             let commit = hashes.first().cloned();

@@ -327,21 +327,10 @@ async fn run_top(app: &AppHandle, state: &AppState, params: &Value) -> Result<Va
     }
 }
 
-/// `ops.newBranch` dialog → `git branch` / `git checkout -b` (shared by the
-/// Branches popup and the log context menu).
-pub async fn open_new_branch_dialog(
-    app: &AppHandle,
-    state: &AppState,
-    root: &str,
-    initial: &str,
-    from: Option<String>,
-) -> Result<Option<String>, RpcError> {
-    let repo = state
-        .repos
-        .get(root)
-        .ok_or_else(|| crate::errors::not_found(format!("repository is not open: {root}")))?;
-    let (locals, remotes): (Vec<String>, Vec<String>) = repo
-        .refs()
+pub(super) fn new_branch_names(
+    repo: &rebased_core::repo::Repository,
+) -> (Vec<String>, Vec<String>) {
+    repo.refs()
         .iter()
         .filter(|r| {
             r.ref_type == rebased_types::RefType::Local
@@ -354,7 +343,23 @@ pub async fn open_new_branch_dialog(
                 r.push(reference.name.clone());
             }
             (l, r)
-        });
+        })
+}
+
+/// `ops.newBranch` dialog → `git branch` / `git checkout -b` (shared by the
+/// Branches popup and general command entry points).
+pub async fn open_new_branch_dialog(
+    app: &AppHandle,
+    state: &AppState,
+    root: &str,
+    initial: &str,
+    from: Option<String>,
+) -> Result<Option<String>, RpcError> {
+    let repo = state
+        .repos
+        .get(root)
+        .ok_or_else(|| crate::errors::not_found(format!("repository is not open: {root}")))?;
+    let (locals, remotes) = new_branch_names(&repo);
     let current_branch = repo.info().branch.unwrap_or_else(|| "HEAD".to_owned());
     let start_label = from.as_deref().unwrap_or(&current_branch);
     let props = json!({

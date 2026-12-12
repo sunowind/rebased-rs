@@ -90,6 +90,7 @@ registerDialog<{ operation: string; files: string[]; untracked: boolean }>('ops.
 
 export interface NewBranchProps {
   title: string;
+  root?: string;
   okLabel: string;
   initial: string;
   mode: 'create' | 'rename';
@@ -163,6 +164,7 @@ registerDialog<NewBranchProps>('ops.newBranch', ({ props, submit, cancel }) => {
         </>
       }
     >
+      {props.root && <Row label={t('Repository:')}><span class="mono">{props.root}</span></Row>}
       <Row label={t('New branch name:')}>
         <input
           class={`text-field ${error && (touched || name !== props.initial) ? 'error' : ''}`}
@@ -253,15 +255,16 @@ const RESET_MODES = [
   { id: 'keep', label: t('Keep'), desc: t('Files will be reverted to the state of the selected commit,\nbut local changes will be kept intact.') },
 ];
 
-registerDialog<{ commits: { hash: string; subject: string; author: string; repo: string }[]; branch: string; mode?: string; editable?: boolean }>('ops.reset', ({ props, submit, cancel }) => {
+registerDialog<{ commits: { hash: string; subject: string; author: string; repo: string }[]; branch: string; mode?: string; editable?: boolean; root?: string }>('ops.reset', ({ props, submit, cancel }) => {
   const [mode, setMode] = useState(props.mode ?? 'mixed');
   const [target, setTarget] = useState(props.commits[0]?.hash ?? 'HEAD');
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
   const ok = async () => {
     if (busy) return;
     setBusy(true);
     try {
-      await submit({ mode, target });
+      setError(await submit({ mode, target }));
     } finally {
       setBusy(false);
     }
@@ -273,6 +276,7 @@ registerDialog<{ commits: { hash: string; subject: string; author: string; repo:
       onCancel={cancel}
       onOk={ok}
       okDisabled={busy}
+      error={error}
       buttons={
         <>
           <Button onClick={cancel}>{t('Cancel')}</Button>
@@ -285,6 +289,10 @@ registerDialog<{ commits: { hash: string; subject: string; author: string; repo:
       <div style={{ lineHeight: '20px', whiteSpace: 'pre-line' }}>
         {t('This will reset the current branch head to the selected commit,\nand update the working tree and the index according to the selected mode:')}
       </div>
+      {!props.editable && <>
+        {props.root && <Row label={t('Repository:')}><span class="mono">{props.root}</span></Row>}
+        <Row label={t('Current branch:')}><span class="mono">{props.branch}</span></Row>
+      </>}
       {props.editable ? (
         <Row label={t('To commit:')}>
           <input class="text-field mono" value={target} autofocus spellcheck={false} onInput={e => setTarget((e.currentTarget as HTMLInputElement).value)} />
@@ -293,7 +301,7 @@ registerDialog<{ commits: { hash: string; subject: string; author: string; repo:
         props.commits.map(c => (
           <div class="secondary" key={c.hash} style={{ padding: '4px 0 2px', lineHeight: '18px' }}>
             <span class="mono">{c.hash.slice(0, 8)}</span>{' '}
-            {props.commits.length > 1 ? t('"{0}" by {1} in {2}', c.subject, c.author, c.repo) : t('"{0}" by {1}', c.subject, c.author)}
+            {c.repo ? t('"{0}" by {1} in {2}', c.subject, c.author, c.repo) : t('"{0}" by {1}', c.subject, c.author)}
           </div>
         ))
       )}

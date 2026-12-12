@@ -97,6 +97,9 @@ export async function commitMenu(store: LogStore, anchor: Anchor) {
   });
 
   const canCheckout = !!target && !info.mixedRoots && info.operation === 'none';
+  const rowDialog = (id: 'reset' | 'newBranch') => () => {
+    if (canCheckout) store.sendAction('commit', { ...target, id });
+  };
   const checkoutAction = (arg?: string) => () => {
     if (canCheckout) store.sendAction('commit', { ...target, id: arg ? 'checkoutBranch' : 'checkoutRevision', arg });
   };
@@ -138,7 +141,7 @@ export async function commitMenu(store: LogStore, anchor: Anchor) {
       action: () => store.sendAction('commit', { id: 'compareWithLocal', root: compareRoot, hashes }),
     },
     { separator: true },
-    { label: t('Reset Current Branch to Here…'), icon: 'vcs/revert', disabled: !one || store.head.detached && !store.head.hash, action: a('reset') },
+    { label: t('Reset Current Branch to Here…'), icon: 'vcs/revert', disabled: !canCheckout, action: rowDialog('reset') },
     { label: rows.length > 1 ? t('Revert Commits') : t('Revert Commit'), disabled: info.operation !== 'none', action: a('revert') },
     { label: t('Undo Commit…'), disabled: !editable || !noMergesEditable, action: a('undo') },
     { separator: true },
@@ -162,7 +165,7 @@ export async function commitMenu(store: LogStore, anchor: Anchor) {
     { label: t('Add Commits to Remote Branch…'), disabled: true },
     { separator: true },
     ...branchGroups,
-    { label: t('New Branch…'), disabled: !one, action: a('newBranch') },
+    { label: t('New Branch…'), disabled: !canCheckout, action: rowDialog('newBranch') },
     { label: t('New Tag…'), disabled: !one, action: a('newTag') },
     { separator: true },
     { label: t('Go to Child Commit'), shortcut: '←', disabled: !one, action: () => void goToRelative(store, 'child', row) },

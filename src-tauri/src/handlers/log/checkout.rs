@@ -82,6 +82,110 @@ impl Target {
         Ok(())
     }
 
+    async fn reset_preview(&self, state: &AppState, tab_id: &str) -> Result<Vec<Value>, RpcError> {
+        self.verify(state, tab_id).await?;
+        let summaries = crate::handlers::ops::commit_summaries(
+            state,
+            &self.root,
+            std::slice::from_ref(&self.hash),
+        )
+        .await?;
+        if summaries.len() != 1 || summaries[0]["hash"] != self.hash {
+            return Err(stale());
+        }
+        Ok(summaries)
+    }
+
+    pub(super) async fn open_dialog(
+        self,
+        app: &AppHandle,
+        state: &AppState,
+        tab_id: &str,
+        id: &str,
+    ) -> Result<(), RpcError> {
+        if id == "reset" {
+            let commits = self.reset_preview(state, tab_id).await?;
+            crate::handlers::ops::open_reset_dialog(app, state, &self.root, commits, None, false)
+                .await?;
+            return Ok(());
+        }
+        let props = self.branch_preview(state, tab_id).await?;
+        let tab_id = tab_id.to_string();
+        let target = Arc::new(self);
+        let app_handle = app.clone();
+        let methods = dialog::submit_operation(move |payload| {
+            let app = app_handle.clone();
+            let target = target.clone();
+            let tab_id = tab_id.clone();
+            async move {
+                let state = app.state::<AppState>();
+                let name = target.create_branch(&state, &tab_id, &payload).await?;
+                crate::handlers::ops::after_dialog_operation(&app, &state, &target.root).await;
+                Ok(json!({ "name": name }))
+            }
+        });
+        show_dialog(app, &state.dialogs, "ops.newBranch", props, Some(methods)).await?;
+        Ok(())
+    }
+
+    async fn branch_preview(&self, state: &AppState, tab_id: &str) -> Result<Value, RpcError> {
+        self.verify(state, tab_id).await?;
+        let (locals, remotes) = crate::handlers::branches::new_branch_names(&self.repo);
+        // This menu grants creation from one commit, not moving an existing ref.
+        Ok(json!({
+            "title": format!("New Branch from '{}'", self.hash), "root": self.root,
+            "okLabel": "Create", "initial": "", "mode": "create", "checkout": true,
+            "showCheckout": true, "showOverwrite": false, "locals": locals, "remotes": remotes
+        }))
+    }
+
+    async fn create_branch(
+        &self,
+        state: &AppState,
+        tab_id: &str,
+        payload: &Value,
+    ) -> Result<String, RpcError> {
+        let name = str_field(payload, "name").ok_or_else(|| invalid("Enter a branch name."))?;
+        let checkout = payload["checkout"].as_bool().ok_or_else(stale)?;
+        if payload["overwrite"] != false
+            || payload.get("root").is_some_and(|root| root != &self.root)
+        {
+            return Err(invalid(
+                "Choose a new branch name in the selected repository.",
+            ));
+        }
+        self.verify(state, tab_id).await?;
+        let root = self.repo.root();
+        let refs = engine::list_refs(&state.executor, root, &Default::default()).await?;
+        engine::validate_new_branch(&refs, &name, false).map_err(invalid)?;
+        if checkout {
+            state
+                .executor
+                .run(
+                    Some(root),
+                    &[
+                        "switch",
+                        "--no-overwrite-ignore",
+                        "--no-track",
+                        "-c",
+                        &name,
+                        "--",
+                        &self.hash,
+                    ],
+                )
+                .await?;
+        } else {
+            state
+                .executor
+                .run(
+                    Some(root),
+                    &["branch", "--no-track", "--", &name, &self.hash],
+                )
+                .await?;
+        }
+        Ok(name)
+    }
+
     async fn switch(
         &self,
         state: &AppState,
@@ -245,6 +349,105 @@ mod tests {
             std::fs::read(root.join(".git/HEAD")).unwrap(),
             std::fs::read(root.join("a.txt")).unwrap(),
         )
+    }
+
+    #[tokio::test]
+    async fn log_row_previews_leave_dirty_clones_untouched_and_creation_uses_the_reviewed_commit() {
+        if !isolated("handlers::log::checkout::tests::log_row_previews_leave_dirty_clones_untouched_and_creation_uses_the_reviewed_commit") {
+            return;
+        }
+        let mut cleanup = Cleanup::new();
+        let active = cleanup.repo("new-active").canonicalize().unwrap();
+        let selected = cleanup.repo("new-target").canonicalize().unwrap();
+        write(&selected, "a.txt", "row");
+        commit_all(&selected, "selected revision");
+        let run = |args: &[&str]| git(&selected, args).trim().to_owned();
+        let revision = run(&["rev-parse", "HEAD"]);
+        write(&selected, "a.txt", "later");
+        commit_all(&selected, "later revision");
+        let tip = run(&["rev-parse", "HEAD"]);
+        for repo in [&active, &selected] {
+            write(repo, "a.txt", "staged");
+            git(repo, &["add", "a.txt"]);
+            write(repo, "a.txt", "working");
+        }
+        let state = crate::test_state();
+        state.repos.open(&active).await.unwrap().unwrap();
+        state.repos.open(&selected).await.unwrap().unwrap();
+        state.set_active_root(Some(active.to_string_lossy().into_owned()));
+        let init = open_tab(
+            &state,
+            json!({"mode":"log","repoRoots":[active],"multi":true}),
+        )
+        .await
+        .unwrap();
+        let tab = init["tabId"].as_str().unwrap();
+        let args = json!({"root":selected, "hashes":[revision], "expectedHead":tip, "expectedBranch":"main"});
+        let pin = Target::capture(&state, tab, &args).await.unwrap();
+        let raw = || std::fs::read(selected.join(".git/index")).unwrap();
+        let before = (snapshot(&selected), raw());
+        let wrong = snapshot(&active);
+        let summary = pin.reset_preview(&state, tab).await.unwrap();
+        assert_eq!(summary[0]["hash"], revision);
+        assert_eq!(summary[0]["subject"], "selected revision");
+        assert_eq!(summary[0]["repo"], pin.repo.name());
+        let props = pin.branch_preview(&state, tab).await.unwrap();
+        assert_eq!(props["root"], selected.to_string_lossy().as_ref());
+        assert_eq!(props["title"], format!("New Branch from '{revision}'"));
+        assert_eq!(props["showOverwrite"], false);
+        assert_eq!((snapshot(&selected), raw()), before);
+        assert_eq!(snapshot(&active), wrong);
+
+        let payload = |checkout| json!({"name":"from-row","checkout":checkout,"overwrite":false});
+        assert!(pin
+            .create_branch(&state, tab, &payload(true))
+            .await
+            .is_err());
+        assert_eq!(snapshot(&selected), before.0);
+        assert!(pin
+            .create_branch(
+                &state,
+                tab,
+                &json!({"name":"main","checkout":false,"overwrite":true})
+            )
+            .await
+            .is_err());
+        pin.create_branch(&state, tab, &payload(false))
+            .await
+            .unwrap();
+        assert_eq!(run(&["rev-parse", "refs/heads/from-row"]), revision);
+        assert_eq!(run(&["rev-parse", "HEAD"]), tip);
+        assert_eq!(run(&["show", ":a.txt"]), "staged");
+        assert_eq!(std::fs::read(selected.join("a.txt")).unwrap(), b"working");
+        run(&[
+            "restore",
+            "--source=HEAD",
+            "--staged",
+            "--worktree",
+            "--",
+            "a.txt",
+        ]);
+        pin.create_branch(
+            &state,
+            tab,
+            &json!({"name":"attached","checkout":true,"overwrite":false}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(run(&["symbolic-ref", "HEAD"]), "refs/heads/attached");
+        assert_eq!(run(&["rev-parse", "HEAD"]), revision);
+        assert_eq!(std::fs::read(selected.join("a.txt")).unwrap(), b"row");
+        assert!(pin.reset_preview(&state, tab).await.is_err());
+        assert!(pin
+            .create_branch(
+                &state,
+                tab,
+                &json!({"name":"late","checkout":false,"overwrite":false})
+            )
+            .await
+            .is_err());
+        assert_eq!(run(&["branch", "--list", "late"]), "");
+        assert_eq!(snapshot(&active), wrong);
     }
 
     #[tokio::test]

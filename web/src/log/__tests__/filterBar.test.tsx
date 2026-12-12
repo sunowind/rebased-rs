@@ -1498,6 +1498,19 @@ describe('Log table: selection, navigation and comparisons', () => {
     await waitFor(() => expect(onError).toHaveBeenCalledExactlyOnceWith(error));
   });
 
+  it.each([['Reset Current Branch to Here…', 'reset'], ['New Branch…', 'newBranch']])('pins %s to the non-HEAD row that opened the dialog', async (name, id) => {
+    await show();
+    select('older');
+    const item = await menuItem('older', name);
+    key('Home');
+    selected(0);
+    fireEvent.click(item);
+    expect(paramsOf('action')).toEqual({ command: 'commit', args: {
+      id, root, hashes: [hash(3)], expectedHead: hash(1), expectedBranch: 'main',
+    } });
+    expect(callsOf('action')).toHaveLength(1);
+  });
+
   it.each(['Compare Versions', 'Compare with Local'])('pins %s to the original menu selection and root', async name => {
     await show();
     const pair = name === 'Compare Versions';
