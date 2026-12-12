@@ -1349,7 +1349,8 @@ fn report_stash_delete_error(app: &AppHandle, error: RpcError) -> RpcError {
 }
 
 /// `drop`: drops one stash and returns the refreshed stash list.
-pub async fn stash_drop_and_list(
+#[cfg(test)]
+async fn stash_drop_and_list(
     state: &AppState,
     root: &str,
     ref_name: &str,
@@ -1359,7 +1360,8 @@ pub async fn stash_drop_and_list(
 }
 
 /// `clear`: drops every stash of the repository (`[]` comes back).
-pub async fn stash_clear_all(state: &AppState, root: &str) -> Result<Value, RpcError> {
+#[cfg(test)]
+async fn stash_clear_all(state: &AppState, root: &str) -> Result<Value, RpcError> {
     state.commit.lock().await.stash_clear(root).await?;
     Ok(json!([]))
 }

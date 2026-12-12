@@ -41,7 +41,7 @@ it.each([
   fireEvent.change(root, { target: { value: '/b' } });
   fireEvent.mouseDown(await unstash().findByText(older.message));
   fireEvent.click(unstash().getByRole('button', { name: action }));
-  expect(rpcTransport.last(method)?.args).toEqual(['parent', action === 'Drop' ? { root: '/b', ref: older.ref } : { root: '/b' }]);
+  expect(rpcTransport.last(method)?.args).toEqual(['parent', action === 'Drop' ? { root: '/b', ref: older.hash } : { root: '/b' }]);
 
   act(() => rpcTransport.emitEvent('appDialogOpenEvent', {
     dialogId: 'confirm', kind: 'confirm',
