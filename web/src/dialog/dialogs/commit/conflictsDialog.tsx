@@ -179,7 +179,7 @@ registerDialog<Payload>('commit.conflicts', ({ props, cancel, dialogId }) => {
         { label: t('Accept ‘{0}’', yoursLabel), disabled: disabled || resolvedSelected || !completeSelection, action: () => accept([...selected], true) },
         { label: t('Accept ‘{0}’', theirsLabel), disabled: disabled || resolvedSelected || !completeSelection, action: () => accept([...selected], false) },
         { separator: true },
-        { label: t('Revert Conflict Resolution'), icon: 'vcs/revert', disabled: disabled || !onlyRevertable, action: () => void commands.dialogConflictsRevert(dialogId, { keys: [...selected] }) },
+        { label: t('Revert Conflict Resolution'), icon: 'vcs/revert', disabled: disabled || !onlyRevertable, action: () => void runProtected(() => commands.dialogConflictsRevert(dialogId, { keys: [...selected] })) },
       ],
       anchorAt(e),
     );

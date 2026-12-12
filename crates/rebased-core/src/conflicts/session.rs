@@ -1036,6 +1036,14 @@ impl ConflictsService {
         path: &str,
         bytes: &[u8],
     ) -> Result<bool, CoreError> {
+        Ok(self.original_conflict(repo, path).await?.as_deref() == Some(bytes))
+    }
+
+    async fn original_conflict(
+        &self,
+        repo: &Repository,
+        path: &str,
+    ) -> Result<Option<Vec<u8>>, CoreError> {
         let root = repo.root();
         let oid_text = match loose_auto_merge_ref(repo.git_dir()) {
             Ok(Some(oid)) => oid,
@@ -1055,15 +1063,15 @@ impl ConflictsService {
                     )
                     .await?;
                 if reference.exit_code != 0 {
-                    return Ok(false);
+                    return Ok(None);
                 }
                 reference.stdout_utf8()
             }
-            Err(_) => return Ok(false),
+            Err(_) => return Ok(None),
         };
         let oid = oid_text.strip_suffix('\n').unwrap_or(&oid_text);
         if !matches!(oid.len(), 40 | 64) || !oid.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return Ok(false);
+            return Ok(None);
         }
         let format = self
             .exec
@@ -1078,17 +1086,17 @@ impl ConflictsService {
             )
             .await?;
         if format.exit_code != 0 {
-            return Ok(false);
+            return Ok(None);
         }
         let format = format.stdout_utf8();
         let width = match format.strip_suffix('\n').unwrap_or(&format) {
             "sha1" => 40,
             "sha256" => 64,
-            _ => return Ok(false),
+            _ => return Ok(None),
         };
         // Git can DWIM a hex string of the wrong length as a named ref.
         if oid.len() != width {
-            return Ok(false);
+            return Ok(None);
         }
         let spec = format!("{oid}:{path}");
         let out = self
@@ -1103,7 +1111,7 @@ impl ConflictsService {
                 },
             )
             .await?;
-        Ok(out.exit_code == 0 && out.stdout == bytes)
+        Ok((out.exit_code == 0).then_some(out.stdout))
     }
 
     async fn resume_draft(&self, sess: &ConflictSession, path: &str) -> Result<(), CoreError> {
@@ -1748,6 +1756,28 @@ impl ConflictsService {
 
     // ------------------------------------------------------------ dialog actions
 
+    async fn opening_baseline(
+        &self,
+        sess: &ConflictSession,
+        path: &str,
+    ) -> Result<PlannedStart, CoreError> {
+        let bytes = draft_worktree(&sess.root, path)?;
+        let hash = self.draft_hash(&sess.root, bytes.clone()).await?;
+        // Rebase and stash may have an original AUTO_MERGE tree.
+        // Also reject edits made before the session when it exists.
+        // A shelf applied with git apply --3way has no such tree.
+        let has_original = sess.source.operation == OngoingOperation::Rebase
+            || loose_auto_merge_ref(sess.repo.git_dir())?.is_some();
+        if sess.opening_hashes.get(path) != Some(&hash)
+            || (has_original && !self.is_pristine_conflict(&sess.repo, path, &bytes).await?)
+        {
+            return Err(CoreError::Invalid(format!(
+                "The working tree changed for {path}. Review it before accepting a side."
+            )));
+        }
+        Ok(PlannedStart::Worktree(bytes))
+    }
+
     /// "Resolve All Simple Conflicts": applies non-conflicting changes and
     /// resolves simple conflicts in every unresolved mergeable file via
     /// `MergeModel::resolve_all_changes_automatically` (never
@@ -1765,6 +1795,7 @@ impl ConflictsService {
             .iter()
             .map(|c| c.path.clone())
             .collect();
+        let source = self.conflict_source(&sess.repo).await?;
         let resolved_before: usize = {
             let mut st = sess.state.lock().expect("conflicts session state");
             st.resolve_pressed_once = true;
@@ -1788,6 +1819,7 @@ impl ConflictsService {
         };
         let mut planned = Vec::new();
         for path in targets {
+            sess.source.check(&source, &path)?;
             // Rebuild after revert; binary and deleted/modified paths stay
             // available through their explicit "accept a side" actions.
             match read_file(&sess, &path, |f| (f.kind, f.model.is_none())) {
@@ -1826,8 +1858,14 @@ impl ConflictsService {
                     continue;
                 };
                 planned_file = current;
+            } else {
+                planned_file.1 = Some(self.opening_baseline(&sess, &path).await?);
             }
             planned.push((path, planned_file));
+        }
+        let current = self.conflict_source(&sess.repo).await?;
+        for (path, _) in &planned {
+            sess.source.check(&current, path)?;
         }
         for (written, (path, (finish, planned_start))) in planned.into_iter().enumerate() {
             let result = self
@@ -1939,25 +1977,10 @@ impl ConflictsService {
                 )));
             };
             sess.source.check(&current, path)?;
-            let observed = if !sess.managed_merge {
-                let bytes = draft_worktree(&sess.root, path)?;
-                let hash = self.draft_hash(&sess.root, bytes.clone()).await?;
-                // Rebase and stash may have an original AUTO_MERGE tree.
-                // Also reject edits made before the session when it exists.
-                // A shelf applied with git apply --3way has no such tree.
-                let has_original = sess.source.operation == OngoingOperation::Rebase
-                    || loose_auto_merge_ref(sess.repo.git_dir())?.is_some();
-                if sess.opening_hashes.get(path) != Some(&hash)
-                    || (has_original
-                        && !self.is_pristine_conflict(&sess.repo, path, &bytes).await?)
-                {
-                    return Err(CoreError::Invalid(format!(
-                        "The working tree changed for {path}. Review it before accepting a side."
-                    )));
-                }
-                Some(PlannedStart::Worktree(bytes))
-            } else {
+            let observed = if sess.managed_merge {
                 None
+            } else {
+                Some(self.opening_baseline(&sess, path).await?)
             };
             if kind == ConflictKind::Text {
                 // Preflight all text files, even if a different path is first.
@@ -2095,67 +2118,95 @@ impl ConflictsService {
         Ok(())
     }
 
-    /// "Revert Conflict Resolution": the file returns to its original
-    /// conflicted state — the merge model is dropped and a saved partial
-    /// result is restored with `git checkout -m`.
+    /// A saved draft can be discarded only while it is still the exact file
+    /// we wrote. Resolve every path and the source bytes before the first reset.
     pub async fn revert_resolution(
         &self,
         session_id: &str,
         paths: &[&str],
     ) -> Result<(), CoreError> {
         let sess = self.session(session_id)?;
-        sess.repo.refresh().await?;
-        let live: HashMap<String, ()> = sess
-            .repo
-            .status()
-            .conflicts
-            .into_iter()
-            .map(|c| (c.path, ()))
-            .collect();
-        let mut restore: Vec<String> = Vec::new();
-        {
-            let mut st = sess.state.lock().expect("conflicts session state");
-            for path in paths {
-                if !live.contains_key(*path) {
-                    continue; // Already resolved through git: not in current().
-                }
-                let Some(f) = st.files.iter_mut().find(|x| x.path == *path) else {
-                    continue;
-                };
-                if f.model.is_none() {
-                    continue; // The reference skips files without a model.
-                }
-                if f.saved {
-                    restore.push(f.path.clone());
-                }
-                f.model = None;
-                f.pending_ignore = None;
-                f.saved_progress = None;
-                f.draft_hash = None;
-                f.draft_identity = None;
-                if let Some(store) = &self.store {
-                    store.set_kv(&draft_key(&sess.root, path), serde_json::Value::Null)?;
-                }
-                f.was_reviewed = false;
-                f.saved = false;
-                f.resolution = FileResolution::Unresolved;
+        let source = self.conflict_source(&sess.repo).await?;
+        let mut plan = Vec::new();
+        for &path in paths {
+            let Some((saved, expected)) = read_file(&sess, path, |f| {
+                let model = f.model.as_ref()?;
+                Some((f.saved, join_text(&model.lines, f.crlf).into_bytes()))
+            })
+            .flatten() else {
+                continue;
+            };
+            // The service historically ignores a single externally staged file.
+            if paths.len() == 1 && !source.stages.contains_key(path) {
+                continue;
             }
-            st.status.clear();
+            sess.source.check(&source, path)?;
+            let replacement = if saved {
+                if sess.managed_merge {
+                    self.resume_draft(&sess, path).await?;
+                }
+                if draft_worktree(&sess.root, path)? != expected {
+                    return Err(CoreError::Invalid(format!(
+                        "The draft for {path} changed outside Rebased. Review it before reverting."
+                    )));
+                }
+                // checkout -m generates different labels, which would fail
+                // the verified baseline on reopen. Use Git's exact original.
+                let original = self
+                    .original_conflict(&sess.repo, path)
+                    .await?
+                    .filter(|b| b.len() as u64 <= MAX_DRAFT_BYTES)
+                    .ok_or_else(|| {
+                        CoreError::Invalid(format!(
+                            "Cannot verify the original conflict for {path}. The draft was kept."
+                        ))
+                    })?;
+                if !sess.managed_merge
+                    && sess.opening_hashes.get(path)
+                        != Some(&self.draft_hash(&sess.root, original.clone()).await?)
+                {
+                    return Err(CoreError::Invalid(format!(
+                        "The original conflict changed for {path}. The draft was kept."
+                    )));
+                }
+                Some((expected, original))
+            } else {
+                None
+            };
+            plan.push((path, replacement));
         }
-        if !restore.is_empty() {
-            let mut args: Vec<&str> = vec!["checkout", "-m", "--"];
-            args.extend(restore.iter().map(String::as_str));
-            self.exec
-                .run_with(
-                    Some(&sess.root),
-                    &args,
-                    ExecOptions {
-                        allow_failure: true,
-                        ..Default::default()
-                    },
-                )
-                .await?;
+        let current = self.conflict_source(&sess.repo).await?;
+        for (path, _) in &plan {
+            sess.source.check(&current, path)?;
         }
+        let mut st = sess.state.lock().expect("conflicts session state");
+        for (path, replacement) in plan {
+            let Some(f) = st.files.iter_mut().find(|f| f.path == path) else {
+                continue;
+            };
+            if f.saved != replacement.is_some() {
+                return Err(CoreError::Invalid(format!(
+                    "The draft changed for {path}. Refresh Conflicts."
+                )));
+            }
+            if let Some((before, original)) = replacement {
+                replace_draft(&sess.root, path, &before, &original)?;
+                if sess.managed_merge {
+                    if let Some(store) = &self.store {
+                        store.set_kv(&draft_key(&sess.root, path), serde_json::Value::Null)?;
+                    }
+                }
+            }
+            f.model = None;
+            f.pending_ignore = None;
+            f.saved_progress = None;
+            f.draft_hash = None;
+            f.draft_identity = None;
+            f.was_reviewed = false;
+            f.saved = false;
+            f.resolution = FileResolution::Unresolved;
+        }
+        st.status.clear();
         Ok(())
     }
 

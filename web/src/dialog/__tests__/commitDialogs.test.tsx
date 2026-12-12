@@ -548,10 +548,41 @@ describe('commit.conflicts', () => {
     expect(rpcTransport.paramsOf('dialogConflictsOpen')).toEqual({ keys: ['b'] });
   });
 
-  it('resolves all simple conflicts when the host offers it', async () => {
-    open('commit.conflicts', payload());
+  it('keeps manual review and partial Revert scoped after resolving simple conflicts', async () => {
+    const pending = deferred<void>();
+    rpcTransport.reply('dialogConflictsRevert', () => pending.promise);
+    const path = 'chosen[1].txt';
+    const key = '/repo\0' + path;
+    const { cancel } = open('commit.conflicts', payload({
+      rows: [row(key, path), row('/repo\0chosen1.txt', 'chosen1.txt'), row('/repo\0keep.txt', 'keep.txt')],
+    }));
     await act(async () => { fireEvent.click(button('Resolve All Simple Conflicts')); });
-    expect(rpcTransport.callsOf('dialogConflictsResolveAutomatically')).toHaveLength(1);
+    expect(rpcTransport.callsOf('dialogConflictsResolveAutomatically')).toMatchObject([{ scope: 'd1' }]);
+    await act(async () => {
+      rpcTransport.emitEvent('dialogRowsEvent', { dialogId: 'd1', rows: payload({
+        rows: [
+          row(key, path, { badge: { resolved: 1, total: 2 } }),
+          row('/repo\0chosen1.txt', 'chosen1.txt', { resolved: true, badge: { resolved: 1, total: 1 } }),
+          row('/repo\0keep.txt', 'keep.txt', { badge: { resolved: 0, total: 1 } }),
+        ], canResolveAutomatically: false, status: '2 conflicts resolved. 2 conflicts in 2 files still require attention',
+      }) });
+    });
+    expect(button('Resolve All Simple Conflicts').disabled).toBe(true);
+    expect(button('Accept and Finish').disabled).toBe(true);
+    expect(conflictRow(path).textContent).toContain('1/2');
+    fireEvent.mouseDown(conflictRow('chosen1.txt'));
+    expect(button('Review Changes').disabled).toBe(false);
+    openMenu(conflictRow(path));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Revert Conflict Resolution' }));
+    expect(rpcTransport.callsOf('dialogConflictsRevert')).toMatchObject([{ scope: 'd1', params: { keys: [key] } }]);
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+    expect(rpcTransport.callsOf('dialogClose')).toHaveLength(0);
+    expect(button('Resolve Manually').disabled).toBe(true);
+    await act(async () => { pending.reject(new Error('Changed outside Rebased')); });
+    expect(await screen.findByText('Changed outside Rebased')).toBeTruthy();
+    expect(button('Resolve Manually').disabled).toBe(false);
+    expect(conflictRow(path).textContent).toContain('1/2');
+    expect(cancel).not.toHaveBeenCalled();
   });
 
   it.each([

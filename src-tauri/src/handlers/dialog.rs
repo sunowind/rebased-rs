@@ -284,17 +284,14 @@ pub fn conflicts_methods(app: &AppHandle, session_id: &str) -> DialogMethods {
                     Ok(DialogStep::KeepOpen)
                 }
                 "revert" => {
-                    for path in paths(&params) {
-                        state
-                            .conflicts
-                            .revert_resolution(&session_id, &[path.as_str()])
-                            .await?;
-                    }
-                    refresh_rows(&state, &session_id, &emit_rows).await?;
+                    let result = revert_conflict_rows(&state, &session_id, &params).await;
+                    let refreshed = refresh_rows(&state, &session_id, &emit_rows).await;
+                    result?;
+                    refreshed?;
                     Ok(DialogStep::KeepOpen)
                 }
                 "resolveAutomatically" => {
-                    let result = state.conflicts.resolve_all_simple(&session_id).await;
+                    let result = resolve_simple_rows(&state, &session_id).await;
                     // A concurrent edit may stop a later guarded write after
                     // an earlier file was saved. Refresh without masking the error.
                     let refreshed = refresh_rows(&state, &session_id, &emit_rows).await;
@@ -323,31 +320,7 @@ pub(super) async fn accept_conflict_rows(
     let request: DialogConflictsAcceptParams =
         serde_json::from_value(params.clone()).map_err(|_| stale())?;
     let snapshot = state.conflicts.session_snapshot(session_id).await?;
-    if request.keys.is_empty() || state.repos.get(&snapshot.root).is_none() {
-        return Err(stale());
-    }
-    let mut available: std::collections::HashSet<_> = snapshot
-        .rows
-        .iter()
-        .filter(|row| !row.resolved)
-        .map(|row| row.path.as_str())
-        .collect();
-    let mut paths = Vec::with_capacity(request.keys.len());
-    {
-        let windows = state.merge_windows.lock().expect("merge windows");
-        for key in &request.keys {
-            let (root, path) = key.split_once('\0').ok_or_else(stale)?;
-            if root != snapshot.root || !available.remove(path) {
-                return Err(stale());
-            }
-            if windows.has_file(root, path) {
-                return Err(invalid(format!(
-                    "Close the Merge window for {path} before accepting a side."
-                )));
-            }
-            paths.push(path);
-        }
-    }
+    let paths = selected_conflicts(state, &snapshot, &request.keys, |r| !r.resolved)?;
     let side = if request.yours {
         Side::Left
     } else {
@@ -357,6 +330,89 @@ pub(super) async fn accept_conflict_rows(
         .conflicts
         .accept_side_quick(session_id, &paths, side)
         .await?;
+    Ok(())
+}
+
+fn selected_conflicts<'a>(
+    state: &AppState,
+    snapshot: &ConflictSessionSnapshot,
+    keys: &'a [String],
+    eligible: impl Fn(&ConflictRow) -> bool,
+) -> Result<Vec<&'a str>, RpcError> {
+    let stale = || invalid("The selected conflicts changed. Refresh the Conflicts dialog.");
+    if keys.is_empty() || state.repos.get(&snapshot.root).is_none() {
+        return Err(stale());
+    }
+    let mut available: std::collections::HashSet<_> = snapshot
+        .rows
+        .iter()
+        .filter(|row| eligible(row))
+        .map(|row| row.path.as_str())
+        .collect();
+    let mut paths = Vec::with_capacity(keys.len());
+    {
+        let windows = state.merge_windows.lock().expect("merge windows");
+        for key in keys {
+            let (root, path) = key.split_once('\0').ok_or_else(stale)?;
+            if root != snapshot.root || !available.remove(path) {
+                return Err(stale());
+            }
+            if windows.has_file(root, path) {
+                return Err(invalid(format!(
+                    "Close the Merge window for {path} before modifying the resolution."
+                )));
+            }
+            paths.push(path);
+        }
+    }
+    Ok(paths)
+}
+
+pub(super) async fn revert_conflict_rows(
+    state: &AppState,
+    session_id: &str,
+    params: &Value,
+) -> Result<(), RpcError> {
+    let request: DialogConflictsPathsParams = serde_json::from_value(params.clone())
+        .map_err(|_| invalid("Select the conflicts to revert."))?;
+    let snapshot = state.conflicts.session_snapshot(session_id).await?;
+    let paths = selected_conflicts(state, &snapshot, &request.keys, |r| {
+        r.badge.is_some_and(|(n, _)| n > 0)
+    })?;
+    state
+        .conflicts
+        .revert_resolution(session_id, &paths)
+        .await?;
+    Ok(())
+}
+
+async fn idle_conflicts(
+    state: &AppState,
+    session_id: &str,
+) -> Result<ConflictSessionSnapshot, RpcError> {
+    let snapshot = state.conflicts.session_snapshot(session_id).await?;
+    if state.repos.get(&snapshot.root).is_none() {
+        return Err(invalid("The repository is no longer open."));
+    }
+    let windows = state.merge_windows.lock().expect("merge windows");
+    if snapshot
+        .rows
+        .iter()
+        .any(|row| windows.has_file(&snapshot.root, &row.path))
+    {
+        return Err(invalid(
+            "Close the active Merge window before changing these conflicts.",
+        ));
+    }
+    Ok(snapshot)
+}
+
+pub(super) async fn resolve_simple_rows(
+    state: &AppState,
+    session_id: &str,
+) -> Result<(), RpcError> {
+    idle_conflicts(state, session_id).await?;
+    state.conflicts.resolve_all_simple(session_id).await?;
     Ok(())
 }
 

@@ -562,3 +562,167 @@ async fn rollback_rejects_a_reoccupied_rename_source_and_mixed_roots() {
         b"other local edit\n"
     );
 }
+
+// A literal bracketed path includes a word merge and a hard conflict.
+// Its lookalike is entirely simple; keep.txt is entirely hard.
+fn mixed_conflicts(cleanup: &mut Cleanup) -> PathBuf {
+    let a = cleanup.repo("mixed").canonicalize().unwrap();
+    for (side, size) in [
+        ("base", "10 x 20"),
+        ("incoming", "10 x 40"),
+        ("local", "30 x 20"),
+    ] {
+        if side == "incoming" {
+            git(&a, &["checkout", "-qb", "incoming"]);
+        }
+        if side == "local" {
+            git(&a, &["checkout", "-q", "main"]);
+        }
+        write(&a, PICK, &format!("size = {size}\nanchor\n{side}\n"));
+        write(&a, SIMILAR, &format!("size = {size}\n"));
+        write(&a, KEEP, &format!("{side}\n"));
+        commit_all(&a, side);
+    }
+    git_may_fail(&a, &["merge", "incoming"]);
+    assert_eq!(git(&a, &["ls-files", "-u"]).lines().count(), 9);
+    a
+}
+
+#[tokio::test]
+async fn conflict_resolution_reverts_only_the_selected_partial_and_reopens_the_original() {
+    let mut cleanup = Cleanup::new();
+    let state = test_state();
+    let a = mixed_conflicts(&mut cleanup);
+    let b = conflicts(&mut cleanup, "untouched", false, false);
+    write(&a, "a.txt", "staged neighbor\n");
+    git(&a, &["add", "a.txt"]);
+    write(&a, "a.txt", "local neighbor\n");
+    for dir in [&a, &b] {
+        crate::handlers::app::open_repo(&state, dir.to_str().unwrap())
+            .await
+            .unwrap();
+    }
+    let repo = state.repos.get(a.to_str().unwrap()).unwrap();
+    let svc = &state.conflicts;
+    let id = svc.start_session(&repo, None).await.unwrap().session_id;
+    let original = fs::read(a.join(PICK)).unwrap();
+    let unchanged = || {
+        (
+            operation(&a),
+            git(&a, &["ls-files", "--stage"]),
+            fs::read(a.join(KEEP)).unwrap(),
+            fs::read(a.join("a.txt")).unwrap(),
+            snapshot(&b, true),
+            operation(&b),
+        )
+    };
+    let before = unchanged();
+    dialog::resolve_simple_rows(&state, &id).await.unwrap();
+    let rows = svc.session_snapshot(&id).await.unwrap();
+    let row = |path: &str| rows.rows.iter().find(|r| r.path == path).unwrap();
+    assert_eq!(row(PICK).badge, Some((1, 2)));
+    assert_eq!(row(SIMILAR).badge, Some((1, 1)));
+    assert!(!row(SIMILAR).reviewed && row(SIMILAR).resolved);
+    assert_eq!(row(KEEP).badge, Some((0, 1)));
+    assert!(!rows.can_finish && !rows.all_resolved_and_reviewed);
+    assert_eq!(
+        fs::read(a.join(PICK)).unwrap(),
+        b"size = 30 x 40\nanchor\nbase\n"
+    );
+    assert_eq!(fs::read(a.join(SIMILAR)).unwrap(), b"size = 30 x 40\n");
+    assert_eq!(unchanged(), before);
+    assert!(dialog::revert_conflict_rows(
+        &state,
+        &id,
+        &json!({"keys":[key(&a,PICK),key(&b,SIMILAR)]})
+    )
+    .await
+    .is_err());
+    assert_eq!(
+        fs::read(a.join(PICK)).unwrap(),
+        b"size = 30 x 40\nanchor\nbase\n"
+    );
+    dialog::revert_conflict_rows(&state, &id, &json!({"keys":[key(&a,PICK)]}))
+        .await
+        .unwrap();
+    assert_eq!(fs::read(a.join(SIMILAR)).unwrap(), b"size = 30 x 40\n");
+    assert_eq!(fs::read(a.join(PICK)).unwrap(), original);
+    assert_eq!(unchanged(), before);
+    let reopened = svc
+        .open_file_merge(&id, PICK)
+        .await
+        .unwrap()
+        .progress
+        .unwrap();
+    assert!(reopened
+        .states
+        .iter()
+        .all(|s| !s.resolved_left && !s.resolved_right));
+    assert_eq!(unchanged(), before);
+}
+
+#[tokio::test]
+async fn conflict_resolution_rejects_a_late_external_edit_before_forgetting_either_draft() {
+    let mut cleanup = Cleanup::new();
+    let state = test_state();
+    let a = mixed_conflicts(&mut cleanup);
+    crate::handlers::app::open_repo(&state, a.to_str().unwrap())
+        .await
+        .unwrap();
+    let repo = state.repos.get(a.to_str().unwrap()).unwrap();
+    let svc = &state.conflicts;
+    let id = svc.start_session(&repo, None).await.unwrap().session_id;
+    dialog::resolve_simple_rows(&state, &id).await.unwrap();
+    let draft = fs::read(a.join(PICK)).unwrap();
+    write(&a, PICK, "external\n");
+    let before = snapshot(&a, true);
+    assert!(dialog::revert_conflict_rows(
+        &state,
+        &id,
+        &json!({"keys":[key(&a,SIMILAR),key(&a,PICK)]})
+    )
+    .await
+    .is_err());
+    assert_eq!(snapshot(&a, true), before);
+    fs::write(a.join(PICK), draft).unwrap();
+    svc.end_session(&id);
+    let fresh = svc.start_session(&repo, None).await.unwrap();
+    for (name, resolved) in [(PICK, false), (SIMILAR, true)] {
+        let progress = svc
+            .open_file_merge(&fresh.session_id, name)
+            .await
+            .unwrap()
+            .progress
+            .unwrap();
+        assert!(progress.states[0].resolved_left && progress.states[0].resolved_right);
+        assert_eq!(
+            progress
+                .states
+                .iter()
+                .all(|s| s.resolved_left && s.resolved_right),
+            resolved
+        );
+    }
+}
+
+#[tokio::test]
+async fn conflict_resolution_does_not_reuse_auto_choices_in_the_next_merge() {
+    let mut cleanup = Cleanup::new();
+    let state = test_state();
+    let a = mixed_conflicts(&mut cleanup);
+    crate::handlers::app::open_repo(&state, a.to_str().unwrap())
+        .await
+        .unwrap();
+    let repo = state.repos.get(a.to_str().unwrap()).unwrap();
+    let svc = &state.conflicts;
+    let id = svc.start_session(&repo, None).await.unwrap().session_id;
+    git(&a, &["merge", "--abort"]);
+    git(&a, &["checkout", "-qb", "second", "incoming"]);
+    write(&a, SIMILAR, "size = 10 x 90\n");
+    commit_all(&a, "next");
+    git(&a, &["checkout", "-q", "main"]);
+    git_may_fail(&a, &["merge", "second"]);
+    let before = snapshot(&a, true);
+    assert!(dialog::resolve_simple_rows(&state, &id).await.is_err());
+    assert_eq!(snapshot(&a, true), before);
+}
