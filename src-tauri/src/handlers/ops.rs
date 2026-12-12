@@ -365,8 +365,10 @@ async fn push_commits(
     validate_git_arg(source, "The source ref")?;
     let branches = remote_branch_names(state, root, remote_name).await?;
     let is_new = !branches.iter().any(|branch| branch == target);
+    // Push rows always represent local branches, not same-named tags.
+    let source = format!("refs/heads/{source}");
     let range = if is_new {
-        source.to_string()
+        source
     } else {
         format!("refs/remotes/{remote_name}/{target}..{source}")
     };
@@ -384,16 +386,11 @@ async fn push_commits(
             ],
             ExecOptions {
                 quiet: true,
-                allow_failure: true,
                 ..Default::default()
             },
         )
         .await?;
-    let commits = if out.exit_code == 0 {
-        parse_push_log(&out.stdout_utf8())
-    } else {
-        Vec::new()
-    };
+    let commits = parse_push_log(&out.stdout_utf8());
     Ok((commits, is_new))
 }
 
@@ -856,86 +853,172 @@ async fn verify_commit_push_target(
     Ok(())
 }
 
+/// One per open Push dialog and root. Only paths and revisions from a reviewed
+/// outgoing range can be opened; never infer newest^ or trust client endpoints.
+struct PushPreview {
+    root: String,
+    source: String,
+    remotes: Vec<String>,
+    outgoing: Vec<String>,
+    files: Option<(Vec<rebased_types::Change>, String, String)>,
+}
+
+impl PushPreview {
+    fn new(row: &Value) -> Self {
+        Self {
+            root: str_field(row, "root").unwrap_or_default(),
+            source: str_field(row, "source").unwrap_or_default(),
+            remotes: str_list_field(row, "remotes"),
+            outgoing: row["commits"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|c| str_field(c, "hash"))
+                .collect(),
+            files: None,
+        }
+    }
+
+    async fn retarget(&mut self, state: &AppState, payload: &Value) -> Result<Value, RpcError> {
+        self.files = None;
+        self.outgoing.clear();
+        let remote = str_field(payload, "remote").unwrap_or_default();
+        let target = str_field(payload, "target").unwrap_or_default();
+        if payload["root"] != self.root
+            || payload["source"] != self.source
+            || !self.remotes.contains(&remote)
+            || target.is_empty()
+        {
+            return Err(invalid("Select a valid Push target in this repository"));
+        }
+        let (commits, is_new) =
+            push_commits(state, &self.root, &remote, &target, &self.source).await?;
+        self.outgoing = commits
+            .iter()
+            .filter_map(|c| str_field(c, "hash"))
+            .collect();
+        Ok(json!({ "commits": commits, "isNew": is_new }))
+    }
+
+    async fn changes(&mut self, state: &AppState, hashes: &[String]) -> Result<Value, RpcError> {
+        self.files = None;
+        let mut outgoing = self.outgoing.iter();
+        if hashes.is_empty()
+            || !hashes
+                .iter()
+                .all(|hash| outgoing.any(|allowed| allowed == hash))
+        {
+            return Err(invalid("Select outgoing Push commits in display order"));
+        }
+        let repo = Path::new(&self.root);
+        let (changes, left, right) =
+            rebased_core::log::load_changes(&state.executor, repo, hashes, |_| None).await?;
+        if left == rebased_core::log::EMPTY_TREE {
+            let oldest = hashes.last().expect("non-empty selection");
+            let raw = state
+                .executor
+                .run(Some(repo), &["cat-file", "commit", oldest])
+                .await?
+                .stdout_utf8();
+            if raw
+                .lines()
+                .take_while(|l| !l.is_empty())
+                .any(|l| l.starts_with("parent "))
+            {
+                return Err(invalid("The selected commit's parent is unavailable"));
+            }
+        }
+        let mut rows = Vec::new();
+        for change in &changes {
+            let mut row = to_json(change)?;
+            row["hash"] = json!(right);
+            rows.push(row);
+        }
+        self.files = Some((changes, left, right));
+        Ok(Value::Array(rows))
+    }
+
+    fn diff(&self, payload: &Value) -> Result<crate::windows::DiffWindowRequest, RpcError> {
+        let (changes, left, right) = self
+            .files
+            .as_ref()
+            .ok_or_else(|| invalid("Refresh the Push file list"))?;
+        let row = &payload["change"];
+        let change = changes
+            .iter()
+            .find(|c| {
+                row["root"] == self.root && payload["hash"] == *right && row["path"] == c.path
+            })
+            .ok_or_else(|| invalid("The selected file is not in this Push preview"))?;
+        crate::handlers::validate_repo_content_path(&self.root, &change.path)?;
+        let mut request =
+            crate::windows::DiffWindowRequest::diff(&self.root, &change.path, left, right);
+        if let Some(old) = &change.old_path {
+            crate::handlers::validate_repo_content_path(&self.root, old)?;
+            request.old_path = Some(old.clone());
+        }
+        Ok(request)
+    }
+}
+
 async fn open_push_dialog_inner(
     app: &AppHandle,
     state: &AppState,
     targets: Vec<(String, Option<String>)>,
     expected: Option<rebased_core::commit::service::CommitPushTarget>,
 ) -> Result<Option<Value>, RpcError> {
-    let first_root = targets
-        .first()
-        .map(|(root, _)| root.clone())
-        .ok_or_else(|| invalid("ops.push: select a repository to push"))?;
-    let (root, _) = require_repo(state, Some(first_root))?;
+    if targets.is_empty() {
+        return Err(invalid("ops.push: select a repository to push"));
+    }
     let props = push_dialog_props_for_branches(state, &targets).await?;
+    let previews = Arc::new(
+        props["repos"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|row| {
+                let preview = PushPreview::new(row);
+                (preview.root.clone(), tokio::sync::Mutex::new(preview))
+            })
+            .collect::<std::collections::HashMap<_, _>>(),
+    );
     let app_handle = app.clone();
-    let root_owned = root.clone();
-    let methods: DialogMethods = Arc::new(move |_id, method, payload| {
+    let methods: DialogMethods = Arc::new(move |id, method, payload| {
         let app = app_handle.clone();
-        let root = root_owned.clone();
+        let previews = Arc::clone(&previews);
         let expected = expected.clone();
         Box::pin(async move {
             let state = app.state::<AppState>();
             match method.as_str() {
-                "commits" => {
-                    let repo_root =
-                        require_open_repo(&state, &str_field(&payload, "root").unwrap_or(root))?;
-                    let remote_name = str_field(&payload, "remote").unwrap_or_default();
-                    let target = str_field(&payload, "target").unwrap_or_default();
-                    let source = str_field(&payload, "source").unwrap_or_default();
-                    let (commits, is_new) =
-                        push_commits(&state, &repo_root, &remote_name, &target, &source).await?;
-                    Ok(DialogStep::Reply(
-                        json!({ "commits": commits, "isNew": is_new }),
-                    ))
-                }
-                "commitChanges" => {
-                    let repo_root =
-                        require_open_repo(&state, &str_field(&payload, "root").unwrap_or(root))?;
-                    let hashes = str_list_field(&payload, "hashes");
-                    let mut changes: Vec<Value> = Vec::new();
-                    if let Some(newest) = hashes.first() {
-                        let (loaded, _, _) = rebased_core::log::load_changes(
-                            &state.executor,
-                            Path::new(&repo_root),
-                            &hashes,
-                            |_| None,
-                        )
-                        .await?;
-                        for change in &loaded {
-                            if let Ok(mut value) = serde_json::to_value(change) {
-                                if let Value::Object(map) = &mut value {
-                                    map.insert("hash".to_string(), Value::String(newest.clone()));
-                                }
-                                changes.push(value);
-                            }
-                        }
+                "commits" | "commitChanges" | "showDiff" => {
+                    let address = if method == "showDiff" {
+                        &payload["change"]
+                    } else {
+                        &payload
+                    };
+                    let root =
+                        require_open_repo(&state, address["root"].as_str().unwrap_or_default())?;
+                    let mut preview = previews
+                        .get(&root)
+                        .ok_or_else(|| invalid("This repository is not in the Push dialog"))?
+                        .lock()
+                        .await;
+                    if !state.dialogs.is_pending(&id) {
+                        return Ok(DialogStep::KeepOpen);
                     }
-                    Ok(DialogStep::Reply(json!(changes)))
-                }
-                "showDiff" => {
-                    let change = payload.get("change").cloned().unwrap_or(Value::Null);
-                    let hash = str_field(&payload, "hash").unwrap_or_default();
-                    let repo_root =
-                        require_open_repo(&state, &str_field(&change, "root").unwrap_or(root))?;
-                    let path = str_field(&change, "path")
-                        .ok_or_else(|| invalid("showDiff requires a path"))?;
-                    crate::handlers::validate_repo_relative_path(&repo_root, &path)?;
-                    if !hash.is_empty() {
-                        validate_git_arg(&hash, "The commit hash")?;
-                        let mut request = crate::windows::DiffWindowRequest::diff(
-                            &repo_root,
-                            &path,
-                            &format!("{hash}^"),
-                            &hash,
-                        );
-                        if let Some(old_path) = str_field(&change, "oldPath") {
-                            crate::handlers::validate_repo_relative_path(&repo_root, &old_path)?;
-                            request.old_path = Some(old_path);
+                    let reply = match method.as_str() {
+                        "commits" => preview.retarget(&state, &payload).await?,
+                        "commitChanges" => {
+                            preview
+                                .changes(&state, &str_list_field(&payload, "hashes"))
+                                .await?
                         }
-                        crate::windows::open_diff_window(&app, &request)?;
-                    }
-                    Ok(DialogStep::Reply(Value::Null))
+                        _ => {
+                            crate::windows::open_diff_window(&app, &preview.diff(&payload)?)?;
+                            Value::Null
+                        }
+                    };
+                    Ok(DialogStep::Reply(reply))
                 }
                 "submit" => {
                     if let Some(target) = &expected {
@@ -3433,6 +3516,171 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn push_preview_binds_files_to_the_outgoing_range_and_cancel_does_not_mutate_either_root()
+    {
+        use test_support::{commit_all, git, write};
+        let mut cleanup = test_support::Cleanup::new();
+        let seed = cleanup.repo("push-range");
+        let base = cleanup.dir("push-roots").canonicalize().unwrap();
+        let team = base.join("team.git");
+        let origin = base.join("origin.git");
+        let a = base.join("a/project");
+        let b = base.join("b/project");
+        let oid = |dir: &Path, rev: &str| git(dir, &["rev-parse", rev]).trim().to_owned();
+        let initial = oid(&seed, "HEAD");
+        git(&seed, &["branch", "release"]);
+        write(&seed, "b.txt", "base-b\n");
+        write(&seed, "safe.txt", "unchanged\n");
+        commit_all(&seed, "team");
+        git(&seed, &["clone", "--bare", ".", team.to_str().unwrap()]);
+        write(&seed, "a.txt", "base-a\n");
+        commit_all(&seed, "origin");
+        git(&seed, &["clone", "--bare", ".", origin.to_str().unwrap()]);
+        let state = test_state();
+        for (dir, content) in [(&a, "neighbor"), (&b, "chosen")] {
+            git(&base, &["clone", "origin.git", dir.to_str().unwrap()]);
+            git(dir, &["config", "user.name", "Fixture"]);
+            git(dir, &["config", "user.email", "fixture@example.com"]);
+            git(dir, &["remote", "add", "team", team.to_str().unwrap()]);
+            for name in ["main", "release"] {
+                git(
+                    dir,
+                    &[
+                        "update-ref",
+                        &format!("refs/remotes/team/{name}"),
+                        &oid(&team, name),
+                    ],
+                );
+            }
+            write(dir, "a.txt", "first-a\n");
+            write(dir, "b.txt", content);
+            commit_all(dir, "two files");
+            write(dir, "a.txt", "latest-a\n");
+            commit_all(dir, "one file");
+            write(dir, "b.txt", "staged");
+            git(dir, &["add", "b.txt"]);
+            write(dir, "b.txt", "working");
+            state.repos.open(dir).await.unwrap().unwrap();
+        }
+        let snapshot = || {
+            (
+                [&origin, &team].map(|repo| git(repo, &["show-ref", "--head"])),
+                [&a, &b].map(|repo| {
+                    (
+                        git(repo, &["show-ref", "--head"]),
+                        std::fs::read(repo.join(".git/index")).unwrap(),
+                        std::fs::read(repo.join(".git/config")).unwrap(),
+                        std::fs::read(repo.join("b.txt")).unwrap(),
+                    )
+                }),
+            )
+        };
+        let before = snapshot();
+        state.set_active_root(Some(root_of(&a)));
+        let root = root_of(&b);
+        let props =
+            push_dialog_props_for_branches(&state, &[(root_of(&a), None), (root.clone(), None)])
+                .await
+                .unwrap();
+        let latest = oid(&b, "main");
+        let first = oid(&b, "main^");
+        let parent = oid(&origin, "main");
+        let row = &props["repos"][1];
+        assert_eq!(row["root"], root);
+        assert_eq!(row["commits"][1]["hash"], first);
+        let mut preview = PushPreview::new(row);
+        assert!(preview.changes(&state, &[oid(&a, "main")]).await.is_err());
+        assert!(preview
+            .changes(&state, std::slice::from_ref(&parent))
+            .await
+            .is_err());
+        let files = preview
+            .changes(&state, std::slice::from_ref(&first))
+            .await
+            .unwrap();
+        assert_eq!(files[1]["path"], "b.txt");
+        let selected = json!({ "change": files[1], "hash": first });
+        let req = preview.diff(&selected).unwrap();
+        assert_eq!(req.repo_root, root);
+        assert_eq!(req.before.as_ref(), Some(&parent));
+        assert_eq!(req.after.as_ref(), Some(&first));
+        assert_eq!(req.path, "b.txt");
+        let diff = rebased_core::log::file_diff(
+            &state.executor,
+            &b,
+            &req.path,
+            None,
+            None,
+            req.before.as_deref().unwrap(),
+            req.after.as_deref().unwrap(),
+            3,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            diff.hunks[0]
+                .lines
+                .iter()
+                .map(|l| l.s.as_str())
+                .collect::<Vec<_>>(),
+            ["base-b", "chosen"]
+        );
+        for bogus in [
+            json!({ "hash": first, "change": { "root": root, "path": "safe.txt" } }),
+            json!({ "hash": first, "change": { "root": root_of(&a), "path": "b.txt" } }),
+            json!({ "hash": latest, "change": files[1] }),
+        ] {
+            assert!(preview.diff(&bogus).is_err());
+        }
+        let range = preview
+            .changes(&state, &[latest.clone(), first.clone()])
+            .await
+            .unwrap();
+        let request = preview
+            .diff(&json!({ "change": range[1], "hash": latest }))
+            .unwrap();
+        assert_eq!(request.before, Some(parent.clone()));
+        assert_eq!(request.after, Some(latest.clone()));
+        assert!(preview.diff(&selected).is_err());
+        let previous = json!({ "change": range[1], "hash": latest });
+        for (target, expected) in [("main", 3), ("release", 4), ("new", 5)] {
+            let changed = preview
+                .retarget(
+                    &state,
+                    &json!({ "root": root, "source": "main", "remote": "team", "target": target }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(changed["commits"].as_array().unwrap().len(), expected);
+            assert_eq!(changed["isNew"], target == "new");
+            assert_eq!(changed["commits"][0]["hash"], latest);
+            assert!(preview.diff(&previous).is_err());
+        }
+        let files = preview
+            .changes(&state, std::slice::from_ref(&initial))
+            .await
+            .unwrap();
+        let request = preview
+            .diff(&json!({ "change": files[0], "hash": initial }))
+            .unwrap();
+        assert_eq!(
+            request.before.as_deref(),
+            Some(rebased_core::log::EMPTY_TREE)
+        );
+        let (id, result) = state.dialogs.open(
+            "ops.push",
+            Some(dialog::submit_operation(|_| async {
+                panic!("cancel must not submit")
+            })),
+        );
+        dialog::call_core(&state, &id, "cancel", Value::Null)
+            .await
+            .unwrap();
+        assert_eq!(result.await.unwrap(), None);
+        assert_eq!(snapshot(), before);
+    }
+
+    #[tokio::test]
     async fn push_commits_validates_args_and_formats_rejection_errors() {
         let mut cleanup = test_support::Cleanup::new();
         let bare = cleanup.dir("ops-push-bare");
@@ -3462,6 +3710,13 @@ mod tests {
             assert_eq!(err.code, "invalid", "{remote}/{target}/{source}");
         }
 
+        // A tag of the same name cannot take over the branch's preview.
+        test_support::git(&dir, &["tag", "main", "HEAD~2"]);
+        assert!(
+            push_commits(&state, &root, "origin", "main", "missing-branch")
+                .await
+                .is_err()
+        );
         let (outgoing, is_new) = push_commits(&state, &root, "origin", "main", "main")
             .await
             .unwrap();
