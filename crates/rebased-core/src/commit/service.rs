@@ -1453,6 +1453,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn silent_unshelve_scopes_file_and_whole_shelf_to_the_owning_repository() {
+        let a = TempDir::new("silent-alpha");
+        let b = TempDir::new("silent-beta");
+        let storage = TempDir::new("silent-storage");
+        let exec = test_executor();
+        for (dir, content) in [(a.path(), "alpha\n"), (b.path(), "beta\n")] {
+            init_repo(&exec, dir).await;
+            for file in ["one", "two"] {
+                fs::write(dir.join(file), "base\n").unwrap();
+            }
+            commit_all(&exec, dir, "initial").await;
+            for file in ["one", "two"] {
+                fs::write(dir.join(file), content).unwrap();
+            }
+        }
+
+        let mut service = service_with_repo(&exec, a.path(), storage.path()).await;
+        service.manager.open(b.path()).await.unwrap().unwrap();
+        let first = service
+            .shelve_all(&a.path().to_string_lossy(), "work")
+            .await
+            .unwrap()
+            .unwrap();
+        let other = service
+            .shelve_all(&b.path().to_string_lossy(), "work")
+            .await
+            .unwrap()
+            .unwrap();
+        fs::write(b.path().join("one"), "staged\n").unwrap();
+        exec.run(Some(b.path()), &["add", "one"]).await.unwrap();
+        fs::write(b.path().join("one"), "local\n").unwrap();
+
+        let files = ["one".to_string()];
+        for (paths, expected_two) in [(Some(files.as_slice()), "base\n"), (None, "alpha\n")] {
+            service
+                .unshelve_silently(std::slice::from_ref(&first), paths)
+                .await
+                .unwrap();
+            assert_eq!(fs::read_to_string(a.path().join("one")).unwrap(), "alpha\n");
+            assert_eq!(
+                fs::read_to_string(a.path().join("two")).unwrap(),
+                expected_two
+            );
+            assert_eq!(fs::read_to_string(b.path().join("one")).unwrap(), "local\n");
+            assert_eq!(fs::read_to_string(b.path().join("two")).unwrap(), "base\n");
+            assert_eq!(out(&exec, b.path(), &["show", ":one"]).await, "staged");
+            let shelves = service.shelf().list();
+            let untouched = shelves.iter().find(|item| item.id == other).unwrap();
+            assert_ne!(untouched.deleted, Some(true));
+            assert_eq!(untouched.files.len(), 2);
+        }
+    }
+
+    #[tokio::test]
     async fn unshelve_moves_only_applied_paths_to_the_explicit_inactive_changelist() {
         for remove_applied in [false, true] {
             let dir = TempDir::new("svc-unshelve-dest");
