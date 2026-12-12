@@ -31,6 +31,28 @@ use crate::errors::{invalid, not_found};
 use crate::rpc::RpcError;
 use crate::AppState;
 
+/// Continue from any UI surface, including fire-and-forget Commit and
+/// Branches callers that rely on backend toasts for rejected commands.
+pub(crate) async fn continue_with_feedback(
+    app: &AppHandle,
+    state: &AppState,
+    root: &Path,
+) -> Result<rebased_core::ops::engine::OperationOutcome, RpcError> {
+    rebased_core::ops::engine::continue_operation(&state.executor, root)
+        .await
+        .map_err(|error| {
+            let error = RpcError::from(error);
+            if error.cancelled != Some(true) {
+                crate::events::emit_error_toast(
+                    app,
+                    "Continue Git Operation",
+                    error.message.clone(),
+                );
+            }
+            error
+        })
+}
+
 /// Repository root from the params, falling back to the active repository.
 pub(crate) fn require_root(state: &AppState, root: Option<String>) -> Result<String, RpcError> {
     match root {

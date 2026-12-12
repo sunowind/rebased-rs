@@ -1693,7 +1693,8 @@ async fn host_command(app: &AppHandle, state: &AppState, args: &Value) -> Result
             Ok(outcome_json(&outcome))
         }
         "ideagittool.continueOperation" => {
-            let outcome = engine::continue_operation(&state.executor, Path::new(&root)).await?;
+            let outcome =
+                crate::handlers::continue_with_feedback(app, state, Path::new(&root)).await?;
             dialog::open_conflicts_if_any(app, state, &root).await?;
             Ok(outcome_json(&outcome))
         }

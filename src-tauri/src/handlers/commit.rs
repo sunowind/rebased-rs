@@ -1556,7 +1556,7 @@ async fn operation(app: &AppHandle, state: &AppState, params: &Value) -> Result<
             engine::abort_operation(&state.executor, root_path).await?;
             return Ok(Value::Null);
         }
-        "continue" => engine::continue_operation(&state.executor, root_path).await?,
+        "continue" => crate::handlers::continue_with_feedback(app, state, root_path).await?,
         "skip" => engine::skip_commit(&state.executor, root_path).await?,
         other => return Err(invalid(format!("unknown operation action {other:?}"))),
     };

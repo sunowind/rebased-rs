@@ -903,8 +903,8 @@ pub async fn abort_operation(exec: &GitExecutor, root: &Path) -> Result<(), Core
 }
 
 /// Continue the operation in progress (commit the merge, `rebase
-/// --continue`, …). When unstaged changes block it, they are staged with
-/// `git add -u` and the command retried, like the reference.
+/// --continue`, …). Rebase only continues with explicitly staged resolution;
+/// other operations retain the reference retry behavior.
 pub async fn continue_operation(
     exec: &GitExecutor,
     root: &Path,
@@ -927,6 +927,40 @@ pub async fn continue_operation(
             ))
         }
     };
+    if op == OngoingOperation::Rebase {
+        // Leave unresolved paths to Git's conflict handling. Other unstaged
+        // changes must never be staged implicitly into the rewritten commit.
+        let changes = exec
+            .run_with(
+                Some(root),
+                &[
+                    "--no-optional-locks",
+                    "diff",
+                    "--quiet",
+                    "--no-ext-diff",
+                    "--ignore-submodules=none",
+                    "--diff-filter=u",
+                    "--",
+                ],
+                quiet_allow_opts(),
+            )
+            .await?;
+        match changes.exit_code {
+            0 => return run_conflict_aware(exec, root, &args, &RunOptions::default()).await,
+            1 => {
+                return Err(CoreError::Invalid(
+                    "Cannot continue rebase with unstaged changes. Stage only the changes you intend to include, or set aside unrelated changes, then retry."
+                        .into(),
+                ));
+            }
+            _ => {
+                return Err(CoreError::Other(
+                    "Could not check for unstaged changes. Check the repository status before retrying the rebase."
+                        .into(),
+                ));
+            }
+        }
+    }
     let mut outcome = run_conflict_aware(exec, root, &args, &RunOptions::default()).await?;
     if let OperationOutcome::Error { ref output, .. } = outcome {
         let lower = output.to_lowercase();
@@ -1401,9 +1435,98 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn continue_operation_stages_unstaged_changes_before_retrying() {
-        // A rebase --continue refuses to run while the resolution is not
-        // staged; the retry stages it with `git add -u`.
+    async fn rebase_continue_never_commits_unrelated_unstaged_tracked_edits() {
+        let (dir, exec) = make_repo("rebase-continue-scope", &["a", "unrelated"]).await;
+        let root = dir.path();
+        let unrelated = root.join("unrelated.txt");
+        sh(&exec, root, &["checkout", "-qb", "feat"]).await;
+        std::fs::write(root.join("a.txt"), "feature\n").unwrap();
+        commit_all(&exec, root, "feature").await;
+        sh(&exec, root, &["checkout", "-q", "master"]).await;
+        std::fs::write(root.join("a.txt"), "upstream\n").unwrap();
+        commit_all(&exec, root, "upstream").await;
+        sh(&exec, root, &["checkout", "-q", "feat"]).await;
+        let conflict = run_conflict_aware(
+            &exec,
+            root,
+            &["rebase", "--merge", "master"],
+            &RunOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(conflict, OperationOutcome::Conflicts { .. }));
+
+        std::fs::write(root.join("a.txt"), "resolved\n").unwrap();
+        sh(&exec, root, &["add", "--", "a.txt"]).await;
+        std::fs::write(&unrelated, "private draft\n").unwrap();
+        assert_eq!(
+            sh(
+                &exec,
+                root,
+                &["status", "--porcelain", "--", "unrelated.txt"]
+            )
+            .await,
+            "M unrelated.txt",
+            "unrelated edit must start unstaged and tracked"
+        );
+        let before_head = sh(&exec, root, &["rev-parse", "HEAD"]).await;
+        let before_index = sh(&exec, root, &["ls-files", "--stage"]).await;
+
+        let before_refs = sh(&exec, root, &["show-ref"]).await;
+        let index = root.join(sh(&exec, root, &["rev-parse", "--git-path", "index"]).await);
+        let todo = root.join(
+            sh(
+                &exec,
+                root,
+                &["rev-parse", "--git-path", "rebase-merge/git-rebase-todo"],
+            )
+            .await,
+        );
+        let before_index_bytes = std::fs::read(&index).unwrap();
+        let before_todo = std::fs::read(&todo).unwrap();
+        let before_stopped = sh(&exec, root, &["rev-parse", "REBASE_HEAD"]).await;
+
+        let result = continue_operation(&exec, root).await;
+
+        assert_eq!(
+            sh(&exec, root, &["show", "HEAD:unrelated.txt"]).await,
+            "unrelated",
+            "Continue committed an unrelated unstaged tracked edit"
+        );
+        assert_eq!(std::fs::read(&index).unwrap(), before_index_bytes);
+        assert_eq!(std::fs::read(&todo).unwrap(), before_todo);
+        assert_eq!(
+            std::fs::read_to_string(&unrelated).unwrap(),
+            "private draft\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("a.txt")).unwrap(),
+            "resolved\n"
+        );
+        assert_eq!(
+            detect_operation(&exec, root).await,
+            OngoingOperation::Rebase
+        );
+        assert_eq!(sh(&exec, root, &["rev-parse", "HEAD"]).await, before_head);
+        assert_eq!(
+            sh(&exec, root, &["rev-parse", "REBASE_HEAD"]).await,
+            before_stopped
+        );
+        assert_eq!(sh(&exec, root, &["show-ref"]).await, before_refs);
+        assert_eq!(
+            sh(&exec, root, &["ls-files", "--stage"]).await,
+            before_index
+        );
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("unstaged changes"), "{error}");
+        assert!(
+            error.contains("Stage only the changes you intend to include"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn rebase_continue_requires_explicit_staging_of_further_resolution_edits() {
         let (dir, exec) = conflicting_branches("rebase-continue").await;
         sh(&exec, dir.path(), &["checkout", "-q", "feat"]).await;
         let outcome = run_conflict_aware(
@@ -1423,12 +1546,19 @@ mod tests {
             OngoingOperation::Rebase
         );
 
-        // Resolved and staged, but with a further unstaged edit: the first
-        // attempt refuses ("You have unstaged changes"), the retry stages it
-        // with `git add -u` and finishes the rebase.
         std::fs::write(dir.path().join("a.txt"), "kept\n").unwrap();
         sh(&exec, dir.path(), &["add", "a.txt"]).await;
         std::fs::write(dir.path().join("a.txt"), "kept\nunstaged\n").unwrap();
+
+        // Edits made after staging require an explicit second staging action.
+        let error = continue_operation(&exec, dir.path()).await.unwrap_err();
+        assert!(error.to_string().contains("unstaged changes"));
+        assert_eq!(sh(&exec, dir.path(), &["show", ":a.txt"]).await, "kept");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            "kept\nunstaged\n"
+        );
+        sh(&exec, dir.path(), &["add", "--", "a.txt"]).await;
         let outcome = continue_operation(&exec, dir.path()).await.unwrap();
         assert!(outcome.is_success(), "{}", outcome.output());
         assert_eq!(
