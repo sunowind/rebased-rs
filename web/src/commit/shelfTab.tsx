@@ -2,7 +2,7 @@
 // Migrated from vendor vs-idea-gittool src/webview/commit/shelfTab.tsx (P2-C); its actions use the
 // typed `commands.commit*` contract.
 
-import { useMemo, useState } from 'preact/hooks';
+import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { commands, fire, persist, persisted } from '../lib/rpc';
 import { ActionButton, Toolbar, Tree, TreeNode } from '../lib/components';
 import { shortcutKey, isMac } from '../lib/keys';
@@ -68,6 +68,42 @@ export function ShelfTab({ state, activeRoot }: ShelfTabProps) {
     return m;
   }, [nodes]);
 
+  const visibleSelection = useMemo(() => {
+    const selected: TreeNode<NodeData>[] = [];
+    const visit = (rows: TreeNode<NodeData>[]) => {
+      for (const row of rows) {
+        if (selection.has(row.key)) selected.push(row);
+        if (row.children && expanded.has(row.key)) visit(row.children);
+      }
+    };
+    visit(nodes);
+    return selected;
+  }, [expanded, nodes, selection]);
+
+  const previousGrouping = useRef({ grouped: settings.groupByDirectory, visibleFiles: new Set<string>() });
+  useLayoutEffect(() => {
+    const previous = previousGrouping.current;
+    previousGrouping.current = {
+      grouped: settings.groupByDirectory,
+      visibleFiles: new Set(visibleSelection.filter(n => n.data?.kind === 'file').map(n => n.key)),
+    };
+    if (previous.grouped === settings.groupByDirectory || !previous.visibleFiles.size) return;
+    const next = new Set(expanded);
+    // A selected leaf keeps its shelfId + path through regrouping. Open only
+    // the newly introduced ancestors of already-visible selected leaves.
+    const reveal = (rows: TreeNode<NodeData>[]): boolean => {
+      let hit = false;
+      for (const row of rows) {
+        const child = row.children && reveal(row.children);
+        if (child) next.add(row.key);
+        if (child || (selection.has(row.key) && previous.visibleFiles.has(row.key))) hit = true;
+      }
+      return hit;
+    };
+    reveal(nodes);
+    if (next.size !== expanded.size) setExpanded(next);
+  }, [expanded, nodes, selection, settings.groupByDirectory, visibleSelection]);
+
   /** Selected shelves and files grouped by shelf. */
   const selected = (sel?: TreeNode<NodeData>[]) => {
     const list = sel ?? [...selection].map(k => byKey.get(k)).filter((n): n is TreeNode<NodeData> => !!n);
@@ -84,15 +120,16 @@ export function ShelfTab({ state, activeRoot }: ShelfTabProps) {
     return { shelves: [...shelves], files };
   };
 
-  const firstFile = (sel?: TreeNode<NodeData>[]) => {
+  const firstFile = (sel?: TreeNode<NodeData>[], storedDiff = false) => {
     const { files, shelves } = selected(sel);
     for (const [id, paths] of files) return { id, path: paths[0] };
     const s = state.shelves.find(x => x.id === shelves[0]);
-    return s?.files[0] ? { id: s.id, path: s.files[0].path } : undefined;
+    const file = storedDiff ? s?.files.find(f => !!f.oldBlob && !!f.newBlob) : s?.files[0];
+    return s && file ? { id: s.id, path: file.path } : undefined;
   };
 
-  const showDiff = (sel?: TreeNode<NodeData>[]) => {
-    const f = firstFile(sel);
+  const showDiff = (sel: TreeNode<NodeData>[]) => {
+    const f = firstFile(sel, true);
     if (f) fire(commands.commitShelfDiff(f));
   };
 
@@ -123,7 +160,7 @@ export function ShelfTab({ state, activeRoot }: ShelfTabProps) {
       { label: t('Unshelve…'), icon: 'vcs/unshelve', shortcut: 'Ctrl+Shift+U', disabled: !one, action: () => fire(commands.commitUnshelve({ id: one!, paths })) },
       { label: t('Unshelve Silently'), icon: 'vcs/unshelve', shortcut: 'Ctrl+Alt+U', disabled: !ids.length, action: () => unshelveSilently(sel) },
       ...(isDeleted ? [{ label: t('Restore'), action: () => fire(commands.commitRestoreShelves({ ids })) }] : []),
-      { label: t('Show Diff'), icon: 'vcs/diff', shortcut: 'Ctrl+D', disabled: !f, action: () => showDiff(sel) },
+      { label: t('Show Diff'), icon: 'vcs/diff', shortcut: 'Ctrl+D', disabled: !firstFile(sel, true), action: () => showDiff(sel) },
       { label: t('Compare with Local'), disabled: !f, action: () => f && fire(commands.commitShelfCompareWithLocal(f)) },
       { label: t('Create Patch…'), icon: 'vcs/patch', disabled: !one, action: () => fire(commands.commitShelfCreatePatch({ id: one!, paths })) },
       { label: t('Copy as Patch to Clipboard'), disabled: !one, action: () => fire(commands.commitShelfCopyPatch({ id: one!, paths })) },
@@ -170,7 +207,7 @@ export function ShelfTab({ state, activeRoot }: ShelfTabProps) {
     <>
       <Toolbar class="changes-toolbar">
         <ActionButton icon="vcs/unshelve" tip={t('Unshelve Silently')} shortcut="Ctrl+Alt+U" disabled={!selection.size} onClick={() => unshelveSilently()} />
-        <ActionButton icon="vcs/diff" tip={t('Show Diff')} shortcut="Ctrl+D" disabled={!selection.size} onClick={() => showDiff()} />
+        <ActionButton icon="vcs/diff" tip={t('Show Diff')} shortcut="Ctrl+D" disabled={!firstFile(visibleSelection, true)} onClick={() => showDiff(visibleSelection)} />
         <ActionButton icon="general/show" tip={t('View Options')} menu={viewOptions} />
         <ActionButton
           icon="general/expandAll"

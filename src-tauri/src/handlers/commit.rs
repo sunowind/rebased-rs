@@ -6653,3 +6653,7 @@ mod shelf_clean_tests;
 #[cfg(test)]
 #[path = "commit_local_patch_tests.rs"]
 mod local_patch_tests;
+
+#[cfg(test)]
+#[path = "commit_shelf_view_tests.rs"]
+mod shelf_view_tests;
