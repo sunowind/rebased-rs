@@ -2027,15 +2027,58 @@ pub async fn open_merge_dialog(
     dialog_host::show_dialog(app, &state.dialogs, "ops.merge", props, Some(methods)).await
 }
 
-async fn pull_dialog_props(state: &AppState, root: &str) -> Result<Value, RpcError> {
+/// Pull writes to the checked-out branch, not the source branch from the picker.
+/// Read the full symbolic ref (a same-named tag can change --short output).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PullDestination {
+    root: String,
+    branch: String,
+    head: String,
+}
+
+impl PullDestination {
+    async fn read(state: &AppState, root: &str) -> Result<Self, RpcError> {
+        let root = require_open_repo(state, root)?;
+        let checkout = state
+            .executor
+            .run_with(
+                Some(Path::new(&root)),
+                &["symbolic-ref", "-q", "HEAD"],
+                ExecOptions {
+                    quiet: true,
+                    allow_failure: true,
+                    ..Default::default()
+                },
+            )
+            .await?;
+        let unavailable =
+            || invalid("Checkout a local branch with a commit. Reopen the Pull dialog.");
+        let reference = std::str::from_utf8(&checkout.stdout).map_err(|_| unavailable())?;
+        let branch = reference
+            .trim_end()
+            .strip_prefix("refs/heads/")
+            .filter(|name| checkout.exit_code == 0 && !name.is_empty())
+            .ok_or_else(unavailable)?;
+        let head = engine::rev_parse(&state.executor, Path::new(&root), "HEAD")
+            .await
+            .ok_or_else(unavailable)?;
+        Ok(Self {
+            root,
+            branch: branch.to_owned(),
+            head,
+        })
+    }
+}
+
+async fn pull_dialog_props(
+    state: &AppState,
+    root: &str,
+) -> Result<(PullDestination, Value), RpcError> {
     let (root, repo) = require_repo(state, Some(root.to_string()))?;
-    let info = repo.info();
+    let target = PullDestination::read(state, &root).await?;
     let remotes = remote::list_remotes(&state.executor, Path::new(&root)).await?;
     let names: Vec<String> = remotes.iter().map(|r| r.name.clone()).collect();
-    let (upstream_remote, upstream_branch) = match info.branch.as_deref() {
-        Some(branch) => configured_upstream(&repo, branch).await?,
-        None => (None, None),
-    };
+    let (upstream_remote, upstream_branch) = configured_upstream(&repo, &target.branch).await?;
     // Never pair a vanished upstream's branch with another remote by default.
     let default_remote = upstream_remote
         .or_else(|| remote::default_remote(&remotes))
@@ -2048,27 +2091,26 @@ async fn pull_dialog_props(state: &AppState, root: &str) -> Result<Value, RpcErr
             json!(remote_branch_names(state, &root, name).await?),
         );
     }
-    let default_branch = upstream_branch
-        .or_else(|| info.branch.clone())
-        .unwrap_or_default();
-    Ok(json!({
-        "repos": [{ "root": root, "name": info.name, "branch": info.branch.unwrap_or_default() }],
+    let default_branch = upstream_branch.as_deref().unwrap_or(&target.branch);
+    let props = json!({
+        "repos": [{ "root": root, "name": repo.info().name, "branch": target.branch }],
         "root": root,
         "remotes": { (root.clone()): names },
         "remoteBranches": { (root.clone()): remote_branches },
         "defaultRemote": { (root.clone()): default_remote },
         "defaultBranch": { (root): default_branch },
         "options": [],
-    }))
+    });
+    Ok((target, props))
 }
 
 async fn submit_pull(
     state: &AppState,
-    root: &str,
+    target: &PullDestination,
     payload: &Value,
 ) -> Result<remote::PullResult, RpcError> {
-    let repo_root = require_open_repo(state, root)?;
-    if payload["root"] != repo_root {
+    let repo_root = &target.root;
+    if payload["root"] != *repo_root {
         return Err(invalid("Pull target changed. Reopen the dialog."));
     }
     let remote_name = str_field(payload, "remote")
@@ -2080,7 +2122,7 @@ async fn submit_pull(
         .ok_or_else(|| invalid("Select a branch to pull"))?;
     validate_git_arg(&remote_name, "The remote")?;
     validate_git_arg(&branch, "The pulled branch")?;
-    if !remote::list_remotes(&state.executor, Path::new(&repo_root))
+    if !remote::list_remotes(&state.executor, Path::new(repo_root))
         .await?
         .iter()
         .any(|candidate| candidate.name == remote_name)
@@ -2089,9 +2131,12 @@ async fn submit_pull(
     }
     let flags = str_list_field(payload, "options");
     let options = pull_options_from_flags(&flags);
+    if PullDestination::read(state, repo_root).await? != *target {
+        return Err(invalid("Pull destination changed. Reopen the dialog."));
+    }
     let result = remote::pull(
         &state.executor,
-        Path::new(&repo_root),
+        Path::new(repo_root),
         &remote_name,
         &branch,
         &options,
@@ -2108,17 +2153,16 @@ pub async fn open_pull_dialog(
     state: &AppState,
     root: &str,
 ) -> Result<Option<Value>, RpcError> {
-    let props = pull_dialog_props(state, root).await?;
+    let (target, props) = pull_dialog_props(state, root).await?;
     let app_handle = app.clone();
-    let root_owned = root.to_owned();
     let methods = dialog::submit_operation(move |payload: Value| {
         let app = app_handle.clone();
-        let root = root_owned.clone();
+        let target = target.clone();
         async move {
             let state = app.state::<AppState>();
-            let result = submit_pull(&state, &root, &payload).await?;
-            dialog::open_conflicts_if_any(&app, &state, &root).await?;
-            after_dialog_operation(&app, &state, &root).await;
+            let result = submit_pull(&state, &target, &payload).await?;
+            dialog::open_conflicts_if_any(&app, &state, &target.root).await?;
+            after_dialog_operation(&app, &state, &target.root).await;
             Ok(json!({
                 "outcome": outcome_json(&result.outcome),
                 "before": result.before,
@@ -3009,6 +3053,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pull_rejects_a_same_tip_branch_switch_and_a_moved_head_before_fetch() {
+        use test_support::git;
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.repo("pull-destination");
+        let root = root_of(&dir);
+        let bare = cleanup.dir("pull-incoming").join("origin.git");
+        git(&dir, &["switch", "-c", "feature"]);
+        test_support::write(&dir, "a.txt", "new");
+        test_support::commit_all(&dir, "incoming");
+        git(&dir, &["clone", "--bare", ".", bare.to_str().unwrap()]);
+        git(&dir, &["switch", "main"]);
+        git(&dir, &["remote", "add", "origin", bare.to_str().unwrap()]);
+        let state = test_state();
+        state.repos.open(&dir).await.unwrap();
+        git(&dir, &["tag", "main"]);
+        let (target, props) = pull_dialog_props(&state, &root).await.unwrap();
+        assert_eq!(props["repos"][0]["branch"], "main");
+        let payload = json!({ "root": root, "remote": "origin", "branch": "feature", "options": ["ff-only"] });
+        let before = || {
+            (
+                git(&dir, &["symbolic-ref", "-q", "HEAD"]),
+                git(&dir, &["show-ref", "--head"]),
+                std::fs::read(dir.join(".git/index")).unwrap(),
+                std::fs::read(dir.join("a.txt")).unwrap(),
+                git(&bare, &["show-ref", "--head"]),
+            )
+        };
+        for step in ["switch", "advance"] {
+            if step == "switch" {
+                git(&dir, &["switch", "-c", "same-tip"]);
+            } else {
+                git(&dir, &["switch", "main"]);
+                git(&dir, &["merge", "--ff-only", "feature"]);
+            }
+            let snapshot = before();
+            let error = submit_pull(&state, &target, &payload).await.unwrap_err();
+            assert!(error.message.contains("Reopen"), "{step}");
+            assert_eq!(before(), snapshot);
+            assert!(!dir.join(".git/FETCH_HEAD").exists());
+        }
+        git(&dir, &["switch", "--detach"]);
+        assert!(submit_pull(&state, &target, &payload).await.is_err());
+        assert!(pull_dialog_props(&state, &root).await.is_err());
+        assert!(!dir.join(".git/FETCH_HEAD").exists());
+    }
+
+    #[tokio::test]
     async fn pull_uses_the_exact_configured_remote_and_only_updates_the_chosen_clone() {
         use test_support::git;
         let mut cleanup = test_support::Cleanup::new();
@@ -3066,7 +3157,7 @@ mod tests {
         };
         let bares = || [&alpha, &beta].map(|repo| git(repo, &["show-ref", "--head"]));
         let before = (snapshot(&a), snapshot(&b), bares());
-        let props = pull_dialog_props(&state, &root).await.unwrap();
+        let (target, props) = pull_dialog_props(&state, &root).await.unwrap();
         assert_eq!(props["root"], root);
         assert_eq!(props["defaultRemote"][&root], "team/origin");
         assert_eq!(props["defaultBranch"][&root], "feature/review");
@@ -3077,16 +3168,18 @@ mod tests {
             );
         }
         let payload = json!({ "root": root, "remote": "origin", "branch": "topic/nested", "options": ["ff-only"] });
-        assert!(submit_pull(&state, &root_of(&a), &payload).await.is_err());
+        let mut wrong = payload.clone();
+        wrong["root"] = json!(root_of(&a));
+        assert!(submit_pull(&state, &target, &wrong).await.is_err());
         let mut stale = payload.clone();
         stale["remote"] = json!("gone");
-        assert!(submit_pull(&state, &root, &stale)
+        assert!(submit_pull(&state, &target, &stale)
             .await
             .unwrap_err()
             .message
             .contains("Pull remote changed"));
         assert_eq!((snapshot(&a), snapshot(&b), bares()), before);
-        let result = submit_pull(&state, &root, &payload).await.unwrap();
+        let result = submit_pull(&state, &target, &payload).await.unwrap();
         assert_eq!(result.before.as_deref(), Some(initial.trim()));
         assert_eq!(result.after.as_deref(), Some(expected.trim()));
         assert_eq!(git(&b, &["rev-parse", "refs/heads/main"]), expected);
@@ -3096,10 +3189,10 @@ mod tests {
         assert_eq!(bares(), before.2);
 
         git(&b, &["config", "branch.main.remote", "gone"]);
-        let missing = pull_dialog_props(&state, &root).await.unwrap();
+        let (_, missing) = pull_dialog_props(&state, &root).await.unwrap();
         assert_eq!(missing["defaultRemote"][&root], "");
         git(&b, &["branch", "--unset-upstream", "main"]);
-        let fallback = pull_dialog_props(&state, &root).await.unwrap();
+        let (_, fallback) = pull_dialog_props(&state, &root).await.unwrap();
         assert_eq!(fallback["defaultRemote"][&root], "origin");
         assert_eq!(fallback["defaultBranch"][&root], "main");
     }

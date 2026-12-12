@@ -173,7 +173,9 @@ registerDialog<PullProps>('ops.pull', ({ props, submit, cancel }) => {
         <OptionsLink title={t('Add Pull Options')} options={PULL_OPTIONS} selected={options} onChange={setOptions} />
       </div>
       {props.repos.length === 1
-        ? <div class="mono secondary" style={{ overflowWrap: 'anywhere' }}>{root}</div>
+        ? <div class="mono secondary" style={{ overflowWrap: 'anywhere' }}>
+            <span>{root}</span> · <strong>{repo.branch}</strong>
+          </div>
         : <RepoRow repos={props.repos} root={root} setRoot={r => (setRoot(r), setRemote(props.defaultRemote[r] ?? ''), setBranch(props.defaultBranch[r] ?? ''))} />}
       <Row label={<span class="mono">pull</span>}>
         <select class="combo" style={{ flex: 'none', width: '140px' }} value={remote} onChange={e => {

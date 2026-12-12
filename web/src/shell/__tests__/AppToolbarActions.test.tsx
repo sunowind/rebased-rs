@@ -454,7 +454,7 @@ it.each(['Cancel', 'Pull'])('C12.22–25/27: Palette Pull keeps the displayed ro
   const incompatible = await screen.findByText('--rebase', { selector: '.menu-text' });
   expect(incompatible.closest('[role=menuitem]')?.getAttribute('aria-disabled')).toBe('true');
   fireEvent.keyDown(document.body, { key: 'Escape' });
-  expect(dialog.getByText(root)).toBeTruthy();
+  expect(dialog.getByText(root).parentElement?.textContent).toBe(root + ' · main');
   await act(async () => { fireEvent.click(dialog.getByRole('button', { name: choice })); });
   expect(rpcTransport.callsOf('dialogSubmit').map(c => c.args)).toEqual(choice === 'Pull'
     ? [['pull', { root, remote: 'origin', branch: 'topic/nested', options: ['ff-only'] }]] : []);
