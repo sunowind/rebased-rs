@@ -79,9 +79,13 @@ export class LogStore {
   rows = new Map<number, RowData>();
   lead = -1;
   // Sort/filter changes move the range anchor without changing the selected commit.
-  private anchorHash?: string;
+  private rangeAnchor?: { hash: string; root?: string };
   get anchor() {
-    return this.anchorHash ? this.indexOfHash(this.anchorHash) : -1;
+    return this.rangeAnchor ? this.indexOfHash(this.rangeAnchor.hash) : -1;
+  }
+
+  private rememberAnchor(row: RowData | undefined) {
+    this.rangeAnchor = row && { hash: row.h, root: this.init.multi ? this.repoOf(row)?.root : this.root };
   }
   details: DetailsResult | null = null;
   detailsLoading = false;
@@ -98,7 +102,7 @@ export class LogStore {
   /** Expand All / Collapse All of the changed-files tree, scoped to this tab. */
   readonly treeListeners = new Set<(cmd: 'expand' | 'collapse') => void>();
 
-  private pending = new Set<number>();
+  private pending = new Map<number, Promise<void>>();
   private listeners = new Set<() => void>();
   private sliceListeners = new Map<LogStoreSlice, Set<() => void>>();
   /** Hash -> row index, updated with the row cache so indexOfHash / rootOf stay O(1). */
@@ -110,6 +114,7 @@ export class LogStore {
   private detailsTimer: number | undefined;
   private detailsGen = 0;
   private active = true;
+  private viewEpoch = 0;
   private affectedRequest = 0;
 
   constructor(tabId: string, initial: LogInit, cb: LogStoreCallbacks = {}) {
@@ -236,7 +241,10 @@ export class LogStore {
   /** Hidden shell tabs remain mounted, but must not steal focus on a late response. */
   setActive(active: boolean) {
     this.active = active;
-    if (!active) this.affectedRequest++;
+    if (!active) {
+      this.affectedRequest++;
+      this.viewEpoch++;
+    }
   }
 
   /** Unsubscribes the instance events (tab closed / unmounted). */
@@ -290,7 +298,7 @@ export class LogStore {
     const last = Math.floor(Math.max(0, end - 1) / CHUNK);
     const chunks: number[] = [];
     for (let c = first; c <= last; c++) {
-      if (this.pending.has(c) || this.rows.has(c * CHUNK)) continue;
+      if (this.rows.has(c * CHUNK)) continue;
       if (this.done && c * CHUNK >= this.total) continue;
       chunks.push(c);
     }
@@ -298,10 +306,16 @@ export class LogStore {
     // flight and go through the batches sequentially, so the bridge is not flooded and the first rows paint early.
     for (let k = 0; k < chunks.length; k += CHUNK_BATCH) {
       if (gen !== this.generation) return;
-      const batch = chunks.slice(k, k + CHUNK_BATCH).filter(c => !this.pending.has(c) && !this.rows.has(c * CHUNK));
+      const batch = chunks.slice(k, k + CHUNK_BATCH).filter(c => !this.rows.has(c * CHUNK));
       if (!batch.length) continue;
-      batch.forEach(c => this.pending.add(c));
-      await Promise.all(batch.map(c => this.fetchChunk(c, gen)));
+      // Selection and navigation must wait for pages already requested by scrolling.
+      await Promise.all(batch.map(c => {
+        const pending = this.pending.get(c);
+        if (pending) return pending;
+        const request = this.fetchChunk(c, gen);
+        this.pending.set(c, request);
+        return request;
+      }));
       if (gen !== this.generation) return;
       this.emit(['rows']);
     }
@@ -359,20 +373,43 @@ export class LogStore {
 
   /** Applies new graph / sort options (`log:<tabId>` / `setOptions`). */
   async setOptions(options: LogOptions) {
+    // Only a sort change preserves the search space. In collapsed graphs findCommit
+    // may expand hidden rows, so do not use it there or during ordinary refreshes.
+    const anchor = options.sort !== this.options.sort && this.rangeAnchor && this.selection.has(this.rangeAnchor.hash)
+      ? this.rangeAnchor : undefined;
+    const { selection, viewEpoch } = this;
     this.options = options;
     this.loading = true;
     this.resetRows(0, false);
+    let gen = this.generation;
+    const stale = () => gen !== this.generation || selection !== this.selection || viewEpoch !== this.viewEpoch;
     this.emit(['settings', 'rows', 'loading']);
     try {
       const res = await this.tabCall<{ total: number; done: boolean; gen: number }>('setOptions', { options });
+      if (gen !== this.generation) return;
       this.resetRows(res.total, res.done, res.gen);
+      gen = this.generation;
       await this.ensureRows(0, CHUNK);
+      if (stale()) return;
+      if (anchor?.root && !options.collapseLinear && this.indexOfHash(anchor.hash) < 0 && (!this.done || this.rows.size < this.total)) {
+        const hit = await this.findCommit(anchor.hash).catch(() => undefined);
+        if (stale()) return;
+        if (hit?.hash === anchor.hash) await this.ensureRows(hit.index, hit.index + 1);
+        if (stale()) return;
+      }
+      if (anchor) {
+        const index = this.indexOfHash(anchor.hash);
+        const row = this.rows.get(index);
+        if (!row || !anchor.root || (this.init.multi && this.repoOf(row)?.root !== anchor.root)) return this.reselect([], false);
+        this.scrollTo = index;
+      }
+      this.reselect([...selection]);
     } finally {
-      this.loading = false;
-      this.emit(['loading']);
+      if (gen === this.generation) {
+        this.loading = false;
+        this.emit(['loading']);
+      }
     }
-    const keep = [...this.selection];
-    this.reselect(keep);
   }
 
   /** Merges a settings patch and persists it on the host (`log:<tabId>` / `setSettings`). */
@@ -398,46 +435,60 @@ export class LogStore {
     fire(this.tabCall('refresh'));
   }
 
-  private reselect(keep: string[]) {
+  private reselect(keep: string[], fallback = true) {
     const indices = keep.map(h => this.indexOfHash(h)).filter(i => i >= 0);
     this.selection = new Set(indices.map(i => this.rows.get(i)!.h));
     if (indices.length) this.lead = indices[0];
-    else if (this.rows.size) {
+    else if (fallback && this.rows.size) {
       this.lead = 0;
       this.selection = new Set([this.rows.get(0)!.h]);
     } else this.lead = -1;
-    if (!this.anchorHash || !this.selection.has(this.anchorHash)) this.anchorHash = this.rows.get(this.lead)?.h;
+    if (!this.rangeAnchor || !this.selection.has(this.rangeAnchor.hash)) this.rememberAnchor(this.rows.get(this.lead));
     this.emit(['selection', 'details']);
     void this.loadDetails();
   }
 
   // ---------------------------------------------------------------- Selection & details
 
+  /** Only publish complete ranges. A rejected page or model mismatch leaves holes. */
+  hashesInRange(start: number, end: number) {
+    const hashes = new Set<string>();
+    for (let i = start; i < end; i++) {
+      const row = this.rows.get(i);
+      if (!row) return;
+      hashes.add(row.h);
+    }
+    return hashes;
+  }
+
   async selectIndex(i: number, opts: { hash?: string; shift?: boolean; toggle?: boolean; noScroll?: boolean } = {}) {
     if (i < 0) return;
-    if (!this.rows.has(i)) await this.ensureRows(i - CHUNK / 2, i + CHUNK / 2);
+    const { generation, selection, viewEpoch } = this;
+    const stale = () => generation !== this.generation || selection !== this.selection || viewEpoch !== this.viewEpoch;
+    if (!this.rows.has(i)) {
+      await this.ensureRows(i - CHUNK / 2, i + CHUNK / 2);
+      if (stale()) return;
+    }
     const row = this.rows.get(i);
-    if (!row) return;
+    if (!row || (opts.hash && opts.hash !== row.h)) return;
     const anchor = this.anchor;
     if (opts.shift && anchor >= 0) {
-      const sel = new Set<string>();
-      const selection = this.selection;
-      await this.ensureRows(Math.min(anchor, i), Math.max(anchor, i) + 1);
-      if (selection !== this.selection || this.rows.get(i) !== row) return;
-      for (let j = Math.min(anchor, i); j <= Math.max(anchor, i); j++) {
-        const r = this.rows.get(j);
-        if (r) sel.add(r.h);
-      }
-      this.selection = sel;
+      const start = Math.min(anchor, i);
+      const end = Math.max(anchor, i) + 1;
+      await this.ensureRows(start, end);
+      if (stale()) return;
+      const range = this.hashesInRange(start, end);
+      if (!range) return;
+      this.selection = range;
     } else if (opts.toggle) {
       const sel = new Set(this.selection);
       if (sel.has(row.h)) sel.delete(row.h);
       else sel.add(row.h);
       this.selection = sel;
-      this.anchorHash = row.h;
+      this.rememberAnchor(row);
     } else {
       this.selection = new Set([row.h]);
-      this.anchorHash = row.h;
+      this.rememberAnchor(row);
     }
     this.lead = i;
     if (!opts.noScroll) this.scrollTo = i;

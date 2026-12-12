@@ -5,7 +5,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Change, DetailsResult, LogFilters, LogInit, LogRepo, LogUiSettings, Ref, RowsResult, RowData } from '../../types/bindings';
-import { rpcTransport } from '../../test/rpcMock';
+import { deferred, rpcTransport } from '../../test/rpcMock';
 import { createLogStore, type LogStore, type LogStoreCallbacks } from '../store';
 
 vi.mock('../../lib/rpc', async () => (await import('../../test/rpcMock')).rpcModule());
@@ -439,6 +439,36 @@ describe('LogStore: selection and details', () => {
     expect(s.scrollTo).toBe(scrolled);
   });
 
+  it.each(['refresh', 'click'])('ignores a late initial target after a %s', async change => {
+    const page = deferred<RowsResult>();
+    const s = create();
+    reply('rows', () => rowsResult(0, [row(0), row(1)], { total: 201 }));
+    await s.start();
+    reply('rows', page.promise);
+    const move = s.selectIndex(200);
+    if (change === 'refresh') {
+      s.resetRows(201, true, 2);
+      reply('rows', rowsResult(200, [row(999)], { gen: 2, total: 201 }));
+      await s.ensureRows(200, 201);
+    } else await s.selectIndex(1);
+    page.resolve(rowsResult(200, [row(200)], { total: 201 }));
+    await move;
+    expect([...s.selection]).toEqual([hash(change === 'refresh' ? 0 : 1)]);
+  });
+
+  it('does not publish a partial Shift selection after a missing middle page', async () => {
+    const s = create();
+    reply('rows', rowsResult(0, Array.from({ length: 200 }, (_, i) => row(i)), { total: 401 }));
+    await s.start();
+    await s.selectIndex(199);
+    reply('rows', rowsResult(400, [row(400)], { total: 401 }));
+    await s.ensureRows(400, 401);
+    reply('rows', () => Promise.reject(new Error('unavailable')));
+    await s.selectIndex(400, { shift: true });
+    expect([...s.selection]).toEqual([hash(199)]);
+    expect(s.lead).toBe(199);
+  });
+
   it('ignores a negative index and an index without a loaded row', async () => {
     const s = create();
     await s.start();
@@ -541,6 +571,56 @@ describe('LogStore: host methods', () => {
     expect(paramsOf('setOptions')).toEqual({ options });
     expect(s.options).toEqual(options);
     expect(s.rows.size).toBe(1);
+  });
+
+  it('keeps the latest sort and finds its anchor on a later page by exact hash', async () => {
+    const s = create();
+    reply('rows', rowsResult(0, [row(0), row(1)]));
+    await s.start();
+    await s.selectIndex(1);
+    const earlier = deferred<{ total: number; done: boolean; gen: number }>();
+    reply('setOptions', earlier.promise);
+    const stale = s.setOptions({ ...s.options, sort: 'topo' });
+    const current = { total: 201, done: true, gen: 3 };
+    reply('setOptions', current);
+    reply('rows', ({ start }: Record<string, unknown>) => start === 0
+      ? rowsResult(0, Array.from({ length: 200 }, (_, i) => row(i + 10)), current)
+      : rowsResult(200, [row(1)], current));
+    reply('findCommit', { index: 200, hash: hash(1) });
+    await s.setOptions({ ...s.options, sort: 'date' });
+    earlier.resolve({ total: 1, done: true, gen: 2 });
+    await stale;
+    expect(s.modelGen).toBe(3);
+    expect(paramsOf('findCommit')).toMatchObject({ query: hash(1) });
+    expect(callsOf('findCommit')).toHaveLength(1);
+    expect(s.anchor).toBe(200);
+    await s.selectIndex(198, { shift: true });
+    expect([...s.selection]).toEqual([hash(208), hash(209), hash(1)]);
+  });
+
+  it.each(['hidden', 'new selection', 'not found', 'different root', 'collapsed'])('does not retarget a sorted anchor: %s', async scenario => {
+    const s = create({ multi: true, repos: [baseRepo, { ...baseRepo, root: '/other' }] });
+    reply('rows', rowsResult(0, [row(0, { r: 0 })]));
+    await s.start();
+    s.scrollTo = undefined;
+    const current = { total: 201, done: true, gen: 2 };
+    reply('setOptions', current);
+    reply('rows', ({ start }: Record<string, unknown>) => start === 0
+      ? rowsResult(0, [row(10, { r: 0 }), row(11, { r: 0 })], current)
+      : rowsResult(200, [row(0, { r: 1 })], current));
+    const hit = deferred<{ index: number; hash: string } | undefined>();
+    reply('findCommit', hit.promise);
+    const sorting = s.setOptions({ ...s.options, sort: 'topo', collapseLinear: scenario === 'collapsed' });
+    await tick();
+    expect(callsOf('findCommit')).toHaveLength(scenario === 'collapsed' ? 0 : 1);
+    if (scenario === 'hidden') { s.setActive(false); s.setActive(true); }
+    if (scenario === 'new selection') await s.selectIndex(1);
+    hit.resolve(scenario === 'not found' ? undefined : { index: 200, hash: hash(0) });
+    await sorting;
+    expect(s.selectedRows().map(r => r.h)).toEqual(scenario === 'new selection' ? [hash(11)] : []);
+    expect(s.scrollTo).toBe(scenario === 'new selection' ? 1 : undefined);
+    expect(callsOf('rows')).toHaveLength(scenario === 'different root' ? 3 : 2);
+    expect(callsOf('setFilters')).toHaveLength(0);
   });
 
   it('merges a settings patch, persists it and reloads the rows after a long-edge change', async () => {

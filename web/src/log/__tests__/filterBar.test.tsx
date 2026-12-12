@@ -780,6 +780,23 @@ describe('Log table: selection, navigation and comparisons', () => {
     selected(0, 1, 5, 4, 2, 3);
   });
 
+  it.each(['Cmd+A', 'Shift+End'])('joins an in-flight page to select the complete range via %s', async shortcut => {
+    const next = deferred<RowsResult>();
+    const page = Array.from({ length: 200 }, (_, i) => row(i, 'row-' + i, []));
+    await show(page, next.promise);
+    const loading = store!.ensureRows(200, 201);
+    const keys = shortcut === 'Cmd+A' ? { key: 'a', metaKey: true } : { key: 'End', shiftKey: true };
+    fireEvent.keyDown(screen.getByRole('grid'), keys);
+    const end = row(200, 'last', []);
+    await act(async () => {
+      next.resolve({ start: 200, total: 201, done: true, gen: 1, rows: [end] });
+      await loading;
+    });
+    expect(callsOf('rows')).toHaveLength(2);
+    await waitFor(() => expect(store!.selectedRows().map(r => r.h)).toEqual([...page, end].map(r => r.h)));
+    expect(callsOf('action')).toHaveLength(0);
+  });
+
   it.each(['ArrowRight', 'Cmd+A'])('ignores a late page for %s after a new selection', async shortcut => {
     const next = deferred<RowsResult>();
     const page = [rows[1], rows[0], ...Array.from({ length: 198 }, (_, i) => row(i + 6, 'filler', []))];

@@ -288,10 +288,12 @@ export function LogTable() {
       e.preventDefault();
       void (async () => {
         // ensureRows throttles the chunk RPCs, so selecting 10k commits does not flood the bridge.
-        const { generation, selection } = s;
-        await s.ensureRows(0, s.total);
+        const { generation, selection, total } = s;
+        await s.ensureRows(0, total);
         if (generation !== s.generation || selection !== s.selection) return;
-        s.selection = new Set([...s.rows.values()].map(r => r.h));
+        const range = s.hashesInRange(0, total);
+        if (!range) return;
+        s.selection = range;
         s.emit(['selection']);
         s.scheduleDetails();
       })();
