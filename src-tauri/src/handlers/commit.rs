@@ -1050,7 +1050,15 @@ async fn import_patches(
 // ---------------------------------------------------------------- stash
 
 fn stash_changes_props(state: &AppState, params: &Value) -> Result<Value, RpcError> {
-    let explicit_root = str_field(params, "root");
+    let explicit_root = match params {
+        Value::Null => None,
+        Value::Object(values) => match values.get("root") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(root)) if !root.trim().is_empty() => Some(root.clone()),
+            _ => return Err(invalid("A valid repository root is required")),
+        },
+        _ => return Err(invalid("Invalid stash request")),
+    };
     let (root, _) = crate::handlers::require_repo(state, explicit_root)?;
     let repos: Vec<Value> = state
         .repos
@@ -2649,6 +2657,25 @@ mod tests {
             .iter()
             .any(|r| r["root"] == b_root));
         assert!(stash_changes_props(&state, &json!({ "root": "/not-open" })).is_err());
+        for params in [json!({}), json!({ "root": null })] {
+            assert_eq!(
+                stash_changes_props(&state, &params).unwrap()["root"],
+                b_root
+            );
+        }
+        for params in [
+            json!({ "root": "" }),
+            json!({ "root": "   " }),
+            json!({ "root": 42 }),
+            json!({ "root": false }),
+            json!({ "root": [] }),
+            json!("not a stash request"),
+        ] {
+            assert_eq!(
+                stash_changes_props(&state, &params).unwrap_err().code,
+                "invalid"
+            );
+        }
     }
 
     #[tokio::test]
