@@ -31,3 +31,6 @@ pub use in_memory::{
     EditResult, InMemoryError,
 };
 pub use service::{LogService, LogTabEvent, OpenTabRequest, LOG_SETTINGS_KV_KEY};
+
+#[cfg(test)]
+mod graph_options_tests;
