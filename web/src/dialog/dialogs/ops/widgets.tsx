@@ -1,5 +1,5 @@
 import { ComponentChildren } from 'preact';
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { Icon } from '../../../lib/icons';
 import { t } from '../../../lib/l10n';
 import { anchorBelow, closePopup, showMenu, showPopup } from '../../../lib/menu';
@@ -38,6 +38,9 @@ export function ComboField({
   const ref = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
+  const typed = useRef(false);
+  const dismiss = useRef<() => void>();
+  useLayoutEffect(() => () => dismiss.current?.(), []);
   const filtered = useMemo(() => {
     const f = value.toLowerCase();
     const exact = items.some(i => i.value === value);
@@ -47,7 +50,7 @@ export function ComboField({
   const openPopup = (list = filtered) => {
     if (!ref.current) return;
     setOpen(true);
-    showPopup(
+    dismiss.current = showPopup(
       close => (
         <ComboList
           items={list}
@@ -61,16 +64,17 @@ export function ComboField({
         />
       ),
       anchorBelow(ref.current),
-      { onClose: () => setOpen(false), class: 'combo-popup' },
+      { onClose: () => { dismiss.current = undefined; setOpen(false); }, class: 'combo-popup' },
     );
   };
 
-  useEffect(() => {
-    if (open) {
-      closePopup();
-      if (filtered.length) openPopup(filtered);
-    }
-  }, [filtered]);
+  // React to the committed input, not the previous render's completion list.
+  useLayoutEffect(() => {
+    if (!open && !typed.current) return;
+    typed.current = false;
+    dismiss.current?.();
+    if (filtered.length) openPopup(filtered);
+  }, [filtered, value]);
 
   return (
     <div class={`combo-field ${error ? 'error' : ''}`} ref={ref} style={{ width: typeof width === 'number' ? `${width}px` : width }}>
@@ -83,8 +87,8 @@ export function ComboField({
         autofocus={autofocus}
         spellcheck={false}
         onInput={e => {
+          typed.current = true;
           onChange((e.currentTarget as HTMLInputElement).value);
-          if (!open) setTimeout(() => openPopup(), 0);
         }}
         onClick={() => !editable && (open ? closePopup() : openPopup(items))}
         onKeyDown={e => {
@@ -105,6 +109,7 @@ function ComboList({ items, current, onPick, width }: { items: ComboItem[]; curr
   const [active, setActive] = useState(Math.max(0, items.findIndex(i => i.value === current)));
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'ArrowDown') {
         e.preventDefault();
         setActive(a => Math.min(items.length - 1, a + 1));

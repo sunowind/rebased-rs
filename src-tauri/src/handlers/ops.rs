@@ -1768,13 +1768,67 @@ fn branch_items(
     items
 }
 
-/// Opens `ops.merge` (`Git > Merge…`).
-pub async fn open_merge_dialog(
-    app: &AppHandle,
+/// Both history dialogs show one repository and operate on its current branch.
+#[derive(Clone)]
+struct HistoryDialog {
+    repo: std::sync::Weak<rebased_core::repo::Repository>,
+    branch: Option<String>,
+    head: Option<String>,
+}
+
+impl HistoryDialog {
+    fn new(repo: &Arc<rebased_core::repo::Repository>, info: &rebased_types::RepoInfo) -> Self {
+        Self {
+            repo: Arc::downgrade(repo),
+            branch: info.branch.clone(),
+            head: info.head_hash.clone(),
+        }
+    }
+
+    async fn resolve_root(&self, state: &AppState, payload: &Value) -> Result<String, RpcError> {
+        let stale = || invalid("The repository or current branch changed. Reopen the dialog.");
+        let repo = self.repo.upgrade().ok_or_else(stale)?;
+        let root = repo.root().to_string_lossy().into_owned();
+        if payload
+            .get("root")
+            .is_some_and(|value| value.as_str() != Some(&root))
+        {
+            return Err(stale());
+        }
+        repo.load_info().await?;
+        let info = repo.info();
+        if info.branch != self.branch
+            || info.head_hash != self.head
+            || !state
+                .repos
+                .get(&root)
+                .is_some_and(|current| Arc::ptr_eq(&repo, &current))
+        {
+            return Err(stale());
+        }
+        Ok(root)
+    }
+}
+
+fn dialog_onto(payload: &Value, flags: &[String]) -> Result<Option<String>, RpcError> {
+    if !flags.iter().any(|f| f == "onto") {
+        return Ok(None);
+    }
+    if flags.iter().any(|f| f == "root" || f == "interactive") {
+        return Err(invalid(
+            "Cannot combine --onto with --root or interactive rebase in this dialog.",
+        ));
+    }
+    let onto = str_field(payload, "onto").ok_or_else(|| invalid("Select a new base"))?;
+    validate_git_arg(&onto, "The new base")?;
+    Ok(Some(onto))
+}
+
+fn merge_dialog_preview(
     state: &AppState,
     root: &str,
     initial_branch: Option<String>,
-) -> Result<Option<Value>, RpcError> {
+) -> Result<(HistoryDialog, Value), RpcError> {
     let (root, repo) = require_repo(state, Some(root.to_string()))?;
     let info = repo.info();
     let current = info.branch.clone();
@@ -1789,20 +1843,29 @@ pub async fn open_merge_dialog(
     let mut branches = serde_json::Map::new();
     branches.insert(root.clone(), json!(items));
     let props = json!({
-        "repos": [{ "root": root, "name": info.name, "branch": info.branch.unwrap_or_default() }],
+        "repos": [{ "root": root, "name": info.name, "branch": info.branch.as_deref().unwrap_or_default() }],
         "root": root,
         "branches": branches,
         "initialBranch": initial_branch,
     });
+    Ok((HistoryDialog::new(&repo, &info), props))
+}
+
+/// Opens `ops.merge` (`Git > Merge…`).
+pub async fn open_merge_dialog(
+    app: &AppHandle,
+    state: &AppState,
+    root: &str,
+    initial_branch: Option<String>,
+) -> Result<Option<Value>, RpcError> {
+    let (target, props) = merge_dialog_preview(state, root, initial_branch)?;
     let app_handle = app.clone();
-    let root_owned = root.clone();
     let methods = dialog::submit_operation(move |payload: Value| {
         let app = app_handle.clone();
-        let root = root_owned.clone();
+        let target = target.clone();
         async move {
             let state = app.state::<AppState>();
-            let repo_root =
-                require_open_repo(&state, &str_field(&payload, "root").unwrap_or(root))?;
+            let repo_root = target.resolve_root(&state, &payload).await?;
             let branch = str_field(&payload, "branch")
                 .map(|branch| branch.trim().to_string())
                 .filter(|branch| !branch.is_empty())
@@ -1826,6 +1889,9 @@ pub async fn open_merge_dialog(
             if matches!(outcome, OperationOutcome::LocalChanges { .. }) {
                 let policy =
                     ask_smart_operation(&app, &state, &repo_root, "merge", &outcome).await?;
+                if policy.is_some() {
+                    target.resolve_root(&state, &payload).await?;
+                }
                 match apply_merge_smart_policy(
                     &state.executor,
                     Path::new(&repo_root),
@@ -1945,7 +2011,7 @@ fn merge_options_from_flags(
 ) -> history::MergeBranchOptions {
     let has = |name: &str| flags.iter().any(|flag| flag == name);
     history::MergeBranchOptions {
-        message,
+        message: message.filter(|_| has("commit-msg")),
         no_commit: has("no-commit"),
         squash: has("squash"),
         no_ff: has("no-ff"),
@@ -1972,12 +2038,7 @@ fn pull_options_from_flags(flags: &[String]) -> PullOptions {
     }
 }
 
-/// Opens `ops.rebase` (`Git > Rebase…`).
-pub async fn open_rebase_dialog(
-    app: &AppHandle,
-    state: &AppState,
-    root: &str,
-) -> Result<Option<Value>, RpcError> {
+fn rebase_dialog_preview(state: &AppState, root: &str) -> Result<(HistoryDialog, Value), RpcError> {
     let (root, repo) = require_repo(state, Some(root.to_string()))?;
     let info = repo.info();
     let refs = branch_items(
@@ -1995,26 +2056,35 @@ pub async fn open_rebase_dialog(
     let mut locals_map = serde_json::Map::new();
     locals_map.insert(root.clone(), json!(locals));
     let props = json!({
-        "repos": [{ "root": root, "name": info.name, "branch": info.branch.unwrap_or_default() }],
+        "repos": [{ "root": root, "name": info.name, "branch": info.branch.as_deref().unwrap_or_default() }],
         "root": root,
         "refs": refs_map,
         "locals": locals_map,
         "initialUpstream": null,
         "initialOptions": [],
     });
+    Ok((HistoryDialog::new(&repo, &info), props))
+}
+
+/// Opens `ops.rebase` (`Git > Rebase…`).
+pub async fn open_rebase_dialog(
+    app: &AppHandle,
+    state: &AppState,
+    root: &str,
+) -> Result<Option<Value>, RpcError> {
+    let (target, props) = rebase_dialog_preview(state, root)?;
     let app_handle = app.clone();
-    let root_owned = root.clone();
     let methods = dialog::submit_operation(move |payload: Value| {
         let app = app_handle.clone();
-        let root = root_owned.clone();
+        let target = target.clone();
         async move {
             let state = app.state::<AppState>();
-            let repo_root =
-                require_open_repo(&state, &str_field(&payload, "root").unwrap_or(root))?;
+            let repo_root = target.resolve_root(&state, &payload).await?;
             let flags = str_list_field(&payload, "options");
             if flags.iter().any(|flag| flag == "keep-empty") {
                 return Err(invalid("ops.rebase: --keep-empty is not supported yet"));
             }
+            let onto = dialog_onto(&payload, &flags)?;
             let upstream = str_field(&payload, "upstream")
                 .map(|upstream| upstream.trim().to_string())
                 .filter(|upstream| !upstream.is_empty());
@@ -2052,14 +2122,8 @@ pub async fn open_rebase_dialog(
             if switch && switch_branch.is_none() {
                 return Err(invalid("Select a branch to switch to"));
             }
-            let onto = str_field(&payload, "onto")
-                .map(|onto| onto.trim().to_string())
-                .filter(|onto| !onto.is_empty());
             if !root_flag {
                 validate_git_arg(&upstream, "The rebase upstream")?;
-            }
-            if let Some(onto) = &onto {
-                validate_git_arg(onto, "The new base")?;
             }
             if let Some(branch) = &switch_branch {
                 validate_git_arg(branch, "The branch to rebase")?;
@@ -2087,6 +2151,9 @@ pub async fn open_rebase_dialog(
             if matches!(outcome, OperationOutcome::LocalChanges { .. }) {
                 let policy =
                     ask_smart_operation(&app, &state, &repo_root, "rebase", &outcome).await?;
+                if policy.is_some() {
+                    target.resolve_root(&state, &payload).await?;
+                }
                 match apply_rebase_smart_policy(
                     &state.executor,
                     Path::new(&repo_root),
@@ -2888,13 +2955,15 @@ mod tests {
         state.set_active_root(Some(a_root.clone()));
         let snapshot = || {
             (
-                git(&a, &["show-ref"]),
-                git(&b, &["show-ref"]),
-                git(&bare, &["show-ref"]),
-                git(&a, &["diff", "--binary"]),
-                git(&b, &["diff", "--cached", "--binary"]),
-                git(&a, &["status", "--porcelain=v1"]),
-                git(&b, &["status", "--porcelain=v1"]),
+                git(&a, &["show-ref", "--head"]),
+                git(&b, &["show-ref", "--head"]),
+                git(&bare, &["show-ref", "--head"]),
+                git(&a, &["--no-optional-locks", "diff", "--binary"]),
+                git(&b, &["--no-optional-locks", "diff", "--cached", "--binary"]),
+                git(&a, &["--no-optional-locks", "status", "--porcelain=v1"]),
+                git(&b, &["--no-optional-locks", "status", "--porcelain=v1"]),
+                std::fs::read(a.join(".git/index")).unwrap(),
+                std::fs::read(b.join(".git/index")).unwrap(),
             )
         };
         let before = snapshot();
@@ -2913,7 +2982,23 @@ mod tests {
         assert_eq!(row["source"], "main");
         assert_eq!(row["target"], "integration");
 
-        for kind in ["ops.update", "ops.push"] {
+        let (_, merge) = merge_dialog_preview(&state, &b_root, None).unwrap();
+        let (_, rebase) = rebase_dialog_preview(&state, &b_root).unwrap();
+        for props in [&merge, &rebase] {
+            assert_eq!(props["repos"].as_array().unwrap().len(), 1);
+            assert_eq!(props["root"], b_root);
+            assert_eq!(props["repos"][0]["branch"], "main");
+        }
+        assert!(rebase["initialUpstream"].is_null());
+        for refs in [&merge["branches"], &rebase["refs"]] {
+            assert!(refs.get(&a_root).is_none());
+            let items = refs[&b_root].as_array().unwrap();
+            assert!(items
+                .iter()
+                .any(|r| r["value"] == "team/origin/integration"));
+            assert!(!items.iter().any(|r| r["value"] == "origin/main"));
+        }
+        for kind in ["ops.update", "ops.push", "ops.merge", "ops.rebase"] {
             let methods = dialog::submit_operation(|_| async { panic!("cancel must not submit") });
             let (id, result) = state.dialogs.open(kind, Some(methods));
             dialog::call_core(&state, &id, "cancel", Value::Null)
@@ -3552,6 +3637,90 @@ mod tests {
     }
 
     #[test]
+    fn history_dialog_ignores_values_hidden_by_removed_options() {
+        let payload = json!({"onto":"base/B", "message":"old message"});
+        assert_eq!(dialog_onto(&payload, &[]).unwrap(), None);
+        assert_eq!(
+            dialog_onto(&payload, &["onto".into()]).unwrap().as_deref(),
+            Some("base/B")
+        );
+        assert!(dialog_onto(&json!({}), &["onto".into()]).is_err());
+        assert!(dialog_onto(&payload, &["onto".into(), "interactive".into()]).is_err());
+        let opts = merge_options_from_flags(&[], str_field(&payload, "message"), SmartPolicy::Fail);
+        assert!(opts.message.is_none());
+    }
+
+    #[tokio::test]
+    async fn history_dialog_targets_only_the_open_clone_and_merges_the_message_and_parents() {
+        use test_support::{commit_all, git, write};
+        let mut cleanup = test_support::Cleanup::new();
+        let seed = cleanup.repo("history-dialog");
+        let base = cleanup.dir("history-pair").canonicalize().unwrap();
+        let a = base.join("a/project");
+        let b = base.join("b/project");
+        git(&seed, &["clone", ".", a.to_str().unwrap()]);
+        git(&seed, &["clone", ".", b.to_str().unwrap()]);
+        git(&a, &["branch", "feature/B"]);
+        write(&a, "a.txt", "dirty A");
+        git(&b, &["config", "user.name", "Fixture"]);
+        git(&b, &["config", "user.email", "fixture@example.com"]);
+        git(&b, &["checkout", "-qb", "feature/B"]);
+        write(&b, "feature.txt", "only B\n");
+        commit_all(&b, "feature B");
+        let feature = git(&b, &["rev-parse", "HEAD"]);
+        git(&b, &["checkout", "-q", "main"]);
+        write(&b, "local.txt", "local\n");
+        commit_all(&b, "local B");
+        let before = git(&b, &["rev-parse", "HEAD"]);
+        git(&b, &["branch", "other"]);
+        let state = test_state();
+        state.repos.open(&a).await.unwrap().unwrap();
+        state.repos.open(&b).await.unwrap().unwrap();
+        state.set_active_root(Some(root_of(&a)));
+        let (target, _) = merge_dialog_preview(&state, &root_of(&b), None).unwrap();
+        let peer = || {
+            (
+                git(&a, &["show-ref", "--head"]),
+                git(&a, &["ls-files", "--stage"]),
+                std::fs::read(a.join("a.txt")).unwrap(),
+            )
+        };
+        let original = peer();
+        let payload = json!({"root":root_of(&b),"branch":"feature/B","message":"Combine B\n\nOnly the selected feature","options":["commit-msg"]});
+        assert!(target
+            .resolve_root(&state, &json!({"root":root_of(&a)}))
+            .await
+            .is_err());
+        git(&b, &["checkout", "-q", "other"]);
+        assert!(target.resolve_root(&state, &payload).await.is_err());
+        git(&b, &["checkout", "-q", "main"]);
+        let root = target.resolve_root(&state, &payload).await.unwrap();
+        let outcome = apply_merge_smart_policy(
+            &state.executor,
+            Path::new(&root),
+            payload["branch"].as_str().unwrap(),
+            &str_list_field(&payload, "options"),
+            str_field(&payload, "message"),
+            Some(SmartPolicy::Fail),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(outcome.is_success(), "{}", outcome.output());
+        assert_eq!(
+            git(&b, &["log", "-1", "--format=%B"]).trim_end(),
+            payload["message"].as_str().unwrap()
+        );
+        assert_eq!(git(&b, &["rev-parse", "HEAD^1"]), before);
+        assert_eq!(git(&b, &["rev-parse", "HEAD^2"]), feature);
+        assert_eq!(git(&b, &["rev-parse", "other"]), before);
+        assert_eq!(git(&b, &["show", ":feature.txt"]), "only B\n");
+        assert_eq!(std::fs::read(b.join("local.txt")).unwrap(), b"local\n");
+        assert_eq!(peer(), original);
+        assert!(target.resolve_root(&state, &payload).await.is_err());
+    }
+
+    #[test]
     fn merge_options_from_flags_maps_all_dialog_flags() {
         let flags: Vec<String> = [
             "no-commit",
@@ -3560,6 +3729,7 @@ mod tests {
             "ff-only",
             "no-verify",
             "allow-unrelated-histories",
+            "commit-msg",
         ]
         .into_iter()
         .map(str::to_string)

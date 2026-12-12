@@ -195,6 +195,89 @@ it('discards a late Reset refusal when the host closed Update and opened another
   expect(screen.queryByRole('dialog')).toBeNull();
 });
 
+it.each([
+  ['Merge', 'apply'], ['Merge', 'remove'], ['Rebase', 'apply'], ['Rebase', 'remove'], ['Rebase', 'cancel'],
+])('routes palette %s to the selected clone and honors visible options: %s', async (label, action) => {
+  const pending = deferred<void>();
+  const merge = label === 'Merge';
+  const root = second.root;
+  const dialogId = 'palette-' + label;
+  const refs = ['origin/integration', 'feature/B', 'feature/old', 'base/B'].map(value => ({ value }));
+  const props = {
+    root, repos: [{ root, name: 'project', branch: 'main' }],
+    ...(merge ? { branches: { [root]: refs } } : { refs: { [root]: refs }, locals: { [root]: [] } }),
+  };
+  rpcTransport.replies({
+    appGetState: { repos: [first, second], activeRepo: first, recentRepos: [], theme: { themeClass: 'ij-light', dark: false }, settings: {} },
+    appGetConsoleHistory: [],
+    appSetActiveRepo: { root },
+    branchesRunTop: () => {
+      rpcTransport.emitEvent('appDialogOpenEvent', { dialogId, kind: 'ops.' + label.toLowerCase(), props });
+      return pending.promise;
+    },
+    dialogSubmit: () => { pending.resolve(); return { ok: true }; },
+    dialogCancel: () => pending.resolve(),
+  });
+  await act(async () => { render(<App />); });
+  const roots = within(screen.getByRole('tablist', { name: 'Open repositories' }));
+  fireEvent.click(await roots.findByRole('tab', { selected: false }));
+  act(() => rpcTransport.emitEvent('appMenuEvent', { name: 'menu:openCommandPalette' }));
+  const palette = within(screen.getByRole('dialog', { name: 'Command Palette' }));
+  fireEvent.input(palette.getByRole('combobox'), { target: { value: label } });
+  const option = palette.getByRole('option', { name: new RegExp('^Git *' + label + '…') });
+  expect(option.textContent).toContain(root);
+  fireEvent.click(option);
+  const dialog = within(await screen.findByRole('dialog', { name: merge ? 'Merge into main' : 'Rebase' }));
+  expect(rpcTransport.callsOf('branchesRunTop').map(c => c.params)).toEqual([{ action: label.toLowerCase(), root }]);
+  const pick = async (placeholder: string, search: string, value: string) => {
+    const field = dialog.getByPlaceholderText(placeholder);
+    if (action === 'remove') {
+      fireEvent.input(field, { target: { value: '/old' } });
+      expect(await screen.findByText('feature/old', { selector: '.combo-popup .menu-text' })).toBeTruthy();
+    }
+    fireEvent.input(field, { target: { value: search } });
+    const match = await screen.findByText(value, { selector: '.combo-popup .menu-text' });
+    expect(screen.queryByText('feature/old', { selector: '.combo-popup .menu-text' })).toBeNull();
+    if (action === 'remove') {
+      fireEvent.keyDown(field, { key: 'Enter', isComposing: true });
+      expect(field).toHaveProperty('value', search);
+      fireEvent.keyDown(field, { key: 'Enter' });
+    } else fireEvent.click(match);
+    expect(field).toHaveProperty('value', value);
+    expect(document.querySelector('.combo-popup')).toBeNull();
+  };
+  const message = 'Combine B\n\nOnly the selected feature';
+  const flag = merge ? '-m' : '--onto';
+  if (!merge) {
+    expect(dialog.getByText('main')).toBeTruthy();
+    expect(dialog.getByPlaceholderText('branch or hash')).toHaveProperty('value', '');
+  }
+  await pick(merge ? 'Specify branch' : 'branch or hash', merge ? 're/B' : 'integr', merge ? 'feature/B' : 'origin/integration');
+  fireEvent.click(dialog.getByText('Modify options'));
+  fireEvent.click(await screen.findByText(flag, { selector: '.menu-text' }));
+  if (merge) {
+    fireEvent.input(dialog.getByPlaceholderText('Commit message'), { target: { value: message } });
+  } else {
+    expect(dialog.getByPlaceholderText('old base (branch or hash)')).toHaveProperty('value', 'origin/integration');
+    fireEvent.click(dialog.getByRole('button', { name: label }));
+    expect(dialog.getByText('Select a new base')).toBeTruthy();
+    expect(rpcTransport.callsOf('dialogSubmit')).toHaveLength(0);
+    await pick('new base (branch or hash)', 'ase/B', 'base/B');
+  }
+  if (action === 'remove') fireEvent.click(dialog.getByRole('button', { name: 'Remove ' + flag }));
+  const visibleRoot = dialog.queryByText(root);
+  await act(async () => { fireEvent.click(dialog.getByRole('button', { name: action === 'cancel' ? 'Cancel' : label })); });
+  const apply = action === 'apply';
+  const payload = merge
+    ? { root, branch: 'feature/B', options: apply ? ['commit-msg'] : [], message: apply ? message : '' }
+    : { root, upstream: 'origin/integration', options: apply ? ['onto'] : [], onto: apply ? 'base/B' : '', branch: '' };
+  expect(rpcTransport.callsOf('dialogSubmit').map(c => c.args)).toEqual(action === 'cancel' ? [] : [[dialogId, payload]]);
+  expect(rpcTransport.callsOf('dialogCancel').map(c => c.scope)).toEqual(action === 'cancel' ? [dialogId] : []);
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(visibleRoot).toBeTruthy();
+  expect(document.querySelector('.combo-popup')).toBeNull();
+});
+
 it('disables toolbar Fetch without a repository and issues one workspace fetch while busy', async () => {
   const pending = deferred<{ failures: string[] }>();
   rpcTransport.replies({

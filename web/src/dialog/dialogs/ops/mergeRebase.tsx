@@ -64,7 +64,7 @@ registerDialog<MergeProps>('ops.merge', ({ props, submit, cancel }) => {
     }
     setBusy(true);
     try {
-      setError(await submit({ root, branch: branch.trim(), options, message }));
+      setError(await submit({ root, branch: branch.trim(), options, message: options.includes('commit-msg') ? message : '' }));
     } finally {
       setBusy(false);
     }
@@ -90,7 +90,9 @@ registerDialog<MergeProps>('ops.merge', ({ props, submit, cancel }) => {
         <span class="spacer" style={{ flex: 1 }} />
         <OptionsLink title={t('Add Merge Options')} options={MERGE_OPTIONS} selected={options} onChange={setOptions} />
       </div>
-      <RepoRow repos={props.repos} root={root} setRoot={setRoot} />
+      {props.repos.length === 1
+        ? <div class="mono secondary" style={{ overflowWrap: 'anywhere' }}>{root}</div>
+        : <RepoRow repos={props.repos} root={root} setRoot={setRoot} />}
       <Row label={<span class="mono">merge</span>}>
         <ComboField value={branch} onChange={setBranch} items={items} placeholder={t('Specify branch')} autofocus error={!!branch && !known && /\s/.test(branch)} />
       </Row>
@@ -189,8 +191,8 @@ registerDialog<PullProps>('ops.pull', ({ props, submit, cancel }) => {
 // ------------------------------------------------------------------ Rebase (GitRebaseDialog)
 
 export const REBASE_OPTIONS: OptionDef[] = [
-  { id: 'onto', flag: '--onto', description: t('Specify a new base for the rebased commits'), excludes: ['root'] },
-  { id: 'interactive', flag: '--interactive', description: t('Edit commits before rebasing') },
+  { id: 'onto', flag: '--onto', description: t('Specify a new base for the rebased commits'), excludes: ['root', 'interactive'] },
+  { id: 'interactive', flag: '--interactive', description: t('Edit commits before rebasing'), excludes: ['onto'] },
   { id: 'update-refs', flag: '--update-refs', description: t('Auto-update branches pointing to rebased commits') },
   { id: 'rebase-merges', flag: '--rebase-merges', description: t('Recreate commits topology') },
   { id: 'keep-empty', flag: '--keep-empty', description: t('Do not remove empty commits during rebase') },
@@ -226,7 +228,10 @@ registerDialog<RebaseProps>('ops.rebase', ({ props, submit, cancel }) => {
     if (options.includes('switch') && !branch.trim()) return setError(t('Select a branch to switch to'));
     setBusy(true);
     try {
-      setError(await submit({ root, upstream: upstream.trim(), onto: onto.trim(), branch: branch.trim(), options }));
+      setError(await submit({
+        root, upstream: isRoot ? '' : upstream.trim(), onto: hasOnto ? onto.trim() : '',
+        branch: options.includes('switch') ? branch.trim() : '', options,
+      }));
     } finally {
       setBusy(false);
     }
@@ -255,7 +260,9 @@ registerDialog<RebaseProps>('ops.rebase', ({ props, submit, cancel }) => {
         <span style={{ flex: 1 }} />
         <OptionsLink title={t('Add Rebase Options')} options={REBASE_OPTIONS} selected={options} onChange={setOptions} />
       </div>
-      <RepoRow repos={props.repos} root={root} setRoot={setRoot} />
+      {props.repos.length === 1
+        ? <div class="mono secondary" style={{ overflowWrap: 'anywhere' }}>{root}</div>
+        : <RepoRow repos={props.repos} root={root} setRoot={setRoot} />}
       <Row label={<span class="mono">rebase</span>}>
         {hasOnto && (
           <>
