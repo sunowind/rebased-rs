@@ -1891,6 +1891,110 @@ mod tests {
         assert_eq!(service.options().unwrap(), options);
     }
 
+    async fn repo_with_stashes(exec: &GitExecutor, dir: &Path, entries: &[&str]) {
+        init_repo(exec, dir).await;
+        fs::write(dir.join("a"), "base\n").unwrap();
+        commit_all(exec, dir, "base").await;
+        for entry in entries {
+            fs::write(dir.join("a"), entry).unwrap();
+            exec.run(Some(dir), &["stash", "push", "-m", entry])
+                .await
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn unstash_targets_the_selected_repository_and_non_top_ref() {
+        let other = TempDir::new("unstash-other");
+        let target = TempDir::new("unstash-target");
+        let storage = TempDir::new("unstash-storage");
+        let exec = test_executor();
+        let stack = ["stash", "list", "--format=%H"];
+        repo_with_stashes(&exec, other.path(), &["unrelated", "other", "latest"]).await;
+        repo_with_stashes(&exec, target.path(), &["oldest", "middle", "newest"]).await;
+        let service = service_with_repo(&exec, other.path(), storage.path()).await;
+        let dir = target.path();
+        service.manager.open(dir).await.unwrap().unwrap();
+        let root = dir.to_string_lossy();
+        let other_stack = out(&exec, other.path(), &stack).await;
+        let other_head = out(&exec, other.path(), &["symbolic-ref", "HEAD"]).await;
+        let original = out(&exec, dir, &stack).await;
+        let hashes: Vec<_> = original.lines().collect();
+        assert_eq!(hashes.len(), 3);
+
+        for pop in [false, true] {
+            let outcome = service
+                .stash_apply(&root, "stash@{1}", pop, false)
+                .await
+                .unwrap();
+            assert!(outcome.ok, "{outcome:?}");
+            assert_eq!(fs::read_to_string(dir.join("a")).unwrap(), "middle");
+            assert_eq!(out(&exec, dir, &["show", ":a"]).await, "base");
+            if !pop {
+                assert_eq!(out(&exec, dir, &stack).await, original);
+            }
+            fs::write(dir.join("a"), "base\n").unwrap();
+        }
+        assert_eq!(
+            out(&exec, dir, &stack).await,
+            format!("{}\n{}", hashes[0], hashes[2])
+        );
+
+        // After Pop, the oldest entry has advanced to the same numeric ref.
+        service
+            .stash_branch(&root, "restore-oldest", "stash@{1}")
+            .await
+            .unwrap();
+        assert_eq!(
+            out(&exec, dir, &["symbolic-ref", "HEAD"]).await,
+            "refs/heads/restore-oldest"
+        );
+        assert_eq!(fs::read_to_string(dir.join("a")).unwrap(), "oldest");
+        assert_eq!(out(&exec, dir, &stack).await, hashes[0]);
+        assert_eq!(out(&exec, other.path(), &stack).await, other_stack);
+        assert_eq!(
+            out(&exec, other.path(), &["symbolic-ref", "HEAD"]).await,
+            other_head
+        );
+        assert_eq!(
+            out(&exec, other.path(), &["status", "--porcelain"]).await,
+            ""
+        );
+    }
+
+    #[tokio::test]
+    async fn unstash_pop_keeps_both_stashes_on_refusal_and_merge_conflict() {
+        let target = TempDir::new("unstash-pop");
+        let dir = target.path();
+        let storage = TempDir::new("unstash-pop-storage");
+        let exec = test_executor();
+        repo_with_stashes(&exec, dir, &["selected", "newer"]).await;
+        let service = service_with_repo(&exec, dir, storage.path()).await;
+        let root = dir.to_string_lossy();
+        let stack = ["stash", "list", "--format=%H"];
+        let before = out(&exec, dir, &stack).await;
+        fs::write(dir.join("a"), "local").unwrap();
+        let refused = service
+            .stash_apply(&root, "stash@{1}", true, false)
+            .await
+            .unwrap();
+        assert!(!refused.ok && !refused.conflicts && refused.error.is_some());
+        assert_eq!(out(&exec, dir, &stack).await, before);
+        assert_eq!(fs::read_to_string(dir.join("a")).unwrap(), "local");
+        assert_eq!(out(&exec, dir, &["show", ":a"]).await, "base");
+
+        // Git leaves unmerged stages after a real conflict, unlike a refusal.
+        exec.run(Some(dir), &["add", "a"]).await.unwrap();
+        let conflict = service
+            .stash_apply(&root, "stash@{1}", true, false)
+            .await
+            .unwrap();
+        assert!(!conflict.ok && conflict.conflicts);
+        assert_eq!(out(&exec, dir, &stack).await, before);
+        assert_eq!(out(&exec, dir, &["show", ":2:a"]).await, "local");
+        assert_eq!(out(&exec, dir, &["show", ":3:a"]).await, "selected");
+    }
+
     #[tokio::test]
     async fn stash_operations_via_service() {
         let dir = TempDir::new("svc-stash");
