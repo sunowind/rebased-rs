@@ -1117,7 +1117,31 @@ impl ConflictsService {
         .ok_or_else(|| {
             CoreError::Invalid(format!("File is not part of this conflict: {path}"))
         })??;
-        Ok((self.open_file_merge(session_id, path).await?, version))
+        let mut init = self.open_file_merge(session_id, path).await?;
+        let pristine = read_file(&sess, path, |file| {
+            if file.editor_version != version {
+                return Err(stale_editor(path));
+            }
+            Ok(!file.saved
+                && !file.was_reviewed
+                && file.saved_progress.is_none()
+                && matches!(file.resolution, FileResolution::Unresolved)
+                && file.model.as_ref().is_some_and(|model| {
+                    !model.content_modified
+                        && model.lines == model.sides.base
+                        && model.states.iter().all(|state| {
+                            !state.resolved_left && !state.resolved_right && !state.oneside
+                        })
+                }))
+        })
+        .ok_or_else(|| stale_editor(path))??;
+        // A draft and a freshly prepared baseline both use MergeProgress on
+        // the host. Omit only the untouched baseline so the editor can apply
+        // its initial non-conflicting changes without checkpointing on mount.
+        if init.settings.auto_apply && pristine {
+            init.progress = None;
+        }
+        Ok((init, version))
     }
 
     /// Capture the panes the editor actually displays. Stage names alone are

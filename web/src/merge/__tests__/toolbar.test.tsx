@@ -93,3 +93,74 @@ it('Cancel preserves manual edits and processed hunks; confirmed Revert restores
   expect(result.state.doc.toString()).toBe(draft);
   await expectProgress(draft, [1]);
 });
+
+const gutter = (pane: 'left' | 'right' | 'result', action: 'ignore' | 'resolve', i: number) =>
+  document.querySelector<HTMLButtonElement>(`.mg-${pane} .mg-ops-gutter button[data-action="${action}"][data-i="${i}"]`);
+
+it.each([
+  ['left', false], ['right', false], ['left', true], ['right', true],
+] as const)('gutter Ignore on %s (whole conflict: %s) changes only that hunk and never replaces Result text', async (pane, whole) => {
+  const result = await mount();
+  const target = gutter(pane, 'ignore', 2);
+  expect(target).not.toBeNull();
+  fireEvent.click(target!, whole ? { metaKey: true } : {});
+  expect(result.state.doc.toString()).toBe(base);
+  const expected = states([]);
+  expected[2] = { ...expected[2], resolvedLeft: whole || pane === 'left', resolvedRight: whole || pane === 'right' };
+  expect(modelValue(result.state).states).toEqual(expected);
+  expect(gutter(pane, 'ignore', 2)).toBeNull();
+  expect(!!gutter(pane === 'left' ? 'right' : 'left', 'ignore', 2)).toBe(!whole);
+  expect(gutter('left', 'ignore', 1)).not.toBeNull();
+  expect(gutter('right', 'ignore', 3)).not.toBeNull();
+  await settle();
+  expect(rpcTransport.callsOf('mergeProgress')).toHaveLength(1);
+  expect(rpcTransport.last('mergeProgress')?.args?.[1]).toEqual({
+    editorVersion: init.editorVersion, result: 'CANCEL', lines: base.split('\n'), states: expected, contentModified: true,
+  });
+  expect(rpcTransport.callsOf('mergeFlushAndClose')).toHaveLength(0);
+});
+
+it('result gutter Resolve acts on the chosen autoable hunk only, not other easy, hard or edited hunks', async () => {
+  const result = await mount();
+  expect(gutter('result', 'resolve', 0)).toBeNull();
+  expect(gutter('result', 'resolve', 2)).toBeNull();
+  expect(gutter('result', 'resolve', 4)).toBeNull();
+  act(() => result.dispatch({ changes: { from: result.state.doc.line(8).from, insert: 'manual ' }, userEvent: 'input.type' }));
+  expect(gutter('result', 'resolve', 3)).toBeNull();
+  expect(gutter('result', 'resolve', 1)).not.toBeNull();
+  fireEvent.click(gutter('result', 'resolve', 1)!);
+  await expectProgress(base.replace('const a = 1, b = 2;', 'const a = 10, b = 20;').replace('const x', 'manual const x'), [3]);
+  expect(rpcTransport.callsOf('mergeProgress')).toHaveLength(1);
+  expect(gutter('result', 'resolve', 1)).toBeNull();
+  expect(result.state.doc.toString()).toContain('base-1');
+});
+
+it('persisting Auto Apply leaves the active draft alone, initializes a fresh open, and does not rewrite a resumed draft', async () => {
+  rpcTransport.reply('mergeSaveSettings', { editorVersion: init.editorVersion });
+  const result = await mount();
+  fireEvent.click(button('Settings'));
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Automatically Apply Non-Conflicting Changes' }));
+  await settle();
+  const [winId, wire] = rpcTransport.last('mergeSaveSettings')?.args ?? [];
+  expect(winId).toBe('merge-toolbar');
+  expect(wire).toMatchObject({ autoApply: true, editorVersion: init.editorVersion });
+  expect(result.state.doc.toString()).toBe(base);
+  const settings = { ...init.settings, autoApply: true };
+  const fresh = render(<MergeApp init={{ ...init, base, left, right, settings, path: 'fresh.txt', fileName: 'fresh.txt' }} winId="fresh" />);
+  await settle();
+  const view = EditorView.findFromDOM(fresh.container.querySelector<HTMLElement>('.mg-result .cm-editor')!)!;
+  const auto = actions.find(a => a.button === 'All')!;
+  expect(view.state.doc.toString()).toBe(auto.text);
+  expect(modelValue(view.state).states).toEqual(states(auto.resolved));
+  fresh.unmount();
+  const draft = 'typed ' + base;
+  const resumed = render(<MergeApp init={{ ...init, base, left, right, settings, progress: {
+    lines: draft.split('\n'), states: states([3]), contentModified: true,
+  } }} winId="resumed" />);
+  await settle();
+  const reopened = EditorView.findFromDOM(resumed.container.querySelector<HTMLElement>('.mg-result .cm-editor')!)!;
+  expect(reopened.state.doc.toString()).toBe(draft);
+  expect(modelValue(reopened.state).states).toEqual(states([3]));
+  expect(rpcTransport.callsOf('mergeProgress')).toHaveLength(0);
+  expect(rpcTransport.callsOf('mergeFlushAndClose')).toHaveLength(0);
+});

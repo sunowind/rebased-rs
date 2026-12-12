@@ -1036,7 +1036,7 @@ mod tests {
                 git(&dir, &["checkout", "main"]);
             }
             write(&dir, "a.txt", text);
-            write(&dir, "neighbor.txt", side);
+            write(&dir, "neighbor.txt", &format!("neighbor fixture\n{text}"));
             commit_all(&dir, side);
         }
         assert!(git_may_fail(&dir, &["merge", "feature"]).contains("CONFLICT"));
@@ -1110,12 +1110,39 @@ mod tests {
             assert_eq!(git(&dir, &["ls-files", "--stage"]), index);
             assert_eq!(git(&dir, &["rev-parse", "HEAD", "MERGE_HEAD"]), heads);
         }
+        let mut settings = svc.merge_settings().unwrap();
+        assert!(!settings.auto_apply);
+        settings.auto_apply = true;
+        svc.save_editor_settings(&id, "a.txt", editor_version, &settings)
+            .unwrap();
         svc.end_session(&id);
         let fresh = svc.start_session(&repo, None).await.unwrap().session_id;
         let (reopened, _) = svc.open_editor(&fresh, "a.txt").await.unwrap();
+        assert!(reopened.settings.auto_apply);
         let restored = reopened.progress.unwrap();
         assert_eq!(restored.lines, original.lines);
         assert_eq!(restored.states, original.states);
+        let old_working = [
+            std::fs::read(dir.join("a.txt")).unwrap(),
+            std::fs::read(dir.join("neighbor.txt")).unwrap(),
+        ];
+        let old_index = std::fs::read(repo.git_dir().join("index")).unwrap();
+        let (new_file, _) = svc.open_editor(&fresh, "neighbor.txt").await.unwrap();
+        assert!(new_file.settings.auto_apply);
+        assert!(
+            new_file.progress.is_none(),
+            "a fresh file needs to enable the auto-apply baseline"
+        );
+        assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), old_working[0]);
+        assert_eq!(
+            std::fs::read(dir.join("neighbor.txt")).unwrap(),
+            old_working[1]
+        );
+        assert_eq!(
+            std::fs::read(repo.git_dir().join("index")).unwrap(),
+            old_index
+        );
+        assert_eq!(git(&dir, &["rev-parse", "HEAD", "MERGE_HEAD"]), heads);
     }
 
     /// A merge window opened from the Conflicts dialog refreshes its `rows`
