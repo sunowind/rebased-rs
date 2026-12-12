@@ -251,6 +251,7 @@ export function App() {
   const fileDirtyRef = useRef(new Map<string, boolean>());
   const fileSaveRef = useRef(new Map<string, () => Promise<boolean>>());
   const closingConfirmedRef = useRef(false);
+  const quitHoldRef = useRef(false);
   const activeTabIdRef = useRef(activeTabId);
   const activeTabByRootRef = useRef(new Map<string, string>());
   const closeRepoRef = useRef<(root: string) => void>(() => undefined);
@@ -423,6 +424,35 @@ export function App() {
     }).then(off => { if (live) unlisten = off; else off(); }).catch(error => reportErrorRef.current(error));
     return () => { live = false; unlisten?.(); };
   }, [protectFileTabs]);
+
+  useEffect(() => {
+    let heldRequest: number | undefined;
+    const release = (requestId = heldRequest) => {
+      if (requestId !== heldRequest) return;
+      heldRequest = undefined;
+      quitHoldRef.current = false;
+      document.querySelector('.shell-root')?.removeAttribute('inert');
+    };
+    let timer: number | undefined;
+    const off = listenEvent(events.quitRequestedEvent, ({ requestId }) => {
+      const dirty = tabsRef.current.some(tab => (tab.kind === 'file' || tab.kind === 'diff')
+        && (fileDirtyRef.current.get(tab.id) ?? (tab.kind === 'file' && tab.dirty)));
+      const ready = !dirty && !closingConfirmedRef.current && !modalsRef.current.some(modal => modal.key.startsWith('confirm-close:'));
+      if (ready) {
+        heldRequest = requestId;
+        quitHoldRef.current = true;
+        document.querySelector('.shell-root')?.setAttribute('inert', '');
+        window.clearTimeout(timer);
+        // If the response is stale or the host rejects Quit, restore input.
+        timer = window.setTimeout(() => release(requestId), 2000);
+      }
+      void commands.appQuitResponse(requestId, ready).catch(error => {
+        reportErrorRef.current(error);
+        release(requestId);
+      });
+    });
+    return () => { off(); window.clearTimeout(timer); release(); };
+  }, []);
 
   const closeTab = useCallback(
     (id: string) => {
@@ -672,6 +702,7 @@ export function App() {
     const offs: (() => void)[] = [];
     offs.push(
       listenEvent(events.appMenuEvent, p => {
+        if (quitHoldRef.current) return;
         switch (p.name) {
           case 'menu:openSettings':
             setModals(m =>
@@ -1489,7 +1520,7 @@ export function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // A modal dialog owns the keyboard (its frame handles Esc / Enter, the host traps Tab).
-      if (modalsRef.current.length > 0) return;
+      if (quitHoldRef.current || modalsRef.current.length > 0) return;
       const mod = e.metaKey || e.ctrlKey;
       const key = e.key.toLowerCase();
       const editable = isEditable(e.target);

@@ -7,6 +7,7 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 /** Commands */
 export const commands = {
 	appGetState: (options?: InvokeOptions) => __TAURI_INVOKE<AppState>("app_get_state", undefined, options),
+	appQuitResponse: (requestId: number, ready: boolean, options?: InvokeOptions) => __TAURI_INVOKE<void>("app_quit_response", { requestId, ready }, options),
 	appRefreshRepo: (root: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("app_refresh_repo", { root }, options),
 	appOpenRepo: (params: AppOpenRepoParams, options?: InvokeOptions) => __TAURI_INVOKE<RepoSummary>("app_open_repo", { params }, options),
 	appCloseRepo: (params: AppCloseRepoParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("app_close_repo", { params }, options),
@@ -163,6 +164,7 @@ export const events = {
 	logSettingsEvent: makeEvent<LogSettingsEvent, LogSettingsEvent>("log-settings-event"),
 	logSignatureEvent: makeEvent<LogSignatureEvent, LogSignatureEvent>("log-signature-event"),
 	mergeCloseRequestedEvent: makeEvent<MergeCloseRequestedEvent, MergeCloseRequestedEvent>("merge-close-requested-event"),
+	quitRequestedEvent: makeEvent<QuitRequestedEvent, QuitRequestedEvent>("quit-requested-event"),
 };
 
 /* Types */
@@ -1440,6 +1442,10 @@ export type PushPlan = {
 	behind: number,
 	/**  Whether the push requires `--force` / `--force-with-lease`. */
 	force: boolean,
+};
+
+export type QuitRequestedEvent = {
+	requestId: number,
 };
 
 /**  An interactive rebase todo line action. */

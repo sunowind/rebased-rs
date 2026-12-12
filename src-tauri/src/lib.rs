@@ -28,6 +28,7 @@ mod errors;
 mod events;
 mod handlers;
 mod menu;
+mod quit;
 mod rpc;
 mod windows;
 
@@ -146,6 +147,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         .commands(collect_commands![
             // ---- app / repo / diff / blame / branches / ops (Stage 2A) ----
             handlers::app::app_get_state,
+            quit::app_quit_response,
             handlers::app::app_refresh_repo,
             handlers::app::app_open_repo,
             handlers::app::app_close_repo,
@@ -284,6 +286,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             dialog_host::AppDialogOpenEvent,
             dialog_host::AppDialogCloseEvent,
             menu::AppMenuEvent,
+            quit::QuitRequestedEvent,
         ])
         .typ::<rebased_types::ActionItem>()
         .typ::<rebased_types::BranchRef>()
@@ -433,12 +436,18 @@ pub fn run_with_paths(initial_paths: Vec<PathBuf>) {
                 }
             }
             app.manage(state);
+            app.manage(quit::QuitGate::default());
             app.set_menu(menu::build(&handle)?)?;
             spawn_background(handle, initial_paths);
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Rebased-rs");
+        .build(tauri::generate_context!())
+        .expect("error while running Rebased-rs")
+        .run(|app, event| {
+            if let tauri::RunEvent::ExitRequested { code, api, .. } = event {
+                quit::on_exit_requested(app, code, &api);
+            }
+        });
 }
 
 /// Decodes the bundled app icon PNG into an `NSImage`.

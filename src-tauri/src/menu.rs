@@ -53,6 +53,11 @@ pub(crate) struct MenuItemSpec {
 /// accelerators of the menu bar.
 pub(crate) const MENU_ITEMS: &[MenuItemSpec] = &[
     MenuItemSpec {
+        id: "quit",
+        label: "Quit Rebased",
+        accelerator: Some("CmdOrCtrl+Q"),
+    },
+    MenuItemSpec {
         id: "settings",
         label: "Settings…",
         accelerator: Some("CmdOrCtrl+,"),
@@ -176,7 +181,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let settings = menu_item(app, "settings")?;
     let services = PredefinedMenuItem::services(app, None)?;
     let hide = PredefinedMenuItem::hide(app, None)?;
-    let quit = PredefinedMenuItem::quit(app, None)?;
+    let quit = menu_item(app, "quit")?;
     let app_menu = Submenu::with_items(
         app,
         "Rebased",
@@ -310,6 +315,8 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 /// What a native menu click does (see [`on_menu_event`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MenuRoute {
+    /// Application Quit (including the native shortcut).
+    Quit,
     /// `File > Open Repository…`: the `app.pickAndOpenRepo` flow.
     OpenRepository,
     /// `Git > Fetch`: every open repository.
@@ -332,6 +339,7 @@ pub(crate) enum MenuRoute {
 
 /// The click routing table: every id of [`MENU_ITEMS`] has exactly one entry.
 pub(crate) const MENU_ROUTES: &[(&str, MenuRoute)] = &[
+    ("quit", MenuRoute::Quit),
     ("openRepo", MenuRoute::OpenRepository),
     ("settings", MenuRoute::Emit("menu:openSettings")),
     ("commandPalette", MenuRoute::Emit("menu:openCommandPalette")),
@@ -392,6 +400,7 @@ pub(crate) fn menu_route(id: &str) -> Option<MenuRoute> {
 /// forwarded to the main window as typed `AppMenuEvent` events.
 pub fn on_menu_event(app: &AppHandle, event: MenuEvent) {
     match menu_route(event.id().as_ref()) {
+        Some(MenuRoute::Quit) => crate::quit::request(app),
         Some(MenuRoute::OpenRepository) => spawn_open_repository(app),
         Some(MenuRoute::Emit(name)) => emit_menu(app, name),
         Some(MenuRoute::Shortcut { key, shift, ctrl }) => forward_shortcut(app, key, shift, ctrl),
@@ -628,6 +637,7 @@ mod tests {
     #[test]
     fn accelerators_keep_the_frozen_shortcuts() {
         for (id, accelerator) in [
+            ("quit", Some("CmdOrCtrl+Q")),
             ("settings", Some("CmdOrCtrl+,")),
             ("openRepo", Some("CmdOrCtrl+O")),
             ("closeTab", Some("CmdOrCtrl+W")),
@@ -660,6 +670,7 @@ mod tests {
 
     #[test]
     fn menu_routes_map_onto_the_host_actions() {
+        assert_eq!(menu_route("quit"), Some(MenuRoute::Quit));
         assert_eq!(menu_route("openRepo"), Some(MenuRoute::OpenRepository));
         assert_eq!(menu_route("reload"), Some(MenuRoute::Emit("menu:reload")));
         assert_eq!(menu_route("gitFetch"), Some(MenuRoute::Fetch));

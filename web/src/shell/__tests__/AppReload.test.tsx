@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
 import { EditorView } from '@codemirror/view';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { installDomShims } from '../../test/dom';
 import { deferred, rpcTransport } from '../../test/rpcMock';
 import type { RepoReadFileResult, RepoSummary, RepoWriteFileResult } from '../../types/bindings';
@@ -156,4 +156,47 @@ it('does not reload after Escape dismisses the confirmation with a save pending'
   } finally {
     stop();
   }
+});
+
+describe('native Quit readiness', () => {
+  const request = (requestId: number) => act(() => rpcTransport.emitEvent('quitRequestedEvent', { requestId }));
+
+  it('acknowledges a clean shell and holds interaction without closing any tabs', async () => {
+    const pending = deferred<void>();
+    const current = deferred<void>();
+    rpcTransport.replies({
+      appGetState: { repos: [], activeRepo: null, recentRepos: [], theme: { themeClass: 'ij-light', dark: false }, settings: {} },
+      appGetConsoleHistory: [],
+      appQuitResponse: pending.promise,
+    });
+    await act(() => { render(<App />); });
+    request(41);
+    expect(rpcTransport.last('appQuitResponse')?.args).toEqual([41, true]);
+    expect(document.querySelector('.shell-root')?.hasAttribute('inert')).toBe(true);
+    expect(rpcTransport.callsOf('repoWriteFile')).toHaveLength(0);
+    rpcTransport.reply('appQuitResponse', current.promise);
+    request(43);
+    expect(rpcTransport.last('appQuitResponse')?.args).toEqual([43, true]);
+    await act(async () => { pending.reject(new Error('Older Quit acknowledgment failed')); });
+    expect(document.querySelector('.shell-root')?.hasAttribute('inert')).toBe(true);
+    await act(async () => { current.reject(new Error('Current Quit acknowledgment failed')); });
+    expect(document.querySelector('.shell-root')?.hasAttribute('inert')).toBe(false);
+  });
+
+  it('refuses Quit with a real draft without saving, altering or freezing the draft', async () => {
+    rpcTransport.replies({
+      appGetState: { repos: [repo], activeRepo: repo, recentRepos: [], theme: { themeClass: 'ij-light', dark: false }, settings: {} },
+      appGetConsoleHistory: [],
+      repoListFiles: { root, files: [path] },
+      repoReadFile: { root, path, kind: 'text', content: 'original\n', size: 9, mtimeMs: 111, mime: 'text/plain', readonly: false } satisfies RepoReadFileResult,
+      appQuitResponse: undefined,
+    });
+    await act(() => { render(<App />); });
+    const editor = await editFile(path, draft);
+    request(42);
+    expect(rpcTransport.last('appQuitResponse')?.args).toEqual([42, false]);
+    expect(document.querySelector('.shell-root')?.hasAttribute('inert')).toBe(false);
+    expect(rpcTransport.callsOf('repoWriteFile')).toHaveLength(0);
+    expect(editor.state.doc.toString()).toBe(draft);
+  });
 });
