@@ -770,6 +770,123 @@ mod tests {
         assert_eq!(git(&dir, &["rev-parse", "HEAD", "MERGE_HEAD"]), heads);
     }
 
+    /// Replay the actual MergeApp toolbar expectations (toolbar.test.tsx)
+    /// through the host, including a hand edit and confirmed Revert.
+    #[tokio::test]
+    async fn toolbar_checkpoints_leave_both_git_conflicts_unmerged() {
+        use test_support::{commit_all, git, git_may_fail, write};
+
+        #[derive(Deserialize)]
+        struct Snapshot {
+            button: String,
+            text: String,
+            resolved: Vec<i32>,
+        }
+        #[derive(Deserialize)]
+        struct Fixture {
+            base: String,
+            left: String,
+            right: String,
+            actions: Vec<Snapshot>,
+        }
+        let Fixture {
+            base,
+            left,
+            right,
+            mut actions,
+        } = serde_json::from_str(include_str!("../../../tests/fixtures/merge-toolbar.json"))
+            .unwrap();
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.add(test_support::init_repo("merge-toolbar"));
+        for (text, side) in [(&base, "base"), (&right, "feature"), (&left, "main")] {
+            if side == "feature" {
+                git(&dir, &["checkout", "-b", "feature"]);
+            } else if side == "main" {
+                git(&dir, &["checkout", "main"]);
+            }
+            write(&dir, "a.txt", text);
+            write(&dir, "neighbor.txt", side);
+            commit_all(&dir, side);
+        }
+        assert!(git_may_fail(&dir, &["merge", "feature"]).contains("CONFLICT"));
+        let index = git(&dir, &["ls-files", "--stage"]);
+        assert_eq!(git(&dir, &["ls-files", "-u"]).lines().count(), 6);
+        let heads = git(&dir, &["rev-parse", "HEAD", "MERGE_HEAD"]);
+        let neighbor = std::fs::read(dir.join("neighbor.txt")).unwrap();
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let state = test_state();
+        crate::handlers::app::open_repo(&state, &root)
+            .await
+            .unwrap();
+        let repo = state.repos.get(&root).unwrap();
+        let svc = &state.conflicts;
+        let id = svc.start_session(&repo, None).await.unwrap().session_id;
+        let window = entry(&id, &root, "a.txt", Some("dlg-toolbar"), false);
+        let (init, editor_version) = svc.open_editor(&id, "a.txt").await.unwrap();
+        assert_eq!(init.base, base);
+        assert_eq!(init.left, left);
+        assert_eq!(init.right, right);
+        let original = init.progress.unwrap();
+        assert_eq!(
+            original.states.iter().map(|s| s.start).collect::<Vec<_>>(),
+            [1, 3, 5, 7, 9]
+        );
+        let applied = actions.iter().find(|a| a.button == "Left").unwrap();
+        actions.push(Snapshot {
+            button: "manual edit".into(),
+            text: format!("typed-{}", applied.text),
+            resolved: applied.resolved.clone(),
+        });
+        actions.push(Snapshot {
+            button: "Revert".into(),
+            text: base,
+            resolved: vec![],
+        });
+        for action in actions {
+            let mut states = original.states.clone();
+            for hunk in &mut states {
+                let resolved = action.resolved.contains(&hunk.start);
+                hunk.resolved_left = resolved;
+                hunk.resolved_right = resolved;
+            }
+            let finish = MergeFinish {
+                result: MergeResult::Cancel,
+                lines: action.text.split('\n').map(String::from).collect(),
+                states,
+                content_modified: true,
+            };
+            let checkpoint = MergeEditorSnapshot {
+                editor_version,
+                finish,
+            };
+            let updated = after_merge_event(&state, &window, checkpoint, MergeEvent::Progress)
+                .await
+                .unwrap();
+            let (_, payload) = updated.rows.unwrap();
+            let row = payload["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["path"] == "a.txt")
+                .unwrap();
+            assert_eq!(row["resolved"], false, "{}", action.button);
+            assert_eq!(payload["canFinish"], false);
+            assert_eq!(
+                std::fs::read(dir.join("a.txt")).unwrap(),
+                action.text.as_bytes()
+            );
+            assert_eq!(std::fs::read(dir.join("neighbor.txt")).unwrap(), neighbor);
+            assert_eq!(git(&dir, &["ls-files", "--stage"]), index);
+            assert_eq!(git(&dir, &["rev-parse", "HEAD", "MERGE_HEAD"]), heads);
+        }
+        svc.end_session(&id);
+        let fresh = svc.start_session(&repo, None).await.unwrap().session_id;
+        let (reopened, _) = svc.open_editor(&fresh, "a.txt").await.unwrap();
+        let restored = reopened.progress.unwrap();
+        assert_eq!(restored.lines, original.lines);
+        assert_eq!(restored.states, original.states);
+    }
+
     /// A merge window opened from the Conflicts dialog refreshes its `rows`
     /// payload after every checkpoint, so the resolved state and the
     /// `Accept and Finish` button follow the merge window.
