@@ -47,6 +47,10 @@ pub struct BranchRef {
     /// Short name: master, origin/master, v1.0.
     pub name: String,
     pub full_name: String,
+    /// Commit of the displayed ref. Common rows do not name one checkout target.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub hash: Option<String>,
     #[serde(rename = "type")]
     pub ref_type: BranchRefKind,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -80,6 +84,9 @@ pub struct BranchesRepo {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub head_hash: Option<String>,
     pub operation: OngoingOperation,
     /// Recently checked out local branches, newest first (without the current one).
     pub recent: Vec<String>,

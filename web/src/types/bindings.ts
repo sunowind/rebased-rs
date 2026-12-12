@@ -331,6 +331,8 @@ export type BranchRef = {
 	/**  Short name: master, origin/master, v1.0. */
 	name: string,
 	fullName: string,
+	/**  Commit of the displayed ref. Common rows do not name one checkout target. */
+	hash?: string | null,
 	type: BranchRefKind,
 	current?: boolean | null,
 	favorite?: boolean | null,
@@ -359,6 +361,7 @@ export type BranchesRepo = {
 	name: string,
 	/**  Current branch, omitted when HEAD is detached. */
 	branch?: string | null,
+	headHash?: string | null,
 	operation: OngoingOperation,
 	/**  Recently checked out local branches, newest first (without the current one). */
 	recent: string[],
@@ -371,6 +374,8 @@ export type BranchesRunRefParams = {
 	type: BranchRefKind,
 	action: string,
 	currentBranch?: string | null,
+	expectedHead?: string | null,
+	expectedHash?: string | null,
 	path?: string | null,
 	arg?: string | null,
 };

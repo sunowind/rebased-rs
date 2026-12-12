@@ -391,7 +391,7 @@ pub async fn action(
         }
         "commit" => commit_action(app, state, tab_id, &args).await,
         "change" => change_action(app, state, &args).await,
-        "branch" => branch_action(app, state, &args).await,
+        "branch" => branch_action(app, state, &args, Some(tab_id)).await,
         "command" => host_command(app, state, &args).await,
         other => Err(invalid(format!("log.action: unknown command {other:?}"))),
     }
@@ -799,12 +799,19 @@ pub(crate) async fn branch_action(
     app: &AppHandle,
     state: &AppState,
     args: &Value,
+    tab_id: Option<&str>,
 ) -> Result<Value, RpcError> {
     let id = str_field(args, "id").ok_or_else(|| invalid("log.action branch requires id"))?;
     let name =
         str_field(args, "name").ok_or_else(|| invalid("log.action branch requires a name"))?;
     let kind = ref_kind_of(args);
     let action_id = command_id(&id);
+    if action_id == "checkout" {
+        let root = str_field(args, "root").ok_or_else(|| invalid("Missing checkout repository"))?;
+        let result = checkout::run_ref(state, args, tab_id).await?;
+        crate::handlers::ops::after_dialog_operation(app, state, &root).await;
+        return Ok(result);
+    }
     if action_id == "delete" && kind == rebased_types::branches::BranchRefKind::Remote {
         return super::remote_branch_delete::open(app, state, args).await;
     }
@@ -826,19 +833,6 @@ pub(crate) async fn branch_action(
         return worktree_action(app, state, &root, &name, args, open).await;
     }
     match action_id {
-        "checkout" => {
-            let outcome = rebased_core::ops::branches::checkout_ref(
-                exec,
-                root_path,
-                &name,
-                kind,
-                &rebased_core::ops::branches::CheckoutRefOptions::default(),
-                Some(&state.store),
-            )
-            .await?;
-            dialog::open_conflicts_if_any(app, state, &root).await?;
-            Ok(json!({ "outcome": format!("{outcome:?}") }))
-        }
         "delete" => {
             let deleted =
                 rebased_core::ops::branches::delete_branch(exec, root_path, &name, kind, false)
@@ -1659,7 +1653,7 @@ async fn host_command(app: &AppHandle, state: &AppState, args: &Value) -> Result
                 "root": str_field(&p, "root"),
                 "path": str_field(&p, "path"),
             });
-            branch_action(app, state, &address).await
+            branch_action(app, state, &address, None).await
         }
         "ideagittool.compareRefs" => {
             let p = args.get("args").cloned().unwrap_or(Value::Null);

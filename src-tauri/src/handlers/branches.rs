@@ -681,6 +681,12 @@ async fn run_ref(app: &AppHandle, state: &AppState, params: &Value) -> Result<Va
     let action =
         str_field(params, "action").ok_or_else(|| invalid("branches.runRef requires an action"))?;
     let tracked = log::command_id(&action) == "trackRemote";
+    let checkout = log::command_id(&action) == "checkout";
+    if checkout && address.root.is_none() {
+        let message = "Select a branch or tag in one repository.";
+        crate::events::emit_error_toast(app, "Checkout", message.into());
+        return Err(invalid(message));
+    }
     if log::command_id(&action) == "delete"
         && address.ref_type == BranchRefKind::Remote
         && address.root.is_none()
@@ -699,7 +705,13 @@ async fn run_ref(app: &AppHandle, state: &AppState, params: &Value) -> Result<Va
         None => crate::handlers::require_root(state, None)?,
     };
     let args = ref_action_args(&address, &action, &root, params);
-    let result = log::branch_action(app, state, &args).await;
+    let result = log::branch_action(app, state, &args, None).await;
+    if checkout {
+        if let Err(error) = &result {
+            crate::events::emit_error_toast(app, "Checkout", error.message.clone());
+        }
+        return result;
+    }
     if let Err(error) = &result {
         if tracked {
             crate::events::emit_error_toast(app, "Tracked Branch", error.message.clone());
@@ -723,6 +735,8 @@ fn ref_action_args(address: &RefAddress, action: &str, root: &str, params: &Valu
         },
         "root": root,
         "currentBranch": str_field(params, "currentBranch"),
+        "expectedHead": str_field(params, "expectedHead"),
+        "expectedHash": str_field(params, "expectedHash"),
         "path": str_field(params, "path"),
         "arg": str_field(params, "arg"),
     })
@@ -808,6 +822,12 @@ pub struct BranchesRunRefParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub current_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub expected_head: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub expected_hash: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub path: Option<String>,
@@ -1107,6 +1127,17 @@ mod tests {
         assert_eq!(args["currentBranch"], Value::Null);
         assert_eq!(args["path"], Value::Null);
         assert_eq!(args["arg"], Value::Null);
+        let request: BranchesRunRefParams = serde_json::from_value(json!({
+            "root":"/r","type":"tag","name":"feature","action":"checkout",
+            "currentBranch":"main","expectedHead":"a".repeat(40),"expectedHash":"b".repeat(40),
+        }))
+        .unwrap();
+        let params = typed_params(&request, "branches.runRef").unwrap();
+        let args = ref_action_args(&parse_address(&params).unwrap(), "checkout", "/r", &params);
+        assert_eq!(args["currentBranch"], "main");
+        assert_eq!(args["expectedHead"], "a".repeat(40));
+        assert_eq!(args["expectedHash"], "b".repeat(40));
+        assert_eq!(args["type"], "tag");
 
         let args = ref_action_args(
             &address,

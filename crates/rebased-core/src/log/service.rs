@@ -383,6 +383,17 @@ impl LogTab {
         self.inner.lock().await.state.mode == LogMode::History
     }
 
+    /// A branch can be outside the filtered commit page, but must still
+    /// belong to the same open repository instance in this Log tab.
+    pub async fn contains_repository(&self, repo: &Arc<Repository>) -> bool {
+        self.inner
+            .lock()
+            .await
+            .repos
+            .iter()
+            .any(|r| Arc::ptr_eq(r, repo))
+    }
+
     /// Writes require a loaded row, never the primary-repository fallback of read-only lookups.
     pub async fn loaded_commit_root(&self, hash: &str) -> Option<String> {
         self.inner.lock().await.model.root_of(hash)

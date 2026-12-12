@@ -217,11 +217,14 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, onRunTo
     const addr = address(r);
     const items = await commands.branchesRefActions(addr).catch(() => [] as ActionItem[]);
     if (request !== menuRequest.current || !listRef.current) return;
-    const entries: MenuEntry[] = items.map(it =>
-      it.separator
-        ? { separator: true }
-        : { label: it.label, icon: it.icon ?? undefined, shortcut: it.shortcut ?? undefined, action: () => { if (it.action) fire(commands.branchesRunRef({ ...addr, action: it.action })); } },
-    );
+    const entries: MenuEntry[] = items.map(it => it.separator ? { separator: true } : {
+      label: it.label, icon: it.icon ?? undefined, shortcut: it.shortcut ?? undefined,
+      action: () => {
+        if (it.action?.split('.').pop() === 'checkout') {
+          if (request === menuRequest.current && listRef.current) checkout(r);
+        } else if (it.action) fire(commands.branchesRunRef({ ...addr, action: it.action }));
+      },
+    });
     showMenu(entries, anchor, { onClose: () => listRef.current?.focus() });
   };
 
@@ -253,7 +256,12 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, onRunTo
 
   const checkout = (r: Extract<BranchRow, { kind: 'branch' }>) => {
     if (r.ref.current) return;
-    fire(commands.branchesRunRef({ ...address(r), action: 'checkout' }));
+    cancelPendingMenu();
+    const repo = state?.repos.find(repo => repo.root === r.root);
+    fire(commands.branchesRunRef({
+      ...address(r), action: 'checkout', currentBranch: repo?.branch,
+      expectedHead: repo?.headHash, expectedHash: r.ref.hash,
+    }));
     onCloseRequest?.();
   };
 

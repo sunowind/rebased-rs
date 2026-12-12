@@ -996,7 +996,7 @@ describe('Log branches pane: two roots sharing branch and tag names', () => {
     // The selected branch can point to a SHA currently visible only in the other clone.
     if (sharedHead) refs[5].hash = refs[1].hash;
     const s = create({ multi: true, refs, filters: filters({ users: ['Jane'] }),
-      repos: roots.map((root, i) => ({ ...init().repos[0], root, name: i ? 'beta' : 'alpha', color: i })) }, { onError });
+      repos: roots.map((root, i) => ({ ...init().repos[0], root, head: { ...init().head, hash: hash(i * 4) }, name: i ? 'beta' : 'alpha', color: i })) }, { onError });
     reply('rows', { start: 0, total: rows.length, done: true, gen: 1, rows } satisfies RowsResult);
     reply('setFilters', ({ filters }: Record<string, unknown>) => {
       const f = filters as LogFilters;
@@ -1028,6 +1028,37 @@ describe('Log branches pane: two roots sharing branch and tag names', () => {
     fireEvent.contextMenu(el);
     fireEvent.click(screen.getByRole('menuitem', { name }));
   };
+  it.each([
+    { type: 'local', name: 'feature/x', index: 1, revision: 5 },
+    { type: 'remote', name: 'origin/main', index: 3, revision: 6 },
+    { type: 'tag', name: 'feature/x', index: 3, revision: 7 },
+  ])('right-click Checkout captures the selected $type row rather than the primary repository', async ({ type, name, index, revision }) => {
+    await show();
+    reply('action', undefined);
+    const row = type === 'remote' ? tree().getAllByText('main')[index] : local(index);
+    fireEvent.contextMenu(row);
+    const checkout = screen.getByRole('menuitem', { name: 'Checkout' });
+    // Do not re-read a changed HEAD or the selection when the menu item finally runs.
+    store!.repos[1].head.hash = hash(90);
+    fireEvent.click(checkout);
+    expect(callsOf('action')).toHaveLength(1);
+    expect(paramsOf('action')).toEqual({ command: 'branch', args: {
+      id: 'checkout', type, name, root: '/other', currentBranch: 'main',
+      expectedHead: hash(4), expectedHash: hash(revision),
+    } });
+  });
+
+  it('does not choose the first clone for a merged Checkout row', async () => {
+    await show();
+    setting('Group by Repository');
+    fireEvent.click(chip('Expand All'));
+    fireEvent.contextMenu(tree().getAllByText('feature/x')[0]);
+    const checkout = screen.getByRole('menuitem', { name: 'Checkout' });
+    expect(checkout.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(checkout);
+    expect(callsOf('action')).toHaveLength(0);
+  });
+
   const expectFilter = (branches: string[]) => {
     expect(callsOf('setFilters')).toHaveLength(1);
     expect(applied()).toEqual(filters({ users: ['Jane'], roots: ['/other'], branches }));

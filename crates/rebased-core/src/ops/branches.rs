@@ -491,6 +491,7 @@ fn to_branch_ref(reference: &Ref) -> BranchRef {
     BranchRef {
         name: reference.name.clone(),
         full_name: reference.full_name.clone(),
+        hash: Some(reference.hash.clone()),
         ref_type: match reference.ref_type {
             RefType::Local => BranchRefKind::Local,
             RefType::Remote => BranchRefKind::Remote,
@@ -532,6 +533,7 @@ pub async fn branches_state(
             root: repo.root().to_string_lossy().into_owned(),
             name: repo.name().to_string(),
             branch: info.branch.clone(),
+            head_hash: info.head_hash.clone(),
             operation: repo.detect_operation(),
             recent,
             refs,
@@ -550,6 +552,7 @@ pub async fn branches_state(
             .iter()
             .filter(|r| rows.iter().all(|repo| has(repo, r)))
             .map(|r| BranchRef {
+                hash: None,
                 current: if r.ref_type == BranchRefKind::Local {
                     Some(rows.iter().all(|repo| repo.branch == Some(r.name.clone())))
                 } else {

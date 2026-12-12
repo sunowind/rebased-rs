@@ -276,11 +276,21 @@ export function refActions(store: LogStore, r: MergedRef, current: string | unde
     current = heads.size === 1 ? ([...heads][0] ?? undefined) : undefined;
   } else if (r.root) current = store.repos.find(x => x.root === r.root)?.head.branch ?? current;
   const cur = current ?? 'HEAD';
+  // Capture one row now. A shared display name is not authority to
+  // check out the first repository (or all of them).
+  const head = roots.length === 1 && (!store.init.multi || r.root)
+    ? store.repos.find(repo => repo.root === root)?.head : undefined;
+  const target = head?.hash && head.operation === 'none' && (head.detached || head.branch) && r.hash
+    ? { id: 'checkout', root, type: r.type, name: r.name, expectedHash: r.hash,
+        expectedHead: head.hash, currentBranch: head.detached ? null : head.branch }
+    : undefined;
+  const checkout = { label: t('Checkout'), disabled: !target,
+    action: () => { if (target) store.sendAction('branch', target); } };
   const act = (id: string) => () => sendBranchAction(store, id, r);
   const each = (id: string, args: (root: string) => object) => () => roots.forEach(x => store.sendCommand(id, args(x)));
   if (r.type === 'tag') {
     return [
-      { label: t('Checkout'), action: act('checkout') },
+      checkout,
       { label: t("New Branch from '{0}'…", r.name), action: () => store.sendCommand('ideagittool.createBranch', roots.length > 1 ? { roots, startPoint: r.name } : { root, startPoint: r.name }) },
       { separator: true },
       { label: t("Compare with '{0}'", cur), action: each('ideagittool.compareRefs', x => ({ root: x, ref: r.name, with: cur })) },
@@ -308,7 +318,7 @@ export function refActions(store: LogStore, r: MergedRef, current: string | unde
     ];
   }
   const entries: MenuEntry[] = [
-    { label: t('Checkout'), action: act('checkout') },
+    checkout,
     { label: t("New Branch from '{0}'…", r.name), action: act('newBranchFrom') },
     { label: t("Checkout and Rebase onto '{0}'", cur), disabled: !current, action: act('checkoutAndRebase') },
     { separator: true },

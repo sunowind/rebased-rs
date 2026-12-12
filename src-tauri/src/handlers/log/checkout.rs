@@ -127,16 +127,23 @@ impl Target {
 
     pub async fn verify(&self, state: &AppState, tab_id: &str) -> Result<(), RpcError> {
         if !state
+            .log
+            .tab(tab_id)
+            .ok_or_else(stale)?
+            .loaded_repository(&self.hash)
+            .await
+            .is_some_and(|r| Arc::ptr_eq(&self.repo, &r))
+        {
+            return Err(stale());
+        }
+        self.verify_repository(state).await
+    }
+
+    async fn verify_repository(&self, state: &AppState) -> Result<(), RpcError> {
+        if !state
             .repos
             .get(&self.root)
             .is_some_and(|r| Arc::ptr_eq(&self.repo, &r))
-            || !state
-                .log
-                .tab(tab_id)
-                .ok_or_else(stale)?
-                .loaded_repository(&self.hash)
-                .await
-                .is_some_and(|r| Arc::ptr_eq(&self.repo, &r))
             || capture_log_rebase_worktree(state, &self.root).await? != self.worktree
         {
             return Err(stale());
@@ -360,17 +367,33 @@ impl Target {
             ));
         }
         self.verify(state, tab_id).await?;
+        let reference = match (args["id"].as_str(), args["arg"].as_str()) {
+            (Some("checkoutRevision"), None) => None,
+            (Some("checkoutBranch"), Some(full))
+                if full.starts_with("refs/heads/") || full.starts_with("refs/remotes/") =>
+            {
+                Some(full)
+            }
+            _ => return Err(stale()),
+        };
+        self.switch_to(state, reference).await
+    }
+
+    async fn switch_to(
+        &self,
+        state: &AppState,
+        reference: Option<&str>,
+    ) -> Result<OperationOutcome, RpcError> {
         let exec = &state.executor;
         let root = self.repo.root();
         let mut command = vec!["switch", "--no-guess", "--no-overwrite-ignore"];
-        let full_name = args["arg"].as_str();
         let mut tracking = None;
-        let local_name = match (args["id"].as_str(), full_name) {
-            (Some("checkoutRevision"), None) => {
+        let local_name = match reference {
+            None => {
                 command.extend(["--detach", "--", &self.hash]);
                 None
             }
-            (Some("checkoutBranch"), Some(reference)) => {
+            Some(reference) => {
                 let refs = engine::list_refs(exec, root, &Default::default()).await?;
                 if !refs
                     .iter()
@@ -390,21 +413,28 @@ impl Target {
                     if engine::is_valid_branch_name(local).is_some() || local.starts_with("refs/") {
                         return Err(stale());
                     }
-                    if refs
+                    if let Some(existing) = refs
                         .iter()
-                        .any(|r| r.full_name == format!("refs/heads/{local}"))
+                        .find(|r| r.full_name == format!("refs/heads/{local}"))
                     {
-                        return Err(invalid(format!(
-                            "Local branch '{local}' already exists. Check it out directly instead."
-                        )));
+                        // Never move or rebind a local branch as a side effect of checkout.
+                        if existing.hash != self.hash
+                            || !tracking_matches(state, root, remote, local, reference).await?
+                        {
+                            return Err(invalid(format!("Local branch '{local}' already exists with a different target or upstream. Check it out directly instead.")));
+                        }
+                        command.extend(["--", local]);
+                    } else {
+                        command.extend(["--track", "-c", local, "--", reference]);
                     }
-                    command.extend(["--track", "-c", local, "--", reference]);
                     Some(local)
+                } else if reference.starts_with("refs/tags/") {
+                    command.extend(["--detach", "--", &self.hash]);
+                    None
                 } else {
                     return Err(stale());
                 }
             }
-            _ => return Err(stale()),
         };
         // The Log menu grants permission to switch, not to discard other
         // edits or restore a stash that might have changed during a prompt.
@@ -441,21 +471,12 @@ impl Target {
                 return Err(invalid("Checkout finished on an unexpected branch or revision. Inspect HEAD before continuing."));
             }
             if let Some((remote, local, reference)) = tracking {
-                let actual = exec
-                    .run(
-                        Some(root),
-                        &[
-                            "for-each-ref",
-                            "--format=%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream)",
-                            &format!("refs/heads/{local}"),
-                        ],
-                    )
-                    .await?;
-                if actual.stdout_utf8().trim_end()
-                    != format!("{remote}\0refs/heads/{local}\0{reference}")
-                {
+                if !tracking_matches(state, root, remote, local, reference).await? {
                     return Err(invalid("Checkout finished with an unexpected upstream. Inspect branch tracking before continuing."));
                 }
+            }
+            if let Some(local) = local_name {
+                rebased_core::ops::branches::record_checkout(Some(&state.store), root, local).await;
             }
         }
         Ok(outcome)
@@ -471,6 +492,90 @@ pub(super) async fn run(
     let target = Target::capture(state, tab_id, args).await?;
     let outcome = target.switch(state, tab_id, args).await?;
     dialog::open_conflicts_if_any(app, state, &target.root).await?;
+    if !outcome.is_success() {
+        return Err(invalid(format!(
+            "Checkout did not complete: {}",
+            outcome.output()
+        )));
+    }
+    Ok(outcome_json(&outcome))
+}
+
+async fn tracking_matches(
+    state: &AppState,
+    root: &Path,
+    remote: &str,
+    local: &str,
+    reference: &str,
+) -> Result<bool, RpcError> {
+    let actual = state
+        .executor
+        .run(
+            Some(root),
+            &[
+                "for-each-ref",
+                "--format=%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream)",
+                &format!("refs/heads/{local}"),
+            ],
+        )
+        .await?;
+    Ok(actual.stdout_utf8().trim_end() == format!("{remote}\0refs/heads/{local}\0{reference}"))
+}
+
+/// The branches tree may point outside the filtered Log page. Bind the
+/// explicit, single-repository ref instead of looking up a commit by row.
+pub(super) async fn run_ref(
+    state: &AppState,
+    args: &Value,
+    tab_id: Option<&str>,
+) -> Result<Value, RpcError> {
+    use rebased_types::BranchRefKind;
+    let root = str_field(args, "root").ok_or_else(stale)?;
+    if ["roots", "force", "smart", "smartPolicy", "policy"]
+        .iter()
+        .any(|key| !args[key].is_null())
+    {
+        return Err(invalid(
+            "Select a single repository and check out without forcing local changes.",
+        ));
+    }
+    let kind: BranchRefKind = serde_json::from_value(args["type"].clone()).map_err(|_| stale())?;
+    let name = str_field(args, "name").ok_or_else(stale)?;
+    let full = crate::handlers::branches::full_ref_name_of(&name, kind);
+    let hash = str_field(args, "expectedHash").ok_or_else(stale)?;
+    if !matches!(hash.len(), 40 | 64) || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(stale());
+    }
+    let branch = match args.get("currentBranch") {
+        Some(Value::Null) => None,
+        Some(Value::String(name)) => Some(name.clone()),
+        _ => return Err(stale()),
+    };
+    let repo = state.repos.get(&root).ok_or_else(stale)?;
+    if repo.root() != Path::new(&root) {
+        return Err(stale());
+    }
+    if let Some(tab) = tab_id {
+        if !state
+            .log
+            .tab(tab)
+            .ok_or_else(stale)?
+            .contains_repository(&repo)
+            .await
+        {
+            return Err(stale());
+        }
+    }
+    let pin = Target {
+        worktree: RebaseWorktreePin::capture(repo.root(), repo.git_dir())?,
+        head: str_field(args, "expectedHead").ok_or_else(stale)?,
+        root,
+        repo,
+        hash,
+        branch,
+    };
+    pin.verify_repository(state).await?;
+    let outcome = pin.switch_to(state, Some(&full)).await?;
     if !outcome.is_success() {
         return Err(invalid(format!(
             "Checkout did not complete: {}",
@@ -684,6 +789,158 @@ mod tests {
             assert_eq!(full(), conflict);
             assert_eq!(std::fs::read(repo.join(".git/MERGE_HEAD")).unwrap(), merge);
         }
+    }
+
+    #[tokio::test]
+    async fn ref_checkout_is_pinned_to_one_displayed_repo_namespace_and_revision() {
+        if !isolated("handlers::log::checkout::tests::ref_checkout_is_pinned_to_one_displayed_repo_namespace_and_revision") {
+            return;
+        }
+        let mut cleanup = Cleanup::new();
+        let active = cleanup.repo("ref-active").canonicalize().unwrap();
+        let selected = cleanup.repo("ref-selected").canonicalize().unwrap();
+        let bare = cleanup.dir("ref-bare");
+        git(&bare, &["init", "--bare", "--template="]);
+        let state = crate::test_state();
+        for (repo, label) in [(&active, "A"), (&selected, "B")] {
+            git(repo, &["remote", "add", "origin", bare.to_str().unwrap()]);
+            write(repo, "a.txt", &format!("{label}-tag"));
+            commit_all(repo, "tag");
+            git(repo, &["tag", "-a", "topic", "-m", "tagged"]);
+            git(repo, &["branch", "behind"]);
+            write(repo, "a.txt", &format!("{label}-local"));
+            commit_all(repo, "local");
+            git(repo, &["branch", "topic"]);
+            for name in ["tracked", "behind", "topic"] {
+                git(
+                    repo,
+                    &["update-ref", &format!("refs/remotes/origin/{name}"), "HEAD"],
+                );
+            }
+            write(repo, "a.txt", &format!("{label}-main"));
+            commit_all(repo, "main");
+            state.repos.open(repo).await.unwrap().unwrap();
+        }
+        state.set_active_root(Some(active.to_string_lossy().into_owned()));
+        let run = |args: &[&str]| git(&selected, args).trim().to_owned();
+        let head = run(&["rev-parse", "HEAD"]);
+        let tag = run(&["rev-parse", "HEAD~2"]);
+        let branch = run(&["rev-parse", "HEAD~1"]);
+        let wrong = snapshot(&active);
+        let model = crate::handlers::branches::build_state(&state)
+            .await
+            .unwrap();
+        let repo = model
+            .repos
+            .iter()
+            .find(|r| Path::new(&r.root) == selected)
+            .unwrap();
+        assert_eq!(repo.head_hash.as_ref(), Some(&head));
+        let request = |full_name: &str| {
+            let r = repo.refs.iter().find(|r| r.full_name == full_name).unwrap();
+            json!({"root":repo.root, "name":r.name, "type":r.ref_type,"id":"checkout",
+                "expectedHead":repo.head_hash, "currentBranch":repo.branch, "expectedHash":r.hash})
+        };
+        let tagged = request("refs/tags/topic");
+        let local = request("refs/heads/topic");
+        assert_eq!(tagged["expectedHash"], tag);
+        assert_eq!(local["expectedHash"], branch);
+        let single = open_tab(
+            &state,
+            json!({"mode":"log","repoRoots":[active],"multi":false}),
+        )
+        .await
+        .unwrap();
+        let before = snapshot(&selected);
+        assert!(run_ref(&state, &tagged, single["tabId"].as_str())
+            .await
+            .is_err());
+        assert_eq!(snapshot(&selected), before);
+        let multi = open_tab(
+            &state,
+            json!({"mode":"log","repoRoots":[active],"multi":true}),
+        )
+        .await
+        .unwrap();
+        run_ref(&state, &tagged, multi["tabId"].as_str())
+            .await
+            .unwrap();
+        assert_eq!(run(&["rev-parse", "HEAD"]), tag);
+        assert_eq!(run(&["rev-parse", "--abbrev-ref", "HEAD"]), "HEAD");
+        assert_eq!(run(&["show", ":a.txt"]), "B-tag");
+        assert_eq!(std::fs::read(selected.join("a.txt")).unwrap(), b"B-tag");
+        assert_eq!(snapshot(&active), wrong);
+        run(&["switch", "main"]);
+        let original = snapshot(&selected);
+        for (field, bad) in [
+            ("expectedHash", json!(tag)),
+            ("expectedHead", json!(tag)),
+            ("currentBranch", json!("other")),
+            ("type", json!("typo")),
+            ("root", Value::Null),
+            ("roots", json!([active, selected])),
+            ("force", json!(true)),
+        ] {
+            let mut stale = local.clone();
+            stale[field] = bad;
+            assert!(run_ref(&state, &stale, None).await.is_err(), "{field}");
+            assert_eq!(snapshot(&selected), original);
+        }
+        // A same-SHA untracked local or a behind local is not permission
+        // to retarget, bind, rebase or fast-forward an existing branch.
+        for name in ["topic", "behind"] {
+            let remote = request(&format!("refs/remotes/origin/{name}"));
+            assert!(run_ref(&state, &remote, None).await.is_err());
+            assert_eq!(snapshot(&selected), original);
+        }
+        run(&["switch", "-c", "other"]);
+        let switched = snapshot(&selected);
+        assert!(run_ref(&state, &local, None).await.is_err());
+        assert_eq!(snapshot(&selected), switched);
+        run(&["switch", "main"]);
+        let tracking = request("refs/remotes/origin/tracked");
+        write(&selected, "a.txt", "staged");
+        run(&["add", "a.txt"]);
+        write(&selected, "a.txt", "newer worktree");
+        let dirty = snapshot(&selected);
+        for action in [&local, &tracking, &tagged] {
+            let err = run_ref(&state, action, None).await.unwrap_err();
+            assert!(err.message.contains("Commit or stash"), "{err:?}");
+            assert_eq!(snapshot(&selected), dirty);
+            assert_eq!(run(&["stash", "list"]), "");
+        }
+        run(&[
+            "restore",
+            "--source=HEAD",
+            "--staged",
+            "--worktree",
+            "--",
+            "a.txt",
+        ]);
+        run_ref(&state, &local, None).await.unwrap();
+        assert_eq!(run(&["symbolic-ref", "HEAD"]), "refs/heads/topic");
+        assert_eq!(run(&["rev-parse", "HEAD"]), branch);
+        assert_eq!(run(&["show", ":a.txt"]), "B-local");
+        assert_eq!(std::fs::read(selected.join("a.txt")).unwrap(), b"B-local");
+        run(&["switch", "main"]);
+        for _ in 0..2 {
+            // create the tracking branch, then reuse it
+            run_ref(&state, &tracking, None).await.unwrap();
+            assert_eq!(run(&["symbolic-ref", "HEAD"]), "refs/heads/tracked");
+            assert_eq!(run(&["rev-parse", "HEAD"]), branch);
+            assert_eq!(
+                run(&["rev-parse", "--symbolic-full-name", "@{upstream}"]),
+                "refs/remotes/origin/tracked"
+            );
+            assert_eq!(run(&["show", ":a.txt"]), "B-local");
+            assert_eq!(std::fs::read(selected.join("a.txt")).unwrap(), b"B-local");
+            run(&["switch", "main"]);
+        }
+        run(&["branch", "-f", "topic", &head]);
+        let moved = snapshot(&selected);
+        assert!(run_ref(&state, &local, None).await.is_err());
+        assert_eq!(snapshot(&selected), moved);
+        assert_eq!(snapshot(&active), wrong);
     }
 
     #[tokio::test]

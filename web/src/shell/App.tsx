@@ -167,7 +167,8 @@ const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
  * Palette entry of one branch / remote branch / tag: the checkout is exactly the `branches.runRef`
  * call of <BranchesPopupContent/>, and its rejection reaches the palette's onError (shell toast).
  */
-function branchItem(root: string, repoName: string, ref: BranchRef): PaletteItem {
+function branchItem(repo: BranchesState['repos'][number], ref: BranchRef): PaletteItem {
+  const { root, name: repoName } = repo;
   const badge = ref.current ? t('Current') : ref.type === 'remote' ? t('Remote') : ref.type === 'tag' ? t('Tag') : undefined;
   return {
     id: `branch:${root}:${ref.type}:${ref.name}`,
@@ -178,7 +179,10 @@ function branchItem(root: string, repoName: string, ref: BranchRef): PaletteItem
     keywords: ['branch', 'checkout', 'switch', ref.type],
     run: () => {
       if (ref.current) return undefined;
-      return commands.branchesRunRef({ root, name: ref.name, type: ref.type, action: 'checkout' }).then(() => undefined);
+      return commands.branchesRunRef({
+        root, name: ref.name, type: ref.type, action: 'checkout',
+        currentBranch: repo.branch, expectedHead: repo.headHash, expectedHash: ref.hash,
+      }).then(() => undefined);
     },
   };
 }
@@ -1433,7 +1437,7 @@ export function App() {
     // ---- Branches / tags of the open repositories (branches.ready model) ----
     for (const repoState of paletteBranches?.repos ?? []) {
       for (const ref of repoState.refs) {
-        items.push(branchItem(repoState.root, repoState.name, ref));
+        items.push(branchItem(repoState, ref));
       }
     }
 

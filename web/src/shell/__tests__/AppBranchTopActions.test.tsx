@@ -28,10 +28,10 @@ const branches: BranchesState = {
   mac: true, sync: false, common: [], fetching: false,
   settings: { groupByDirectory: false, groupByRepository: true, showRecent: true, showTags: true, searchActions: true, syncControl: false },
   repos: repos.map(({ root, name, activeBranch }) => ({
-    root, name, branch: activeBranch, operation: 'none', recent: [],
+    root, name, branch: activeBranch, headHash: (root === a ? '1' : '2').repeat(40), operation: 'none', recent: [],
     refs: [
       { name: activeBranch!, type: 'local', fullName: 'refs/heads/' + activeBranch, current: true, upstream: 'origin/' + activeBranch },
-      { name: 'topic', type: 'local', fullName: 'refs/heads/topic' },
+      { name: 'topic', type: 'local', fullName: 'refs/heads/topic', hash: (root === a ? 'a' : 'b').repeat(40) },
       { name: 'origin/remote-topic', type: 'remote', fullName: 'refs/remotes/origin/remote-topic', remote: 'origin' },
       { name: root === a ? 'tag-a' : 'tag-b', type: 'tag', fullName: root === a ? 'refs/tags/tag-a' : 'refs/tags/tag-b' },
       ...Array.from({ length: root === a ? 0 : 45 }, (_, i) => ({ name: 'extra' + i, type: 'local' as const, fullName: 'refs/heads/extra' + i })),
@@ -186,6 +186,75 @@ it.each(['switch', 'dismiss'])('%s: late ready cannot restore the original popup
   expect(popup()).toBeNull();
   expect(calls('branchesRunTop')).toEqual([]);
   expect(calls('branchesReady')).toHaveLength(1);
+});
+
+it('C09.11: a double click checks out only the clicked noncurrent row, closes and drops a pending submenu', async () => {
+  await start();
+  const late = deferred<{ label: string; action: string }[]>();
+  rpcTransport.replies({ branchesRefActions: () => late.promise, branchesRunRef: undefined });
+  fireEvent.click(pill());
+  const panel = within(popup()!);
+  const search = await panel.findByRole('textbox');
+  await waitFor(() => expect(document.activeElement).toBe(search));
+  fireEvent.input(search, { target: { value: 'topic' } });
+  const row = (root: string) => panel.getAllByRole('option').find(el => el.getAttribute('data-id') === root + '|local|refs/heads/topic')!;
+  fireEvent.contextMenu(row(b));
+  const target = row(a);
+  fireEvent.click(target, { detail: 1 });
+  expect(target.getAttribute('aria-selected')).toBe('true');
+  fireEvent.click(target, { detail: 2 });
+  fireEvent.dblClick(target, { detail: 2 });
+  expect(popup()).toBeNull();
+  await act(async () => { late.resolve([{ label: 'Checkout', action: 'checkout' }]); });
+  expect(screen.queryByRole('menuitem', { name: 'Checkout' })).toBeNull();
+  expect(calls('branchesRunRef')).toEqual([{
+    action: 'checkout', root: a, type: 'local', name: 'topic',
+    currentBranch: 'main', expectedHead: '1'.repeat(40), expectedHash: 'a'.repeat(40),
+  }]);
+  expect(calls('branchesRefActions')).toHaveLength(1);
+});
+
+it.each([true, false])('a clicked checkout submenu is valid only for the original row snapshot (refresh: %s)', async refresh => {
+  await start();
+  rpcTransport.replies({
+    branchesRefActions: [{ label: 'Checkout', action: 'ideagittool.branch.checkout' }], branchesRunRef: undefined,
+  });
+  fireEvent.click(pill());
+  const panel = within(popup()!);
+  await panel.findByRole('textbox');
+  await act(async () => {
+    fireEvent.contextMenu(panel.getByText('topic').closest('[role=option]')!);
+    await Promise.resolve();
+  });
+  const entry = await screen.findByRole('menuitem', { name: 'Checkout' });
+  if (refresh) act(() => rpcTransport.emitEvent('branchesStateEvent', { state: {
+    ...branches, repos: branches.repos.map(repo => ({ ...repo, headHash: '9'.repeat(40) })),
+  } }));
+  fireEvent.click(entry);
+  expect(calls('branchesRunRef')).toEqual(refresh ? [] : [{
+    action: 'checkout', root: a, type: 'local', name: 'topic',
+    currentBranch: 'main', expectedHead: '1'.repeat(40), expectedHash: 'a'.repeat(40),
+  }]);
+  if (!refresh) expect(popup()).toBeNull();
+});
+
+it('dismissing a ref menu or double-clicking the current branch does not checkout', async () => {
+  await start();
+  rpcTransport.reply('branchesRefActions', [{ label: 'Checkout', action: 'ideagittool.branch.checkout' }]);
+  fireEvent.click(pill());
+  const panel = within(popup()!);
+  await panel.findByRole('textbox');
+  fireEvent.dblClick(panel.getAllByRole('option').find(el => el.getAttribute('data-id') === a + '|local|refs/heads/main')!);
+  expect(popup()).toBeTruthy();
+  await act(async () => {
+    fireEvent.contextMenu(panel.getByText('topic').closest('[role=option]')!);
+    await Promise.resolve();
+  });
+  await screen.findByRole('menuitem', { name: 'Checkout' });
+  fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' });
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+  await waitFor(() => expect(screen.queryByRole('menuitem')).toBeNull());
+  expect(calls('branchesRunRef')).toEqual([]);
 });
 
 it('C08.22: Branches Delete confirms the clicked remote row and can cancel without submission', async () => {
