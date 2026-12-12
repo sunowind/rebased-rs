@@ -90,3 +90,49 @@ for (const entry of ['native', 'toolbar']) {
     expect(view.state.doc.toString()).toBe('after-error-draft-header\nbase\nfooter');
   });
 }
+
+it('keeps a dirty Result on Escape, Continue and backdrop dismissal, then saves the latest edit once', async () => {
+  rpcTransport.replies({ mergeProgress: undefined, mergeFlushAndClose: undefined });
+  const twoConflicts = {
+    ...init,
+    base: 'header\nbase-1\nanchor\nbase-2',
+    left: 'header\nleft-1\nanchor\nleft-2',
+    right: 'header\nright-1\nanchor\nright-2',
+  };
+  const { container } = render(<MergeApp init={twoConflicts} winId="merge-fixture" />);
+  const view = EditorView.findFromDOM(container.querySelector<HTMLElement>('.mg-result .cm-editor')!)!;
+  const type = (insert: string) => act(async () => view.dispatch({ changes: { from: 0, insert }, userEvent: 'input.type' }));
+  await type('draft-');
+  const ask = () => {
+    fireEvent.keyDown(view.contentDOM, { key: 'Escape' });
+    return screen.getByRole('dialog', { name: 'Save and Close' });
+  };
+  const checkDismissed = () => {
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(rpcTransport.callsOf('mergeFlushAndClose')).toHaveLength(0);
+    expect(view.state.doc.toString()).toBe('draft-header\nbase-1\nanchor\nbase-2');
+  };
+
+  const modal = within(ask());
+  const cancel = modal.getByRole('button', { name: 'Continue Merge' });
+  const save = modal.getByRole('button', { name: 'Save and Close' });
+  expect(document.activeElement).toBe(cancel);
+  fireEvent.keyDown(cancel, { key: 'Tab', shiftKey: true });
+  expect(document.activeElement).toBe(save);
+  fireEvent.keyDown(save, { key: 'Tab' });
+  expect(document.activeElement).toBe(cancel);
+  fireEvent.keyDown(cancel, { key: 'Escape' });
+  checkDismissed();
+
+  fireEvent.click(within(ask()).getByRole('button', { name: 'Continue Merge' }));
+  checkDismissed();
+  fireEvent.mouseDown(ask().parentElement!);
+  checkDismissed();
+
+  await type('last-');
+  fireEvent.click(within(ask()).getByRole('button', { name: 'Save and Close' }));
+  await waitFor(() => expect(rpcTransport.callsOf('mergeFlushAndClose')).toHaveLength(1));
+  expect(rpcTransport.paramsOf('mergeFlushAndClose')).toMatchObject({
+    result: 'CANCEL', lines: ['last-draft-header', 'base-1', 'anchor', 'base-2'], contentModified: true,
+  });
+});
