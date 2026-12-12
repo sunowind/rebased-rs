@@ -834,7 +834,13 @@ async fn check_restore_state(exec: &GitExecutor, root: &Path) -> Result<(), Core
     let dir = exec
         .run_with(Some(root), &["rev-parse", "--absolute-git-dir"], quiet())
         .await?;
-    let git_dir = PathBuf::from(dir.stdout_utf8().trim_end());
+    // Only the final LF frames Git's output. A space or CR may belong
+    // to the path; lossy decoding could also select a different directory.
+    let path = std::str::from_utf8(&dir.stdout)
+        .ok()
+        .and_then(|value| value.strip_suffix('\n'))
+        .ok_or_else(|| CoreError::Other("Cannot decode exact Git directory".into()))?;
+    let git_dir = Path::new(path);
     if !git_dir.is_absolute() || !git_dir.is_dir() {
         return Err(CoreError::Other("Cannot verify Git directory".into()));
     }
@@ -1839,6 +1845,33 @@ mod tests {
     }
 
     // ---------------------------------------------------------- smart operations
+
+    #[tokio::test]
+    async fn recovery_checks_the_exact_git_directory_with_trailing_spaces() {
+        let dir = TempDir::new("exact-git-dir");
+        let root = dir.path().join("work");
+        let admin = dir.path().join("admin ");
+        // Trimming the actual path would inspect the empty sibling instead.
+        std::fs::create_dir(dir.path().join("admin")).unwrap();
+        std::fs::create_dir(&root).unwrap();
+        let exec = test_executor();
+        sh(
+            &exec,
+            &root,
+            &[
+                "init",
+                "-q",
+                "--separate-git-dir",
+                admin.to_str().unwrap(),
+                ".",
+            ],
+        )
+        .await;
+        check_restore_state(&exec, &root).await.unwrap();
+        std::fs::write(admin.join("MERGE_HEAD"), "pending\n").unwrap();
+        let error = check_restore_state(&exec, &root).await.unwrap_err();
+        assert!(error.to_string().contains("MERGE_HEAD"), "{error}");
+    }
 
     #[tokio::test]
     async fn smart_stash_missing_on_failed_operation_never_pops_the_user_stash() {
