@@ -2,10 +2,10 @@
 use std::{path::Path, sync::Arc};
 
 use rebased_core::{exec::ExecOptions, repo::Repository};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use tauri::AppHandle;
 
-use crate::{AppState, errors::invalid, rpc::RpcError};
+use crate::{errors::invalid, rpc::RpcError, AppState};
 
 use super::{dialog, require_open_repo};
 use crate::dialog_host::show_dialog;
@@ -203,7 +203,7 @@ pub(super) async fn open(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::handlers::test_support::{Cleanup, commit_all, git, write};
+    use crate::handlers::test_support::{commit_all, git, write, Cleanup};
 
     #[tokio::test]
     async fn review_cancel_exact_remote_and_current_server_tip() {
@@ -236,18 +236,14 @@ mod tests {
         let target = inspect(&state, root, "origin/topic").await.unwrap();
         let shown = props(root, &target);
         assert!(shown["details"].as_str().unwrap().contains(root));
-        assert!(
-            !shown["details"]
-                .as_str()
-                .unwrap()
-                .contains(a.to_str().unwrap())
-        );
-        assert!(
-            shown["details"]
-                .as_str()
-                .unwrap()
-                .contains("refs/heads/topic")
-        );
+        assert!(!shown["details"]
+            .as_str()
+            .unwrap()
+            .contains(a.to_str().unwrap()));
+        assert!(shown["details"]
+            .as_str()
+            .unwrap()
+            .contains("refs/heads/topic"));
         assert_eq!(shown["buttons"][0]["primary"], true);
         let refs = |dir: &Path| git(dir, &["show-ref", "--head"]);
         let before = (refs(a), refs(b), refs(bare_a), refs(bare_b));
@@ -258,18 +254,16 @@ mod tests {
             dialog::call_core(&state, &id, method, payload)
                 .await
                 .unwrap();
-            assert!(
-                !finish(
-                    &state,
-                    root,
-                    "origin/topic",
-                    &repo,
-                    &target,
-                    result.await.unwrap().as_ref()
-                )
-                .await
-                .unwrap()
-            );
+            assert!(!finish(
+                &state,
+                root,
+                "origin/topic",
+                &repo,
+                &target,
+                result.await.unwrap().as_ref()
+            )
+            .await
+            .unwrap());
             assert_eq!((refs(a), refs(b), refs(bare_a), refs(bare_b)), before);
         }
         let yes = json!({"button":"Delete"});
