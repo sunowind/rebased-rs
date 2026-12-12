@@ -68,6 +68,60 @@ describe('file tab X', () => {
     await act(() => { render(<App />); });
   }
 
+  it('A176/A177 traps both Tab directions in the dirty-close dialog without changing the draft', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rebased-tab-trap-'));
+    try {
+      const writing = vi.fn(() => { throw new Error('Unexpected write'); });
+      await fixture(dir, writing);
+      const editor = await editFile(path, draft);
+      editor.focus();
+      close(path);
+      const first = prompt().getByRole('button', { name: 'Cancel' });
+      const last = prompt().getByRole('button', { name: 'Discard & Close' });
+      const frame = first.closest<HTMLElement>('.modal-frame')!;
+      // jsdom has no layout. Supply rectangles only to this prompt's visible buttons.
+      for (const button of prompt().getAllByRole('button')) {
+        vi.spyOn(button, 'getClientRects').mockReturnValue([new DOMRect(1, 1, 20, 20)] as unknown as DOMRectList);
+      }
+      const tab = (from: HTMLElement, to: HTMLElement, shiftKey: boolean) => {
+        from.focus();
+        expect(document.activeElement).toBe(from);
+        expect(fireEvent.keyDown(from, { key: 'Tab', shiftKey })).toBe(false);
+        expect(document.activeElement).toBe(to);
+        expect(editor.state.doc.toString()).toBe(draft);
+        expect(frame.isConnected).toBe(true);
+        expect(writing).not.toHaveBeenCalled();
+      };
+      expect(document.activeElement === frame).toBe(true);
+      tab(last, first, false);
+      tab(first, last, true);
+      // Button-only prompts initially focus the frame. Reverse navigation
+      // from that starting point must not fall through to the editor.
+      tab(frame, last, true);
+      tab(frame, first, false);
+      // Leave the interior to normal browser navigation; intercept only wraps.
+      const middle = prompt().getByRole('button', { name: 'Save' });
+      middle.focus();
+      expect(fireEvent.keyDown(middle, { key: 'Tab' })).toBe(true);
+      const underlay = vi.fn();
+      editor.contentDOM.addEventListener('keydown', underlay);
+      tab(editor.contentDOM, first, false);
+      tab(editor.contentDOM, last, true);
+      expect(underlay).not.toHaveBeenCalled();
+      editor.contentDOM.removeEventListener('keydown', underlay);
+      fireEvent.click(first);
+      expect(document.activeElement === editor.contentDOM).toBe(true);
+      expect(exists(path)).toBe(true);
+      expect(editor.state.doc.toString()).toBe(draft);
+      expect(readFileSync(join(dir, path), 'utf8')).toBe(original);
+      expect(rpcTransport.callsOf('repoWriteFile')).toHaveLength(0);
+      close(path);
+      expect(prompt().getByRole('button', { name: 'Save' })).toBeTruthy();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('D-F21.1–.3 closes just the clean file, then preserves a dirty buffer on Cancel and discards it without writing', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'rebased-tab-close-'));
     try {
@@ -137,6 +191,18 @@ describe('file tab X', () => {
       close(path);
       fireEvent.click(prompt().getByRole('button', { name: 'Save' }));
       await waitFor(() => expect(rpcTransport.callsOf('repoWriteFile')).toHaveLength(1));
+      // No tabbable button remains while the save is pending.
+      const frame = prompt().getByRole('button', { name: 'Save' }).closest<HTMLElement>('.modal-frame')!;
+      for (const button of prompt().getAllByRole('button')) {
+        expect(button).toHaveProperty('disabled', true);
+        vi.spyOn(button, 'getClientRects').mockReturnValue([new DOMRect(1, 1, 20, 20)] as unknown as DOMRectList);
+      }
+      for (const shiftKey of [false, true]) {
+        expect(fireEvent.keyDown(frame, { key: 'Tab', shiftKey })).toBe(false);
+        expect(document.activeElement).toBe(frame);
+        expect(editor.state.doc.toString()).toBe(draft);
+        expect(rpcTransport.callsOf('repoWriteFile')).toHaveLength(1);
+      }
       fireEvent.keyDown(document, { key: 'Escape' });
       expect(screen.queryByText('Discard & Close')).toBeNull();
       await act(async () => pending.resolve({ root: dir, path, size: draft.length, mtimeMs: 222 }));

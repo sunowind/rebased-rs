@@ -27,18 +27,17 @@ function trapTab(e: KeyboardEvent, frame: HTMLElement): void {
       el.getClientRects().length > 0 &&
       getComputedStyle(el).visibility !== 'hidden',
   );
-  if (!items.length) return;
   const first = items[0];
   const last = items[items.length - 1];
-  const active = document.activeElement as HTMLElement | null;
-  const inside = !!active && frame.contains(active);
-  if (e.shiftKey && (!inside || active === first)) {
-    e.preventDefault();
-    last.focus();
-  } else if (!e.shiftKey && (!inside || active === last)) {
-    e.preventDefault();
-    first.focus();
-  }
+  const active = document.activeElement;
+  // Button-only prompts initially focus the frame itself. Reverse Tab
+  // from there must enter the prompt, not the underlying editor. A busy
+  // prompt with every control disabled keeps both directions on the frame.
+  const inside = active !== frame && frame.contains(active);
+  if (items.length && inside && active !== (e.shiftKey ? first : last)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  ((e.shiftKey ? last : first) ?? frame).focus();
 }
 
 export function ModalHost({ modals, close, closeTop }: { modals: ModalEntry[]; close: (key: string) => void; closeTop: () => void }) {
