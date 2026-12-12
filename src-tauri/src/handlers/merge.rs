@@ -579,7 +579,35 @@ mod tests {
         let session = state.conflicts.start_session(&repo, None).await.unwrap();
         let entry = entry(&session.session_id, &root, "a.txt", None, true);
 
-        let followup = after_merge_event(&state, &entry, finish("LEFT"), MergeEvent::Finish)
+        // Native registration preflights the file, then getInit loads the
+        // verified baseline before the editor sends a writing finish.
+        state
+            .conflicts
+            .validate_manual_merge_file(&session.session_id, "a.txt")
+            .await
+            .unwrap();
+        let init = state
+            .conflicts
+            .open_file_merge(&session.session_id, "a.txt")
+            .await
+            .unwrap();
+        let finish = MergeFinish {
+            result: MergeResult::Left,
+            lines: init.left.split('\n').map(str::to_owned).collect(),
+            states: init
+                .progress
+                .expect("validated merge window progress")
+                .states
+                .into_iter()
+                .map(|mut state| {
+                    state.resolved_left = true;
+                    state.resolved_right = true;
+                    state
+                })
+                .collect(),
+            content_modified: true,
+        };
+        let followup = after_merge_event(&state, &entry, finish, MergeEvent::Finish)
             .await
             .unwrap();
         assert!(followup.session_ended);
@@ -590,12 +618,14 @@ mod tests {
             .session_snapshot(&session.session_id)
             .await
             .is_err());
-        let status = test_support::git(&dir, &["status", "--porcelain"]);
-        assert!(!status.contains("UU"), "{status}");
-        assert!(
-            status.lines().any(|line| line == "M  a.txt"),
-            "the resolved file is staged: {status}"
+        let unmerged = test_support::git(&dir, &["ls-files", "--unmerged", "--", "a.txt"]);
+        assert!(unmerged.is_empty(), "{unmerged}");
+        assert_eq!(
+            test_support::git(&dir, &["show", ":0:a.txt"]),
+            "main side\n",
+            "the stage-zero blob contains the selected left side"
         );
+        assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"main side\n");
     }
 
     /// Cancelling a standalone window ends the session without staging.
