@@ -257,6 +257,8 @@
   "Path From Repository Root": "来自仓库根的路径",
   "Copy Reference": "复制引用",
   "Remove from VCS": "从 VCS 中移除",
+  "The default changelist cannot be deleted.": "不能删除默认更改列表。",
+  "Set another changelist active first.": "请先将其他更改列表设为活动列表。",
   "Delete Changelist": "删除更改列表",
   "Set Active Changelist": "设置活动更改列表",
   "Edit Changelist…": "编辑更改列表…",

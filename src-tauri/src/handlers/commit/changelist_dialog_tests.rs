@@ -219,10 +219,8 @@ fn metadata(lists: &ChangeLists, key: &str, other: &str) -> Value {
         "other":lists.list_of(other),"included":included})
 }
 
-#[tokio::test]
-async fn sqlite_refusal_keeps_each_dialog_retryable_and_publishes_only_one_complete_write() {
+fn sqlite_fixture(cleanup: &mut Cleanup) -> (Arc<AppState>, PathBuf) {
     use rebased_core::{env::ShellEnv, store::Store};
-    let mut cleanup = Cleanup::new();
     let dir = cleanup.dir("changelist-store");
     let path = dir.join("state.db");
     let state = Arc::new(
@@ -239,6 +237,13 @@ async fn sqlite_refusal_keeps_each_dialog_retryable_and_publishes_only_one_compl
         )
         .unwrap(),
     );
+    (state, path)
+}
+
+#[tokio::test]
+async fn sqlite_refusal_keeps_each_dialog_retryable_and_publishes_only_one_complete_write() {
+    let mut cleanup = Cleanup::new();
+    let (state, path) = sqlite_fixture(&mut cleanup);
     let (a, b) = pair(&mut cleanup, &state).await;
     let before = (snapshot(&a), snapshot(&b));
     let key = change_key(a.to_str().unwrap(), "a.txt");
@@ -316,4 +321,209 @@ async fn sqlite_refusal_keeps_each_dialog_retryable_and_publishes_only_one_compl
         );
         assert_eq!((snapshot(&a), snapshot(&b)), before);
     }
+}
+
+#[tokio::test]
+async fn delete_changelist_confirms_exact_migration_and_is_atomic_on_store_failure() {
+    if !crate::handlers::test_support::isolated(
+        "handlers::commit::changelist_dialog_tests::delete_changelist_confirms_exact_migration_and_is_atomic_on_store_failure"
+    ) {return;}
+    let mut cleanup = Cleanup::new();
+    let (state, path) = sqlite_fixture(&mut cleanup);
+    let state = state.as_ref();
+    let (a, b) = pair(&mut cleanup, state).await;
+    let root = b.to_str().unwrap();
+    let key = change_key(root, "a.txt");
+    let other = change_key(a.to_str().unwrap(), "a.txt");
+    let git_state =
+        || [&a, &b].map(|dir| (snapshot(dir), fs::read(dir.join(".git/index")).unwrap()));
+    let original = git_state();
+    let (working, peer, review) = {
+        let mut commit = state.commit.lock().await;
+        commit
+            .set_included(&[key.clone(), other.clone()], true)
+            .unwrap();
+        (
+            commit.new_changelist("Working", None, true, None).unwrap(),
+            commit
+                .new_changelist(
+                    "Peer",
+                    Some("other root"),
+                    false,
+                    Some(std::slice::from_ref(&other)),
+                )
+                .unwrap(),
+            commit
+                .new_changelist(
+                    "Review",
+                    Some("keep until confirmed"),
+                    false,
+                    Some(std::slice::from_ref(&key)),
+                )
+                .unwrap(),
+        )
+    };
+    let request = json!({"id":review,"root":root,"keys":[key]});
+    let before = metadata(&stored(state), &key, &other);
+    let ask = |button: Option<&'static str>| {
+        move |props: Value| async move {
+            assert_eq!(props["title"], "Delete Changelist");
+            assert_eq!(
+                props["message"],
+                "Delete “Review”? Changes will move to “Working”. Files will not be deleted."
+            );
+            assert_eq!(props["details"], format!("{root}\na.txt"));
+            assert_eq!(
+                props["buttons"],
+                json!([{"id":"Delete","label":"Delete","primary":false},{"id":"Cancel","label":"Cancel","primary":true}])
+            );
+            let (id, rx) = state.dialogs.open("confirm", None);
+            if let Some(button) = button {
+                dialog::call_core(
+                    state,
+                    &id,
+                    "submit",
+                    json!({"button":button,"checked":false}),
+                )
+                .await?;
+            } else {
+                dialog::call_core(state, &id, "cancel", Value::Null).await?;
+            }
+            Ok(rx.await.unwrap())
+        }
+    };
+    for button in [None, Some("Cancel")] {
+        assert!(!confirmed_remove_changelist(state, &request, ask(button))
+            .await
+            .unwrap());
+        assert_eq!(metadata(&stored(state), &key, &other), before);
+        assert_eq!(
+            metadata(state.commit.lock().await.changelists(), &key, &other),
+            before
+        );
+        assert_eq!(git_state(), original);
+    }
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TRIGGER reject_write BEFORE UPDATE ON kv_settings WHEN NEW.key='changelists:rebased-tauri-test-workspace'
+        BEGIN SELECT RAISE(ABORT, 'fixture refused changelists'); END;").unwrap();
+    let error = confirmed_remove_changelist(state, &request, ask(Some("Delete")))
+        .await
+        .unwrap_err();
+    assert!(
+        error.message.contains("fixture refused changelists"),
+        "{}",
+        error.message
+    );
+    assert_eq!(metadata(&stored(state), &key, &other), before);
+    assert_eq!(
+        metadata(state.commit.lock().await.changelists(), &key, &other),
+        before
+    );
+    assert_eq!(git_state(), original);
+    db.execute_batch("DROP TRIGGER reject_write").unwrap();
+    assert!(
+        confirmed_remove_changelist(state, &request, ask(Some("Delete")))
+            .await
+            .unwrap()
+    );
+    let mut expected = before;
+    expected["lists"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|l| l["id"] != review);
+    expected["selected"] = json!(working);
+    assert_eq!(metadata(&stored(state), &key, &other), expected);
+    assert_eq!(
+        metadata(state.commit.lock().await.changelists(), &key, &other),
+        expected
+    );
+    assert_eq!(stored(state).list_of(&other), peer);
+    // A fallback to whichever list is active later is not a real assignment.
+    state
+        .commit
+        .lock()
+        .await
+        .set_active_changelist("default")
+        .unwrap();
+    assert_eq!(stored(state).list_of(&key), working);
+    assert_eq!(git_state(), original);
+}
+
+#[tokio::test]
+async fn delete_changelist_refuses_protected_hidden_and_changed_targets() {
+    if !crate::handlers::test_support::isolated(
+        "handlers::commit::changelist_dialog_tests::delete_changelist_refuses_protected_hidden_and_changed_targets"
+    ) {return;}
+    let mut cleanup = Cleanup::new();
+    let state = &test_state();
+    let (a, b) = pair(&mut cleanup, state).await;
+    let root = b.to_str().unwrap();
+    let key = change_key(root, "a.txt");
+    let other = change_key(a.to_str().unwrap(), "a.txt");
+    let git_state =
+        || [&a, &b].map(|dir| (snapshot(dir), fs::read(dir.join(".git/index")).unwrap()));
+    let original = git_state();
+    let (working, review) = {
+        let mut commit = state.commit.lock().await;
+        (
+            commit.new_changelist("Working", None, true, None).unwrap(),
+            commit
+                .new_changelist("Review", None, false, Some(std::slice::from_ref(&key)))
+                .unwrap(),
+        )
+    };
+    let request = json!({"id":review,"root":root,"keys":[key]});
+    let never = |_| async { panic!("unexpected confirmation") };
+    let before = metadata(&stored(state), &key, &other);
+    for bad in [
+        json!({"id":"default","root":root,"keys":[]}),
+        json!({"id":working,"root":root,"keys":[]}),
+        json!({"id":review,"root":root,"keys":[]}),
+        json!({"id":review,"root":root,"keys":[key,key]}),
+        json!({"id":review,"root":root,"keys":[other]}),
+        json!({"id":review,"root":a,"keys":[other]}),
+        json!({"id":"missing","root":root,"keys":[]}),
+    ] {
+        assert!(confirmed_remove_changelist(state, &bad, never)
+            .await
+            .is_err());
+    }
+    let yes = || Ok(Some(json!({"button":"Delete"})));
+    assert!(confirmed_remove_changelist(state, &request, |_| async {
+        state.set_active_root(Some(a.to_str().unwrap().to_owned()));
+        yes()
+    })
+    .await
+    .is_err());
+    assert_eq!(metadata(&stored(state), &key, &other), before);
+    state.set_active_root(Some(root.to_owned()));
+    for change in ["comment", "active", "membership"] {
+        let mut changed = Value::Null;
+        let result = confirmed_remove_changelist(state, &request, |_| async {
+            let mut commit = state.commit.lock().await;
+            match change {
+                "comment" => commit
+                    .edit_changelist(&review, "Review", Some("later edit"))
+                    .unwrap(),
+                "active" => commit.set_active_changelist("default").unwrap(),
+                _ => commit
+                    .move_to_changelist(std::slice::from_ref(&other), &review)
+                    .unwrap(),
+            }
+            changed = metadata(commit.changelists(), &key, &other);
+            yes()
+        })
+        .await;
+        assert!(result.is_err());
+        assert_eq!(metadata(&stored(state), &key, &other), changed);
+        assert_eq!(
+            metadata(state.commit.lock().await.changelists(), &key, &other),
+            changed
+        );
+    }
+    let error = confirmed_remove_changelist(state, &request, never)
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("another repository"));
+    assert_eq!(git_state(), original);
 }

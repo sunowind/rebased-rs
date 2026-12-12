@@ -131,8 +131,17 @@ pub async fn dispatch(
         "newChangelist" => new_changelist(app, state, &params).await?,
         "editChangelist" => edit_changelist(app, state, &params).await?,
         "removeChangelist" => {
-            let id = require_id(&params, "commit.removeChangelist")?;
-            state.commit.lock().await.remove_changelist(&id)?;
+            let removed = confirmed_remove_changelist(state, &params, |props| {
+                show_dialog(app, &state.dialogs, "confirm", props, None)
+            })
+            .await
+            .map_err(|error| {
+                crate::events::emit_error_toast(app, "Delete Changelist", error.message.clone());
+                error
+            })?;
+            if !removed {
+                return Ok(Value::Null);
+            }
             Value::Null
         }
         "setActiveChangelist" => {
@@ -880,6 +889,101 @@ async fn edit_changelist(
     )
     .await?;
     Ok(Value::Null)
+}
+
+async fn confirmed_remove_changelist<F>(
+    state: &AppState,
+    params: &Value,
+    confirm: impl FnOnce(Value) -> F,
+) -> Result<bool, RpcError>
+where
+    F: std::future::Future<Output = Result<Option<Value>, RpcError>>,
+{
+    use rebased_core::commit::changelists::{ChangeLists, DEFAULT_ID};
+    let stale = || invalid("The changelist or repository changed. Refresh and try again.");
+    let mut request: CommitRemoveChangelistParams =
+        serde_json::from_value(params.clone()).map_err(|_| stale())?;
+    request.keys.sort();
+    let in_root = |key: &String| {
+        key.split_once('\0')
+            .is_some_and(|(root, path)| root == request.root && !path.is_empty())
+    };
+    if !request.keys.iter().all(in_root) || request.keys.windows(2).any(|w| w[0] == w[1]) {
+        return Err(stale());
+    }
+    // The Commit sidebar shows one repository; list membership spans the workspace.
+    // Read the full assignment without sync(), which can persist changes even on Cancel.
+    let snapshot = |lists: &ChangeLists| {
+        if state.active_root().as_deref() != Some(request.root.as_str())
+            || state.repos.get(&request.root).is_none()
+        {
+            return Err(stale());
+        }
+        let (name, comment, active) = lists.metadata(&request.id).ok_or_else(stale)?;
+        if request.id == DEFAULT_ID {
+            return Err(invalid("The default changelist cannot be deleted."));
+        }
+        if active || lists.all().len() <= 1 {
+            return Err(invalid(
+                "Set another changelist active before deleting this one.",
+            ));
+        }
+        let mut assigned = lists.assigned_keys(&request.id);
+        if !assigned.iter().all(in_root) {
+            return Err(invalid("This changelist contains changes from another repository. Move those changes first."));
+        }
+        assigned.sort();
+        if assigned != request.keys {
+            return Err(stale());
+        }
+        let destination = lists.active_id();
+        Ok((
+            name.to_owned(),
+            comment.map(str::to_owned),
+            destination.to_owned(),
+            lists.name_of(destination).ok_or_else(stale)?,
+        ))
+    };
+    let shown = {
+        let commit = state.commit.lock().await;
+        let shown = snapshot(commit.changelists())?;
+        validate_changelist_keys(state, &request.keys).await?;
+        shown
+    };
+    let details = std::iter::once(request.root.as_str())
+        .chain(
+            request
+                .keys
+                .iter()
+                .filter_map(|key| key.split_once('\0').map(|(_, path)| path)),
+        )
+        .collect::<Vec<_>>()
+        .join("\n");
+    let props = confirm_props(
+        "Delete Changelist",
+        &format!(
+            "Delete “{}”? Changes will move to “{}”. Files will not be deleted.",
+            shown.0, shown.3
+        ),
+        &[("Delete", false), ("Cancel", true)],
+        Some(&details),
+    );
+    if confirm(props)
+        .await?
+        .as_ref()
+        .and_then(dialog::chosen_button)
+        .as_deref()
+        != Some("Delete")
+    {
+        return Ok(false);
+    }
+    let mut commit = state.commit.lock().await;
+    validate_changelist_keys(state, &request.keys).await?;
+    if snapshot(commit.changelists())? != shown {
+        return Err(stale());
+    }
+    commit.remove_changelist(&request.id)?;
+    Ok(true)
 }
 
 async fn move_to_changelist(state: &AppState, params: &Value) -> Result<Value, RpcError> {
@@ -2971,6 +3075,14 @@ pub struct CommitIdParams {
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
+pub struct CommitRemoveChangelistParams {
+    pub id: String,
+    pub root: String,
+    pub keys: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
 pub struct CommitIdsParams {
     pub ids: Vec<String>,
 }
@@ -3394,7 +3506,7 @@ pub async fn commit_edit_changelist(
 pub async fn commit_remove_changelist(
     app: AppHandle,
     state: State<'_, AppState>,
-    params: CommitIdParams,
+    params: CommitRemoveChangelistParams,
 ) -> Result<(), RpcError> {
     call(&app, state.inner(), "removeChangelist", &params)
         .await

@@ -57,7 +57,7 @@ export const commands = {
 	commitDeleteFiles: (params: CommitKeysParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_delete_files", { params }, options),
 	commitNewChangelist: (params: CommitKeysParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_new_changelist", { params }, options),
 	commitEditChangelist: (params: CommitIdParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_edit_changelist", { params }, options),
-	commitRemoveChangelist: (params: CommitIdParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_remove_changelist", { params }, options),
+	commitRemoveChangelist: (params: CommitRemoveChangelistParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_remove_changelist", { params }, options),
 	commitSetActiveChangelist: (params: CommitIdParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_set_active_changelist", { params }, options),
 	commitMoveToChangelist: (params: CommitMoveToChangelistParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_move_to_changelist", { params }, options),
 	commitShelve: (params: CommitKeysParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_shelve", { params }, options),
@@ -642,6 +642,12 @@ export type CommitParams = {
 export type CommitReadyResult = {
 	state: CommitViewState,
 	draft: string,
+};
+
+export type CommitRemoveChangelistParams = {
+	id: string,
+	root: string,
+	keys: string[],
 };
 
 export type CommitRenameShelfParams = {

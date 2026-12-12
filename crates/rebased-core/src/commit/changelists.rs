@@ -352,15 +352,34 @@ impl ChangeLists {
     /// Removes a changelist; its changes move back to the active (or first
     /// other) list.
     pub fn remove(&mut self, id: &str) -> Result<(), CoreError> {
-        if self.lists.len() <= 1 {
+        if self.lists.len() <= 1 || !self.lists.iter().any(|l| l.id == id) {
             return Ok(());
         }
-        self.lists.retain(|l| l.id != id);
-        if self.active_id == id {
-            self.active_id = self.lists[0].id.clone();
+        let mut next = self.snapshot();
+        next.lists.retain(|l| l.id != id);
+        if next.active_id == id {
+            next.active_id = next.lists[0].id.clone();
         }
-        self.assignment.retain(|_, v| v != id);
-        self.save()
+        // Persist the actual destination, not a fallback that follows later active changes.
+        for list in next.assignment.values_mut() {
+            if list == id {
+                list.clone_from(&next.active_id);
+            }
+        }
+        self.publish(next)
+    }
+
+    pub fn active_id(&self) -> &str {
+        &self.active_id
+    }
+
+    /// Complete membership, including repositories not shown in the current sidebar.
+    pub fn assigned_keys(&self, id: &str) -> Vec<String> {
+        self.assignment
+            .iter()
+            .filter(|(_, list)| list.as_str() == id)
+            .map(|(key, _)| key.clone())
+            .collect()
     }
 
     /// Makes another changelist active (no-op for unknown ids).
