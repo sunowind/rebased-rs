@@ -82,7 +82,7 @@ export function CommitPanel({ state, activeRoot, included, commitTrigger, focusT
   const [amendTarget, setAmendTarget] = useState<AmendCandidate | undefined>();
   const [error, setError] = useState<string | undefined>();
   const [busy, setBusy] = useState(false);
-  const [retry, setRetry] = useState<{ snapshot: string; push: boolean }>();
+  const [retry, setRetry] = useState<{ snapshot: string; push: boolean; token: string }>();
   // Identity / signing configuration of the open repositories (shown above the editor).
   const [identity, setIdentity] = useState<CommitIdentity>();
   const repoKey = state.repos.map(r => r.root).join('\n');
@@ -186,6 +186,7 @@ export function CommitPanel({ state, activeRoot, included, commitTrigger, focusT
         amendRoot: amendTarget?.root,
         push,
         noVerify,
+        ...(noVerify && retry ? { retryToken: retry.token } : {}),
         keys: [...included],
       });
       if (r.ok) {
@@ -194,8 +195,8 @@ export function CommitPanel({ state, activeRoot, included, commitTrigger, focusT
         draftBeforeAmend.current = '';
         if (messageRef.current === submittedMessage) updateMessage('');
       } else {
-        if (r.hookFailed && !noVerify) setRetry({ snapshot: submittedSnapshot, push });
-        if (r.error) setError(r.error);
+        if (r.hookFailed && !noVerify && r.retryToken) setRetry({ snapshot: submittedSnapshot, push, token: r.retryToken });
+        if (r.error) setError(t(r.error));
       }
     } catch {
       // Error notification is shown by the host.

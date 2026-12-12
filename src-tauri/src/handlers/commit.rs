@@ -509,27 +509,12 @@ async fn commit(app: &AppHandle, state: &AppState, params: &Value) -> Result<Val
     let amend_root = str_field(params, "amendRoot");
     let keys = str_list_field(params, "keys");
     let push = bool_field(params, "push");
-    if push && amend {
-        if let Some(hash) = amend_hash.as_deref() {
-            let Some(root) = amend_root.as_deref() else {
-                return Ok(
-                    json!({ "ok": false, "error": "Select the repository before amending and pushing", "hookFailed": false }),
-                );
-            };
-            let repo = state
-                .repos
-                .get(root)
-                .ok_or_else(|| not_found("repository is not open"))?;
-            repo.refresh_checked().await?;
-            if repo.info().head_hash.as_deref() != Some(hash) {
-                return Ok(
-                    json!({ "ok": false, "error": "Amending an older commit and pushing in one step is unavailable. Amend first, then review Push separately.", "hookFailed": false }),
-                );
-            }
-        }
-    }
-    // "Skip Hooks & Retry (--no-verify)" after a hook failure.
-    let no_verify = bool_field(params, "noVerify");
+    let retry_token = str_field(params, "retryToken");
+    let intent = rebased_core::commit::service::CommitIntent {
+        push,
+        no_verify: bool_field(params, "noVerify"),
+        retry_token: retry_token.as_deref(),
+    };
     let outcome = {
         let mut commit = state.commit.lock().await;
         commit
@@ -540,7 +525,7 @@ async fn commit(app: &AppHandle, state: &AppState, params: &Value) -> Result<Val
                 amend_root.as_deref(),
                 &keys,
                 false,
-                no_verify,
+                intent,
             )
             .await?
     };
@@ -592,7 +577,8 @@ async fn commit(app: &AppHandle, state: &AppState, params: &Value) -> Result<Val
     Ok(json!({
         "ok": outcome.ok,
         "error": outcome.error,
-        "hookFailed": outcome.hook_failed
+        "hookFailed": outcome.hook_failed,
+        "retryToken": outcome.retry_token
     }))
 }
 
@@ -2202,6 +2188,9 @@ pub struct CommitParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub no_verify: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub retry_token: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
@@ -2404,6 +2393,9 @@ pub struct CommitResult {
     #[specta(optional)]
     pub error: Option<String>,
     pub hook_failed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub retry_token: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
@@ -4491,6 +4483,7 @@ mod typed_wire_tests {
             keys: vec!["k".into()],
             push: Some(true),
             no_verify: None,
+            retry_token: None,
         })
         .unwrap();
         assert_eq!(

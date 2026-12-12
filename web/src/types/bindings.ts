@@ -629,6 +629,7 @@ export type CommitParams = {
 	keys: string[],
 	push?: boolean | null,
 	noVerify?: boolean | null,
+	retryToken?: string | null,
 };
 
 export type CommitReadyResult = {
@@ -659,6 +660,7 @@ export type CommitResult = {
 	ok: boolean,
 	error?: string | null,
 	hookFailed: boolean,
+	retryToken?: string | null,
 };
 
 export type CommitRevertResolvedResult = {

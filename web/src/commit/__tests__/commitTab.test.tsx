@@ -607,7 +607,7 @@ describe('CommitPanel', () => {
   });
 
   it('offers a --no-verify retry when a Git hook rejected the commit', async () => {
-    rpcTransport.reply('commitCommit', ({ noVerify }: Record<string, unknown>) => (noVerify ? { ok: true } : { ok: false, error: 'pre-commit hook failed', hookFailed: true }));
+    rpcTransport.reply('commitCommit', ({ noVerify }: Record<string, unknown>) => (noVerify ? { ok: true } : { ok: false, error: 'pre-commit hook failed', hookFailed: true, retryToken: 'ticket' }));
     renderTab(commitState());
     await act(async () => { fireEvent.input(messageBox(), { target: { value: 'Try again' } }); });
     await act(async () => { fireEvent.click(commitButton()); });
@@ -766,8 +766,8 @@ describe('CommitPanel', () => {
       const target = (await fixture())[field];
       target.focus();
       for (const key of ['Enter', 'k']) {
-        press({ key, ctrlKey: true, isComposing: true });
-        press({ key, metaKey: true, keyCode: 229 });
+        expect(press({ key, ctrlKey: true, isComposing: true })).toBe(true);
+        expect(press({ key, metaKey: true, keyCode: 229 })).toBe(true);
         press({ key, ctrlKey: true, metaKey: true });
         press({ key, ctrlKey: true, shiftKey: true, altKey: true });
       }
@@ -792,7 +792,7 @@ describe('CommitPanel', () => {
 
     it.each(['selection', 'pending draft', 'amend', 'options', 'HEAD'] as const)('B117: changing %s invalidates Skip Hooks without losing the draft', async reason => {
       const state = commitState({ included: [changeKey(change('src/app.ts'))] });
-      const rejection = deferred<{ ok: boolean; hookFailed: boolean; error: string }>();
+      const rejection = deferred<{ ok: boolean; hookFailed: boolean; error: string; retryToken: string }>();
       rpcTransport.reply('commitCommit', rejection.promise).reply('commitSetIncluded', null);
       const { rerender } = renderTab(state, { activeRoot: '/repo' });
       const editor = messageBox();
@@ -801,7 +801,7 @@ describe('CommitPanel', () => {
       press({ key: 'K', ctrlKey: true, shiftKey: true });
       const retry = () => screen.queryByRole('button', { name: 'Skip Hooks & Retry (--no-verify)' });
       if (reason === 'pending draft') fireEvent.input(editor, { target: { value: 'next draft' } });
-      await act(async () => rejection.resolve({ ok: false, hookFailed: true, error: 'pre-commit refused' }));
+      await act(async () => rejection.resolve({ ok: false, hookFailed: true, error: 'pre-commit refused', retryToken: 'ticket' }));
       if (reason !== 'pending draft') expect(retry()).toBeTruthy();
       if (reason === 'selection') fireEvent.click(checkbox('app.ts'));
       if (reason === 'amend') {
@@ -816,10 +816,29 @@ describe('CommitPanel', () => {
       expect(rpcTransport.callsOf('commitCommit')).toHaveLength(1);
     });
 
+    it('B117: no retry for a partial commit or a host rejection of a stale token', async () => {
+      rpcTransport.reply('commitCommit', { ok: false, hookFailed: true, error: 'Committed A; B failed' });
+      await fixture();
+      const submit = () => press({ key: 'Enter', metaKey: true });
+      const retry = () => screen.queryByRole('button', { name: 'Skip Hooks & Retry (--no-verify)' });
+      submit();
+      await screen.findByText('Committed A; B failed');
+      expect(retry()).toBeNull();
+      rpcTransport.reply('commitCommit', ({ retryToken }: Record<string, unknown>) => retryToken === 'ticket'
+        ? { ok: false, hookFailed: false, error: 'Commit details changed. Review and commit again with hooks enabled.' }
+        : { ok: false, hookFailed: true, error: 'pre-commit refused', retryToken: 'ticket' });
+      submit();
+      fireEvent.click(await screen.findByRole('button', { name: 'Skip Hooks & Retry (--no-verify)' }));
+      await screen.findByText(/commit again with hooks enabled/);
+      expect(retry()).toBeNull();
+      expect(messageBox().value).toBe('Keyboard');
+      expect(rpcTransport.callsOf('commitCommit')).toHaveLength(3);
+    });
+
     it('B117: explicit Skip Hooks retry keeps the failed shortcut’s push intent and selected keys', async () => {
       rpcTransport.reply('commitCommit', ({ noVerify }: Record<string, unknown>) => noVerify
         ? { ok: true }
-        : { ok: false, hookFailed: true, error: 'pre-commit hook failed' });
+        : { ok: false, hookFailed: true, error: 'pre-commit hook failed', retryToken: 'ticket' });
       await fixture();
       press({ key: 'K', metaKey: true, shiftKey: true });
       const retry = await screen.findByRole('button', { name: 'Skip Hooks & Retry (--no-verify)' });
@@ -830,7 +849,7 @@ describe('CommitPanel', () => {
       fireEvent.click(retry);
       await waitFor(() => expect(messageBox().value).toBe(''));
       expect(rpcTransport.callsOf('commitCommit')).toHaveLength(2);
-      expect(rpcTransport.paramsOf('commitCommit')).toEqual({ ...first, noVerify: true });
+      expect(rpcTransport.paramsOf('commitCommit')).toEqual({ ...first, noVerify: true, retryToken: 'ticket' });
     });
   });
 

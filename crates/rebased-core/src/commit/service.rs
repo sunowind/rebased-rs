@@ -9,8 +9,10 @@
 //! without prompting.
 
 use std::collections::HashMap;
+use std::hash::{BuildHasher, RandomState};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use rebased_types::{
     Change, ChangeStatus, CommitIdentity, CommitOptionsState, CommitRepoInfo, CommitViewSettings,
@@ -45,6 +47,7 @@ pub struct CommitOutcome {
     pub push_targets: Vec<CommitPushTarget>,
     /// The commit was rejected by a Git hook (`--no-verify` would skip it).
     pub hook_failed: bool,
+    pub retry_token: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +65,7 @@ impl CommitOutcome {
             committed_roots: Vec::new(),
             push_targets: Vec::new(),
             hook_failed: false,
+            retry_token: None,
         }
     }
 }
@@ -167,6 +171,36 @@ fn options_from(value: Option<&Value>) -> CommitOptionsState {
     options
 }
 
+/// Push is only a review intent. The host must not trust a raw noVerify flag.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CommitIntent<'a> {
+    pub push: bool,
+    pub no_verify: bool,
+    pub retry_token: Option<&'a str>,
+}
+
+#[derive(PartialEq, Eq)]
+struct RetrySnapshot {
+    root: String,
+    branch: Option<String>,
+    head: Option<String>,
+    keys: Vec<String>,
+    message: String,
+    amend: bool,
+    amend_hash: Option<String>,
+    amend_root: Option<String>,
+    options: CommitOptionsState,
+    push: bool,
+}
+
+struct PendingRetry {
+    token: String,
+    issued: Instant,
+    snapshot: RetrySnapshot,
+}
+
+const STALE_RETRY: &str = "Commit details changed. Review and commit again with hooks enabled.";
+
 /// The Commit tool window core.
 pub struct CommitService {
     exec: GitExecutor,
@@ -174,6 +208,7 @@ pub struct CommitService {
     store: Arc<Store>,
     changelists: ChangeLists,
     shelf: Shelf,
+    pending_retry: Option<PendingRetry>,
 }
 
 impl CommitService {
@@ -194,6 +229,7 @@ impl CommitService {
             store,
             changelists,
             shelf,
+            pending_retry: None,
         })
     }
 
@@ -509,22 +545,6 @@ impl CommitService {
         keys: &[String],
         allow_conflicts: bool,
     ) -> Result<CommitOutcome, CoreError> {
-        self.commit_with_options(message, amend, amend_hash, keys, allow_conflicts, false)
-            .await
-    }
-
-    /// `commit` with an explicit conflicts policy and hook policy:
-    /// `no_verify` runs the commit with `--no-verify` (the "Skip Hooks & Retry"
-    /// action after a hook failure).
-    pub async fn commit_with_options(
-        &mut self,
-        message: &str,
-        amend: bool,
-        amend_hash: Option<&str>,
-        keys: &[String],
-        allow_conflicts: bool,
-        no_verify: bool,
-    ) -> Result<CommitOutcome, CoreError> {
         self.commit_with_target(
             message,
             amend,
@@ -532,7 +552,7 @@ impl CommitService {
             None,
             keys,
             allow_conflicts,
-            no_verify,
+            CommitIntent::default(),
         )
         .await
     }
@@ -545,12 +565,30 @@ impl CommitService {
         amend_root: Option<&str>,
         keys: &[String],
         allow_conflicts: bool,
-        no_verify: bool,
+        intent: CommitIntent<'_>,
     ) -> Result<CommitOutcome, CoreError> {
+        // A new attempt (even if malformed) consumes the only outstanding offer.
+        let retry = self.pending_retry.take();
+        if intent.no_verify != intent.retry_token.is_some() {
+            return Ok(CommitOutcome::err(STALE_RETRY));
+        }
+        let submitted_message = message;
         let message = message.trim_end();
         // A fresh status snapshot is the basis of the whole operation.
         for repo in self.manager.repositories() {
             repo.refresh_checked().await?;
+        }
+        if intent.push && amend {
+            if let Some(hash) = amend_hash {
+                let Some(repo) = amend_root.and_then(|root| self.manager.get(root)) else {
+                    return Ok(CommitOutcome::err(
+                        "Select the repository before amending and pushing",
+                    ));
+                };
+                if repo.info().head_hash.as_deref() != Some(hash) {
+                    return Ok(CommitOutcome::err("Amending an older commit and pushing in one step is unavailable. Amend first, then review Push separately."));
+                }
+            }
         }
         let included = self.changes_for_keys(keys);
         if message.trim().is_empty() && included.is_empty() && !amend {
@@ -582,7 +620,7 @@ impl CommitService {
             author: (!options.author.is_empty()).then(|| options.author.clone()),
             sign_off: options.sign_off,
             gpg_sign: false,
-            run_hooks: !no_verify,
+            run_hooks: !intent.no_verify,
             extra_move_commit: options.extra_move_commit,
         };
         let mut groups = group_by_root(&included);
@@ -610,6 +648,40 @@ impl CommitService {
             if let Some(repo) = repos.first() {
                 groups.push((repo.root().to_string_lossy().into_owned(), Vec::new()));
             }
+        }
+        // Bind retries to one exact, fully resolved root at its freshly read HEAD.
+        // A merge can commit the entire index; never carry a bypass into that mode.
+        let snapshot = match groups.as_slice() {
+            [(root, changes)] if changes.len() == keys.len() && !allow_conflicts => {
+                self.manager.get(root).and_then(|repo| {
+                    let info = repo.info();
+                    (info.operation == OngoingOperation::None
+                        && (info.branch.is_some() || info.head_hash.is_some())
+                        && amend_hash.is_none_or(|hash| info.head_hash.as_deref() == Some(hash)))
+                    .then(|| RetrySnapshot {
+                        root: root.clone(),
+                        branch: info.branch,
+                        head: info.head_hash,
+                        keys: keys.to_vec(),
+                        message: submitted_message.to_string(),
+                        amend,
+                        amend_hash: amend_hash.map(str::to_owned),
+                        amend_root: amend_root.map(str::to_owned),
+                        options,
+                        push: intent.push,
+                    })
+                })
+            }
+            _ => None,
+        };
+        if intent.no_verify
+            && !retry.is_some_and(|r| {
+                intent.retry_token == Some(r.token.as_str())
+                    && r.issued.elapsed() < Duration::from_secs(300)
+                    && snapshot.as_ref() == Some(&r.snapshot)
+            })
+        {
+            return Ok(CommitOutcome::err(STALE_RETRY));
         }
         let run_hooks = opts.run_hooks;
         // Repositories whose commit already landed: a later failure must not
@@ -657,12 +729,36 @@ impl CommitService {
                 // Only a real hook run can produce a hook failure.
                 let hook_failed = run_hooks && git_ops::is_hook_failure(Path::new(&root), &message);
                 if succeeded.is_empty() {
+                    // An earlier movement commit may have landed before a later
+                    // hook failed. Never offer a second commit on a changed HEAD.
+                    let retry_token = if hook_failed && repo.refresh_checked().await.is_ok() {
+                        let live = repo.info();
+                        snapshot
+                            .filter(|s| {
+                                s.head == live.head_hash
+                                    && s.branch == live.branch
+                                    && live.operation == OngoingOperation::None
+                            })
+                            .map(|snapshot| {
+                                let issued = Instant::now();
+                                let token = format!("{:016x}", RandomState::new().hash_one(issued));
+                                self.pending_retry = Some(PendingRetry {
+                                    token: token.clone(),
+                                    issued,
+                                    snapshot,
+                                });
+                                token
+                            })
+                    } else {
+                        None
+                    };
                     return Ok(CommitOutcome {
                         ok: false,
                         error: Some(message),
                         committed_roots: Vec::new(),
                         push_targets: Vec::new(),
                         hook_failed,
+                        retry_token,
                     });
                 }
                 // Partial success: refresh so the status reflects the commits
@@ -681,6 +777,7 @@ impl CommitService {
                     committed_roots: succeeded,
                     push_targets,
                     hook_failed,
+                    retry_token: None,
                 });
             }
             if repo.refresh_checked().await.is_ok() {
@@ -705,6 +802,7 @@ impl CommitService {
             committed_roots: succeeded,
             push_targets,
             hook_failed: false,
+            retry_token: None,
         })
     }
 
@@ -2383,7 +2481,7 @@ mod tests {
         let index = out(&exec, dir.path(), &["ls-files", "--stage"]).await;
         // Default: the hook rejects the commit.
         let outcome = service
-            .commit_with_options("hooked", false, None, &[key.clone()], false, false)
+            .commit("hooked", false, None, &[key.clone()])
             .await
             .unwrap();
         assert!(!outcome.ok);
@@ -2401,7 +2499,7 @@ mod tests {
         // A silent hook is still recognized (an executable hook is active).
         fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
         let outcome = service
-            .commit_with_options("hooked", false, None, &[key.clone()], false, false)
+            .commit("hooked", false, None, &[key.clone()])
             .await
             .unwrap();
         assert!(!outcome.ok);
@@ -2421,11 +2519,24 @@ mod tests {
 
         // "Skip Hooks & Retry (--no-verify)" commits.
         let outcome = service
-            .commit_with_options("hooked", false, None, &[key], false, true)
+            .commit_with_target(
+                "hooked",
+                false,
+                None,
+                None,
+                &[key],
+                false,
+                CommitIntent {
+                    no_verify: true,
+                    retry_token: outcome.retry_token.as_deref(),
+                    push: false,
+                },
+            )
             .await
             .unwrap();
         assert!(outcome.ok, "{outcome:?}");
         assert!(!outcome.hook_failed);
+        assert!(outcome.retry_token.is_none());
         assert_eq!(out(&exec, dir.path(), &["rev-parse", "HEAD^"]).await, head);
         assert_eq!(outcome.push_targets.len(), 1);
         assert_eq!(outcome.push_targets[0].root, root);
@@ -2437,6 +2548,155 @@ mod tests {
             out(&exec, dir.path(), &["log", "-1", "--format=%s"]).await,
             "hooked"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stale_hook_retry_never_bypasses_hooks_after_external_head_change() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let parent = TempDir::new("svc-hook-retry");
+        let a = parent.path().join("alpha");
+        let b = parent.path().join("beta");
+        let exec = test_executor();
+        let manager = Arc::new(RepositoryManager::new(exec.clone(), None));
+        for dir in [&a, &b] {
+            fs::create_dir_all(dir).unwrap();
+            init_repo(&exec, dir).await;
+            fs::write(dir.join("f.txt"), "one\n").unwrap();
+            commit_all(&exec, dir, "init").await;
+            fs::write(dir.join("f.txt"), "two\n").unwrap();
+            manager.open(dir).await.unwrap().unwrap();
+        }
+        let mut service = CommitService::new(
+            exec.clone(),
+            manager,
+            Arc::new(Store::open_in_memory().unwrap()),
+            parent.path().join("shelf"),
+            "test",
+        )
+        .unwrap();
+        let hook = b.join(".git/hooks/pre-commit");
+        fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        fs::write(&hook, "#!/bin/sh\necho 'pre-commit refused' >&2\nexit 1\n").unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        let keys = [change_key(b.to_str().unwrap(), "f.txt")];
+        let head_a = out(&exec, &a, &["rev-parse", "HEAD"]).await;
+        let index_a = out(&exec, &a, &["ls-files", "--stage"]).await;
+        let rejected = service.commit("draft", false, None, &keys).await.unwrap();
+        assert!(rejected.hook_failed);
+        // Keep the selected file and the UI unchanged; advance HEAD outside the app.
+        exec.run(
+            Some(&b),
+            &["commit", "--allow-empty", "--no-verify", "-m", "external"],
+        )
+        .await
+        .unwrap();
+        let head_b = out(&exec, &b, &["rev-parse", "HEAD"]).await;
+        let index_b = out(&exec, &b, &["ls-files", "--stage"]).await;
+        fn retry(token: &str) -> CommitIntent<'_> {
+            CommitIntent {
+                push: false,
+                no_verify: true,
+                retry_token: Some(token),
+            }
+        }
+        let first_token = rejected.retry_token.unwrap();
+        let stale = service
+            .commit_with_target(
+                "draft",
+                false,
+                None,
+                None,
+                &keys,
+                false,
+                retry(&first_token),
+            )
+            .await
+            .unwrap();
+        assert!(!stale.ok, "stale retry committed on a different HEAD");
+        assert_eq!(stale.error.as_deref(), Some(STALE_RETRY));
+        assert!(stale.retry_token.is_none());
+        let rejected_again = service.commit("draft", false, None, &keys).await.unwrap();
+        assert!(rejected_again.hook_failed);
+        let fresh = rejected_again.retry_token.unwrap();
+        assert_ne!(fresh, first_token);
+        let tampered = service
+            .commit_with_target("draft", false, None, None, &keys, false, retry("forged"))
+            .await
+            .unwrap();
+        assert_eq!(tampered.error.as_deref(), Some(STALE_RETRY));
+        let replay = service
+            .commit_with_target("draft", false, None, None, &keys, false, retry(&fresh))
+            .await
+            .unwrap();
+        assert_eq!(replay.error.as_deref(), Some(STALE_RETRY));
+        let peer_keys = [change_key(a.to_str().unwrap(), "f.txt")];
+        for reason in [
+            "push", "root", "message", "amend", "branch", "expiry", "options",
+        ] {
+            let rejected = service.commit("draft", false, None, &keys).await.unwrap();
+            let mut intent = retry(rejected.retry_token.as_deref().unwrap());
+            match reason {
+                "push" => intent.push = true,
+                "branch" => {
+                    exec.run(Some(&b), &["checkout", "-b", "same-head"])
+                        .await
+                        .unwrap();
+                }
+                "expiry" => {
+                    service.pending_retry.as_mut().unwrap().issued -= Duration::from_secs(301)
+                }
+                "options" => service
+                    .set_options(&CommitOptionsState {
+                        sign_off: true,
+                        ..default_options()
+                    })
+                    .unwrap(),
+                _ => {}
+            }
+            let changed = service
+                .commit_with_target(
+                    if reason == "message" {
+                        "other"
+                    } else {
+                        "draft"
+                    },
+                    reason == "amend",
+                    None,
+                    None,
+                    if reason == "root" { &peer_keys } else { &keys },
+                    false,
+                    intent,
+                )
+                .await
+                .unwrap();
+            assert_eq!(changed.error.as_deref(), Some(STALE_RETRY), "{reason}");
+            assert!(changed.retry_token.is_none());
+        }
+        let raw = service
+            .commit_with_target(
+                "draft",
+                false,
+                None,
+                None,
+                &keys,
+                false,
+                CommitIntent {
+                    no_verify: true,
+                    ..CommitIntent::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(raw.error.as_deref(), Some(STALE_RETRY));
+        assert_eq!(out(&exec, &b, &["rev-parse", "HEAD"]).await, head_b);
+        assert_eq!(out(&exec, &b, &["ls-files", "--stage"]).await, index_b);
+        assert_eq!(out(&exec, &a, &["rev-parse", "HEAD"]).await, head_a);
+        assert_eq!(out(&exec, &a, &["ls-files", "--stage"]).await, index_a);
+        for dir in [&a, &b] {
+            assert_eq!(fs::read(dir.join("f.txt")).unwrap(), b"two\n");
+        }
     }
 
     /// Multi-repo commit: when the first repository commits and a later one
@@ -2483,13 +2743,11 @@ mod tests {
         // The webview persists the message draft before running the commit.
         service.save_draft("both").unwrap();
         let keys = [change_key(&root_a, "f.txt"), change_key(&root_b, "f.txt")];
-        let outcome = service
-            .commit_with_options("both", false, None, &keys, false, false)
-            .await
-            .unwrap();
+        let outcome = service.commit("both", false, None, &keys).await.unwrap();
 
         assert!(!outcome.ok);
         assert!(outcome.hook_failed, "{outcome:?}");
+        assert!(outcome.retry_token.is_none());
         let error = outcome.error.clone().unwrap_or_default();
         assert_eq!(outcome.committed_roots, vec![root_a.clone()]);
         assert!(error.contains(&root_a), "names the committed repo: {error}");
@@ -2556,7 +2814,7 @@ mod tests {
                 Some(&root_b),
                 &[change_key(&root_a, "file")],
                 false,
-                false,
+                CommitIntent::default(),
             )
             .await
             .unwrap();
@@ -2623,7 +2881,15 @@ mod tests {
             "only alpha"
         );
         let amended = service
-            .commit_with_target("beta amended", true, None, Some(&root_b), &[], false, false)
+            .commit_with_target(
+                "beta amended",
+                true,
+                None,
+                Some(&root_b),
+                &[],
+                false,
+                CommitIntent::default(),
+            )
             .await
             .unwrap();
         assert!(amended.ok, "{amended:?}");
