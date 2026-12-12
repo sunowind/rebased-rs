@@ -92,6 +92,7 @@ export function ComboField({
         }}
         onClick={() => !editable && (open ? closePopup() : openPopup(items))}
         onKeyDown={e => {
+          if (e.isComposing || e.keyCode === 229) return;
           if (e.key === 'ArrowDown' && !open) {
             e.preventDefault();
             openPopup(items);

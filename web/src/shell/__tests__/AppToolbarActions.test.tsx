@@ -231,6 +231,13 @@ it.each([
   expect(rpcTransport.callsOf('branchesRunTop').map(c => c.params)).toEqual([{ action: label.toLowerCase(), root }]);
   const pick = async (placeholder: string, search: string, value: string) => {
     const field = dialog.getByPlaceholderText(placeholder);
+    if (action === 'cancel') {
+      expect(fireEvent.keyDown(field, { key: 'ArrowDown', isComposing: true })).toBe(true);
+      expect(fireEvent.keyDown(field, { key: 'ArrowDown', keyCode: 229 })).toBe(true);
+      expect(document.querySelector('.combo-popup')).toBeNull();
+      expect(fireEvent.keyDown(field, { key: 'ArrowDown' })).toBe(false);
+      expect(await screen.findByText('feature/old', { selector: '.combo-popup .menu-text' })).toBeTruthy();
+    }
     if (action === 'remove') {
       fireEvent.input(field, { target: { value: '/old' } });
       expect(await screen.findByText('feature/old', { selector: '.combo-popup .menu-text' })).toBeTruthy();
