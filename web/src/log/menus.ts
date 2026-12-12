@@ -68,6 +68,7 @@ export async function commitMenu(store: LogStore, anchor: Anchor) {
   if (!rows.length) return;
   const hashes = rows.map(r => r.h);
   const row = rows[0];
+  // Capture before the context request: a popup may outlive the original selection.
   const rebaseRepo = rows.length !== 1 ? undefined
     : row.r != null ? store.repos[row.r]
       : store.init.multi ? undefined : store.repos.find(repo => repo.root === store.root);
@@ -85,6 +86,11 @@ export async function commitMenu(store: LogStore, anchor: Anchor) {
   const editable = info.inHead && info.operation === 'none';
   const noMergesEditable = editable && !info.hasMerges;
   const a = (id: string, arg?: string) => () => runCommitAction(store, id, arg);
+  const stagedRewrite = (id: 'fixup' | 'squashInto'): MenuEntry => ({
+    label: id === 'fixup' ? t('Fixup…') : t('Squash Into…'),
+    disabled: !rebase || !noMergesEditable,
+    action: () => { if (rebase && noMergesEditable) store.sendAction('commit', { ...rebase, id }); },
+  });
 
   const checkout: MenuEntry[] = [];
   if (one) {
@@ -122,8 +128,8 @@ export async function commitMenu(store: LogStore, anchor: Anchor) {
     { label: t('Undo Commit…'), disabled: !editable || !noMergesEditable, action: a('undo') },
     { separator: true },
     { label: t('Edit Commit Message…'), shortcut: 'F2', disabled: !one || !editable, action: a('reword') },
-    { label: t('Fixup…'), disabled: !one || !noMergesEditable, action: a('fixup') },
-    { label: t('Squash Into…'), disabled: !one || !noMergesEditable, action: a('squashInto') },
+    stagedRewrite('fixup'),
+    stagedRewrite('squashInto'),
     { label: rows.length > 1 ? t('Drop Commits') : t('Drop Commit'), disabled: !noMergesEditable, action: a('drop') },
     { label: t('Squash Commits…'), disabled: rows.length < 2 || !noMergesEditable, action: a('squash') },
     { label: t('Interactively Rebase from Here…'), disabled: !rebase || !noMergesEditable,
@@ -154,15 +160,14 @@ export async function commitMenu(store: LogStore, anchor: Anchor) {
     { separator: true },
     ...externalToolEntries({ root: repoRootOf(store, rows[0]), hash: one ? hashes[0] : undefined }),
   );
-  showMenu(store.init.mode === 'history' ? historyMenu(store, info, hashes, a) : entries, anchor);
+  showMenu(store.init.mode === 'history' ? historyMenu(store, info, hashes, a, stagedRewrite) : entries, anchor);
 }
 
 /** Vcs.FileHistory.ContextMenu */
-function historyMenu(store: LogStore, info: ContextInfo, hashes: string[], a: (id: string) => () => void): MenuEntry[] {
+function historyMenu(store: LogStore, info: ContextInfo, hashes: string[], a: (id: string) => () => void, stagedRewrite: (id: 'fixup' | 'squashInto') => MenuEntry): MenuEntry[] {
   const count = hashes.length;
   const one = count === 1;
   const getHash = one ? hashes[0] : undefined;
-  const editable = info.inHead && info.operation === 'none' && !info.hasMerges;
   const entries: MenuEntry[] = [
     { label: t('Copy Revision Number'), icon: 'general/copy', shortcut: 'Ctrl+C', action: a('copy') },
     {
@@ -184,8 +189,8 @@ function historyMenu(store: LogStore, info: ContextInfo, hashes: string[], a: (i
     { label: t('Annotate'), icon: 'general/listFiles', disabled: !one, action: a('historyAnnotate') },
     { label: t('Show in VCS Log'), icon: 'toolwindows/vcs', disabled: !one, action: () => { if (one) showInLog(store, hashes[0]); } },
     { label: count > 1 ? t('Revert Commits') : t('Revert Commit'), disabled: info.operation !== 'none', action: a('revert') },
-    { label: t('Fixup…'), disabled: !one || !editable, action: a('fixup') },
-    { label: t('Squash Into…'), disabled: !one || !editable, action: a('squashInto') },
+    stagedRewrite('fixup'),
+    stagedRewrite('squashInto'),
     { separator: true },
     { label: t('New Tag…'), disabled: !one, action: a('newTag') },
   ];

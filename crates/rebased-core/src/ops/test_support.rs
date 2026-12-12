@@ -155,7 +155,7 @@ spec = json.load(open(os.environ['REBASE_EDITOR_SPEC']))
 target = sys.argv[1]
 with open(target) as fh:
     lines = fh.read().split('\n')
-if spec['mode'] == 'replace':
+if spec['mode'] in ('replace', 'replacePinned'):
     out = spec['todo'].split('\n')
 else:
     out = []

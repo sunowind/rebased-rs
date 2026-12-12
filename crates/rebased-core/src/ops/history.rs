@@ -288,7 +288,18 @@ pub async fn interactive_rebase(
             None => EditorSpec::Replace { todo },
         }
     };
-    let spec_path = rebase_editor::write_spec(dir.path(), &spec)?;
+    run_rebase_spec(exec, root, base, opts, dir.path(), &spec).await
+}
+
+async fn run_rebase_spec(
+    exec: &GitExecutor,
+    root: &Path,
+    base: Option<&str>,
+    opts: &InteractiveRebaseOptions,
+    dir: &Path,
+    spec: &EditorSpec,
+) -> Result<OperationOutcome, CoreError> {
+    let spec_path = rebase_editor::write_spec(dir, spec)?;
     let editor = match &opts.sequence_editor {
         // A template with a `{spec}` placeholder receives the spec path
         // (tests use it to point a wrapper script at this spec).
@@ -487,47 +498,125 @@ pub async fn squash_commits(
     interactive_rebase(exec, root, base.as_deref(), order, &rebase_opts).await
 }
 
-/// "Fixup…" / "Squash Into…" from the log: commit the staged changes as
-/// `fixup!` / `squash!` of the target and autosquash.
+/// Raw entries include modes and full blob IDs, so even re-staging the same path
+/// with different content invalidates a confirmation. No index/tree writes.
+pub async fn staged_rewrite_diff(
+    exec: &GitExecutor,
+    root: &Path,
+    head: &str,
+    staged: bool,
+) -> Result<Vec<u8>, CoreError> {
+    let mut args = vec![
+        "--no-optional-locks",
+        "-c",
+        "diff.autoRefreshIndex=false",
+        "diff",
+        "--raw",
+        "-z",
+        "--no-abbrev",
+        "--no-renames",
+        "--no-ext-diff",
+        "--ignore-submodules=none",
+    ];
+    if staged {
+        args.push("--cached");
+    }
+    args.push(head);
+    if !staged {
+        args.push("HEAD");
+    }
+    args.push("--");
+    Ok(exec
+        .run_with(
+            Some(root),
+            &args,
+            ExecOptions {
+                quiet: true,
+                ..Default::default()
+            },
+        )
+        .await?
+        .stdout)
+}
+
+/// Replay only the reviewed range, placing our temporary commit immediately
+/// after its target. Never ask Git to match subjects via global autosquash.
 pub async fn fixup_into(
     exec: &GitExecutor,
     root: &Path,
-    hash: &str,
+    range: &[String],
     squash: bool,
     opts: &InteractiveRebaseOptions,
+    reviewed: &[u8],
 ) -> Result<OperationOutcome, CoreError> {
+    let pin = opts
+        .pin
+        .as_ref()
+        .ok_or_else(|| CoreError::Invalid("Missing staged rewrite review".into()))?;
+    let valid = |h: &str| matches!(h.len(), 40 | 64) && h.bytes().all(|b| b.is_ascii_hexdigit());
+    if range.last() != Some(&pin.head)
+        || !range.iter().all(|h| valid(h))
+        || reviewed.is_empty()
+        || staged_rewrite_diff(exec, root, &pin.head, true).await? != reviewed
+    {
+        return Err(CoreError::Invalid(
+            "Staged changes or commits no longer match the review".into(),
+        ));
+    }
+    let dir = RebaseDir::new()?;
     let kind = if squash { "squash" } else { "fixup" };
-    let target = format!("--{kind}={hash}");
+    let target = &range[0];
+    let message = format!("{kind}! {target}");
     let commit = run_conflict_aware(
         exec,
         root,
-        &["commit", &target, "--no-edit", "--no-verify"],
+        &["commit", "-m", &message],
         &RunOptions::default(),
     )
     .await?;
     if !commit.is_success() {
         return Ok(commit);
     }
-    let full = rev_parse(exec, root, hash)
-        .await
-        .unwrap_or_else(|| hash.to_string());
-    let base = rebase_base_for(exec, root, &full).await;
-    // autosquash needs no editor at all: ':' silences the sequence editor.
-    let env = engine::non_interactive_env();
-    let mut args: Vec<String> = vec![
-        "rebase".into(),
-        "--interactive".into(),
-        "--autosquash".into(),
-        "--autostash".into(),
-    ];
-    args.extend(opts.extra_args.iter().cloned());
-    args.push(base.unwrap_or_else(|| "--root".into()));
-    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let run_opts = RunOptions {
-        env,
-        ..RunOptions::default()
+
+    // Respect commit hooks but never replay a different patch or parent.
+    let tip = exec
+        .run(
+            Some(root),
+            &["log", "-1", "--format=%H%x00%P%x00%s", "HEAD", "--"],
+        )
+        .await?
+        .stdout_utf8();
+    let parts: Vec<_> = tip.trim_end().split('\0').collect();
+    if parts.len() != 3
+        || !valid(parts[0])
+        || parts[1] != pin.head
+        || parts[2] != message
+        || staged_rewrite_diff(exec, root, &pin.head, false).await? != reviewed
+    {
+        return Err(CoreError::Invalid(
+            "The new commit differs from the review. Inspect HEAD and the index before continuing."
+                .into(),
+        ));
+    }
+    let temporary = parts[0];
+    let mut todo = format!("pick {target}\n{kind} {temporary}\n");
+    for hash in &range[1..] {
+        todo.push_str(&format!("pick {hash}\n"));
+    }
+    let spec = EditorSpec::ReplacePinned {
+        todo,
+        pin: rebase_editor::RebasePin {
+            head: temporary.to_owned(),
+            ..pin.clone()
+        },
     };
-    run_conflict_aware(exec, root, &arg_refs, &run_opts).await
+    let rebase = InteractiveRebaseOptions {
+        autostash: true,
+        extra_args: vec!["--no-update-refs".into(), "--no-rebase-merges".into()],
+        sequence_editor: opts.sequence_editor.clone(),
+        ..Default::default()
+    };
+    run_rebase_spec(exec, root, pin.base.as_deref(), &rebase, dir.path(), &spec).await
 }
 
 async fn resolve_all(exec: &GitExecutor, root: &Path, hashes: &[String]) -> Vec<String> {
@@ -1662,9 +1751,30 @@ mod tests {
         exec.run(Some(dir.path()), &["add", "b.txt"]).await.unwrap();
         std::fs::write(dir.path().join("d.txt"), b"unrelated dirty\n").unwrap();
         std::fs::write(dir.path().join("untracked"), b"untracked\n").unwrap();
-        let (opts, _editor_dir) = editor_opts("ed");
         let b = hash_of(&exec, dir.path(), "commit b").await;
-        let r = fixup_into(&exec, dir.path(), &b, false, &opts)
+        let tip = sh(&exec, dir.path(), &["rev-parse", "HEAD"]).await;
+        let staged = staged_rewrite_diff(&exec, dir.path(), &tip, true)
+            .await
+            .unwrap();
+        let (mut opts, _editor_dir) = editor_opts("fixup");
+        let base = rebase_base_for(&exec, dir.path(), &b).await;
+        let range: Vec<_> = load_rebase_commits(&exec, dir.path(), base.as_deref())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|c| c.hash)
+            .collect();
+        opts.pin = Some(rebase_editor::RebasePin {
+            worktree: rebase_editor::RebaseWorktreePin::capture(
+                dir.path(),
+                &dir.path().join(".git"),
+            )
+            .unwrap(),
+            branch: "refs/heads/master".into(),
+            head: tip,
+            base,
+        });
+        let r = fixup_into(&exec, dir.path(), &range, false, &opts, &staged)
             .await
             .unwrap();
         assert!(r.is_success(), "{}", r.output());

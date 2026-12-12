@@ -262,3 +262,51 @@ it('finishes navigation when the select event reaches the hidden log before its 
   fireEvent.scroll(table);
   await waitFor(() => expect(selected('log-B')).toBe('both paths'));
 });
+
+it.each([
+  ['history-B', 'Fixup…', 'fixup'], ['history-B', 'Squash Into…', 'squashInto'],
+  ['log-B', 'Fixup…', 'fixup'], ['log-B', 'Squash Into…', 'squashInto'],
+])('pins the selected staged rewrite before a late selection change: %s %s', async (scope, label, id) => {
+  const { hash } = await mount();
+  if (scope === 'log-B') fireEvent.mouseDown(within(document.querySelector<HTMLElement>('.tabs')!).getByText('log'));
+  const tab = log(scope);
+  expect(tab.closest('.tab-view.active')).not.toBeNull();
+  const row = within(tab).getByText('both paths');
+  fireEvent.mouseDown(row);
+  fireEvent.contextMenu(row);
+  const command = await item(label);
+  expect(command.getAttribute('aria-disabled')).not.toBe('true');
+  const head = git(roots[1], 'rev-parse', 'HEAD');
+  act(() => rpcTransport.emitEvent('logSelectCommitEvent', { tabId: scope, hash: head, index: 0, total: 3 }));
+  await waitFor(() => expect(selected(scope)).toBe('tip B'));
+  fireEvent.click(command);
+  expect(rpcTransport.callsOf('logAction').map(c => [c.scope, c.params])).toEqual([
+    [scope, { command: 'commit', args: { id, root: roots[1], expectedBranch: 'main', expectedHead: head, hashes: [hash] } }],
+  ]);
+
+  // The host tests construct this confirmation and validate the exact button response.
+  // Only the Tauri event boundary is simulated here; App mounts the real dialog.
+  const title = label.slice(0, -1);
+  rpcTransport.replies({ dialogSubmit: { ok: true }, dialogCancel: undefined });
+  act(() => rpcTransport.emitEvent('appDialogOpenEvent', {
+    dialogId: 'rewrite', kind: 'confirm', props: {
+      title, message: 'Commit ALL staged changes into the selected revision and rewrite this branch?',
+      details: [roots[1], 'refs/heads/main', head, hash, path, adjacent].join('\n'),
+      buttons: [{ id: 'Cancel', label: 'Cancel', primary: true }, { id: title, label: title, primary: false }],
+    },
+  }));
+  const prompt = screen.getByRole('dialog', { name: title });
+  expect(prompt.querySelector('pre')?.textContent).toContain(hash);
+  if (scope === 'history-B' && id === 'fixup') {
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(rpcTransport.last('dialogCancel')?.args).toEqual(['rewrite']);
+    expect(rpcTransport.callsOf('dialogSubmit')).toHaveLength(0);
+  } else {
+    const answer = scope === 'history-B' || id === 'fixup' ? 'Cancel' : title;
+    await act(async () => {
+      if (id === 'fixup') fireEvent.keyDown(document.body, { key: 'Enter' });
+      else fireEvent.click(within(prompt).getByRole('button', { name: answer }));
+    });
+    expect(rpcTransport.last('dialogSubmit')?.args).toEqual(['rewrite', { button: answer, checked: false }]);
+  }
+});

@@ -422,6 +422,27 @@ async fn commit_action(
             return Ok(Value::Null);
         }
     }
+    if matches!(id.as_str(), "fixup" | "squashInto") {
+        let plan = plan_staged_rewrite(state, tab_id, args).await?;
+        let response = show_dialog(
+            app,
+            &state.dialogs,
+            "confirm",
+            staged_rewrite_props(&plan),
+            None,
+        )
+        .await?;
+        let Some(outcome) =
+            finish_staged_rewrite(state, tab_id, args, &plan, response.as_ref()).await?
+        else {
+            return Ok(Value::Null);
+        };
+        dialog::open_conflicts_if_any(app, state, &plan.root).await?;
+        if !outcome.is_success() {
+            return Err(invalid(format!("Rewrite did not complete. Inspect HEAD, the index and rebase state before continuing: {}", outcome.output())));
+        }
+        return Ok(outcome_json(&outcome));
+    }
     if id == "interactiveRebase" {
         let plan = plan_interactive_rebase_from_log(state, args).await?;
         return show_interactive_rebase_dialog(
@@ -649,23 +670,6 @@ async fn commit_action(
                 Path::new(&root),
                 &hash,
                 &message,
-                &history::InteractiveRebaseOptions::default(),
-            )
-            .await?;
-            dialog::open_conflicts_if_any(app, state, &root).await?;
-            Ok(outcome_json(&outcome))
-        }
-        "fixup" | "squashInto" => {
-            let hash = hashes
-                .first()
-                .cloned()
-                .ok_or_else(|| invalid("log.action fixup requires a hash"))?;
-            let squash = id == "squashInto";
-            let outcome = history::fixup_into(
-                exec,
-                Path::new(&root),
-                &hash,
-                squash,
                 &history::InteractiveRebaseOptions::default(),
             )
             .await?;
@@ -2666,6 +2670,139 @@ async fn show_in_log(state: &AppState, root: &str, hash: &str) -> Result<Value, 
 
 // ---------------------------------------------------------------- interactive rebase
 
+#[derive(PartialEq, Eq)]
+struct LogStagedRewrite {
+    root: String,
+    range: Vec<String>,
+    subject: String,
+    pin: RebasePin,
+    staged: Vec<u8>,
+    paths: Vec<String>,
+    action: &'static str,
+}
+
+async fn plan_staged_rewrite(
+    state: &AppState,
+    tab_id: &str,
+    args: &Value,
+) -> Result<LogStagedRewrite, RpcError> {
+    let action = match args["id"].as_str() {
+        Some("fixup") => "Fixup",
+        Some("squashInto") => "Squash Into",
+        _ => return Err(invalid("Unknown staged rewrite")),
+    };
+    let plan = plan_interactive_rebase_from_log(state, args).await?;
+    let target = &plan.commits[0];
+    let tab = state
+        .log
+        .tab(tab_id)
+        .ok_or_else(|| not_found("The original Log tab was closed"))?;
+    if tab.loaded_commit_root(&target.hash).await.as_deref() != Some(&plan.root) {
+        return Err(invalid(
+            "The selected revision no longer belongs to this Log tab",
+        ));
+    }
+    if plan
+        .commits
+        .iter()
+        .any(|c| rebased_core::commit::git_ops::is_autosquash_directive(&c.subject))
+    {
+        return Err(invalid("The selected range contains an existing autosquash instruction. Resolve it separately first."));
+    }
+    let staged =
+        history::staged_rewrite_diff(&state.executor, Path::new(&plan.root), &plan.pin.head, true)
+            .await?;
+    let mut parts = staged.split(|b| *b == 0);
+    let mut paths = Vec::new();
+    while let Some(entry) = parts.next().filter(|entry| !entry.is_empty()) {
+        if !matches!(entry.last(), Some(b'A' | b'D' | b'M' | b'T')) {
+            return Err(invalid("Resolve the index before rewriting history"));
+        }
+        let path = parts
+            .next()
+            .and_then(|path| std::str::from_utf8(path).ok())
+            .filter(|path| !path.is_empty())
+            .ok_or_else(|| invalid("Could not preview a staged path"))?;
+        paths.push(format!("{path:?}"));
+    }
+    if paths.is_empty() {
+        return Err(invalid(
+            "Stage the changes to include before rewriting history",
+        ));
+    }
+    Ok(LogStagedRewrite {
+        root: plan.root,
+        subject: target.subject.clone(),
+        range: plan.commits.into_iter().map(|c| c.hash).collect(),
+        pin: plan.pin,
+        staged,
+        paths,
+        action,
+    })
+}
+
+fn staged_rewrite_props(plan: &LogStagedRewrite) -> Value {
+    let details = format!(
+        "Repository: {:?}\nBranch: {}\nHEAD: {}\nTarget: {} {:?}\nCommits to replay: {}\n\nAll staged paths ({}):\n{}",
+        plan.root, plan.pin.branch, plan.pin.head, plan.range[0], plan.subject, plan.range.len(), plan.paths.len(), plan.paths.join("\n")
+    );
+    dialog::confirm_props(plan.action,
+        "Commit ALL staged changes into the selected revision and rewrite this branch? This includes staged files outside the history view. Unstaged changes are not included.",
+        &[("Cancel", true), (plan.action, false)], Some(&details))
+}
+
+async fn finish_staged_rewrite(
+    state: &AppState,
+    tab_id: &str,
+    args: &Value,
+    plan: &LogStagedRewrite,
+    confirmation: Option<&Value>,
+) -> Result<Option<OperationOutcome>, RpcError> {
+    if confirmation.and_then(dialog::chosen_button).as_deref() != Some(plan.action) {
+        return Ok(None);
+    }
+    // Serialize the final checks and writes with Commit/Amend, never the user prompt.
+    let guard = state.commit.lock().await;
+    if &plan_staged_rewrite(state, tab_id, args).await? != plan {
+        return Err(invalid(
+            "The staged changes or repository changed. Review the operation again.",
+        ));
+    }
+    verify_log_rebase_head(state, &plan.root, &plan.pin).await?;
+    let opts = history::InteractiveRebaseOptions {
+        pin: Some(plan.pin.clone()),
+        // The test executable is not the application CLI. Exercise the real Git
+        // sequence editor contract with an isolated wrapper; the Rust entry
+        // point's identity checks have separate positive/negative tests.
+        #[cfg(test)]
+        sequence_editor: Some(
+            r#"python3 -c 'import json,pathlib,sys
+spec=json.load(open(sys.argv[1]))
+todo=pathlib.Path(sys.argv[2])
+assert spec["mode"]=="replacePinned"
+for name,key in [("orig-head","head"),("head-name","branch"),("onto","base")]:
+    if spec["pin"][key] is not None:
+        assert (todo.parent/name).read_text()==spec["pin"][key]+"\n"
+todo.write_text(spec["todo"])' {spec}"#
+                .into(),
+        ),
+        ..Default::default()
+    };
+    let result = history::fixup_into(
+        &state.executor,
+        Path::new(&plan.root),
+        &plan.range,
+        plan.action == "Squash Into",
+        &opts,
+        &plan.staged,
+    )
+    .await;
+    drop(guard);
+    refresh_repo(state, &plan.root).await;
+    let outcome = result.map_err(|error| invalid(format!("Rewrite did not complete. Inspect HEAD, the index and rebase state before continuing: {error}")))?;
+    Ok(Some(outcome))
+}
+
 struct LogRebasePlan {
     root: String,
     base: Option<String>,
@@ -3411,6 +3548,256 @@ mod tests {
             split_change_key(&format!("/r\u{0}a.rs")),
             Some(("/r".to_string(), "a.rs".to_string()))
         );
+    }
+
+    fn staged_snapshot(repo: &Path) -> (String, String, String, Vec<u8>, Vec<u8>) {
+        (
+            test_support::git(repo, &["show-ref", "--head"]),
+            test_support::git(repo, &["reflog", "--format=%H"]),
+            test_support::git(repo, &["ls-files", "--stage"]),
+            std::fs::read(repo.join("target.txt")).unwrap(),
+            std::fs::read(repo.join("a.txt")).unwrap(),
+        )
+    }
+
+    async fn staged_rewrite_tab(state: &AppState, repo: &Path, mode: &str) -> String {
+        let root = repo.canonicalize().unwrap().to_string_lossy().into_owned();
+        crate::handlers::app::open_repo(state, &root).await.unwrap();
+        let paths = if mode == "history" {
+            vec!["target.txt"]
+        } else {
+            vec![]
+        };
+        let init = open_tab(
+            state,
+            json!({"repoRoots":[root], "mode":mode, "paths":paths}),
+        )
+        .await
+        .unwrap();
+        let id = init["tabId"].as_str().unwrap();
+        let rows = state.log.tab(id).unwrap().rows(0, 50).await;
+        assert!(!rows.rows.is_empty());
+        id.to_string()
+    }
+
+    #[tokio::test]
+    async fn staged_rewrite_confirms_exact_history_row_and_all_index_paths_before_any_write() {
+        use test_support::{commit_all, git, write};
+        for (mode, id, button) in [
+            ("history", "squashInto", "Squash Into"),
+            ("log", "fixup", "Fixup"),
+        ] {
+            let mut cleanup = test_support::Cleanup::new();
+            let repo = cleanup.repo("staged-selected");
+            write(&repo, "target.txt", "before\n");
+            write(&repo, "sibling.txt", "sibling\n");
+            commit_all(&repo, "selected target");
+            let target = git(&repo, &["rev-parse", "HEAD"]);
+            write(&repo, "later.txt", "later\n");
+            commit_all(&repo, "later");
+            let head = git(&repo, &["rev-parse", "HEAD"]);
+            git(&repo, &["branch", "leave-alone", target.trim()]);
+            git(&repo, &["config", "rebase.updateRefs", "true"]);
+            let other = cleanup.dir("staged-active");
+            git(
+                &other,
+                &[
+                    "clone",
+                    "--quiet",
+                    "--template=",
+                    "--no-hardlinks",
+                    repo.to_str().unwrap(),
+                    ".",
+                ],
+            );
+            for dir in [&repo, &other] {
+                git(dir, &["config", "core.hooksPath", "/dev/null"]);
+                write(dir, "target.txt", "approved\n");
+                write(dir, "other staged.txt", "new file\n");
+                git(dir, &["add", "--", "target.txt", "other staged.txt"]);
+                write(dir, "a.txt", "unstaged\n");
+            }
+            let state = test_state();
+            let tab = staged_rewrite_tab(&state, &repo, mode).await;
+            let other_tab = staged_rewrite_tab(&state, &other, mode).await;
+            let root = repo.canonicalize().unwrap().to_string_lossy().into_owned();
+            let active = other.canonicalize().unwrap().to_string_lossy().into_owned();
+            crate::handlers::app::set_active_repo(&state, &active).unwrap();
+            let args = json!({"id":id, "root":root,"expectedHead":head.trim(),"expectedBranch":"main","hashes":[target.trim()]});
+            let before = staged_snapshot(&repo);
+            let untouched = staged_snapshot(&other);
+            assert!(
+                plan_staged_rewrite(&state, &tab, &json!({"id":id,"hashes":[target.trim()]}))
+                    .await
+                    .is_err()
+            );
+            assert!(plan_staged_rewrite(&state, &other_tab, &args)
+                .await
+                .is_err());
+            let index = std::fs::read(repo.join(".git/index")).unwrap();
+            let plan = plan_staged_rewrite(&state, &tab, &args).await.unwrap();
+            let props = staged_rewrite_props(&plan);
+            assert_eq!(
+                props["buttons"][0],
+                json!({"id":"Cancel","label":"Cancel","primary":true})
+            );
+            assert_eq!(props["buttons"][1]["id"], button);
+            let details = props["details"].as_str().unwrap();
+            for text in [
+                &root,
+                head.trim(),
+                target.trim(),
+                "refs/heads/main",
+                "target.txt",
+                "other staged.txt",
+            ] {
+                assert!(details.contains(text), "{details}");
+            }
+            assert!(!details.contains("sibling.txt"));
+            for response in [
+                None,
+                Some(json!({"button":"Cancel"})),
+                Some(json!({"button":"Unknown"})),
+            ] {
+                assert!(
+                    finish_staged_rewrite(&state, &tab, &args, &plan, response.as_ref())
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
+            }
+            assert_eq!(std::fs::read(repo.join(".git/index")).unwrap(), index);
+            assert_eq!(staged_snapshot(&repo), before);
+            let answer = json!({"button":button});
+            let outcome = finish_staged_rewrite(&state, &tab, &args, &plan, Some(&answer))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(outcome.is_success(), "{outcome:?}");
+            assert_eq!(
+                git(&repo, &["log", "--format=%s"]),
+                "later\nselected target\ninitial\n"
+            );
+            assert_eq!(git(&repo, &["show", "HEAD~1:target.txt"]), "approved\n");
+            assert_eq!(
+                git(&repo, &["show", "HEAD~1:other staged.txt"]),
+                "new file\n"
+            );
+            assert_eq!(git(&repo, &["show", "HEAD~1:sibling.txt"]), "sibling\n");
+            assert_eq!(git(&repo, &["show", "HEAD:later.txt"]), "later\n");
+            assert_eq!(git(&repo, &["rev-parse", "leave-alone"]), target);
+            assert_eq!(git(&repo, &["diff", "--cached", "--name-only"]), "");
+            assert_eq!(std::fs::read(repo.join("a.txt")).unwrap(), b"unstaged\n");
+            assert_eq!(staged_snapshot(&other), untouched);
+        }
+    }
+
+    #[tokio::test]
+    async fn staged_rewrite_rejects_stale_branch_tip_same_path_and_existing_directives_before_commit(
+    ) {
+        use test_support::{commit_all, git, write};
+        let mut cleanup = test_support::Cleanup::new();
+        let repo = cleanup.repo("staged-stale");
+        let root = repo.canonicalize().unwrap().to_string_lossy().into_owned();
+        write(&repo, "target.txt", "original\n");
+        commit_all(&repo, "target");
+        let sha = git(&repo, &["rev-parse", "HEAD"]);
+        let state = test_state();
+        let tab = staged_rewrite_tab(&state, &repo, "history").await;
+        let mut args = json!({"id":"fixup","root":root,"expectedHead":sha.trim(),"expectedBranch":"main","hashes":[sha.trim()]});
+        assert!(plan_staged_rewrite(&state, &tab, &args).await.is_err());
+        write(&repo, "target.txt", "first\n");
+        git(&repo, &["add", "target.txt"]);
+        let plan = plan_staged_rewrite(&state, &tab, &args).await.unwrap();
+        git(&repo, &["branch", "other"]);
+        for change in ["branch", "content", "head"] {
+            match change {
+                "branch" => {
+                    git(&repo, &["switch", "-q", "other"]);
+                }
+                "content" => {
+                    git(&repo, &["switch", "-q", "main"]);
+                    write(&repo, "target.txt", "second\n");
+                    git(&repo, &["add", "target.txt"]);
+                }
+                _ => {
+                    write(&repo, "target.txt", "first\n");
+                    git(&repo, &["add", "target.txt"]);
+                    write(&repo, "later.txt", "later\n");
+                    git(&repo, &["add", "later.txt"]);
+                    git(
+                        &repo,
+                        &[
+                            "commit",
+                            "-q",
+                            "--only",
+                            "-m",
+                            "fixup! target",
+                            "--",
+                            "later.txt",
+                        ],
+                    );
+                }
+            }
+            let before = staged_snapshot(&repo);
+            assert!(finish_staged_rewrite(
+                &state,
+                &tab,
+                &args,
+                &plan,
+                Some(&json!({"button":"Fixup"}))
+            )
+            .await
+            .is_err());
+            assert_eq!(staged_snapshot(&repo), before, "{change}");
+        }
+        args["expectedHead"] = json!(git(&repo, &["rev-parse", "HEAD"]).trim());
+        let before = staged_snapshot(&repo);
+        let error = plan_staged_rewrite(&state, &tab, &args)
+            .await
+            .err()
+            .unwrap();
+        assert!(error.message.contains("autosquash"), "{}", error.message);
+        assert_eq!(staged_snapshot(&repo), before);
+    }
+
+    #[tokio::test]
+    async fn staged_rewrite_conflict_stops_after_one_temporary_commit() {
+        use test_support::{commit_all, git, write};
+        let mut cleanup = test_support::Cleanup::new();
+        let repo = cleanup.repo("staged-conflict");
+        git(&repo, &["config", "core.hooksPath", "/dev/null"]);
+        let root = repo.canonicalize().unwrap().to_string_lossy().into_owned();
+        write(&repo, "target.txt", "original\n");
+        commit_all(&repo, "target");
+        let target = git(&repo, &["rev-parse", "HEAD"]);
+        write(&repo, "target.txt", "later\n");
+        commit_all(&repo, "later");
+        let head = git(&repo, &["rev-parse", "HEAD"]);
+        write(&repo, "target.txt", "staged\n");
+        git(&repo, &["add", "target.txt"]);
+        let state = test_state();
+        let tab = staged_rewrite_tab(&state, &repo, "log").await;
+        let args = json!({"id":"fixup","root":root,"expectedHead":head.trim(),"expectedBranch":"main","hashes":[target.trim()]});
+        let plan = plan_staged_rewrite(&state, &tab, &args).await.unwrap();
+        let answer = json!({"button":"Fixup"});
+        let outcome = finish_staged_rewrite(&state, &tab, &args, &plan, Some(&answer))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(outcome, OperationOutcome::Conflicts { .. }),
+            "{outcome:?}"
+        );
+        assert_eq!(git(&repo, &["rev-parse", "main^"]), head);
+        assert_eq!(git(&repo, &["show", "main:target.txt"]), "staged\n");
+        let stopped = staged_snapshot(&repo);
+        assert!(
+            finish_staged_rewrite(&state, &tab, &args, &plan, Some(&answer))
+                .await
+                .is_err()
+        );
+        assert_eq!(staged_snapshot(&repo), stopped);
     }
 
     #[tokio::test]

@@ -383,6 +383,11 @@ impl LogTab {
         self.inner.lock().await.state.mode == LogMode::History
     }
 
+    /// Writes require a loaded row, never the primary-repository fallback of read-only lookups.
+    pub async fn loaded_commit_root(&self, hash: &str) -> Option<String> {
+        self.inner.lock().await.model.root_of(hash)
+    }
+
     /// Exact file bound when opening a single-repository File History tab.
     /// If filters no longer show that single file, do not offer a write target.
     pub async fn history_file(&self) -> Option<(String, String)> {

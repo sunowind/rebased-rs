@@ -470,6 +470,16 @@ pub async fn last_commit_message(
     Ok(out.stdout_utf8().trim_end().to_string())
 }
 
+/// Autosquash would also fold these pre-existing commits, not just our new one.
+pub fn is_autosquash_directive(subject: &str) -> bool {
+    ["fixup!", "squash!", "amend!"].iter().any(|prefix| {
+        subject
+            .trim_start()
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+    })
+}
+
 /// HEAD can be amended directly. Historical autosquash requires a parent
 /// and a linear path back from HEAD, otherwise it fails or flattens merges.
 pub async fn amend_candidates(
@@ -512,12 +522,7 @@ pub async fn amend_candidates(
         // Autosquash scans the entire selected range, not just our newly
         // generated amend! commit. Stop before any existing directive, even
         // one with leading whitespace. HEAD remains directly amendable.
-        let directive = ["fixup!", "squash!", "amend!"].iter().any(|prefix| {
-            subject
-                .trim_start()
-                .strip_prefix(prefix)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
-        });
+        let directive = is_autosquash_directive(subject);
         let can_replay = parents.split_whitespace().count() == 1 && !directive;
         if !can_replay && !out_vec.is_empty() {
             break;
