@@ -738,6 +738,8 @@ async fn change_action(app: &AppHandle, state: &AppState, args: &Value) -> Resul
         windows::open_diff_window(app, &request)?;
         return Ok(Value::Null);
     }
+    // Open Repository Version currently uses the same historical-to-local
+    // diff (editable worktree side), not a standalone revision viewer.
     if matches!(id.as_str(), "compareWithLocal" | "openRepositoryVersion") {
         let request = changed_file_local_request(state, args, &changes).await?;
         windows::open_diff_window(app, &request)?;
@@ -1968,6 +1970,30 @@ async fn log_comparison_request(
         }
         _ => return Err(invalid("Unknown log comparison")),
     };
+    let path = args
+        .get("path")
+        .map(|value| {
+            value
+                .as_str()
+                .ok_or_else(|| invalid("Invalid comparison path"))
+        })
+        .transpose()?;
+    checked_comparison_request(state, &root, left, right, path)
+        .await?
+        .ok_or_else(|| invalid("No changes to compare"))
+}
+
+/// A ref and a Log row both need a content-aware name scan and an exact
+/// single-file range. A rename cannot be rendered using its new name alone.
+async fn checked_comparison_request(
+    state: &AppState,
+    root: &str,
+    left: &str,
+    right: &str,
+    path: Option<&str>,
+) -> Result<Option<DiffWindowRequest>, RpcError> {
+    let repo = Path::new(root);
+    let exec = &state.executor;
     // Even a read-only name scan can refresh index stat data when file bytes haven't changed.
     let mut diff = vec![
         "--no-optional-locks",
@@ -1992,20 +2018,15 @@ async fn log_comparison_request(
     }
     diff.push("--");
     let out = exec.run(Some(repo), &diff).await?;
+    if out.stdout.is_empty() && path.is_none() {
+        return Ok(None);
+    }
     let names = std::str::from_utf8(&out.stdout)
         .map_err(|_| invalid("Unsupported file name in comparison"))?;
-    let path = args
-        .get("path")
-        .map(|value| {
-            value
-                .as_str()
-                .ok_or_else(|| invalid("Invalid comparison path"))
-        })
-        .transpose()?;
     let path = if right == "WORKTREE" {
         local_comparison_path(names, path)?.to_owned()
     } else {
-        let change = rebased_core::log::details::parse_name_status(&root, names)
+        let change = rebased_core::log::details::parse_name_status(root, names)
             .into_iter()
             .find(|c| path.is_none_or(|p| p == c.path))
             .ok_or_else(|| invalid("No changes to compare"))?;
@@ -2020,7 +2041,7 @@ async fn log_comparison_request(
     // A literal Git pathspec also matches descendants. Check only the actual
     // endpoints: a local directory is irrelevant to a purely historical diff.
     let path = path.as_str();
-    let absolute = crate::handlers::validate_repo_content_path(&root, path)?;
+    let absolute = crate::handlers::validate_repo_content_path(root, path)?;
     for revision in [left, right] {
         if revision == "WORKTREE" {
             let index = exec
@@ -2056,7 +2077,7 @@ async fn log_comparison_request(
             }
         }
     }
-    Ok(DiffWindowRequest::diff(&root, path, left, right))
+    Ok(Some(DiffWindowRequest::diff(root, path, left, right)))
 }
 
 /// NUL-delimited numstat: two counters, then a path or an empty field
@@ -2634,7 +2655,8 @@ async fn ref_worktree_request(
     let oid = engine::rev_parse(&state.executor, repo, hash)
         .await
         .ok_or_else(|| invalid("The selected ref does not resolve to a commit"))?;
-    let request = resolve_compare_refs_request(state, &root, path, &oid, "WORKTREE").await?;
+    let root = require_open_repo(state, &root)?;
+    let request = checked_comparison_request(state, &root, &oid, "WORKTREE", path).await?;
     if let Some(request) = &request {
         require_local_diff_leaf(state, &root, &request.path).await?;
     }
@@ -4401,6 +4423,8 @@ mod tests {
             let dir = parent.join(identity).join("project");
             std::fs::create_dir_all(&dir).unwrap();
             test_support::git(&dir, &["init", "--initial-branch=main", "--template="]);
+            test_support::write(&dir, "0/stat.txt", "same bytes\n");
+            test_support::write(&dir, "1/original.txt", &format!("{identity} stable\n"));
             for label in ["PARENT", "BRANCH", "TAG", "HEAD"] {
                 test_support::write(&dir, path, &format!("{identity}-{label}\n"));
                 test_support::write(&dir, neighbor, &format!("{identity}-NEIGHBOR-{label}\n"));
@@ -4420,6 +4444,14 @@ mod tests {
             crate::handlers::app::open_repo(&state, &root)
                 .await
                 .unwrap();
+            let stat = std::fs::OpenOptions::new()
+                .write(true)
+                .open(dir.join("0/stat.txt"))
+                .unwrap();
+            stat.set_modified(
+                std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000),
+            )
+            .unwrap();
             repos.push((root, dir, index));
         }
         let (root_a, a, _) = &repos[0];
@@ -4451,6 +4483,15 @@ mod tests {
                 path,
                 branch.as_str(),
                 "B-BRANCH",
+            ),
+            (
+                ref_worktree_request(&state, root_b, "shared", BranchRefKind::Local, None)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                neighbor,
+                branch.as_str(),
+                "B-NEIGHBOR-BRANCH",
             ),
             (
                 ref_worktree_request(&state, root_b, "shared", BranchRefKind::Tag, None)
@@ -4506,8 +4547,35 @@ mod tests {
                 .await
                 .is_err()
         );
+        // A standalone diff reads one path on both sides. A pure rename must
+        // not be shown as a full addition under the new name.
+        assert_eq!(std::fs::read(b.join(".git/index")).unwrap(), repos[1].2);
+        let refs = test_support::git(b, &["show-ref", "--head"]);
+        let moved = "1/new name.txt";
+        test_support::git(b, &["mv", "--", "1/original.txt", moved]);
+        let renamed_index = std::fs::read(b.join(".git/index")).unwrap();
+        for kind in [BranchRefKind::Local, BranchRefKind::Tag] {
+            for requested in [None, Some(moved)] {
+                let err = ref_worktree_request(&state, root_b, "shared", kind, requested)
+                    .await
+                    .unwrap_err();
+                assert!(err.message.contains("renamed"), "{err:?}");
+            }
+        }
+        assert_eq!(test_support::git(b, &["show-ref", "--head"]), refs);
+        assert_eq!(std::fs::read(b.join(moved)).unwrap(), b"B stable\n");
+        assert!(!b.join("1/original.txt").exists());
+        assert_eq!(
+            std::fs::read(a.join("1/original.txt")).unwrap(),
+            b"A stable\n"
+        );
+        assert!(!a.join(moved).exists());
         for (i, (_, dir, index)) in repos.into_iter().enumerate() {
-            assert_eq!(std::fs::read(dir.join(".git/index")).unwrap(), index);
+            let expected_index = if i == 0 { &index } else { &renamed_index };
+            assert_eq!(
+                &std::fs::read(dir.join(".git/index")).unwrap(),
+                expected_index
+            );
             let identity = if i == 0 { "A" } else { "B" };
             assert_eq!(
                 std::fs::read_to_string(dir.join(path)).unwrap(),
