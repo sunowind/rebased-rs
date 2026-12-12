@@ -239,6 +239,22 @@ describe('commit.unstash', () => {
     expect(rpcTransport.paramsOf('dialogStashDrop')).toEqual({ root: '/repo', ref: stash.hash });
   });
 
+  it('preselects the requested hash under its new ordinal without falling back when unavailable', async () => {
+    const moved = { ...alpha, ref: 'stash@{1}', index: 1 };
+    for (const [stashes, available] of [[[beta, moved], true], [[beta], false], [[beta, moved, { ...moved, ref: 'stash@{2}' }], false]] as const) {
+      open('commit.unstash', { ...props, hash: alpha.hash, stashes });
+      expect(screen.getByText(beta.message).closest('tr')?.classList.contains('selected')).toBe(false);
+      expect(button('View').disabled).toBe(!available);
+      if (available) {
+        expect(screen.getByText(alpha.message).closest('tr')?.classList.contains('selected')).toBe(true);
+        rpcTransport.reply('dialogStashView', []);
+        fireEvent.click(button('View'));
+        expect(rpcTransport.paramsOf('dialogStashView')).toEqual({ root: '/a', hash: alpha.hash });
+      }
+      cleanup();
+    }
+  });
+
   it('blocks actions on the previous repository until the selected stash list arrives', async () => {
     const pending = deferred<typeof beta[]>();
     rpcTransport.reply('dialogStashList', pending.promise);

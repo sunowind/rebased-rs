@@ -243,7 +243,10 @@ pub async fn dispatch(
             }
             to_json(&outcome)?
         }
-        "unstashAs" => unstash_as(app, state, &params).await?,
+        "unstashAs" => unstash_as(app, state, &params).await.map_err(|error| {
+            crate::events::emit_error_toast(app, "Unstash Changes", error.message.clone());
+            error
+        })?,
         "stashDrop" => {
             let root = str_field(&params, "root")
                 .ok_or_else(|| invalid("commit.stashDrop requires a root"))?;
@@ -1515,23 +1518,45 @@ fn require_stash_applied(outcome: &StashApplyOutcome) -> Result<(), RpcError> {
     Err(invalid(message))
 }
 
-async fn unstash_as(app: &AppHandle, state: &AppState, params: &Value) -> Result<Value, RpcError> {
-    let root =
-        str_field(params, "root").ok_or_else(|| invalid("commit.unstashAs requires a root"))?;
-    let ref_name =
-        str_field(params, "ref").ok_or_else(|| invalid("commit.unstashAs requires a ref"))?;
-    let view = state.commit.lock().await.build_state().await?;
+async fn unstash_open_props(state: &AppState, root: &str, hash: &str) -> Result<Value, RpcError> {
+    if !matches!(hash.len(), 40 | 64) || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(invalid("Select a stash by its full commit hash"));
+    }
+    let root = require_open_repo(state, root)?;
+    let mut commit = state.commit.lock().await;
+    let view = commit.build_state().await?;
     let repos: Vec<Value> = view
         .repos
         .iter()
         .map(|r| json!({ "root": r.root, "name": r.name, "branch": r.branch }))
         .collect();
-    let props = json!({
-        "repos": repos,
-        "root": root,
-        "ref": ref_name,
-        "stashes": stash_list(state, &root).await?,
-    });
+    let repo = state
+        .repos
+        .get(&root)
+        .ok_or_else(|| not_found("repository is not open"))?;
+    repo.refresh_checked().await?;
+    let stashes = repo.stashes();
+    let mut matches = stashes.iter().filter(|stash| stash.hash == hash);
+    if matches.next().is_none() {
+        return Err(not_found(
+            "The selected stash is no longer available in this repository",
+        ));
+    }
+    if matches.next().is_some() {
+        return Err(invalid(
+            "The same stash commit appears more than once; the selection is ambiguous",
+        ));
+    }
+    Ok(json!({ "repos": repos, "root": root, "hash": hash, "stashes": stashes }))
+}
+
+async fn unstash_as(app: &AppHandle, state: &AppState, params: &Value) -> Result<Value, RpcError> {
+    let root =
+        str_field(params, "root").ok_or_else(|| invalid("commit.unstashAs requires a root"))?;
+    // The shared command DTO calls this field ref; this entry accepts only a full OID.
+    let hash = str_field(params, "ref")
+        .ok_or_else(|| invalid("commit.unstashAs requires a stash hash"))?;
+    let props = unstash_open_props(state, &root, &hash).await?;
     let app_handle = app.clone();
     let methods: DialogMethods = Arc::new(move |_dialog_id, method, payload| {
         let app = app_handle.clone();
@@ -5042,6 +5067,17 @@ mod tests {
         let bytes_a = std::fs::read(a.join("a.txt")).unwrap();
         let bytes_b = std::fs::read(b.join("a.txt")).unwrap();
 
+        let props = unstash_open_props(&state, &root_a, &target).await.unwrap();
+        assert_eq!(props["root"], root_a);
+        assert_eq!(props["hash"], target);
+        assert_eq!(props["stashes"][0]["hash"], newest);
+        assert_eq!(props["stashes"][1]["hash"], target);
+        assert_eq!(props["stashes"][1]["ref"], "stash@{1}");
+        assert!(unstash_open_props(&state, &root_b, &target).await.is_err());
+        assert!(unstash_open_props(&state, &root_a, "stash@{0}")
+            .await
+            .is_err());
+
         let files = unstash_view_files(&state, &root_a, &target).await.unwrap();
         let request = stash_view_request(&root_a, &files).unwrap().unwrap();
         assert_eq!(request.repo_root, root_a);
@@ -5073,6 +5109,19 @@ mod tests {
         assert_eq!(fixture::git(&b, &["ls-files", "-s"]), index_b);
         assert_eq!(std::fs::read(a.join("a.txt")).unwrap(), bytes_a);
         assert_eq!(std::fs::read(b.join("a.txt")).unwrap(), bytes_b);
+
+        fixture::git(&a, &["stash", "store", "-m", "identical title", &target]);
+        let duplicate = unstash_open_props(&state, &root_a, &target)
+            .await
+            .unwrap_err();
+        assert!(duplicate.message.contains("more than once"));
+        fixture::git(&a, &["stash", "drop", "-q", "stash@{0}"]);
+        fixture::git(&a, &["stash", "drop", "-q", "stash@{1}"]);
+        let gone = unstash_open_props(&state, &root_a, &target)
+            .await
+            .unwrap_err();
+        assert!(gone.message.contains("no longer available"));
+        assert_eq!(fixture::git(&a, &["rev-parse", "stash@{0}"]).trim(), newest);
     }
 
     /// The Unstash dialog's `list` / `drop` / `clear` / `view` methods run

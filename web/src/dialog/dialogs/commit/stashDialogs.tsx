@@ -71,12 +71,14 @@ registerDialog<{ repos: RepoChoice[]; root: string }>('commit.stash', ({ props, 
  * The OK button text is Apply Stash / Pop Stash / Branch. Reloads the stash list through the dialog's
  * typed `dialogStash*` commands and the `appDialogOpenEvent` refresh channel.
  */
-registerDialog<{ repos: RepoChoice[]; root: string; ref?: string; stashes: Stash[] }>('commit.unstash', ({ props, submit, cancel, dialogId }) => {
+registerDialog<{ repos: RepoChoice[]; root: string; hash?: string; stashes: Stash[] }>('commit.unstash', ({ props, submit, cancel, dialogId }) => {
   const [root, setRoot] = useState(props.root);
   const [stashes, setStashes] = useState<Stash[]>(props.stashes);
-  const [selected, setSelected] = useState<Stash | null | undefined>(() =>
-    props.ref ? props.stashes.find(s => s.ref === props.ref) ?? null : props.stashes[0],
-  );
+  const [selected, setSelected] = useState<Stash | null | undefined>(() => {
+    if (props.hash === undefined) return props.stashes[0];
+    const matches = props.stashes.filter(s => s.hash === props.hash);
+    return matches.length === 1 ? matches[0] : null;
+  });
   const [branch, setBranch] = useState('');
   const [pop, setPop] = useState(false);
   const [reinstate, setReinstate] = useState(false);

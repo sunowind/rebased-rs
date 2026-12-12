@@ -134,7 +134,7 @@ export function StashTab({ state, activeRoot, onOpenFile }: StashTabProps) {
   const stashMenu = (s: StashInfo | undefined): MenuEntry[] => [
     { label: t('Pop'), disabled: !s, action: () => s && fire(commands.commitStashApply({ root: s.root, ref: s.hash, pop: true })) },
     { label: t('Apply'), disabled: !s, action: () => s && fire(commands.commitStashApply({ root: s.root, ref: s.hash, pop: false })) },
-    { label: t('Unstash…'), disabled: !s, action: () => s && fire(commands.commitUnstashAs({ root: s.root, ref: s.ref })) },
+    { label: t('Unstash…'), disabled: !s, action: () => s && fire(commands.commitUnstashAs({ root: s.root, ref: s.hash })) },
     { label: t('Drop'), disabled: !s, action: () => s && fire(commands.commitStashDrop({ root: s.root, ref: s.hash })) },
     { label: multi && s ? t('Clear Stashes in {0}', String(state.repos.find(r => r.root === s.root)?.name)) : t('Clear'), disabled: !s, action: () => s && fire(commands.commitStashClear({ root: s.root })) },
     { separator: true },

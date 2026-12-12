@@ -390,6 +390,20 @@ describe('StashTab', () => {
     },
   );
 
+  it('opens Unstash for the captured stash hash after an ordinal reshuffle', async () => {
+    const selected = stash({ root: '/a/project', message: 'original target' });
+    const other = stash({ root: '/b/project', message: 'other root', hash: hash(8) });
+    const newer = { ...selected, hash: hash(7), message: 'new occupant' };
+    const state = commitState({ repos: [repoInfo('/a/project', 'project'), repoInfo('/b/project', 'project')], stashes: [selected, other] });
+    rpcTransport.reply('commitUnstashAs', undefined);
+    const { rerender } = render(<StashTab state={state} activeRoot="/b/project" />);
+    fireEvent.contextMenu(treeItem(selected.message));
+    rerender(<StashTab state={{ ...state, stashes: [newer, { ...selected, ref: 'stash@{1}', index: 1 }, other] }} activeRoot="/b/project" />);
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'Unstash…' })); });
+    expect(rpcTransport.paramsOf('commitUnstashAs')).toEqual({ root: '/a/project', ref: selected.hash });
+    expect(rpcTransport.callsOf('commitStashApply')).toHaveLength(0);
+  });
+
   it('shows the diff of a stash file and edits it in the built-in viewer on F4', async () => {
     const onOpenFile = vi.fn();
     renderStash(commitState({ stashes: [stash()] }), { onOpenFile });
