@@ -83,6 +83,8 @@ export function CommitPanel({ state, activeRoot, included, commitTrigger, focusT
   const [loadingAmend, setLoadingAmend] = useState(false);
   const [error, setError] = useState<string | undefined>();
   const [busy, setBusy] = useState(false);
+  const [savingOptions, setSavingOptions] = useState(false);
+  const optionWrite = useRef<Promise<void>>();
   const [retry, setRetry] = useState<{ snapshot: string; push: boolean; token: string }>();
   // Identity / signing configuration of the open repositories (shown above the editor).
   const [identity, setIdentity] = useState<CommitIdentity>();
@@ -120,14 +122,11 @@ export function CommitPanel({ state, activeRoot, included, commitTrigger, focusT
     saveTimer.current = window.setTimeout(() => fire(commands.commitSaveDraft({ message: m })), 500);
   };
 
-  // The effective `user.name <email>` / signing configuration comes from the backend (first repository) and is
-  // refreshed whenever the set of open repositories changes.
+  // A previous repository’s identity must not survive a failed lookup.
   useEffect(() => {
     let cancelled = false;
-    if (!identityRoot) {
-      setIdentity(undefined);
-      return;
-    }
+    setIdentity(undefined);
+    if (!identityRoot) return;
     commands.commitIdentity({ root: identityRoot })
       .then(i => { if (!cancelled) setIdentity(i); })
       .catch(() => undefined);
@@ -214,7 +213,7 @@ export function CommitPanel({ state, activeRoot, included, commitTrigger, focusT
   }, [retry, canRetry]);
 
   const doCommit = async (push: boolean, noVerify = false) => {
-    if (committing.current || loadingAmend || (noVerify && (!canRetry || retry?.push !== push))) return;
+    if (committing.current || optionWrite.current || loadingAmend || (noVerify && (!canRetry || retry?.push !== push))) return;
     if (amend && (!amendTarget || amendDisabled || amendTarget.root !== amendRoot ||
         amendTarget.expectedHead !== amendRepo?.headHash || amendTarget.expectedBranch !== (amendRepo?.branch ?? undefined))) {
       setError(t('Repository changed. Choose the commit to amend again.'));
@@ -288,11 +287,33 @@ export function CommitPanel({ state, activeRoot, included, commitTrigger, focusT
     closeMenu.current = showMenu(entries.length ? entries : [{ label: t('No commits'), disabled: true }], anchorBelow(anchor), { title: t('Commit to Amend') });
   };
 
-  const showOptions = (anchor: Element) => {
+  // Each input event sends a patch. Keep writes ordered and prevent a commit racing the final edit.
+  const saveOptions = (patch: Partial<CommitOptionsState>) => {
+    setSavingOptions(true);
+    setRetry(undefined);
+    const pending = (optionWrite.current ?? Promise.resolve())
+      .then(() => commands.commitSetOptions(patch))
+      .then(() => undefined, () => { setError(t('Could not save commit options. Reopen them to review.')); });
+    optionWrite.current = pending;
+    void pending.then(() => {
+      if (optionWrite.current !== pending) return;
+      optionWrite.current = undefined;
+      setSavingOptions(false);
+    });
+  };
+
+  const showOptions = (anchor: Element, opener = anchor as HTMLElement) => {
+    const request = ++menuRequest.current;
     // IntelliJ opens the options above the gear. The gear sits in the last row of the panel and, with the Git
     // Console open, a popup hanging below would cover the button bar and the message editor.
     const r = anchor.getBoundingClientRect();
-    showPopup(close => <OptionsPopup options={state.options} close={close} />, { x: r.right, y: r.bottom, alignRight: true, flipHeight: r.height }, { class: 'options-container' });
+    closeMenu.current = showPopup(
+      close => <OptionsPopup options={state.options} root={identityRoot} save={saveOptions} close={close} />,
+      { x: r.right, y: r.bottom, alignRight: true, flipHeight: r.height },
+      { class: 'options-container', onClose: () => {
+        if (request === menuRequest.current && opener.isConnected && document.activeElement === document.body) opener.focus();
+      } },
+    );
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
@@ -306,10 +327,13 @@ export function CommitPanel({ state, activeRoot, included, commitTrigger, focusT
       if (action === 'commit' || action === 'push') void doCommit(action === 'push');
     } else if (ctrl && key === 'o') {
       // ⌘O would otherwise reach the shell and open a repository.
-      e.preventDefault();
       e.stopPropagation();
-      const gear = document.querySelector('.commit-buttons .action-button');
-      if (gear) showOptions(gear);
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
+      if (busy || e.altKey || e.shiftKey || (e.ctrlKey && e.metaKey) || e.repeat ||
+          document.querySelector('.modal-backdrop, .palette-backdrop, .popup')) return;
+      const gear = (e.currentTarget as HTMLElement).querySelector<HTMLButtonElement>('.commit-buttons .action-button');
+      if (gear && !gear.disabled) showOptions(gear, e.target as HTMLElement);
     } else if (e.altKey && (key === 'm' || key === 'h')) {
       if (ctrl || e.shiftKey || e.repeat || e.isComposing || e.keyCode === 229 || e.defaultPrevented ||
           document.querySelector('.modal-backdrop, .palette-backdrop, .popup')) return;
@@ -388,7 +412,7 @@ export function CommitPanel({ state, activeRoot, included, commitTrigger, focusT
           {retry && canRetry && (
             <Button
               onClick={() => void doCommit(retry.push, true)}
-              disabled={busy}
+              disabled={busy || savingOptions}
               tip={t('Retry the commit without running Git hooks (--no-verify)')}
             >
               <span class="btn-label">{t('Skip Hooks & Retry (--no-verify)')}</span>
@@ -397,10 +421,10 @@ export function CommitPanel({ state, activeRoot, included, commitTrigger, focusT
         </div>
       )}
       <div class="commit-buttons">
-        <Button primary onClick={() => doCommit(false)} disabled={busy || loadingAmend} tip={commitLabel} shortcut="Ctrl+Enter">
+        <Button primary onClick={() => doCommit(false)} disabled={busy || loadingAmend || savingOptions} tip={commitLabel} shortcut="Ctrl+Enter">
           <span class="btn-label">{commitLabel}</span>
         </Button>
-        <Button onClick={() => doCommit(true)} disabled={busy || loadingAmend} tip={commitAndPushLabel} shortcut="Ctrl+Shift+K">
+        <Button onClick={() => doCommit(true)} disabled={busy || loadingAmend || savingOptions} tip={commitAndPushLabel} shortcut="Ctrl+Shift+K">
           <span class="btn-label">{commitAndPushLabel}</span>
         </Button>
         {/* The gear doubles as the busy indicator: a separate spinner slot would squeeze the labels of a 260px panel. */}
@@ -410,25 +434,41 @@ export function CommitPanel({ state, activeRoot, included, commitTrigger, focusT
   );
 }
 
-function OptionsPopup({ options, close }: { options: CommitOptionsState; close: () => void }) {
+function OptionsPopup({ options, root, save, close }: {
+  options: CommitOptionsState; root?: string; save: (patch: Partial<CommitOptionsState>) => void; close: () => void;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => { input.current?.focus(); }, []);
   const [o, setO] = useState(options);
   const [defaultAuthor, setDefaultAuthor] = useState('');
   useEffect(() => {
-    commands.commitDefaultAuthor()
-      .then(setDefaultAuthor)
+    if (!root) return;
+    let cancelled = false;
+    commands.commitIdentity({ root })
+      .then(({ name, email }) => {
+        if (!cancelled) setDefaultAuthor([name, email ? `<${email}>` : ''].filter(Boolean).join(' '));
+      })
       .catch(() => undefined);
-  }, []);
+    return () => { cancelled = true; };
+  }, [root]);
   const update = (p: Partial<CommitOptionsState>) => {
     const next = { ...o, ...p };
     setO(next);
-    fire(commands.commitSetOptions(p));
+    save(p);
   };
   return (
-    <div class="options-popup" onKeyDown={e => e.key === 'Enter' && close()}>
-      <div class="section">Git</div>
+    <div class="options-popup" onKeyDown={e => {
+      if (e.key !== 'Enter') return;
+      e.stopPropagation();
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !e.repeat) close();
+    }}>
+      <div class="section">{t('Git options shared across repositories')}</div>
       <div class="row">
         <label for="commit-author">{t('Author:')}</label>
         <input
+          ref={input}
           id="commit-author"
           name="commit-author"
           class="text-field"
@@ -439,7 +479,7 @@ function OptionsPopup({ options, close }: { options: CommitOptionsState; close: 
           onInput={e => update({ author: (e.currentTarget as HTMLInputElement).value })}
         />
       </div>
-      <Checkbox checked={o.signOff} onChange={v => update({ signOff: v })} label={t('Sign-off commit')} tip={t('Adds the following line at the end of the commit message:\nSigned-off by: {0}', defaultAuthor)} />
+      <Checkbox checked={o.signOff} onChange={v => update({ signOff: v })} label={t('Sign-off commit')} tip={t('Adds the following line at the end of the commit message:\nSigned-off-by: {0}', defaultAuthor)} />
       <Checkbox checked={o.extraMoveCommit} onChange={v => update({ extraMoveCommit: v })} label={t('Create extra commit with file movements')} />
     </div>
   );

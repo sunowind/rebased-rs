@@ -4203,6 +4203,95 @@ mod tests {
         assert!(!is_mutating("identity"));
     }
 
+    #[tokio::test]
+    async fn commit_option_patches_override_author_and_sign_off_only_the_requested_commit() {
+        use crate::handlers::test_support::{git, write, Cleanup};
+        use rebased_core::commit::change_key;
+        let mut cleanup = Cleanup::new();
+        let a = cleanup.repo("options-a").canonicalize().unwrap();
+        let b = cleanup.repo("options-b").canonicalize().unwrap();
+        let state = test_state();
+        for (dir, name, email) in [
+            (&a, "Alice", "alice@example.com"),
+            (&b, "Bob", "bob@example.com"),
+        ] {
+            git(dir, &["config", "user.name", name]);
+            git(dir, &["config", "user.email", email]);
+            write(dir, "a.txt", "local\n");
+            crate::handlers::app::open_repo(&state, dir.to_str().unwrap())
+                .await
+                .unwrap();
+        }
+        let root = b.to_str().unwrap();
+        let snapshot = |dir: &Path| {
+            (
+                git(dir, &["rev-parse", "HEAD"]),
+                git(dir, &["ls-files", "--stage"]),
+                std::fs::read(dir.join("a.txt")).unwrap(),
+            )
+        };
+        let before = (snapshot(&a), snapshot(&b));
+        let key = change_key(root, "a.txt");
+        let identity = state
+            .commit
+            .lock()
+            .await
+            .identity_for_root(Some(root))
+            .await
+            .unwrap();
+        assert_eq!(identity.name, "Bob");
+        assert_eq!(identity.email, "bob@example.com");
+        // Options persist as one shared preference. Setting them does not edit either repo.
+        set_options(&state, &json!({"author": "Reviewer <review@example.com>"}))
+            .await
+            .unwrap();
+        set_options(&state, &json!({"signOff": true}))
+            .await
+            .unwrap();
+        let options = state
+            .commit
+            .lock()
+            .await
+            .build_state()
+            .await
+            .unwrap()
+            .options;
+        assert_eq!(options.author, "Reviewer <review@example.com>");
+        assert!(options.sign_off);
+        assert_eq!((snapshot(&a), snapshot(&b)), before);
+        let result = state
+            .commit
+            .lock()
+            .await
+            .commit("override", false, None, std::slice::from_ref(&key))
+            .await
+            .unwrap();
+        assert!(result.ok, "{result:?}");
+        assert_eq!(result.committed_roots, [root]);
+        assert_eq!(git(&b, &["log", "-1", "--format=%an <%ae>|%cn <%ce>|%B"]).trim_end(),
+            "Reviewer <review@example.com>|Bob <bob@example.com>|override\n\nSigned-off-by: Bob <bob@example.com>");
+        assert_eq!(git(&b, &["rev-parse", "HEAD^"]), before.1 .0);
+        write(&b, "a.txt", "next\n");
+        set_options(&state, &json!({"author": "", "signOff": false}))
+            .await
+            .unwrap();
+        let result = state
+            .commit
+            .lock()
+            .await
+            .commit("default", false, None, &[key])
+            .await
+            .unwrap();
+        assert!(result.ok, "{result:?}");
+        assert_eq!(
+            git(&b, &["log", "-1", "--format=%an <%ae>|%B"]).trim_end(),
+            "Bob <bob@example.com>|default"
+        );
+        assert_eq!(git(&b, &["show", ":a.txt"]), "next\n");
+        assert_eq!(std::fs::read(b.join("a.txt")).unwrap(), b"next\n");
+        assert_eq!(snapshot(&a), before.0);
+    }
+
     /// `commit.identity` answers the camelCase wire shape used by the web view.
     #[tokio::test]
     async fn identity_method_returns_the_camel_case_payload() {

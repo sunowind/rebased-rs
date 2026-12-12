@@ -853,6 +853,127 @@ describe('CommitPanel', () => {
     });
   });
 
+  describe('Commit options', () => {
+    const peer = { ...repoInfo, root: '/peer', branch: 'feature' };
+    const gear = () => screen.getByRole('button', { name: 'Show Commit Options' });
+    const author = () => screen.getByLabelText('Author:') as HTMLInputElement;
+    const signOff = () => screen.getByRole('checkbox', { name: 'Sign-off commit' }) as HTMLInputElement;
+    const moves = () => screen.getByRole('checkbox', { name: 'Create extra commit with file movements' }) as HTMLInputElement;
+    const press = (key: string, extra: KeyboardEventInit = {}) => fireEvent.keyDown(document.activeElement!, { key, ...extra });
+    const setup = async () => {
+      rpcTransport.reply('commitReady', { state: commitState({ repos: [repoInfo, peer] }), draft: 'keep me' })
+        .reply('commitIdentity', ({ root }: Record<string, unknown>) => root === peer.root
+          ? { name: 'Bob', email: 'bob@example.com', signingEnabled: false }
+          : { name: 'Alice', email: 'alice@example.com', signingEnabled: false })
+        .reply('commitDefaultAuthor', 'Alice <alice@example.com>')
+        .reply('commitSetOptions', null);
+      const view = render(<CommitSidebar activeRoot={peer.root} />);
+      await screen.findByLabelText('Commit Message');
+      messageBox().focus();
+      return view;
+    };
+
+    it.each(['gear', 'ctrlKey', 'metaKey'])('B111/B112/B116: %s opens the active identity, plain Enter only closes options', async entry => {
+      await setup();
+      const shell = vi.fn();
+      window.addEventListener('keydown', shell);
+      try {
+        if (entry === 'gear') fireEvent.click(gear());
+        else expect(press('o', { [entry]: true })).toBe(false);
+        expect(shell).not.toHaveBeenCalled();
+        expect(document.activeElement).toBe(author());
+        expect(signOff().checked).toBe(false);
+        expect(moves().checked).toBe(false);
+        await waitFor(() => expect(author().placeholder).toBe('Bob <bob@example.com>'));
+        expect(signOff().closest('label')?.getAttribute('data-tip')).toContain('Signed-off-by: Bob <bob@example.com>');
+        expect(screen.getByText(/shared across repositories/i)).toBeTruthy();
+        expect(press('Enter', { isComposing: true })).toBe(true);
+        expect(press('Enter', { keyCode: 229 })).toBe(true);
+        expect(document.activeElement).toBe(author());
+        press('Enter');
+        expect(screen.queryByLabelText('Author:')).toBeNull();
+        expect(document.activeElement).toBe(entry === 'gear' ? gear() : messageBox());
+        expect(messageBox().value).toBe('keep me');
+        expect(rpcTransport.callsOf('commitCommit')).toHaveLength(0);
+        expect(rpcTransport.callsOf('commitSetOptions')).toHaveLength(0);
+      } finally {
+        window.removeEventListener('keydown', shell);
+      }
+    });
+
+    it('B112: ignores composition, extra modifiers, repeats and modal backdrops', async () => {
+      await setup();
+      for (const extra of [{ repeat: true }, { ctrlKey: true }, { shiftKey: true }, { altKey: true }, { isComposing: true }, { keyCode: 229 }]) {
+        press('o', { code: 'KeyO', metaKey: true, ...extra });
+        expect(screen.queryByLabelText('Author:')).toBeNull();
+      }
+      const backdrop = document.createElement('div');
+      backdrop.className = 'modal-backdrop';
+      document.body.append(backdrop);
+      try {
+        press('o', { ctrlKey: true });
+        expect(screen.queryByLabelText('Author:')).toBeNull();
+      } finally {
+        backdrop.remove();
+      }
+    });
+
+    it('B113: serializes author edits, blocks early commits and reports a failed write without erasing the draft', async () => {
+      await setup();
+      const first = deferred<null>();
+      const second = deferred<null>();
+      let writes = 0;
+      rpcTransport.reply('commitSetOptions', () => ++writes === 1 ? first.promise : second.promise);
+      press('o', { metaKey: true });
+      fireEvent.input(author(), { target: { value: 'R' } });
+      fireEvent.input(author(), { target: { value: 'Re' } });
+      press('Enter', { metaKey: true });
+      expect(document.activeElement).toBe(author());
+      press('Enter');
+      await waitFor(() => expect(writes).toBe(1));
+      expect(document.activeElement).toBe(messageBox());
+      press('Enter', { metaKey: true });
+      expect(rpcTransport.callsOf('commitCommit')).toHaveLength(0);
+      await act(async () => first.resolve(null));
+      await waitFor(() => expect(writes).toBe(2));
+      expect(rpcTransport.callsOf('commitSetOptions').map(call => call.params)).toEqual([{ author: 'R' }, { author: 'Re' }]);
+      await act(async () => second.reject(new Error('storage unavailable')));
+      expect((await screen.findByRole('alert')).textContent).toContain('Could not save commit options');
+      expect(messageBox().value).toBe('keep me');
+      expect(rpcTransport.callsOf('commitCommit')).toHaveLength(0);
+    });
+
+    it('B113–115: sends only edited fields, reflects shared persistence, and retires the old popup on a root switch', async () => {
+      const { rerender } = await setup();
+      fireEvent.click(gear());
+      const override = 'Reviewer <review@example.com>';
+      fireEvent.input(author(), { target: { value: override } });
+      fireEvent.click(signOff());
+      fireEvent.click(moves());
+      expect(author().value).toBe(override);
+      expect(signOff().checked && moves().checked).toBe(true);
+      await waitFor(() => expect(rpcTransport.callsOf('commitSetOptions').map(call => call.params))
+        .toEqual([{ author: override }, { signOff: true }, { extraMoveCommit: true }]));
+      const options = { author: override, signOff: true, extraMoveCommit: true };
+      act(() => rpcTransport.emitEvent('commitStateEvent', { state: commitState({ repos: [repoInfo, peer], options }) }));
+      rerender(<CommitSidebar activeRoot="/repo" />);
+      expect(screen.queryByLabelText('Author:')).toBeNull();
+      fireEvent.click(gear());
+      await waitFor(() => expect(author().placeholder).toBe('Alice <alice@example.com>'));
+      expect(author().value).toBe(override);
+      expect(signOff().checked && moves().checked).toBe(true);
+      fireEvent.input(author(), { target: { value: '' } });
+      fireEvent.click(signOff());
+      fireEvent.click(moves());
+      await waitFor(() => expect(rpcTransport.callsOf('commitSetOptions').slice(3).map(call => call.params))
+        .toEqual([{ author: '' }, { signOff: false }, { extraMoveCommit: false }]));
+      press('Escape');
+      expect(screen.queryByLabelText('Author:')).toBeNull();
+      expect(rpcTransport.callsOf('commitSetOptions')).toHaveLength(6);
+      expect(rpcTransport.callsOf('commitCommit')).toHaveLength(0);
+    });
+  });
+
   describe('Amend and draft menus', () => {
     const peer = { ...repoInfo, root: '/peer', branch: 'feature', headHash: hash(2) };
     const choices = [
