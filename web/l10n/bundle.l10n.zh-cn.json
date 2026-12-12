@@ -573,6 +573,7 @@
   "Match Case": "区分大小写",
   "Select…": "选择…",
   "Favorites": "收藏夹",
+  "Favorites in all matching repositories": "在所有匹配仓库中均已收藏",
   "Filter by User": "按用户筛选",
   "Select one or more values separated with commas": "选择一个或多个值，以逗号分隔",
   "Last 24 hours": "过去 24 小时",

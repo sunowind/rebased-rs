@@ -51,7 +51,7 @@ function branchSort(a: Ref, b: Ref) {
  * Without Group by Repository, refs with the same name in several repositories become one row whose actions run in
  * all of them (IntelliJ's multi-root branches tree). It is current / a favorite only when it is so everywhere.
  */
-function mergeByName(refs: Ref[]): MergedRef[] {
+export function mergeByName(refs: Ref[]): MergedRef[] {
   const byName = new Map<string, Ref[]>();
   for (const r of refs) byName.set(r.fullName, [...(byName.get(r.fullName) ?? []), r]);
   return [...byName.values()].map(all => {

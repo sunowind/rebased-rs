@@ -8,6 +8,7 @@ import { ActionButton } from '../lib/components';
 import { Icon } from '../lib/icons';
 import { t } from '../lib/l10n';
 import { Anchor, anchorBelow, MenuEntry, showMenu, showPopup } from '../lib/menu';
+import { mergeByName } from './branches';
 import { graphOptionsMenu, runCommitAction, viewOptionsMenu } from './menus';
 import { focusLogTable } from './table';
 import { useLogStoreSlice, type LogStore } from './store';
@@ -60,12 +61,18 @@ function PopupActions({ onCancel, onOk }: { onCancel: () => void; onOk: () => vo
   );
 }
 
+/** Match the ungrouped Branches pane, but only among roots in the current filter. */
+function branchChoices(store: LogStore) {
+  const roots = store.filters.roots;
+  return mergeByName(roots?.length ? store.refs.filter(r => roots.includes(r.root ?? store.root)) : store.refs);
+}
+
 /** Multi-select of the loaded refs, replacing the host `pickBranches` prompt. */
 function BranchPicker({ store, close }: { store: LogStore; close: () => void }) {
   const [sel, setSel] = useState<string[]>(store.filters.branches);
   const [query, setQuery] = useState('');
   const q = query.trim().toLowerCase();
-  const refs = [...new Map(store.refs.map(r => [r.fullName, r])).values()];
+  const [refs] = useState(() => branchChoices(store));
   const matches = q ? refs.filter(r => r.name.toLowerCase().includes(q)) : refs;
   const shown = matches.slice(0, MENU_LIMIT);
   const apply = () => {
@@ -84,7 +91,7 @@ function BranchPicker({ store, close }: { store: LogStore; close: () => void }) 
         spellcheck={false}
         onInput={e => setQuery((e.currentTarget as HTMLInputElement).value)}
         onKeyDown={e => {
-          if (e.key !== 'Enter') return;
+          if (e.isComposing || e.keyCode === 229 || e.key !== 'Enter') return;
           e.preventDefault();
           apply();
         }}
@@ -308,7 +315,7 @@ function SearchField() {
 }
 
 function branchMenu(store: LogStore, anchor: Anchor): MenuEntry[] {
-  const refs = store.refs;
+  const refs = branchChoices(store);
   const pick = (v: string[]) => () => {
     remember(store, 'branch', v);
     setFilter(store, { branches: v });
@@ -316,7 +323,7 @@ function branchMenu(store: LogStore, anchor: Anchor): MenuEntry[] {
   const locals = refs.filter(r => r.type === 'local');
   const remotes = refs.filter(r => r.type === 'remote');
   const tags = refs.filter(r => r.type === 'tag');
-  const favorites = refs.filter(r => r.favorite).map(r => r.name);
+  const favorites = refs.filter(r => r.favorite).map(r => r.fullName);
   const rec = recent(store, 'branch');
   const entries: MenuEntry[] = [
     {
@@ -326,26 +333,42 @@ function branchMenu(store: LogStore, anchor: Anchor): MenuEntry[] {
     { separator: true },
     { label: 'HEAD', action: pick(['HEAD']) },
   ];
-  if (favorites.length) entries.push({ label: t('Favorites'), hint: favorites.join(', '), action: pick(favorites) });
+  if (favorites.length) {
+    const multi = store.init.multi && (store.filters.roots?.length || store.repos.length) > 1;
+    entries.push({ label: multi ? t('Favorites in all matching repositories') : t('Favorites'), hint: favorites.join(', '), action: pick(favorites) });
+  }
   if (rec.length) {
     entries.push({ separator: true, label: t('Recent') });
-    for (const r of rec) entries.push({ label: r.join(', '), action: pick(r) });
+    // Old quick filters stored only a short name. Keep the label, but require a
+    // fresh choice through Local / Tags when multiple refs would match.
+    const aliases = new Map<string, string | null>();
+    for (const r of refs) aliases.set(r.name, aliases.has(r.name) ? null : r.fullName);
+    for (const r of rec) {
+      const exact = r.map(name => name === 'HEAD' || name.startsWith('refs/') ? name : aliases.get(name));
+      const label = r.join(', ');
+      if (exact.every((name): name is string => !!name)) entries.push({ label, action: pick(exact) });
+      else entries.push({ label, disabled: true });
+    }
   }
   entries.push({ separator: true });
   const localLimit = limit(locals);
   entries.push({
     label: t('Local'),
-    children: [...localLimit.items.map(r => ({ label: r.name, icon: r.favorite ? 'nodes/star' : undefined, action: pick([r.name]) })), ...(localLimit.hidden ? [moreEntry(localLimit.hidden)] : [])],
+    children: [...localLimit.items.map(r => ({ label: r.name, icon: r.favorite ? 'nodes/star' : undefined, action: pick([r.fullName]) })), ...(localLimit.hidden ? [moreEntry(localLimit.hidden)] : [])],
   });
-  const byRemote = new Map<string, string[]>();
-  for (const r of remotes) byRemote.set(r.remote ?? '', [...(byRemote.get(r.remote ?? '') ?? []), r.name]);
-  for (const [remote, names] of byRemote) {
-    const lim = limit(names);
-    entries.push({ label: remote, children: lim.hidden ? [...lim.items.map(n => ({ label: n, action: pick([n]) })), moreEntry(lim.hidden)] : lim.items.map(n => ({ label: n, action: pick([n]) })) });
+  const byRemote = new Map<string, typeof remotes>();
+  for (const r of remotes) {
+    const remote = r.remote ?? '';
+    if (!byRemote.has(remote)) byRemote.set(remote, []);
+    byRemote.get(remote)!.push(r);
+  }
+  for (const [remote, branches] of byRemote) {
+    const { items, hidden } = limit(branches);
+    entries.push({ label: remote, children: [...items.map(r => ({ label: r.name, action: pick([r.fullName]) })), ...(hidden ? [moreEntry(hidden)] : [])] });
   }
   if (tags.length) {
-    const lim = limit(tags);
-    entries.push({ label: t('Tags'), children: lim.hidden ? [...lim.items.map(r => ({ label: r.name, icon: 'nodes/tag', action: pick([r.name]) })), moreEntry(lim.hidden)] : lim.items.map(r => ({ label: r.name, icon: 'nodes/tag', action: pick([r.name]) })) });
+    const { items, hidden } = limit(tags);
+    entries.push({ label: t('Tags'), children: [...items.map(r => ({ label: r.name, icon: 'nodes/tag', action: pick([r.fullName]) })), ...(hidden ? [moreEntry(hidden)] : [])] });
   }
   return entries;
 }

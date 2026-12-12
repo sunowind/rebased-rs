@@ -278,6 +278,123 @@ describe('FilterBar: branch chip', () => {
   });
 });
 
+describe('FilterBar: branch identities in a filtered multi-root log', () => {
+  const local = 'refs/heads/feature/x';
+  const tag = 'refs/tags/feature/x';
+  const remote = 'refs/remotes/origin/feature/x';
+  const shadow = 'refs/heads/origin/feature/x';
+  const scope = { roots: ['/other'], users: ['Test'], text: '[b]' };
+  const open = (branches: string[] = [], roots = scope.roots) => {
+    const refs = ['/repo', '/other'].flatMap((root, i) => [
+      { root, name: 'feature/x', fullName: local, type: 'local' as const, hash: hash(i * 4), favorite: true },
+      { root, name: 'feature/x', fullName: tag, type: 'tag' as const, hash: hash(i * 4 + 1) },
+      { root, name: 'origin/feature/x', fullName: remote, remote: 'origin', type: 'remote' as const, hash: hash(i * 4 + 2), favorite: i === 1 },
+      { root, name: 'origin/feature/x', fullName: shadow, type: 'local' as const, hash: hash(i * 4 + 3), favorite: i === 0 },
+    ]);
+    const s = create({ refs, multi: true, filters: filters({ ...scope, roots, branches }),
+      repos: ['/repo', '/other'].map((root, i) => ({ ...init().repos[0], root, name: i ? 'beta' : 'alpha' })) });
+    renderBar(s);
+    return s;
+  };
+  const menu = () => fireEvent.click(screen.getByRole('button', { name: /^Branch/ }));
+  const choose = (name: string | RegExp) => fireEvent.click(screen.getByRole('menuitem', { name }));
+  const clear = () => fireEvent.click(within(screen.getByRole('button', { name: /^Branch:/ })).getByRole('button', { name: 'Clear' }));
+  const custom = () => {
+    menu();
+    choose('Select…');
+    return within(screen.getByRole('listbox', { name: 'Filter by Branch' }));
+  };
+
+  it.each([
+    ['Local', 'feature/x', local], ['Local', 'origin/feature/x', shadow],
+    ['origin', 'origin/feature/x', remote], ['Tags', 'feature/x', tag],
+  ])('keeps the exact %s identity of %s and all unrelated predicates', async (group, name, full) => {
+    const s = open();
+    menu();
+    choose(group);
+    await act(async () => { choose(name); });
+    expect(callsOf('setFilters')).toHaveLength(1);
+    expect(applied()).toEqual(filters({ ...scope, branches: [full] }));
+    expect(s.persisted('recent:branch', [])).toEqual([[full]]);
+  });
+
+  it('filters only favorites of the selected roots, without duplicate refs', async () => {
+    const s = open();
+    menu();
+    await act(async () => { choose(/^Favorites/); });
+    expect(applied()).toEqual(filters({ ...scope, branches: [local, remote] }));
+    expect(s.persisted('recent:branch', [])).toEqual([[local, remote]]);
+  });
+
+  it('does not extend a clone-specific star to its non-favorite namesake', async () => {
+    open([], []);
+    menu();
+    await act(async () => { choose(/^Favorites in all matching repositories/); });
+    expect(applied()).toEqual(filters({ ...scope, roots: [], branches: [local] }));
+  });
+
+  it('keeps old Recent labels readable but never replays an ambiguous short name', async () => {
+    const s = open();
+    s.persist('recent:branch', [['feature/x'], ['origin/feature/x']]);
+    menu();
+    for (const name of ['feature/x', 'origin/feature/x']) {
+      expect(screen.getByRole('menuitem', { name }).getAttribute('aria-disabled')).toBe('true');
+      choose(name);
+    }
+    expect(callsOf('setFilters')).toHaveLength(0);
+  });
+
+  it('upgrades a unique legacy Recent value to a full ref when reused', async () => {
+    const s = create();
+    renderBar(s);
+    s.persist('recent:branch', [['main']]);
+    menu();
+    await act(async () => { choose('main'); });
+    expect(applied().branches).toEqual(['refs/heads/main']);
+    expect(s.persisted('recent:branch', [])[0]).toEqual(['refs/heads/main']);
+  });
+
+  it('keeps checkbox edits pending, removes just one candidate, and cancels without saving', () => {
+    const s = open([local, remote]);
+    const picker = custom();
+    const selected = picker.getByRole('option', { name: /^feature\/x.*local/ });
+    const sibling = picker.getByRole('option', { name: /^origin\/feature\/x.*remote/ });
+    const other = picker.getByRole('option', { name: /^feature\/x.*tag/ });
+    fireEvent.click(selected);
+    fireEvent.click(other);
+    expect(selected.getAttribute('aria-selected')).toBe('false');
+    expect(sibling.getAttribute('aria-selected')).toBe('true');
+    expect(other.getAttribute('aria-selected')).toBe('true');
+    const input = document.querySelector('.filter-popup-search')!;
+    fireEvent.input(input, { target: { value: 'feature' } });
+    expect(fireEvent.keyDown(input, { key: 'Enter', isComposing: true })).toBe(true);
+    expect(fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })).toBe(true);
+    fireEvent.click(chip('Cancel'));
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(callsOf('setFilters')).toHaveLength(0);
+    expect(s.filters).toEqual(filters({ ...scope, branches: [local, remote] }));
+    expect(s.persisted('recent:branch', [])).toEqual([]);
+    expect(screen.getByRole('button', { name: /^Branch:/ }).textContent).toContain([local, remote].join(', '));
+  });
+
+  it('clears only the branch chip and restores the exact multi-selection from Recent', async () => {
+    const s = open();
+    const picker = custom();
+    fireEvent.click(picker.getByRole('option', { name: /^feature\/x.*local/ }));
+    fireEvent.click(picker.getByRole('option', { name: /^feature\/x.*tag/ }));
+    await act(async () => { fireEvent.keyDown(document.querySelector('.filter-popup-search')!, { key: 'Enter' }); });
+    expect(applied()).toEqual(filters({ ...scope, branches: [local, tag] }));
+    await act(async () => { clear(); });
+    expect(applied()).toEqual(filters(scope));
+    expect(s.persisted('recent:branch', [])).toEqual([[local, tag]]);
+    menu();
+    await act(async () => { choose([local, tag].join(', ')); });
+    expect(callsOf('setFilters')).toHaveLength(3);
+    expect(applied()).toEqual(filters({ ...scope, branches: [local, tag] }));
+    expect(s.persisted('recent:branch', [])).toEqual([[local, tag]]);
+  });
+});
+
 describe('FilterBar: user chip', () => {
   it('lists the authors of the log and applies the picked user', async () => {
     const s = create();

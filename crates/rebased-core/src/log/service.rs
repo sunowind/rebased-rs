@@ -2297,6 +2297,11 @@ mod tests {
         for repo in [&a, &b] {
             git(repo, &["branch", "feature/x", "HEAD~2"]);
             git(repo, &["tag", "feature/x", "HEAD~1"]);
+            git(repo, &["branch", "origin/feature/x", "HEAD"]);
+            git(
+                repo,
+                &["update-ref", "refs/remotes/origin/feature/x", "HEAD~3"],
+            );
         }
         manager.open(&a).await.unwrap();
         manager.open(&b).await.unwrap();
@@ -2360,7 +2365,15 @@ mod tests {
         // names in just one root. The other clone, tag and current branch differ.
         filters.roots = Some(vec![b_canonical]);
         let before = [&a, &b].map(|repo| git(repo, &["show-ref", "--head"]));
+        // Same choices as the quick filter, Favorites and Recent: both the
+        // local/tag and the local/remote pairs share a name but differ in tip.
+        filters.users = vec!["Test".into()];
+        filters.text = "[b]".into();
         for names in [
+            vec![], // Clear keeps the author, text and selected repository.
+            vec!["refs/heads/origin/feature/x"],
+            vec!["refs/remotes/origin/feature/x"],
+            vec!["refs/heads/feature/x", "refs/remotes/origin/feature/x"],
             vec!["refs/heads/feature/x"],
             vec!["refs/tags/feature/x"],
             vec!["refs/heads/feature/x", "refs/tags/feature/x"],
@@ -2375,8 +2388,18 @@ mod tests {
                 .await
                 .unwrap();
             let rows = actual["rows"].as_array().unwrap();
-            let mut args = vec!["rev-list", "--date-order"];
-            args.extend(names);
+            let mut args = vec![
+                "rev-list",
+                "--date-order",
+                "--author=Test",
+                "--fixed-strings",
+                "--grep=[b]",
+            ];
+            if names.is_empty() {
+                args.push("--all");
+            } else {
+                args.extend(names);
+            }
             let expected = git(&b, &args);
             assert!(rows.iter().all(|r| r["r"] == 1));
             assert_eq!(
@@ -2390,6 +2413,13 @@ mod tests {
             before,
             [&a, &b].map(|repo| git(repo, &["show-ref", "--head"]))
         );
+        filters.users = vec!["Nobody".into()];
+        let unmatched = service
+            .dispatch(&init.tab_id, "setFilters", json!({ "filters": filters }))
+            .await
+            .unwrap();
+        assert_eq!(unmatched["total"], 0);
+        filters.users.clear();
         filters.branches.clear();
         filters.text = "[a]".into();
         let empty = service
