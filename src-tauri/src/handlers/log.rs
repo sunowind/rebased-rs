@@ -1575,7 +1575,39 @@ async fn ensure_restorable_paths(
         ));
     }
 
+    // Porcelain status can omit edits to paths with special index flags.
+    // Inspect the saved index flags without letting Git mask skip-worktree for
+    // sparse-checkout paths present on disk. This override applies to the probe only.
+    let mut index_args = vec![
+        "--literal-pathspecs",
+        "-c",
+        "core.sparseCheckout=false",
+        "ls-files",
+        "-v",
+        "-z",
+        "--",
+    ];
+    index_args.extend(paths.iter().map(String::as_str));
+    let index = exec.run(Some(Path::new(root)), &index_args).await?;
+    let hidden: Vec<_> = index
+        .stdout
+        .split(|b| *b == 0)
+        .filter_map(|entry| match entry {
+            [tag, b' ', path @ ..] if tag.is_ascii_lowercase() || *tag == b'S' => {
+                Some(String::from_utf8_lossy(path))
+            }
+            _ => None,
+        })
+        .collect();
+    if !hidden.is_empty() {
+        return Err(invalid(format!(
+            "No files restored. Git marks the following paths assume-unchanged or skip-worktree:\n{}",
+            hidden.join("\n")
+        )));
+    }
+
     let mut status_args = vec![
+        "--no-optional-locks",
         "--literal-pathspecs",
         "status",
         "--porcelain=v1",
@@ -2459,6 +2491,106 @@ mod tests {
         assert_eq!(error.code, "invalid");
         // So are revisions that look like options.
         assert!(validate_revision_arg("-x").is_err());
+    }
+
+    #[tokio::test]
+    async fn restore_paths_refuses_hidden_worktree_edits_without_clearing_index_flags() {
+        let dir = crate::handlers::test_support::init_repo("restore-hidden-paths");
+        let files = [
+            ("a.txt", "--assume-unchanged", "h a.txt"),
+            ("sparse.txt", "--skip-worktree", "S sparse.txt"),
+        ];
+        crate::handlers::test_support::write(&dir, "sparse.txt", "parent\n");
+        crate::handlers::test_support::commit_all(&dir, "add sparse fixture");
+        let parent = crate::handlers::test_support::git(&dir, &["rev-parse", "HEAD^{tree}"]);
+        let parent = parent.trim();
+        for (path, _, _) in files {
+            crate::handlers::test_support::write(&dir, path, "head\n");
+        }
+        crate::handlers::test_support::commit_all(&dir, "update fixtures");
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let state = test_state();
+
+        for (path, flag, expected_index_tag) in files {
+            crate::handlers::test_support::git(&dir, &["update-index", flag, "--", path]);
+            crate::handlers::test_support::write(&dir, path, "local edit\n");
+            if flag == "--assume-unchanged" {
+                assert!(crate::handlers::test_support::git(
+                    &dir,
+                    &["status", "--porcelain=v1", "--", path],
+                )
+                .is_empty());
+            }
+            let paths = [path.to_string()];
+            let before_confirm = ensure_restorable_paths(&state.executor, &root, parent, &paths)
+                .await
+                .unwrap_err();
+            assert!(before_confirm.message.contains(path));
+            let before_write = restore_clean_paths_from(&state.executor, &root, parent, &paths)
+                .await
+                .unwrap_err();
+            assert_eq!(before_write.message, before_confirm.message);
+            assert_eq!(
+                std::fs::read_to_string(dir.join(path)).unwrap(),
+                "local edit\n"
+            );
+            assert_eq!(
+                crate::handlers::test_support::git(&dir, &["ls-files", "-v", "--", path]).trim(),
+                expected_index_tag
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn restore_paths_checks_persisted_flags_in_sparse_checkout() {
+        let dir = crate::handlers::test_support::init_repo("restore-sparse-paths");
+        crate::handlers::test_support::write(&dir, "sparse.txt", "parent\n");
+        crate::handlers::test_support::commit_all(&dir, "add sparse path");
+        let parent = crate::handlers::test_support::git(&dir, &["rev-parse", "HEAD^{tree}"]);
+        crate::handlers::test_support::write(&dir, "sparse.txt", "head\n");
+        crate::handlers::test_support::commit_all(&dir, "update sparse path");
+        crate::handlers::test_support::git(
+            &dir,
+            &["sparse-checkout", "set", "--no-cone", "/a.txt"],
+        );
+        assert!(!dir.join("sparse.txt").exists());
+        crate::handlers::test_support::write(&dir, "sparse.txt", "local edit\n");
+
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let state = test_state();
+        let error = restore_clean_paths_from(
+            &state.executor,
+            &root,
+            parent.trim(),
+            &["sparse.txt".to_string()],
+        )
+        .await
+        .unwrap_err();
+        assert!(error.message.contains("assume-unchanged or skip-worktree"));
+        assert!(error.message.contains("sparse.txt"));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("sparse.txt")).unwrap(),
+            "local edit\n"
+        );
+        assert_eq!(
+            crate::handlers::test_support::git(&dir, &["config", "core.sparseCheckout"]).trim(),
+            "true"
+        );
+        assert_eq!(
+            crate::handlers::test_support::git(
+                &dir,
+                &[
+                    "-c",
+                    "core.sparseCheckout=false",
+                    "ls-files",
+                    "-v",
+                    "--",
+                    "sparse.txt"
+                ],
+            )
+            .trim(),
+            "S sparse.txt"
+        );
     }
 
     #[tokio::test]
