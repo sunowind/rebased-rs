@@ -13,7 +13,6 @@ use std::path::Path;
 use rebased_types::{Change, ChangeStatus};
 use serde::{Deserialize, Serialize};
 
-use crate::commit::git_ops::add_files;
 use crate::commit::{arg_refs, change_paths, nul_list, TempPath};
 use crate::error::CoreError;
 use crate::exec::{split_nul, ExecOptions, GitExecutor};
@@ -483,26 +482,43 @@ pub async fn apply_patch(
         .collect();
     if !added.is_empty() {
         // Reference swallows failures here (a partial apply is not fatal).
-        let _ = add_files(exec, repo, &added, true).await;
+        let _ = stage_patch_paths(exec, repo, "-f", &added).await;
     }
     let moved: Vec<String> = files
         .iter()
         .filter(|f| f.status == ChangeStatus::Renamed)
-        .flat_map(|f| [f.path.clone(), f.old_path.clone().unwrap_or_default()])
+        .flat_map(|f| [Some(f.path.clone()), f.old_path.clone()])
+        .flatten()
         .collect();
     if !moved.is_empty() {
-        exec.run_with(
-            Some(repo.root()),
-            &["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"],
-            ExecOptions {
-                input: Some(nul_list(&moved)),
-                allow_failure: true,
-                ..ExecOptions::default()
-            },
-        )
-        .await?;
+        stage_patch_paths(exec, repo, "-A", &moved).await?;
     }
     Ok(conflicts)
+}
+
+async fn stage_patch_paths(
+    exec: &GitExecutor,
+    repo: &Repository,
+    mode: &str,
+    paths: &[String],
+) -> Result<(), CoreError> {
+    exec.run_with(
+        Some(repo.root()),
+        &[
+            "--literal-pathspecs",
+            "add",
+            mode,
+            "--pathspec-from-file=-",
+            "--pathspec-file-nul",
+        ],
+        ExecOptions {
+            input: Some(nul_list(paths)),
+            allow_failure: true,
+            ..ExecOptions::default()
+        },
+    )
+    .await?;
+    Ok(())
 }
 
 /// Applies a patch read from a file (Import / Apply Patch from disk).
@@ -1037,6 +1053,66 @@ diff --git a/old.txt b/new.txt\nsimilarity index 90%\nrename from old.txt\nrenam
         assert_eq!(
             out(&exec, dir.path(), &["status", "--porcelain", "--", "u.bin"]).await,
             "A  u.bin"
+        );
+    }
+
+    #[tokio::test]
+    async fn patch_staging_treats_added_and_renamed_paths_literally() {
+        let dir = TempDir::new("patch-stage-literal");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        fs::write(dir.path().join("old"), "rename me\n").unwrap();
+        fs::write(dir.path().join("a1.txt"), "base a\n").unwrap();
+        fs::write(dir.path().join("b1.txt"), "base b\n").unwrap();
+        commit_all(&exec, dir.path(), "init").await;
+        exec.run(Some(dir.path()), &["mv", "old", "a[1].txt"])
+            .await
+            .unwrap();
+        fs::write(dir.path().join("b[1].txt"), "new file\n").unwrap();
+        exec.run(
+            Some(dir.path()),
+            &["--literal-pathspecs", "add", "--", "b[1].txt"],
+        )
+        .await
+        .unwrap();
+        let repo = open_repo(&exec, dir.path());
+        repo.refresh().await.unwrap();
+        let change_set = repo.status().changes;
+        let patch =
+            create_patch_from_changes(&exec, &repo, &change_set, &CreatePatchOptions::default())
+                .await
+                .unwrap();
+        assert!(patch
+            .files
+            .iter()
+            .any(|file| file.status == ChangeStatus::Renamed && file.path == "a[1].txt"));
+        assert!(patch
+            .files
+            .iter()
+            .any(|file| file.status == ChangeStatus::Added && file.path == "b[1].txt"));
+        exec.run(Some(dir.path()), &["reset", "--hard", "HEAD"])
+            .await
+            .unwrap();
+        fs::write(dir.path().join("a1.txt"), "unrelated a\n").unwrap();
+        fs::write(dir.path().join("b1.txt"), "unrelated b\n").unwrap();
+        assert!(!apply_patch(&exec, &repo, &patch.patch, &patch.files)
+            .await
+            .unwrap());
+        let status = exec
+            .run(
+                Some(dir.path()),
+                &["status", "--porcelain", "--", "a1.txt", "b1.txt"],
+            )
+            .await
+            .unwrap();
+        assert_eq!(status.stdout_utf8(), " M a1.txt\n M b1.txt\n");
+        assert_eq!(
+            out(&exec, dir.path(), &["show", ":a[1].txt"]).await,
+            "rename me"
+        );
+        assert_eq!(
+            out(&exec, dir.path(), &["show", ":b[1].txt"]).await,
+            "new file"
         );
     }
 
