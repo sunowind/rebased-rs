@@ -1597,11 +1597,35 @@ impl ConflictsService {
                 }
             }
         }
-        // A partial saved result is normally restored to conflict markers.
-        // Never run that checkout over an out-of-band change to a managed
-        // file. Already externally staged paths are outside the live set.
-        for path in &restore {
-            if read_file(&sess, path, |f| f.draft_identity.is_some()).unwrap_or(false) {
+        // Do not stage an unknown result or restore conflict markers over
+        // out-of-band edits. Externally staged paths are not in the live set.
+        for path in add.iter().chain(&restore) {
+            let Some((pinned, accepted_side)) = read_file(&sess, path, |file| {
+                let explicitly_accepted_side = matches!(
+                    file.resolution,
+                    FileResolution::Resolved(MergeResult::Left | MergeResult::Right)
+                );
+                let accepted_side = file
+                    .model
+                    .as_ref()
+                    .filter(|_| explicitly_accepted_side)
+                    .map(|model| join_text(&model.lines, file.crlf));
+                (file.draft_identity.is_some(), accepted_side)
+            }) else {
+                continue;
+            };
+            if let Some(content) = accepted_side {
+                // Accept Yours/Theirs intentionally replaces the file. Guard
+                // the later stage against edits made after that choice.
+                if self.draft_identity(&sess, path).await?.is_some()
+                    && draft_worktree(&sess.root, path)? != content.as_bytes()
+                {
+                    return Err(Self::preserve_worktree_error(
+                        path,
+                        "The selected side was changed outside Rebased",
+                    ));
+                }
+            } else if pinned {
                 self.resume_draft(&sess, path).await?;
             }
         }
@@ -2352,6 +2376,57 @@ mod tests {
         assert_eq!(read_file_bytes(&dir, "a.txt"), external);
         assert_eq!(fs::read(repo.git_dir().join("index")).unwrap(), index);
         assert_eq!(git_out(&dir, &["rev-parse", "HEAD", "MERGE_HEAD"]), head);
+    }
+
+    #[tokio::test]
+    async fn managed_finish_never_stages_edits_after_an_automatic_or_explicit_side_resolution() {
+        for choose_side in [false, true] {
+            let dir = TempDir::new("managed-finish-external");
+            let exec = test_executor();
+            auto_resolvable_repo(&dir);
+            let repo = open_repo(&exec, &dir);
+            let svc = ConflictsService::new(exec, Some(Arc::new(Store::open_in_memory().unwrap())));
+            let initial = svc.start_session(&repo, None).await.unwrap();
+            let index = fs::read(repo.git_dir().join("index")).unwrap();
+            let heads = git_out(&dir, &["rev-parse", "HEAD", "MERGE_HEAD"]);
+            if choose_side {
+                svc.accept_side_quick(&initial.session_id, &["size.txt"], Side::Left)
+                    .await
+                    .unwrap();
+                assert_eq!(read_file_bytes(&dir, "size.txt"), b"size = 30 x 20\n");
+            } else {
+                assert_eq!(
+                    svc.resolve_all_simple(&initial.session_id)
+                        .await
+                        .unwrap()
+                        .remaining_conflicts,
+                    0
+                );
+                assert_eq!(read_file_bytes(&dir, "size.txt"), b"size = 30 x 40\n");
+            }
+            let external = b"manually edited after resolution\n";
+            fs::write(dir.join("size.txt"), external).unwrap();
+            let error = svc
+                .accept_and_finish(&initial.session_id)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("changed outside Rebased"));
+            assert_eq!(read_file_bytes(&dir, "size.txt"), external);
+            assert_eq!(fs::read(repo.git_dir().join("index")).unwrap(), index);
+            assert_eq!(git_out(&dir, &["rev-parse", "HEAD", "MERGE_HEAD"]), heads);
+
+            git(&dir, &["add", "--", "size.txt"]);
+            assert!(
+                svc.accept_and_finish(&initial.session_id)
+                    .await
+                    .unwrap()
+                    .completed_operation
+            );
+            assert_eq!(
+                git_out(&dir, &["show", "HEAD:size.txt"]),
+                "manually edited after resolution"
+            );
+        }
     }
 
     #[tokio::test]
