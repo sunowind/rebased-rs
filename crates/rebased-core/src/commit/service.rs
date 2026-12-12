@@ -1238,6 +1238,7 @@ impl CommitService {
                     head,
                 )
                 .await?;
+                git_ops::require_unoccupied_rollback_sources(&repo, &list)?;
             }
             targets.push((repo, list));
         }

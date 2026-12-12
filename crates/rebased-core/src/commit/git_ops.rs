@@ -607,6 +607,40 @@ pub(super) async fn require_file_targets(
     Ok(entries)
 }
 
+/// A new untracked file at a renamed or staged-deleted source isn't selected.
+/// Run after validating all involved paths, before any shelf or restore writes.
+pub(super) fn require_unoccupied_rollback_sources(
+    repo: &Repository,
+    changes: &[Change],
+) -> Result<(), CoreError> {
+    let missing = changes.iter().filter_map(|change| {
+        if matches!(
+            change.status,
+            ChangeStatus::Unversioned | ChangeStatus::Ignored
+        ) {
+            None
+        } else if change.status == ChangeStatus::Renamed && change.old_path.is_some() {
+            change.old_path.as_deref()
+        } else if change.index.as_deref() == Some("D") {
+            Some(change.path.as_str())
+        } else {
+            None
+        }
+    });
+    for path in missing {
+        match std::fs::symlink_metadata(repo.root().join(path)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+            Ok(_) => {
+                return Err(CoreError::Invalid(format!(
+                    "Another file now exists at {path}."
+                )))
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Reverts changes to HEAD (Rollback): modified files are restored,
 /// added files are unversioned again (deleted from disk when
 /// `delete_added`), moved files go back to their old path.
@@ -620,7 +654,6 @@ pub async fn rollback_changes(
     let mut restore: Vec<String> = Vec::new();
     let mut unstage: Vec<String> = Vec::new();
     let mut remove: Vec<String> = Vec::new();
-    let mut missing = Vec::new();
     for c in changes {
         if matches!(c.status, ChangeStatus::Unversioned | ChangeStatus::Ignored) {
             continue;
@@ -632,7 +665,6 @@ pub async fn rollback_changes(
                 && c.index.as_deref() != Some("U"));
         if c.status == ChangeStatus::Renamed && c.old_path.is_some() {
             let old = c.old_path.as_ref().expect("checked above");
-            missing.push(old);
             restore.push(old.clone());
             unstage.push(c.path.clone());
             remove.push(c.path.clone());
@@ -642,26 +674,12 @@ pub async fn rollback_changes(
                 remove.push(c.path.clone());
             }
         } else {
-            if c.index.as_deref() == Some("D") {
-                missing.push(&c.path);
-            }
             restore.push(c.path.clone());
         }
     }
     let targets: Vec<_> = restore.iter().chain(&unstage).cloned().collect();
     require_file_targets(exec, repo, &targets, head).await?;
-    // A new untracked file at a renamed or staged-deleted source isn't selected.
-    for path in missing {
-        match std::fs::symlink_metadata(repo.root().join(path)) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
-            Ok(_) => {
-                return Err(CoreError::Invalid(format!(
-                    "Another file now exists at {path}."
-                )))
-            }
-        }
-    }
+    require_unoccupied_rollback_sources(repo, changes)?;
     #[cfg(not(unix))]
     if !remove.is_empty() {
         return Err(CoreError::Invalid(

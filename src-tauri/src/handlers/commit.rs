@@ -3688,6 +3688,63 @@ mod tests {
         use std::fs;
 
         #[tokio::test]
+        async fn shelve_dialog_preflights_reoccupied_rename_source_in_every_root() {
+            let mut cleanup = Cleanup::new();
+            let a = cleanup.repo("shelve-rename-a").canonicalize().unwrap();
+            let b = cleanup.repo("shelve-rename-b").canonicalize().unwrap();
+            let ra = a.to_str().unwrap();
+            let rb = b.to_str().unwrap();
+            write(&a, "a.txt", "A offered edit\n");
+            git(&b, &["mv", "a.txt", "renamed.txt"]);
+            let state = Arc::new(test_state());
+            for root in [ra, rb] {
+                crate::handlers::app::open_repo(&state, root).await.unwrap();
+            }
+            let keys = vec![change_key(ra, "a.txt"), change_key(rb, "renamed.txt")];
+            let shown = {
+                let view = state.commit.lock().await.build_state().await.unwrap();
+                changes_for_keys(&view, &keys)
+            };
+            assert_eq!(shown.len(), 2);
+            assert_eq!(shown[1].old_path.as_deref(), Some("a.txt"));
+            write(&b, "a.txt", "B unrelated replacement not offered\n");
+            let snapshot = |repo: &Path| {
+                (
+                    git(repo, &["for-each-ref", "--format=%(refname):%(objectname)"]),
+                    git(repo, &["ls-files", "-s"]),
+                    git(repo, &["status", "--porcelain=v1", "-z"]),
+                    fs::read(repo.join("a.txt")).unwrap(),
+                    fs::read(repo.join("renamed.txt")).ok(),
+                )
+            };
+            let before_a = snapshot(&a);
+            let before_b = snapshot(&b);
+            let state2 = Arc::clone(&state);
+            let methods = dialog::submit_operation(move |payload| {
+                let shown = shown.clone();
+                let state = Arc::clone(&state2);
+                async move { shelve_submit(&state, &shown, &payload).await }
+            });
+            let (id, _closed) = state.dialogs.open("commit.shelve", Some(methods));
+            let error = dialog::call_core(
+                &state,
+                &id,
+                "submit",
+                json!({"keys":keys,"name":"must not write"}),
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                error.message.contains("Another file now exists at a.txt"),
+                "{error:?}"
+            );
+            assert!(state.dialogs.is_pending(&id));
+            assert!(state.commit.lock().await.shelf().list().is_empty());
+            assert_eq!(snapshot(&a), before_a);
+            assert_eq!(snapshot(&b), before_b);
+        }
+
+        #[tokio::test]
         async fn shelve_dialog_cancel_and_submit_preserve_exact_offered_scope() {
             let mut cleanup = Cleanup::new();
             let a = cleanup.repo("shelve-dialog-a").canonicalize().unwrap();
