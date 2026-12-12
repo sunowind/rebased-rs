@@ -1,0 +1,182 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
+import { afterEach, expect, it, vi } from 'vitest';
+import { closePopup } from '../../lib/menu';
+import { installDomShims } from '../../test/dom';
+import { deferred, rpcTransport } from '../../test/rpcMock';
+import type { BranchesState, CommitViewState, RepoSummary } from '../../types/bindings';
+import { App } from '../App';
+
+vi.mock('../../lib/rpc', async () => (await import('../../test/rpcMock')).rpcModule());
+vi.mock('@tauri-apps/api/window', () => ({
+  getCurrentWindow: () => ({ onCloseRequested: async () => () => {} }),
+}));
+installDomShims();
+
+afterEach(() => {
+  closePopup();
+  cleanup();
+  rpcTransport.reset();
+});
+
+const a = '/fixture/a/project';
+const b = '/fixture/b/project';
+const repos: RepoSummary[] = [a, b].map(root => ({
+  root, name: 'project', activeBranch: root === a ? 'main' : 'dev', headShort: null,
+  ahead: 1, behind: 1, hasTrackedChanges: true,
+}));
+const branches: BranchesState = {
+  mac: true, sync: false, common: [], fetching: false,
+  settings: { groupByDirectory: false, groupByRepository: true, showRecent: true, showTags: true, searchActions: true, syncControl: false },
+  repos: repos.map(({ root, name, activeBranch }) => ({
+    root, name, branch: activeBranch, operation: 'none', recent: [],
+    refs: [
+      { name: activeBranch!, type: 'local', fullName: 'refs/heads/' + activeBranch, current: true, upstream: 'origin/' + activeBranch },
+      { name: 'topic', type: 'local', fullName: 'refs/heads/topic' },
+      { name: root === a ? 'tag-a' : 'tag-b', type: 'tag', fullName: root === a ? 'refs/tags/tag-a' : 'refs/tags/tag-b' },
+      ...Array.from({ length: root === a ? 0 : 45 }, (_, i) => ({ name: 'extra' + i, type: 'local' as const, fullName: 'refs/heads/extra' + i })),
+    ],
+  })),
+  top: [
+    { label: 'Update Project…', action: 'ideagittool.updateProject', shortcut: '⌘T' },
+    { label: 'Commit…', action: 'ideagittool.commit', shortcut: '⌘K' },
+    { label: 'Push…', action: 'ideagittool.push', shortcut: '⇧⌘K' },
+    { label: '', separator: true },
+    { label: 'New Branch…', action: 'ideagittool.createBranch', shortcut: '⌥⌘N' },
+    { label: 'Checkout Tag or Revision…', action: 'ideagittool.checkoutTagOrRevision' },
+  ],
+};
+const commit: CommitViewState = {
+  repos: branches.repos, changelists: [], included: [], conflicts: [], ignored: [], shelves: [], stashes: [], unversioned: [],
+  messageHistory: [], options: { author: '', signOff: false, extraMoveCommit: false }, loading: false,
+  settings: {
+    doubleClick: 'diff', groupByDirectory: false, groupByRepository: false,
+    showDiffPreview: false, showIgnored: false, showRecycledShelves: true,
+  },
+};
+
+const calls = (method: string) => rpcTransport.callsOf(method).map(c => c.params);
+const pill = () => document.querySelector<HTMLButtonElement>('.branch-pill')!;
+const popup = () => screen.queryByRole('dialog', { name: 'Branches' });
+
+async function start() {
+  rpcTransport.persistedValue('app', 'shell.sidebarVisible', false)
+    .persistedValue('commit', 'tab', 'shelf')
+    .persistedValue('commit', 'message:' + a, 'A draft')
+    .persistedValue('commit', 'message:' + b, 'B draft');
+  rpcTransport.replies({
+    appGetState: { repos, activeRepo: repos[0], recentRepos: [], theme: { themeClass: 'ij-light', dark: false }, settings: {} },
+    appGetConsoleHistory: [], commitReady: { state: commit, draft: '' },
+    commitIdentity: { name: 'Fixture', email: 'test@example.com', signingEnabled: false },
+    // The user selected B; do not let an implicit host fallback stand in for the displayed target.
+    appSetActiveRepo: deferred().promise, branchesReady: branches, logOpenTab: deferred().promise,
+  });
+  await act(async () => { render(<App />); });
+  const tabs = within(screen.getByRole('tablist', { name: 'Open repositories' }));
+  fireEvent.click(await tabs.findByRole('tab', { selected: false }));
+  expect(tabs.getByRole('tab', { selected: true }).getAttribute('data-tip')).toBe(b);
+  expect(pill().textContent).toContain('dev');
+}
+
+async function top(label: string) {
+  fireEvent.click(pill());
+  const panel = within(popup()!);
+  const search = await panel.findByRole('textbox');
+  await waitFor(() => expect(document.activeElement).toBe(search));
+  expect(panel.getAllByText('project')).toHaveLength(2);
+  expect(panel.getByText('topic').closest('[role=option]')?.getAttribute('data-id')).toContain(a);
+  const action = panel.getByText(label).closest<HTMLElement>('[role=option]')!;
+  await act(async () => { fireEvent.click(action); });
+  expect(popup()).toBeNull();
+  expect(pill().getAttribute('aria-expanded')).toBe('false');
+  expect(calls('branchesReady')).toHaveLength(1);
+  expect(calls('branchesRunRef')).toEqual([]);
+}
+
+it.each([
+  { id: 'C09.16', label: 'Update Project…', action: 'updateProject', kind: 'ops.update', title: 'Update Project',
+    props: { method: 'merge', saveChanges: 'stash', repos: [b], canReset: true } },
+  { id: 'C09.18', label: 'Push…', action: 'push', kind: 'ops.push', title: 'Push — project',
+    props: { title: 'Push — project', tagsMode: 'none', runHooks: true, forceAllowed: true, repos: [{
+      root: b, name: 'project', source: 'dev', remote: 'origin', target: 'dev', remotes: ['origin'],
+      remoteBranches: { origin: ['dev'] }, checked: true, isNew: false, hasUpstream: true,
+      commits: [{ hash: 'b'.repeat(40), subject: 'B only', author: 'Fixture', date: 1 }],
+    }] } },
+  { id: 'C09.19', label: 'New Branch…', action: 'createBranch', kind: 'ops.newBranch', title: "New Branch from 'dev'",
+    props: { title: "New Branch from 'dev'", okLabel: 'Create', initial: '', mode: 'create', checkout: true, showCheckout: true,
+      showOverwrite: true, locals: ['dev', 'topic'], remotes: ['origin/dev'] } },
+  { id: 'C09.20', label: 'Checkout Tag or Revision…', action: 'checkoutTagOrRevision', kind: 'ops.checkoutRevision', title: 'Checkout Tag or Revision',
+    props: { refs: [{ value: 'dev' }, { value: 'tag-b', icon: 'nodes/tag' }, { value: 'topic' }] } },
+])('$id: $label targets the displayed clone once and cancels without submission', async ({ id, label, action, kind, title, props }) => {
+  await start();
+  const pending = deferred<void>();
+  rpcTransport.replies({
+    branchesRunTop: () => {
+      rpcTransport.emitEvent('appDialogOpenEvent', { dialogId: id, kind, props });
+      return pending.promise;
+    },
+    dialogRebaseCommitChanges: [], dialogCancel: () => pending.resolve(),
+  });
+  await top(label);
+  expect(calls('branchesRunTop')).toEqual([{ action: 'ideagittool.' + action, root: b }]);
+  const dialog = within(await screen.findByRole('dialog', { name: title }));
+  if (action === 'updateProject' || action === 'push') {
+    expect(dialog.getByText(b)).toBeTruthy();
+    expect(dialog.queryByText(a)).toBeNull();
+    if (action === 'push') {
+      expect(dialog.getByText('origin')).toBeTruthy();
+      expect(dialog.getAllByText('dev')).toHaveLength(2);
+      expect(dialog.getByText('B only', { selector: '.subject' })).toBeTruthy();
+      expect(rpcTransport.last('dialogRebaseCommitChanges')?.args).toEqual([id, {
+        root: b, hashes: ['b'.repeat(40)], pushPreview: { target: 0, selection: 1 },
+      }]);
+    } else expect(dialog.getByRole('radio', { name: /Merge incoming/ })).toHaveProperty('checked', true);
+  } else {
+    const field = dialog.getByRole('textbox');
+    await waitFor(() => expect(document.activeElement).toBe(field));
+    expect(field).toHaveProperty('value', '');
+    if (action === 'createBranch') {
+      expect(dialog.getByRole('checkbox', { name: 'Checkout branch' })).toHaveProperty('checked', true);
+      fireEvent.input(field, { target: { value: 'new-topic' } });
+      expect(dialog.getByRole('button', { name: 'Create' })).toHaveProperty('disabled', false);
+    } else {
+      expect(dialog.getByRole('button', { name: 'Checkout' })).toHaveProperty('disabled', true);
+      fireEvent.keyDown(field, { key: 'ArrowDown' });
+      const choices = within(document.querySelector<HTMLElement>('.combo-popup')!);
+      expect(choices.queryByText('tag-a')).toBeNull();
+      fireEvent.click(choices.getByText('tag-b'));
+      expect(field).toHaveProperty('value', 'tag-b');
+      expect(dialog.getByRole('button', { name: 'Checkout' })).toHaveProperty('disabled', false);
+    }
+  }
+  await act(async () => { fireEvent.click(dialog.getByRole('button', { name: 'Cancel' })); });
+  expect(rpcTransport.callsOf('dialogCancel').map(c => c.args)).toEqual([[id]]);
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(calls('branchesRunTop')).toHaveLength(1);
+  expect(rpcTransport.methods().filter(m => /^(dialogSubmit|branchesRunRef|ops|commitCommit|branchesFetch)/.test(m))).toEqual([]);
+});
+
+it('C09.17: Commit focuses the displayed draft without delegating to a delayed global shortcut', async () => {
+  await start();
+  await top('Commit…');
+  expect(calls('branchesRunTop')).toEqual([]);
+  const editor = await screen.findByRole('textbox', { name: 'Commit Message' });
+  expect(editor).toHaveProperty('value', 'B draft');
+  await waitFor(() => expect(document.activeElement).toBe(editor));
+  expect(calls('commitCommit')).toEqual([]);
+});
+
+it.each(['switch', 'dismiss'])('%s: late ready cannot restore the original popup or dispatch an action', async mode => {
+  await start();
+  const ready = deferred<BranchesState>();
+  rpcTransport.reply('branchesReady', ready.promise);
+  fireEvent.click(pill());
+  expect(popup()).toBeTruthy();
+  if (mode === 'dismiss') fireEvent.click(pill());
+  else act(() => rpcTransport.emitEvent('appActiveRepoEvent', { root: a }));
+  expect(popup()).toBeNull();
+  act(() => rpcTransport.emitEvent('appActiveRepoEvent', { root: b }));
+  await act(async () => { ready.resolve(branches); });
+  expect(popup()).toBeNull();
+  expect(calls('branchesRunTop')).toEqual([]);
+  expect(calls('branchesReady')).toHaveLength(1);
+});

@@ -224,7 +224,7 @@ export function App() {
   });
   const [commitFocus, setCommitFocus] = useState<{ root: string; token: number }>();
   const [modals, setModals] = useState<ModalEntry[]>([]);
-  const [branchesAnchor, setBranchesAnchor] = useState<DOMRect | null>(null);
+  const [branchesAnchor, setBranchesAnchor] = useState<{ root: string; rect: DOMRect } | null>(null);
   // Global command palette (M3.1): `null` = closed, `''` = open with an empty query (a leading `>` /
   // `@` / `#` of the input switches the mode inside the component).
   const [palettePrefix, setPalettePrefix] = useState<string | null>(null);
@@ -1160,11 +1160,16 @@ export function App() {
   /** Floating branches popup, anchored under the pill (also `Ctrl+V` / `Cmd+Shift+\``). */
   const toggleBranches = useCallback(() => {
     const pill = branchPillRef.current;
-    if (!pill) return;
-    setBranchesAnchor(a => (a ? null : pill.getBoundingClientRect()));
+    const root = activeRootRef.current;
+    if (!pill || !root) return;
+    setBranchesAnchor(a => (a ? null : { root, rect: pill.getBoundingClientRect() }));
   }, []);
 
   const closeBranches = useCallback(() => setBranchesAnchor(null), []);
+  const branchPopup = branchesAnchor?.root === activeRepo?.root ? branchesAnchor : null;
+  useEffect(() => {
+    if (branchesAnchor && !branchPopup) closeBranches();
+  }, [branchesAnchor, branchPopup, closeBranches]);
 
   // ---------------------------------------------------------------- Command palette
 
@@ -1717,7 +1722,7 @@ export function App() {
         repos={repos}
         activeRoot={activeRepo?.root ?? null}
         consoleVisible={consoleVisible}
-        branchesOpen={branchesAnchor !== null}
+        branchesOpen={branchPopup !== null}
         branchPillRef={branchPillRef}
         busy={toolbarBusy}
         onPickRepo={() => void pickAndOpenRepo()}
@@ -1968,7 +1973,14 @@ export function App() {
           </div>
         </>
       )}
-      {branchesAnchor && <BranchesPopup anchor={branchesAnchor} onClose={closeBranches} />}
+      {branchPopup && (
+        <BranchesPopup anchor={branchPopup.rect} onClose={closeBranches} onRunTop={action => {
+          if (activeRootRef.current !== branchPopup.root || quitHoldRef.current || modalsRef.current.length) return;
+          // Commit is a local focus request, not an asynchronous global shortcut on a potentially different root.
+          if (action === 'ideagittool.commit' || action === 'commit') focusCommit();
+          else fire(commands.branchesRunTop({ action, root: branchPopup.root }));
+        }} />
+      )}
       {palettePrefix !== null && (
         <CommandPalette
           items={paletteItems}

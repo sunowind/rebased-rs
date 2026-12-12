@@ -81,6 +81,8 @@ export interface BranchesPopupContentProps {
   autoFocus?: boolean;
   /** Called when Escape is pressed with an empty query — the popup host closes itself. */
   onCloseRequest?: () => void;
+  /** The shell can bind actions to the repository that opened the popup. */
+  onRunTop?: (action: string) => void;
   /** Mounts a fixed-height popup body instead of a stretchable tab. Default: true. */
   popup?: boolean;
 }
@@ -88,7 +90,7 @@ export interface BranchesPopupContentProps {
 /**
  * IntelliJ's Git branches popup (GitBranchesTreePopup) as an embeddable component.
  */
-export function BranchesPopupContent({ autoFocus = true, onCloseRequest, popup = true }: BranchesPopupContentProps) {
+export function BranchesPopupContent({ autoFocus = true, onCloseRequest, onRunTop, popup = true }: BranchesPopupContentProps) {
   const [state, setState] = useState<BranchesState | undefined>();
   const [fetching, setFetching] = useState(false);
   const [query, setQuery] = useState('');
@@ -203,7 +205,8 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, popup =
 
   const runAction = (item: ActionItem) => {
     if (!item.action) return;
-    fire(commands.branchesRunTop({ action: item.action }));
+    if (onRunTop) onRunTop(item.action);
+    else fire(commands.branchesRunTop({ action: item.action }));
     // Top-level actions (Update Project, Commit, Push, …) leave the popup, like in IntelliJ.
     onCloseRequest?.();
   };
