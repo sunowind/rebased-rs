@@ -187,7 +187,24 @@ pub async fn stash_files(
             },
         )
         .await?;
-    if u.exit_code == 0 {
+    if u.exit_code == 0 && !u.stdout.is_empty() {
+        // The third parent is a tree of files absent from the ordinary
+        // stash. Compare its paths to an empty tree of this repo's format,
+        // never the checked-out HEAD (which may now track the same names).
+        let empty = exec
+            .run_with(
+                Some(repo.root()),
+                &["hash-object", "-t", "tree", "--stdin"],
+                ExecOptions {
+                    input: Some(Vec::new()),
+                    quiet: true,
+                    ..Default::default()
+                },
+            )
+            .await?
+            .stdout_utf8()
+            .trim()
+            .to_owned();
         for p in split_nul(&u.stdout_utf8()) {
             if !p.is_empty() {
                 files.push(StashFile {
@@ -195,7 +212,7 @@ pub async fn stash_files(
                     path: p.to_string(),
                     old_path: None,
                     status: ChangeStatus::Added,
-                    left: String::new(),
+                    left: empty.clone(),
                     right: third.clone(),
                 });
             }
@@ -336,7 +353,7 @@ mod tests {
         assert_eq!(a.left, format!("{hash}^1"));
         assert_eq!(a.right, hash);
         let u = files.iter().find(|f| f.path == "u.txt").unwrap();
-        assert_eq!(u.left, "");
+        assert_eq!(u.left, crate::log::EMPTY_TREE);
         assert_eq!(u.right, format!("{hash}^3"));
 
         // Apply (not pop): the change is back, the stash stays.

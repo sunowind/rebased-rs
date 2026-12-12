@@ -1316,19 +1316,21 @@ pub async fn stash_view(
     hash: &str,
 ) -> Result<Value, RpcError> {
     let files = state.commit.lock().await.stash_files(root, hash).await?;
-    if let Some(request) = stash_view_request(root, &files) {
+    if let Some(request) = stash_view_request(root, &files)? {
         windows::open_diff_window(app, &request)?;
     }
     to_json(&files)
 }
 
 /// Diff request of the first file of a stash (`view`).
-pub fn stash_view_request(root: &str, files: &[StashFile]) -> Option<DiffWindowRequest> {
-    let file = files.first()?;
-    let (before, after) = stash_diff_revisions(file, None);
-    let mut request = DiffWindowRequest::diff(root, &file.path, &before, &after);
-    request.old_path = file.old_path.clone();
-    Some(request)
+pub fn stash_view_request(
+    root: &str,
+    files: &[StashFile],
+) -> Result<Option<DiffWindowRequest>, RpcError> {
+    files
+        .first()
+        .map(|file| stash_file_diff_request(root, file, None))
+        .transpose()
 }
 
 fn require_stash_applied(outcome: &StashApplyOutcome) -> Result<(), RpcError> {
@@ -1438,35 +1440,58 @@ async fn unstash_as(app: &AppHandle, state: &AppState, params: &Value) -> Result
 /// `withLocal == "before"` compares the stash's left side with the working
 /// tree, `withLocal == "after"` its right side; otherwise both sides come
 /// from the stash entry.
-pub fn stash_diff_revisions(file: &StashFile, with_local: Option<&str>) -> (String, String) {
-    let revision = |rev: &str| {
-        if rev.is_empty() {
-            "HEAD".to_string()
-        } else {
-            rev.to_string()
-        }
-    };
+pub fn stash_diff_revisions(
+    file: &StashFile,
+    with_local: Option<&str>,
+) -> Result<(String, String), RpcError> {
+    if file.left.trim().is_empty() || file.right.trim().is_empty() {
+        return Err(invalid(
+            "The stash does not contain both verified comparison revisions",
+        ));
+    }
     match with_local {
-        Some("before") => (revision(&file.left), "WORKTREE".to_string()),
-        Some("after") => (revision(&file.right), "WORKTREE".to_string()),
-        _ => (
-            revision(&file.left),
-            if file.right.is_empty() {
-                "WORKTREE".to_string()
-            } else {
-                file.right.clone()
-            },
-        ),
+        Some("before") => Ok((file.left.clone(), "WORKTREE".to_string())),
+        Some("after") => Ok((file.right.clone(), "WORKTREE".to_string())),
+        None => Ok((file.left.clone(), file.right.clone())),
+        Some(_) => Err(invalid("Unknown stash comparison side")),
     }
 }
 
+fn stash_file_diff_request(
+    root: &str,
+    file: &StashFile,
+    with_local: Option<&str>,
+) -> Result<DiffWindowRequest, RpcError> {
+    use rebased_types::ChangeStatus::{Copied, Renamed};
+    // The standalone viewer sends one path for both sides. The after
+    // snapshot and local file can share the new path; other rename/copy
+    // comparisons must not masquerade as an addition from a missing path.
+    if (file.old_path.is_some() || matches!(file.status, Copied | Renamed))
+        && with_local != Some("after")
+    {
+        return Err(invalid(
+            "This stash comparison needs separate old and new paths",
+        ));
+    }
+    let (before, after) = stash_diff_revisions(file, with_local)?;
+    Ok(DiffWindowRequest::diff(root, &file.path, &before, &after))
+}
+
 async fn stash_diff(app: &AppHandle, state: &AppState, params: &Value) -> Result<Value, RpcError> {
-    let request = stash_diff_request(state, params)?;
-    windows::open_diff_window(app, &request)?;
+    let result = stash_diff_request(state, params)
+        .await
+        .and_then(|request| windows::open_diff_window(app, &request));
+    if let Err(error) = result {
+        crate::events::emit_error_toast(app, "Stash", error.message.clone());
+        return Err(error);
+    }
     Ok(Value::Null)
 }
 
-fn stash_diff_request(state: &AppState, params: &Value) -> Result<DiffWindowRequest, RpcError> {
+async fn stash_diff_request(
+    state: &AppState,
+    params: &Value,
+) -> Result<DiffWindowRequest, RpcError> {
     let file: StashFile = serde_json::from_value(
         params
             .get("file")
@@ -1475,11 +1500,32 @@ fn stash_diff_request(state: &AppState, params: &Value) -> Result<DiffWindowRequ
     )
     .map_err(|e| invalid(format!("invalid stash file: {e}")))?;
     let root = require_open_repo(state, &file.root)?;
-    validate_repo_relative_path(&root, &file.path)?;
+    let path = crate::handlers::validate_repo_content_path(&root, &file.path)?;
     let with_local = str_field(params, "withLocal");
-    let (before, after) = stash_diff_revisions(&file, with_local.as_deref());
-    let mut request = DiffWindowRequest::diff(&root, &file.path, &before, &after);
-    request.old_path = file.old_path.clone();
+    let request = stash_file_diff_request(&root, &file, with_local.as_deref())?;
+    if with_local.is_some() && path.is_dir() {
+        return Err(invalid("The selected stash file is now a local directory"));
+    }
+    // The tree-to-worktree Git diff omits untracked files. Never present
+    // one as a deletion when there is actually a same-name file on disk.
+    if with_local.is_some() && path.exists() {
+        let index = state
+            .executor
+            .run(
+                Some(Path::new(&root)),
+                &["--literal-pathspecs", "ls-files", "-z", "--", &file.path],
+            )
+            .await?;
+        if !index
+            .stdout
+            .split(|byte| *byte == 0)
+            .any(|path| path == file.path.as_bytes())
+        {
+            return Err(invalid(
+                "This local file is untracked; the stash comparison cannot display it",
+            ));
+        }
+    }
     Ok(request)
 }
 
@@ -4198,27 +4244,20 @@ mod tests {
     fn stash_diff_with_local_picks_the_stash_side() {
         let file = stash_file("LEFT", "RIGHT");
         assert_eq!(
-            stash_diff_revisions(&file, Some("before")),
+            stash_diff_revisions(&file, Some("before")).unwrap(),
             ("LEFT".to_string(), "WORKTREE".to_string())
         );
         assert_eq!(
-            stash_diff_revisions(&file, Some("after")),
+            stash_diff_revisions(&file, Some("after")).unwrap(),
             ("RIGHT".to_string(), "WORKTREE".to_string())
         );
         assert_eq!(
-            stash_diff_revisions(&file, None),
+            stash_diff_revisions(&file, None).unwrap(),
             ("LEFT".to_string(), "RIGHT".to_string())
         );
-        // Empty sides fall back to the working tree / HEAD.
         let empty = stash_file("", "");
-        assert_eq!(
-            stash_diff_revisions(&empty, None),
-            ("HEAD".to_string(), "WORKTREE".to_string())
-        );
-        assert_eq!(
-            stash_diff_revisions(&empty, Some("before")),
-            ("HEAD".to_string(), "WORKTREE".to_string())
-        );
+        assert!(stash_diff_revisions(&empty, None).is_err());
+        assert!(stash_diff_revisions(&empty, Some("before")).is_err());
     }
 
     #[tokio::test]
@@ -4295,7 +4334,7 @@ mod tests {
                 if let Some(side) = side {
                     params["withLocal"] = json!(side);
                 }
-                let request = stash_diff_request(&state, &params).unwrap();
+                let request = stash_diff_request(&state, &params).await.unwrap();
                 assert_eq!(request.repo_root, roots[i]);
                 assert_eq!(request.path, "z-shared.txt");
                 let diff = state
@@ -4322,6 +4361,160 @@ mod tests {
             }
         }
         assert_eq!([snapshot(&a), snapshot(&b)], before);
+    }
+
+    #[tokio::test]
+    async fn stash_untracked_diff_never_uses_current_head_for_the_empty_side() {
+        use crate::handlers::test_support as fixture;
+        let mut cleanup = fixture::Cleanup::new();
+        let dir = cleanup.repo("stash-untracked-empty-side");
+        let path = "same-name.txt";
+        fixture::write(&dir, path, "STASH-UNTRACKED\n");
+        fixture::git(&dir, &["stash", "push", "-q", "-u", "-m", "untracked"]);
+        let hash = fixture::git(&dir, &["rev-parse", "stash@{0}"]);
+        fixture::write(&dir, path, "CURRENT-HEAD-UNRELATED\n");
+        fixture::commit_all(&dir, "started tracking the same name");
+        fixture::write(&dir, path, "CURRENT-INDEX-UNRELATED\n");
+        fixture::git(&dir, &["add", "--", path]);
+        fixture::write(&dir, path, "CURRENT-WORKTREE\n");
+        let refs = fixture::git(&dir, &["show-ref"]);
+        let index = std::fs::read(dir.join(".git/index")).unwrap();
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let state = test_state();
+        crate::handlers::app::open_repo(&state, &root)
+            .await
+            .unwrap();
+        let files = state
+            .commit
+            .lock()
+            .await
+            .stash_files(&root, hash.trim())
+            .await
+            .unwrap();
+        let file = files.iter().find(|entry| entry.path == path).unwrap();
+        assert_eq!(file.right, format!("{}^3", hash.trim()));
+        for (side, expected) in [
+            (None, vec!["STASH-UNTRACKED"]),
+            (Some("before"), vec!["CURRENT-WORKTREE"]),
+            (Some("after"), vec!["STASH-UNTRACKED", "CURRENT-WORKTREE"]),
+        ] {
+            let mut params = json!({ "file": file });
+            if let Some(side) = side {
+                params["withLocal"] = json!(side);
+            }
+            let request = stash_diff_request(&state, &params).await.unwrap();
+            let diff = state
+                .log
+                .get_diff(
+                    &request.repo_root,
+                    &request.path,
+                    request.before.as_deref().unwrap(),
+                    request.after.as_deref().unwrap(),
+                    3,
+                )
+                .await
+                .unwrap();
+            let lines: Vec<_> = diff
+                .hunks
+                .iter()
+                .flat_map(|hunk| &hunk.lines)
+                .map(|line| line.s.as_str())
+                .collect();
+            assert_eq!(lines, expected, "{side:?}");
+        }
+        assert_eq!(fixture::git(&dir, &["show-ref"]), refs);
+        assert_eq!(std::fs::read(dir.join(".git/index")).unwrap(), index);
+        assert_eq!(
+            std::fs::read(dir.join(path)).unwrap(),
+            b"CURRENT-WORKTREE\n"
+        );
+        // The same path can also still be untracked locally. Git's generic
+        // tree/worktree diff would omit those on-disk bytes, so refuse.
+        fixture::git(&dir, &["rm", "-q", "--cached", "-f", "--", path]);
+        let unstaged_index = std::fs::read(dir.join(".git/index")).unwrap();
+        for side in ["before", "after"] {
+            let error = stash_diff_request(&state, &json!({ "file": file, "withLocal": side }))
+                .await
+                .unwrap_err();
+            assert!(
+                error.message.contains("local file is untracked"),
+                "{error:?}"
+            );
+        }
+        assert_eq!(
+            std::fs::read(dir.join(".git/index")).unwrap(),
+            unstaged_index
+        );
+        assert_eq!(
+            std::fs::read(dir.join(path)).unwrap(),
+            b"CURRENT-WORKTREE\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn renamed_stash_diff_opens_only_the_provable_new_local_side() {
+        use crate::handlers::test_support as fixture;
+        let mut cleanup = fixture::Cleanup::new();
+        let dir = cleanup.repo("stash-renamed-single-path");
+        fixture::git(&dir, &["mv", "a.txt", "new.txt"]);
+        fixture::git(&dir, &["stash", "push", "-q", "-m", "rename"]);
+        let hash = fixture::git(&dir, &["rev-parse", "stash@{0}"]);
+        fixture::write(&dir, "new.txt", "CURRENT-NEW-PATH\n");
+        fixture::commit_all(&dir, "created new path in current checkout");
+        fixture::write(&dir, "a.txt", "UNRELATED-OLD-PATH\n");
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let state = test_state();
+        crate::handlers::app::open_repo(&state, &root)
+            .await
+            .unwrap();
+        let files = state
+            .commit
+            .lock()
+            .await
+            .stash_files(&root, hash.trim())
+            .await
+            .unwrap();
+        let file = files.iter().find(|entry| entry.path == "new.txt").unwrap();
+        assert_eq!(file.old_path.as_deref(), Some("a.txt"));
+
+        for side in [None, Some("before")] {
+            let mut params = json!({ "file": file });
+            if let Some(side) = side {
+                params["withLocal"] = json!(side);
+            }
+            let error = stash_diff_request(&state, &params).await.unwrap_err();
+            assert!(
+                error.message.contains("separate old and new paths"),
+                "{error:?}"
+            );
+        }
+        let request = stash_diff_request(&state, &json!({ "file": file, "withLocal": "after" }))
+            .await
+            .unwrap();
+        assert_eq!(request.path, "new.txt");
+        assert!(request.old_path.is_none());
+        let diff = state
+            .log
+            .get_diff(
+                &request.repo_root,
+                &request.path,
+                request.before.as_deref().unwrap(),
+                request.after.as_deref().unwrap(),
+                3,
+            )
+            .await
+            .unwrap();
+        let lines: Vec<_> = diff
+            .hunks
+            .iter()
+            .flat_map(|hunk| &hunk.lines)
+            .map(|line| line.s.as_str())
+            .collect();
+        assert_eq!(lines, ["hello", "CURRENT-NEW-PATH"]);
+        assert_eq!(
+            std::fs::read(dir.join("a.txt")).unwrap(),
+            b"UNRELATED-OLD-PATH\n"
+        );
     }
 
     /// The Unstash dialog's `list` / `drop` / `clear` / `view` methods run
@@ -4354,7 +4547,9 @@ mod tests {
             .await
             .unwrap();
         assert!(files.iter().any(|f| f.path == "a.txt"));
-        let request = stash_view_request(&root, &files).expect("diff request");
+        let request = stash_view_request(&root, &files)
+            .unwrap()
+            .expect("diff request");
         assert_eq!(request.path, "a.txt");
 
         let after_drop = stash_drop_and_list(&state, &root, &ref_name).await.unwrap();
