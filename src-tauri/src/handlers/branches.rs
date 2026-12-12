@@ -351,9 +351,10 @@ pub async fn open_new_branch_dialog(
             }
             (l, r)
         });
-    let current_branch = repo.info().branch.unwrap_or_default();
+    let current_branch = repo.info().branch.unwrap_or_else(|| "HEAD".to_owned());
+    let start_label = from.as_deref().unwrap_or(&current_branch);
     let props = json!({
-        "title": format!("New Branch from '{}'", from.as_deref().unwrap_or(&current_branch)),
+        "title": format!("New Branch from '{start_label}'"),
         "okLabel": "Create",
         "initial": initial,
         "mode": "create",
@@ -364,6 +365,13 @@ pub async fn open_new_branch_dialog(
         "remotes": remotes,
         "renaming": Value::Null,
     });
+    // If no start point was selected, pin HEAD now, not at submission time.
+    let from = match from {
+        Some(from) => from,
+        None => engine::rev_parse(&state.executor, repo.root(), "HEAD")
+            .await
+            .ok_or_else(|| invalid("The repository has no commit to branch from"))?,
+    };
     let app_handle = app.clone();
     let root_owned = root.to_string();
     let methods: DialogMethods = Arc::new(move |_id, method, payload| {
@@ -382,24 +390,24 @@ pub async fn open_new_branch_dialog(
                 .unwrap_or(true);
             let overwrite = bool_field(&payload, "overwrite");
             let state = app.state::<AppState>();
+            let root = crate::handlers::require_open_repo(&state, &root)?;
             let options = branches::CreateBranchOptions {
                 name: &name,
-                from: from.as_deref(),
+                from: Some(&from),
                 checkout,
                 overwrite,
                 track: false,
                 smart_policy: rebased_core::ops::engine::SmartPolicy::Smart,
             };
-            branches::create_branch(
+            let outcome = branches::create_branch(
                 &state.executor,
                 std::path::Path::new(&root),
                 &options,
                 Some(&state.store),
             )
             .await?;
-            if let Some(repo) = state.repos.get(&root) {
-                let _ = repo.refresh().await;
-            }
+            crate::handlers::ops::require_outcome_ok(&outcome)?;
+            crate::handlers::ops::after_dialog_operation(&app, &state, &root).await;
             Ok(DialogStep::Resolve(json!({ "name": name })))
         })
     });

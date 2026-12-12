@@ -447,7 +447,7 @@ fn validate_git_arg(value: &str, context: &str) -> Result<(), RpcError> {
 
 /// Rejects a dialog `submit` when the operation failed (the webview keeps the
 /// dialog open and shows the message); conflicts are a normal outcome.
-fn require_outcome_ok(outcome: &OperationOutcome) -> Result<(), RpcError> {
+pub(crate) fn require_outcome_ok(outcome: &OperationOutcome) -> Result<(), RpcError> {
     match outcome {
         OperationOutcome::Error { .. } | OperationOutcome::LocalChanges { .. } => {
             Err(invalid(outcome_error_message(outcome)))

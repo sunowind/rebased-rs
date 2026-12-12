@@ -1667,10 +1667,14 @@ async fn host_command(app: &AppHandle, state: &AppState, args: &Value) -> Result
         }
         "ideagittool.createBranch" => {
             let p = args.get("args").cloned().unwrap_or(Value::Null);
-            let name = str_field(&p, "name")
-                .or_else(|| str_field(&p, "startPoint"))
-                .unwrap_or_else(|| "new-branch".to_string());
             let from = str_field(&p, "startPoint");
+            let Some(name) = str_field(&p, "name").or_else(|| from.clone()) else {
+                let root = str_field(&p, "root").unwrap_or(root);
+                let root = require_open_repo(state, &root)?;
+                crate::handlers::branches::open_new_branch_dialog(app, state, &root, "", None)
+                    .await?;
+                return Ok(Value::Null);
+            };
             let options = rebased_core::ops::branches::CreateBranchOptions {
                 name: &name,
                 from: from.as_deref(),
