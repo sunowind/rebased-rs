@@ -231,8 +231,28 @@ export function changeAction(store: LogStore, id: string, changes: Change[]) {
   store.sendAction('change', { id, changes, left: d.left, right: d.right, hashes: store.selectedRows().map(r => r.h) });
 }
 
+/** Destructive snapshot restore only runs for one current commit and explicit file selections. */
+export function canRestoreSelectedFiles(store: LogStore, files: Change[]): boolean {
+  const details = store.details;
+  const commit = details?.details[0];
+  const root = files[0]?.root;
+  return !!details && !!commit && !!root && details.details.length === 1 && commit.parents.length <= 1 && !details.toParents
+    && !store.detailsLoading && store.selection.size === 1 && store.selection.has(commit.hash)
+    && commit.root === root && files.every(file => file.root === root);
+}
+
+export function restoreSelectedFiles(store: LogStore, id: 'revertSelected' | 'applySelected', files: Change[]) {
+  if (!canRestoreSelectedFiles(store, files)) return;
+  const details = store.details!;
+  store.sendAction('change', { id, root: files[0].root, changes: files, left: details.left, right: details.right, hashes: [...store.selection] });
+}
+
 /** Vcs.Log.ChangesBrowser.Popup; `onOpenFile` routes Edit Source into the built-in viewer. */
-export async function changesMenu(store: LogStore, anchor: Anchor, changes: Change[], onOpenFile?: (root: string, path: string, line?: number) => void) {
+export async function changesMenu(store: LogStore, anchor: Anchor, changes: Change[], onOpenFile?: (root: string, path: string, line?: number) => void, selectedFiles: Change[] = changes) {
+  const restoreDetails = store.details;
+  const restore = (id: 'revertSelected' | 'applySelected') => () => {
+    if (restoreDetails === store.details) restoreSelectedFiles(store, id, selectedFiles);
+  };
   const none = changes.length === 0;
   const c = (id: string) => () => changeAction(store, id, changes);
   const single = store.selection.size === 1;
@@ -277,8 +297,8 @@ export async function changesMenu(store: LogStore, anchor: Anchor, changes: Chan
       },
       { label: t('Open Repository Version'), disabled: none, action: c('openRepositoryVersion') },
       { separator: true },
-      { label: t('Revert Selected Changes'), icon: 'vcs/revert', disabled: none, action: c('revertSelected') },
-      { label: t('Cherry-Pick Selected Changes'), disabled: none, action: c('applySelected') },
+      { label: t('Restore Selected Files from Parent'), icon: 'vcs/revert', disabled: !canRestoreSelectedFiles(store, selectedFiles), action: restore('revertSelected') },
+      { label: t('Restore Selected Files from Commit'), disabled: !canRestoreSelectedFiles(store, selectedFiles), action: restore('applySelected') },
       { label: t('Drop Selected Changes'), disabled: !editable, action: c('dropSelected') },
       { label: t('Extract Selected Changes to Separate Commit…'), disabled: !editable || all, action: c('extractSelected') },
       { label: t('Create Patch…'), icon: 'vcs/patch', disabled: none, action: c('createPatch') },

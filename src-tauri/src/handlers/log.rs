@@ -870,32 +870,22 @@ async fn change_action(app: &AppHandle, state: &AppState, args: &Value) -> Resul
             refresh_repo(state, &root).await;
             Ok(value)
         }
-        // Revert the commit's changes on the selected files only: their
-        // working-tree content goes back to the left revision, everything
-        // else (including unrelated local edits) stays untouched.
-        "revertSelected" => {
-            let left = str_field(args, "left")
-                .or_else(|| {
-                    str_list_field(args, "hashes")
-                        .first()
-                        .map(|hash| format!("{hash}^"))
-                })
-                .ok_or_else(|| invalid("revertSelected requires the commit revision"))?;
+        // Snapshot restoration is not a reverse patch or a cherry-pick.
+        "revertSelected" | "applySelected" => {
+            if str_list_field(args, "hashes").len() != 1
+                || changes.iter().any(|change| change.root != root)
+            {
+                return Err(invalid("Select files from a single commit and repository"));
+            }
+            let side = if id == "revertSelected" {
+                "left"
+            } else {
+                "right"
+            };
+            let revision = str_field(args, side)
+                .ok_or_else(|| invalid("Restore requires a source revision"))?;
             let paths = change_paths(&changes)?;
-            restore_paths_from(&state.executor, &root, &left, &paths).await?;
-            refresh_repo(state, &root).await;
-            Ok(Value::Null)
-        }
-        // Cherry-Pick Selected Changes: check the commit's version of the
-        // selected files out into the working tree (`Get`), never stage it.
-        "applySelected" => {
-            let right = str_field(args, "right")
-                .or_else(|| str_list_field(args, "hashes").first().cloned())
-                .ok_or_else(|| invalid("applySelected requires the commit revision"))?;
-            let paths = change_paths(&changes)?;
-            restore_paths_from(&state.executor, &root, &right, &paths).await?;
-            refresh_repo(state, &root).await;
-            Ok(Value::Null)
+            restore_selected_files(app, state, &root, &revision, &paths).await
         }
         "createPatch" => {
             let keys: Vec<String> = changes
@@ -1506,9 +1496,136 @@ fn validate_revision_arg(revision: &str) -> Result<(), RpcError> {
     Ok(())
 }
 
+/// Asks before replacing selected worktree paths with a fixed Git tree.
+async fn restore_selected_files(
+    app: &AppHandle,
+    state: &AppState,
+    root: &str,
+    revision: &str,
+    paths: &[String],
+) -> Result<Value, RpcError> {
+    validate_revision_arg(revision)?;
+    let tree = state
+        .executor
+        .run(
+            Some(Path::new(root)),
+            &["rev-parse", "--verify", &format!("{revision}^{{tree}}")],
+        )
+        .await?
+        .stdout_utf8()
+        .trim()
+        .to_string();
+    ensure_restorable_paths(&state.executor, root, &tree, paths).await?;
+    let details = format!(
+        "Repository: {root}\nSource: {revision} ({tree})\n\n{}",
+        paths.join("\n")
+    );
+    let title = "Restore Selected Files";
+    let props = dialog::confirm_props(
+        title,
+        "Replace these working-tree files with the selected version? A file absent from that version will be removed. The index stays unchanged.",
+        &[("Cancel", true), ("Restore", false)],
+        Some(&details),
+    );
+    if show_dialog(app, &state.dialogs, "confirm", props, None)
+        .await?
+        .as_ref()
+        .and_then(dialog::chosen_button)
+        .as_deref()
+        != Some("Restore")
+    {
+        return Ok(Value::Null);
+    }
+    require_open_repo(state, root)?;
+    restore_clean_paths_from(&state.executor, root, &tree, paths).await?;
+    refresh_repo(state, root).await;
+    events::emit_info_toast(app, title, format!("Restored {} file(s).", paths.len()));
+    Ok(Value::Null)
+}
+
+/// Refuse all changes if any selected path is dirty or denotes a directory.
+async fn ensure_restorable_paths(
+    exec: &rebased_core::exec::GitExecutor,
+    root: &str,
+    revision: &str,
+    paths: &[String],
+) -> Result<(), RpcError> {
+    if paths.is_empty() {
+        return Err(invalid("No file is selected"));
+    }
+    validate_revision_arg(revision)?;
+    for path in paths {
+        let absolute = crate::handlers::validate_repo_content_path(root, path)?;
+        if absolute.is_dir() {
+            return Err(invalid(format!("Cannot restore a directory: {path}")));
+        }
+    }
+
+    let mut source_args = vec!["--literal-pathspecs", "ls-tree", "-z", revision, "--"];
+    source_args.extend(paths.iter().map(String::as_str));
+    let source = exec.run(Some(Path::new(root)), &source_args).await?;
+    let invalid_kind = source
+        .stdout
+        .split(|b| *b == 0)
+        .filter(|entry| !entry.is_empty())
+        .any(|entry| entry.split(|b| *b == b' ').nth(1) != Some(b"blob".as_slice()));
+    if invalid_kind {
+        return Err(invalid(
+            "A selected path is not a file in the source version",
+        ));
+    }
+
+    let mut status_args = vec![
+        "--literal-pathspecs",
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+        "--ignored=matching",
+        "--ignore-submodules=none",
+        "--no-renames",
+        "--",
+    ];
+    status_args.extend(paths.iter().map(String::as_str));
+    let status = exec.run(Some(Path::new(root)), &status_args).await?;
+    if !status.stdout.is_empty() {
+        let dirty: Vec<_> = status
+            .stdout
+            .split(|b| *b == 0)
+            .filter_map(|entry| entry.get(3..))
+            .map(String::from_utf8_lossy)
+            .collect();
+        return Err(invalid(format!(
+            "No files restored. Commit or stash local changes to the selected paths first:\n{}",
+            dirty.join("\n")
+        )));
+    }
+    Ok(())
+}
+
+/// Restores exact working-tree files from a snapshot, leaving the index unchanged.
+async fn restore_clean_paths_from(
+    exec: &rebased_core::exec::GitExecutor,
+    root: &str,
+    revision: &str,
+    paths: &[String],
+) -> Result<(), RpcError> {
+    ensure_restorable_paths(exec, root, revision, paths).await?;
+    let source = format!("--source={revision}");
+    let mut args = vec![
+        "--literal-pathspecs",
+        "restore",
+        &source,
+        "--worktree",
+        "--",
+    ];
+    args.extend(paths.iter().map(String::as_str));
+    exec.run(Some(Path::new(root)), &args).await?;
+    Ok(())
+}
+
 /// Restores worktree files from `revision` (`git restore --source=<rev>
-/// --worktree`): the workhorse of Get / Revert Selected Changes /
-/// Cherry-Pick Selected Changes. The index is left untouched.
+/// --worktree`) for the history Get command. The index is left untouched.
 pub async fn restore_paths_from(
     exec: &rebased_core::exec::GitExecutor,
     root: &str,
@@ -2280,7 +2397,7 @@ mod tests {
         );
     }
 
-    /// `revertSelected` / `applySelected` / `historyGet` restore worktree
+    /// `revertSelected` / `applySelected` restore worktree
     /// content only: the index and unrelated local edits stay untouched.
     #[tokio::test]
     async fn restore_paths_only_touches_the_worktree() {
@@ -2296,7 +2413,7 @@ mod tests {
         let state = test_state();
 
         // Revert selected changes: a.txt goes back to the parent revision.
-        restore_paths_from(&state.executor, &root, &parent, &["a.txt".to_string()])
+        restore_clean_paths_from(&state.executor, &root, &parent, &["a.txt".to_string()])
             .await
             .unwrap();
         assert_eq!(
@@ -2310,19 +2427,35 @@ mod tests {
             ""
         );
 
-        // Cherry-Pick Selected Changes / Get: back to the commit revision.
-        restore_paths_from(&state.executor, &root, &head, &["a.txt".to_string()])
+        // Restoring a different snapshot must not overwrite the local copy above.
+        let error = restore_clean_paths_from(&state.executor, &root, &head, &["a.txt".to_string()])
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("No files restored"));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "hello\n"
+        );
+        // A clean selected file can still be restored if other files are dirty.
+        crate::handlers::test_support::write(&dir, "a.txt", "second\n");
+        crate::handlers::test_support::write(&dir, "b.txt", "local\n");
+        restore_clean_paths_from(&state.executor, &root, &head, &["a.txt".to_string()])
             .await
             .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("b.txt")).unwrap(),
+            "local\n"
+        );
         assert_eq!(
             std::fs::read_to_string(dir.join("a.txt")).unwrap(),
             "second\n"
         );
 
         // Paths outside the repository are rejected.
-        let error = restore_paths_from(&state.executor, &root, &head, &["../escape".to_string()])
-            .await
-            .unwrap_err();
+        let error =
+            restore_clean_paths_from(&state.executor, &root, &head, &["../escape".to_string()])
+                .await
+                .unwrap_err();
         assert_eq!(error.code, "invalid");
         // So are revisions that look like options.
         assert!(validate_revision_arg("-x").is_err());

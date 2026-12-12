@@ -531,6 +531,8 @@
   "In {0} branches:": "在 {0} 个分支中：",
   "Show all": "全部显示",
   "Revert Selected Changes": "还原所选更改",
+  "Restore Selected Files from Parent": "从父提交恢复所选文件",
+  "Restore Selected Files from Commit": "从该提交恢复所选文件",
   "History Up to Here": "截至此处的历史记录",
   "Show Only Affected Changes": "仅显示受影响的更改",
   "Expand": "展开",

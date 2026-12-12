@@ -10,9 +10,9 @@ import { DiffViewer } from '../diff/DiffViewer';
 import { fileIconName } from '../lib/icons';
 import { t } from '../lib/l10n';
 import { anchorAt, MenuEntry } from '../lib/menu';
-import { changeAction, changesMenu, layoutMenu } from './menus';
+import { canRestoreSelectedFiles, changeAction, changesMenu, layoutMenu, restoreSelectedFiles } from './menus';
 import { refLabels, RefLabels } from './refs';
-import { useLogStoreSlice } from './store';
+import { type LogStore, useLogStoreSlice } from './store';
 import { formatDate } from './table';
 
 const onDate = (ts: number) => formatDate(ts);
@@ -21,6 +21,7 @@ const onDate = (ts: number) => formatDate(ts);
 type OpenFile = (root: string, path: string, line?: number) => void;
 
 type CNode = TreeNode<{ change?: Change }>;
+type LogStoreDetails = LogStore['details'];
 
 function statusTip(c: Change) {
   const names: Record<string, string> = { M: t('Modified'), A: t('Added'), D: t('Deleted'), R: t('Moved'), C: t('Copied'), T: t('Type changed') };
@@ -35,7 +36,7 @@ function fileNode(c: Change, flat: boolean): CNode {
   return { key: `f:${c.oldPath ?? ''}>${c.path}`, label: name, text: name, icon: fileIconName(c.path), labelClass: `st-${c.status}`, hint, data: { change: c }, tip: `${c.path}\n${statusTip(c)}` };
 }
 
-function ChangesTree({ onOpenFile }: { onOpenFile?: OpenFile }) {
+function ChangesTree({ onOpenFile, onRestoreSelection }: { onOpenFile?: OpenFile; onRestoreSelection: (details: LogStoreDetails, files: Change[]) => void }) {
   const s = useLogStoreSlice(['details', 'settings', 'filters', 'selection', 'rows']);
   const d = s.details;
   const grouped = s.settings.changesGroupByDirectory;
@@ -113,6 +114,12 @@ function ChangesTree({ onOpenFile }: { onOpenFile?: OpenFile }) {
     s.previewChange = undefined;
   }, [d]);
 
+  const selectedFiles = (sel: Set<string>) => {
+    const files: Change[] = [];
+    walkTree(nodes, node => { if (sel.has(node.key) && node.data?.change) files.push(node.data.change); });
+    return files;
+  };
+
   const selectedChanges = (sel = selection): Change[] => {
     const out: Change[] = [];
     walkTree(nodes, n => {
@@ -166,6 +173,7 @@ function ChangesTree({ onOpenFile }: { onOpenFile?: OpenFile }) {
       selection={selection}
       onSelectionChange={(sel, lead) => {
         setSelection(sel);
+        onRestoreSelection(d, selectedFiles(sel));
         // The diff preview follows the selected file.
         if (lead?.data?.change && s.previewChange !== lead.data.change) {
           s.previewChange = lead.data.change;
@@ -205,7 +213,10 @@ function ChangesTree({ onOpenFile }: { onOpenFile?: OpenFile }) {
           return true;
         }
       }}
-      onContextMenu={(e, sel) => changesMenu(s, anchorAt(e), selectedChanges(new Set(sel.map(n => n.key))), onOpenFile)}
+      onContextMenu={(e, sel) => {
+        const keys = new Set(sel.map(n => n.key));
+        void changesMenu(s, anchorAt(e), selectedChanges(keys), onOpenFile, selectedFiles(keys));
+      }}
       emptyText={t('No changes')}
     />
   );
@@ -358,7 +369,9 @@ export function DiffPreview({ onOpenFile }: { onOpenFile?: OpenFile } = {}) {
 
 /** Right panel of the log tab: the changed files tree above, optional details below. */
 export function RightPanel({ onOpenFile }: { onOpenFile?: OpenFile } = {}) {
-  const s = useLogStoreSlice(['details', 'settings', 'filters']);
+  const s = useLogStoreSlice(['details', 'settings', 'filters', 'selection']);
+  const [restoreSelection, setRestoreSelection] = useState<{ details: LogStoreDetails; files: Change[] }>();
+  const selectedForRestore = restoreSelection?.details === s.details ? restoreSelection?.files ?? [] : [];
   const groupMenu = (): MenuEntry[] => [
     {
       label: t('Group By'),
@@ -376,7 +389,7 @@ export function RightPanel({ onOpenFile }: { onOpenFile?: OpenFile } = {}) {
     <div class="log-right" style={{ height: '100%' }}>
       <Toolbar>
         <ActionButton icon="vcs/diff" tip={t('Show Diff')} shortcut="Ctrl+D" disabled={!allChanges.length} onClick={() => changeAction(s, 'diff', allChanges)} />
-        <ActionButton icon="vcs/revert" tip={t('Revert Selected Changes')} disabled={!allChanges.length} onClick={() => changeAction(s, 'revertSelected', allChanges)} />
+        <ActionButton icon="vcs/revert" tip={t('Restore Selected Files from Parent')} disabled={!canRestoreSelectedFiles(s, selectedForRestore)} onClick={() => restoreSelectedFiles(s, 'revertSelected', selectedForRestore)} />
         <ActionButton icon="general/history" tip={t('History Up to Here')} disabled={allChanges.length !== 1} onClick={() => changeAction(s, 'historyUpToHere', allChanges)} />
         {s.filters.paths.length > 0 && (
           <ActionButton icon="nodes/folder" tip={t('Show Only Affected Changes')} toggled={s.settings.showOnlyAffectedChanges} onClick={() => s.updateSettings({ showOnlyAffectedChanges: !s.settings.showOnlyAffectedChanges })} />
@@ -386,7 +399,7 @@ export function RightPanel({ onOpenFile }: { onOpenFile?: OpenFile } = {}) {
         <ActionButton icon="general/expandAll" tip={t('Expand All')} onClick={() => s.treeCommand('expand')} />
         <ActionButton icon="general/collapseAll" tip={t('Collapse All')} onClick={() => s.treeCommand('collapse')} />
       </Toolbar>
-      <ChangesTree onOpenFile={onOpenFile} />
+      <ChangesTree onOpenFile={onOpenFile} onRestoreSelection={(details, files) => setRestoreSelection({ details, files })} />
     </div>
   );
   if (!s.settings.showDetails) return tree;
