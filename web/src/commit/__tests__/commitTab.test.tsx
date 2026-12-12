@@ -11,6 +11,7 @@ import { installDomShims } from '../../test/dom';
 import { CommitTab } from '../commitTab';
 import { CommitSidebar } from '../commitSidebar';
 import { changeKey } from '../changesTree';
+import * as keys from '../../lib/keys';
 
 vi.mock('../../lib/rpc', async () => (await import('../../test/rpcMock')).rpcModule());
 
@@ -136,6 +137,37 @@ describe('CommitTab: changes tree', () => {
 
     expect(onPreviewDiff).toHaveBeenCalledTimes(1);
     expect(onPreviewDiff.mock.calls[0][0]).toMatchObject({ path: 'src/app.ts' });
+  });
+
+  it.each(['Delete', 'Backspace', 'context menu'])('requests deletion of only the targeted file via %s', entry => {
+    const target = change('dir/[local] file.txt', { status: '?' });
+    const untouched = change('keep.txt', { status: '?' });
+    rpcTransport.reply('commitDeleteFiles', undefined);
+    renderTab(commitState({ unversioned: [target, untouched], included: [changeKey(untouched)] }));
+    fireEvent.click(screen.getByRole('button', { name: 'Expand All' }));
+    const row = treeItem('[local] file.txt');
+    if (entry === 'context menu') {
+      fireEvent.mouseDown(treeItem('keep.txt'));
+      fireEvent.contextMenu(row);
+      fireEvent.click(screen.getByRole('menuitem', { name: /^Delete/ }));
+    } else {
+      fireEvent.mouseDown(row);
+      const tree = screen.getByRole('tree');
+      if (entry === 'Backspace') {
+        const mac = vi.spyOn(keys, 'isMac', 'get').mockReturnValue(true);
+        try {
+          fireEvent.keyDown(tree, { key: 'Backspace', metaKey: true });
+          expect(rpcTransport.callsOf('commitDeleteFiles')).toHaveLength(0);
+          fireEvent.keyDown(tree, { key: 'Backspace' });
+        } finally {
+          mac.mockRestore();
+        }
+      } else {
+        fireEvent.keyDown(tree, { key: 'Delete' });
+      }
+    }
+    expect(rpcTransport.callsOf('commitDeleteFiles')).toHaveLength(1);
+    expect(rpcTransport.paramsOf('commitDeleteFiles')).toEqual({ keys: ['/repo\0dir/[local] file.txt'] });
   });
 
   it.each(['toolbar', 'Ctrl+D', 'Cmd+D', 'context menu'])('previews the exact untracked change via %s without staging it', async entry => {

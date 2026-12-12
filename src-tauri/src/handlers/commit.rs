@@ -115,33 +115,10 @@ pub async fn dispatch(
         }
         "deleteFiles" => {
             let keys = str_list_field(&params, "keys");
-            let view = state.commit.lock().await.build_state().await?;
-            let changes = changes_for_keys(&view, &keys);
-            if !changes.is_empty() {
-                let details = changes
-                    .iter()
-                    .map(|c| format!("{}: {}", c.root, c.path))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let props = confirm_props(
-                    "Delete Files",
-                    &format!(
-                        "Permanently delete {} file(s)? This cannot be undone.",
-                        changes.len()
-                    ),
-                    &[("Delete", true), ("Cancel", false)],
-                    Some(&details),
-                );
-                if show_dialog(app, &state.dialogs, "confirm", props, None)
-                    .await?
-                    .as_ref()
-                    .and_then(dialog::chosen_button)
-                    .as_deref()
-                    == Some("Delete")
-                {
-                    state.commit.lock().await.delete_files(&keys)?;
-                }
-            }
+            confirmed_delete_files(state, &keys, |props| {
+                show_dialog(app, &state.dialogs, "confirm", props, None)
+            })
+            .await?;
             Value::Null
         }
         "newChangelist" => new_changelist(app, state, &params).await?,
@@ -311,6 +288,112 @@ pub async fn dispatch(
         broadcast_state(app, state).await?;
     }
     Ok(value)
+}
+
+// Do not follow the leaf: deleting a symlink removes the link, not its target.
+// The actual unlink remains in the core, with its own descriptor-relative checks.
+fn delete_file_version(change: &Change) -> Result<impl Eq, RpcError> {
+    let changed = || {
+        invalid(format!(
+            "File changed; review before deleting: {}",
+            change.path
+        ))
+    };
+    let mut path = PathBuf::from(&change.root);
+    let mut components = Path::new(&change.path).components().peekable();
+    while let Some(component) = components.next() {
+        let Component::Normal(name) = component else {
+            return Err(changed());
+        };
+        if name.eq_ignore_ascii_case(".git") {
+            return Err(changed());
+        }
+        path.push(name);
+        let meta = std::fs::symlink_metadata(&path).map_err(|_| changed())?;
+        if components.peek().is_some() {
+            if !meta.is_dir() {
+                return Err(changed());
+            }
+            continue;
+        }
+        if !meta.is_file() && !meta.is_symlink() {
+            return Err(changed());
+        }
+        #[cfg(unix)]
+        let identity = {
+            use std::os::unix::fs::MetadataExt;
+            (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
+        };
+        #[cfg(not(unix))]
+        let identity = meta.created().map_err(|_| changed())?;
+        return Ok((
+            identity,
+            meta.file_type(),
+            meta.len(),
+            meta.modified().map_err(|_| changed())?,
+        ));
+    }
+    Err(changed())
+}
+
+async fn confirmed_delete_files<F>(
+    state: &AppState,
+    keys: &[String],
+    confirm: impl FnOnce(Value) -> F,
+) -> Result<(), RpcError>
+where
+    F: std::future::Future<Output = Result<Option<Value>, RpcError>>,
+{
+    use rebased_core::commit::change_key_of;
+
+    let view = state.commit.lock().await.build_state().await?;
+    let mut changes = changes_for_keys(&view, keys);
+    let mut seen = std::collections::HashSet::new();
+    changes.retain(|c| {
+        c.status != rebased_types::ChangeStatus::Deleted && seen.insert(change_key_of(c))
+    });
+    if changes.is_empty() {
+        return Ok(());
+    }
+    let versions = changes
+        .iter()
+        .map(delete_file_version)
+        .collect::<Result<Vec<_>, _>>()?;
+    let details = changes
+        .iter()
+        .map(|c| format!("{}: {}", c.root, c.path))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let props = confirm_props(
+        "Delete Files",
+        &format!(
+            "Permanently delete {} file(s)? This cannot be undone.",
+            changes.len()
+        ),
+        &[("Delete", true), ("Cancel", false)],
+        Some(&details),
+    );
+    if confirm(props)
+        .await?
+        .as_ref()
+        .and_then(dialog::chosen_button)
+        .as_deref()
+        == Some("Delete")
+    {
+        let mut commit = state.commit.lock().await;
+        for (change, version) in changes.iter().zip(versions) {
+            if delete_file_version(change)? != version {
+                return Err(invalid(
+                    "Files changed while confirming; review them and try again",
+                ));
+            }
+        }
+        // Never pass the original selection: stale keys not shown in the dialog
+        // could have become valid again while it was open.
+        let approved: Vec<_> = changes.iter().map(change_key_of).collect();
+        commit.delete_files(&approved)?;
+    }
+    Ok(())
 }
 
 /// Methods that change the repository / persisted state (the `commit.state`
@@ -2999,6 +3082,111 @@ mod tests {
         );
         assert!(settings.show_ignored);
         assert!(settings.group_by_directory);
+    }
+
+    #[tokio::test]
+    async fn delete_files_removes_only_the_paths_shown_in_the_confirmation() {
+        use crate::handlers::test_support::{git, write, Cleanup};
+        use rebased_core::commit::change_key;
+        use std::fs;
+
+        let mut cleanup = Cleanup::new();
+        let state = test_state();
+        let a = cleanup.repo("delete-selected").canonicalize().unwrap();
+        let b = cleanup.repo("delete-other").canonicalize().unwrap();
+        let target = "dir/[local] file.txt";
+        for repo in [&a, &b] {
+            write(repo, target, "untracked");
+            write(repo, "a.txt", "staged");
+            git(repo, &["add", "a.txt"]);
+            write(repo, "a.txt", "working");
+            crate::handlers::app::open_repo(&state, repo.to_str().unwrap())
+                .await
+                .unwrap();
+        }
+        let root = a.to_str().unwrap();
+        let keys = [change_key(root, target), change_key(root, "stale.txt")];
+        let index = git(&a, &["ls-files", "--stage"]);
+        let other_index = git(&b, &["ls-files", "--stage"]);
+        for answer in [None, Some(json!({"button":"Cancel"}))] {
+            confirmed_delete_files(&state, &keys, |props| async move {
+                assert_eq!(props["title"], "Delete Files");
+                assert_eq!(
+                    props["message"],
+                    "Permanently delete 1 file(s)? This cannot be undone."
+                );
+                assert_eq!(props["details"], format!("{root}: {target}"));
+                Ok(answer)
+            })
+            .await
+            .unwrap();
+            assert_eq!(fs::read(a.join(target)).unwrap(), b"untracked");
+        }
+
+        // A stale selection becomes visible again while the dialog is open.
+        confirmed_delete_files(&state, &keys, |props| {
+            assert_eq!(props["details"], format!("{root}: {target}"));
+            async {
+                write(&a, "stale.txt", "new work");
+                state.commit.lock().await.refresh().await.unwrap();
+                Ok(Some(json!({"button":"Delete"})))
+            }
+        })
+        .await
+        .unwrap();
+        assert!(!a.join(target).exists());
+        assert_eq!(fs::read(a.join("stale.txt")).unwrap(), b"new work");
+        assert_eq!(fs::read(b.join(target)).unwrap(), b"untracked");
+        assert_eq!(git(&a, &["ls-files", "--stage"]), index);
+        assert_eq!(git(&b, &["ls-files", "--stage"]), other_index);
+        for repo in [&a, &b] {
+            assert_eq!(fs::read(repo.join("a.txt")).unwrap(), b"working");
+        }
+    }
+
+    #[tokio::test]
+    async fn delete_files_refuses_the_whole_selection_if_a_file_was_replaced() {
+        use crate::handlers::test_support::{write, Cleanup};
+        use rebased_core::commit::change_key;
+        use std::fs;
+
+        let mut cleanup = Cleanup::new();
+        let state = test_state();
+        let repo = cleanup.repo("delete-replaced").canonicalize().unwrap();
+        let root = repo.to_str().unwrap();
+        write(&repo, "keep.txt", "first");
+        write(&repo, "swap.txt", "before");
+        fs::remove_file(repo.join("a.txt")).unwrap();
+        crate::handlers::app::open_repo(&state, root).await.unwrap();
+        let keys = ["keep.txt", "swap.txt", "a.txt", "keep.txt"].map(|path| change_key(root, path));
+        let err = confirmed_delete_files(&state, &keys, |props| {
+            assert_eq!(
+                props["details"],
+                format!("{root}: keep.txt\n{root}: swap.txt")
+            );
+            write(&repo, "new.txt", "after!");
+            fs::rename(repo.join("new.txt"), repo.join("swap.txt")).unwrap();
+            async { Ok(Some(json!({"button":"Delete"}))) }
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "invalid");
+        assert_eq!(fs::read(repo.join("keep.txt")).unwrap(), b"first");
+        assert_eq!(fs::read(repo.join("swap.txt")).unwrap(), b"after!");
+
+        let err = confirmed_delete_files(&state, &keys, |_| {
+            fs::remove_file(repo.join("swap.txt")).unwrap();
+            write(&repo, "swap.txt/new.txt", "not selected");
+            async { Ok(Some(json!({"button":"Delete"}))) }
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "invalid");
+        assert_eq!(fs::read(repo.join("keep.txt")).unwrap(), b"first");
+        assert_eq!(
+            fs::read(repo.join("swap.txt/new.txt")).unwrap(),
+            b"not selected"
+        );
     }
 
     #[tokio::test]
