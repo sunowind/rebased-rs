@@ -8,7 +8,7 @@
 // records of worktrees whose directory is gone). Both refresh the list afterwards and report host
 // failures in the panel's error slot.
 
-import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { ActionButton, Toolbar } from '../lib/components';
 import { externalToolEntries, openInEditor, openInTerminal, revealInFinder } from '../lib/externalTools';
 import { Icon } from '../lib/icons';
@@ -42,6 +42,7 @@ export function WorktreesView({ root }: WorktreesViewProps) {
   const [list, setList] = useState<WorktreeInfo[] | undefined>();
   const [error, setError] = useState<string | undefined>();
   // Guard for rapid clicks and stale responses across repo switches.
+  const activeRoot = useRef(root);
   const reqSeqRef = useRef(0);
   const loadingRef = useRef(false);
   const [loading, setLoading] = useState(false);
@@ -88,9 +89,13 @@ export function WorktreesView({ root }: WorktreesViewProps) {
     [root],
   );
 
-  useEffect(() => {
+  // Invalidate the previous repository's rows and confirmation before the next paint.
+  useLayoutEffect(() => {
+    activeRoot.current = root;
+    setConfirm(undefined);
     load(true);
     return () => {
+      activeRoot.current = undefined;
       reqSeqRef.current++;
     };
   }, [load]);
@@ -127,9 +132,10 @@ export function WorktreesView({ root }: WorktreesViewProps) {
   /** Runs one `ops.worktrees` mutation and reloads the list; a non-success outcome lands in `error`. */
   const mutate = useCallback(
     async (params: Omit<OpsWorktreesParams, 'root'>) => {
-      if (!root) return;
+      if (!root || activeRoot.current !== root) return;
       try {
         const outcome = (await worktrees({ root, ...params })) as OpOutcome | null;
+        if (activeRoot.current !== root) return;
         if (outcome && outcome.status && outcome.status !== 'success') {
           setError(outcome.message ?? outcome.output ?? t('The operation failed: {0}', outcome.status));
           return;
@@ -137,7 +143,7 @@ export function WorktreesView({ root }: WorktreesViewProps) {
         setError(undefined);
         load(true);
       } catch (e) {
-        setError(e instanceof Error ? e.message : String(e));
+        if (activeRoot.current === root) setError(e instanceof Error ? e.message : String(e));
       }
     },
     [root, load],

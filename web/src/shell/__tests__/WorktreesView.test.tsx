@@ -143,9 +143,10 @@ describe('WorktreesView', () => {
     expect(screen.getByText('/repo-b')).toBeTruthy();
     expect(screen.queryByText('Loading…')).toBeNull();
 
-    // ...and neither must a late failure of an already abandoned repository.
+    // Fail an actual pending request, not the already settled first load of B.
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     rerender(<WorktreesView root="/repo-c" />);
-    expect(roots()).toEqual(['/repo-a', '/repo-b', '/repo-c']);
+    expect(roots()).toEqual(['/repo-a', '/repo-b', '/repo-b', '/repo-c']);
     await settle('/repo-c', [worktree('/repo-c')]);
     await waitFor(() => expect(screen.getByText('/repo-c')).toBeTruthy());
 
@@ -153,6 +154,17 @@ describe('WorktreesView', () => {
     expect(screen.queryByText('repo-b is gone')).toBeNull();
     expect(screen.queryByText('Error')).toBeNull();
     expect(screen.getByText('/repo-c')).toBeTruthy();
+  });
+
+  it('does not let an earlier visit to the same root replace its current worktree list', async () => {
+    const { rerender } = render(<WorktreesView root="/a" />);
+    const first = pending('/a');
+    rerender(<WorktreesView root="/b" />);
+    rerender(<WorktreesView root="/a" />);
+    await settle('/a', [worktree('/a/current')]);
+    await act(async () => first.resolve([worktree('/a/outdated')]));
+    expect(screen.getByText('/a/current')).toBeTruthy();
+    expect(screen.queryByText('/a/outdated')).toBeNull();
   });
 
   it('ignores the double click on Refresh while a manual load is in flight', async () => {
@@ -213,6 +225,42 @@ describe('WorktreesView', () => {
     });
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(roots()).toEqual(['/repo']);
+  });
+
+  it('discards a pending Remove prompt when switching repositories, even on returning', async () => {
+    const { rerender } = render(<WorktreesView root="/a" />);
+    await settle('/a', [worktree('/a'), worktree('/a/linked')]);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove…' }));
+    expect(screen.getByRole('alertdialog').textContent).toContain('/a/linked');
+
+    rerender(<WorktreesView root="/b" />);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    await settle('/b', [worktree('/b'), worktree('/b/linked')]);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove…' }));
+    expect(screen.getByRole('alertdialog').textContent).toContain('/b/linked');
+    rerender(<WorktreesView root="/a" />);
+    await settle('/a', [worktree('/a'), worktree('/a/linked')]);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(rpc.calls.map(c => c.params)).toEqual(['/a', '/b', '/a'].map(root => ({ root, op: 'list' })));
+  });
+
+  it.each(['success', 'refusal', 'rejection'])('ignores a late Remove %s after switching repositories', async result => {
+    const { rerender } = render(<WorktreesView root="/a" />);
+    await settle('/a', [worktree('/a/linked')]);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove…' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+    const removal = pending('/a');
+    expect(removal.params).toEqual({ root: '/a', op: 'remove', path: '/a/linked' });
+
+    rerender(<WorktreesView root="/b" />);
+    await settle('/b', [worktree('/b/linked')]);
+    await act(async () => {
+      if (result === 'rejection') removal.reject(new Error('A unavailable'));
+      else removal.resolve(result === 'success' ? null : { status: 'error', message: 'A busy' });
+    });
+    expect(roots()).toEqual(['/a', '/a', '/b']);
+    expect(screen.queryByText('Error')).toBeNull();
+    expect(screen.getByText('/b/linked')).toBeTruthy();
   });
 
   it('prunes stale worktree records from the toolbar and reports a host refusal', async () => {
