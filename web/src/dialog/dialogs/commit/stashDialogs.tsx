@@ -153,7 +153,8 @@ registerDialog<{ repos: RepoChoice[]; root: string; hash?: string; stashes: Stas
     submitLock.current = true;
     setSubmitting(true);
     try {
-      setError(await submit({ root, ref: stash.ref, pop, reinstateIndex: reinstate, branch }));
+      const name = branch.trim();
+      setError(await submit({ root, ref: stash.hash, pop: !name && pop, reinstateIndex: !name && reinstate, branch: name }));
     } finally {
       submitLock.current = false;
       setSubmitting(false);

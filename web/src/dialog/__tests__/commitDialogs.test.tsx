@@ -255,6 +255,33 @@ describe('commit.unstash', () => {
     }
   });
 
+  it.each(['Apply Stash', 'Pop Stash', 'Branch', 'Cancel'] as const)(
+    'uses exact displayed stash identity after reshuffling for %s',
+    async action => {
+      const moved = { ...alpha, ref: 'stash@{1}', index: 1 };
+      const submit = vi.fn(async () => 'review the current stash state');
+      const { cancel } = open('commit.unstash', { ...props, hash: alpha.hash, stashes: [beta, moved] }, submit);
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Reinstate index' }));
+      if (action === 'Pop Stash' || action === 'Branch') fireEvent.click(screen.getByRole('checkbox', { name: 'Pop stash' }));
+      if (action === 'Branch') {
+        fireEvent.input(screen.getByRole('textbox'), { target: { value: 'restored-target' } });
+        expect((screen.getByRole('checkbox', { name: 'Pop stash' }) as HTMLInputElement).disabled).toBe(true);
+        expect((screen.getByRole('checkbox', { name: 'Reinstate index' }) as HTMLInputElement).disabled).toBe(true);
+      }
+      fireEvent.click(button(action));
+      if (action === 'Cancel') {
+        expect(cancel).toHaveBeenCalledTimes(1);
+        expect(submit).not.toHaveBeenCalled();
+        return;
+      }
+      expect(submit).toHaveBeenCalledExactlyOnceWith({
+        root: '/a', ref: alpha.hash, pop: action === 'Pop Stash', reinstateIndex: action !== 'Branch',
+        branch: action === 'Branch' ? 'restored-target' : '',
+      });
+      expect(await screen.findByText('review the current stash state')).toBeTruthy();
+    },
+  );
+
   it('blocks actions on the previous repository until the selected stash list arrives', async () => {
     const pending = deferred<typeof beta[]>();
     rpcTransport.reply('dialogStashList', pending.promise);
@@ -268,7 +295,7 @@ describe('commit.unstash', () => {
     await act(async () => { pending.resolve([beta]); });
     expect(screen.getByText(beta.message)).toBeTruthy();
     fireEvent.click(button('Apply Stash'));
-    expect(submit).toHaveBeenCalledWith({ root: '/b', ref: 'stash@{0}', branch: '', pop: false, reinstateIndex: false });
+    expect(submit).toHaveBeenCalledWith({ root: '/b', ref: beta.hash, branch: '', pop: false, reinstateIndex: false });
   });
 
   it.each(['Drop', 'Clear'])('ignores a late %s result after switching repositories', async action => {
