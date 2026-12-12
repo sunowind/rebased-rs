@@ -171,8 +171,32 @@ pub(crate) fn full_ref_name_of(name: &str, kind: BranchRefKind) -> String {
 
 async fn fetch(app: &AppHandle, state: &AppState) -> Result<Value, RpcError> {
     let _ = tauri_specta::Event::emit(&BranchesFetchingEvent { fetching: true }, app);
-    let mut failures: Vec<String> = Vec::new();
-    for repo in state.repos.repositories() {
+    let (total, failures) = fetch_open_repositories(state).await;
+    let _ = tauri_specta::Event::emit(&BranchesFetchingEvent { fetching: false }, app);
+    let _ = emit_state(app, state).await;
+    if !failures.is_empty() {
+        let title = if failures.len() < total {
+            "Fetch partially failed"
+        } else {
+            "Fetch failed"
+        };
+        crate::events::emit_error_toast(
+            app,
+            title,
+            format!(
+                "Failed repositories: {}. See Git Console for details.",
+                failures.join(", ")
+            ),
+        );
+    }
+    Ok(json!({ "failures": failures }))
+}
+
+async fn fetch_open_repositories(state: &AppState) -> (usize, Vec<String>) {
+    let repos = state.repos.repositories();
+    let total = repos.len();
+    let mut failures = Vec::new();
+    for repo in repos {
         let result = remote::fetch(
             &state.executor,
             repo.root(),
@@ -181,21 +205,15 @@ async fn fetch(app: &AppHandle, state: &AppState) -> Result<Value, RpcError> {
             &rebased_core::ops::engine::RunOptions::default(),
         )
         .await;
-        match result {
-            Ok(r) if !r.ok => failures.push(format!(
-                "{}: {}",
-                repo.name(),
-                r.error.map(|e| e.message).unwrap_or_default()
-            )),
-            Ok(_) => {
-                let _ = repo.refresh().await;
-            }
-            Err(e) => failures.push(format!("{}: {e}", repo.name())),
+        if !matches!(result, Ok(result) if result.ok) {
+            // A remote may include sensitive credentials in Git's error output.
+            // Keep the user-facing summary and typed result to repository labels.
+            failures.push(repo.name().to_owned());
         }
+        // Even a failing --all may have fetched refs from one of its remotes.
+        let _ = repo.refresh().await;
     }
-    let _ = tauri_specta::Event::emit(&BranchesFetchingEvent { fetching: false }, app);
-    let _ = emit_state(app, state).await;
-    Ok(json!({ "failures": failures }))
+    (total, failures)
 }
 
 async fn run_top(app: &AppHandle, state: &AppState, params: &Value) -> Result<Value, RpcError> {
@@ -1091,6 +1109,43 @@ mod tests {
                 wire
             );
         }
+    }
+
+    #[tokio::test]
+    async fn fetch_reports_only_failed_repositories_without_losing_successful_refs() {
+        let mut cleanup = test_support::Cleanup::new();
+        let ok = cleanup.repo("fetch-ok");
+        let bad = cleanup.repo("fetch-bad");
+        let source = cleanup.repo("fetch-source");
+        let remote = cleanup.dir("fetch-remote");
+        let expected = test_support::git(&source, &["rev-parse", "HEAD"]);
+        test_support::git(&source, &["clone", "--bare", ".", remote.to_str().unwrap()]);
+        test_support::git(&ok, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        let missing = remote.join("fake-credential-marker");
+        test_support::git(
+            &bad,
+            &["remote", "add", "origin", missing.to_str().unwrap()],
+        );
+        let state = test_state();
+        // The failure comes first: it must not short-circuit the successful fetch.
+        state.repos.open(&bad).await.unwrap();
+        state.repos.open(&ok).await.unwrap();
+
+        let (total, failures) = fetch_open_repositories(&state).await;
+        assert_eq!(total, 2);
+        assert_eq!(failures, vec![bad.file_name().unwrap().to_str().unwrap()]);
+        assert_eq!(
+            test_support::git(&ok, &["rev-parse", "refs/remotes/origin/main"]),
+            expected
+        );
+        let ok_root = ok.canonicalize().unwrap();
+        assert!(state
+            .repos
+            .get(ok_root.to_str().unwrap())
+            .unwrap()
+            .refs()
+            .iter()
+            .any(|reference| reference.full_name == "refs/remotes/origin/main"));
     }
 
     /// `branches.ready` over a real repository: the row, the current branch
