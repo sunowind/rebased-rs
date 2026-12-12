@@ -1033,13 +1033,8 @@ impl CommitService {
         make_active: bool,
         keys: Option<&[String]>,
     ) -> Result<String, CoreError> {
-        let id = self.changelists.add(name, comment, make_active)?;
-        if let Some(keys) = keys {
-            if !keys.is_empty() {
-                self.changelists.move_to(keys, &id)?;
-            }
-        }
-        Ok(id)
+        self.changelists
+            .add_with_keys(name, comment, make_active, keys.unwrap_or_default())
     }
 
     /// `editChangelist`.

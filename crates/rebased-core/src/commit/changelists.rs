@@ -117,16 +117,33 @@ impl ChangeLists {
         }
     }
 
-    fn save(&self) -> Result<(), CoreError> {
-        let stored = Stored {
+    fn snapshot(&self) -> Stored {
+        Stored {
             lists: self.lists.clone(),
             active_id: self.active_id.clone(),
             assignment: self.assignment.clone(),
             included: self.included.iter().cloned().collect(),
-        };
-        let value = serde_json::to_value(&stored)
+        }
+    }
+
+    fn save(&self) -> Result<(), CoreError> {
+        self.persist(&self.snapshot())
+    }
+
+    fn persist(&self, stored: &Stored) -> Result<(), CoreError> {
+        let value = serde_json::to_value(stored)
             .map_err(|e| CoreError::Other(format!("changelists not serializable: {e}")))?;
         self.store.set_kv(&self.key, value)
+    }
+
+    /// A dialog changes list metadata, membership and active id together.
+    /// The checked set and ephemeral sync state stay untouched.
+    fn publish(&mut self, next: Stored) -> Result<(), CoreError> {
+        self.persist(&next)?;
+        self.lists = next.lists;
+        self.assignment = next.assignment;
+        self.active_id = next.active_id;
+        Ok(())
     }
 
     /// The active changelist.
@@ -258,16 +275,30 @@ impl ChangeLists {
         comment: Option<&str>,
         make_active: bool,
     ) -> Result<String, CoreError> {
+        self.add_with_keys(name, comment, make_active, &[])
+    }
+
+    pub(super) fn add_with_keys(
+        &mut self,
+        name: &str,
+        comment: Option<&str>,
+        make_active: bool,
+        keys: &[String],
+    ) -> Result<String, CoreError> {
         let id = new_id("cl");
-        self.lists.push(StoredList {
+        let mut next = self.snapshot();
+        next.lists.push(StoredList {
             id: id.clone(),
             name: name.to_string(),
             comment: comment.map(str::to_string),
         });
         if make_active {
-            self.active_id = id.clone();
+            next.active_id = id.clone();
         }
-        self.save()?;
+        for key in keys {
+            next.assignment.insert(key.clone(), id.clone());
+        }
+        self.publish(next)?;
         Ok(id)
     }
 
@@ -288,14 +319,34 @@ impl ChangeLists {
             .map(|l| l.name.clone())
     }
 
+    /// Read the fields shown by Edit without synchronizing (and saving) changes.
+    pub fn metadata(&self, id: &str) -> Option<(&str, Option<&str>, bool)> {
+        let list = self.lists.iter().find(|l| l.id == id)?;
+        Some((&list.name, list.comment.as_deref(), self.active_id == id))
+    }
+
     /// Renames a changelist / sets its comment.
     pub fn edit(&mut self, id: &str, name: &str, comment: Option<&str>) -> Result<(), CoreError> {
-        let Some(l) = self.lists.iter_mut().find(|l| l.id == id) else {
+        self.edit_with_activation(id, name, comment, false)
+    }
+
+    pub fn edit_with_activation(
+        &mut self,
+        id: &str,
+        name: &str,
+        comment: Option<&str>,
+        make_active: bool,
+    ) -> Result<(), CoreError> {
+        let mut next = self.snapshot();
+        let Some(l) = next.lists.iter_mut().find(|l| l.id == id) else {
             return Ok(());
         };
         l.name = name.to_string();
         l.comment = comment.map(str::to_string);
-        self.save()
+        if make_active {
+            next.active_id = id.to_string();
+        }
+        self.publish(next)
     }
 
     /// Removes a changelist; its changes move back to the active (or first

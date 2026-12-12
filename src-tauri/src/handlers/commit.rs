@@ -793,20 +793,22 @@ async fn submit_edit_changelist(
     let (name, comment) = changelist_fields(payload)?;
     let make_active = bool_field(payload, "makeActive");
     let mut commit = state.commit.lock().await;
-    let current = edit_changelist_props(&commit.build_state().await?, id)?;
-    if ["name", "comment", "makeActive"]
-        .iter()
-        .any(|key| current[*key] != shown[*key])
+    let (prior_name, prior_comment, was_active) = commit
+        .changelists()
+        .metadata(id)
+        .ok_or_else(|| not_found("The changelist no longer exists."))?;
+    if shown["name"] != prior_name
+        || shown["comment"] != prior_comment.unwrap_or_default()
+        || shown["makeActive"] != was_active
     {
         return Err(invalid("The changelist changed. Reopen it before editing."));
     }
-    if current["name"] != name && commit.changelists().find_by_name(&name).is_some() {
+    if prior_name != name && commit.changelists().find_by_name(&name).is_some() {
         return Err(invalid("A changelist with this name already exists."));
     }
-    commit.edit_changelist(id, &name, comment)?;
-    if make_active {
-        commit.set_active_changelist(id)?;
-    }
+    commit
+        .changelists_mut()
+        .edit_with_activation(id, &name, comment, make_active)?;
     Ok(Value::Null)
 }
 

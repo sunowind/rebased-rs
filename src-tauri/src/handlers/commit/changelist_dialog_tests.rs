@@ -211,3 +211,109 @@ async fn stale_metadata_or_duplicate_names_keep_the_dialog_open_without_overwrit
     .await
     .is_err());
 }
+
+fn metadata(lists: &ChangeLists, key: &str, other: &str) -> Value {
+    let mut included = lists.get_included();
+    included.sort();
+    json!({"lists":lists.all(),"active":lists.active(),"selected":lists.list_of(key),
+        "other":lists.list_of(other),"included":included})
+}
+
+#[tokio::test]
+async fn sqlite_refusal_keeps_each_dialog_retryable_and_publishes_only_one_complete_write() {
+    use rebased_core::{env::ShellEnv, store::Store};
+    let mut cleanup = Cleanup::new();
+    let dir = cleanup.dir("changelist-store");
+    let path = dir.join("state.db");
+    let state = Arc::new(
+        AppState::new(
+            dir.clone(),
+            Arc::new(Store::open(&path).unwrap()),
+            ShellEnv {
+                path: "/usr/bin:/bin".into(),
+                ssh_auth_sock: None,
+                gnupg_home: None,
+            },
+            dir.join("shelves"),
+            "rebased-tauri-test-workspace",
+        )
+        .unwrap(),
+    );
+    let (a, b) = pair(&mut cleanup, &state).await;
+    let before = (snapshot(&a), snapshot(&b));
+    let key = change_key(a.to_str().unwrap(), "a.txt");
+    let other = change_key(b.to_str().unwrap(), "a.txt");
+    state
+        .commit
+        .lock()
+        .await
+        .set_included(std::slice::from_ref(&key), true)
+        .unwrap();
+    let initial = stored(&state).list_of(&other);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TABLE published (v TEXT);
+        CREATE TRIGGER record_write AFTER UPDATE ON kv_settings WHEN NEW.key='changelists:rebased-tauri-test-workspace'
+        BEGIN INSERT INTO published VALUES (NEW.value_json); END;").unwrap();
+    let count = || {
+        db.query_row("SELECT COUNT(*) FROM published", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+
+    for is_edit in [false, true] {
+        let (dialog_id, name) = if is_edit {
+            (
+                edit(&state, &stored(&state).list_of(&key)).await.0,
+                "Renamed",
+            )
+        } else {
+            (new_dialog(&state, &key), "Created")
+        };
+        let payload = json!({"name":name,"comment":format!("note: {name}"),"makeActive":is_edit});
+        let baseline = metadata(&stored(&state), &key, &other);
+        let writes = count();
+        db.execute_batch("CREATE TRIGGER reject_write BEFORE UPDATE ON kv_settings WHEN NEW.key='changelists:rebased-tauri-test-workspace'
+            BEGIN SELECT RAISE(ABORT, 'fixture refused changelists'); END;").unwrap();
+        assert!(
+            dialog::call_core(&state, &dialog_id, "submit", payload.clone())
+                .await
+                .is_err()
+        );
+        assert!(state.dialogs.is_pending(&dialog_id));
+        assert_eq!(count(), writes);
+        assert_eq!(metadata(&stored(&state), &key, &other), baseline);
+        assert_eq!(
+            metadata(state.commit.lock().await.changelists(), &key, &other),
+            baseline
+        );
+        assert_eq!((snapshot(&a), snapshot(&b)), before);
+        db.execute_batch("DROP TRIGGER reject_write;").unwrap();
+        dialog::call_core(&state, &dialog_id, "submit", payload)
+            .await
+            .unwrap();
+        assert!(!state.dialogs.is_pending(&dialog_id));
+        assert_eq!(count(), writes + 1);
+        let lists = stored(&state);
+        let target = lists.list_of(&key);
+        assert_ne!(target, initial);
+        assert_eq!(lists.name_of(&target).as_deref(), Some(name));
+        assert_eq!(lists.list_of(&other), initial);
+        assert_eq!(
+            to_json(lists.active()).unwrap()["id"],
+            if is_edit {
+                target.as_str()
+            } else {
+                initial.as_str()
+            }
+        );
+        assert_eq!(
+            to_json(lists.find_by_name(name).unwrap()).unwrap()["comment"],
+            format!("note: {name}")
+        );
+        assert_eq!(lists.get_included(), vec![key.clone()]);
+        assert_eq!(
+            metadata(state.commit.lock().await.changelists(), &key, &other),
+            metadata(&lists, &key, &other)
+        );
+        assert_eq!((snapshot(&a), snapshot(&b)), before);
+    }
+}
