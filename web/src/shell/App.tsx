@@ -626,6 +626,9 @@ export function App() {
             ...m,
             {
               key,
+              kind,
+              // Drop/Clear return their updated list to the original Unstash instance.
+              keepMountedUnder: kind === 'commit.unstash' ? 'confirm' : undefined,
               render: close => (
                 <DialogView
                   kind={kind}
