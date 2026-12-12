@@ -1358,6 +1358,41 @@ pub async fn commit_summaries(
     Ok(commits)
 }
 
+fn checkout_revision_preview(
+    state: &AppState,
+    root: &str,
+) -> Result<(HistoryDialog, Value), RpcError> {
+    use rebased_types::RefType::{Local, Remote, Tag};
+    let (root, repo) = require_repo(state, Some(root.to_string()))?;
+    let items = branch_items(&repo, &[Local, Remote, Tag], None);
+    Ok((
+        HistoryDialog::new(&repo, &repo.info()),
+        json!({"root":root,"refs":items}),
+    ))
+}
+
+/// Keep picker values qualified until validation. Only an exact local branch
+/// needs its short name for checkout, otherwise Git would detach HEAD.
+async fn checkout_revision_input(
+    state: &AppState,
+    pin: &HistoryDialog,
+    payload: &Value,
+) -> Result<(String, String, String), RpcError> {
+    let root = pin.resolve_root(state, payload).await?;
+    let value = str_field(payload, "ref")
+        .map(|revision| revision.trim().to_string())
+        .filter(|revision| !revision.is_empty())
+        .ok_or_else(|| invalid("ops.checkoutRevision: enter a revision"))?;
+    let hash = validate_history_revision(state, &root, &value, "The checkout revision").await?;
+    let revision =
+        if value.starts_with("refs/heads/") && engine::is_valid_branch_name(&value).is_none() {
+            validated_local_name(state, &root, &value).await?
+        } else {
+            value
+        };
+    Ok((root, revision, hash))
+}
+
 /// Opens `ops.checkoutRevision` (`Git > Checkout Tag or Revision…`, the
 /// Branches popup action and the log's `Checkout Revision…`).
 pub async fn open_checkout_revision_dialog(
@@ -1365,60 +1400,36 @@ pub async fn open_checkout_revision_dialog(
     state: &AppState,
     root: &str,
 ) -> Result<Option<Value>, RpcError> {
-    let (root, repo) = require_repo(state, Some(root.to_string()))?;
-    let mut items: Vec<Value> = repo
-        .refs()
-        .iter()
-        .filter(|reference| {
-            matches!(
-                reference.ref_type,
-                rebased_types::RefType::Local
-                    | rebased_types::RefType::Remote
-                    | rebased_types::RefType::Tag
-            )
-        })
-        .map(|reference| {
-            let icon = if reference.ref_type == rebased_types::RefType::Tag {
-                "nodes/tag"
-            } else {
-                "general/vcs"
-            };
-            json!({ "value": reference.name, "icon": icon })
-        })
-        .collect();
-    items.sort_by(|a, b| a["value"].as_str().cmp(&b["value"].as_str()));
-    let props = json!({ "refs": items });
+    let (pin, props) = checkout_revision_preview(state, root)?;
     let app_handle = app.clone();
-    let root_owned = root.clone();
     let methods = dialog::submit_operation(move |payload: Value| {
         let app = app_handle.clone();
-        let root = root_owned.clone();
+        let pin = pin.clone();
         async move {
             let state = app.state::<AppState>();
-            let root = require_open_repo(&state, &root)?;
-            let revision = str_field(&payload, "ref")
-                .map(|revision| revision.trim().to_string())
-                .filter(|revision| !revision.is_empty())
-                .ok_or_else(|| invalid("ops.checkoutRevision: enter a revision"))?;
-            validate_git_arg(&revision, "The revision")?;
+            let reviewed = checkout_revision_input(&state, &pin, &payload).await?;
+            let (root, revision, _) = &reviewed;
             let mut saver = StashSaver::new(true);
             let mut outcome = branches::checkout_tag_or_revision(
                 &state.executor,
-                Path::new(&root),
-                &revision,
+                Path::new(root),
+                revision,
                 SmartPolicy::Fail,
                 &mut saver,
             )
             .await?
             .ok_or_else(|| invalid(format!("ops.checkoutRevision: unknown revision {revision}")))?;
             if matches!(outcome, OperationOutcome::LocalChanges { .. }) {
-                match ask_smart_operation(&app, &state, &root, "checkout", &outcome).await? {
+                match ask_smart_operation(&app, &state, root, "checkout", &outcome).await? {
                     Some(policy) => {
+                        if checkout_revision_input(&state, &pin, &payload).await? != reviewed {
+                            return Err(invalid("Checkout revision changed. Select it again."));
+                        }
                         let mut saver = StashSaver::new(true);
                         if let Some(result) = branches::checkout_tag_or_revision(
                             &state.executor,
-                            Path::new(&root),
-                            &revision,
+                            Path::new(root),
+                            revision,
                             policy,
                             &mut saver,
                         )
@@ -1431,8 +1442,8 @@ pub async fn open_checkout_revision_dialog(
                 }
             }
             require_outcome_ok(&outcome)?;
-            dialog::open_conflicts_if_any(&app, &state, &root).await?;
-            after_dialog_operation(&app, &state, &root).await;
+            dialog::open_conflicts_if_any(&app, &state, root).await?;
+            after_dialog_operation(&app, &state, root).await;
             Ok(outcome_json(&outcome))
         }
     });
@@ -1860,7 +1871,7 @@ async fn validate_history_revision(
     root: &str,
     value: &str,
     context: &str,
-) -> Result<(), RpcError> {
+) -> Result<String, RpcError> {
     validate_git_arg(value, context)?;
     // rev-parse also tries refs/tags/<input> when a formerly present
     // full branch name disappears. Never let that retarget a picker item.
@@ -1894,7 +1905,7 @@ async fn validate_history_revision(
     if result.exit_code != 0 || !result.stderr.trim().is_empty() {
         return Err(invalid(format!("{context} '{value}' is unknown or ambiguous. Select a full ref or enter a commit hash.")));
     }
-    Ok(())
+    Ok(result.stdout_utf8().trim_end().to_owned())
 }
 
 async fn history_switch_branch(
@@ -1903,6 +1914,15 @@ async fn history_switch_branch(
     value: &str,
 ) -> Result<String, RpcError> {
     validate_history_revision(state, root, value, "The branch to rebase").await?;
+    validated_local_name(state, root, value).await
+}
+
+// Only after validating the exact revision above.
+async fn validated_local_name(
+    state: &AppState,
+    root: &str,
+    value: &str,
+) -> Result<String, RpcError> {
     // Unlike a base, checkout needs a local branch name, not refs/heads/X
     // (which could detach HEAD) or a path, remote, tag or commit.
     let branch = value.strip_prefix("refs/heads/").unwrap_or(value);
@@ -1911,7 +1931,7 @@ async fn history_switch_branch(
         || (branch == value
             && !history_ref_exists(state, root, &format!("refs/heads/{branch}")).await?)
     {
-        return Err(invalid("Select an existing local branch to rebase."));
+        return Err(invalid("Select an existing local branch."));
     }
     Ok(branch.to_owned())
 }
@@ -3972,6 +3992,89 @@ mod tests {
         dir.file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn checkout_revision_preview_and_draft_validation_do_not_touch_either_index() {
+        if !test_support::isolated(
+            "handlers::ops::tests::checkout_revision_preview_and_draft_validation_do_not_touch_either_index",
+        ) {
+            return;
+        }
+        use test_support::{commit_all, git, write};
+        let mut cleanup = test_support::Cleanup::new();
+        let active = cleanup.repo("revision-active").canonicalize().unwrap();
+        let selected = cleanup.repo("revision-selected").canonicalize().unwrap();
+        let state = test_state();
+        for dir in [&active, &selected] {
+            git(dir, &["tag", "topic"]);
+            write(dir, "a.txt", &repo_name(dir));
+            commit_all(dir, "topic branch");
+            git(dir, &["branch", "topic"]);
+            write(dir, "a.txt", "new HEAD");
+            commit_all(dir, "tip");
+            write(dir, "a.txt", "staged draft");
+            git(dir, &["add", "a.txt"]);
+            write(dir, "a.txt", "different saved draft");
+            state.repos.open(dir).await.unwrap().unwrap();
+        }
+        let root = root_of(&selected);
+        state.set_active_root(Some(root_of(&active)));
+        let snapshot = |dir: &Path| {
+            (
+                git(dir, &["show-ref", "--head"]),
+                std::fs::read(dir.join(".git/HEAD")).unwrap(),
+                std::fs::read(dir.join(".git/index")).unwrap(),
+                std::fs::read(dir.join("a.txt")).unwrap(),
+            )
+        };
+        let before = (snapshot(&active), snapshot(&selected));
+        let (pin, props) = checkout_revision_preview(&state, &root).unwrap();
+        let refs = props["refs"].as_array().unwrap();
+        for name in ["refs/heads/topic", "refs/tags/topic"] {
+            assert!(
+                refs.iter()
+                    .any(|r| r["value"] == name && r["label"] == name),
+                "{refs:?}"
+            );
+        }
+        assert_eq!(props["root"], root);
+        assert_ne!(
+            git(&selected, &["rev-parse", "refs/tags/topic"]),
+            git(&selected, &["rev-parse", "refs/heads/topic"])
+        );
+        for (reference, command) in [
+            ("refs/tags/topic", "refs/tags/topic"),
+            ("refs/heads/topic", "topic"),
+            ("main", "main"),
+        ] {
+            let expected = git(&selected, &["rev-parse", reference]).trim().to_string();
+            let parsed = checkout_revision_input(&state, &pin, &json!({"ref":reference}))
+                .await
+                .unwrap();
+            assert_eq!(parsed, (root.clone(), command.to_owned(), expected));
+        }
+        for draft in [
+            "",
+            "  ",
+            "missing",
+            "topic",
+            "refs/heads/vanished",
+            "--force",
+        ] {
+            assert!(
+                checkout_revision_input(&state, &pin, &json!({"ref":draft}))
+                    .await
+                    .is_err(),
+                "{draft:?}"
+            );
+        }
+        assert!(
+            checkout_revision_input(&state, &pin, &json!({"root":active,"ref":"main"}))
+                .await
+                .is_err()
+        );
+        assert_eq!((snapshot(&active), snapshot(&selected)), before);
     }
 
     #[tokio::test]

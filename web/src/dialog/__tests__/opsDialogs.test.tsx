@@ -259,6 +259,47 @@ describe('ops.tag', () => {
   });
 });
 
+describe('ops.checkoutRevision', () => {
+  const props = { root: '/selected/beta', refs: [
+    { value: 'refs/heads/topic', label: 'refs/heads/topic' },
+    { value: 'refs/tags/topic', label: 'refs/tags/topic' },
+    { value: 'refs/remotes/origin/main', label: 'origin/main' },
+  ] };
+  const input = () => screen.getByPlaceholderText('Reference or hash') as HTMLInputElement;
+
+  it('keeps the exact tag draft separate from a branch and cancels without invoking checkout', () => {
+    const { submit, cancel } = open('ops.checkoutRevision', props);
+    expect(button('Checkout').disabled).toBe(true);
+    fireEvent.input(input(), { target: { value: 'topic' } });
+    expect(screen.getByText('refs/heads/topic')).toBeTruthy();
+    expect(screen.queryByText('origin/main')).toBeNull();
+    fireEvent.click(screen.getByText('refs/tags/topic'));
+    expect(input().value).toBe('refs/tags/topic');
+    expect(screen.getByText(props.root)).toBeTruthy();
+    fireEvent.click(button('Cancel'));
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(submit).not.toHaveBeenCalled();
+    expect(rpcTransport.calls).toEqual([]);
+  });
+
+  it('shows invalid input feedback and clears it when picking a valid branch', async () => {
+    const submit = vi.fn(async (_value: unknown) => 'Unknown or ambiguous revision');
+    open('ops.checkoutRevision', props, submit);
+    fireEvent.input(input(), { target: { value: '   ' } });
+    expect(button('Checkout').disabled).toBe(true);
+    fireEvent.input(input(), { target: { value: ' missing ' } });
+    fireEvent.click(button('Checkout'));
+    await waitFor(() => expect(screen.getByText('Unknown or ambiguous revision')).toBeTruthy());
+    expect(submit).toHaveBeenCalledWith({ ref: 'missing' });
+    expect(input().value).toBe(' missing ');
+    fireEvent.input(input(), { target: { value: 'topic' } });
+    fireEvent.click(screen.getByText('refs/heads/topic'));
+    expect(screen.queryByText('Unknown or ambiguous revision')).toBeNull();
+    fireEvent.click(button('Checkout'));
+    await waitFor(() => expect(submit).toHaveBeenLastCalledWith({ ref: 'refs/heads/topic' }));
+  });
+});
+
 describe('ops.reset from Log', () => {
   it('shows the reviewed commit, branch and repository; changing mode then canceling never submits', () => {
     const commits = [{ hash: hash(3), subject: 'B-target', author: 'Jane Doe', repo: 'beta' }];

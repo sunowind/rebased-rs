@@ -476,7 +476,7 @@ registerDialog<{ branch: string; base: string; commits: { hash: string; subject:
 
 // ------------------------------------------------------------------ Checkout Tag or Revision
 
-registerDialog<{ refs: ComboItem[] }>('ops.checkoutRevision', ({ props, submit, cancel }) => {
+registerDialog<{ root: string; refs: ComboItem[] }>('ops.checkoutRevision', ({ props, submit, cancel }) => {
   const [ref, setRef] = useState('');
   const [err, setErr] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -507,8 +507,9 @@ registerDialog<{ refs: ComboItem[] }>('ops.checkoutRevision', ({ props, submit, 
         </>
       }
     >
+      <Row label={t('Repository:')}><span class="mono">{props.root}</span></Row>
       <div>{t('Enter reference (branch, tag) name or commit hash:')}</div>
-      <ComboField value={ref} onChange={setRef} items={items} autofocus placeholder={t('Reference or hash')} />
+      <ComboField value={ref} onChange={value => { setRef(value); setErr(undefined); }} items={items} autofocus placeholder={t('Reference or hash')} />
     </DialogFrame>
   );
 });

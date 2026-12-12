@@ -91,6 +91,39 @@ pub fn clean_git_env(cmd: &mut Command) -> &mut Command {
         .env("GIT_TEMPLATE_DIR", "")
 }
 
+// The app's GitExecutor also launches git, not just test_support::git.
+pub fn isolated(name: &str) -> bool {
+    const MARK: &str = "REBASED_CHECKOUT_FIXTURE";
+    if std::env::var(MARK).as_deref() == Ok(name) {
+        for var in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_CONFIG_COUNT",
+        ] {
+            assert!(std::env::var_os(var).is_none());
+        }
+        return true;
+    }
+    let mut cleanup = Cleanup::new();
+    let home = cleanup.dir("checkout-home");
+    let mut runner = Command::new(std::env::current_exe().unwrap());
+    let output = clean_git_env(&mut runner)
+        .env("HOME", &home)
+        .env("GIT_ALLOW_PROTOCOL", "file")
+        .env(MARK, name)
+        .args(["--exact", name, "--nocapture"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains(name) && stdout.contains("1 passed"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
+}
+
 fn fixture_git() -> Command {
     let mut cmd = Command::new("git");
     clean_git_env(&mut cmd)

@@ -106,7 +106,11 @@ it.each([
     props: { title: "New Branch from 'dev'", okLabel: 'Create', initial: '', mode: 'create', checkout: true, showCheckout: true,
       showOverwrite: true, locals: ['dev', 'topic'], remotes: ['origin/dev'] } },
   { id: 'C09.20', label: 'Checkout Tag or Revision…', action: 'checkoutTagOrRevision', kind: 'ops.checkoutRevision', title: 'Checkout Tag or Revision',
-    props: { refs: [{ value: 'dev' }, { value: 'tag-b', icon: 'nodes/tag' }, { value: 'topic' }] } },
+    props: { root: b, refs: [
+      { value: 'refs/heads/dev', label: 'dev' },
+      { value: 'refs/tags/tag-b', label: 'tag-b', icon: 'nodes/tag' },
+      { value: 'refs/heads/topic', label: 'topic' },
+    ] } },
 ])('$id: $label targets the displayed clone once and cancels without submission', async ({ id, label, action, kind, title, props }) => {
   await start();
   const pending = deferred<void>();
@@ -145,7 +149,9 @@ it.each([
       const choices = within(document.querySelector<HTMLElement>('.combo-popup')!);
       expect(choices.queryByText('tag-a')).toBeNull();
       fireEvent.click(choices.getByText('tag-b'));
-      expect(field).toHaveProperty('value', 'tag-b');
+      expect(dialog.getByText(b)).toBeTruthy();
+      expect(dialog.queryByText(a)).toBeNull();
+      expect(field).toHaveProperty('value', 'refs/tags/tag-b');
       expect(dialog.getByRole('button', { name: 'Checkout' })).toHaveProperty('disabled', false);
     }
   }

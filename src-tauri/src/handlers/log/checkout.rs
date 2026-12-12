@@ -483,41 +483,7 @@ pub(super) async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::handlers::test_support::{self, commit_all, git, write, Cleanup};
-    use std::process::Command;
-
-    // The app's GitExecutor also launches git, not just test_support::git.
-    fn isolated(name: &str) -> bool {
-        const MARK: &str = "REBASED_LOG_CHECKOUT_FIXTURE";
-        if std::env::var(MARK).as_deref() == Ok(name) {
-            for var in [
-                "GIT_DIR",
-                "GIT_WORK_TREE",
-                "GIT_INDEX_FILE",
-                "GIT_CONFIG_COUNT",
-            ] {
-                assert!(std::env::var_os(var).is_none());
-            }
-            return true;
-        }
-        let mut cleanup = Cleanup::new();
-        let home = cleanup.dir("log-checkout-home");
-        let mut runner = Command::new(std::env::current_exe().unwrap());
-        let output = test_support::clean_git_env(&mut runner)
-            .env("HOME", &home)
-            .env("GIT_ALLOW_PROTOCOL", "file")
-            .env(MARK, name)
-            .args(["--exact", name, "--nocapture"])
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success() && stdout.contains(name) && stdout.contains("1 passed"),
-            "{stdout}\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        false
-    }
+    use crate::handlers::test_support::{self, commit_all, git, isolated, write, Cleanup};
 
     fn snapshot(root: &Path) -> (String, String, String, Vec<u8>, Vec<u8>) {
         (
