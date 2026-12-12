@@ -9,7 +9,7 @@
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use rebased_core::commit::stash::{StashFile, StashPushOptions};
+use rebased_core::commit::stash::{StashApplyOutcome, StashFile, StashPushOptions};
 use rebased_core::ops::engine;
 use rebased_types::{
     Change, CommitIdentity, CommitOptionsState, CommitViewSettings, CommitViewState,
@@ -229,19 +229,28 @@ pub async fn dispatch(
                 .ok_or_else(|| invalid("commit.stashApply requires a root"))?;
             let ref_name = str_field(&params, "ref")
                 .ok_or_else(|| invalid("commit.stashApply requires a ref"))?;
+            let pop = bool_field(&params, "pop");
+            let title = if pop {
+                "Could not pop stash"
+            } else {
+                "Could not apply stash"
+            };
             let outcome = state
                 .commit
                 .lock()
                 .await
-                .stash_apply(
-                    &root,
-                    &ref_name,
-                    bool_field(&params, "pop"),
-                    bool_field(&params, "reinstateIndex"),
-                )
-                .await?;
+                .stash_apply(&root, &ref_name, pop, bool_field(&params, "reinstateIndex"))
+                .await
+                .map_err(|e| {
+                    let error = RpcError::from(e);
+                    crate::events::emit_error_toast(app, title, error.message.clone());
+                    error
+                })?;
             if let Some(repo) = state.repos.get(&root) {
                 let _ = repo.refresh().await;
+            }
+            if let Err(error) = require_stash_applied(&outcome) {
+                crate::events::emit_error_toast(app, title, error.message);
             }
             to_json(&outcome)?
         }
@@ -1194,6 +1203,22 @@ pub fn stash_view_request(root: &str, files: &[StashFile]) -> Option<DiffWindowR
     Some(request)
 }
 
+fn require_stash_applied(outcome: &StashApplyOutcome) -> Result<(), RpcError> {
+    if outcome.ok {
+        return Ok(());
+    }
+    let message = if outcome.conflicts {
+        "Applying the stash caused conflicts. Resolve them before retrying. The stash was kept."
+    } else {
+        outcome
+            .error
+            .as_deref()
+            .filter(|error| !error.trim().is_empty())
+            .unwrap_or("Git could not apply the stash.")
+    };
+    Err(invalid(message))
+}
+
 async fn unstash_as(app: &AppHandle, state: &AppState, params: &Value) -> Result<Value, RpcError> {
     let root =
         str_field(params, "root").ok_or_else(|| invalid("commit.unstashAs requires a root"))?;
@@ -1261,7 +1286,7 @@ async fn unstash_as(app: &AppHandle, state: &AppState, params: &Value) -> Result
                     if let Some(branch) = branch {
                         commit.stash_branch(&root, &branch, &ref_name).await?;
                     } else {
-                        commit
+                        let outcome = commit
                             .stash_apply(
                                 &root,
                                 &ref_name,
@@ -1269,6 +1294,7 @@ async fn unstash_as(app: &AppHandle, state: &AppState, params: &Value) -> Result
                                 bool_field(&payload, "reinstateIndex"),
                             )
                             .await?;
+                        require_stash_applied(&outcome)?;
                     }
                     Ok(DialogStep::Resolve(Value::Null))
                 }
@@ -2623,6 +2649,61 @@ mod tests {
             .iter()
             .any(|r| r["root"] == b_root));
         assert!(stash_changes_props(&state, &json!({ "root": "/not-open" })).is_err());
+    }
+
+    #[tokio::test]
+    async fn stash_refusal_reports_git_failure_without_changing_local_files_or_stash() {
+        use crate::handlers::test_support::{git, init_repo};
+        let dir = init_repo("stash-refusal");
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let tracked = dir.join("target.txt");
+        let unrelated = dir.join("unrelated.txt");
+        std::fs::write(&tracked, "base\n").unwrap();
+        std::fs::write(&unrelated, "base unrelated\n").unwrap();
+        git(&dir, &["add", "--", "target.txt", "unrelated.txt"]);
+        git(&dir, &["commit", "-m", "stash refusal fixture"]);
+        std::fs::write(&tracked, "from stash\n").unwrap();
+        git(&dir, &["stash", "push", "-m", "stash to preserve"]);
+        let stash = git(&dir, &["rev-parse", "refs/stash"]);
+        std::fs::write(&tracked, "local edit\n").unwrap();
+        std::fs::write(&unrelated, "unrelated edit\n").unwrap();
+
+        let state = test_state();
+        crate::handlers::app::open_repo(&state, &root)
+            .await
+            .unwrap();
+        for pop in [false, true] {
+            let result = state
+                .commit
+                .lock()
+                .await
+                .stash_apply(&root, "stash@{0}", pop, false)
+                .await
+                .unwrap();
+            let error = require_stash_applied(&result).unwrap_err();
+            assert!(error.message.contains("overwritten"), "{}", error.message);
+            assert_eq!(git(&dir, &["rev-parse", "refs/stash"]), stash);
+            assert_eq!(std::fs::read_to_string(&tracked).unwrap(), "local edit\n");
+            assert_eq!(
+                std::fs::read_to_string(&unrelated).unwrap(),
+                "unrelated edit\n"
+            );
+        }
+        let conflict = StashApplyOutcome {
+            ok: false,
+            conflicts: true,
+            error: None,
+        };
+        assert!(require_stash_applied(&conflict)
+            .unwrap_err()
+            .message
+            .contains("conflicts"));
+        let success = StashApplyOutcome {
+            ok: true,
+            conflicts: false,
+            error: None,
+        };
+        assert!(require_stash_applied(&success).is_ok());
     }
 
     #[test]
