@@ -1,0 +1,17 @@
+{
+  "before": [
+    { "root": "/A/repo", "path": "dir/old.txt", "status": "M", "index": ".", "workTree": "M" },
+    { "root": "/B/repo", "path": "dir/old.txt", "status": "M", "index": "M", "workTree": "M" }
+  ],
+  "after": [
+    { "root": "/A/repo", "path": "a.txt", "status": "M", "index": ".", "workTree": "M" },
+    { "root": "/A/repo", "path": "dir/added.txt", "status": "A", "index": "A", "workTree": "." },
+    { "root": "/B/repo", "path": "dir/old.txt", "status": "M", "index": "M", "workTree": "M" }
+  ],
+  "conflicts": [
+    { "root": "/A/repo", "path": "a.txt", "status": "U", "index": "U", "workTree": "U" },
+    { "root": "/A/repo", "path": "only-A.txt", "status": "U", "index": "U", "workTree": "U" },
+    { "root": "/B/repo", "path": "a.txt", "status": "U", "index": "U", "workTree": "U" },
+    { "root": "/B/repo", "path": "only-B.txt", "status": "U", "index": "U", "workTree": "U" }
+  ]
+}

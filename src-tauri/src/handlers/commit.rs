@@ -6706,3 +6706,6 @@ mod shelf_view_tests;
 #[cfg(test)]
 #[path = "commit_shelf_cancel_shortcut_tests.rs"]
 mod shelf_cancel_shortcut_tests;
+
+#[cfg(test)]
+mod refresh_resolve_tests;
