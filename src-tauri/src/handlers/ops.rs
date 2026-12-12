@@ -2402,6 +2402,58 @@ mod tests {
         assert_eq!(error.message, "ops.clone requires a dir");
     }
 
+    #[tokio::test]
+    async fn prune_removes_only_missing_worktrees_of_the_requested_repository() {
+        use test_support::{git, write};
+
+        let mut cleanup = test_support::Cleanup::new();
+        let target = cleanup.repo("prune-target");
+        let other = cleanup.repo("prune-other");
+        let state = test_state();
+        let listing = ["worktree", "list", "--porcelain"];
+        let live = cleanup.dir("prune-live").join("sibling");
+        git(
+            &target,
+            &["worktree", "add", "-b", "live", &live.to_string_lossy()],
+        );
+        write(&live, "a.txt", "staged\n");
+        git(&live, &["add", "a.txt"]);
+        write(&live, "a.txt", "working\n");
+        for repo in [&target, &other] {
+            let parent = cleanup.dir("prune-links");
+            let missing = parent.join("missing");
+            git(
+                repo,
+                &["worktree", "add", "-b", "gone", &missing.to_string_lossy()],
+            );
+            // Move the checkout outside Git so the record, but not its path, remains.
+            std::fs::rename(&missing, parent.join("offline")).unwrap();
+            assert!(git(repo, &listing).contains("branch refs/heads/gone\n"));
+            state.repos.open(repo).await.unwrap().unwrap();
+        }
+        let other_before = git(&other, &listing);
+        let branches = git(&target, &["show-ref", "--heads"]);
+
+        worktrees_op(&state, json!({ "root": root_of(&target), "op": "prune" }))
+            .await
+            .unwrap();
+
+        let remaining = git(&target, &listing);
+        assert!(!remaining.contains("branch refs/heads/gone\n"));
+        assert!(remaining.contains("branch refs/heads/live\n"));
+        assert_eq!(git(&target, &["show-ref", "--heads"]), branches);
+        assert_eq!(
+            git(&live, &["symbolic-ref", "HEAD"]).trim(),
+            "refs/heads/live"
+        );
+        assert_eq!(git(&live, &["show", ":a.txt"]), "staged\n");
+        assert_eq!(
+            std::fs::read_to_string(live.join("a.txt")).unwrap(),
+            "working\n"
+        );
+        assert_eq!(git(&other, &listing), other_before);
+    }
+
     /// `ops.worktrees` list / create / lock / remove / prune over a real
     /// repository, plus the request validation of every op.
     #[tokio::test]
