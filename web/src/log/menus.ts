@@ -127,7 +127,10 @@ function historyMenu(store: LogStore, info: ContextInfo, hashes: string[], a: (i
   const editable = info.inHead && info.operation === 'none' && !info.hasMerges;
   const entries: MenuEntry[] = [
     { label: t('Copy Revision Number'), icon: 'general/copy', shortcut: 'Ctrl+C', action: a('copy') },
-    { label: t('Create Patch…'), icon: 'vcs/patch', action: a('createPatch') },
+    {
+      label: t('Create Patch…'), icon: 'vcs/patch', disabled: !one,
+      action: () => { if (one) store.sendAction('commit', { id: 'createPatch', hashes: [hashes[0]] }); },
+    },
     { label: t('Cherry-Pick'), icon: 'dvcs/cherryPick', disabled: info.operation !== 'none', action: a('cherryPick') },
     { separator: true },
     {
@@ -266,6 +269,11 @@ export function restoreSelectedFiles(store: LogStore, id: 'revertSelected' | 'ap
 /** Vcs.Log.ChangesBrowser.Popup; `onOpenFile` routes Edit Source into the built-in viewer. */
 export async function changesMenu(store: LogStore, anchor: Anchor, changes: Change[], onOpenFile?: (root: string, path: string, line?: number) => void, selectedFiles: Change[] = changes) {
   const restoreDetails = store.details;
+  const patchCommit = restoreDetails?.details[0];
+  const patch = patchCommit && restoreDetails && canRestoreSelectedFiles(store, selectedFiles)
+    ? { id: 'createPatch', root: patchCommit.root, changes: selectedFiles,
+        left: restoreDetails.left, right: restoreDetails.right, hashes: [patchCommit.hash] }
+    : undefined;
   const restore = (id: 'revertSelected' | 'applySelected') => () => {
     if (restoreDetails === store.details) restoreSelectedFiles(store, id, selectedFiles);
   };
@@ -317,7 +325,8 @@ export async function changesMenu(store: LogStore, anchor: Anchor, changes: Chan
       { label: t('Restore Selected Files from Commit'), disabled: !canRestoreSelectedFiles(store, selectedFiles), action: restore('applySelected') },
       { label: t('Drop Selected Changes'), disabled: !editable, action: c('dropSelected') },
       { label: t('Extract Selected Changes to Separate Commit…'), disabled: !editable || all, action: c('extractSelected') },
-      { label: t('Create Patch…'), icon: 'vcs/patch', disabled: none, action: c('createPatch') },
+      { label: t('Create Patch…'), icon: 'vcs/patch', disabled: !patch,
+        action: () => { if (patch) store.sendAction('change', patch); } },
       { label: t('Get'), icon: 'general/download', disabled: none, action: c('get') },
       { label: t('History Up to Here'), icon: 'general/history', disabled: changes.length !== 1, action: c('historyUpToHere') },
       { separator: true },

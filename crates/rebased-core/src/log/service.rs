@@ -379,6 +379,10 @@ impl LogTab {
         &self.shared.exec
     }
 
+    pub async fn is_file_history(&self) -> bool {
+        self.inner.lock().await.state.mode == LogMode::History
+    }
+
     /// Exact file bound when opening a single-repository File History tab.
     /// If filters no longer show that single file, do not offer a write target.
     pub async fn history_file(&self) -> Option<(String, String)> {

@@ -411,6 +411,17 @@ async fn commit_action(
     if id == "historyGet" {
         return history_get(state, tab_id, args).await;
     }
+    if id == "createPatch" {
+        let tab = state
+            .log
+            .tab(tab_id)
+            .ok_or_else(|| not_found(format!("no log tab: {tab_id}")))?;
+        if tab.is_file_history().await {
+            let patch = file_history_patch(state, &tab, args).await?;
+            write_clipboard(app, &patch)?;
+            return Ok(Value::Null);
+        }
+    }
     let root = args_root(state, args)?;
     let root = require_open_repo(state, &root)?;
     let hashes = str_list_field(args, "hashes");
@@ -747,8 +758,6 @@ async fn commit_action(
 
 async fn change_action(app: &AppHandle, state: &AppState, args: &Value) -> Result<Value, RpcError> {
     let id = str_field(args, "id").ok_or_else(|| invalid("log.action change requires id"))?;
-    let root = args_root(state, args)?;
-    let root = require_open_repo(state, &root)?;
     let changes: Vec<Change> = args
         .get("changes")
         .cloned()
@@ -756,6 +765,13 @@ async fn change_action(app: &AppHandle, state: &AppState, args: &Value) -> Resul
         .transpose()
         .map_err(|e| invalid(format!("invalid changes payload: {e}")))?
         .unwrap_or_default();
+    if id == "createPatch" {
+        let patch = changed_files_patch(state, args, &changes).await?;
+        write_clipboard(app, &patch)?;
+        return Ok(Value::Null);
+    }
+    let root = args_root(state, args)?;
+    let root = require_open_repo(state, &root)?;
     // Every selected change must belong to an opened repository and stay
     // inside it (multi-repository log tabs carry one root per change).
     for change in &changes {
@@ -859,16 +875,6 @@ async fn change_action(app: &AppHandle, state: &AppState, args: &Value) -> Resul
                 .ok_or_else(|| invalid("Restore requires a source revision"))?;
             let paths = change_paths(&changes)?;
             restore_selected_files(app, state, &root, &revision, &paths).await
-        }
-        "createPatch" => {
-            let keys: Vec<String> = changes
-                .iter()
-                .map(rebased_core::commit::change_key_of)
-                .collect();
-            let mut commit = state.commit.lock().await;
-            let patch = commit.create_patch(&keys, false, None).await?;
-            write_clipboard(app, &patch)?;
-            Ok(Value::Null)
         }
         "copyPath" | "copyAbsolutePath" => {
             let kind = str_field(args, "arg");
@@ -1773,6 +1779,128 @@ async fn host_command(app: &AppHandle, state: &AppState, args: &Value) -> Result
 }
 
 // ---------------------------------------------------------------- commit-edit helpers
+
+/// Build an export from the selected commit, never from local status or index data.
+async fn changed_files_patch(
+    state: &AppState,
+    args: &Value,
+    changes: &[Change],
+) -> Result<String, RpcError> {
+    let root = changes
+        .first()
+        .map(|change| change.root.as_str())
+        .ok_or_else(|| invalid("Select files for the patch"))?;
+    let root = require_open_repo(state, root)?;
+    if changes.iter().any(|change| change.root != root) {
+        return Err(invalid("Select patch files from one repository"));
+    }
+    check_patch_root(args, &root)?;
+    let paths = change_paths(changes)?;
+    historical_patch(state, &root, args, &paths, true).await
+}
+
+async fn file_history_patch(
+    state: &AppState,
+    tab: &rebased_core::log::service::LogTab,
+    args: &Value,
+) -> Result<String, RpcError> {
+    let (root, path) = tab
+        .history_file()
+        .await
+        .ok_or_else(|| invalid("Select a revision in the original File History tab"))?;
+    let root = require_open_repo(state, &root)?;
+    check_patch_root(args, &root)?;
+    historical_patch(state, &root, args, &[path], false).await
+}
+
+fn check_patch_root(args: &Value, root: &str) -> Result<(), RpcError> {
+    if let Some(value) = args.get("root").filter(|value| !value.is_null()) {
+        if value.as_str() != Some(root) {
+            return Err(invalid(
+                "Patch repository does not match the selected files",
+            ));
+        }
+    }
+    Ok(())
+}
+
+async fn historical_patch(
+    state: &AppState,
+    root: &str,
+    args: &Value,
+    paths: &[String],
+    check_range: bool,
+) -> Result<String, RpcError> {
+    for path in paths {
+        validate_repo_relative_path(root, path)?;
+    }
+    let Some([hash]) = args
+        .get("hashes")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+    else {
+        return Err(invalid("Select exactly one commit for the patch"));
+    };
+    let hash = hash
+        .as_str()
+        .filter(|hash| matches!(hash.len(), 40 | 64) && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(|| invalid("Patch export requires a full commit hash"))?;
+    // Verify the revision, and reject ambiguous parent views instead of silently choosing.
+    let out = state
+        .executor
+        .run(
+            Some(Path::new(root)),
+            &["rev-list", "--max-count=1", "--parents", hash, "--"],
+        )
+        .await?;
+    let ids = out.stdout_utf8();
+    let mut ids = ids.split_whitespace();
+    let commit = ids
+        .next()
+        .filter(|id| *id == hash)
+        .ok_or_else(|| invalid("Patch export requires the exact selected commit"))?;
+    let visible_parent = ids.next();
+    let raw = state
+        .executor
+        .run(Some(Path::new(root)), &["cat-file", "commit", commit])
+        .await?
+        .stdout_utf8();
+    let mut parents = raw
+        .lines()
+        .take_while(|line| !line.is_empty())
+        .filter_map(|line| line.strip_prefix("parent "));
+    let real_parent = parents.next();
+    if parents.next().is_some() || ids.next().is_some() {
+        return Err(invalid("Create Patch does not support merge commits"));
+    }
+    if real_parent != visible_parent {
+        return Err(invalid(
+            "The selected commit's parent is unavailable; deepen the repository first",
+        ));
+    }
+    if real_parent.is_none() && commit.len() != 40 {
+        return Err(invalid(
+            "Create Patch is unavailable for an initial commit in this Git object format",
+        ));
+    }
+    let parent = real_parent.unwrap_or(rebased_core::log::EMPTY_TREE);
+    if check_range
+        && (args.get("left").and_then(Value::as_str) != Some(parent)
+            || args.get("right").and_then(Value::as_str) != Some(commit))
+    {
+        return Err(invalid(
+            "The selected patch range no longer matches the commit",
+        ));
+    }
+    let commit_service = state.commit.lock().await;
+    let result = commit_service
+        .create_patch_from_commits(root, &[commit.to_owned()], Some(paths), false)
+        .await?;
+    if result.base != parent || result.newest != commit {
+        return Err(invalid("The selected patch range changed before export"));
+    }
+    Ok(result.patch)
+}
 
 /// The commit a change action operates on (`hashes[0]`, newest first).
 fn selected_commit(args: &Value) -> Result<String, RpcError> {
@@ -2820,6 +2948,161 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn changed_files_patch_uses_historic_parent_and_selected_paths() {
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.repo("historical-patch");
+        let selected = "historical[1].txt";
+        let neighbor = "historical1.txt";
+        for label in ["historical-parent", "historical-selected", "current-head"] {
+            test_support::write(&dir, selected, &format!("selected-{label}\n"));
+            test_support::write(&dir, neighbor, &format!("neighbor-{label}\n"));
+            test_support::commit_all(&dir, label);
+        }
+        let parent = test_support::git(&dir, &["rev-parse", "HEAD~2"]);
+        let hash = test_support::git(&dir, &["rev-parse", "HEAD~1"]);
+        let head = test_support::git(&dir, &["rev-parse", "HEAD"]);
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let state = test_state();
+        crate::handlers::app::open_repo(&state, &root)
+            .await
+            .unwrap();
+        let other = cleanup.repo("historical-patch-other-active");
+        let other_root = other.canonicalize().unwrap().to_string_lossy().into_owned();
+        crate::handlers::app::open_repo(&state, &other_root)
+            .await
+            .unwrap();
+        crate::handlers::app::set_active_repo(&state, &other_root).unwrap();
+        let changes = load_commit_changes(&state.executor, &root, &[hash.trim().into()])
+            .await
+            .unwrap();
+        let changes = [changes
+            .into_iter()
+            .find(|change| change.path == selected)
+            .unwrap()];
+        let args = json!({ "left": parent.trim(), "right": hash.trim(), "hashes": [hash.trim()] });
+        let clean_patch = changed_files_patch(&state, &args, &changes).await.unwrap();
+
+        for path in [selected, neighbor] {
+            test_support::write(&dir, path, "CURRENT INDEX CONTENT\n");
+        }
+        test_support::git(&dir, &["add", "--", selected, neighbor]);
+        for path in [selected, neighbor] {
+            test_support::write(&dir, path, "CURRENT WORKTREE CONTENT\n");
+        }
+        let index = std::fs::read(dir.join(".git/index")).unwrap();
+        let dirty_patch = changed_files_patch(&state, &args, &changes).await.unwrap();
+        assert!(
+            dirty_patch.contains("-selected-historical-parent\n"),
+            "{dirty_patch}"
+        );
+        assert!(
+            dirty_patch.contains("+selected-historical-selected\n"),
+            "{dirty_patch}"
+        );
+        assert!(!dirty_patch.contains(neighbor), "{dirty_patch}");
+        assert!(!dirty_patch.contains("CURRENT "), "{dirty_patch}");
+        assert_eq!(clean_patch, dirty_patch);
+        // A different, active repository cannot win over selected change metadata.
+        assert!(changed_files_patch(&state, &json!({
+            "root": other_root, "left": parent.trim(), "right": hash.trim(), "hashes": [hash.trim()],
+        }), &changes).await.is_err());
+        for invalid in [
+            json!({ "left": "WORKTREE", "right": hash.trim(), "hashes": [hash.trim()] }),
+            json!({ "left": parent.trim(), "right": "HEAD", "hashes": [hash.trim()] }),
+            json!({ "left": parent.trim(), "right": hash.trim(), "hashes": [hash.trim(), head.trim()] }),
+        ] {
+            assert!(changed_files_patch(&state, &invalid, &changes)
+                .await
+                .is_err());
+        }
+        let mut missing = changes[0].clone();
+        missing.path = "missing.txt".into();
+        assert!(changed_files_patch(&state, &args, &[missing])
+            .await
+            .is_err());
+
+        let history = open_tab(
+            &state,
+            json!({
+                "mode": "history", "repoRoot": root, "paths": [selected]
+            }),
+        )
+        .await
+        .unwrap();
+        let tab = state.log.tab(history["tabId"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            file_history_patch(&state, &tab, &json!({ "hashes": [hash.trim()] }))
+                .await
+                .unwrap(),
+            clean_patch
+        );
+        assert!(file_history_patch(
+            &state,
+            &tab,
+            &json!({ "root": other_root, "hashes": [hash.trim()] })
+        )
+        .await
+        .is_err());
+        let unscoped = state
+            .commit
+            .lock()
+            .await
+            .create_patch_from_commits(&root, &[hash.trim().into()], None, false)
+            .await
+            .unwrap()
+            .patch;
+        assert!(
+            unscoped.contains(neighbor),
+            "old File History requested the whole commit"
+        );
+        assert!(
+            unscoped.contains("+neighbor-historical-selected"),
+            "{unscoped}"
+        );
+        assert_eq!(test_support::git(&dir, &["rev-parse", "HEAD"]), head);
+        assert_eq!(std::fs::read(dir.join(".git/index")).unwrap(), index);
+        for path in [selected, neighbor] {
+            assert_eq!(
+                std::fs::read(dir.join(path)).unwrap(),
+                b"CURRENT WORKTREE CONTENT\n"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn historical_patch_distinguishes_initial_commit_from_shallow_boundary() {
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.repo("initial-patch");
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let initial = test_support::git(&dir, &["rev-parse", "HEAD"]);
+        let state = test_state();
+        crate::handlers::app::open_repo(&state, &root)
+            .await
+            .unwrap();
+        let changes = [change_at(
+            &root,
+            "a.txt",
+            rebased_types::ChangeStatus::Added,
+        )];
+        let patch = changed_files_patch(&state, &json!({
+            "left": rebased_core::log::EMPTY_TREE, "right": initial.trim(), "hashes": [initial.trim()],
+        }), &changes).await.unwrap();
+        assert!(patch.contains("new file mode "), "{patch}");
+        assert!(patch.contains("+hello\n"), "{patch}");
+
+        test_support::write(&dir, "a.txt", "second\n");
+        test_support::commit_all(&dir, "commit with parent");
+        let newer = test_support::git(&dir, &["rev-parse", "HEAD"]);
+        // Real shallow clones mark boundary commits in .git/shallow. A local
+        // fixture can mark the same boundary without any remote or transport.
+        std::fs::write(dir.join(".git/shallow"), &newer).unwrap();
+        let error = changed_files_patch(&state, &json!({
+            "left": rebased_core::log::EMPTY_TREE, "right": newer.trim(), "hashes": [newer.trim()],
+        }), &changes).await.unwrap_err();
+        assert!(error.message.contains("parent is unavailable"), "{error:?}");
     }
 
     #[tokio::test]
