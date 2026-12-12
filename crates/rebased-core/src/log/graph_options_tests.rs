@@ -10,9 +10,76 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
 
+const ISOLATED: &str = "REBASED_ISOLATED_LOG_GRAPH_FIXTURE";
+
+// The product GitExecutor and graph stream inherit the test process environment.
+// Re-enter this one test with a clean Git environment rather than changing
+// global process variables (other Rust fixtures may be running concurrently).
+fn enter_isolated_graph_test() -> bool {
+    if std::env::var_os(ISOLATED).as_deref() == Some(std::ffi::OsStr::new("1")) {
+        assert!(
+            std::env::vars_os().all(|(key, _)| {
+                let key = key.to_string_lossy();
+                !key.starts_with("GIT_")
+                    || matches!(key.as_ref(), "GIT_CONFIG_GLOBAL" | "GIT_CONFIG_NOSYSTEM")
+            }),
+            "unexpected inherited Git environment in the isolated graph test"
+        );
+        let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+        assert_eq!(
+            std::env::var_os("GIT_CONFIG_GLOBAL").unwrap(),
+            home.join("empty-gitconfig").into_os_string()
+        );
+        assert_eq!(std::env::var("GIT_CONFIG_NOSYSTEM").unwrap(), "1");
+        return true;
+    }
+
+    let home = TempDir::new("log-graph-home");
+    let config = home.path().join("empty-gitconfig");
+    std::fs::write(&config, b"").unwrap();
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("GIT_") {
+            command.env_remove(key);
+        }
+    }
+    let output = command
+        .args([
+            "--exact",
+            "log::graph_options_tests::graph_options_follow_exact_git_projections_and_keep_refs_and_checked_out_bytes",
+            "--nocapture",
+        ])
+        .env(ISOLATED, "1")
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .env("XDG_CONFIG_HOME", home.path())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", &config)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "isolated graph fixture failed:\n{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
+}
+
 fn git(dir: &Path, args: &[&str], second: Option<i64>) -> String {
     let mut command = Command::new("git");
-    command.current_dir(dir).args(args);
+    command
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .env("HOME", std::env::var_os("HOME").unwrap())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            std::env::var_os("GIT_CONFIG_GLOBAL").unwrap(),
+        )
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .current_dir(dir)
+        .args(args);
     if let Some(second) = second {
         command
             .env(
@@ -35,13 +102,35 @@ fn git(dir: &Path, args: &[&str], second: Option<i64>) -> String {
 
 #[tokio::test]
 async fn graph_options_follow_exact_git_projections_and_keep_refs_and_checked_out_bytes() {
+    if !enter_isolated_graph_test() {
+        return;
+    }
     let dir = TempDir::new("log-graph-options");
     let root = dir.path().canonicalize().unwrap();
     let run = |args: &[&str]| git(&root, args, None);
     let dated = |args: &[&str], timestamp| git(&root, args, Some(timestamp));
-    run(&["init", "-q", "-b", "main"]);
+    run(&["init", "-q", "-b", "main", "--template="]);
+    let own_git_dir = root.join(".git").canonicalize().unwrap();
+    assert!(own_git_dir.starts_with(&root));
+    assert_eq!(
+        Path::new(run(&["rev-parse", "--show-toplevel"]).trim())
+            .canonicalize()
+            .unwrap(),
+        root
+    );
+    assert_eq!(
+        Path::new(run(&["rev-parse", "--absolute-git-dir"]).trim())
+            .canonicalize()
+            .unwrap(),
+        own_git_dir
+    );
+    let empty_hooks = own_git_dir.join("fixture-no-hooks");
+    std::fs::create_dir(&empty_hooks).unwrap();
+    run(&["config", "core.hooksPath", empty_hooks.to_str().unwrap()]);
     run(&["config", "user.name", "Graph fixture"]);
     run(&["config", "user.email", "graph@example.invalid"]);
+    run(&["config", "commit.gpgSign", "false"]);
+    run(&["config", "tag.gpgSign", "false"]);
     std::fs::write(root.join("fixture.txt"), "tracked baseline\n").unwrap();
     run(&["add", "fixture.txt"]);
     dated(&["commit", "-q", "-m", "base"], 0);
@@ -77,7 +166,9 @@ async fn graph_options_follow_exact_git_projections_and_keep_refs_and_checked_ou
     let before = snapshot();
     let exec = test_executor();
     let manager = Arc::new(RepositoryManager::new(exec.clone(), None));
-    manager.open(&root).await.unwrap().unwrap();
+    let repo = manager.open(&root).await.unwrap().unwrap();
+    assert_eq!(repo.root(), root);
+    assert_eq!(repo.git_dir().canonicalize().unwrap(), own_git_dir);
     let service = LogService::new(
         exec,
         manager,
