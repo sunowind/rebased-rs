@@ -348,6 +348,113 @@ describe('CommitTab: changes tree', () => {
   });
 });
 
+describe('Move to Another Changelist', () => {
+  const fixture = () => {
+    const state = commitState({ unversioned: [change('note.txt', { status: '?' })] });
+    state.changelists.push(
+      { id: 'later', name: 'Later', isDefault: false, files: [], changes: [] },
+      { id: 'review', name: 'Review', isDefault: false, files: [], changes: [] },
+    );
+    rpcTransport.reply('commitMoveToChangelist', undefined);
+    return state;
+  };
+  const shortcut = () => fireEvent.keyDown(screen.getByRole('tree'), { key: 'µ', code: 'KeyM', altKey: true, shiftKey: true });
+  const item = (name: string) => screen.getByRole('menuitem', { name });
+
+  it.each(['B033 keyboard', 'B052 toolbar', 'B061 context'])('%s chooses another list before moving only the tracked key', entry => {
+    renderTab(fixture(), { activeRoot: '/repo' });
+    fireEvent.click(screen.getByRole('button', { name: 'Expand All' }));
+    fireEvent.mouseDown(treeItem('app.ts'));
+    fireEvent.mouseDown(treeItem('note.txt'), { metaKey: true });
+    if (entry === 'B033 keyboard') shortcut();
+    else {
+      if (entry === 'B052 toolbar') fireEvent.click(screen.getByRole('button', { name: 'Changelists' }));
+      else fireEvent.contextMenu(treeItem('app.ts'));
+      fireEvent.click(screen.getByRole('menuitem', { name: /^Move to Another Changelist/ }));
+    }
+    expect(rpcTransport.callsOf('commitMoveToChangelist')).toHaveLength(0);
+    expect(screen.queryByRole('menuitem', { name: 'Default Changelist' })).toBeNull();
+    expect(item('Later')).toBeTruthy();
+    if (entry === 'B033 keyboard') {
+      for (const key of ['ArrowDown', 'ArrowDown', 'Enter']) fireEvent.keyDown(document.activeElement!, { key });
+      expect(document.activeElement).toBe(screen.getByRole('tree'));
+      expect(rpcTransport.callsOf('commitShowDiff')).toHaveLength(0);
+    } else fireEvent.click(item('Review'));
+    expect(rpcTransport.callsOf('commitMoveToChangelist')).toHaveLength(1);
+    expect(rpcTransport.paramsOf('commitMoveToChangelist')).toEqual({ keys: ['/repo\0src/app.ts'], listId: 'review' });
+  });
+
+  it('B131: dismissal and a repository switch never move a captured key', () => {
+    const state = fixture();
+    const { rerender } = renderTab(state, { activeRoot: '/repo' });
+    fireEvent.mouseDown(treeItem('app.ts'));
+    const tree = screen.getByRole('tree');
+    tree.focus();
+    const hotkey = { key: 'µ', code: 'KeyM', altKey: true, shiftKey: true };
+    fireEvent.keyDown(document.activeElement!, { ...hotkey, metaKey: true });
+    expect(screen.queryByRole('menu')).toBeNull();
+    fireEvent.keyDown(document.activeElement!, hotkey);
+    expect(item('Review')).toBeTruthy();
+    expect(document.activeElement?.classList.contains('commit-move-picker')).toBe(true);
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(document.activeElement).toBe(tree);
+    fireEvent.keyDown(document.activeElement!, hotkey);
+    expect(item('Later')).toBeTruthy();
+    rerender(<CommitTab state={state} activeRoot="/other" />);
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(document.activeElement).not.toBe(tree);
+    expect(rpcTransport.callsOf('commitMoveToChangelist')).toHaveLength(0);
+  });
+
+  it.each(['toolbar', 'context'])('invalidates the %s destination when the repository changes', entry => {
+    const state = fixture();
+    const { rerender } = renderTab(state, { activeRoot: '/repo' });
+    fireEvent.mouseDown(treeItem('app.ts'));
+    if (entry === 'toolbar') fireEvent.click(screen.getByRole('button', { name: 'Changelists' }));
+    else fireEvent.contextMenu(treeItem('app.ts'));
+    fireEvent.click(screen.getByRole('menuitem', { name: /^Move to Another Changelist/ }));
+    expect(item('Review')).toBeTruthy();
+    rerender(<CommitTab state={state} activeRoot="/other" />);
+    if (entry === 'context') expect(screen.queryByRole('menu')).toBeNull();
+    else if (screen.queryByRole('menuitem', { name: 'Review' })) fireEvent.click(item('Review'));
+    expect(rpcTransport.callsOf('commitMoveToChangelist')).toHaveLength(0);
+  });
+
+  it('B053: dropping a mixed selection moves only tracked keys directly, without a chooser', () => {
+    const state = fixture();
+    state.ignored = [change('ignored.log', { status: '!' })];
+    state.conflicts = [change('conflicted.ts', { status: 'U' })];
+    const unrelated = change('unrelated.txt');
+    state.changelists[0].changes.push(unrelated);
+    state.changelists[0].files.push(changeKey(unrelated));
+    renderTab(state);
+    fireEvent.click(screen.getByRole('button', { name: 'Expand All' }));
+    fireEvent.mouseDown(treeItem('app.ts'));
+    for (const file of ['note.txt', 'ignored.log', 'conflicted.ts']) {
+      fireEvent.mouseDown(treeItem(file), { metaKey: true });
+    }
+    const data = new Map<string, string>();
+    const dataTransfer = { setData: data.set.bind(data), getData: data.get.bind(data) };
+    fireEvent.dragStart(treeItem('app.ts'), { dataTransfer });
+    expect(JSON.parse(data.get('application/x-tree-keys')!)).toHaveLength(4);
+    fireEvent.drop(treeItem('Later'), { dataTransfer });
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(rpcTransport.paramsOf('commitMoveToChangelist')).toEqual({ keys: ['/repo\0src/app.ts'], listId: 'later' });
+  });
+
+  it('does not offer a destination for an untracked file or the only source list', () => {
+    renderTab(commitState({ unversioned: [change('note.txt', { status: '?' })] }));
+    fireEvent.click(screen.getByRole('button', { name: 'Expand All' }));
+    for (const file of ['note.txt', 'app.ts']) {
+      fireEvent.mouseDown(treeItem(file));
+      shortcut();
+      expect(screen.queryByRole('menu')).toBeNull();
+    }
+    expect(rpcTransport.callsOf('commitMoveToChangelist')).toHaveLength(0);
+  });
+});
+
 describe('CommitPanel', () => {
   const messageBox = () => screen.getByLabelText('Commit Message') as HTMLTextAreaElement;
   const commitButton = () => screen.getByRole('button', { name: 'Commit' }) as HTMLButtonElement;

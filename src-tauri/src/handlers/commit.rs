@@ -137,7 +137,14 @@ pub async fn dispatch(
             state.commit.lock().await.set_active_changelist(&id)?;
             Value::Null
         }
-        "moveToChangelist" => move_to_changelist(state, &params).await?,
+        "moveToChangelist" => move_to_changelist(state, &params).await.map_err(|error| {
+            crate::events::emit_error_toast(
+                app,
+                "Move to Another Changelist",
+                error.message.clone(),
+            );
+            error
+        })?,
         "shelve" => shelve(app, state, &params).await?,
         "shelveSilently" => {
             let keys = str_list_field(&params, "keys");
@@ -732,22 +739,42 @@ async fn edit_changelist(
 }
 
 async fn move_to_changelist(state: &AppState, params: &Value) -> Result<Value, RpcError> {
-    let keys = str_list_field(params, "keys");
+    let keys = dialog::require_keys(params, "commit.moveToChangelist")?;
+    let list_id =
+        str_field(params, "listId").ok_or_else(|| invalid("Choose a destination changelist."))?;
     let mut commit = state.commit.lock().await;
-    let list_id = match str_field(params, "listId") {
-        Some(id) => id,
-        None => {
-            // No picker dialog: move to the active changelist (IntelliJ's
-            // default target of a drag without a list).
-            let active = commit.changelists().active();
-            to_json(active)?["id"]
-                .as_str()
-                .unwrap_or_default()
-                .to_string()
-        }
-    };
-    if list_id.is_empty() {
-        return Err(invalid("commit.moveToChangelist: no changelist available"));
+    if commit.changelists().name_of(&list_id).is_none() {
+        return Err(not_found("The selected changelist no longer exists."));
+    }
+    // A chooser or drag can outlive the selected changes. Recheck each explicit
+    // repository once, and reject the entire selection before writing any assignment.
+    let roots = keys
+        .iter()
+        .map(|key| {
+            key.split_once('\0')
+                .map(|(root, _)| root)
+                .ok_or_else(|| invalid("Invalid change key."))
+        })
+        .collect::<Result<std::collections::HashSet<_>, _>>()?;
+    let mut tracked = std::collections::HashSet::new();
+    for root in roots {
+        let repo = state
+            .repos
+            .get(root)
+            .ok_or_else(|| not_found("The repository is no longer open."))?;
+        repo.load_status().await?;
+        tracked.extend(
+            repo.status()
+                .changes
+                .iter()
+                .filter(|c| c.status != rebased_types::ChangeStatus::Unmerged)
+                .map(rebased_core::commit::change_key_of),
+        );
+    }
+    if keys.iter().any(|k| !tracked.contains(k)) {
+        return Err(invalid(
+            "The selected changes are no longer available. Refresh and try again.",
+        ));
     }
     commit.move_to_changelist(&keys, &list_id)?;
     Ok(Value::Null)
@@ -3437,6 +3464,71 @@ mod tests {
             non_empty_list(&json!({ "paths": ["a"] }), "paths"),
             Some(vec!["a".to_string()])
         );
+    }
+
+    #[tokio::test]
+    async fn move_changelist_requires_a_live_destination_and_preserves_both_repositories() {
+        use crate::handlers::test_support::{git, write, Cleanup};
+        let mut cleanup = Cleanup::new();
+        let state = test_state();
+        let a = cleanup.repo("move-list-a").canonicalize().unwrap();
+        let b = cleanup.repo("move-list-b").canonicalize().unwrap();
+        for dir in [&a, &b] {
+            write(dir, "a.txt", "index\n");
+            git(dir, &["add", "a.txt"]);
+            write(dir, "a.txt", &format!("local {dir:?}\n"));
+            write(dir, "untracked.txt", "not eligible\n");
+            crate::handlers::app::open_repo(&state, dir.to_str().unwrap())
+                .await
+                .unwrap();
+        }
+        let snapshot = |dir: &Path| {
+            (
+                git(dir, &["rev-parse", "HEAD"]),
+                git(dir, &["ls-files", "--stage"]),
+                std::fs::read(dir.join(".git/index")).unwrap(),
+                std::fs::read(dir.join("a.txt")).unwrap(),
+                std::fs::read(dir.join("untracked.txt")).unwrap(),
+            )
+        };
+        let before = (snapshot(&a), snapshot(&b));
+        let key =
+            |dir: &Path, path: &str| rebased_core::commit::change_key(dir.to_str().unwrap(), path);
+        let selected = key(&a, "a.txt");
+        let other = key(&b, "a.txt");
+        let (active, dest) = {
+            let mut commit = state.commit.lock().await;
+            commit.build_state().await.unwrap();
+            let active = commit.changelists().list_of(&selected);
+            let dest = commit.new_changelist("Review", None, false, None).unwrap();
+            (active, dest)
+        };
+        for params in [
+            json!({"keys": [selected]}),
+            json!({"keys": [selected], "listId": "missing"}),
+            json!({"keys": [selected, key(&a, "untracked.txt")], "listId": dest}),
+            json!({"keys": [selected, key(&a, "gone.txt")], "listId": dest}),
+        ] {
+            assert!(
+                move_to_changelist(&state, &params).await.is_err(),
+                "{params}"
+            );
+            assert_eq!(
+                state.commit.lock().await.changelists().list_of(&selected),
+                active
+            );
+        }
+        move_to_changelist(&state, &json!({"keys":[selected], "listId":dest}))
+            .await
+            .unwrap();
+        let commit = state.commit.lock().await;
+        assert_eq!(commit.changelists().list_of(&selected), dest);
+        assert_eq!(commit.changelists().list_of(&other), active);
+        assert_eq!(
+            to_json(commit.changelists().active()).unwrap()["id"],
+            active
+        );
+        assert_eq!((snapshot(&a), snapshot(&b)), before);
     }
 
     #[tokio::test]
