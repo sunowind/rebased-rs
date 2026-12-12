@@ -209,6 +209,69 @@ mod tests {
         test_support::assert_clean(&dir);
     }
 
+    #[tokio::test]
+    async fn changing_display_context_keeps_all_three_changes_and_does_not_touch_git() {
+        use test_support::{commit_all, git, write};
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.repo("diff-collapse");
+        let text = |version: &str| {
+            (1..=25)
+                .map(|i| {
+                    let label = if matches!(i, 1 | 13 | 25) {
+                        version
+                    } else {
+                        "unchanged"
+                    };
+                    format!("{label}-{i}\n")
+                })
+                .collect::<String>()
+        };
+        write(&dir, "three.txt", &text("old"));
+        commit_all(&dir, "three differences");
+        let current = text("new");
+        write(&dir, "three.txt", &current);
+        write(&dir, "a.txt", "unrelated staged content\n");
+        git(&dir, &["add", "--", "a.txt"]);
+        let head = git(&dir, &["rev-parse", "HEAD"]);
+        let index = git(&dir, &["ls-files", "--stage"]);
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let state = test_state();
+        crate::handlers::app::open_repo(&state, &root)
+            .await
+            .unwrap();
+
+        for context in [3, 1_000_000, 3] {
+            let diff = state
+                .log
+                .get_diff(&root, "three.txt", "HEAD", "WORKTREE", context)
+                .await
+                .unwrap();
+            assert_eq!(diff.path, "three.txt");
+            assert_eq!((diff.old_total, diff.new_total), (25, 25));
+            assert_eq!(diff.hunks.len(), if context == 3 { 3 } else { 1 });
+            let lines = diff.hunks.iter().flat_map(|h| &h.lines);
+            assert_eq!(lines.clone().any(|l| l.s == "unchanged-7"), context != 3);
+            let changes: Vec<_> = lines
+                .filter(|l| l.t != rebased_types::log::DiffLineKind::Context)
+                .map(|l| l.s.as_str())
+                .collect();
+            assert_eq!(
+                changes,
+                ["old-1", "new-1", "old-13", "new-13", "old-25", "new-25"]
+            );
+            assert_eq!(
+                std::fs::read_to_string(dir.join("three.txt")).unwrap(),
+                current
+            );
+            assert_eq!(
+                std::fs::read(dir.join("a.txt")).unwrap(),
+                b"unrelated staged content\n"
+            );
+            assert_eq!(git(&dir, &["ls-files", "--stage"]), index);
+            assert_eq!(git(&dir, &["rev-parse", "HEAD"]), head);
+        }
+    }
+
     /// The `diff.getDiff` gate: repository-relative, inside the open
     /// repository and never the git metadata directory.
     #[tokio::test]

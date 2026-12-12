@@ -461,10 +461,12 @@ export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot, o
             <ActionButton
               icon="actions/unselectAll"
               tip={t('Collapse Unchanged Fragments')}
-              toggled={collapseSetting}
+              toggled={collapse}
               onClick={() => {
-                setCollapseSetting(!collapseSetting);
-                persist('diff.collapse', !collapseSetting);
+                // A gap click only expanded this view. Toggle what is visible now.
+                setFull(false);
+                setCollapseSetting(!collapse);
+                persist('diff.collapse', !collapse);
               }}
             />
             <ActionButton

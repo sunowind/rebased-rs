@@ -142,7 +142,7 @@ function App() {
   // Window-level keys of the standalone window (the embedded previews keep their own shortcuts).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || document.querySelector('.diff-close-confirm[open]')) return;
+      if (e.defaultPrevented || document.querySelector('.diff-close-confirm[open], .popup')) return;
       if (e.key === 'F7' && !e.altKey && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
         window.dispatchEvent(new CustomEvent<HunkNav>(HUNK_NAV_EVENT, { detail: e.shiftKey ? 'previous' : 'next' }));
