@@ -272,16 +272,38 @@ pub async fn stash_apply_or_pop(
     })
 }
 
-/// `git stash branch <name> <ref>`: checks out a new branch at the commit
-/// the stash was based on, applies the stash and drops it.
+/// Check out a literal branch at the stash base and restore the stash.
+/// Git implicitly drops only when the stash argument is a reflog reference.
 pub async fn stash_branch(
     exec: &GitExecutor,
     repo: &Repository,
     name: &str,
     ref_name: &str,
 ) -> Result<(), CoreError> {
-    exec.run(Some(repo.root()), &["stash", "branch", name, ref_name])
+    let bad_name = || CoreError::Invalid("Enter a valid literal branch name".to_string());
+    if name.is_empty() || name.starts_with('-') || name.contains('\0') {
+        return Err(bad_name());
+    }
+    let checked = exec
+        .run_with(
+            Some(repo.root()),
+            &["check-ref-format", "--branch", name],
+            ExecOptions {
+                allow_failure: true,
+                ..quiet()
+            },
+        )
         .await?;
+    // Git expands @{-N} here. Accept exactly the literal name we will pass
+    // to Branch, never the other branch that Git happened to resolve.
+    if checked.exit_code != 0 || checked.stdout.strip_suffix(b"\n") != Some(name.as_bytes()) {
+        return Err(bad_name());
+    }
+    exec.run(
+        Some(repo.root()),
+        &["stash", "branch", "--", name, ref_name],
+    )
+    .await?;
     Ok(())
 }
 

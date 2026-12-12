@@ -1544,10 +1544,11 @@ async fn branch_stash_row(
     commit
         .stash_branch(&root, branch, hash)
         .await
-        .map_err(|error| {
-            invalid(format!(
+        .map_err(|error| match error {
+            rebased_core::error::CoreError::Invalid(message) => invalid(message),
+            error => invalid(format!(
                 "Git could not complete Branch. The stash was not removed. Check the current branch and working tree before trying again. {error}"
-            ))
+            )),
         })?;
     drop_applied_stash(&commit, &repo, &root, &before, &row.ref_name)
         .await
@@ -5268,6 +5269,51 @@ mod tests {
             std::fs::read(a.join("blocking.txt")).unwrap(),
             b"independent local bytes\n"
         );
+    }
+
+    #[tokio::test]
+    async fn unstash_branch_rejects_invalid_and_dynamic_names_without_changes() {
+        use crate::handlers::test_support as fixture;
+        let a = fixture::init_repo("unstash-branch-invalid-name");
+        let root = a.canonicalize().unwrap().to_string_lossy().into_owned();
+        let current = fixture::git(&a, &["branch", "--show-current"])
+            .trim()
+            .to_owned();
+        fixture::git(&a, &["checkout", "-q", "-b", "previous-separate-name"]);
+        fixture::git(&a, &["checkout", "-q", &current]);
+        fixture::git(&a, &["branch", "-D", "previous-separate-name"]);
+        assert_eq!(
+            fixture::git(&a, &["check-ref-format", "--branch", "@{-1}"]).trim(),
+            "previous-separate-name"
+        );
+        fixture::write(&a, "a.txt", "saved change\n");
+        fixture::git(&a, &["stash", "push", "-q", "-m", "stashed"]);
+        let target = fixture::git(&a, &["rev-parse", "stash@{0}"])
+            .trim()
+            .to_owned();
+        let snapshot = || {
+            (
+                fixture::git(&a, &["for-each-ref", "--format=%(refname):%(objectname)"]),
+                fixture::git(&a, &["ls-files", "-s"]),
+                fixture::git(&a, &["branch", "--show-current"]),
+                std::fs::read(a.join("a.txt")).unwrap(),
+            )
+        };
+        let before = snapshot();
+        let state = test_state();
+        crate::handlers::app::open_repo(&state, &root)
+            .await
+            .unwrap();
+        for name in ["@{-1}", "--help", "bad..name", "HEAD", ""] {
+            let error = branch_stash_row(&state, &root, &target, name)
+                .await
+                .unwrap_err();
+            assert!(
+                error.message.contains("Enter a valid literal branch name"),
+                "{name}: {error:?}"
+            );
+            assert_eq!(snapshot(), before, "{name}");
+        }
     }
 
     #[tokio::test]
