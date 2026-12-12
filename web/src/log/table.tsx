@@ -328,7 +328,7 @@ export function LogTable() {
   }
   if (cols.author) resizers.push({ col: 'author', right: right + cw.author });
 
-  const emptyFilters = !s.filters.text && !s.filters.users.length && !s.filters.paths.length && !s.filters.branches.length && !s.filters.since && !s.filters.until;
+  const emptyFilters = !s.filters.text && !s.filters.users.length && !s.filters.paths.length && !s.filters.roots?.length && !s.filters.branches.length && !s.filters.since && !s.filters.until;
   // Column widths live in CSS variables on the table: a drag rewrites them without re-rendering the rows.
   const widthVars = { '--w-author': `${cw.author}px`, '--w-date': `${cw.date}px`, '--w-hash': `${cw.hash}px`, '--w-signature': `${cw.signature}px` } as Record<string, string>;
 
@@ -424,7 +424,7 @@ export function LogTable() {
               <button
                 type="button"
                 class="link"
-                onClick={() => void s.setFilters({ ...s.filters, branches: [], users: [], paths: [], text: '', since: undefined, until: undefined })}
+                onClick={() => void s.setFilters({ ...s.filters, branches: [], users: [], paths: [], roots: [], text: '', since: undefined, until: undefined })}
               >
                 {t('Reset filters')}
               </button>

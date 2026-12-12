@@ -2047,6 +2047,49 @@ mod tests {
         let b_hash = git(&b, &["rev-parse", "HEAD"]).trim().to_string();
         let hashes: Vec<&str> = rows.iter().filter_map(|x| x["h"].as_str()).collect();
         assert!(hashes.contains(&a_hash.as_str()) && hashes.contains(&b_hash.as_str()));
+
+        // A subject exclusive to A cannot match when the Paths chip limits the log to B.
+        fs::write(a.join("a.txt"), "staged\n").unwrap();
+        git(&a, &["add", "a.txt"]);
+        fs::write(a.join("a.txt"), "working\n").unwrap();
+        let index_before = git(&a, &["ls-files", "--stage"]);
+        let mut filters = initial_filters();
+        filters.roots = Some(vec![b_canonical]);
+        filters.text = "[a]".into();
+        let empty = service
+            .dispatch(&init.tab_id, "setFilters", json!({ "filters": filters }))
+            .await
+            .unwrap();
+        assert_eq!(empty["total"], 0);
+        assert_eq!(empty["done"], true);
+
+        // The empty-state Reset filters button sends an explicit empty list of roots.
+        filters.roots = Some(vec![]);
+        filters.text.clear();
+        service
+            .dispatch(&init.tab_id, "setFilters", json!({ "filters": filters }))
+            .await
+            .unwrap();
+        let restored = service
+            .dispatch(&init.tab_id, "rows", json!({ "start": 0, "count": 100 }))
+            .await
+            .unwrap();
+        let rows = restored["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 8);
+        for (i, repo) in [&a, &b].iter().enumerate() {
+            let mut actual: Vec<_> = rows
+                .iter()
+                .filter(|row| row["r"] == i)
+                .map(|row| row["h"].as_str().unwrap())
+                .collect();
+            let history = git(repo, &["rev-list", "HEAD"]);
+            let mut expected: Vec<_> = history.lines().collect();
+            actual.sort_unstable();
+            expected.sort_unstable();
+            assert_eq!(actual, expected);
+        }
+        assert_eq!(git(&a, &["ls-files", "--stage"]), index_before);
+        assert_eq!(fs::read_to_string(a.join("a.txt")).unwrap(), "working\n");
         let _ = fs::remove_dir_all(&a);
         let _ = fs::remove_dir_all(&b);
     }

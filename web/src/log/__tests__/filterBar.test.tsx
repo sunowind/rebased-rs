@@ -10,6 +10,7 @@ import { rpcTransport } from '../../test/rpcMock';
 import { installDomShims } from '../../test/dom';
 import { closePopup } from '../../lib/menu';
 import { FilterBar } from '../filterBar';
+import { LogTable } from '../table';
 import { createLogStore, LogStoreContext, type LogStore, type LogStoreCallbacks } from '../store';
 
 vi.mock('../../lib/rpc', async () => (await import('../../test/rpcMock')).rpcModule());
@@ -346,6 +347,49 @@ describe('FilterBar: paths chip', () => {
     const active = document.querySelector('.filter-chip.active');
     expect(active?.textContent).toContain('other');
     expect(active?.textContent).toContain('filterBar.tsx');
+  });
+});
+
+describe('empty log: Reset filters', () => {
+  it.each<[string, Partial<LogFilters>]>([
+    ['roots only', {}],
+    ['roots and other predicates', { branches: ['main'], users: ['John'], paths: ['a.txt'], text: 'missing', since: 1, until: 2 }],
+  ])('restores commits outside the selected roots (%s)', async (_, patch) => {
+    const s = create({
+      multi: true,
+      repos: [
+        ...init().repos,
+        { root: '/other', name: 'other', head: { branch: 'main', detached: false, operation: 'none' }, color: 2 },
+      ],
+      filters: filters({ ...patch, roots: ['/other'], regex: true, matchCase: true }),
+    });
+    await s.start();
+    render(
+      <LogStoreContext.Provider value={s}>
+        <FilterBar onGoTo={vi.fn()} />
+        <LogTable />
+      </LogStoreContext.Provider>,
+    );
+    expect(activeChip(screen.getByText(/other/))).toBe(true);
+    expect(screen.queryByRole('button', { name: 'Commit local changes' })).toBeNull();
+    // Only the previously hidden repository has a commit.
+    reply('setFilters', { total: 1, done: true, title: 'Log', gen: 2 });
+    reply('rows', {
+      start: 0, total: 1, done: true, gen: 2,
+      rows: [{
+        h: hash(0), p: [], s: 'Previously hidden commit', r: 0, b: true, refs: [],
+        an: 'Jane', ae: 'jane@example.com', cn: 'Jane', at: 1700000000, ct: 1700000000,
+        g: { lane: 0, color: 0, edges: [], width: 1 },
+      }],
+    } satisfies RowsResult);
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Reset filters' })); });
+    expect(applied()).toEqual(filters({ roots: [], regex: true, matchCase: true }));
+    expect(document.querySelector('.filter-chip.active')).toBeNull();
+    expect(searchInput().value).toBe('');
+    expect(await within(screen.getByRole('grid')).findByText('Previously hidden commit')).toBeTruthy();
+    expect(within(screen.getByRole('grid')).getByText(hash(0).slice(0, 8))).toBeTruthy();
+    expect(s.repos.map(r => r.root)).toEqual(['/repo', '/other']);
   });
 });
 
