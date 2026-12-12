@@ -1,12 +1,13 @@
 {
   "name": "rebased-rs",
   "private": true,
+  "packageManager": "pnpm@12.27.0",
   "version": "0.2.9",
   "license": "Apache-2.0",
   "scripts": {
     "prepare": "husky",
     "dev": "tauri dev",
-    "build": "tauri build",
+    "build": "bash scripts/build-macos.sh",
     "typecheck": "pnpm --dir web typecheck",
     "gen-types": "bash scripts/gen-types.sh",
     "l10n-check": "node scripts/l10n-check.mjs",

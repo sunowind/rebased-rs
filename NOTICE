@@ -1,22 +1,31 @@
 Rebased-rs
 Copyright 2026 Rebased-rs contributors
 
-This project (Rebased-rs) is a ground-up reimplementation of the Rebased / IntelliJ-style
-Git workflow as a standalone macOS desktop application (Tauri 2 + Rust + Preact), based on the
-vs-idea-gittool extension (https://github.com/PGshen/vs-idea-gittool, Apache-2.0) which is
-itself based on Rebased (https://github.com/detachhead/rebased) and the IntelliJ Platform
-(https://github.com/JetBrains/intellij-community).
+Rebased-rs adapts the Git workflow of IdeaGitTool and Rebased to Tauri.
+The implementation includes Rust ports of IdeaGitTool's diff and merge
+algorithms and adapted Preact/TypeScript tree, commit and shelf components.
+The original files and their modifications are identified in the source.
+https://github.com/PGshen/vs-idea-gittool
+https://github.com/DetachHead/rebased
+https://github.com/JetBrains/intellij-community
 
-Third-party attributions:
+Upstream notice from IdeaGitTool (media/icons distributed in web/public/icons)
 
-1. vs-idea-gittool (IdeaGitTool)
-   https://github.com/PGshen/vs-idea-gittool
-   Licensed under the Apache License, Version 2.0.
-   Re-creates the Git UI of Rebased (https://github.com/detachhead/rebased),
-   which is based on the IntelliJ Platform (https://github.com/JetBrains/intellij-community).
+IdeaGitTool
 
-2. IntelliJ Platform icons & UI terminology
-   The expui SVG icons in web/public/icons/ are copied from the IntelliJ Platform / Rebased / vs-idea-gittool:
-     Copyright 2000-2026 JetBrains s.r.o. and contributors.
-     Licensed under the Apache License, Version 2.0.
-   UI texts follow GitBundle.properties / VcsBundle.properties of the IntelliJ Platform (Apache-2.0).
+This extension re-creates the git UI of Rebased (https://github.com/detachhead/rebased),
+which is based on the IntelliJ Platform (https://github.com/JetBrains/intellij-community).
+
+The icons in media/icons are copied from those projects (the extension logo, media/ideagittool.*, is original):
+  Copyright 2000-2026 JetBrains s.r.o. and contributors.
+  Licensed under the Apache License, Version 2.0.
+UI texts follow GitBundle.properties / VcsBundle.properties of the IntelliJ Platform (Apache 2.0).
+
+Upstream notice from Rebased and the IntelliJ Platform
+
+This software includes code from IntelliJ IDEA
+Copyright (C) JetBrains s.r.o.
+https://www.jetbrains.com/idea/
+
+The IdeaGitTool extension logo is not included.
+See THIRD-PARTY.txt in the application resources for dependency notices.
