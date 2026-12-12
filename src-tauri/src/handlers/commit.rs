@@ -685,6 +685,51 @@ async fn rollback(app: &AppHandle, state: &AppState, params: &Value) -> Result<V
     Ok(Value::Null)
 }
 
+fn changelist_fields(payload: &Value) -> Result<(String, Option<&str>), RpcError> {
+    let name =
+        str_field(payload, "name").ok_or_else(|| invalid("Changelist name cannot be empty"))?;
+    // A comment is free-form text, not an identifier. Clearing it removes it.
+    let comment = payload
+        .get("comment")
+        .and_then(Value::as_str)
+        .filter(|text| !text.trim().is_empty());
+    Ok((name, comment))
+}
+
+async fn submit_new_changelist(
+    state: &AppState,
+    keys: &[String],
+    payload: &Value,
+) -> Result<Value, RpcError> {
+    let (name, comment) = changelist_fields(payload)?;
+    let make_active = payload
+        .get("makeActive")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let mut commit = state.commit.lock().await;
+    if commit.changelists().find_by_name(&name).is_some() {
+        return Err(invalid("A changelist with this name already exists."));
+    }
+    // Empty is a legitimate request for an empty list. A non-empty request
+    // comes from a scoped Commit tab and must retain every original key.
+    if let Some(first) = keys.first() {
+        let root = first
+            .split_once('\0')
+            .ok_or_else(|| invalid("Invalid change key."))?
+            .0;
+        let mut seen = std::collections::HashSet::new();
+        if keys
+            .iter()
+            .any(|key| !seen.insert(key) || key.split_once('\0').map(|(r, _)| r) != Some(root))
+        {
+            return Err(invalid("Choose changes from a single repository."));
+        }
+        validate_changelist_keys(state, keys).await?;
+    }
+    commit.new_changelist(&name, comment, make_active, Some(keys))?;
+    Ok(Value::Null)
+}
+
 async fn new_changelist(
     app: &AppHandle,
     state: &AppState,
@@ -703,19 +748,7 @@ async fn new_changelist(
     let methods = dialog::submit_operation(move |payload: Value| {
         let app = app_handle.clone();
         let keys = keys.clone();
-        async move {
-            let name = str_field(&payload, "name")
-                .ok_or_else(|| invalid("changelist name cannot be empty"))?;
-            let comment = str_field(&payload, "comment");
-            let make_active = payload
-                .get("makeActive")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
-            let state = app.state::<AppState>();
-            let mut commit = state.commit.lock().await;
-            commit.new_changelist(&name, comment.as_deref(), make_active, Some(&keys))?;
-            Ok(Value::Null)
-        }
+        async move { submit_new_changelist(&app.state::<AppState>(), &keys, &payload).await }
     });
     show_dialog(
         app,
@@ -751,6 +784,32 @@ pub fn edit_changelist_props(view: &CommitViewState, id: &str) -> Result<Value, 
     }))
 }
 
+async fn submit_edit_changelist(
+    state: &AppState,
+    id: &str,
+    shown: &Value,
+    payload: &Value,
+) -> Result<Value, RpcError> {
+    let (name, comment) = changelist_fields(payload)?;
+    let make_active = bool_field(payload, "makeActive");
+    let mut commit = state.commit.lock().await;
+    let current = edit_changelist_props(&commit.build_state().await?, id)?;
+    if ["name", "comment", "makeActive"]
+        .iter()
+        .any(|key| current[*key] != shown[*key])
+    {
+        return Err(invalid("The changelist changed. Reopen it before editing."));
+    }
+    if current["name"] != name && commit.changelists().find_by_name(&name).is_some() {
+        return Err(invalid("A changelist with this name already exists."));
+    }
+    commit.edit_changelist(id, &name, comment)?;
+    if make_active {
+        commit.set_active_changelist(id)?;
+    }
+    Ok(Value::Null)
+}
+
 async fn edit_changelist(
     app: &AppHandle,
     state: &AppState,
@@ -760,26 +819,12 @@ async fn edit_changelist(
     let view = state.commit.lock().await.build_state().await?;
     let props = edit_changelist_props(&view, &id)?;
     let app_handle = app.clone();
-    let list_id = id.clone();
+    let shown = props.clone();
     let methods = dialog::submit_operation(move |payload: Value| {
         let app = app_handle.clone();
-        let id = list_id.clone();
-        async move {
-            let name = str_field(&payload, "name")
-                .ok_or_else(|| invalid("changelist name cannot be empty"))?;
-            let comment = str_field(&payload, "comment");
-            let make_active = payload
-                .get("makeActive")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let state = app.state::<AppState>();
-            let mut commit = state.commit.lock().await;
-            commit.edit_changelist(&id, &name, comment.as_deref())?;
-            if make_active {
-                commit.set_active_changelist(&id)?;
-            }
-            Ok(Value::Null)
-        }
+        let id = id.clone();
+        let shown = shown.clone();
+        async move { submit_edit_changelist(&app.state::<AppState>(), &id, &shown, &payload).await }
     });
     show_dialog(
         app,
@@ -800,6 +845,12 @@ async fn move_to_changelist(state: &AppState, params: &Value) -> Result<Value, R
     if commit.changelists().name_of(&list_id).is_none() {
         return Err(not_found("The selected changelist no longer exists."));
     }
+    validate_changelist_keys(state, &keys).await?;
+    commit.move_to_changelist(&keys, &list_id)?;
+    Ok(Value::Null)
+}
+
+async fn validate_changelist_keys(state: &AppState, keys: &[String]) -> Result<(), RpcError> {
     // A chooser or drag can outlive the selected changes. Recheck each explicit
     // repository once, and reject the entire selection before writing any assignment.
     let roots = keys
@@ -830,8 +881,7 @@ async fn move_to_changelist(state: &AppState, params: &Value) -> Result<Value, R
             "The selected changes are no longer available. Refresh and try again.",
         ));
     }
-    commit.move_to_changelist(&keys, &list_id)?;
-    Ok(Value::Null)
+    Ok(())
 }
 
 async fn shelve(app: &AppHandle, state: &AppState, params: &Value) -> Result<Value, RpcError> {
@@ -6345,6 +6395,8 @@ mod typed_wire_tests {
     }
 }
 
+#[cfg(test)]
+mod changelist_dialog_tests;
 #[cfg(test)]
 mod rollback_tests;
 #[cfg(test)]
