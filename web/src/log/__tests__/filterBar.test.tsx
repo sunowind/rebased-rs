@@ -701,3 +701,98 @@ describe('View Options: log table', () => {
     expect(highlighted('current-branch')).toEqual([]);
   });
 });
+
+describe('Log table: revision comparisons', () => {
+  const root = '/selected';
+  const show = async () => {
+    const onError = vi.fn();
+    const s = create({
+      multi: true,
+      repos: [...init().repos, { ...init().repos[0], root, name: 'selected', color: 2 }],
+    }, { onError });
+    reply('rows', {
+      start: 0, total: 4, done: true, gen: 1,
+      rows: ['active', 'tip', 'newer', 'older'].map((subject, i) => ({
+        h: hash(i), p: i === 1 || i === 2 ? [hash(i + 1)] : [], s: subject, r: i === 0 ? 0 : 1,
+        an: 'Jane', ae: 'jane@example.com', cn: 'Jane', at: 1700000000, ct: 1700000000,
+        b: true, refs: [], g: { lane: 0, color: 0, edges: [], width: 1 },
+      })),
+    } satisfies RowsResult);
+    reply('action', undefined);
+    reply('details', { details: [], changes: [] });
+    reply('context', { refs: [], inHead: true, operation: 'none' });
+    await s.start();
+    render(
+      <LogStoreContext.Provider value={s}>
+        <FilterBar onGoTo={vi.fn()} />
+        <LogTable />
+      </LogStoreContext.Provider>,
+    );
+    return onError;
+  };
+  const select = (subject: string, metaKey = false) => fireEvent.mouseDown(screen.getByText(subject), { metaKey });
+  const compare = async (subject: string, name: string | RegExp) => {
+    fireEvent.contextMenu(screen.getByText(subject));
+    return screen.findByRole('menuitem', { name });
+  };
+  const expectDiff = (id: string, hashes: string[]) => {
+    expect(callsOf('action')).toHaveLength(1);
+    expect(paramsOf('action')).toEqual({ command: 'commit', args: { id, root, hashes } });
+  };
+
+  it.each(['Enter', 'F4', 'Cmd+D'])('opens exactly the selected revision via %s only when the table has focus', async shortcut => {
+    await show();
+    select('newer');
+    const key = shortcut === 'Cmd+D' ? { key: 'd', metaKey: true } : { key: shortcut };
+    searchInput().focus();
+    fireEvent.keyDown(document.activeElement!, key);
+    expect(callsOf('action')).toHaveLength(0);
+    screen.getByRole('grid').focus();
+    fireEvent.keyDown(document.activeElement!, key);
+    expectDiff('showDiff', [hash(2)]);
+  });
+
+  it.each(['Compare Versions', 'Compare with Local'])('pins %s to the original menu selection and root', async name => {
+    await show();
+    const pair = name === 'Compare Versions';
+    select('older');
+    if (pair) select('newer', true);
+    const item = await compare('older', name);
+    const hashes = pair ? [hash(2), hash(3)] : [hash(3)];
+    expect(paramsOf('context')).toEqual({ hashes });
+    // Keyboard navigation while the popup is open must not retarget the command.
+    fireEvent.keyDown(screen.getByRole('grid'), { key: 'Home' });
+    expect(screen.getByText('active').closest('[role=row]')?.getAttribute('aria-selected')).toBe('true');
+    fireEvent.click(item);
+    expectDiff(pair ? 'compareVersions' : 'compareWithLocal', hashes);
+  });
+
+  it('surfaces an unchanged comparison rather than opening an arbitrary file', async () => {
+    const onError = await show();
+    const error = new Error('No changes to compare');
+    reply('action', () => Promise.reject(error));
+    select('newer');
+    fireEvent.click(await compare('newer', 'Compare with Local'));
+    await waitFor(() => expect(onError).toHaveBeenCalledExactlyOnceWith(error));
+    expectDiff('compareWithLocal', [hash(2)]);
+  });
+
+  it.each([
+    { subjects: ['older'] },
+    { subjects: ['older', 'newer', 'tip'] },
+    { subjects: ['older', 'active'] },
+  ])('refuses Compare Versions outside a same-repository pair ($subjects)', async ({ subjects }) => {
+    const onError = await show();
+    subjects.forEach((subject, i) => select(subject, i > 0));
+    const item = await compare('older', /^Compare Versions/);
+    expect(item.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(item);
+    if (subjects.length === 2) {
+      expect(item.textContent).toContain('Select commits from one repository');
+      closePopup();
+      fireEvent.keyDown(screen.getByRole('grid'), { key: 'Enter' });
+      expect(onError).toHaveBeenCalledWith(new Error('Select commits from one repository'));
+    }
+    expect(callsOf('action')).toHaveLength(0);
+  });
+});

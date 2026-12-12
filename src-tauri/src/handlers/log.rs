@@ -435,6 +435,14 @@ async fn commit_action(
         .await
         .map(|()| Value::Null);
     }
+    if matches!(
+        id.as_str(),
+        "compareVersions" | "compareWithLocal" | "showDiff"
+    ) {
+        let request = log_comparison_request(state, &id, args).await?;
+        windows::open_diff_window(app, &request)?;
+        return Ok(Value::Null);
+    }
     let root = args_root(state, args)?;
     let root = require_open_repo(state, &root)?;
     let hashes = str_list_field(args, "hashes");
@@ -519,7 +527,7 @@ async fn commit_action(
             dialog::open_conflicts_if_any(app, state, &root).await?;
             Ok(outcome_json(&outcome))
         }
-        "showRepositoryAtRevision" | "compareWithLocal" => {
+        "showRepositoryAtRevision" => {
             let revision = hashes
                 .first()
                 .cloned()
@@ -566,16 +574,7 @@ async fn commit_action(
             let _ = tab_id;
             show_in_log(state, &root, &hash).await
         }
-        "compareVersions" => {
-            let (left, right) = match hashes.as_slice() {
-                [left, right, ..] => (left.clone(), right.clone()),
-                _ => return Err(invalid("log.action compareVersions requires two hashes")),
-            };
-            let path = resolve_action_path(state, &root, args, &hashes).await?;
-            windows::open_diff_window(app, &DiffWindowRequest::diff(&root, &path, &left, &right))?;
-            Ok(Value::Null)
-        }
-        "showDiff" | "historyDiff" => {
+        "historyDiff" => {
             let hash = hashes
                 .first()
                 .cloned()
@@ -1941,6 +1940,104 @@ fn change_paths(changes: &[Change]) -> Result<Vec<String>, RpcError> {
         return Err(invalid("log.action change requires a change"));
     }
     Ok(changes.iter().map(|change| change.path.clone()).collect())
+}
+
+/// Ordinary Log comparisons use the menu's captured repository and endpoints, never
+/// the active repository or the changes browser's oldest-parent-to-newest range.
+async fn log_comparison_request(
+    state: &AppState,
+    id: &str,
+    args: &Value,
+) -> Result<DiffWindowRequest, RpcError> {
+    let root = args["root"]
+        .as_str()
+        .ok_or_else(|| invalid("Select a repository to compare"))?;
+    let root = require_open_repo(state, root)?;
+    let repo = Path::new(&root);
+    let exec = &state.executor;
+    let hashes: Vec<String> = serde_json::from_value(args["hashes"].clone())
+        .map_err(|_| invalid("Select commits to compare"))?;
+    let required = if id == "compareVersions" { 2 } else { 1 };
+    if hashes.len() != required {
+        return Err(invalid("Unexpected number of commits to compare"));
+    }
+    for hash in &hashes {
+        if !matches!(hash.len(), 40 | 64)
+            || !hash.bytes().all(|b| b.is_ascii_hexdigit())
+            || engine::rev_parse(exec, repo, hash).await.as_deref() != Some(hash.as_str())
+        {
+            return Err(invalid(
+                "The selected commit is unavailable in this repository",
+            ));
+        }
+    }
+    let hash = hashes[0].as_str();
+    let parent;
+    let (left, right) = match id {
+        "compareVersions" => (hash, hashes[1].as_str()),
+        "compareWithLocal" => (hash, "WORKTREE"),
+        "showDiff" => {
+            // A shallow boundary can hide a real parent. Only a true root uses the empty tree.
+            let raw = exec
+                .run(Some(repo), &["cat-file", "commit", hash])
+                .await?
+                .stdout_utf8();
+            let first = raw
+                .lines()
+                .take_while(|line| !line.is_empty())
+                .find_map(|line| line.strip_prefix("parent "));
+            parent = match first {
+                Some(p)
+                    if engine::rev_parse(exec, repo, &format!("{hash}^"))
+                        .await
+                        .as_deref()
+                        == Some(p) =>
+                {
+                    p.to_owned()
+                }
+                None if hash.len() == 40 => rebased_core::log::EMPTY_TREE.to_owned(),
+                _ => return Err(invalid("The selected commit's parent is unavailable")),
+            };
+            (parent.as_str(), hash)
+        }
+        _ => return Err(invalid("Unknown log comparison")),
+    };
+    let mut diff = vec![
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--name-status",
+        "-z",
+        "-M",
+        left,
+    ];
+    if right != "WORKTREE" {
+        diff.push(right);
+    }
+    diff.push("--");
+    let out = exec.run(Some(repo), &diff).await?;
+    let names = std::str::from_utf8(&out.stdout)
+        .map_err(|_| invalid("Unsupported file name in comparison"))?;
+    let path = args
+        .get("path")
+        .map(|value| {
+            value
+                .as_str()
+                .ok_or_else(|| invalid("Invalid comparison path"))
+        })
+        .transpose()?;
+    let change = rebased_core::log::details::parse_name_status(&root, names)
+        .into_iter()
+        .find(|c| path.is_none_or(|p| p == c.path))
+        .ok_or_else(|| invalid("No changes to compare"))?;
+    // The standalone viewer reads a single path on both sides.
+    if change.old_path.is_some() {
+        return Err(invalid(
+            "This comparison cannot show a renamed or copied file",
+        ));
+    }
+    crate::handlers::validate_repo_content_path(&root, &change.path)?;
+    Ok(DiffWindowRequest::diff(&root, &change.path, left, right))
 }
 
 /// Bind the before/local comparison to the selected file's historical parent.
@@ -3443,6 +3540,153 @@ mod tests {
             resolve_action_path(&state, &root, &json!({ "path": "../x" }), &[hash])
                 .await
                 .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn log_comparisons_use_selected_repo_and_paths_changed_between_the_actual_endpoints() {
+        use test_support::{commit_all, git, write};
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.repo("log-compare-target");
+        let other = cleanup.repo("log-compare-active");
+        let rev = |spec: &str| git(&dir, &["rev-parse", spec]).trim().to_owned();
+        let initial = rev("HEAD");
+        write(&dir, "a.txt", "older-only change\n");
+        write(&dir, "z.txt", "older\n");
+        write(&dir, "w.txt", "historic\n");
+        commit_all(&dir, "older");
+        let older = rev("HEAD");
+        write(&dir, "z.txt", "newer\n");
+        commit_all(&dir, "newer");
+        let newer = rev("HEAD");
+        write(&dir, "w.txt", "tip\n");
+        commit_all(&dir, "tip");
+        write(&dir, "w.txt", "index\n");
+        git(&dir, &["add", "w.txt"]);
+        write(&dir, "w.txt", "worktree\n");
+        write(&other, "w.txt", "unrelated\n");
+        commit_all(&other, "other tip");
+        let state = test_state();
+        let target = state.repos.open(&dir).await.unwrap().unwrap();
+        let active = state.repos.open(&other).await.unwrap().unwrap();
+        let root = target.root().to_string_lossy().into_owned();
+        let active = active.root().to_string_lossy().into_owned();
+        state.set_active_root(Some(active.clone()));
+        let snapshot = |repo: &Path| {
+            (
+                git(repo, &["show-ref", "--head"]),
+                std::fs::read(repo.join(".git/index")).unwrap(),
+                std::fs::read(repo.join("w.txt")).unwrap(),
+            )
+        };
+        let before = (snapshot(&dir), snapshot(&other));
+        for (id, hashes, path, left, right, expected) in [
+            (
+                "compareVersions",
+                vec![&newer, &older],
+                "z.txt",
+                newer.as_str(),
+                older.as_str(),
+                vec!["newer", "older"],
+            ),
+            (
+                "compareWithLocal",
+                vec![&newer],
+                "w.txt",
+                newer.as_str(),
+                "WORKTREE",
+                vec!["historic", "worktree"],
+            ),
+            (
+                "showDiff",
+                vec![&newer],
+                "z.txt",
+                older.as_str(),
+                newer.as_str(),
+                vec!["older", "newer"],
+            ),
+            (
+                "showDiff",
+                vec![&initial],
+                "a.txt",
+                rebased_core::log::EMPTY_TREE,
+                initial.as_str(),
+                vec!["hello"],
+            ),
+        ] {
+            let args = json!({"root": root, "hashes": hashes});
+            let request = log_comparison_request(&state, id, &args).await.unwrap();
+            assert_eq!(
+                request,
+                DiffWindowRequest::diff(&root, path, left, right),
+                "{id}"
+            );
+            let diff = state
+                .log
+                .get_diff(
+                    &request.repo_root,
+                    &request.path,
+                    request.before.as_deref().unwrap(),
+                    request.after.as_deref().unwrap(),
+                    3,
+                )
+                .await
+                .unwrap();
+            let lines: Vec<_> = diff
+                .hunks
+                .iter()
+                .flat_map(|h| &h.lines)
+                .map(|line| line.s.as_str())
+                .collect();
+            assert_eq!(lines, expected, "{id}");
+        }
+        for args in [
+            json!({"hashes": [newer, older]}),
+            json!({"root": root, "hashes": [newer]}),
+            json!({"root": root, "hashes": [newer, older, initial]}),
+            json!({"root": root, "hashes": [newer, "HEAD"]}),
+            json!({"root": root, "hashes": [newer, older], "path": "a.txt"}),
+            json!({"root": root, "hashes": [newer, git(&other, &["rev-parse", "HEAD"]).trim()]}),
+            json!({"root": active, "hashes": [newer, older]}),
+        ] {
+            assert!(
+                log_comparison_request(&state, "compareVersions", &args)
+                    .await
+                    .is_err(),
+                "{args}"
+            );
+        }
+        assert_eq!((snapshot(&dir), snapshot(&other)), before);
+    }
+
+    #[tokio::test]
+    async fn log_comparisons_refuse_unchanged_ranges_renames_and_shallow_roots() {
+        use test_support::git;
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.repo("log-compare-boundary");
+        let initial = git(&dir, &["rev-parse", "HEAD"]);
+        git(&dir, &["mv", "a.txt", "renamed.txt"]);
+        test_support::commit_all(&dir, "rename");
+        let tip = git(&dir, &["rev-parse", "HEAD"]);
+        let state = test_state();
+        let repo = state.repos.open(&dir).await.unwrap().unwrap();
+        let args = json!({"root": repo.root(), "hashes": [tip.trim()]});
+        let unchanged = log_comparison_request(&state, "compareWithLocal", &args)
+            .await
+            .unwrap_err();
+        assert_eq!(unchanged.message, "No changes to compare");
+        let pair = json!({"root": repo.root(), "hashes": [tip.trim(), initial.trim()]});
+        let renamed = log_comparison_request(&state, "compareVersions", &pair)
+            .await
+            .unwrap_err();
+        assert!(renamed.message.contains("renamed"), "{renamed:?}");
+        std::fs::write(dir.join(".git/shallow"), &tip).unwrap();
+        let shallow = log_comparison_request(&state, "showDiff", &args)
+            .await
+            .unwrap_err();
+        assert!(
+            shallow.message.contains("parent is unavailable"),
+            "{shallow:?}"
         );
     }
 

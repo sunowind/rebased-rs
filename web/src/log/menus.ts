@@ -10,9 +10,23 @@ import { t } from '../lib/l10n';
 import type { LogStore } from './store';
 import { goToRelative } from './table';
 
+// A multi-root diff must never inherit the active repository. Row indices refer to the
+// current generation's repositories, which may differ from the initial tab payload.
+function comparisonRoot(store: LogStore, rows: RowData[]) {
+  const roots = new Set(rows.map(r => r.r != null ? store.repos[r.r]?.root : store.init.multi ? undefined : store.root));
+  return roots.size === 1 ? [...roots][0] : undefined;
+}
+
 export function runCommitAction(store: LogStore, id: string, arg?: string) {
-  const hashes = store.selectedRows().map(r => r.h);
+  const rows = store.selectedRows();
+  const hashes = rows.map(r => r.h);
   if (!hashes.length) return;
+  if (id === 'showDiff') {
+    const root = comparisonRoot(store, rows);
+    if (!root) return store.cb.onError?.(new Error(t('Select commits from one repository')));
+    // Show Diff opens the first selected commit, not the range of all selected commits.
+    return store.sendAction('commit', { id, root, hashes: [hashes[0]] });
+  }
   store.sendAction('commit', { id, hashes, arg });
 }
 
@@ -57,7 +71,9 @@ export async function commitMenu(store: LogStore, anchor: Anchor) {
     : undefined;
   const pushRoot = rows.length === 1 ? repoRootOf(store, rows[0]) : undefined;
   const pushBranch = store.repos.find(repo => repo.root === pushRoot && !repo.head.detached)?.head.branch;
+  const diffRoot = comparisonRoot(store, rows);
   const info = await store.contextInfo(hashes);
+  const compareRoot = info.mixedRoots ? undefined : diffRoot;
   const one = rows.length === 1;
   const current = store.currentBranch;
   const editable = info.inHead && info.operation === 'none';
@@ -85,8 +101,15 @@ export async function commitMenu(store: LogStore, anchor: Anchor) {
     { separator: true },
     one ? checkoutEntry : { label: t('Checkout'), disabled: true },
     { label: t('Show Repository at Revision'), disabled: !one, action: a('showRepositoryAtRevision') },
-    { label: t('Compare Versions'), icon: 'vcs/diff', disabled: rows.length !== 2, action: a('compareVersions') },
-    { label: t('Compare with Local'), disabled: !one, action: a('compareWithLocal') },
+    {
+      label: t('Compare Versions'), icon: 'vcs/diff', disabled: rows.length !== 2 || !compareRoot,
+      hint: rows.length === 2 && !compareRoot ? t('Select commits from one repository') : undefined,
+      action: () => store.sendAction('commit', { id: 'compareVersions', root: compareRoot, hashes }),
+    },
+    {
+      label: t('Compare with Local'), disabled: !one || !compareRoot,
+      action: () => store.sendAction('commit', { id: 'compareWithLocal', root: compareRoot, hashes }),
+    },
     { separator: true },
     { label: t('Reset Current Branch to Here…'), icon: 'vcs/revert', disabled: !one || store.head.detached && !store.head.hash, action: a('reset') },
     { label: rows.length > 1 ? t('Revert Commits') : t('Revert Commit'), disabled: info.operation !== 'none', action: a('revert') },

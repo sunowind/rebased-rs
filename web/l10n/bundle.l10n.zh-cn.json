@@ -594,6 +594,7 @@
   "Branch '{0}'": "分支 '{0}'",
   "Show Repository at Revision": "显示修订时的仓库",
   "Compare Versions": "比较版本",
+  "Select commits from one repository": "请选择同一仓库中的提交",
   "Reset Current Branch to Here…": "将当前分支重置到此处…",
   "Revert Commits": "还原提交",
   "Revert Commit": "还原提交",
