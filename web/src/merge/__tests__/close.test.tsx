@@ -136,3 +136,39 @@ it('keeps a dirty Result on Escape, Continue and backdrop dismissal, then saves 
     result: 'CANCEL', lines: ['last-draft-header', 'base-1', 'anchor', 'base-2'], contentModified: true,
   });
 });
+
+it.each([
+  { side: 'Left', result: 'LEFT', expected: 'header\nleft\nfooter' },
+  { side: 'Right', result: 'RIGHT', expected: 'header\nright\nfooter' },
+])('keeps a typed draft on Continue, then accepts only the confirmed $side file from the footer', async ({ side, result, expected }) => {
+  rpcTransport.replies({ mergeProgress: undefined, mergeFlushAndClose: undefined });
+  const { container } = render(<MergeApp init={init} winId="merge-accept" />);
+  const view = EditorView.findFromDOM(container.querySelector<HTMLElement>('.mg-result .cm-editor')!)!;
+  await act(async () => view.dispatch({ changes: { from: 0, insert: 'draft-' }, userEvent: 'input.type' }));
+  // Wait for the draft's checkpoint so a later write cannot be mistaken for that autosave.
+  await waitFor(() => expect(rpcTransport.callsOf('mergeProgress')).toHaveLength(1));
+  expect(rpcTransport.paramsOf('mergeProgress')).toMatchObject({
+    result: 'CANCEL', lines: ['draft-header', 'base', 'footer'],
+  });
+  const accept = () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Accept ' + side }));
+    return within(screen.getByRole('dialog', { name: 'Accept ' + side }));
+  };
+  const keep = accept().getByRole('button', { name: 'Continue Merge' });
+  expect(view.state.doc.toString()).toBe('draft-header\nbase\nfooter');
+  expect(rpcTransport.callsOf('mergeFlushAndClose')).toHaveLength(0);
+  await act(async () => { fireEvent.click(keep); });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(view.state.doc.toString()).toBe('draft-header\nbase\nfooter');
+  expect(rpcTransport.callsOf('mergeFlushAndClose')).toHaveLength(0);
+
+  fireEvent.click(accept().getByRole('button', { name: 'Discard Changes and Accept ' + side }));
+  await waitFor(() => expect(rpcTransport.callsOf('mergeFlushAndClose')).toHaveLength(1));
+  expect(rpcTransport.callsOf('mergeProgress')).toHaveLength(1);
+  expect(view.state.doc.toString()).toBe(expected);
+  expect(rpcTransport.last('mergeFlushAndClose')?.args).toEqual([
+    'merge-accept', expect.objectContaining({
+      result, lines: expected.split('\n'), states: [expect.objectContaining({ resolvedLeft: true, resolvedRight: true })],
+    }),
+  ]);
+});

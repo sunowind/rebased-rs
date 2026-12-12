@@ -569,7 +569,21 @@ mod tests {
     /// and reports no dialog rows.
     #[tokio::test]
     async fn standalone_windows_stage_the_file_and_end_the_session() {
-        let dir = test_support::init_conflicted_repo("merge-single");
+        check_standalone_accept(MergeResult::Left, "main side\n").await;
+        check_standalone_accept(MergeResult::Right, "feature side\n").await;
+    }
+
+    async fn check_standalone_accept(side: MergeResult, expected: &str) {
+        use test_support::{git, write};
+
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.add(test_support::init_conflicted_repo("merge-single"));
+        write(&dir, "other.txt", "staged\n");
+        git(&dir, &["add", "other.txt"]);
+        write(&dir, "other.txt", "unstaged\n");
+        let heads = git(&dir, &["rev-parse", "HEAD", "MERGE_HEAD"]);
+        let stages = git(&dir, &["ls-files", "--unmerged", "--", "a.txt"]);
+        assert_eq!(stages.lines().count(), 3);
         let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
         let state = test_state();
         crate::handlers::app::open_repo(&state, &root)
@@ -591,12 +605,32 @@ mod tests {
             .open_file_merge(&session.session_id, "a.txt")
             .await
             .unwrap();
+        let progress = init.progress.expect("validated merge window progress");
+        let draft = MergeFinish {
+            result: MergeResult::Cancel,
+            lines: vec!["typed draft".into(), String::new()],
+            states: progress.states.clone(),
+            content_modified: true,
+        };
+        let checkpoint = after_merge_event(&state, &entry, draft, MergeEvent::Progress)
+            .await
+            .unwrap();
+        assert!(!checkpoint.session_ended);
+        assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"typed draft\n");
+        assert_eq!(
+            git(&dir, &["ls-files", "--unmerged", "--", "a.txt"]),
+            stages
+        );
+
+        let selected = if side == MergeResult::Left {
+            init.left
+        } else {
+            init.right
+        };
         let finish = MergeFinish {
-            result: MergeResult::Left,
-            lines: init.left.split('\n').map(str::to_owned).collect(),
-            states: init
-                .progress
-                .expect("validated merge window progress")
+            result: side,
+            lines: selected.split('\n').map(str::to_owned).collect(),
+            states: progress
                 .states
                 .into_iter()
                 .map(|mut state| {
@@ -622,10 +656,16 @@ mod tests {
         assert!(unmerged.is_empty(), "{unmerged}");
         assert_eq!(
             test_support::git(&dir, &["show", ":0:a.txt"]),
-            "main side\n",
-            "the stage-zero blob contains the selected left side"
+            expected,
+            "the stage-zero blob contains the selected {side:?} side"
         );
-        assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"main side\n");
+        assert_eq!(
+            std::fs::read(dir.join("a.txt")).unwrap(),
+            expected.as_bytes()
+        );
+        assert_eq!(git(&dir, &["rev-parse", "HEAD", "MERGE_HEAD"]), heads);
+        assert_eq!(git(&dir, &["show", ":0:other.txt"]), "staged\n");
+        assert_eq!(std::fs::read(dir.join("other.txt")).unwrap(), b"unstaged\n");
     }
 
     /// Cancelling a standalone window ends the session without staging.
