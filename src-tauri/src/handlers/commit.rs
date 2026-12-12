@@ -260,7 +260,12 @@ pub async fn dispatch(
         "stashDiff" => stash_diff(app, state, &params).await?,
         "showDiff" | "previewDiff" => show_diff(app, state, &params).await?,
         "openSource" => open_source(state, &params)?,
-        "copyPath" => copy_path(app, state, &params).await?,
+        "copyPath" => copy_path(state, &params, |text| write_clipboard(app, text))
+            .await
+            .map_err(|error| {
+                crate::events::emit_error_toast(app, "Copy Path/Reference", error.message.clone());
+                error
+            })?,
         "resolveConflicts" => {
             match str_field(&params, "root") {
                 Some(root) => {
@@ -1861,11 +1866,20 @@ fn open_source(state: &AppState, params: &Value) -> Result<Value, RpcError> {
     Ok(Value::Null)
 }
 
-async fn copy_path(app: &AppHandle, state: &AppState, params: &Value) -> Result<Value, RpcError> {
-    let keys = str_list_field(params, "keys");
+async fn copy_path(
+    state: &AppState,
+    params: &Value,
+    write: impl FnOnce(&str) -> Result<(), RpcError>,
+) -> Result<Value, RpcError> {
+    let keys = dialog::require_keys(params, "commit.copyPath")?;
     let kind = str_field(params, "kind").unwrap_or_else(|| "absolute".to_string());
     let view = state.commit.lock().await.build_state().await?;
     let changes = changes_for_keys(&view, &keys);
+    if changes.len() != keys.len() {
+        return Err(invalid(
+            "The selected files changed. Refresh and try again.",
+        ));
+    }
     let mut lines: Vec<String> = Vec::new();
     for change in &changes {
         let line = match kind.as_str() {
@@ -1897,7 +1911,7 @@ async fn copy_path(app: &AppHandle, state: &AppState, params: &Value) -> Result<
         };
         lines.push(line);
     }
-    write_clipboard(app, &lines.join("\n"))?;
+    write(&lines.join("\n"))?;
     Ok(Value::Null)
 }
 
@@ -3060,6 +3074,87 @@ pub async fn commit_operation(
 mod tests {
     use super::*;
     use crate::test_state;
+
+    #[tokio::test]
+    async fn copy_path_variants_use_selected_roots_without_touching_the_system_clipboard() {
+        use crate::handlers::test_support::{git, write, Cleanup};
+        use rebased_core::commit::change_key;
+
+        let mut cleanup = Cleanup::new();
+        let state = test_state();
+        let a = cleanup.repo("copy-path-a").canonicalize().unwrap();
+        let b = cleanup.repo("copy-path-b").canonicalize().unwrap();
+        let relative = "module A/src/[draft] 笔记.txt";
+        git(&a, &["checkout", "-qb", "topic/copy"]);
+        git(&b, &["checkout", "--detach", "-q", "HEAD"]);
+        for dir in [&a, &b] {
+            write(dir, relative, "one\ntwo\n");
+            crate::handlers::app::open_repo(&state, dir.to_str().unwrap())
+                .await
+                .unwrap();
+        }
+        let ka = change_key(a.to_str().unwrap(), relative);
+        let kb = change_key(b.to_str().unwrap(), relative);
+        assert_eq!(state.active_root().as_deref(), b.to_str());
+        let absolute = a.join(relative).to_string_lossy().into_owned();
+        // The Commit tree has no editor caret or separate project content root.
+        for (kind, expected) in [
+            ("absolute", absolute.clone()),
+            ("name", "[draft] 笔记.txt".into()),
+            ("lineNumber", format!("{absolute}:1")),
+            ("contentRoot", relative.into()),
+            ("repo", relative.into()),
+            ("reference", format!("topic/copy:{relative}")),
+        ] {
+            let mut captured = Vec::new();
+            copy_path(&state, &json!({"kind":kind, "keys":[ka]}), |text| {
+                captured.push(text.to_owned());
+                Ok(())
+            })
+            .await
+            .unwrap();
+            assert_eq!(captured, [expected], "{kind}");
+        }
+        let mut captured = Vec::new();
+        copy_path(
+            &state,
+            &json!({"kind":"reference", "keys":[kb,ka]}),
+            |text| {
+                captured.push(text.to_owned());
+                Ok(())
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            captured,
+            [format!("HEAD:{relative}\ntopic/copy:{relative}")]
+        );
+
+        let failure = copy_path(&state, &json!({"keys": [ka]}), |text| {
+            assert_eq!(text, absolute);
+            Err(RpcError::new("clipboard.failed", "mock write failed"))
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(failure.code, "clipboard.failed");
+
+        // A closed repository must not silently turn a request into a blank or partial copy.
+        crate::handlers::app::close_repo(&state, a.to_str().unwrap()).unwrap();
+        captured.clear();
+        for keys in [vec![], vec![&ka], vec![&kb, &ka]] {
+            let result = copy_path(&state, &json!({"kind":"absolute","keys":keys}), |text| {
+                captured.push(text.to_owned());
+                Ok(())
+            })
+            .await;
+            assert!(
+                captured.is_empty(),
+                "unexpected clipboard write for {keys:?}"
+            );
+            assert!(result.is_err());
+        }
+    }
 
     #[tokio::test]
     async fn shelf_export_does_not_widen_explicit_paths() {

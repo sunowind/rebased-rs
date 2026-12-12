@@ -348,6 +348,63 @@ describe('CommitTab: changes tree', () => {
   });
 });
 
+describe('Commit tree: Copy Path/Reference', () => {
+  const path = 'module A/src/[draft] 笔记.txt';
+  const variants = [
+    ['B065', 'Absolute Path', 'absolute'],
+    ['B066', 'File Name', 'name'],
+    ['B067', 'Path with Line Number', 'lineNumber'],
+    ['B068', 'Path from Content Root', 'contentRoot'],
+    ['B069', 'Path From Repository Root', 'repo'],
+    ['B070', 'Copy Reference', 'reference'],
+  ] as const;
+
+  const fixture = async () => {
+    const state = commitState({
+      repos: [repoInfo, { ...repoInfo, root: '/other', branch: null }],
+      unversioned: ['/repo', '/other'].map(root => change(path, { root, status: '?' })),
+    });
+    rpcTransport.reply('commitReady', { state, draft: '' }).reply('commitCopyPath', null);
+    const { rerender } = render(<CommitSidebar activeRoot="/repo" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Expand All' }));
+    fireEvent.mouseDown(treeItem('app.ts'));
+    return rerender;
+  };
+
+  const expand = () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Expand All' }));
+    expect(screen.getAllByText('[draft] 笔记.txt')).toHaveLength(1);
+    fireEvent.contextMenu(treeItem('[draft] 笔记.txt'));
+    const copy = screen.getByRole('menuitem', { name: /^Copy Path\/Reference/ });
+    fireEvent.click(copy);
+    return within(screen.getAllByRole('menu')[1]);
+  };
+
+  it('B064: offers all six formats, cancels safely, and invalidates a stale submenu on root switch', async () => {
+    const rerender = await fixture();
+    const menu = expand();
+    expect(menu.getAllByRole('menuitem').map(item => item.textContent)).toEqual(variants.map(([, label]) => label));
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('menu')).toBeNull();
+    expand();
+    rerender(<CommitSidebar activeRoot="/other" />);
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(rpcTransport.callsOf('commitCopyPath')).toHaveLength(0);
+    fireEvent.click(expand().getByRole('menuitem', { name: 'Copy Reference' }));
+    expect(rpcTransport.paramsOf('commitCopyPath')).toEqual({ keys: ['/other\0' + path], kind: 'reference' });
+  });
+
+  it.each(variants)('%s: %s sends just the right-clicked file, once', async (_, label, kind) => {
+    await fixture();
+    const menu = expand();
+    expect(rpcTransport.callsOf('commitCopyPath')).toHaveLength(0);
+    fireEvent.click(menu.getByRole('menuitem', { name: label }));
+    expect(rpcTransport.callsOf('commitCopyPath')).toHaveLength(1);
+    expect(rpcTransport.paramsOf('commitCopyPath')).toEqual({ keys: ['/repo\0' + path], kind });
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+});
+
 describe('Conflict context actions', () => {
   const pick = 'chosen[1].txt';
   const other = 'chosen1.txt';
