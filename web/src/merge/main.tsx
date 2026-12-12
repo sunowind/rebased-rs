@@ -76,6 +76,7 @@ export function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
   const finished = useRef(false);
 
   const [saveError, setSaveError] = useState<string>();
+  const [clipboardFailed, setClipboardFailed] = useState(false);
   const pendingProgress = useRef(Promise.resolve<unknown>(undefined));
   const confirming = useRef(false);
   const closeGeneration = useRef(0);
@@ -335,21 +336,34 @@ export function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
 
   // Cut / Copy / Paste through the Tauri clipboard plugin (the reference routed them through the
   // host because VS Code's webview never forwards them; a Tauri webview is a plain browser context).
-  const copy = (pane: Pane) => void writeClipboardText(c.copyText(pane)).catch(() => undefined);
-  const cut = () => void writeClipboardText(c.cut()).catch(() => undefined);
-  const paste = async () => {
+  const clipboardAction = async (pane: Pane, action: 'cut' | 'copy' | 'paste') => {
+    const busy = () => finished.current || confirming.current || changingIgnore.current;
+    if (busy() || (pane !== 'result' && action !== 'copy')) return;
+    const generation = closeGeneration.current;
+    const view = c.views.result;
+    const { doc, selection } = view.state;
+    const current = () => generation === closeGeneration.current && view === c.views.result && view.dom.isConnected;
+    setClipboardFailed(false);
+    let text: string;
     try {
-      const generation = closeGeneration.current;
-      const text = await readClipboardText();
-      if (generation === closeGeneration.current && !finished.current) c.paste(text);
+      if (action === 'paste') text = await readClipboardText();
+      else {
+        text = c.copyText(pane);
+        await writeClipboardText(text);
+      }
     } catch {
-      // The clipboard read is unavailable (permissions / empty clipboard): keep the selection.
+      if (current()) setClipboardFailed(true);
+      return;
     }
+    // A delayed cut may become a copy, but must never delete a newer selection or draft.
+    if (!text || action === 'copy' || !current() || busy() || view.state.doc !== doc || !view.state.selection.eq(selection)) return;
+    if (action === 'cut') c.deleteCutSelection();
+    else c.paste(text);
   };
   const clipboardItems = (pane: Pane) => ({
-    cut: { label: t('Cut'), icon: 'general/cut', shortcut: 'Ctrl+X', action: cut },
-    copy: { label: t('Copy'), icon: 'general/copy', shortcut: 'Ctrl+C', action: () => copy(pane) },
-    paste: { label: t('Paste'), icon: 'general/paste', shortcut: 'Cmd+V', action: () => void paste() },
+    cut: { label: t('Cut'), icon: 'general/cut', shortcut: 'Ctrl+X', action: () => void clipboardAction(pane, 'cut') },
+    copy: { label: t('Copy'), icon: 'general/copy', shortcut: 'Ctrl+C', action: () => void clipboardAction(pane, 'copy') },
+    paste: { label: t('Paste'), icon: 'general/paste', shortcut: 'Cmd+V', action: () => void clipboardAction(pane, 'paste') },
   });
 
   // Move focus into the confirmation dialog when opened (safe/cancel button first).
@@ -541,6 +555,10 @@ export function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
           <div class="mg-host" ref={hosts.right} />
         </div>
       </div>
+      {!saveError && clipboardFailed && <div class="mg-save-error">
+        <span role="alert">{t('Could not access the clipboard.')}</span>
+        <Button onClick={() => setClipboardFailed(false)}>{t('Close')}</Button>
+      </div>}
       {saveError && <div class="mg-save-error">
         <span role="alert">{saveError}</span>
         <Button onClick={() => void discardAfterSaveError()}>{t('Discard & Close')}</Button>

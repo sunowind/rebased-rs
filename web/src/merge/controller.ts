@@ -501,12 +501,10 @@ export class MergeController {
     return ranges.map(r => s.sliceDoc(r.from, r.to)).join(linewise ? '' : s.lineBreak);
   }
 
-  cut(): string {
-    if (this.resultLocked) return '';
-    const v = this.views.result;
-    const text = this.copyText('result');
-    v.dispatch({ changes: this.clipboardRanges('result'), userEvent: 'delete.cut', scrollIntoView: true });
-    return text;
+  /** Only after the clipboard write succeeded and the original selection is still active. */
+  deleteCutSelection() {
+    if (this.resultLocked) return;
+    this.views.result.dispatch({ changes: this.clipboardRanges('result'), userEvent: 'delete.cut', scrollIntoView: true });
   }
 
   paste(text: string) {
