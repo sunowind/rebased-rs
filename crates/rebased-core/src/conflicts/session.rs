@@ -107,6 +107,54 @@ fn draft_key(root: &Path, path: &str) -> String {
     format!("merge.draft.v1:{}", serde_json::json!([root, path]))
 }
 
+/// Git versions that predate root-ref support in show-ref keep AUTO_MERGE
+/// as an exact loose ref in this worktree's Git directory. A present invalid
+/// file is not equivalent to an absent file: never follow it through Git.
+fn loose_auto_merge_ref(git_dir: &Path) -> std::io::Result<Option<String>> {
+    #[cfg(unix)]
+    {
+        use rustix::fs::{open, openat, Mode, OFlags};
+        let directory = open(
+            git_dir,
+            OFlags::DIRECTORY | OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
+        let fd = match openat(
+            &directory,
+            "AUTO_MERGE",
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => fd,
+            Err(rustix::io::Errno::NOENT) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let file = std::fs::File::from(fd);
+        if !file.metadata()?.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "AUTO_MERGE is not a regular file",
+            ));
+        }
+        let mut value = String::new();
+        // A direct SHA-1/SHA-256 ref is at most 64 hex digits plus newline.
+        // Read an extra byte so an overlong value cannot pass as a prefix.
+        file.take(66).read_to_string(&mut value)?;
+        if value.len() == 66 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "AUTO_MERGE ref is overlong",
+            ));
+        }
+        Ok(Some(value))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = git_dir;
+        Ok(None)
+    }
+}
+
 fn draft_worktree(root: &Path, path: &str) -> Result<Vec<u8>, CoreError> {
     crate::commit::git_ops::validate_rel_path(path)?;
     let root = root.canonicalize()?;
@@ -781,30 +829,37 @@ impl ConflictsService {
     /// checkout filters may lack such an exact baseline; preserve their bytes.
     async fn is_pristine_conflict(
         &self,
-        root: &Path,
+        repo: &Repository,
         path: &str,
         bytes: &[u8],
     ) -> Result<bool, CoreError> {
-        // Do not let revision DWIM substitute refs/heads/AUTO_MERGE or
-        // refs/tags/AUTO_MERGE when the exact pseudoref is missing.
-        let reference = self
-            .exec
-            .run_with(
-                Some(root),
-                &["show-ref", "--verify", "--hash", "--", "AUTO_MERGE"],
-                ExecOptions {
-                    quiet: true,
-                    allow_failure: true,
-                    ..Default::default()
-                },
-            )
-            .await?;
-        let oid_text = reference.stdout_utf8();
+        let root = repo.root();
+        let oid_text = match loose_auto_merge_ref(repo.git_dir()) {
+            Ok(Some(oid)) => oid,
+            Ok(None) => {
+                // A backend such as reftable can store root refs without a
+                // loose file. Use exact lookup, never a DWIM revision name.
+                let reference = self
+                    .exec
+                    .run_with(
+                        Some(root),
+                        &["show-ref", "--verify", "--hash", "--", "AUTO_MERGE"],
+                        ExecOptions {
+                            quiet: true,
+                            allow_failure: true,
+                            ..Default::default()
+                        },
+                    )
+                    .await?;
+                if reference.exit_code != 0 {
+                    return Ok(false);
+                }
+                reference.stdout_utf8()
+            }
+            Err(_) => return Ok(false),
+        };
         let oid = oid_text.trim();
-        if reference.exit_code != 0
-            || !matches!(oid.len(), 40 | 64)
-            || !oid.bytes().all(|byte| byte.is_ascii_hexdigit())
-        {
+        if !matches!(oid.len(), 40 | 64) || !oid.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Ok(false);
         }
         let spec = format!("{oid}:{path}");
@@ -863,7 +918,7 @@ impl ConflictsService {
             && !version
                 .as_ref()
                 .is_some_and(|candidate| candidate.states.is_some())
-            && !self.is_pristine_conflict(&sess.root, path, &bytes).await?
+            && !self.is_pristine_conflict(&sess.repo, path, &bytes).await?
         {
             return Err(Self::preserve_worktree_error(
                 path,
@@ -2477,6 +2532,64 @@ mod tests {
             git_out(&dir, &["show", "HEAD:size.txt"]),
             "staged by the user outside Rebased"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn managed_merge_reads_only_the_exact_loose_auto_merge_ref_with_legacy_git() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = TempDir::new("legacy-auto-merge");
+        let executable = TempDir::new("legacy-show-ref");
+        let wrapper = executable.join("legacy-git");
+        // Older Git's show-ref --verify accepts HEAD and refs/* only.
+        // Use real Git for the repository, object and index operations.
+        fs::write(&wrapper, "#!/bin/sh\ncase \"$*\" in *'show-ref --verify --hash -- AUTO_MERGE') exit 128;; esac\nexec git \"$@\"\n").unwrap();
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+
+        auto_resolvable_repo(&dir);
+        let exec = test_executor();
+        exec.set_git_path(wrapper.to_str());
+        let repo = open_repo(&exec, &dir);
+        let svc = ConflictsService::new(exec, Some(Arc::new(Store::open_in_memory().unwrap())));
+        let path = repo.git_dir().join("AUTO_MERGE");
+        let oid = fs::read_to_string(&path).unwrap();
+        let original = read_file_bytes(&dir, "size.txt");
+        let index = fs::read(repo.git_dir().join("index")).unwrap();
+        let head = git_out(&dir, &["rev-parse", "HEAD", "MERGE_HEAD"]);
+        let sess = svc.start_session(&repo, None).await.unwrap();
+        let init = svc
+            .open_file_merge(&sess.session_id, "size.txt")
+            .await
+            .unwrap();
+        assert!(init.progress.is_some());
+        assert_eq!(read_file_bytes(&dir, "size.txt"), original);
+        svc.end_session(&sess.session_id);
+
+        // A similarly named branch and tag are not substitutes for the ref.
+        fs::remove_file(&path).unwrap();
+        git(&dir, &["update-ref", "refs/heads/AUTO_MERGE", "HEAD"]);
+        git(&dir, &["update-ref", "refs/tags/AUTO_MERGE", "HEAD"]);
+        fs::write(dir.join("size.txt"), b"size = 30 x 20\n").unwrap();
+        let sess = svc.start_session(&repo, None).await.unwrap();
+        assert!(svc
+            .open_file_merge(&sess.session_id, "size.txt")
+            .await
+            .is_err());
+        svc.end_session(&sess.session_id);
+
+        // Nor is a symlink outside the per-worktree Git directory.
+        let outside = executable.join("external-ref");
+        fs::write(&outside, oid).unwrap();
+        symlink(&outside, &path).unwrap();
+        fs::write(dir.join("size.txt"), &original).unwrap();
+        let sess = svc.start_session(&repo, None).await.unwrap();
+        assert!(svc
+            .open_file_merge(&sess.session_id, "size.txt")
+            .await
+            .is_err());
+        assert_eq!(read_file_bytes(&dir, "size.txt"), original);
+        assert_eq!(fs::read(repo.git_dir().join("index")).unwrap(), index);
+        assert_eq!(git_out(&dir, &["rev-parse", "HEAD", "MERGE_HEAD"]), head);
     }
 
     #[tokio::test]
