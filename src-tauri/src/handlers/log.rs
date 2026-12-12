@@ -778,6 +778,11 @@ async fn change_action(app: &AppHandle, state: &AppState, args: &Value) -> Resul
         write_clipboard(app, &patch)?;
         return Ok(Value::Null);
     }
+    if id == "compareBeforeWithLocal" {
+        let request = compare_before_local_request(state, args, &changes).await?;
+        windows::open_diff_window(app, &request)?;
+        return Ok(Value::Null);
+    }
     let root = args_root(state, args)?;
     let root = require_open_repo(state, &root)?;
     // Every selected change must belong to an opened repository and stay
@@ -804,16 +809,12 @@ async fn change_action(app: &AppHandle, state: &AppState, args: &Value) -> Resul
             windows::open_diff_window(app, &request)?;
             Ok(Value::Null)
         }
-        "compareWithLocal" | "compareBeforeWithLocal" => {
+        "compareWithLocal" => {
             let change = first.ok_or_else(|| invalid("log.action requires a change"))?;
-            let before = if id == "compareBeforeWithLocal" {
-                "HEAD^".to_string()
-            } else {
-                str_list_field(args, "hashes")
-                    .first()
-                    .cloned()
-                    .unwrap_or_else(|| "HEAD".to_string())
-            };
+            let before = str_list_field(args, "hashes")
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "HEAD".to_string());
             windows::open_diff_window(
                 app,
                 &DiffWindowRequest::diff(&root, &change.path, &before, "WORKTREE"),
@@ -1940,6 +1941,135 @@ fn change_paths(changes: &[Change]) -> Result<Vec<String>, RpcError> {
         return Err(invalid("log.action change requires a change"));
     }
     Ok(changes.iter().map(|change| change.path.clone()).collect())
+}
+
+/// Bind the before/local comparison to the selected file's historical parent.
+async fn compare_before_local_request(
+    state: &AppState,
+    args: &Value,
+    changes: &[Change],
+) -> Result<DiffWindowRequest, RpcError> {
+    use rebased_types::ChangeStatus::{Copied, Renamed};
+    let [change] = changes else {
+        return Err(invalid(
+            "Select exactly one file to compare before with local",
+        ));
+    };
+    let root = args
+        .get("root")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("Compare Before with Local requires a repository"))?;
+    let root = require_open_repo(state, root)?;
+    if change.root != root {
+        return Err(invalid("The file belongs to a different repository"));
+    }
+    let path = &change.path;
+    let absolute = crate::handlers::validate_repo_content_path(&root, path)?;
+    if absolute.is_dir() {
+        return Err(invalid(
+            "Compare Before with Local requires a file, not a directory",
+        ));
+    }
+    let Some([hash]) = args
+        .get("hashes")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+    else {
+        return Err(invalid(
+            "Compare Before with Local requires exactly one selected commit",
+        ));
+    };
+    let hash = hash
+        .as_str()
+        .filter(|value| {
+            matches!(value.len(), 40 | 64) && value.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+        .ok_or_else(|| invalid("Compare Before with Local requires a full commit hash"))?;
+    let repo = Path::new(&root);
+    let exec = &state.executor;
+    if engine::rev_parse(exec, repo, hash).await.as_deref() != Some(hash)
+        || args.get("right").and_then(Value::as_str) != Some(hash)
+    {
+        return Err(invalid(
+            "The selected commit no longer matches the comparison",
+        ));
+    }
+    let raw = exec
+        .run(Some(repo), &["cat-file", "commit", hash])
+        .await?
+        .stdout_utf8();
+    let mut parents = raw
+        .lines()
+        .take_while(|line| !line.is_empty())
+        .filter_map(|line| line.strip_prefix("parent "));
+    let parent = match (parents.next(), parents.next()) {
+        (Some(parent), None)
+            if engine::rev_parse(exec, repo, &format!("{hash}^"))
+                .await
+                .as_deref()
+                == Some(parent) =>
+        {
+            parent
+        }
+        (None, None) if hash.len() == 40 => rebased_core::log::EMPTY_TREE,
+        _ => {
+            return Err(invalid(
+                "The selected commit does not have a single available parent",
+            ))
+        }
+    };
+    if args.get("left").and_then(Value::as_str) != Some(parent) {
+        return Err(invalid(
+            "The selected parent no longer matches the comparison",
+        ));
+    }
+    let files = load_commit_changes(exec, &root, &[hash.to_owned()]).await?;
+    let actual = files
+        .iter()
+        .find(|file| file.path == *path)
+        .ok_or_else(|| invalid("The selected file is not in this commit"))?;
+    // Standalone Diff currently reads a single path on both sides; the old
+    // path in a window request affects display only, not the Git query.
+    if actual.old_path.is_some() || matches!(actual.status, Copied | Renamed) {
+        return Err(invalid(
+            "Compare Before with Local is unavailable for renamed or copied files",
+        ));
+    }
+    let tree = exec
+        .run(
+            Some(repo),
+            &["--literal-pathspecs", "ls-tree", "-z", parent, "--", path],
+        )
+        .await?;
+    if !tree.stdout.is_empty()
+        && tree.stdout.split(|byte| *byte == b' ').nth(1) != Some(b"blob".as_slice())
+    {
+        return Err(invalid(
+            "The selected path was not a file in the historical parent",
+        ));
+    }
+    // A literal Git pathspec can still include descendants of a directory.
+    let index = exec
+        .run(
+            Some(repo),
+            &["--literal-pathspecs", "ls-files", "-z", "--", path],
+        )
+        .await?;
+    if index
+        .stdout
+        .split(|byte| *byte == 0)
+        .any(|entry| !entry.is_empty() && entry != path.as_bytes())
+    {
+        return Err(invalid(
+            "The selected path no longer identifies a single local file",
+        ));
+    }
+    if index.stdout.is_empty() && absolute.exists() {
+        return Err(invalid(
+            "The local file is untracked and cannot be compared by this view",
+        ));
+    }
+    Ok(DiffWindowRequest::diff(&root, path, parent, "WORKTREE"))
 }
 
 /// Path of a diff / blame / get action: the explicit `path`, otherwise the
@@ -3314,6 +3444,125 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn compare_before_local_diff_uses_selected_parent_and_live_worktree_only() {
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.repo("compare-before");
+        let selected = "z/selected.txt";
+        let neighbor = "a/neighbor.txt";
+        for label in ["HISTORIC-PARENT", "HISTORIC-SELECTED", "CURRENT-HEAD"] {
+            test_support::write(&dir, selected, &format!("{label}\n"));
+            test_support::write(&dir, neighbor, &format!("NEIGHBOR-{label}\n"));
+            test_support::commit_all(&dir, label);
+        }
+        let parent = test_support::git(&dir, &["rev-parse", "HEAD~2"]);
+        let older = test_support::git(&dir, &["rev-parse", "HEAD~1"]);
+        let tip = test_support::git(&dir, &["rev-parse", "HEAD"]);
+        test_support::write(&dir, selected, "CURRENT-INDEX\n");
+        test_support::git(&dir, &["add", "--", selected]);
+        test_support::write(&dir, selected, "CURRENT-WORKTREE\n");
+        test_support::write(&dir, neighbor, "NEIGHBOR-WORKTREE\n");
+        let index = std::fs::read(dir.join(".git/index")).unwrap();
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let state = test_state();
+        crate::handlers::app::open_repo(&state, &root)
+            .await
+            .unwrap();
+        let other = cleanup.repo("compare-before-active");
+        test_support::write(&other, selected, "UNRELATED-ACTIVE-REPO\n");
+        test_support::commit_all(&other, "active repo");
+        let other_tip = test_support::git(&other, &["rev-parse", "HEAD"]);
+        let other_root = other.canonicalize().unwrap().to_string_lossy().into_owned();
+        crate::handlers::app::open_repo(&state, &other_root)
+            .await
+            .unwrap();
+        crate::handlers::app::set_active_repo(&state, &other_root).unwrap();
+        let files = load_commit_changes(&state.executor, &root, &[older.trim().into()])
+            .await
+            .unwrap();
+        let files = [files
+            .into_iter()
+            .find(|entry| entry.path == selected)
+            .unwrap()];
+        let args = json!({
+            "root": root, "hashes": [older.trim()], "left": parent.trim(), "right": older.trim()
+        });
+        let request = compare_before_local_request(&state, &args, &files)
+            .await
+            .unwrap();
+        let diff = state
+            .log
+            .get_diff(
+                &request.repo_root,
+                &request.path,
+                request.before.as_deref().unwrap(),
+                request.after.as_deref().unwrap(),
+                3,
+            )
+            .await
+            .unwrap();
+        let lines: Vec<_> = diff
+            .hunks
+            .iter()
+            .flat_map(|hunk| &hunk.lines)
+            .map(|line| line.s.as_str())
+            .collect();
+        assert_eq!(lines, ["HISTORIC-PARENT", "CURRENT-WORKTREE"]);
+        assert_eq!(request.repo_root, root);
+        assert_eq!(request.before.as_deref(), Some(parent.trim()));
+        assert_eq!(request.after.as_deref(), Some("WORKTREE"));
+        for bad in [
+            json!({ "hashes": [older.trim()], "left": parent.trim(), "right": older.trim() }),
+            json!({ "root": other_root, "hashes": [older.trim()], "left": parent.trim(), "right": older.trim() }),
+            json!({ "root": root, "hashes": [older.trim()], "left": older.trim(), "right": older.trim() }),
+            json!({ "root": root, "hashes": [older.trim(), tip.trim()], "left": parent.trim(), "right": older.trim() }),
+        ] {
+            assert!(compare_before_local_request(&state, &bad, &files)
+                .await
+                .is_err());
+        }
+        assert_eq!(test_support::git(&other, &["rev-parse", "HEAD"]), other_tip);
+        assert_eq!(
+            std::fs::read(other.join(selected)).unwrap(),
+            b"UNRELATED-ACTIVE-REPO\n"
+        );
+        assert_eq!(test_support::git(&dir, &["rev-parse", "HEAD"]), tip);
+        assert_eq!(std::fs::read(dir.join(".git/index")).unwrap(), index);
+        assert_eq!(
+            std::fs::read(dir.join(selected)).unwrap(),
+            b"CURRENT-WORKTREE\n"
+        );
+        assert_eq!(
+            std::fs::read(dir.join(neighbor)).unwrap(),
+            b"NEIGHBOR-WORKTREE\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn compare_before_local_refuses_rename_without_two_path_diff() {
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.repo("compare-before-rename");
+        let parent = test_support::git(&dir, &["rev-parse", "HEAD"]);
+        test_support::git(&dir, &["mv", "a.txt", "renamed.txt"]);
+        test_support::commit_all(&dir, "rename");
+        let hash = test_support::git(&dir, &["rev-parse", "HEAD"]);
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let state = test_state();
+        crate::handlers::app::open_repo(&state, &root)
+            .await
+            .unwrap();
+        let client = change_at(&root, "renamed.txt", rebased_types::ChangeStatus::Modified);
+        let args = json!({
+            "root": root, "hashes": [hash.trim()], "left": parent.trim(), "right": hash.trim(),
+        });
+        let error = compare_before_local_request(&state, &args, &[client])
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("renamed or copied"), "{error:?}");
+        assert_eq!(std::fs::read(dir.join("renamed.txt")).unwrap(), b"hello\n");
+        assert_eq!(test_support::git(&dir, &["rev-parse", "HEAD"]), hash);
     }
 
     #[tokio::test]

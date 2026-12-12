@@ -283,6 +283,16 @@ export async function changesMenu(store: LogStore, anchor: Anchor, changes: Chan
     ? { id: 'createPatch', root: patchCommit.root, changes: selectedFiles,
         left: restoreDetails.left, right: restoreDetails.right, hashes: [patchCommit.hash] }
     : undefined;
+  const beforeFile = selectedFiles.length === 1 ? selectedFiles[0] : undefined;
+  const beforeRange = beforeFile && restoreDetails
+    ? restoreDetails.revs?.[beforeFile.root] ?? restoreDetails
+    : undefined;
+  const compareBefore = beforeFile && beforeRange && patchCommit && !beforeFile.oldPath
+    && beforeFile.status !== 'R' && beforeFile.status !== 'C'
+    && canRestoreSelectedFiles(store, selectedFiles)
+    ? { id: 'compareBeforeWithLocal', root: beforeFile.root, changes: [beforeFile],
+        left: beforeRange.left, right: beforeRange.right, hashes: [patchCommit.hash] }
+    : undefined;
   const restore = (id: 'revertSelected' | 'applySelected') => () => {
     if (restoreDetails === store.details) restoreSelectedFiles(store, id, selectedFiles);
   };
@@ -313,7 +323,8 @@ export async function changesMenu(store: LogStore, anchor: Anchor, changes: Chan
             : c('diff'),
       },
       { label: t('Compare with Local'), disabled: none, action: c('compareWithLocal') },
-      { label: t('Compare Before with Local'), disabled: none, action: c('compareBeforeWithLocal') },
+      { label: t('Compare Before with Local'), disabled: !compareBefore,
+        action: () => { if (compareBefore) store.sendAction('change', compareBefore); } },
       {
         label: t('Edit Source'),
         icon: 'general/edit',
