@@ -803,7 +803,7 @@ impl ReviewedPush {
         } else {
             None
         };
-        remote::push_with_lease(&state.executor, path, spec, &RunOptions::default(), lease)
+        remote::push_reviewed(&state.executor, path, spec, &RunOptions::default(), lease)
             .await
             .map_err(Into::into)
     }
@@ -814,6 +814,7 @@ impl ReviewedPush {
         if live.branch != self.source || live.head != oid {
             return Err(stale_push());
         }
+        engine::ensure_operation_idle(&state.executor, Path::new(&self.root)).await?;
         Ok(())
     }
 
@@ -889,7 +890,9 @@ impl ReviewedPush {
             tags: None,
             ..spec.clone()
         };
-        let outcome = remote::push(&state.executor, path, &retry, &RunOptions::default()).await?;
+        let outcome =
+            remote::push_reviewed(&state.executor, path, &retry, &RunOptions::default(), None)
+                .await?;
         if !outcome.is_ok() {
             return Err(invalid(push_error_message(&outcome)));
         }
@@ -972,6 +975,22 @@ async fn reviewed_pushes(
     Ok(requests)
 }
 
+fn push_progress_error(results: &[Value], root: &str, mut error: RpcError) -> RpcError {
+    let pushed: Vec<_> = results
+        .iter()
+        .filter(|row| row["ok"] == true)
+        .filter_map(|row| row["root"].as_str())
+        .collect();
+    if !pushed.is_empty() {
+        error.message = format!(
+            "Already pushed: {}. Stopped at {root}: {}",
+            pushed.join(", "),
+            error.message
+        );
+    }
+    error
+}
+
 /// Runs the submitted `ops.push` payload.
 async fn push_submit(
     app: &AppHandle,
@@ -999,7 +1018,7 @@ async fn push_submit(
                     error.message
                 ))
             } else {
-                error
+                push_progress_error(&results, root, error)
             }
         })?;
         if set_upstream && outcome.is_ok() {
@@ -1012,9 +1031,13 @@ async fn push_submit(
                 )
                 .await
                 .map_err(|error| {
-                    invalid(format!(
-                        "Pushed successfully, but setting upstream failed: {error}"
-                    ))
+                    push_progress_error(
+                        &results,
+                        root,
+                        invalid(format!(
+                            "Pushed successfully, but setting upstream failed: {error}"
+                        )),
+                    )
                 })?;
         }
         if outcome.is_ok() {
@@ -5096,6 +5119,27 @@ mod tests {
             }
         }
 
+        fn enable_ambient_pushes(&self) {
+            use test_support::git;
+            git(&self.b, &["config", "push.followTags", "true"]);
+            git(&self.b, &["config", "push.recurseSubmodules", "on-demand"]);
+            git(&self.b, &["tag", "-a", "private", "-m", "not selected"]);
+        }
+
+        fn assert_scoped_push(&self) {
+            assert_eq!(test_support::git(&self.bare_b, &["tag", "--list"]), "");
+            let pushes: Vec<_> = self
+                .state
+                .executor
+                .console_history()
+                .into_iter()
+                .filter(|line| line.text.contains("git push "))
+                .collect();
+            assert_eq!(pushes.len(), 1);
+            assert!(pushes[0].text.contains("--no-follow-tags"));
+            assert!(pushes[0].text.contains("--recurse-submodules=no"));
+        }
+
         fn diverge(&self) -> String {
             use test_support::{commit_all, git, write};
             write(&self.writer, "peer.txt", "remote work");
@@ -5180,6 +5224,7 @@ mod tests {
                 f.diverge();
                 git(&f.b, &["fetch", "team"]);
             }
+            f.enable_ambient_pushes();
             let (review, spec) = f.plan(force).await;
             let before = f.neighbors();
             let oid = git(&f.b, &["rev-parse", "HEAD"]);
@@ -5191,6 +5236,7 @@ mod tests {
             assert_eq!(git(&f.b, &["ls-files", "--stage"]), index);
             assert_eq!(git(&f.b, &["status", "--porcelain"]), "");
             assert_eq!(before, f.neighbors());
+            f.assert_scoped_push();
         }
     }
 
@@ -5228,11 +5274,71 @@ mod tests {
         assert!(!f.b.join(".git/FETCH_HEAD").exists());
     }
 
+    #[test]
+    fn push_error_names_successful_roots_when_another_project_fails() {
+        let results = [json!({"ok":true, "root":"/a/project"})];
+        let error = push_progress_error(&results, "/b/project", invalid("Push rejected"));
+        assert_eq!(
+            error.message,
+            "Already pushed: /a/project. Stopped at /b/project: Push rejected"
+        );
+    }
+
+    #[tokio::test]
+    async fn push_rejected_checks_idle_state_again_after_review_before_any_fetch() {
+        use test_support::{commit_all, git, write};
+        for marker in ["MERGE_HEAD", "rebase-merge", "unmerged"] {
+            let f = PushPair::new().await;
+            if marker == "unmerged" {
+                git(&f.b, &["switch", "-c", "side", "team/release"]);
+                write(&f.b, "local.txt", "different");
+                commit_all(&f.b, "different");
+                git(&f.b, &["switch", "main"]);
+            }
+            let (review, spec) = f.plan(false).await;
+            f.diverge();
+            let first = review.start(&f.state, &spec).await.unwrap();
+            review.rejection(&f.state, &first).await.unwrap();
+            let admin = f.b.join(".git");
+            match marker {
+                "MERGE_HEAD" => {
+                    std::fs::write(admin.join(marker), format!("{}\n", review.tip)).unwrap()
+                }
+                "rebase-merge" => std::fs::create_dir(admin.join(marker)).unwrap(),
+                _ => {
+                    git(&f.b, &["read-tree", "-m", "team/release", "HEAD", "side"]);
+                    assert!(!git(&f.b, &["ls-files", "-u"]).is_empty());
+                }
+            }
+            let before = f.snapshot();
+            f.state.executor.clear_console();
+            for button in ["merge", "rebase"] {
+                let error = review
+                    .recover(&f.state, &spec, Some(&json!({"button":button})))
+                    .await
+                    .unwrap_err();
+                assert!(
+                    error.message.contains(marker) || error.message.contains("Unmerged entries"),
+                    "{marker}: {error:?}"
+                );
+                assert_eq!(f.snapshot(), before);
+                assert!(!admin.join("FETCH_HEAD").exists());
+                assert!(!f
+                    .state
+                    .executor
+                    .console_history()
+                    .iter()
+                    .any(|line| line.text.contains("git pull ")));
+            }
+        }
+    }
+
     #[tokio::test]
     async fn push_rejected_integrates_only_the_reviewed_branch_then_retries_without_force() {
         use test_support::git;
         for button in ["merge", "rebase"] {
             let f = PushPair::new().await;
+            f.enable_ambient_pushes();
             let (review, spec) = f.plan(button == "rebase").await;
             let peer = f.diverge();
             let neighbors = f.neighbors();
@@ -5266,6 +5372,7 @@ mod tests {
                 .collect();
             assert_eq!(pushes.len(), 1);
             assert!(!pushes[0].text.contains("--force"));
+            f.assert_scoped_push();
         }
     }
     #[tokio::test]

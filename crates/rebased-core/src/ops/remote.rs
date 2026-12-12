@@ -125,29 +125,54 @@ pub async fn push(
     spec: &PushSpec,
     opts: &RunOptions,
 ) -> Result<PushOutcome, CoreError> {
-    push_with_lease(exec, root, spec, opts, None).await
+    send_push(exec, root, spec, opts, PushScope::Configured).await
 }
 
-/// A dialog may pass the tracking OID it actually previewed. A later fetch
-/// must never expand the user's authorization to replace a newer tip.
-pub async fn push_with_lease(
+enum PushScope<'a> {
+    Configured,
+    Reviewed(Option<&'a str>),
+}
+
+/// Honor the dialog's explicit destination and tags, not additional targets
+/// from ambient config. A lease must refer to the exact OID previewed.
+pub async fn push_reviewed(
     exec: &GitExecutor,
     root: &Path,
     spec: &PushSpec,
     opts: &RunOptions,
-    reviewed: Option<&str>,
+    lease: Option<&str>,
+) -> Result<PushOutcome, CoreError> {
+    send_push(exec, root, spec, opts, PushScope::Reviewed(lease)).await
+}
+
+async fn send_push(
+    exec: &GitExecutor,
+    root: &Path,
+    spec: &PushSpec,
+    opts: &RunOptions,
+    scope: PushScope<'_>,
 ) -> Result<PushOutcome, CoreError> {
     let mut args: Vec<String> = vec!["push".into(), "--porcelain".into(), "--progress".into()];
-    match spec.force {
-        Some(PushForce::Lease) => match reviewed {
-            Some(oid) => args.push(format!(
-                "--force-with-lease=refs/heads/{}:{oid}",
-                spec.target
-            )),
-            None => args.push("--force-with-lease".into()),
+    match scope {
+        PushScope::Configured => match spec.force {
+            Some(PushForce::Lease) => args.push("--force-with-lease".into()),
+            Some(PushForce::Force) => args.push("--force".into()),
+            None => {}
         },
-        Some(PushForce::Force) => args.push("--force".into()),
-        None => {}
+        PushScope::Reviewed(lease) => {
+            args.push("--recurse-submodules=no".into());
+            if spec.tags.is_none() {
+                args.push("--no-follow-tags".into());
+            }
+            match (spec.force, lease) {
+                (Some(PushForce::Lease), Some(oid)) if is_full_hash(oid) => args.push(format!(
+                    "--force-with-lease=refs/heads/{}:{oid}",
+                    spec.target
+                )),
+                (None, None) => {}
+                _ => return Err(CoreError::Invalid("Invalid reviewed push lease".into())),
+            }
+        }
     }
     match spec.tags {
         Some(PushTags::All) => args.push("--tags".into()),

@@ -823,10 +823,10 @@ pub(super) async fn finish_saved_operation(
     }
 }
 
-/// Refuse restoration if Git state cannot be proven safe. A failed hook
+/// Refuse restoration or recovery unless Git is idle. A failed hook
 /// may leave MERGE_HEAD even though Git reported an ordinary Error, and
 /// an interrupted sequence can have no conflicted files at all.
-async fn check_restore_state(exec: &GitExecutor, root: &Path) -> Result<(), CoreError> {
+pub async fn ensure_operation_idle(exec: &GitExecutor, root: &Path) -> Result<(), CoreError> {
     let quiet = || ExecOptions {
         quiet: true,
         ..Default::default()
@@ -904,7 +904,7 @@ pub(super) async fn restore_after_operation(
             "{original}\nLocal changes were not fully restored ({checkpoint}). {why}"
         ))
     };
-    check_restore_state(exec, root).await.map_err(|err| {
+    ensure_operation_idle(exec, root).await.map_err(|err| {
         recovery_error(&format!(
             "{err}. No restore attempted; inspect the repository before continuing."
         ))
@@ -1867,9 +1867,9 @@ mod tests {
             ],
         )
         .await;
-        check_restore_state(&exec, &root).await.unwrap();
+        ensure_operation_idle(&exec, &root).await.unwrap();
         std::fs::write(admin.join("MERGE_HEAD"), "pending\n").unwrap();
-        let error = check_restore_state(&exec, &root).await.unwrap_err();
+        let error = ensure_operation_idle(&exec, &root).await.unwrap_err();
         assert!(error.to_string().contains("MERGE_HEAD"), "{error}");
     }
 
