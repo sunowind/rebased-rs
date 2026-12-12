@@ -3,10 +3,12 @@
 // changed files, double click / Ctrl+D opening the diff with the whole file list, F4 opening the
 // built-in viewer, and the "Show changes to parents" / "Show changes for all paths" empty states.
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/preact';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Change, DetailsResult, FileDiffResult, LogInit, LogUiSettings, RowsResult, RowData } from '../../types/bindings';
 import { rpcTransport } from '../../test/rpcMock';
+import { closePopup } from '../../lib/menu';
+import { BranchesPanel } from '../branches';
 import { installDomShims } from '../../test/dom';
 import { DiffPreview, RightPanel } from '../changes';
 import { createLogStore, LogStoreContext, type LogStore, type LogStoreCallbacks } from '../store';
@@ -182,6 +184,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  closePopup();
   cleanup();
   store?.stop();
   store = undefined;
@@ -481,4 +484,88 @@ describe('RightPanel details', () => {
     renderPanel(s);
     await waitFor(() => expect(screen.getByText('Not in any branch')).toBeTruthy());
   });
+});
+
+const sameNameRoots = ['/fixtures/a/project', '/fixtures/b/project'];
+const sharedHead = { branch: 'main', detached: false, operation: 'none' } as const;
+const duplicateRepos = sameNameRoots.map((root, color) => ({ root, name: 'project', head: sharedHead, color }));
+
+it('groups duplicate paths by repository and captures a single Changed Files popup target and its own historical range', async () => {
+  const [a, b] = sameNameRoots;
+  const onOpenDiff = vi.fn();
+  reply('context', null);
+  reply('action', undefined);
+  const s = create({ root: a, repos: duplicateRepos, multi: true, settings: settings({ changesGroupByRepository: false }) }, { onOpenDiff });
+  await s.start();
+  const target = change('z/same.txt', { root: b });
+  const sibling = change('a/b-first.txt', { root: b });
+  const duplicate = change('z/same.txt', { root: a });
+  const aRange = { left: hash(10), right: hash(11) };
+  const bRange = { left: hash(20), right: hash(21) };
+  const initialDetails = details([duplicate, sibling, target], { ...aRange, revs: { [a]: aRange, [b]: bRange } });
+  s.selection = new Set([aRange.right, bRange.right]);
+  s.details = initialDetails;
+  renderPanel(s);
+
+  fireEvent.click(screen.getByRole('button', { name: 'View Options' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Group By' }));
+  await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'Repository' })); });
+  expect(paramsOf('setSettings')).toEqual({ patch: { changesGroupByRepository: true } });
+  const group = (root: string) => screen.getAllByRole('treeitem').find(n => n.getAttribute('data-tip') === root)!;
+  for (const root of sameNameRoots) expect(group(root).textContent).toContain('project');
+  const files = () => screen.getAllByRole('treeitem').filter(n => n.getAttribute('data-tip')?.startsWith('z/same.txt\n'));
+  expect(files()).toHaveLength(2);
+  fireEvent.click(group(a).querySelector('.chevron')!);
+  expect(files()).toHaveLength(1);
+  fireEvent.mouseDown(files()[0]);
+  fireEvent.click(group(a).querySelector('.chevron')!);
+  expect(files().map(f => f.getAttribute('aria-selected'))).toEqual(['false', 'true']);
+
+  const menuCalls = callsOf('action').length;
+  for (const label of ['Show Diff', 'Compare with Local', 'Open Repository Version']) {
+    act(() => {
+      s.selection = new Set([aRange.right, bRange.right]);
+      s.details = initialDetails;
+      s.emit(['details', 'selection']);
+    });
+    fireEvent.contextMenu(files()[1]);
+    const item = await screen.findByRole('menuitem', { name: new RegExp(`^${label}`) });
+    act(() => {
+      s.selection = new Set([hash(31)]);
+      s.details = details([duplicate], { left: hash(30), right: hash(31) });
+      s.emit(['details', 'selection']);
+    });
+    fireEvent.click(item);
+  }
+  expect(onOpenDiff).toHaveBeenCalledExactlyOnceWith(target, bRange.left, bRange.right, [sibling, target]);
+  expect(callsOf('action').slice(menuCalls).map(c => c.params)).toEqual([
+    { command: 'change', args: { id: 'compareWithLocal', root: b, changes: [target], right: bRange.right } },
+    { command: 'change', args: { id: 'openRepositoryVersion', root: b, changes: [target], right: bRange.right } },
+  ]);
+});
+
+it('takes independent Branches tree local and tag popup routes for the same short name in the selected repository', async () => {
+  reply('action', undefined);
+  const refs = duplicateRepos.flatMap(({ root }, i) => (['local', 'tag'] as const).map((type, kind) => ({
+    root, type, name: 'shared', fullName: type === 'local' ? 'refs/heads/shared' : 'refs/tags/shared', hash: hash(10 * i + kind + 1),
+  })));
+  const s = create({ root: sameNameRoots[0], repos: duplicateRepos, multi: true, refs });
+  await s.start();
+  render(<LogStoreContext.Provider value={s}><BranchesPanel onHide={() => {}} /></LogStoreContext.Provider>);
+  const toggle = (node: Element) => fireEvent.click(node.querySelector('.chevron')!);
+  toggle(treeItem('Tags'));
+  const groups = screen.getAllByRole('treeitem').filter(n => n.getAttribute('data-tip') === sameNameRoots[1]);
+  expect(groups).toHaveLength(2);
+  for (const group of groups) toggle(group);
+  const names = screen.getAllByText('shared');
+  expect(names).toHaveLength(2);
+  for (const name of names) {
+    fireEvent.contextMenu(name.closest('[role="treeitem"]')!);
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Show Diff with Working Tree' }));
+  }
+  const root = sameNameRoots[1];
+  expect(callsOf('action').map(c => c.params)).toEqual([
+    { command: 'branch', args: { id: 'showDiffWithWorkingTree', root, name: 'shared', type: 'local' } },
+    { command: 'command', args: { id: 'ideagittool.branch.showDiffWithWorkingTree', args: { root, name: 'shared', type: 'tag' } } },
+  ]);
 });

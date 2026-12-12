@@ -328,6 +328,20 @@ export function restoreSelectedFiles(store: LogStore, id: 'revertSelected' | 'ap
 
 /** Vcs.Log.ChangesBrowser.Popup; `onOpenFile` routes Edit Source into the built-in viewer. */
 export async function changesMenu(store: LogStore, anchor: Anchor, changes: Change[], onOpenFile?: (root: string, path: string, line?: number) => void, selectedFiles: Change[] = changes) {
+  const snapshot = store.detailsMatchSelection ? store.details : null;
+  const file = selectedFiles.length === 1 && changes.length === 1 ? selectedFiles[0] : undefined;
+  const fileRange = file && snapshot && !snapshot.toParents
+    ? (snapshot.revs ? snapshot.revs[file.root] : snapshot)
+    : undefined;
+  // Capture the target before loading context and before the popup can outlive the selection.
+  const fileDiff = file && fileRange && snapshot ? {
+    file, left: fileRange.left, right: fileRange.right,
+    files: snapshot.changes.filter(change => change.root === file.root),
+  } : undefined;
+  const compareFileWithLocal = (id: 'compareWithLocal' | 'openRepositoryVersion') => () => {
+    if (!fileDiff) return;
+    store.sendAction('change', { id, root: fileDiff.file.root, changes: [fileDiff.file], right: fileDiff.right });
+  };
   const restoreDetails = store.details;
   const patchCommit = restoreDetails?.details[0];
   const patch = patchCommit && restoreDetails && canRestoreSelectedFiles(store, selectedFiles)
@@ -363,17 +377,12 @@ export async function changesMenu(store: LogStore, anchor: Anchor, changes: Chan
         label: t('Show Diff'),
         icon: 'vcs/diff',
         shortcut: 'Ctrl+D',
-        disabled: none,
-        action:
-          changes.length === 1 && store.details
-            ? () => {
-                const target = changes[0];
-                const revs = store.details!.revs?.[target.root ?? ''] ?? { left: store.details!.left, right: store.details!.right };
-                store.openDiff(target, revs.left, revs.right, store.details!.changes);
-              }
-            : c('diff'),
+        disabled: file ? !fileDiff : none,
+        action: fileDiff
+          ? () => store.openDiff(fileDiff.file, fileDiff.left, fileDiff.right, fileDiff.files)
+          : file ? undefined : c('diff'),
       },
-      { label: t('Compare with Local'), disabled: none, action: c('compareWithLocal') },
+      { label: t('Compare with Local'), disabled: !fileDiff, action: compareFileWithLocal('compareWithLocal') },
       { label: t('Compare Before with Local'), disabled: !compareBefore,
         action: () => { if (compareBefore) store.sendAction('change', compareBefore); } },
       {
@@ -390,7 +399,7 @@ export async function changesMenu(store: LogStore, anchor: Anchor, changes: Chan
               }
             : c('editSource'),
       },
-      { label: t('Open Repository Version'), disabled: none, action: c('openRepositoryVersion') },
+      { label: t('Open Repository Version'), disabled: !fileDiff, action: compareFileWithLocal('openRepositoryVersion') },
       { separator: true },
       { label: t('Restore Selected Files from Parent'), icon: 'vcs/revert', disabled: !canRestoreSelectedFiles(store, selectedFiles), action: restore('revertSelected') },
       { label: t('Restore Selected Files from Commit'), disabled: !canRestoreSelectedFiles(store, selectedFiles), action: restore('applySelected') },

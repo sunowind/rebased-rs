@@ -27,12 +27,12 @@ function statusTip(c: Change) {
   return names[c.status] ?? c.status;
 }
 
-function fileNode(c: Change, flat: boolean): CNode {
+function fileNode(c: Change, flat: boolean, parent?: string): CNode {
   const name = c.path.slice(c.path.lastIndexOf('/') + 1);
   const dir = c.path.includes('/') ? c.path.slice(0, c.path.lastIndexOf('/')) : '';
   let hint: string | undefined = flat && dir ? dir : undefined;
   if (c.oldPath) hint = `${hint ? hint + '  ' : ''}${c.status === 'C' ? t('copied from {0}', c.oldPath) : t('moved from {0}', c.oldPath)}`;
-  return { key: `f:${c.oldPath ?? ''}>${c.path}`, label: name, text: name, icon: fileIconName(c.path), labelClass: `st-${c.status}`, hint, data: { change: c }, tip: `${c.path}\n${statusTip(c)}` };
+  return { key: `f:${JSON.stringify([c.root, parent, c.oldPath ?? null, c.path])}`, label: name, text: name, icon: fileIconName(c.path), labelClass: `st-${c.status}`, hint, data: { change: c }, tip: `${c.path}\n${statusTip(c)}` };
 }
 
 function ChangesTree({ onOpenFile }: { onOpenFile?: OpenFile }) {
@@ -58,7 +58,7 @@ function ChangesTree({ onOpenFile }: { onOpenFile?: OpenFile }) {
         label: t('Changes to {0}', tp.parent.slice(0, 8)),
         icon: 'vcs/changelist',
         hint: tp.changes.length === 1 ? t('{0} file', 1) : t('{0} files', tp.changes.length),
-        children: buildDirectoryTree(tp.changes, c => fileNode(c, !grouped), `${tp.parent}:`, { flat: !grouped }) as CNode[],
+        children: buildDirectoryTree(tp.changes, c => fileNode(c, !grouped, tp.parent), `${tp.parent}:`, { flat: !grouped }) as CNode[],
       }));
     }
     const n = changes.length;
