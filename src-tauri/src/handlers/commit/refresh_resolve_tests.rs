@@ -1,7 +1,36 @@
 use super::*;
-use crate::handlers::test_support::{commit_all, git, git_may_fail, write, Cleanup};
+use crate::handlers::test_support::{clean_git_env, commit_all, git, git_may_fail, write, Cleanup};
 use crate::test_state;
 use std::fs;
+
+// The production executor used by open_repo and the conflicts service inherits
+// its process environment. Re-run only this test in a clean child, not the suite.
+fn run_in_child(test: &str) -> bool {
+    const CHILD: &str = "REBASED_REFRESH_RESOLVE_CHILD";
+    if std::env::var(CHILD).as_deref() == Ok(test) {
+        return false;
+    }
+    let mut cleanup = Cleanup::new();
+    let home = cleanup.dir("refresh-home");
+    let module = module_path!().split_once("::").unwrap().1;
+    let output = clean_git_env(&mut std::process::Command::new(
+        std::env::current_exe().unwrap(),
+    ))
+    .env(CHILD, test)
+    .env("HOME", &home)
+    .env("TMPDIR", &home)
+    .current_dir(&home)
+    .args(["--exact", &format!("{module}::{test}")])
+    .output()
+    .unwrap();
+    let report = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && report.contains("1 passed;"),
+        "{report}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    true
+}
 
 fn pair(cleanup: &mut Cleanup) -> [PathBuf; 2] {
     let parent = cleanup.dir("refresh-resolve").canonicalize().unwrap();
@@ -58,6 +87,9 @@ async fn check_refresh(state: &AppState, key: &str, roots: &[PathBuf; 2]) {
 
 #[tokio::test]
 async fn external_changes_refresh_both_roots_without_rewriting_index_entries() {
+    if run_in_child("external_changes_refresh_both_roots_without_rewriting_index_entries") {
+        return;
+    }
     let mut cleanup = Cleanup::new();
     let state = test_state();
     let roots = pair(&mut cleanup);
@@ -95,6 +127,10 @@ async fn external_changes_refresh_both_roots_without_rewriting_index_entries() {
 
 #[tokio::test]
 async fn resolve_session_payload_is_scoped_to_the_requested_root_and_does_not_resolve() {
+    if run_in_child("resolve_session_payload_is_scoped_to_the_requested_root_and_does_not_resolve")
+    {
+        return;
+    }
     let mut cleanup = Cleanup::new();
     let state = test_state();
     let roots = pair(&mut cleanup);

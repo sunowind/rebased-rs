@@ -76,9 +76,35 @@ impl Drop for Cleanup {
     }
 }
 
+// A test launched from a Git hook can inherit a completely different worktree,
+// index, object store and config. Allowlist the environment per child process;
+// never change the environment shared with concurrently running tests.
+pub fn clean_git_env(cmd: &mut Command) -> &mut Command {
+    cmd.env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", "/dev/null")
+        .env("LC_ALL", "C")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_ATTR_NOSYSTEM", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_TEMPLATE_DIR", "")
+}
+
+fn fixture_git() -> Command {
+    let mut cmd = Command::new("git");
+    clean_git_env(&mut cmd)
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com")
+        .args(["-c", "core.hooksPath=/dev/null"]);
+    cmd
+}
+
 /// Runs `git` in `dir` and returns stdout+stderr (panics on failure).
 pub fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = fixture_git()
         .args(args)
         .current_dir(dir)
         .output()
@@ -95,7 +121,7 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
 /// Runs `git` in `dir` and returns stdout+stderr, without asserting the exit
 /// status (for commands that are expected to fail, e.g. a conflicting merge).
 pub fn git_may_fail(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = fixture_git()
         .args(args)
         .current_dir(dir)
         .output()
@@ -111,7 +137,7 @@ pub fn git_may_fail(dir: &Path, args: &[&str]) -> String {
 /// initial commit containing `a.txt`.
 pub fn init_repo(tag: &str) -> PathBuf {
     let dir = temp_dir(tag);
-    git(&dir, &["init", "-q", "-b", "main"]);
+    git(&dir, &["init", "--template=", "-q", "-b", "main"]);
     git(&dir, &["config", "user.email", "test@example.com"]);
     git(&dir, &["config", "user.name", "Test"]);
     git(&dir, &["config", "commit.gpgsign", "false"]);
