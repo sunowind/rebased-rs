@@ -858,8 +858,33 @@ impl ConflictsService {
             }
             Err(_) => return Ok(false),
         };
-        let oid = oid_text.trim();
+        let oid = oid_text.strip_suffix('\n').unwrap_or(&oid_text);
         if !matches!(oid.len(), 40 | 64) || !oid.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Ok(false);
+        }
+        let format = self
+            .exec
+            .run_with(
+                Some(root),
+                &["rev-parse", "--show-object-format"],
+                ExecOptions {
+                    quiet: true,
+                    allow_failure: true,
+                    ..Default::default()
+                },
+            )
+            .await?;
+        if format.exit_code != 0 {
+            return Ok(false);
+        }
+        let format = format.stdout_utf8();
+        let width = match format.strip_suffix('\n').unwrap_or(&format) {
+            "sha1" => 40,
+            "sha256" => 64,
+            _ => return Ok(false),
+        };
+        // Git can DWIM a hex string of the wrong length as a named ref.
+        if oid.len() != width {
             return Ok(false);
         }
         let spec = format!("{oid}:{path}");
@@ -2590,6 +2615,58 @@ mod tests {
         assert_eq!(read_file_bytes(&dir, "size.txt"), original);
         assert_eq!(fs::read(repo.git_dir().join("index")).unwrap(), index);
         assert_eq!(git_out(&dir, &["rev-parse", "HEAD", "MERGE_HEAD"]), head);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn managed_merge_rejects_a_wrong_width_hex_ref_even_if_it_names_the_right_tree() {
+        let dir = TempDir::new("wrong-width-auto-merge");
+        auto_resolvable_repo(&dir);
+        let exec = test_executor();
+        let repo = open_repo(&exec, &dir);
+        let marker = repo.git_dir().join("AUTO_MERGE");
+        let tree = fs::read_to_string(&marker).unwrap();
+        let wrong_width = "1".repeat(if tree.trim_end().len() == 40 { 64 } else { 40 });
+        git(
+            &dir,
+            &[
+                "update-ref",
+                &format!("refs/tags/{wrong_width}"),
+                tree.trim_end(),
+            ],
+        );
+        // This full-looking hex string is actually a tag, not an object ID
+        // in the repository's format; it matches the current content exactly.
+        let dereferenced = std::process::Command::new("git")
+            .current_dir(&dir.0)
+            .args(["cat-file", "blob", &format!("{wrong_width}:size.txt")])
+            .output()
+            .unwrap();
+        let original = read_file_bytes(&dir, "size.txt");
+        assert!(dereferenced.status.success());
+        assert_eq!(dereferenced.stdout, original);
+        let index = fs::read(repo.git_dir().join("index")).unwrap();
+        let svc = ConflictsService::new(exec, Some(Arc::new(Store::open_in_memory().unwrap())));
+        for invalid in [
+            format!("{wrong_width}\n"),
+            format!(" {tree}"),
+            format!("{tree}\n"),
+        ] {
+            fs::write(&marker, invalid).unwrap();
+            let session = svc.start_session(&repo, None).await.unwrap();
+            assert!(svc
+                .open_file_merge(&session.session_id, "size.txt")
+                .await
+                .is_err());
+            assert_eq!(read_file_bytes(&dir, "size.txt"), original);
+            assert_eq!(fs::read(repo.git_dir().join("index")).unwrap(), index);
+        }
+        fs::write(&marker, tree).unwrap();
+        let session = svc.start_session(&repo, None).await.unwrap();
+        assert!(svc
+            .open_file_merge(&session.session_id, "size.txt")
+            .await
+            .is_ok());
     }
 
     #[tokio::test]
