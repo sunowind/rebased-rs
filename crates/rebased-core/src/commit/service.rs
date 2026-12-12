@@ -820,7 +820,7 @@ impl CommitService {
                     .filter(|c| c.status != ChangeStatus::Deleted)
                     .map(|c| c.path.clone())
                     .collect();
-                git_ops::delete_paths(&repo, &paths)?;
+                git_ops::delete_files_only(&repo, &paths)?;
             }
         }
         Ok(())
@@ -2234,6 +2234,19 @@ mod tests {
         assert!(fs::read_to_string(dir.path().join(".gitignore"))
             .unwrap()
             .contains("/junk.artifact"));
+
+        // The file may become a directory after confirmation but before the
+        // unlink. The stale status must not authorize deleting its children.
+        let replacement = dir.path().join("junk.artifact");
+        fs::rename(&replacement, dir.path().join("saved")).unwrap();
+        fs::create_dir(&replacement).unwrap();
+        fs::write(replacement.join("keep"), "unconfirmed").unwrap();
+        assert!(service
+            .delete_files(std::slice::from_ref(&junk_key))
+            .is_err());
+        assert_eq!(fs::read(replacement.join("keep")).unwrap(), b"unconfirmed");
+        fs::rename(&replacement, dir.path().join("preserved")).unwrap();
+        fs::rename(dir.path().join("saved"), &replacement).unwrap();
 
         // Delete the unversioned file from disk.
         service.delete_files(&[junk_key]).unwrap();

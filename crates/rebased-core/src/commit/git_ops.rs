@@ -526,13 +526,27 @@ pub async fn rollback_changes(
     Ok(())
 }
 
-/// Deletes paths from disk (unversioned files; directories recursively).
-///
-/// `symlink_metadata` is used so a symlink is unlinked itself: following it
-/// would let a link to a directory outside the repository have its **target**
-/// wiped recursively. Paths that are not plain repository-relative segments
-/// (absolute, `..`-escaping, `.git/…`) are skipped instead of deleted.
+/// Rollback can explicitly request recursive removal of added directories.
 pub fn delete_paths(repo: &Repository, paths: &[String]) -> Result<(), CoreError> {
+    delete_paths_with_scope(repo, paths, DeleteScope::Recursive)
+}
+
+/// A file confirmation never authorizes removing a directory or its children.
+pub(super) fn delete_files_only(repo: &Repository, paths: &[String]) -> Result<(), CoreError> {
+    delete_paths_with_scope(repo, paths, DeleteScope::LeafOnly)
+}
+
+#[derive(Clone, Copy)]
+enum DeleteScope {
+    Recursive,
+    LeafOnly,
+}
+
+fn delete_paths_with_scope(
+    repo: &Repository,
+    paths: &[String],
+    scope: DeleteScope,
+) -> Result<(), CoreError> {
     let mut failures = Vec::new();
     for p in paths {
         let result = (|| -> Result<(), CoreError> {
@@ -555,7 +569,7 @@ pub fn delete_paths(repo: &Repository, paths: &[String]) -> Result<(), CoreError
                     "repository root cannot be deleted: {p}"
                 )));
             }
-            delete_relative(repo.root(), &names)?;
+            delete_relative(repo.root(), &names, scope)?;
             Ok(())
         })();
         if let Err(error) = result {
@@ -570,7 +584,11 @@ pub fn delete_paths(repo: &Repository, paths: &[String]) -> Result<(), CoreError
 }
 
 #[cfg(unix)]
-fn delete_relative(root: &Path, names: &[&std::ffi::OsStr]) -> std::io::Result<()> {
+fn delete_relative(
+    root: &Path,
+    names: &[&std::ffi::OsStr],
+    scope: DeleteScope,
+) -> std::io::Result<()> {
     use rustix::fs::{open, openat, Mode, OFlags};
     use std::os::fd::AsFd;
     use std::os::unix::ffi::OsStrExt;
@@ -608,11 +626,23 @@ fn delete_relative(root: &Path, names: &[&std::ffi::OsStr]) -> std::io::Result<(
     for name in &names[..names.len() - 1] {
         parent = openat(&parent, *name, flags, Mode::empty())?;
     }
-    remove_at(&parent, names[names.len() - 1])
+    let leaf = names[names.len() - 1];
+    match scope {
+        DeleteScope::Recursive => remove_at(&parent, leaf),
+        DeleteScope::LeafOnly => {
+            // No directory fallback, even if a path changed after the last metadata check.
+            rustix::fs::unlinkat(&parent, leaf, rustix::fs::AtFlags::empty())?;
+            Ok(())
+        }
+    }
 }
 
 #[cfg(not(unix))]
-fn delete_relative(_root: &Path, _names: &[&std::ffi::OsStr]) -> std::io::Result<()> {
+fn delete_relative(
+    _root: &Path,
+    _names: &[&std::ffi::OsStr],
+    _scope: DeleteScope,
+) -> std::io::Result<()> {
     Err(std::io::Error::other(
         "safe deletion is not supported on this platform",
     ))
@@ -1771,6 +1801,8 @@ mod tests {
         fs::write(dir.join("real/nested/a.txt"), "a\n").unwrap();
 
         let repo = open_repo(&exec, &dir);
+        assert!(delete_files_only(&repo, &["real".to_string()]).is_err());
+        assert_eq!(fs::read(dir.join("real/nested/a.txt")).unwrap(), b"a\n");
         delete_paths(&repo, &["link".to_string(), "real".to_string()]).unwrap();
 
         assert!(!dir.join("link").exists(), "the link itself is unlinked");

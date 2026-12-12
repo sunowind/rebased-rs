@@ -115,10 +115,14 @@ pub async fn dispatch(
         }
         "deleteFiles" => {
             let keys = str_list_field(&params, "keys");
-            confirmed_delete_files(state, &keys, |props| {
+            if let Err(error) = confirmed_delete_files(state, &keys, |props| {
                 show_dialog(app, &state.dialogs, "confirm", props, None)
             })
-            .await?;
+            .await
+            {
+                crate::events::emit_error_toast(app, "Delete Files", error.message.clone());
+                return Err(error);
+            }
             Value::Null
         }
         "newChangelist" => new_changelist(app, state, &params).await?,
