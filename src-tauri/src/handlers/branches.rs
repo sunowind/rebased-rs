@@ -171,8 +171,32 @@ pub(crate) fn full_ref_name_of(name: &str, kind: BranchRefKind) -> String {
 
 async fn fetch(app: &AppHandle, state: &AppState) -> Result<Value, RpcError> {
     let _ = tauri_specta::Event::emit(&BranchesFetchingEvent { fetching: true }, app);
-    let mut failures: Vec<String> = Vec::new();
-    for repo in state.repos.repositories() {
+    let (total, failures) = fetch_open_repositories(state).await;
+    let _ = tauri_specta::Event::emit(&BranchesFetchingEvent { fetching: false }, app);
+    let _ = emit_state(app, state).await;
+    if !failures.is_empty() {
+        let title = if failures.len() < total {
+            "Fetch partially failed"
+        } else {
+            "Fetch failed"
+        };
+        crate::events::emit_error_toast(
+            app,
+            title,
+            format!(
+                "Failed repositories: {}. See Git Console for details.",
+                failures.join(", ")
+            ),
+        );
+    }
+    Ok(json!({ "failures": failures }))
+}
+
+async fn fetch_open_repositories(state: &AppState) -> (usize, Vec<String>) {
+    let repos = state.repos.repositories();
+    let total = repos.len();
+    let mut failures = Vec::new();
+    for repo in repos {
         let result = remote::fetch(
             &state.executor,
             repo.root(),
@@ -181,21 +205,15 @@ async fn fetch(app: &AppHandle, state: &AppState) -> Result<Value, RpcError> {
             &rebased_core::ops::engine::RunOptions::default(),
         )
         .await;
-        match result {
-            Ok(r) if !r.ok => failures.push(format!(
-                "{}: {}",
-                repo.name(),
-                r.error.map(|e| e.message).unwrap_or_default()
-            )),
-            Ok(_) => {
-                let _ = repo.refresh().await;
-            }
-            Err(e) => failures.push(format!("{}: {e}", repo.name())),
+        if !matches!(result, Ok(result) if result.ok) {
+            // A remote may include sensitive credentials in Git's error output.
+            // Keep the user-facing summary and typed result to repository labels.
+            failures.push(repo.name().to_owned());
         }
+        // Even a failing --all may have fetched refs from one of its remotes.
+        let _ = repo.refresh().await;
     }
-    let _ = tauri_specta::Event::emit(&BranchesFetchingEvent { fetching: false }, app);
-    let _ = emit_state(app, state).await;
-    Ok(json!({ "failures": failures }))
+    (total, failures)
 }
 
 async fn run_top(app: &AppHandle, state: &AppState, params: &Value) -> Result<Value, RpcError> {
@@ -268,8 +286,12 @@ async fn run_top(app: &AppHandle, state: &AppState, params: &Value) -> Result<Va
             Ok(Value::Null)
         }
         "continueOperation" => {
-            let outcome =
-                engine::continue_operation(&state.executor, std::path::Path::new(&root)).await?;
+            let Some(outcome) =
+                crate::handlers::continue_with_feedback(app, state, std::path::Path::new(&root))
+                    .await?
+            else {
+                return Ok(Value::Null);
+            };
             dialog::open_conflicts_if_any(app, state, &root).await?;
             let _ = emit_state(app, state).await;
             Ok(crate::handlers::ops::outcome_json(&outcome))
@@ -333,9 +355,10 @@ pub async fn open_new_branch_dialog(
             }
             (l, r)
         });
-    let current_branch = repo.info().branch.unwrap_or_default();
+    let current_branch = repo.info().branch.unwrap_or_else(|| "HEAD".to_owned());
+    let start_label = from.as_deref().unwrap_or(&current_branch);
     let props = json!({
-        "title": format!("New Branch from '{}'", from.as_deref().unwrap_or(&current_branch)),
+        "title": format!("New Branch from '{start_label}'"),
         "okLabel": "Create",
         "initial": initial,
         "mode": "create",
@@ -346,6 +369,13 @@ pub async fn open_new_branch_dialog(
         "remotes": remotes,
         "renaming": Value::Null,
     });
+    // If no start point was selected, pin HEAD now, not at submission time.
+    let from = match from {
+        Some(from) => from,
+        None => engine::rev_parse(&state.executor, repo.root(), "HEAD")
+            .await
+            .ok_or_else(|| invalid("The repository has no commit to branch from"))?,
+    };
     let app_handle = app.clone();
     let root_owned = root.to_string();
     let methods: DialogMethods = Arc::new(move |_id, method, payload| {
@@ -364,24 +394,24 @@ pub async fn open_new_branch_dialog(
                 .unwrap_or(true);
             let overwrite = bool_field(&payload, "overwrite");
             let state = app.state::<AppState>();
+            let root = crate::handlers::require_open_repo(&state, &root)?;
             let options = branches::CreateBranchOptions {
                 name: &name,
-                from: from.as_deref(),
+                from: Some(&from),
                 checkout,
                 overwrite,
                 track: false,
                 smart_policy: rebased_core::ops::engine::SmartPolicy::Smart,
             };
-            branches::create_branch(
+            let outcome = branches::create_branch(
                 &state.executor,
                 std::path::Path::new(&root),
                 &options,
                 Some(&state.store),
             )
             .await?;
-            if let Some(repo) = state.repos.get(&root) {
-                let _ = repo.refresh().await;
-            }
+            crate::handlers::ops::require_outcome_ok(&outcome)?;
+            crate::handlers::ops::after_dialog_operation(&app, &state, &root).await;
             Ok(DialogStep::Resolve(json!({ "name": name })))
         })
     });
@@ -646,12 +676,24 @@ async fn run_ref(app: &AppHandle, state: &AppState, params: &Value) -> Result<Va
     let address = parse_address(params)?;
     let action =
         str_field(params, "action").ok_or_else(|| invalid("branches.runRef requires an action"))?;
+    let tracked = log::command_id(&action) == "trackRemote";
     let root = match &address.root {
         Some(root) => root.clone(),
+        None if tracked => {
+            let message = "Select a local branch in one repository";
+            crate::events::emit_error_toast(app, "Tracked Branch", message.into());
+            return Err(invalid(message));
+        }
         None => crate::handlers::require_root(state, None)?,
     };
     let args = ref_action_args(&address, &action, &root, params);
-    let value = log::branch_action(app, state, &args).await?;
+    let result = log::branch_action(app, state, &args).await;
+    if let Err(error) = &result {
+        if tracked {
+            crate::events::emit_error_toast(app, "Tracked Branch", error.message.clone());
+        }
+    }
+    let value = result?;
     let _ = emit_state(app, state).await;
     Ok(value)
 }
@@ -1079,6 +1121,43 @@ mod tests {
                 wire
             );
         }
+    }
+
+    #[tokio::test]
+    async fn fetch_reports_only_failed_repositories_without_losing_successful_refs() {
+        let mut cleanup = test_support::Cleanup::new();
+        let ok = cleanup.repo("fetch-ok");
+        let bad = cleanup.repo("fetch-bad");
+        let source = cleanup.repo("fetch-source");
+        let remote = cleanup.dir("fetch-remote");
+        let expected = test_support::git(&source, &["rev-parse", "HEAD"]);
+        test_support::git(&source, &["clone", "--bare", ".", remote.to_str().unwrap()]);
+        test_support::git(&ok, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        let missing = remote.join("fake-credential-marker");
+        test_support::git(
+            &bad,
+            &["remote", "add", "origin", missing.to_str().unwrap()],
+        );
+        let state = test_state();
+        // The failure comes first: it must not short-circuit the successful fetch.
+        state.repos.open(&bad).await.unwrap();
+        state.repos.open(&ok).await.unwrap();
+
+        let (total, failures) = fetch_open_repositories(&state).await;
+        assert_eq!(total, 2);
+        assert_eq!(failures, vec![bad.file_name().unwrap().to_str().unwrap()]);
+        assert_eq!(
+            test_support::git(&ok, &["rev-parse", "refs/remotes/origin/main"]),
+            expected
+        );
+        let ok_root = ok.canonicalize().unwrap();
+        assert!(state
+            .repos
+            .get(ok_root.to_str().unwrap())
+            .unwrap()
+            .refs()
+            .iter()
+            .any(|reference| reference.full_name == "refs/remotes/origin/main"));
     }
 
     /// `branches.ready` over a real repository: the row, the current branch

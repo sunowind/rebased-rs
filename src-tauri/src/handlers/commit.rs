@@ -9,7 +9,7 @@
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use rebased_core::commit::stash::{StashFile, StashPushOptions};
+use rebased_core::commit::stash::{StashApplyOutcome, StashFile, StashPushOptions};
 use rebased_core::ops::engine;
 use rebased_types::{
     Change, CommitIdentity, CommitOptionsState, CommitViewSettings, CommitViewState,
@@ -214,7 +214,7 @@ pub async fn dispatch(
         "shelfCompareWithLocal" => shelf_diff(app, state, &params, true).await?,
         "shelfCreatePatch" => shelf_patch(app, state, &params, false).await?,
         "shelfCopyPatch" => shelf_patch(app, state, &params, true).await?,
-        "stashChanges" => stash_changes(app, state).await?,
+        "stashChanges" => stash_changes(app, state, &params).await?,
         "stashFiles" => {
             let root = str_field(&params, "root")
                 .ok_or_else(|| invalid("commit.stashFiles requires a root"))?;
@@ -229,19 +229,28 @@ pub async fn dispatch(
                 .ok_or_else(|| invalid("commit.stashApply requires a root"))?;
             let ref_name = str_field(&params, "ref")
                 .ok_or_else(|| invalid("commit.stashApply requires a ref"))?;
+            let pop = bool_field(&params, "pop");
+            let title = if pop {
+                "Could not pop stash"
+            } else {
+                "Could not apply stash"
+            };
             let outcome = state
                 .commit
                 .lock()
                 .await
-                .stash_apply(
-                    &root,
-                    &ref_name,
-                    bool_field(&params, "pop"),
-                    bool_field(&params, "reinstateIndex"),
-                )
-                .await?;
+                .stash_apply(&root, &ref_name, pop, bool_field(&params, "reinstateIndex"))
+                .await
+                .map_err(|e| {
+                    let error = RpcError::from(e);
+                    crate::events::emit_error_toast(app, title, error.message.clone());
+                    error
+                })?;
             if let Some(repo) = state.repos.get(&root) {
                 let _ = repo.refresh().await;
+            }
+            if let Err(error) = require_stash_applied(&outcome) {
+                crate::events::emit_error_toast(app, title, error.message);
             }
             to_json(&outcome)?
         }
@@ -716,29 +725,66 @@ async fn unshelve(app: &AppHandle, state: &AppState, params: &Value) -> Result<V
         .iter()
         .find(|s| s.id == id)
         .ok_or_else(|| not_found(format!("shelf not found: {id}")))?;
+    let available = shelf
+        .files
+        .iter()
+        .map(|file| file.path.clone())
+        .collect::<Vec<_>>();
+    let selected = match params.get("paths") {
+        Some(paths) => scoped_unshelve_paths(Some(paths), &available)?,
+        None => available,
+    };
+    if selected.is_empty() {
+        return Err(invalid("Select at least one shelved file"));
+    }
+    // A file-scoped entry can narrow further in the dialog, never widen to sibling files.
+    let mut dialog_shelf = shelf.clone();
+    dialog_shelf
+        .files
+        .retain(|file| selected.contains(&file.path));
     let props = json!({
-        "shelf": to_json(shelf)?,
-        "selected": shelf.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(),
+        "shelf": to_json(&dialog_shelf)?,
+        "selected": selected,
         "changelists": view.changelists.iter().map(|l| l.name.clone()).collect::<Vec<_>>(),
-        "changelist": "",
+        "changelist": view.changelists.iter().find(|l| l.is_default).map(|l| l.name.as_str()).unwrap_or(""),
     });
     let app_handle = app.clone();
     let shelf_id = id.clone();
     let methods = dialog::submit_operation(move |payload: Value| {
         let app = app_handle.clone();
         let id = shelf_id.clone();
+        let selected = selected.clone();
         async move {
-            let paths = non_empty_list(&payload, "paths");
+            let paths = scoped_unshelve_paths(payload.get("paths"), &selected)?;
+            let list_name = str_field(&payload, "changelist")
+                .ok_or_else(|| invalid("Select an existing changelist"))?;
             let remove_applied = payload
                 .get("removeApplied")
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
             let state = app.state::<AppState>();
-            state
-                .commit
-                .lock()
-                .await
-                .unshelve(&id, paths.as_deref(), remove_applied)
+            let mut commit = state.commit.lock().await;
+            let current = commit.build_state().await?;
+            let destination = current
+                .changelists
+                .iter()
+                .find(|list| list.name == list_name)
+                .ok_or_else(|| invalid("Select an existing changelist"))?;
+            let shelf = current
+                .shelves
+                .iter()
+                .find(|shelf| shelf.id == id)
+                .ok_or_else(|| not_found(format!("shelf not found: {id}")))?;
+            if paths
+                .iter()
+                .any(|path| !shelf.files.iter().any(|file| file.path == *path))
+            {
+                return Err(invalid(
+                    "The shelf changed. Reopen Unshelve Changes and select the files again.",
+                ));
+            }
+            commit
+                .unshelve_into_changelist(&id, &paths, remove_applied, &destination.id)
                 .await?;
             Ok(Value::Null)
         }
@@ -913,13 +959,7 @@ async fn create_patch(
                     if to_clipboard || path.is_none() {
                         write_clipboard(&app, &patch)?;
                     } else if let Some(path) = path {
-                        if is_git_metadata_path(&path) {
-                            return Err(invalid(format!(
-                                "refusing to write a patch into the git metadata directory: {path}"
-                            )));
-                        }
-                        std::fs::write(&path, patch.as_bytes())
-                            .map_err(|e| invalid(format!("cannot write {path}: {e}")))?;
+                        write_patch_file(Path::new(&path), &patch, payload.get("encoding"))?;
                     }
                     Ok(DialogStep::Resolve(Value::Null))
                 }
@@ -936,6 +976,37 @@ async fn create_patch(
     )
     .await?;
     Ok(Value::Null)
+}
+
+fn write_patch_file(path: &Path, patch: &str, encoding: Option<&Value>) -> Result<(), RpcError> {
+    if is_git_metadata_path(&path.to_string_lossy()) {
+        return Err(invalid(format!(
+            "refusing to write a patch into the git metadata directory: {}",
+            path.display()
+        )));
+    }
+    let encoding = match encoding {
+        Some(value) => value
+            .as_str()
+            .ok_or_else(|| invalid("Invalid patch encoding"))?,
+        None => "utf8",
+    };
+    let bytes = match encoding {
+        "utf8" => patch.as_bytes().to_vec(),
+        "ascii" if patch.is_ascii() => patch.as_bytes().to_vec(),
+        "ascii" => {
+            return Err(invalid(
+                "The patch contains characters that US-ASCII cannot represent",
+            ))
+        }
+        _ => {
+            return Err(invalid(
+                "Unsupported patch encoding. Choose UTF-8 or US-ASCII.",
+            ))
+        }
+    };
+    std::fs::write(path, bytes)
+        .map_err(|e| invalid(format!("cannot write {}: {e}", path.display())))
 }
 
 async fn import_patches(
@@ -974,15 +1045,32 @@ async fn import_patches(
 
 // ---------------------------------------------------------------- stash
 
-async fn stash_changes(app: &AppHandle, state: &AppState) -> Result<Value, RpcError> {
+fn stash_changes_props(state: &AppState, params: &Value) -> Result<Value, RpcError> {
+    let explicit_root = match params {
+        Value::Null => None,
+        Value::Object(values) => match values.get("root") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(root)) if !root.trim().is_empty() => Some(root.clone()),
+            _ => return Err(invalid("A valid repository root is required")),
+        },
+        _ => return Err(invalid("Invalid stash request")),
+    };
+    let (root, _) = crate::handlers::require_repo(state, explicit_root)?;
     let repos: Vec<Value> = state
         .repos
         .repo_summaries()
         .iter()
         .map(|s| json!({ "root": s.root, "name": s.name, "branch": s.active_branch }))
         .collect();
-    let default_root = crate::handlers::require_root(state, None)?;
-    let props = json!({ "repos": repos, "root": default_root });
+    Ok(json!({ "repos": repos, "root": root }))
+}
+
+async fn stash_changes(
+    app: &AppHandle,
+    state: &AppState,
+    params: &Value,
+) -> Result<Value, RpcError> {
+    let props = stash_changes_props(state, params)?;
     let app_handle = app.clone();
     let methods = dialog::submit_operation(move |payload: Value| {
         let app = app_handle.clone();
@@ -1119,6 +1207,22 @@ pub fn stash_view_request(root: &str, files: &[StashFile]) -> Option<DiffWindowR
     Some(request)
 }
 
+fn require_stash_applied(outcome: &StashApplyOutcome) -> Result<(), RpcError> {
+    if outcome.ok {
+        return Ok(());
+    }
+    let message = if outcome.conflicts {
+        "Applying the stash caused conflicts. Resolve them before retrying. The stash was kept."
+    } else {
+        outcome
+            .error
+            .as_deref()
+            .filter(|error| !error.trim().is_empty())
+            .unwrap_or("Git could not apply the stash.")
+    };
+    Err(invalid(message))
+}
+
 async fn unstash_as(app: &AppHandle, state: &AppState, params: &Value) -> Result<Value, RpcError> {
     let root =
         str_field(params, "root").ok_or_else(|| invalid("commit.unstashAs requires a root"))?;
@@ -1186,7 +1290,7 @@ async fn unstash_as(app: &AppHandle, state: &AppState, params: &Value) -> Result
                     if let Some(branch) = branch {
                         commit.stash_branch(&root, &branch, &ref_name).await?;
                     } else {
-                        commit
+                        let outcome = commit
                             .stash_apply(
                                 &root,
                                 &ref_name,
@@ -1194,6 +1298,7 @@ async fn unstash_as(app: &AppHandle, state: &AppState, params: &Value) -> Result
                                 bool_field(&payload, "reinstateIndex"),
                             )
                             .await?;
+                        require_stash_applied(&outcome)?;
                     }
                     Ok(DialogStep::Resolve(Value::Null))
                 }
@@ -1433,7 +1538,7 @@ async fn merge_conflict(
     let snapshot = state.conflicts.start_session(&repo, None).await?;
     // Opened straight from the context menu: the window finishes its own
     // single-file session (no Conflicts dialog is behind it).
-    windows::open_merge_window(app, state, &snapshot.session_id, &root, &path, None, true)?;
+    windows::open_merge_window(app, state, &snapshot.session_id, &root, &path, None, true).await?;
     Ok(json!({ "sessionId": snapshot.session_id }))
 }
 
@@ -1441,13 +1546,25 @@ async fn operation(app: &AppHandle, state: &AppState, params: &Value) -> Result<
     let action = str_field(params, "action")
         .ok_or_else(|| invalid("commit.operation requires an action"))?;
     let root = crate::handlers::require_root(state, str_field(params, "root"))?;
+    let root = if action == "continue" {
+        crate::handlers::require_open_repo(state, &root)?
+    } else {
+        root
+    };
     let root_path = Path::new(&root);
     let outcome = match action.as_str() {
         "abort" => {
             engine::abort_operation(&state.executor, root_path).await?;
             return Ok(Value::Null);
         }
-        "continue" => engine::continue_operation(&state.executor, root_path).await?,
+        "continue" => {
+            let Some(outcome) =
+                crate::handlers::continue_with_feedback(app, state, root_path).await?
+            else {
+                return Ok(Value::Null);
+            };
+            outcome
+        }
         "skip" => engine::skip_commit(&state.executor, root_path).await?,
         other => return Err(invalid(format!("unknown operation action {other:?}"))),
     };
@@ -1470,6 +1587,25 @@ pub fn shelves_in_recycle_bin(shelves: &[ShelfInfo], ids: &[String]) -> bool {
 
 fn require_id(params: &Value, context: &str) -> Result<String, RpcError> {
     str_field(params, "id").ok_or_else(|| invalid(format!("{context} requires an id")))
+}
+
+fn scoped_unshelve_paths(
+    paths: Option<&Value>,
+    allowed: &[String],
+) -> Result<Vec<String>, RpcError> {
+    let paths: Vec<String> = paths
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
+        .ok_or_else(|| invalid("Select at least one shelved file"))?;
+    if paths.is_empty() {
+        return Err(invalid("Select at least one shelved file"));
+    }
+    if paths
+        .iter()
+        .any(|path| path.is_empty() || !allowed.contains(path))
+    {
+        return Err(invalid("Only the selected shelved files may be unshelved"));
+    }
+    Ok(paths)
 }
 
 fn non_empty_list(params: &Value, key: &str) -> Option<Vec<String>> {
@@ -1654,6 +1790,15 @@ pub struct CommitMoveToChangelistParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub list_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitUnshelveParams {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub paths: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
@@ -2108,7 +2253,7 @@ pub async fn commit_shelve_silently(
 pub async fn commit_unshelve(
     app: AppHandle,
     state: State<'_, AppState>,
-    params: CommitIdParams,
+    params: CommitUnshelveParams,
 ) -> Result<(), RpcError> {
     call(&app, state.inner(), "unshelve", &params)
         .await
@@ -2276,8 +2421,9 @@ pub async fn commit_shelf_copy_patch(
 pub async fn commit_stash_changes(
     app: AppHandle,
     state: State<'_, AppState>,
+    params: Option<CommitRootParams>,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "stashChanges", &())
+    call(&app, state.inner(), "stashChanges", &params)
         .await
         .map(|_| ())
 }
@@ -2493,6 +2639,156 @@ mod tests {
         assert!(settings.group_by_directory);
     }
 
+    #[tokio::test]
+    async fn stash_creation_prefers_the_displayed_repository_to_a_lagging_active_root() {
+        let state = test_state();
+        assert!(stash_changes_props(&state, &Value::Null).is_err());
+        let a = crate::handlers::test_support::init_repo("stash-displayed");
+        let b = crate::handlers::test_support::init_repo("stash-active");
+        let a_root = a.canonicalize().unwrap().to_string_lossy().into_owned();
+        let b_root = b.canonicalize().unwrap().to_string_lossy().into_owned();
+        crate::handlers::app::open_repo(&state, &a_root)
+            .await
+            .unwrap();
+        crate::handlers::app::open_repo(&state, &b_root)
+            .await
+            .unwrap();
+        assert_eq!(
+            stash_changes_props(&state, &Value::Null).unwrap()["root"],
+            b_root
+        );
+        let props = stash_changes_props(&state, &json!({ "root": a_root })).unwrap();
+        assert_eq!(props["root"], a_root);
+        assert!(props["repos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["root"] == b_root));
+        assert!(stash_changes_props(&state, &json!({ "root": "/not-open" })).is_err());
+        for params in [json!({}), json!({ "root": null })] {
+            assert_eq!(
+                stash_changes_props(&state, &params).unwrap()["root"],
+                b_root
+            );
+        }
+        for params in [
+            json!({ "root": "" }),
+            json!({ "root": "   " }),
+            json!({ "root": 42 }),
+            json!({ "root": false }),
+            json!({ "root": [] }),
+            json!("not a stash request"),
+        ] {
+            assert_eq!(
+                stash_changes_props(&state, &params).unwrap_err().code,
+                "invalid"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn stash_refusal_reports_git_failure_without_changing_local_files_or_stash() {
+        use crate::handlers::test_support::{git, init_repo};
+        let dir = init_repo("stash-refusal");
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let tracked = dir.join("target.txt");
+        let unrelated = dir.join("unrelated.txt");
+        std::fs::write(&tracked, "base\n").unwrap();
+        std::fs::write(&unrelated, "base unrelated\n").unwrap();
+        git(&dir, &["add", "--", "target.txt", "unrelated.txt"]);
+        git(&dir, &["commit", "-m", "stash refusal fixture"]);
+        std::fs::write(&tracked, "from stash\n").unwrap();
+        git(&dir, &["stash", "push", "-m", "stash to preserve"]);
+        let stash = git(&dir, &["rev-parse", "refs/stash"]);
+        std::fs::write(&tracked, "local edit\n").unwrap();
+        std::fs::write(&unrelated, "unrelated edit\n").unwrap();
+
+        let state = test_state();
+        crate::handlers::app::open_repo(&state, &root)
+            .await
+            .unwrap();
+        for pop in [false, true] {
+            let result = state
+                .commit
+                .lock()
+                .await
+                .stash_apply(&root, "stash@{0}", pop, false)
+                .await
+                .unwrap();
+            let error = require_stash_applied(&result).unwrap_err();
+            assert!(error.message.contains("overwritten"), "{}", error.message);
+            assert_eq!(git(&dir, &["rev-parse", "refs/stash"]), stash);
+            assert_eq!(std::fs::read_to_string(&tracked).unwrap(), "local edit\n");
+            assert_eq!(
+                std::fs::read_to_string(&unrelated).unwrap(),
+                "unrelated edit\n"
+            );
+        }
+        let conflict = StashApplyOutcome {
+            ok: false,
+            conflicts: true,
+            error: None,
+        };
+        assert!(require_stash_applied(&conflict)
+            .unwrap_err()
+            .message
+            .contains("conflicts"));
+        let success = StashApplyOutcome {
+            ok: true,
+            conflicts: false,
+            error: None,
+        };
+        assert!(require_stash_applied(&success).is_ok());
+    }
+
+    #[test]
+    fn patch_file_export_respects_the_requested_encoding() {
+        let mut cleanup = crate::handlers::test_support::Cleanup::new();
+        let path = cleanup.dir("patch-encoding").join("changes.patch");
+        let utf8 = "+Aé 中文\n".as_bytes();
+        write_patch_file(&path, "+Aé 中文\n", None).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), utf8);
+
+        for (value, patch) in [
+            (json!("ascii"), "+é"),
+            (json!("latin1"), "+A"),
+            (json!("utf16le"), "+A"),
+            (json!("unknown"), "+A"),
+            (json!(5), "+A"),
+        ] {
+            assert!(write_patch_file(&path, patch, Some(&value)).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), utf8);
+        }
+
+        write_patch_file(&path, "+A\n", Some(&json!("ascii"))).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"+A\n");
+    }
+
+    #[tokio::test]
+    async fn utf8_patch_export_roundtrips_through_shelf_file_import() {
+        use crate::handlers::test_support::{git, write, Cleanup};
+        use rebased_core::commit::shelf::{import_patch_files, Shelf};
+        let mut cleanup = Cleanup::new();
+        let repo = cleanup.repo("encoded-patch-source");
+        let storage = cleanup.dir("encoded-patch-shelf");
+        let path = storage.join("changes.patch");
+        write(&repo, "a.txt", "café 中文 😀\n");
+        let diff = git(&repo, &["diff", "--binary", "--", "a.txt"]);
+        let original_index = git(&repo, &["ls-files", "--stage"]);
+        write_patch_file(&path, &diff, Some(&json!("utf8"))).unwrap();
+
+        let mut shelf = Shelf::new(storage.join("shelf")).unwrap();
+        import_patch_files(&mut shelf, &repo.to_string_lossy(), &[path])
+            .await
+            .unwrap();
+        let saved = shelf.list();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].files[0].path, "a.txt");
+        assert_eq!(shelf.read_patch(&saved[0].id), diff);
+        assert!(shelf.read_patch(&saved[0].id).contains("+café 中文 😀"));
+        assert_eq!(git(&repo, &["ls-files", "--stage"]), original_index);
+    }
+
     #[test]
     fn patch_export_paths_reject_git_metadata() {
         assert!(is_git_metadata_path("/repo/.git/hooks/x.patch"));
@@ -2549,6 +2845,35 @@ mod tests {
             require_id(&json!({ "id": "shelf-1" }), "x").unwrap(),
             "shelf-1"
         );
+    }
+
+    #[test]
+    fn unshelve_scope_is_preserved_and_cannot_expand() {
+        let params: CommitUnshelveParams =
+            serde_json::from_value(json!({ "id": "shelf-1", "paths": ["a.txt"] })).unwrap();
+        let payload = serde_json::to_value(params).unwrap();
+        let available = vec!["a.txt".to_string(), "b.txt".to_string()];
+        let selected = scoped_unshelve_paths(payload.get("paths"), &available).unwrap();
+        assert_eq!(selected, ["a.txt"]);
+        assert_eq!(
+            scoped_unshelve_paths(Some(&json!(["a.txt"])), &selected).unwrap(),
+            ["a.txt"]
+        );
+        for invalid_selection in [
+            json!([]),
+            json!(["b.txt"]),
+            json!(["a.txt", "b.txt"]),
+            json!([""]),
+            json!(null),
+            json!("a.txt"),
+            json!([1]),
+        ] {
+            assert!(scoped_unshelve_paths(Some(&invalid_selection), &selected).is_err());
+        }
+        assert!(scoped_unshelve_paths(None, &selected).is_err());
+        let whole: CommitUnshelveParams =
+            serde_json::from_value(json!({ "id": "shelf-1" })).unwrap();
+        assert!(serde_json::to_value(whole).unwrap().get("paths").is_none());
     }
 
     #[test]

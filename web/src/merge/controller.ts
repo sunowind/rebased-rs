@@ -68,6 +68,16 @@ const linesContent = (lines: string[], range: [number, number]) => lines.slice(r
  * them atomically with the text.
  */
 export class MergeController {
+  private resultLocked = false;
+  private readonly resultReadOnly = new Compartment();
+
+  setResultLocked(locked: boolean) {
+    this.resultLocked = locked;
+    this.views.result.dispatch({
+      effects: this.resultReadOnly.reconfigure(EditorState.readOnly.of(locked)),
+    });
+  }
+
   changes: MergeChange[] = [];
   readonly sides: MergeSides;
   views!: Record<Pane, EditorView>;
@@ -141,7 +151,7 @@ export class MergeController {
       operationsField,
       foldField,
       // Side editors stay focusable (caret, selection, Copy) and only reject edits, like IntelliJ's viewers.
-      EditorState.readOnly.of(!editable),
+      editable ? this.resultReadOnly.of(EditorState.readOnly.of(this.resultLocked)) : EditorState.readOnly.of(true),
       EditorView.updateListener.of(u => {
         if (u.geometryChanged || u.viewportChanged) this.schedule();
       }),
@@ -158,6 +168,7 @@ export class MergeController {
           extensions: [
             modelExtension(this.changes, { states: startStates, contentModified: progress?.contentModified ?? false }, this.sides),
             ...common('result', true),
+            EditorState.transactionFilter.of(tr => this.resultLocked && tr.docChanged ? [] : tr),
             history(),
             keymap.of([...defaultKeymap, ...historyKeymap]),
             EditorView.updateListener.of(u => {
@@ -305,7 +316,7 @@ export class MergeController {
   // ---------------------------------------------------------------- merge commands (all one WASM runMergeCommand)
 
   private command(cmd: wasm.MergeCommand | wasm.MergeCommand[]) {
-    runCommand(this.views.result, this.changes, this.sides, cmd);
+    if (!this.resultLocked) runCommand(this.views.result, this.changes, this.sides, cmd);
   }
 
   /** Gutter "Accept" (replaceSingleChange); `resolve` = Ctrl+click. */
@@ -357,11 +368,11 @@ export class MergeController {
   }
 
   undo() {
-    undo(this.views.result);
+    if (!this.resultLocked) undo(this.views.result);
   }
 
   redo() {
-    redo(this.views.result);
+    if (!this.resultLocked) redo(this.views.result);
   }
 
   /** Recomputes the changes with new settings (ignore policy) and starts the merge over. */
@@ -490,6 +501,7 @@ export class MergeController {
   }
 
   cut(): string {
+    if (this.resultLocked) return '';
     const v = this.views.result;
     const text = this.copyText('result');
     v.dispatch({ changes: this.clipboardRanges('result'), userEvent: 'delete.cut', scrollIntoView: true });
@@ -497,6 +509,7 @@ export class MergeController {
   }
 
   paste(text: string) {
+    if (this.resultLocked) return;
     const v = this.views.result;
     v.dispatch(v.state.replaceSelection(text), { userEvent: 'input.paste', scrollIntoView: true });
     v.focus();

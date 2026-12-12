@@ -220,6 +220,28 @@ describe('RightPanel / ChangesTree', () => {
     expect(treeItem('b.tsx').className).toContain('tree-row');
   });
 
+  it('restores only explicitly selected files and does nothing with no file selection', async () => {
+    const s = create();
+    await s.start();
+    s.selection = new Set([hash(1)]);
+    s.details = details([change('a.ts'), change('b.ts')]);
+    reply('action', null);
+    renderPanel(s);
+
+    const restore = screen.getByRole('button', { name: 'Restore Selected Files from Parent' }) as HTMLButtonElement;
+    expect(restore.disabled).toBe(true);
+    fireEvent.click(restore);
+    expect(callsOf('action')).toHaveLength(0);
+
+    fireEvent.mouseDown(treeItem('a.ts'));
+    expect(restore.disabled).toBe(false);
+    fireEvent.click(restore);
+    expect(paramsOf('action')).toMatchObject({
+      command: 'change',
+      args: { id: 'revertSelected', root: '/repo', changes: [change('a.ts')], left: 'left-tree', hashes: [hash(1)] },
+    });
+  });
+
   it('hides the files that do not affect the filtered paths when the setting is on', async () => {
     const s = create({ filters: { branches: [], users: [], paths: ['src'], text: '', regex: false, matchCase: false } });
     await s.start();

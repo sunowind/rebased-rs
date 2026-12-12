@@ -145,6 +145,19 @@ describe('ShelfTab', () => {
     expect(rpcTransport.paramsOf('commitUnshelveSilently')).toEqual({ ids: ['shelf-1'], paths: ['src/app.ts'] });
   });
 
+  it('opens Unshelve with only the selected shelf file from the context menu or shortcut', async () => {
+    expandShelves('shelf:shelf-1');
+    renderShelf(commitState({ shelves: [shelf()] }));
+    fireEvent.contextMenu(treeItem('app.ts'));
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: /^Unshelve…/ })); });
+    expect(rpcTransport.paramsOf('commitUnshelve')).toEqual({ id: 'shelf-1', paths: ['src/app.ts'] });
+
+    fireEvent.mouseDown(treeItem('login.ts'));
+    fireEvent.keyDown(screen.getByRole('tree'), { key: 'u', metaKey: true, shiftKey: true });
+    await waitFor(() => expect(rpcTransport.callsOf('commitUnshelve')).toHaveLength(2));
+    expect(rpcTransport.last('commitUnshelve')?.params).toEqual({ id: 'shelf-1', paths: ['src/login.ts'] });
+  });
+
   it('shows the diff of the first selected file', async () => {
     expandShelves('shelf:shelf-1');
     renderShelf(commitState({ shelves: [shelf()] }));
@@ -297,7 +310,7 @@ describe('CommitSidebar repository switches', () => {
     expect(message().value).toBe('draft A');
   });
 
-  it('switches shelf and stash content and hides Stash when the active repo has none', async () => {
+  it('scopes stash content and offers stash creation whether or not the current repo has stashes', async () => {
     const state = commitState({
       repos: [repoInfo(), repoInfo('/other', 'other')],
       shelves: [shelf(), shelf({ root: '/other', id: 'other', name: 'other shelf' })],
@@ -311,12 +324,20 @@ describe('CommitSidebar repository switches', () => {
     rerender(<CommitSidebar activeRoot="/other" />);
     expect(sidebar()).toContain('other shelf');
     expect(sidebar()).not.toContain('login fix');
-    expect(screen.queryByText('Stash')).toBeNull();
-    rerender(<CommitSidebar activeRoot="/repo" />);
     fireEvent.click(screen.getByText('Stash'));
+    expect(screen.getByText('No stashes or shelves added.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Stash Changes…' }));
+    await waitFor(() => expect(rpcTransport.callsOf('commitStashChanges')).toHaveLength(1));
+    expect(rpcTransport.last('commitStashChanges')?.params).toEqual({ root: '/other' });
+
+    rerender(<CommitSidebar activeRoot="/repo" />);
     await waitFor(() => expect(sidebar()).toContain('WIP login'));
+    fireEvent.click(screen.getByRole('button', { name: 'Stash Changes…' }));
+    await waitFor(() => expect(rpcTransport.callsOf('commitStashChanges')).toHaveLength(2));
+    expect(rpcTransport.last('commitStashChanges')?.params).toEqual({ root: '/repo' });
+
     rerender(<CommitSidebar activeRoot="/other" />);
     expect(sidebar()).not.toContain('WIP login');
-    expect(screen.getByLabelText('Commit Message')).toBeTruthy();
+    expect(screen.getByText('No stashes or shelves added.')).toBeTruthy();
   });
 });

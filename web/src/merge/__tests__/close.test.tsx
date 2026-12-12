@@ -1,0 +1,92 @@
+// Exercise the mounted merge window with real CodeMirror/WASM and a deferred host transport.
+import { readFileSync } from 'node:fs';
+import { undo } from '@codemirror/commands';
+import { EditorView } from '@codemirror/view';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
+import { afterEach, beforeAll, expect, it, vi } from 'vitest';
+import { installDomShims } from '../../test/dom';
+import { rpcTransport } from '../../test/rpcMock';
+import type { MergeInit } from '../../types/bindings';
+import { initSync } from '../../wasm/pkg/rebased_merge_wasm.js';
+import { MergeApp } from '../main';
+import { initMergeWasm } from '../wasmBridge';
+
+vi.mock('../../lib/rpc', async () => (await import('../../test/rpcMock')).rpcModule());
+
+beforeAll(async () => {
+  initSync({ module: readFileSync('src/wasm/pkg/rebased_merge_wasm_bg.wasm') });
+  await initMergeWasm();
+  installDomShims();
+  // jsdom has no Range geometry for CodeMirror's asynchronous measurements.
+  if (!Range.prototype.getClientRects) Object.defineProperty(Range.prototype, 'getClientRects', { value: () => [] });
+  if (!Range.prototype.getBoundingClientRect) Object.defineProperty(Range.prototype, 'getBoundingClientRect', { value: () => new DOMRect() });
+});
+afterEach(() => { cleanup(); rpcTransport.reset(); });
+
+const init: MergeInit = {
+  path: 'conflict.txt', fileName: 'conflict.txt',
+  titles: { left: [], result: [], right: [] },
+  base: 'header\nbase\nfooter', left: 'header\nleft\nfooter', right: 'header\nright\nfooter',
+  contextLines: -1, iterative: true,
+  settings: { highlight: 'lines', ignore: 'none', syncScroll: false, autoApply: false, collapseUnchanged: false },
+};
+
+function defer() {
+  let resolve!: () => void;
+  let reject!: (e: Error) => void;
+  const promise = new Promise<void>((ok, fail) => { resolve = ok; reject = fail; });
+  return { promise, resolve, reject };
+}
+
+for (const entry of ['native', 'toolbar']) {
+  it(`freezes Result while ${entry} close waits for progress and flush; reopens editing on failure`, async () => {
+    const progress = defer();
+    const flush = defer();
+    rpcTransport.reply('mergeProgress', () => progress.promise);
+    rpcTransport.reply('mergeFlushAndClose', () => flush.promise);
+    const { container } = render(<MergeApp init={init} winId="merge-fixture" />);
+    const result = container.querySelector<HTMLElement>('.mg-result .cm-editor')!;
+    const view = EditorView.findFromDOM(result)!;
+    const edit = (insert: string) => view.dispatch({ changes: { from: 0, insert }, userEvent: 'input.type' });
+    await act(async () => edit('draft-'));
+    await waitFor(() => expect(rpcTransport.callsOf('mergeProgress')).toHaveLength(1));
+
+    if (entry === 'native') {
+      await act(async () => rpcTransport.emitEvent('mergeCloseRequestedEvent', { sessionId: 'merge-fixture' }));
+      expect(screen.queryByRole('dialog')).toBeNull();
+    } else {
+      fireEvent.click(screen.getByRole('button', { name: 'Save and Close' }));
+      const confirmation = screen.getByRole('dialog');
+      fireEvent.click(screen.getByRole('button', { name: 'Accept Left' }));
+      expect(screen.getByRole('dialog')).toBe(confirmation);
+      expect(view.state.doc.toString()).toBe('draft-header\nbase\nfooter');
+      // An OS close request cannot bypass a toolbar confirmation already in progress.
+      await act(async () => rpcTransport.emitEvent('mergeCloseRequestedEvent', { sessionId: 'merge-fixture' }));
+      expect(rpcTransport.callsOf('mergeFlushAndClose')).toHaveLength(0);
+      fireEvent.click(within(confirmation).getByRole('button', { name: 'Save and Close' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    }
+
+    expect(rpcTransport.callsOf('mergeFlushAndClose')).toHaveLength(0);
+    expect(view.contentDOM.getAttribute('aria-readonly')).toBe('true');
+    expect(undo(view)).toBe(false);
+    await act(async () => edit('waiting-progress-'));
+    const accept = container.querySelector('.mg-left .mg-op[data-action=apply]');
+    expect(accept).not.toBeNull();
+    fireEvent.click(accept!);
+    expect(view.state.doc.toString()).toBe('draft-header\nbase\nfooter');
+    await act(async () => progress.resolve());
+    await waitFor(() => expect(rpcTransport.callsOf('mergeFlushAndClose')).toHaveLength(1));
+    expect(rpcTransport.paramsOf('mergeFlushAndClose')).toMatchObject({
+      result: 'CANCEL', lines: ['draft-header', 'base', 'footer'], contentModified: true,
+    });
+    await act(async () => edit('waiting-flush-'));
+    expect(view.state.doc.toString()).toBe('draft-header\nbase\nfooter');
+
+    await act(async () => flush.reject(new Error('Cannot save fixture')));
+    expect(screen.getByRole('alert').textContent).toContain('Cannot save fixture');
+    expect(view.contentDOM.hasAttribute('aria-readonly')).toBe(false);
+    await act(async () => edit('after-error-'));
+    expect(view.state.doc.toString()).toBe('after-error-draft-header\nbase\nfooter');
+  });
+}

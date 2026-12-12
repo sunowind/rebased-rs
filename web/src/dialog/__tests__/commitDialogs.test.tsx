@@ -48,6 +48,21 @@ afterEach(() => {
   cleanup();
 });
 
+describe('commit.createPatch', () => {
+  it('offers only encodings that can be imported and falls back from legacy selection', async () => {
+    const file = { ...change('café.txt'), key: '/repo:café.txt' };
+    const { submit } = open('commit.createPatch', {
+      files: [file], selected: [file.key], path: '/tmp/changes.patch', basePath: '/repo',
+      encoding: 'utf16le', groupByDirectory: false, reverse: false, toClipboard: false,
+    });
+    const selector = screen.getByRole('combobox') as HTMLSelectElement;
+    expect([...selector.options].map(option => option.textContent)).toEqual(['UTF-8', 'US-ASCII']);
+    expect(selector.value).toBe('utf8');
+    fireEvent.click(button('Create Patch'));
+    await waitFor(() => expect(submit).toHaveBeenCalledWith(expect.objectContaining({ encoding: 'utf8' })));
+  });
+});
+
 describe('commit.rollback', () => {
   const first = change('src/app.ts');
   const added = change('src/new.ts', { status: 'A' });
@@ -154,7 +169,7 @@ describe('commit.conflicts', () => {
     root: '/repo',
     repoName: 'rebased',
     path,
-    kind: 'content',
+    kind: 'text',
     yours: 'Yours',
     theirs: 'Theirs',
     resolved: false,
@@ -211,10 +226,48 @@ describe('commit.conflicts', () => {
     expect(cancel).not.toHaveBeenCalled();
   });
 
+  it.each(['binary', 'deletedModified'])('keeps side selection usable instead of offering a text editor for %s', async kind => {
+    open('commit.conflicts', payload({ rows: [row('a', 'conflicted-file', { kind, mergeable: kind === 'binary' })] }));
+    expect(button('Resolve Manually').disabled).toBe(true);
+    expect(screen.getByText('Accept a side to resolve binary or deleted/modified files.')).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(button('Resolve Manually'));
+      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Enter' });
+      fireEvent.dblClick(screen.getByText('conflicted-file').closest('tr')!);
+    });
+    expect(rpcTransport.callsOf('dialogConflictsOpen')).toHaveLength(0);
+    await act(async () => { fireEvent.click(screen.getAllByRole('button', { name: 'Accept' })[0]); });
+    expect(rpcTransport.paramsOf('dialogConflictsAccept')).toEqual({ keys: ['a'], yours: true });
+  });
+
+  it('blocks mixed manual selection but double-click opens only the clicked text file', async () => {
+    open('commit.conflicts', payload({ rows: [row('a', 'a.bin', { kind: 'binary' }), row('b', 'b.txt')] }));
+    const text = screen.getByText('b.txt').closest('tr')!;
+    fireEvent.mouseDown(text, { metaKey: true });
+    expect(button('Resolve Manually').disabled).toBe(true);
+    await act(async () => { fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Enter' }); });
+    expect(rpcTransport.callsOf('dialogConflictsOpen')).toHaveLength(0);
+    await act(async () => { fireEvent.dblClick(text); });
+    expect(rpcTransport.paramsOf('dialogConflictsOpen')).toEqual({ keys: ['b'] });
+  });
+
   it('resolves all simple conflicts when the host offers it', async () => {
     open('commit.conflicts', payload());
     await act(async () => { fireEvent.click(button('Resolve All Simple Conflicts')); });
     expect(rpcTransport.callsOf('dialogConflictsResolveAutomatically')).toHaveLength(1);
+  });
+
+  it.each([
+    ['dialogConflictsResolveAutomatically', 'Resolve All Simple Conflicts'],
+    ['dialogConflictsAcceptAndFinish', 'Accept and Finish'],
+  ] as const)('shows a guarded Git refusal from %s and keeps the dialog open', async (command, name) => {
+    const reason = 'The file changed outside Rebased; stage only this file, then use Continue Merge.';
+    rpcTransport.reply(command, () => Promise.reject({ message: reason }));
+    const { cancel } = open('commit.conflicts', payload({ canFinish: true }));
+    await act(async () => { fireEvent.click(button(name)); });
+    expect(await screen.findByText(reason)).toBeTruthy();
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(cancel).not.toHaveBeenCalled();
   });
 
   it('disables Resolve All Simple Conflicts without simple conflicts and finishes only when allowed', async () => {

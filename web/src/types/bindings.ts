@@ -61,7 +61,7 @@ export const commands = {
 	commitMoveToChangelist: (params: CommitMoveToChangelistParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_move_to_changelist", { params }, options),
 	commitShelve: (params: CommitKeysParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_shelve", { params }, options),
 	commitShelveSilently: (params: CommitKeysParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_shelve_silently", { params }, options),
-	commitUnshelve: (params: CommitIdParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_unshelve", { params }, options),
+	commitUnshelve: (params: CommitUnshelveParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_unshelve", { params }, options),
 	commitUnshelveSilently: (params: CommitUnshelveSilentlyParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_unshelve_silently", { params }, options),
 	commitDeleteShelves: (params: CommitIdsParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_delete_shelves", { params }, options),
 	commitDeleteShelfFiles: (params: CommitDeleteShelfFilesParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_delete_shelf_files", { params }, options),
@@ -75,7 +75,7 @@ export const commands = {
 	commitShelfCompareWithLocal: (params: CommitShelfDiffParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_shelf_compare_with_local", { params }, options),
 	commitShelfCreatePatch: (params: CommitShelfPatchParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_shelf_create_patch", { params }, options),
 	commitShelfCopyPatch: (params: CommitShelfPatchParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_shelf_copy_patch", { params }, options),
-	commitStashChanges: (options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_stash_changes", undefined, options),
+	commitStashChanges: (params: CommitRootParams | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_stash_changes", { params }, options),
 	commitStashFiles: (params: CommitStashRefParams, options?: InvokeOptions) => __TAURI_INVOKE<CommitStashFile[]>("commit_stash_files", { params }, options),
 	commitStashApply: (params: CommitStashApplyParams, options?: InvokeOptions) => __TAURI_INVOKE<CommitStashApplyResult>("commit_stash_apply", { params }, options),
 	commitUnstashAs: (params: CommitStashRefParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_unstash_as", { params }, options),
@@ -732,6 +732,11 @@ export type CommitStashRefParams = {
 /**  Typed Stage-2 counterpart of the `commit` / `state` event. */
 export type CommitStateEvent = {
 	state: CommitViewState,
+};
+
+export type CommitUnshelveParams = {
+	id: string,
+	paths?: string[] | null,
 };
 
 export type CommitUnshelveSilentlyParams = {

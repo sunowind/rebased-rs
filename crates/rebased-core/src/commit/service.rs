@@ -22,7 +22,7 @@ use crate::commit::change_key_of;
 use crate::commit::changelists::{ChangeLists, DEFAULT_CHANGELIST_NAME};
 use crate::commit::git_ops::{self, AmendCandidate, CommitOptions, Side};
 use crate::commit::patch::{self, CreatePatchOptions};
-use crate::commit::shelf::{import_patch_files, Shelf};
+use crate::commit::shelf::{import_patch_files, Shelf, ShelfApplyOutcome};
 use crate::commit::stash::{self, StashApplyOutcome, StashFile, StashPushOptions};
 use crate::error::CoreError;
 use crate::exec::GitExecutor;
@@ -1090,6 +1090,18 @@ impl CommitService {
         paths: Option<&[String]>,
         remove_applied: bool,
     ) -> Result<bool, CoreError> {
+        Ok(self
+            .unshelve_with_outcome(id, paths, remove_applied)
+            .await?
+            .conflicts)
+    }
+
+    async fn unshelve_with_outcome(
+        &mut self,
+        id: &str,
+        paths: Option<&[String]>,
+        remove_applied: bool,
+    ) -> Result<ShelfApplyOutcome, CoreError> {
         let Some(root) = self.shelf.root_of(id).map(str::to_string) else {
             return Err(CoreError::NotFound(format!(
                 "Shelved changeList {id} not found"
@@ -1105,10 +1117,40 @@ impl CommitService {
         let shelf = &mut self.shelf;
         repo.batch(async move {
             shelf
-                .unshelve(&exec, &repo_in_batch, id, paths, remove_applied)
+                .unshelve_with_outcome(&exec, &repo_in_batch, id, paths, remove_applied)
                 .await
         })
         .await
+    }
+
+    /// Apply a file selection and assign the successfully applied changes to an explicit list.
+    pub async fn unshelve_into_changelist(
+        &mut self,
+        id: &str,
+        paths: &[String],
+        remove_applied: bool,
+        list_id: &str,
+    ) -> Result<(), CoreError> {
+        if self.changelists.name_of(list_id).is_none() {
+            return Err(CoreError::NotFound("Select an existing changelist".into()));
+        }
+        let root = self
+            .shelf
+            .root_of(id)
+            .map(str::to_owned)
+            .ok_or_else(|| CoreError::NotFound(format!("Shelved changeList {id} not found")))?;
+        let outcome = self
+            .unshelve_with_outcome(id, Some(paths), remove_applied)
+            .await?;
+        let keys: Vec<_> = outcome
+            .applied_paths
+            .iter()
+            .map(|path| crate::commit::change_key(&root, path))
+            .collect();
+        if !keys.is_empty() {
+            self.changelists.move_to(&keys, list_id)?;
+        }
+        Ok(())
     }
 
     /// `unshelveSilently` — applies the shelves and removes what applied.
@@ -1331,6 +1373,183 @@ mod tests {
             "test",
         )
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn unshelve_noop_keeps_shelf_and_existing_changelist() {
+        for remove_applied in [false, true] {
+            let dir = TempDir::new("unshelve-noop");
+            let storage = TempDir::new("unshelve-noop-storage");
+            let exec = test_executor();
+            init_repo(&exec, dir.path()).await;
+            let file = dir.path().join("file");
+            fs::write(&file, "base\n").unwrap();
+            commit_all(&exec, dir.path(), "base").await;
+            let mut service = service_with_repo(&exec, dir.path(), storage.path()).await;
+            let source = service
+                .new_changelist("Existing", None, false, None)
+                .unwrap();
+            let dest = service.new_changelist("Target", None, false, None).unwrap();
+            let key = change_key(&dir.path().to_string_lossy(), "file");
+
+            fs::write(&file, "shelved\n").unwrap();
+            service.refresh().await.unwrap();
+            let changes = service.changes_for_keys(&[key.clone()]);
+            let shelf = service
+                .shelve_changes(&changes, "patch", true)
+                .await
+                .unwrap()
+                .remove(0);
+
+            // The worktree/index already contain exactly the shelved side.
+            fs::write(&file, "shelved\n").unwrap();
+            exec.run(Some(dir.path()), &["add", "--", "file"])
+                .await
+                .unwrap();
+            service.refresh().await.unwrap();
+            service
+                .changelists
+                .move_to(&[key.clone()], &source)
+                .unwrap();
+            service
+                .unshelve_into_changelist(&shelf.id, &["file".into()], remove_applied, &dest)
+                .await
+                .unwrap();
+
+            let state = service.build_state().await.unwrap();
+            assert_eq!(
+                state
+                    .changelists
+                    .iter()
+                    .find(|list| list.id == source)
+                    .unwrap()
+                    .files,
+                [key]
+            );
+            assert!(state
+                .changelists
+                .iter()
+                .find(|list| list.id == dest)
+                .unwrap()
+                .files
+                .is_empty());
+            assert_eq!(
+                service
+                    .shelf()
+                    .list()
+                    .into_iter()
+                    .find(|entry| entry.id == shelf.id)
+                    .unwrap()
+                    .deleted,
+                None
+            );
+            assert_eq!(fs::read_to_string(&file).unwrap(), "shelved\n");
+            let index = exec
+                .run(Some(dir.path()), &["show", ":file"])
+                .await
+                .unwrap();
+            assert_eq!(index.stdout_utf8(), "shelved\n");
+        }
+    }
+
+    #[tokio::test]
+    async fn unshelve_moves_only_applied_paths_to_the_explicit_inactive_changelist() {
+        for remove_applied in [false, true] {
+            let dir = TempDir::new("svc-unshelve-dest");
+            let other = TempDir::new("svc-unshelve-other");
+            let shelf_dir = TempDir::new("svc-unshelve-dest-shelf");
+            let exec = test_executor();
+            for fixture in [dir.path(), other.path()] {
+                init_repo(&exec, fixture).await;
+                fs::write(fixture.join("a.txt"), "base a\n").unwrap();
+                fs::write(fixture.join("b.txt"), "base b\n").unwrap();
+                commit_all(&exec, fixture, "init").await;
+            }
+
+            let mut service = service_with_repo(&exec, dir.path(), shelf_dir.path()).await;
+            service.manager.open(other.path()).await.unwrap().unwrap();
+            let dest = service.new_changelist("Review", None, false, None).unwrap();
+            let root = dir.path().to_string_lossy();
+            let other_root = other.path().to_string_lossy();
+            let a_key = change_key(&root, "a.txt");
+            let b_key = change_key(&root, "b.txt");
+            let other_key = change_key(&other_root, "a.txt");
+            fs::write(dir.path().join("a.txt"), "shelved a\n").unwrap();
+            fs::write(dir.path().join("b.txt"), "shelved b\n").unwrap();
+            fs::write(other.path().join("a.txt"), "separate repo\n").unwrap();
+            service.refresh().await.unwrap();
+            let changes = service.changes_for_keys(&[a_key.clone(), b_key]);
+            let shelf = service
+                .shelve_changes(&changes, "work", true)
+                .await
+                .unwrap()
+                .remove(0);
+            let selection = vec!["a.txt".to_string()];
+            assert_eq!(
+                fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+                "base a\n"
+            );
+
+            for destination in ["", "missing"] {
+                assert!(service
+                    .unshelve_into_changelist(&shelf.id, &selection, remove_applied, destination)
+                    .await
+                    .is_err());
+                assert_eq!(
+                    fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+                    "base a\n"
+                );
+                assert_eq!(
+                    service
+                        .shelf()
+                        .list()
+                        .iter()
+                        .find(|item| item.id == shelf.id)
+                        .unwrap()
+                        .files
+                        .len(),
+                    2
+                );
+            }
+            service
+                .unshelve_into_changelist(&shelf.id, &selection, remove_applied, &dest)
+                .await
+                .unwrap();
+
+            let state = service.build_state().await.unwrap();
+            let selected = state
+                .changelists
+                .iter()
+                .find(|list| list.id == dest)
+                .unwrap();
+            assert!(!selected.is_default);
+            assert_eq!(selected.files, [a_key]);
+            let active = state
+                .changelists
+                .iter()
+                .find(|list| list.is_default)
+                .unwrap();
+            assert_eq!(active.files, [other_key]);
+            assert_eq!(
+                fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+                "shelved a\n"
+            );
+            assert_eq!(
+                fs::read_to_string(dir.path().join("b.txt")).unwrap(),
+                "base b\n"
+            );
+            assert_eq!(
+                fs::read_to_string(other.path().join("a.txt")).unwrap(),
+                "separate repo\n"
+            );
+            let remaining = state
+                .shelves
+                .iter()
+                .find(|item| item.id == shelf.id)
+                .unwrap();
+            assert_eq!(remaining.files.len(), if remove_applied { 1 } else { 2 });
+            assert!(remaining.files.iter().any(|file| file.path == "b.txt"));
+        }
     }
 
     #[tokio::test]

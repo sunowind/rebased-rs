@@ -87,17 +87,33 @@ selector = ".commit-panel .message-box textarea"
 timeout_ms = 15000
 
 [[step]]
-name = "the working tree changes are listed"
+name = "expand Unversioned Files and verify both visible working tree entries"
 action = "eval"
+timeout_ms = 15000
 script = '''
-(() => {
-  const body = document.querySelector('.commit-sidebar .tab-body');
-  if (!body) throw new Error('the Commit tool window body is missing');
-  const text = body.textContent || '';
-  for (const name of ['app.txt', 'scratch.txt']) {
-    if (!text.includes(name)) throw new Error('the changes tree does not list ' + name + ': ' + text);
+(async () => {
+  const rows = () => [...document.querySelectorAll('.commit-sidebar .tab-body .changes-tree [role="treeitem"]')]
+    .filter(row => row.getClientRects().length > 0 && getComputedStyle(row).visibility === 'visible');
+  const byLabel = label => rows().find(row => row.querySelector('.label')?.textContent?.trim() === label);
+  const waitFor = async (find, description) => {
+    const deadline = Date.now() + 4500;
+    while (Date.now() < deadline) {
+      const result = find();
+      if (result) return result;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    throw new Error(description + '; visible rows: ' + rows().map(row => row.textContent.trim()).join(', '));
+  };
+  await waitFor(() => byLabel('app.txt'), 'the tracked fixture file did not become visible');
+  const group = await waitFor(() => byLabel('Unversioned Files'), 'the Unversioned Files group did not become visible');
+  if (group.getAttribute('aria-expanded') === 'false') {
+    const chevron = group.querySelector('.chevron');
+    if (!chevron) throw new Error('the Unversioned Files group has no expansion control');
+    chevron.click();
   }
-  return text.length;
+  await waitFor(() => byLabel('Unversioned Files')?.getAttribute('aria-expanded') === 'true', 'the Unversioned Files group did not expand');
+  await waitFor(() => byLabel('scratch.txt'), 'the untracked fixture file did not become visible');
+  return 'src/app.txt and notes/scratch.txt visible before Add to VCS';
 })()
 '''
 

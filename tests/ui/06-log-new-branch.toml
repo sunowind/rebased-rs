@@ -1,0 +1,115 @@
+# C07.13: no-selection sidebar New Branch opens the naming dialog before
+# changing HEAD or creating a ref; Cancel leaves both unchanged.
+
+[scenario]
+name = "06 · Log Branches New Branch cancellation"
+fail_fast = true
+
+[[step]]
+name = "open the fixture and record its branch state"
+action = "eval"
+script = '''
+(async () => {
+  const path = '/tmp/rebased-ui-fixture';
+  const invoke = (command, args) => window.__TAURI_INTERNALS__.invoke(command, args);
+  const state = await invoke('app_get_state');
+  for (const repo of state.repos || []) await invoke('app_close_repo', { params: { root: repo.root } });
+  await invoke('app_open_repo', { params: { path } });
+  const { repos } = await invoke('branches_ready');
+  if (repos.length !== 1 || !repos[0].root.endsWith(path) || repos[0].branch !== 'main') {
+    throw new Error('expected only the fresh fixture on main');
+  }
+  await invoke('app_set_active_repo', { params: { root: repos[0].root } });
+  window.__pilotBranchBefore = JSON.stringify([repos[0].branch, repos[0].refs.map(r => r.fullName).sort()]);
+  return true;
+})()
+'''
+
+[[step]]
+name = "mount a fresh Branches pane with no selection"
+action = "eval"
+script = '''
+(async () => {
+  const deadline = Date.now() + 7000;
+  const q = selector => document.querySelector('.tab-view.active ' + selector);
+  while (!q('.log-table') && Date.now() < deadline) await new Promise(r => setTimeout(r, 100));
+  q('[aria-label="Hide Git Branches"]')?.click();
+  while (Date.now() < deadline) {
+    const show = q('[aria-label="Show Branches"]');
+    if (show) { show.click(); return true; }
+    await new Promise(r => setTimeout(r, 100));
+  }
+  throw new Error('could not open a fresh Branches pane');
+})()
+'''
+
+[[step]]
+name = "click New Branch with no selected row"
+action = "eval"
+script = '''
+(async () => {
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    const pane = document.querySelector('.tab-view.active .branches-panel');
+    if (pane) {
+      if (pane.querySelector('.tree-row.selected')) throw new Error('expected no selected ref');
+      const button = pane.querySelector('[aria-label="New Branch"]');
+      if (!button || button.disabled) throw new Error('New Branch is unavailable');
+      button.click();
+      return true;
+    }
+    await new Promise(r => setTimeout(r, 100));
+  }
+  throw new Error('Branches pane is not ready');
+})()
+'''
+
+[[step]]
+name = "naming dialog opens before any change in the branch state"
+action = "wait"
+selector = ".modal-frame .dialog[aria-label=\"New Branch from 'main'\"] input.text-field"
+timeout_ms = 8000
+
+[[step]]
+name = "current branch and ref names are unchanged while the dialog is open"
+action = "eval"
+script = '''
+(async () => {
+  const { repos } = await window.__TAURI_INTERNALS__.invoke('branches_ready');
+  const after = JSON.stringify([repos[0].branch, repos[0].refs.map(r => r.fullName).sort()]);
+  if (after !== window.__pilotBranchBefore) throw new Error('opening the dialog changed branch state');
+  return true;
+})()
+'''
+
+[[step]]
+name = "cancel the naming dialog"
+action = "eval"
+script = '''
+(() => {
+  const dialog = document.querySelector('.modal-frame .dialog');
+  const cancel = [...dialog.querySelectorAll('button')].find(button => button.textContent.trim() === 'Cancel');
+  if (!cancel) throw new Error('Cancel is missing');
+  cancel.click();
+  return true;
+})()
+'''
+
+[[step]]
+name = "Cancel dismisses the dialog"
+action = "wait"
+selector = ".modal-frame .dialog[aria-label=\"New Branch from 'main'\"]"
+gone = true
+timeout_ms = 8000
+
+[[step]]
+name = "Cancel never creates a branch or changes HEAD's branch"
+action = "eval"
+script = '''
+(async () => {
+  const { repos } = await window.__TAURI_INTERNALS__.invoke('branches_ready');
+  const after = JSON.stringify([repos[0].branch, repos[0].refs.map(r => r.fullName).sort()]);
+  if (after !== window.__pilotBranchBefore) throw new Error('Cancel changed branch state');
+  return true;
+})()
+'''

@@ -1,72 +1,26 @@
 ---
 name: ui-audit
-description: Proactive UI/UX design and experience audit for Rebased-rs (macOS high-density desktop Git client). Evaluates visual hierarchy, surface/token discipline, contrast, 8-state completeness, micro-interactions, keyboard ergonomics, worst-case data stress, and macOS native integration, producing a prioritized report without modifying code. Use when asked to audit, evaluate, critique, or review overall UI/UX quality. For post-edit regression gates use ui-verify; for fast screenshot bugfixes use ui-screenshot-fix.
+description: Read-only Rebased-rs UI and UX audit organized around real user journeys. Use for exploratory reviews, workflow gaps, and accessibility or layout findings, not to edit or auto-fix the app.
 license: Apache-2.0
 allowed-tools: Read, Grep, Glob, Bash
 ---
 
-# Rebased-rs UI/UX Audit
+# Rebased-rs UI and UX Audit
 
-Proactive, read-only design engineering and UX evaluation protocol tailored for **Rebased-rs** (Tauri v2 + Preact + CodeMirror 6 + IntelliJ `expui` icons). Synthesizes **Vercel Web Interface Guidelines**, **Emil Kowalski's Design Engineering principles**, **Linear / JetBrains New UI developer-tool ergonomics**, and **Apple macOS HIG**.
+## 1. Pick a bounded journey
 
-> **Audit-only rule**: Do NOT edit source code during an audit. Produce evidence-backed, prioritized findings with exact `path:line` references so fixes can be planned or dispatched cleanly.
+Identify the user's goal and intended entry point. Pick one initial UI mount state that matters (for example, the Commit panel open with two repositories, or the Log focused on a non-current branch); add another only if it changes the conclusion.
 
-## Design Pillars (Evaluation Rubric)
+Useful journeys include opening and switching repos, inspecting a new file's diff before staging, right-clicking a non-current branch to Update or Push, and resolving or closing a secondary window. At each step ask: What would the user expect? Which repository, branch, or file would actually receive the action? What feedback or recovery is visible?
 
-1. **Structural Integrity & WIG Discipline**
-   - **Token discipline**: Semantic CSS variables (`web/src/lib/base.css`) over hardcoded hex/px values; consistent `--z-*` layering (`--z-branches-popup < --z-modal < --z-menu < --z-tooltip < --z-toast`).
-   - **8-state completeness**: Interactive controls and views handle `Default`, `Hover`, `Active`, `Focus`, `Disabled`, `Loading`, `Empty`, and `Error` cleanly.
-   - **Accessibility**: Semantic `<button>` / ARIA roles, `aria-label` on icon-only buttons, visible `:focus-visible` rings, WCAG AA contrast (`>= 4.5:1` for primary/secondary text, `>= 3:1` for UI controls/borders) in both Light and Dark themes.
-2. **Micro-Interactions & Craft (Design Engineering)**
-   - **Surface over heavy borders**: Prefer 3-layer surface hierarchy (`--bg-chrome` / `--bg-canvas` / `--bg-elevated`) and subtle hairline borders over loud solid outlines.
-   - **Motion budget**: Zero-lag response on high-frequency dev actions (commit switching, diff navigation, tree expand). Enter transitions `ease-out`, exit `ease-in`, `150–250ms` max, honoring `@media (prefers-reduced-motion: reduce)`.
-   - **Tactile safety**: Guard destructive/slow Git ops (`Commit`, `Push`, `Force Push`, `Rebase`, `Reset`) with loading/disabled states to prevent double-submit; 1:1 clamped splitter dragging; popups/menus never clipped by viewport or obscured by modals.
-3. **Developer-Tool Ergonomics (Linear / JetBrains New UI)**
-   - **Canvas-first density**: Keep >=80% visual weight on work surfaces (Log graph/table, Diff, 3-way Merge, Changes tree). **Never apply marketing-web whitespace**—preserve high-density desktop ergonomics.
-   - **Calm Tech color**: Neutral monochrome foundation; reserve saturated semantic colors strictly for Git states (`M`/`A`/`D`/`U`), refs/branches/tags, selection, and warnings/errors.
-   - **Keyboard-first & state visibility**: Complete keyboard flows (`Cmd+F`, `Cmd+Enter`, `Esc`, arrow keys, Tab order); active repo, branch, identity/signing status, and async progress remain legible at a glance.
-4. **macOS Native Integration (Apple HIG)**
-   - **Overlay titlebar**: ~76px left traffic-light clearance in `TopToolbar`, unobstructed `data-tauri-drag-region` on empty chrome, buttons never swallowing drag intent unexpectedly.
-   - **Flicker-free theming**: Initial HTML background and `color-scheme` on `<html>` match system/user theme across `main`, `diff-*`, and `merge-*` windows.
-   - **Platform conventions**: Consistent `⌘`/`⌥`/`⇧` shortcut notation, unobtrusive scrollbars (`overscroll-behavior`), responsive clamping at minimum window size (`1024x680`).
+## 2. Inspect without changing production state
 
-## Audit Protocol
+Keep the checkout, normal app data, and real repositories read-only. Static traces or browser mock are suitable for bounded exploration; if exercising a UI action could mutate state, use only a verified isolated disposable fixture. Follow [ui-verify](../ui-verify/SKILL.md) for evidence limits and native isolation. Do not assume an existing running instance is isolated.
 
-### Phase 1: Static Code, Token & Accessibility Scan
-Inspect `web/src/**`, `web/*.html`, `src-tauri/tauri.conf.json`, and `src-tauri/src/windows.rs`:
-1. **Token & color hygiene**: Flag hardcoded hex/rgba colors outside `base.css`/`cmTheme.ts`, undefined CSS variables, inconsistent spacing/radius/z-index, and Light/Dark contrast weak spots.
-2. **A11y & keyboard gaps**: Scan for icon-only `<button>` missing `aria-label`/`title`, clickable `<div>`/`<span>` lacking keyboard handlers/roles, missing `:focus-visible`, or dialogs missing `Esc`/`Cmd+Enter` handling.
-3. **8-state & resilience**: Check loading/disabled guards on async RPC triggers, empty-state guidance (`WelcomeView`, empty log/changes/stash/shelf/worktrees), and inline/scrollable error presentation.
-4. **Motion & native config**: Check transition durations/easings, `prefers-reduced-motion`, `overscroll-behavior`, and multi-window theme/background initialization.
-5. **Security & l10n baseline**: Verify zero `innerHTML`/`dangerouslySetInnerHTML`/`eval`, literal `t('...')` usage, and `node scripts/l10n-check.mjs`.
+Assess discoverability, keyboard/focus, layout clarity, and feedback after success, failure, or cancellation where relevant. Use a long label, empty data, dark theme, or narrow window only when it helps answer a specific question. Prefer a reproducible entry-to-result trace over a mandatory theme/viewport matrix.
 
-### Phase 2: Rendered Visual & Layout Inspection (`tauri-pilot`, Default)
-Inspect a live Tauri dev window via `tauri-pilot` (`.agents/skills/tauri-pilot/SKILL.md`) by default:
-- Run `tauri-pilot ping` and `tauri-pilot windows` to verify connectivity and inspect open windows (`main`, `diff-*`, `merge-*`; target secondary windows via `--window <label>`).
-- If no running Tauri dev instance is available, do **not** spin up Chromium/Playwright—report in Phase 4 `Verification Scope` that live `tauri-pilot` inspection was skipped (or ask the user to start `pnpm tauri dev`).
-- Where possible, inspect **both `1280x800` (default) and `1024x680` (minimum)** across **Light and Dark** themes.
-- Run interactive & DOM geometry checks:
-  - `tauri-pilot snapshot -i` for interactive controls, roles, and labels.
-  - `tauri-pilot eval -` for horizontal overflow (`scrollWidth > clientWidth` on `documentElement` and key containers), crushed/truncated buttons (`width < 24` or clipped text), clipped popups/menus, and computed contrast sanity checks on primary/secondary text and ref pills.
-  - `tauri-pilot logs --level error` to confirm zero uncaught runtime/console errors.
-- Capture screenshots with `tauri-pilot screenshot /tmp/ui-audit-*.png`, inspect them visually for alignment, hierarchy, spacing rhythm, icon crispness, and visual noise, and clean up temp files when done.
-- Note: the frontend also includes `?mock=1` (`web/src/dev/mockTauri.ts`, e.g. `?mock=1&stress=1` for worst-case long branch/path/subject stress) when populated stress data is needed without a real repo.
+## 3. Hand off findings
 
-### Phase 3: Worst-Case & Interaction Stress Evaluation
-Evaluate (via mock data or code trace) how the UI holds up under stress:
-- Very long branch names (`feature/very-long-team-ticket-name-with-many-segments`), deep file paths, multiline commit subjects, and high counts (`9,999+` commits / changes).
-- Narrow sidebar/window clamping (`1024x680`), zh-CN vs English label expansion, and rapid popup/modal layering (`Modal` + dropdown/context menu).
-- Empty states (fresh repo, 0 changes, 0 stashes/shelves, detached HEAD) and error states (hook failure, network failure, merge conflict).
+Rank findings by user impact: wrong target, risk to edits, blocked completion, then friction or polish. For each, record the initial mount state, short action sequence, expected and observed result, evidence type (native, mock, or static inference), and the exact relevant code location. Do not pass off an unrun scenario as a fixed or confirmed defect.
 
-### Phase 4: Prioritized Audit Report
-Deliver a structured, concise report with:
-1. **Executive Scorecard** (1–5 rating per pillar + top 3 takeaways).
-2. **Findings grouped by severity**:
-   - **P0 — Broken / Blocking**: Layout overflow/clipping, unreadable contrast (<3:1), broken keyboard/drag/z-index, uncaught runtime errors.
-   - **P1 — Noticeable UX Friction**: Missing states (loading/empty/disabled), weak hierarchy, inconsistent spacing/alignment, missing a11y labels/focus rings, rough macOS integration.
-   - **P2 — Craft & Polish**: Micro-interaction tuning, token cleanup, subtle visual refinement, density/rhythm polish.
-3. **Per-finding format**:
-   - `[ID] [Dimension] Title — path:line`
-   - **Evidence**: Observed behavior / screenshot or DOM measurement / code fact.
-   - **Recommendation**: Concrete, minimal fix preserving desktop high-density ergonomics.
-4. **Verification Scope**: Explicitly list which viewports, themes, entries (`/`, `/diff.html`, `/merge.html`), and native macOS checks were run vs. not run (e.g. WKWebView titlebar requires live app).
+When helpful, leave a reusable regression case: starting fixture, entry point, one positive assertion, and one invariant (for example, the other repo's status and refs remain unchanged). Hand fixes off to the appropriate workflow; this audit does not alter code, tests, or settings.

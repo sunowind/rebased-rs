@@ -377,6 +377,37 @@ describe('FileViewer save conflicts', () => {
     expect(onDirtyChange).toHaveBeenLastCalledWith(false);
   });
 
+  it('preserves the unsaved draft when Reload from Disk fails and allows retry', async () => {
+    route({
+      read: call => {
+        if (call === 2) throw new Error('File no longer exists');
+        return call === 1 ? readResult() : readResult({ content: 'recovered disk content\n', mtimeMs: 999 });
+      },
+      write: () => { throw conflict(); },
+    });
+    const onDirtyChange = vi.fn();
+    render(<FileViewer root={ROOT} path={PATH} onDirtyChange={onDirtyChange} />);
+    await waitFor(() => expect(document.querySelector('.cm-editor')).not.toBeNull());
+    fireEvent.click(button('Edit'));
+    await waitFor(() => expect(editorView().state.readOnly).toBe(false));
+    typeInEditor('unsaved draft\n');
+    await waitFor(() => expect(button('Save').disabled).toBe(false));
+    fireEvent.click(button('Save'));
+    await waitFor(() => expect(button('Reload from Disk')).toBeTruthy());
+
+    fireEvent.click(button('Reload from Disk'));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('File no longer exists'));
+    expect(editorView().state.doc.toString()).toBe('unsaved draft\n');
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+    expect(button('Save').disabled).toBe(false);
+    expect(button('Refresh').disabled).toBe(true);
+
+    fireEvent.click(button('Reload from Disk'));
+    await waitFor(() => expect(editorView().state.doc.toString()).toBe('recovered disk content\n'));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+  });
+
   it('keeps the banner open with Close and stays in the edit mode', async () => {
     route({
       write: () => {

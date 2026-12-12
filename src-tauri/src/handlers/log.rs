@@ -400,6 +400,14 @@ async fn commit_action(
     args: &Value,
 ) -> Result<Value, RpcError> {
     let id = str_field(args, "id").ok_or_else(|| invalid("log.action commit requires id"))?;
+    if id == "addToRemote" {
+        return Err(crate::errors::unsupported(
+            "Adding selected commits to a different remote branch is not available",
+        ));
+    }
+    if id == "pushUpTo" {
+        return open_push_up_to_dialog(app, state, args).await;
+    }
     let root = args_root(state, args)?;
     let root = require_open_repo(state, &root)?;
     let hashes = str_list_field(args, "hashes");
@@ -679,34 +687,6 @@ async fn commit_action(
             open_interactive_rebase_dialog(app, state, &root, base.as_deref()).await?;
             Ok(Value::Null)
         }
-        "pushUpTo" | "addToRemote" => {
-            let repo = state
-                .repos
-                .get(&root)
-                .ok_or_else(|| not_found(format!("repository is not open: {root}")))?;
-            let branch = repo
-                .info()
-                .branch
-                .ok_or_else(|| invalid("log.action push: detached HEAD"))?;
-            let remotes = rebased_core::ops::remote::list_remotes(exec, Path::new(&root)).await?;
-            let remote = rebased_core::ops::remote::default_remote(&remotes)
-                .ok_or_else(|| invalid("log.action push: no remote"))?;
-            let source = hashes.first().cloned().unwrap_or_else(|| branch.clone());
-            let spec = rebased_core::ops::remote::PushSpec {
-                remote,
-                source,
-                target: branch,
-                ..Default::default()
-            };
-            // A rejected push offers the Rebase / Merge retry dialog.
-            match crate::handlers::ops::push_with_recovery(app, state, &root, &spec).await {
-                Ok(outcome) => Ok(json!({ "ok": outcome.is_ok(), "output": outcome.output })),
-                Err(e) => {
-                    events::emit_error_toast(app, "Push", e.message);
-                    Ok(json!({ "ok": false }))
-                }
-            }
-        }
         "newBranch" => {
             let from = hashes.first().cloned();
             match str_field(args, "arg") {
@@ -870,32 +850,22 @@ async fn change_action(app: &AppHandle, state: &AppState, args: &Value) -> Resul
             refresh_repo(state, &root).await;
             Ok(value)
         }
-        // Revert the commit's changes on the selected files only: their
-        // working-tree content goes back to the left revision, everything
-        // else (including unrelated local edits) stays untouched.
-        "revertSelected" => {
-            let left = str_field(args, "left")
-                .or_else(|| {
-                    str_list_field(args, "hashes")
-                        .first()
-                        .map(|hash| format!("{hash}^"))
-                })
-                .ok_or_else(|| invalid("revertSelected requires the commit revision"))?;
+        // Snapshot restoration is not a reverse patch or a cherry-pick.
+        "revertSelected" | "applySelected" => {
+            if str_list_field(args, "hashes").len() != 1
+                || changes.iter().any(|change| change.root != root)
+            {
+                return Err(invalid("Select files from a single commit and repository"));
+            }
+            let side = if id == "revertSelected" {
+                "left"
+            } else {
+                "right"
+            };
+            let revision = str_field(args, side)
+                .ok_or_else(|| invalid("Restore requires a source revision"))?;
             let paths = change_paths(&changes)?;
-            restore_paths_from(&state.executor, &root, &left, &paths).await?;
-            refresh_repo(state, &root).await;
-            Ok(Value::Null)
-        }
-        // Cherry-Pick Selected Changes: check the commit's version of the
-        // selected files out into the working tree (`Get`), never stage it.
-        "applySelected" => {
-            let right = str_field(args, "right")
-                .or_else(|| str_list_field(args, "hashes").first().cloned())
-                .ok_or_else(|| invalid("applySelected requires the commit revision"))?;
-            let paths = change_paths(&changes)?;
-            restore_paths_from(&state.executor, &root, &right, &paths).await?;
-            refresh_repo(state, &root).await;
-            Ok(Value::Null)
+            restore_selected_files(app, state, &root, &revision, &paths).await
         }
         "createPatch" => {
             let keys: Vec<String> = changes
@@ -938,7 +908,12 @@ pub(crate) async fn branch_action(
     let name =
         str_field(args, "name").ok_or_else(|| invalid("log.action branch requires a name"))?;
     let kind = ref_kind_of(args);
-    let root = args_root(state, args)?;
+    let action_id = command_id(&id);
+    let root = if action_id == "trackRemote" {
+        tracked_branch_root(args)?
+    } else {
+        args_root(state, args)?
+    };
     let root = require_open_repo(state, &root)?;
     let exec = &state.executor;
     let root_path = Path::new(&root);
@@ -948,7 +923,6 @@ pub(crate) async fn branch_action(
     if let Some(open) = crate::handlers::branches::worktree_command(&id) {
         return worktree_action(app, state, &root, &name, args, open).await;
     }
-    let action_id = command_id(&id);
     match action_id {
         "checkout" => {
             let outcome = rebased_core::ops::branches::checkout_ref(
@@ -1012,12 +986,7 @@ pub(crate) async fn branch_action(
             rebased_core::ops::branches::rename_branch(exec, root_path, &name, &new_name).await?;
             Ok(Value::Null)
         }
-        "trackRemote" => {
-            let upstream = str_field(args, "arg");
-            rebased_core::ops::branches::track_remote(exec, root_path, &name, upstream.as_deref())
-                .await?;
-            Ok(Value::Null)
-        }
+        "trackRemote" => open_tracked_branch_dialog(app, state, &root, &name).await,
         "update" => {
             if kind != rebased_types::branches::BranchRefKind::Local {
                 return Err(invalid("Only local branches can be updated"));
@@ -1309,6 +1278,346 @@ pub(crate) async fn branch_action(
     }
 }
 
+/// A single historical push. Do not use a branch ref as the source or infer a default remote.
+#[derive(PartialEq, Eq)]
+struct PushUpToPlan {
+    branch: String,
+    source: String,
+    remote: String,
+    target: String,
+    push_url: String,
+}
+
+fn push_up_to_request(args: &Value) -> Result<(String, String, String), RpcError> {
+    let root = str_field(args, "root")
+        .filter(|root| !root.trim().is_empty())
+        .ok_or_else(|| invalid("Select a commit in one repository to push"))?;
+    let branch = str_field(args, "branch")
+        .filter(|branch| !branch.trim().is_empty())
+        .ok_or_else(|| invalid("Select a commit on the current local branch to push"))?;
+    let hashes = str_list_field(args, "hashes");
+    let [source] = hashes.as_slice() else {
+        return Err(invalid("Select exactly one commit to push"));
+    };
+    if !matches!(source.len(), 40 | 64) || !source.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(invalid("A full commit ID is required"));
+    }
+    Ok((root, branch, source.clone()))
+}
+
+async fn unique_push_setting(
+    exec: &rebased_core::exec::GitExecutor,
+    root: &Path,
+    key: &str,
+) -> Result<String, RpcError> {
+    let out = exec
+        .run_with(
+            Some(root),
+            &["config", "--null", "--get-all", key],
+            rebased_core::exec::ExecOptions {
+                quiet: true,
+                allow_failure: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+    // Strip just the last delimiter so an empty duplicate setting cannot be ignored.
+    let stdout = out.stdout_utf8();
+    if out.exit_code == 0 {
+        if let Some(value) = stdout.strip_suffix('\0') {
+            if !value.trim().is_empty() && !value.contains('\0') {
+                return Ok(value.to_string());
+            }
+        }
+    }
+    Err(invalid(
+        "The current branch needs one configured remote upstream",
+    ))
+}
+
+async fn plan_push_up_to(
+    exec: &rebased_core::exec::GitExecutor,
+    root: &Path,
+    branch: &str,
+    source: &str,
+) -> Result<PushUpToPlan, RpcError> {
+    // Symbolic ref without --short avoids ambiguity when a tag has the same name.
+    let current = exec
+        .run_with(
+            Some(root),
+            &["symbolic-ref", "--quiet", "HEAD"],
+            rebased_core::exec::ExecOptions {
+                quiet: true,
+                allow_failure: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+    if current.exit_code != 0 || current.stdout_utf8().trim() != format!("refs/heads/{branch}") {
+        return Err(invalid(
+            "The current branch changed. Reopen the Log menu to review the push.",
+        ));
+    }
+    let source = engine::rev_parse(exec, root, source)
+        .await
+        .filter(|resolved| resolved.eq_ignore_ascii_case(source))
+        .ok_or_else(|| invalid("The selected commit is no longer available"))?;
+    if !engine::is_ancestor(exec, root, &source, "HEAD").await {
+        return Err(invalid("The selected commit is not on the current branch"));
+    }
+    if engine::detect_operation(exec, root).await != rebased_types::OngoingOperation::None {
+        return Err(invalid("Finish the current Git operation before pushing"));
+    }
+    let remote = unique_push_setting(exec, root, &format!("branch.{branch}.remote")).await?;
+    if remote == "." || validate_revision_arg(&remote).is_err() {
+        return Err(invalid(
+            "The current branch needs one configured remote upstream",
+        ));
+    }
+    let target = unique_push_setting(exec, root, &format!("branch.{branch}.merge")).await?;
+    if !target.starts_with("refs/heads/") || validate_revision_arg(&target).is_err() {
+        return Err(invalid("The configured upstream must be a remote branch"));
+    }
+    exec.run(Some(root), &["check-ref-format", &target]).await?;
+    let urls = exec
+        .run_with(
+            Some(root),
+            &["remote", "get-url", "--push", "--all", "--", &remote],
+            rebased_core::exec::ExecOptions {
+                quiet: true,
+                allow_failure: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+    let stdout = urls.stdout_utf8();
+    let mut lines = stdout.lines();
+    let push_url = lines
+        .next()
+        .filter(|url| !url.trim().is_empty() && !url.chars().any(char::is_control));
+    let push_url = push_url
+        .filter(|_| urls.exit_code == 0 && lines.next().is_none())
+        .ok_or_else(|| invalid("The configured upstream remote must have exactly one push URL"))?;
+    Ok(PushUpToPlan {
+        branch: branch.into(),
+        source,
+        remote,
+        target,
+        push_url: push_url.into(),
+    })
+}
+
+async fn finish_push_up_to(
+    exec: &rebased_core::exec::GitExecutor,
+    root: &Path,
+    plan: &PushUpToPlan,
+    confirmation: Option<&Value>,
+) -> Result<bool, RpcError> {
+    if confirmation.and_then(dialog::chosen_button).as_deref() != Some("Push") {
+        return Ok(false);
+    }
+    let current = plan_push_up_to(exec, root, &plan.branch, &plan.source).await?;
+    if &current != plan {
+        return Err(invalid(
+            "The push destination changed. Reopen the Log menu to review it.",
+        ));
+    }
+    let refspec = format!("{}:{}", plan.source, plan.target);
+    let mirror = format!("remote.{}.mirror=false", plan.remote);
+    let result = exec
+        .run_with(
+            Some(root),
+            &[
+                "-c",
+                &mirror,
+                "-c",
+                "push.pushOption=",
+                "push",
+                "--porcelain",
+                "--no-follow-tags",
+                "--recurse-submodules=no",
+                "--",
+                &plan.remote,
+                &refspec,
+            ],
+            rebased_core::exec::ExecOptions {
+                // An effective remote push URL can include credentials: never echo command output.
+                quiet: true,
+                allow_failure: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+    if result.exit_code != 0 {
+        let outcome = result.stdout_utf8();
+        let message = if outcome.contains("non-fast-forward") || outcome.contains("fetch first") {
+            format!(
+                "Push rejected by {}/{}. No merge, rebase or force-push was attempted.",
+                plan.remote, plan.target
+            )
+        } else {
+            format!(
+                "Push to {}/{} failed. No automatic recovery was attempted.",
+                plan.remote, plan.target
+            )
+        };
+        return Err(invalid(message));
+    }
+    Ok(true)
+}
+
+async fn open_push_up_to_dialog(
+    app: &AppHandle,
+    state: &AppState,
+    args: &Value,
+) -> Result<Value, RpcError> {
+    let (root, branch, source) = push_up_to_request(args)?;
+    let root = require_open_repo(state, &root)?;
+    let root_path = Path::new(&root);
+    let plan = plan_push_up_to(&state.executor, root_path, &branch, &source).await?;
+    let details = format!(
+        "Repository: {root}\nLocal branch: {}\nSelected commit: {}\nDestination: {} → {}",
+        plan.branch, plan.source, plan.remote, plan.target
+    );
+    let title = "Push All up to Here";
+    let props = dialog::confirm_props(
+        title,
+        "Push this commit and any missing ancestors to the upstream using the remote’s configured push destination? Later commits are not included.",
+        &[("Cancel", true), ("Push", false)],
+        Some(&details),
+    );
+    let confirmation = show_dialog(app, &state.dialogs, "confirm", props, None).await?;
+    if confirmation
+        .as_ref()
+        .and_then(dialog::chosen_button)
+        .as_deref()
+        == Some("Push")
+    {
+        require_open_repo(state, &root)?;
+    }
+    if finish_push_up_to(&state.executor, root_path, &plan, confirmation.as_ref()).await? {
+        crate::handlers::ops::after_dialog_operation(app, state, &root).await;
+        events::emit_info_toast(
+            app,
+            title,
+            format!("Pushed selected commit to {}/{}.", plan.remote, plan.target),
+        );
+    }
+    Ok(Value::Null)
+}
+
+/// Tracking is a per-repository config change, never an active-root fallback or a bulk action.
+fn tracked_branch_root(args: &Value) -> Result<String, RpcError> {
+    if str_field(args, "type").as_deref() != Some("local")
+        || str_list_field(args, "roots").len() > 1
+    {
+        return Err(invalid("Select a local branch in one repository"));
+    }
+    str_field(args, "root")
+        .filter(|root| !root.trim().is_empty())
+        .ok_or_else(|| invalid("Select a local branch in one repository"))
+}
+
+async fn tracked_branch_refs(
+    exec: &rebased_core::exec::GitExecutor,
+    root: &Path,
+    branch: &str,
+) -> Result<(Option<String>, Vec<rebased_types::Ref>), RpcError> {
+    let refs = engine::list_refs(exec, root, &Default::default()).await?;
+    let current = refs
+        .iter()
+        .find(|reference| {
+            reference.ref_type == rebased_types::RefType::Local && reference.name == branch
+        })
+        .ok_or_else(|| not_found(format!("Local branch not found: {branch}")))?
+        .upstream
+        .clone();
+    let mut remotes: Vec<_> = refs
+        .into_iter()
+        .filter(|reference| reference.ref_type == rebased_types::RefType::Remote)
+        .collect();
+    remotes.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok((current, remotes))
+}
+
+async fn apply_tracked_branch_choice(
+    exec: &rebased_core::exec::GitExecutor,
+    root: &Path,
+    branch: &str,
+    expected_upstream: Option<&str>,
+    payload: &Value,
+) -> Result<(), RpcError> {
+    let upstream = str_field(payload, "upstream")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| invalid("Select an upstream"))?;
+    let (current, remotes) = tracked_branch_refs(exec, root, branch).await?;
+    if current.as_deref() != expected_upstream {
+        return Err(invalid(
+            "The tracked branch changed. Reopen the dialog to review the current branch.",
+        ));
+    }
+    if !remotes
+        .iter()
+        .any(|reference| reference.full_name == upstream)
+    {
+        return Err(invalid("The selected remote branch is unavailable"));
+    }
+    rebased_core::ops::branches::track_remote(exec, root, branch, &upstream).await?;
+    Ok(())
+}
+
+async fn open_tracked_branch_dialog(
+    app: &AppHandle,
+    state: &AppState,
+    root: &str,
+    branch: &str,
+) -> Result<Value, RpcError> {
+    let (current, remotes) = tracked_branch_refs(&state.executor, Path::new(root), branch).await?;
+    let choices: Vec<_> = remotes
+        .iter()
+        .map(|reference| json!({ "value": reference.full_name, "label": reference.name }))
+        .collect();
+    let initial = remotes
+        .iter()
+        .find(|reference| Some(reference.name.as_str()) == current.as_deref())
+        .map(|reference| reference.full_name.as_str());
+    let props = json!({
+        "root": root, "branch": branch, "current": current, "initial": initial, "choices": choices,
+    });
+    let app_handle = app.clone();
+    let root_owned = root.to_string();
+    let branch_owned = branch.to_string();
+    let methods = dialog::submit_operation(move |payload| {
+        let app = app_handle.clone();
+        let root = root_owned.clone();
+        let branch = branch_owned.clone();
+        let current = current.clone();
+        async move {
+            let state = app.state::<AppState>();
+            let root = require_open_repo(&state, &root)?;
+            apply_tracked_branch_choice(
+                &state.executor,
+                Path::new(&root),
+                &branch,
+                current.as_deref(),
+                &payload,
+            )
+            .await?;
+            crate::handlers::ops::after_dialog_operation(&app, &state, &root).await;
+            Ok(Value::Null)
+        }
+    });
+    show_dialog(
+        app,
+        &state.dialogs,
+        "ops.trackedBranch",
+        props,
+        Some(methods),
+    )
+    .await?;
+    Ok(Value::Null)
+}
+
 /// `worktree.open` / `worktree.create` of the ref submenus
 /// (p2-commit-web-summary.md §2.2).
 async fn worktree_action(
@@ -1341,9 +1650,31 @@ async fn worktree_action(
     Ok(Value::Null)
 }
 
+fn continue_log_root(state: &AppState, args: &Value) -> Result<String, RpcError> {
+    // The Log banner's row is scoped to its own repository, not necessarily
+    // the active one in a multi-root workbench.
+    let explicit = args
+        .get("args")
+        .and_then(|nested| nested.get("root"))
+        .or_else(|| args.get("root"));
+    let root = match explicit {
+        Some(value) => value
+            .as_str()
+            .filter(|root| !root.trim().is_empty())
+            .ok_or_else(|| invalid("Continue Git Operation requires a valid repository root"))?
+            .to_string(),
+        None => args_root(state, args)?,
+    };
+    require_open_repo(state, &root)
+}
+
 async fn host_command(app: &AppHandle, state: &AppState, args: &Value) -> Result<Value, RpcError> {
     let id = str_field(args, "id").ok_or_else(|| invalid("log.action command requires id"))?;
-    let root = args_root(state, args)?;
+    let root = if id == "ideagittool.continueOperation" {
+        continue_log_root(state, args)?
+    } else {
+        args_root(state, args)?
+    };
     match id.as_str() {
         "ideagittool.fetch" => {
             rebased_core::ops::remote::fetch(
@@ -1358,10 +1689,14 @@ async fn host_command(app: &AppHandle, state: &AppState, args: &Value) -> Result
         }
         "ideagittool.createBranch" => {
             let p = args.get("args").cloned().unwrap_or(Value::Null);
-            let name = str_field(&p, "name")
-                .or_else(|| str_field(&p, "startPoint"))
-                .unwrap_or_else(|| "new-branch".to_string());
             let from = str_field(&p, "startPoint");
+            let Some(name) = str_field(&p, "name").or_else(|| from.clone()) else {
+                let root = str_field(&p, "root").unwrap_or(root);
+                let root = require_open_repo(state, &root)?;
+                crate::handlers::branches::open_new_branch_dialog(app, state, &root, "", None)
+                    .await?;
+                return Ok(Value::Null);
+            };
             let options = rebased_core::ops::branches::CreateBranchOptions {
                 name: &name,
                 from: from.as_deref(),
@@ -1380,7 +1715,11 @@ async fn host_command(app: &AppHandle, state: &AppState, args: &Value) -> Result
             Ok(outcome_json(&outcome))
         }
         "ideagittool.continueOperation" => {
-            let outcome = engine::continue_operation(&state.executor, Path::new(&root)).await?;
+            let Some(outcome) =
+                crate::handlers::continue_with_feedback(app, state, Path::new(&root)).await?
+            else {
+                return Ok(Value::Null);
+            };
             dialog::open_conflicts_if_any(app, state, &root).await?;
             Ok(outcome_json(&outcome))
         }
@@ -1506,9 +1845,168 @@ fn validate_revision_arg(revision: &str) -> Result<(), RpcError> {
     Ok(())
 }
 
+/// Asks before replacing selected worktree paths with a fixed Git tree.
+async fn restore_selected_files(
+    app: &AppHandle,
+    state: &AppState,
+    root: &str,
+    revision: &str,
+    paths: &[String],
+) -> Result<Value, RpcError> {
+    validate_revision_arg(revision)?;
+    let tree = state
+        .executor
+        .run(
+            Some(Path::new(root)),
+            &["rev-parse", "--verify", &format!("{revision}^{{tree}}")],
+        )
+        .await?
+        .stdout_utf8()
+        .trim()
+        .to_string();
+    ensure_restorable_paths(&state.executor, root, &tree, paths).await?;
+    let details = format!(
+        "Repository: {root}\nSource: {revision} ({tree})\n\n{}",
+        paths.join("\n")
+    );
+    let title = "Restore Selected Files";
+    let props = dialog::confirm_props(
+        title,
+        "Replace these working-tree files with the selected version? A file absent from that version will be removed. The index stays unchanged.",
+        &[("Cancel", true), ("Restore", false)],
+        Some(&details),
+    );
+    if show_dialog(app, &state.dialogs, "confirm", props, None)
+        .await?
+        .as_ref()
+        .and_then(dialog::chosen_button)
+        .as_deref()
+        != Some("Restore")
+    {
+        return Ok(Value::Null);
+    }
+    require_open_repo(state, root)?;
+    restore_clean_paths_from(&state.executor, root, &tree, paths).await?;
+    refresh_repo(state, root).await;
+    events::emit_info_toast(app, title, format!("Restored {} file(s).", paths.len()));
+    Ok(Value::Null)
+}
+
+/// Refuse all changes if any selected path is dirty or denotes a directory.
+async fn ensure_restorable_paths(
+    exec: &rebased_core::exec::GitExecutor,
+    root: &str,
+    revision: &str,
+    paths: &[String],
+) -> Result<(), RpcError> {
+    if paths.is_empty() {
+        return Err(invalid("No file is selected"));
+    }
+    validate_revision_arg(revision)?;
+    for path in paths {
+        let absolute = crate::handlers::validate_repo_content_path(root, path)?;
+        if absolute.is_dir() {
+            return Err(invalid(format!("Cannot restore a directory: {path}")));
+        }
+    }
+
+    let mut source_args = vec!["--literal-pathspecs", "ls-tree", "-z", revision, "--"];
+    source_args.extend(paths.iter().map(String::as_str));
+    let source = exec.run(Some(Path::new(root)), &source_args).await?;
+    let invalid_kind = source
+        .stdout
+        .split(|b| *b == 0)
+        .filter(|entry| !entry.is_empty())
+        .any(|entry| entry.split(|b| *b == b' ').nth(1) != Some(b"blob".as_slice()));
+    if invalid_kind {
+        return Err(invalid(
+            "A selected path is not a file in the source version",
+        ));
+    }
+
+    // Porcelain status can omit edits to paths with special index flags.
+    // Inspect the saved index flags without letting Git mask skip-worktree for
+    // sparse-checkout paths present on disk. This override applies to the probe only.
+    let mut index_args = vec![
+        "--literal-pathspecs",
+        "-c",
+        "core.sparseCheckout=false",
+        "ls-files",
+        "-v",
+        "-z",
+        "--",
+    ];
+    index_args.extend(paths.iter().map(String::as_str));
+    let index = exec.run(Some(Path::new(root)), &index_args).await?;
+    let hidden: Vec<_> = index
+        .stdout
+        .split(|b| *b == 0)
+        .filter_map(|entry| match entry {
+            [tag, b' ', path @ ..] if tag.is_ascii_lowercase() || *tag == b'S' => {
+                Some(String::from_utf8_lossy(path))
+            }
+            _ => None,
+        })
+        .collect();
+    if !hidden.is_empty() {
+        return Err(invalid(format!(
+            "No files restored. Git marks the following paths assume-unchanged or skip-worktree:\n{}",
+            hidden.join("\n")
+        )));
+    }
+
+    let mut status_args = vec![
+        "--no-optional-locks",
+        "--literal-pathspecs",
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+        "--ignored=matching",
+        "--ignore-submodules=none",
+        "--no-renames",
+        "--",
+    ];
+    status_args.extend(paths.iter().map(String::as_str));
+    let status = exec.run(Some(Path::new(root)), &status_args).await?;
+    if !status.stdout.is_empty() {
+        let dirty: Vec<_> = status
+            .stdout
+            .split(|b| *b == 0)
+            .filter_map(|entry| entry.get(3..))
+            .map(String::from_utf8_lossy)
+            .collect();
+        return Err(invalid(format!(
+            "No files restored. Commit or stash local changes to the selected paths first:\n{}",
+            dirty.join("\n")
+        )));
+    }
+    Ok(())
+}
+
+/// Restores exact working-tree files from a snapshot, leaving the index unchanged.
+async fn restore_clean_paths_from(
+    exec: &rebased_core::exec::GitExecutor,
+    root: &str,
+    revision: &str,
+    paths: &[String],
+) -> Result<(), RpcError> {
+    ensure_restorable_paths(exec, root, revision, paths).await?;
+    let source = format!("--source={revision}");
+    let mut args = vec![
+        "--literal-pathspecs",
+        "restore",
+        &source,
+        "--worktree",
+        "--",
+    ];
+    args.extend(paths.iter().map(String::as_str));
+    exec.run(Some(Path::new(root)), &args).await?;
+    Ok(())
+}
+
 /// Restores worktree files from `revision` (`git restore --source=<rev>
-/// --worktree`): the workhorse of Get / Revert Selected Changes /
-/// Cherry-Pick Selected Changes. The index is left untouched.
+/// --worktree`) for the history Get command. The index is left untouched.
 pub async fn restore_paths_from(
     exec: &rebased_core::exec::GitExecutor,
     root: &str,
@@ -2105,6 +2603,35 @@ mod tests {
     use crate::test_state;
     use rebased_types::branches::BranchRefKind;
 
+    #[tokio::test]
+    async fn continue_log_root_prefers_the_clicked_open_repo_and_rejects_bad_roots() {
+        let active = test_support::init_repo("continue-active");
+        let clicked = test_support::init_repo("continue-clicked");
+        let unopened = test_support::init_repo("continue-unopened");
+        let state = test_state();
+        let active = state.repos.open(active.as_path()).await.unwrap().unwrap();
+        let clicked = state.repos.open(clicked.as_path()).await.unwrap().unwrap();
+        let active = active.root().to_string_lossy().into_owned();
+        let clicked = clicked.root().to_string_lossy().into_owned();
+        state.set_active_root(Some(active.clone()));
+
+        assert_eq!(
+            continue_log_root(&state, &json!({"root": active, "args": {"root": clicked}})).unwrap(),
+            clicked
+        );
+        assert_eq!(
+            continue_log_root(&state, &json!({"args": {}})).unwrap(),
+            active
+        );
+        for malformed in [Value::Null, json!(" "), json!(5)] {
+            let err = continue_log_root(&state, &json!({"args": {"root": malformed}})).unwrap_err();
+            assert_eq!(err.code, "invalid");
+        }
+        let err =
+            continue_log_root(&state, &json!({"args": {"root": unopened.as_path()}})).unwrap_err();
+        assert_eq!(err.code, "notFound");
+    }
+
     #[test]
     fn open_tab_requests_map_the_frozen_modes() {
         let state = test_state();
@@ -2280,7 +2807,7 @@ mod tests {
         );
     }
 
-    /// `revertSelected` / `applySelected` / `historyGet` restore worktree
+    /// `revertSelected` / `applySelected` restore worktree
     /// content only: the index and unrelated local edits stay untouched.
     #[tokio::test]
     async fn restore_paths_only_touches_the_worktree() {
@@ -2296,7 +2823,7 @@ mod tests {
         let state = test_state();
 
         // Revert selected changes: a.txt goes back to the parent revision.
-        restore_paths_from(&state.executor, &root, &parent, &["a.txt".to_string()])
+        restore_clean_paths_from(&state.executor, &root, &parent, &["a.txt".to_string()])
             .await
             .unwrap();
         assert_eq!(
@@ -2310,22 +2837,401 @@ mod tests {
             ""
         );
 
-        // Cherry-Pick Selected Changes / Get: back to the commit revision.
-        restore_paths_from(&state.executor, &root, &head, &["a.txt".to_string()])
+        // Restoring a different snapshot must not overwrite the local copy above.
+        let error = restore_clean_paths_from(&state.executor, &root, &head, &["a.txt".to_string()])
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("No files restored"));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "hello\n"
+        );
+        // A clean selected file can still be restored if other files are dirty.
+        crate::handlers::test_support::write(&dir, "a.txt", "second\n");
+        crate::handlers::test_support::write(&dir, "b.txt", "local\n");
+        restore_clean_paths_from(&state.executor, &root, &head, &["a.txt".to_string()])
             .await
             .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("b.txt")).unwrap(),
+            "local\n"
+        );
         assert_eq!(
             std::fs::read_to_string(dir.join("a.txt")).unwrap(),
             "second\n"
         );
 
         // Paths outside the repository are rejected.
-        let error = restore_paths_from(&state.executor, &root, &head, &["../escape".to_string()])
-            .await
-            .unwrap_err();
+        let error =
+            restore_clean_paths_from(&state.executor, &root, &head, &["../escape".to_string()])
+                .await
+                .unwrap_err();
         assert_eq!(error.code, "invalid");
         // So are revisions that look like options.
         assert!(validate_revision_arg("-x").is_err());
+    }
+
+    #[tokio::test]
+    async fn restore_paths_refuses_hidden_worktree_edits_without_clearing_index_flags() {
+        let dir = crate::handlers::test_support::init_repo("restore-hidden-paths");
+        let files = [
+            ("a.txt", "--assume-unchanged", "h a.txt"),
+            ("sparse.txt", "--skip-worktree", "S sparse.txt"),
+        ];
+        crate::handlers::test_support::write(&dir, "sparse.txt", "parent\n");
+        crate::handlers::test_support::commit_all(&dir, "add sparse fixture");
+        let parent = crate::handlers::test_support::git(&dir, &["rev-parse", "HEAD^{tree}"]);
+        let parent = parent.trim();
+        for (path, _, _) in files {
+            crate::handlers::test_support::write(&dir, path, "head\n");
+        }
+        crate::handlers::test_support::commit_all(&dir, "update fixtures");
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let state = test_state();
+
+        for (path, flag, expected_index_tag) in files {
+            crate::handlers::test_support::git(&dir, &["update-index", flag, "--", path]);
+            crate::handlers::test_support::write(&dir, path, "local edit\n");
+            if flag == "--assume-unchanged" {
+                assert!(crate::handlers::test_support::git(
+                    &dir,
+                    &["status", "--porcelain=v1", "--", path],
+                )
+                .is_empty());
+            }
+            let paths = [path.to_string()];
+            let before_confirm = ensure_restorable_paths(&state.executor, &root, parent, &paths)
+                .await
+                .unwrap_err();
+            assert!(before_confirm.message.contains(path));
+            let before_write = restore_clean_paths_from(&state.executor, &root, parent, &paths)
+                .await
+                .unwrap_err();
+            assert_eq!(before_write.message, before_confirm.message);
+            assert_eq!(
+                std::fs::read_to_string(dir.join(path)).unwrap(),
+                "local edit\n"
+            );
+            assert_eq!(
+                crate::handlers::test_support::git(&dir, &["ls-files", "-v", "--", path]).trim(),
+                expected_index_tag
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn restore_paths_checks_persisted_flags_in_sparse_checkout() {
+        let dir = crate::handlers::test_support::init_repo("restore-sparse-paths");
+        crate::handlers::test_support::write(&dir, "sparse.txt", "parent\n");
+        crate::handlers::test_support::commit_all(&dir, "add sparse path");
+        let parent = crate::handlers::test_support::git(&dir, &["rev-parse", "HEAD^{tree}"]);
+        crate::handlers::test_support::write(&dir, "sparse.txt", "head\n");
+        crate::handlers::test_support::commit_all(&dir, "update sparse path");
+        crate::handlers::test_support::git(
+            &dir,
+            &["sparse-checkout", "set", "--no-cone", "/a.txt"],
+        );
+        assert!(!dir.join("sparse.txt").exists());
+        crate::handlers::test_support::write(&dir, "sparse.txt", "local edit\n");
+
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let state = test_state();
+        let error = restore_clean_paths_from(
+            &state.executor,
+            &root,
+            parent.trim(),
+            &["sparse.txt".to_string()],
+        )
+        .await
+        .unwrap_err();
+        assert!(error.message.contains("assume-unchanged or skip-worktree"));
+        assert!(error.message.contains("sparse.txt"));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("sparse.txt")).unwrap(),
+            "local edit\n"
+        );
+        assert_eq!(
+            crate::handlers::test_support::git(&dir, &["config", "core.sparseCheckout"]).trim(),
+            "true"
+        );
+        assert_eq!(
+            crate::handlers::test_support::git(
+                &dir,
+                &[
+                    "-c",
+                    "core.sparseCheckout=false",
+                    "ls-files",
+                    "-v",
+                    "--",
+                    "sparse.txt"
+                ],
+            )
+            .trim(),
+            "S sparse.txt"
+        );
+    }
+
+    #[test]
+    fn push_up_to_request_requires_a_pinned_commit_and_explicit_repo_branch() {
+        let sha = "b".repeat(40);
+        for request in [
+            json!({ "branch": "main", "hashes": [sha] }),
+            json!({ "root": "/fixture", "hashes": [sha] }),
+            json!({ "root": "/fixture", "branch": "main", "hashes": ["HEAD"] }),
+            json!({ "root": "/fixture", "branch": "main", "hashes": [sha, sha] }),
+        ] {
+            assert!(push_up_to_request(&request).is_err());
+        }
+        let request = json!({ "root": "/fixture", "branch": "main", "hashes": [sha] });
+        assert_eq!(
+            push_up_to_request(&request).unwrap(),
+            ("/fixture".into(), "main".into(), sha)
+        );
+    }
+
+    #[tokio::test]
+    async fn push_up_to_confirms_only_selected_commit_and_configured_upstream() {
+        use crate::handlers::test_support::{commit_all, git, write, Cleanup};
+        let mut cleanup = Cleanup::new();
+        let repo = cleanup.repo("push-up-to-local");
+        let origin = cleanup.dir("push-up-to-wrong-default");
+        let upstream = cleanup.dir("push-up-to-configured");
+        git(&origin, &["init", "--bare", "-q"]);
+        git(&upstream, &["init", "--bare", "-q"]);
+        git(
+            &repo,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        git(
+            &repo,
+            &["remote", "add", "team/upstream", upstream.to_str().unwrap()],
+        );
+        write(&repo, "a.txt", "selected\n");
+        commit_all(&repo, "select this commit");
+        let selected = git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+        git(
+            &repo,
+            &["tag", "-a", "historical-tag", "-m", "must not be pushed"],
+        );
+        write(&repo, "a.txt", "after selection\n");
+        commit_all(&repo, "must not be pushed");
+        let newest = git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+        git(&repo, &["branch", "unrelated"]);
+        git(&repo, &["config", "branch.main.remote", "team/upstream"]);
+        git(
+            &repo,
+            &["config", "branch.main.merge", "refs/heads/release/v1"],
+        );
+        git(&repo, &["config", "remote.team/upstream.mirror", "true"]);
+        git(&repo, &["config", "push.followTags", "true"]);
+        git(&repo, &["config", "push.recurseSubmodules", "on-demand"]);
+        git(&repo, &["config", "push.pushOption", "must-not-be-sent"]);
+        let state = test_state();
+        let plan = plan_push_up_to(&state.executor, &repo, "main", &selected)
+            .await
+            .unwrap();
+        assert_eq!(plan.source, selected);
+        assert_eq!(plan.remote, "team/upstream");
+        assert_eq!(plan.target, "refs/heads/release/v1");
+        let cancel = json!({ "button": "Cancel" });
+        assert!(!finish_push_up_to(&state.executor, &repo, &plan, None)
+            .await
+            .unwrap());
+        assert!(
+            !finish_push_up_to(&state.executor, &repo, &plan, Some(&cancel))
+                .await
+                .unwrap()
+        );
+        assert!(git(&upstream, &["for-each-ref"]).is_empty());
+        assert!(git(&origin, &["for-each-ref"]).is_empty());
+
+        let confirm = json!({ "button": "Push" });
+        assert!(
+            finish_push_up_to(&state.executor, &repo, &plan, Some(&confirm))
+                .await
+                .unwrap()
+        );
+        let published = git(
+            &upstream,
+            &["for-each-ref", "--format=%(objectname) %(refname)"],
+        );
+        assert_eq!(
+            published.trim(),
+            format!("{selected} refs/heads/release/v1")
+        );
+        assert!(git(&origin, &["for-each-ref"]).is_empty());
+        assert_eq!(git(&repo, &["rev-parse", "HEAD"]).trim(), newest);
+        assert_eq!(
+            git(&repo, &["config", "remote.team/upstream.mirror"]).trim(),
+            "true"
+        );
+
+        // A remote that moved ahead must reject the older snapshot without rewriting local or remote history.
+        git(
+            &repo,
+            &[
+                "-c",
+                "push.pushOption=",
+                "push",
+                upstream.to_str().unwrap(),
+                "HEAD:refs/heads/release/v1",
+            ],
+        );
+        let error = finish_push_up_to(&state.executor, &repo, &plan, Some(&confirm))
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("No merge, rebase or force-push"));
+        assert_eq!(
+            git(&upstream, &["rev-parse", "refs/heads/release/v1"]).trim(),
+            newest
+        );
+        assert_eq!(git(&repo, &["rev-parse", "HEAD"]).trim(), newest);
+    }
+
+    #[tokio::test]
+    async fn push_up_to_refuses_missing_ambiguous_or_changed_destination() {
+        use crate::handlers::test_support::{git, Cleanup};
+        let mut cleanup = Cleanup::new();
+        let repo = cleanup.repo("push-up-to-missing");
+        let canonical = cleanup.dir("push-up-to-canonical");
+        let other = cleanup.dir("push-up-to-changed");
+        git(&canonical, &["init", "--bare", "-q"]);
+        git(&other, &["init", "--bare", "-q"]);
+        git(
+            &repo,
+            &["remote", "add", "origin", canonical.to_str().unwrap()],
+        );
+        let selected = git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+        let state = test_state();
+        assert!(plan_push_up_to(&state.executor, &repo, "main", &selected)
+            .await
+            .is_err());
+        git(&repo, &["config", "branch.main.remote", "origin"]);
+        git(
+            &repo,
+            &["config", "branch.main.merge", "refs/heads/release"],
+        );
+        assert!(
+            plan_push_up_to(&state.executor, &repo, "wrong-branch", &selected)
+                .await
+                .is_err()
+        );
+        let plan = plan_push_up_to(&state.executor, &repo, "main", &selected)
+            .await
+            .unwrap();
+        let confirm = json!({ "button": "Push" });
+
+        git(
+            &repo,
+            &[
+                "config",
+                "--add",
+                "remote.origin.pushurl",
+                canonical.to_str().unwrap(),
+            ],
+        );
+        git(
+            &repo,
+            &[
+                "config",
+                "--add",
+                "remote.origin.pushurl",
+                other.to_str().unwrap(),
+            ],
+        );
+        assert!(plan_push_up_to(&state.executor, &repo, "main", &selected)
+            .await
+            .is_err());
+        assert!(
+            finish_push_up_to(&state.executor, &repo, &plan, Some(&confirm))
+                .await
+                .is_err()
+        );
+        git(&repo, &["config", "--unset-all", "remote.origin.pushurl"]);
+        git(
+            &repo,
+            &["config", "remote.origin.pushurl", other.to_str().unwrap()],
+        );
+        let error = finish_push_up_to(&state.executor, &repo, &plan, Some(&confirm))
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("destination changed"));
+        assert!(git(&canonical, &["for-each-ref"]).is_empty());
+        assert!(git(&other, &["for-each-ref"]).is_empty());
+    }
+
+    #[test]
+    fn tracked_branch_action_requires_one_explicit_local_repository() {
+        for args in [
+            json!({ "type": "local" }),
+            json!({ "type": "local", "root": " " }),
+            json!({ "type": "remote", "root": "/repo" }),
+            json!({ "type": "local", "root": "/repo", "roots": ["/repo", "/another"] }),
+        ] {
+            assert!(tracked_branch_root(&args).is_err());
+        }
+        assert_eq!(
+            tracked_branch_root(&json!({ "type": "local", "root": "/repo" })).unwrap(),
+            "/repo"
+        );
+    }
+
+    #[tokio::test]
+    async fn tracked_branch_requires_an_explicit_available_choice_to_change_config() {
+        let dir = crate::handlers::test_support::init_repo("tracked-branch-choice");
+        let git = |args: &[&str]| crate::handlers::test_support::git(&dir, args);
+        git(&["remote", "add", "origin", "/unused-fixture-origin"]);
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(&["update-ref", "refs/remotes/origin/develop", "HEAD"]);
+        git(&["branch", "feature"]);
+        git(&["branch", "-u", "origin/main", "feature"]);
+        let state = test_state();
+
+        let payloads = [
+            json!({}),
+            json!({ "upstream": "" }),
+            json!({ "upstream": "refs/remotes/origin/missing" }),
+            json!({ "upstream": "refs/heads/main" }),
+        ];
+        for payload in payloads {
+            assert!(apply_tracked_branch_choice(
+                &state.executor,
+                &dir,
+                "feature",
+                Some("origin/main"),
+                &payload,
+            )
+            .await
+            .is_err());
+            assert_eq!(
+                git(&["config", "--get", "branch.feature.merge"]).trim(),
+                "refs/heads/main"
+            );
+        }
+        let change = json!({ "upstream": "refs/remotes/origin/develop" });
+        assert!(apply_tracked_branch_choice(
+            &state.executor,
+            &dir,
+            "feature",
+            Some("origin/stale"),
+            &change,
+        )
+        .await
+        .is_err());
+        apply_tracked_branch_choice(
+            &state.executor,
+            &dir,
+            "feature",
+            Some("origin/main"),
+            &change,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            git(&["config", "--get", "branch.feature.merge"]).trim(),
+            "refs/heads/develop"
+        );
+        assert_eq!(git(&["branch", "--show-current"]).trim(), "main");
     }
 
     #[tokio::test]

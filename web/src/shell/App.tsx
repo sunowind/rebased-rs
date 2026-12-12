@@ -206,6 +206,7 @@ export function App() {
   const [repos, setRepos] = useState<RepoSummary[]>([]);
   const [activeRoot, setActiveRoot] = useState<string | null>(null);
   const [recentRepos, setRecentRepos] = useState<RecentRepo[]>([]);
+  const recentRequest = useRef(0);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [consoleLines, setConsoleLines] = useState<ConsoleLineEvent[]>([]);
   const [toasts, setToasts] = useState<ShellToast[]>([]);
@@ -699,6 +700,12 @@ export function App() {
       listenEvent(events.appReposEvent, p => {
         setRepos(p.repos);
         setActiveRoot(root => (root && p.repos.some(r => r.root === root) ? root : (p.repos[0]?.root ?? null)));
+        // Repo updates do not include persistent recents. Refresh just that list,
+        // so the snapshot cannot override a tab selection made in the meantime.
+        const request = ++recentRequest.current;
+        void commands.appGetState().then(state => {
+          if (request === recentRequest.current) setRecentRepos(state.recentRepos);
+        }, reportError);
       }),
     );
     offs.push(
@@ -742,11 +749,12 @@ export function App() {
     if (inTauriShell) {
       void (async () => {
         try {
+          const request = ++recentRequest.current;
           const state = await commands.appGetState();
           applyTheme(state.theme);
           setRepos(state.repos);
           setActiveRoot(state.activeRepo?.root ?? state.repos[0]?.root ?? null);
-          setRecentRepos(state.recentRepos);
+          if (request === recentRequest.current) setRecentRepos(state.recentRepos);
           setSettings(state.settings);
           settingsRef.current = state.settings;
           setConsoleLines(await commands.appGetConsoleHistory());
@@ -755,7 +763,10 @@ export function App() {
         }
       })();
     }
-    return () => offs.forEach(off => off());
+    return () => {
+      recentRequest.current++;
+      offs.forEach(off => off());
+    };
   }, []);
 
   // The active repository always has its (non-closable) main log tab.
@@ -954,10 +965,11 @@ export function App() {
                 close();
                 pushToast({ id: nextToastId(), level: 'success', title: t('Repository cloned') });
                 // `ops.clone` does not broadcast `repos`; refresh the workbench state after it opened the clone.
+                const request = ++recentRequest.current;
                 void commands.appGetState().then(
                   state => {
                     setRepos(state.repos);
-                    setRecentRepos(state.recentRepos);
+                    if (request === recentRequest.current) setRecentRepos(state.recentRepos);
                     setActiveRoot(state.activeRepo?.root ?? state.repos[0]?.root ?? null);
                   },
                   e => reportError(e),

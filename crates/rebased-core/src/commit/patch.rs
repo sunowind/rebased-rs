@@ -13,7 +13,6 @@ use std::path::Path;
 use rebased_types::{Change, ChangeStatus};
 use serde::{Deserialize, Serialize};
 
-use crate::commit::git_ops::add_files;
 use crate::commit::{arg_refs, change_paths, nul_list, TempPath};
 use crate::error::CoreError;
 use crate::exec::{split_nul, ExecOptions, GitExecutor};
@@ -108,6 +107,20 @@ async fn has_head(exec: &GitExecutor, repo: &Repository) -> Result<bool, CoreErr
     Ok(out.exit_code == 0)
 }
 
+// Git binary patch data is ASCII-armored. Literal NULs in a forced-text
+// diff and non-UTF-8 hunk bytes are not valid for our import/export format.
+fn decode_patch_text(bytes: Vec<u8>) -> Option<String> {
+    String::from_utf8(bytes)
+        .ok()
+        .filter(|text| !text.contains('\0'))
+}
+
+fn decode_generated_patch(bytes: Vec<u8>) -> Result<String, CoreError> {
+    decode_patch_text(bytes).ok_or_else(|| CoreError::Invalid(
+        "Git produced a patch that is not UTF-8 text without NUL bytes. Convert the affected text to UTF-8 or export these changes with Git directly to preserve their original bytes.".into()
+    ))
+}
+
 /// Builds a patch of the given changes against HEAD (or the empty tree in
 /// a fresh repository), including unversioned files, without touching the
 /// real index.
@@ -170,14 +183,15 @@ pub async fn create_patch_from_changes(
     diff_args.push(head.into());
     diff_args.push("--".into());
     diff_args.extend(paths.iter().cloned());
-    let patch = exec
-        .run_with(
+    let patch = decode_generated_patch(
+        exec.run_with(
             Some(repo.root()),
             &arg_refs(&diff_args),
             quiet_env(env.clone()),
         )
         .await?
-        .stdout_utf8();
+        .stdout,
+    )?;
 
     let mut raw_args: Vec<String> = vec![
         "diff".into(),
@@ -410,6 +424,13 @@ pub async fn apply_patch(
         .await?;
     let mut conflicts = false;
     if r.exit_code != 0 {
+        let staged_before = exec
+            .run(
+                Some(repo.root()),
+                &["diff", "--cached", "--name-only", "--no-renames", "-z"],
+            )
+            .await?
+            .stdout;
         let three_way = ExecOptions {
             input,
             allow_failure: true,
@@ -437,12 +458,18 @@ pub async fn apply_patch(
             let clean: Vec<String> = files
                 .iter()
                 .filter(|f| f.status != ChangeStatus::Added)
+                .filter(|f| {
+                    !staged_before
+                        .split(|&b| b == 0)
+                        .any(|p| p == f.path.as_bytes())
+                })
                 .map(|f| f.path.clone())
                 .collect();
             if !clean.is_empty() {
                 exec.run_with(
                     Some(repo.root()),
                     &[
+                        "--literal-pathspecs",
                         "reset",
                         "-q",
                         "--pathspec-from-file=-",
@@ -458,6 +485,11 @@ pub async fn apply_patch(
             }
         }
     }
+    // Three-way apply already updates the index. In particular, do not
+    // stage conflict-marker files and accidentally resolve their index stages.
+    if conflicts {
+        return Ok(true);
+    }
     let added: Vec<String> = files
         .iter()
         .filter(|f| matches!(f.status, ChangeStatus::Added | ChangeStatus::Copied))
@@ -465,26 +497,59 @@ pub async fn apply_patch(
         .collect();
     if !added.is_empty() {
         // Reference swallows failures here (a partial apply is not fatal).
-        let _ = add_files(exec, repo, &added, true).await;
+        let _ = stage_patch_paths(exec, repo, "-f", &added).await;
     }
     let moved: Vec<String> = files
         .iter()
         .filter(|f| f.status == ChangeStatus::Renamed)
-        .flat_map(|f| [f.path.clone(), f.old_path.clone().unwrap_or_default()])
+        .flat_map(|f| [Some(f.path.clone()), f.old_path.clone()])
+        .flatten()
         .collect();
     if !moved.is_empty() {
-        exec.run_with(
-            Some(repo.root()),
-            &["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"],
-            ExecOptions {
-                input: Some(nul_list(&moved)),
-                allow_failure: true,
-                ..ExecOptions::default()
-            },
-        )
-        .await?;
+        stage_patch_paths(exec, repo, "-A", &moved).await?;
     }
     Ok(conflicts)
+}
+
+async fn stage_patch_paths(
+    exec: &GitExecutor,
+    repo: &Repository,
+    mode: &str,
+    paths: &[String],
+) -> Result<(), CoreError> {
+    exec.run_with(
+        Some(repo.root()),
+        &[
+            "--literal-pathspecs",
+            "add",
+            mode,
+            "--pathspec-from-file=-",
+            "--pathspec-file-nul",
+        ],
+        ExecOptions {
+            input: Some(nul_list(paths)),
+            allow_failure: true,
+            ..ExecOptions::default()
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+/// Decodes a text Git patch as strict UTF-8 (ASCII is a subset). A UTF-8 BOM
+/// is safe to strip; guessing a legacy encoding can corrupt hunk text.
+/// Git binary patch data is ASCII-armored, so NULs are not valid here.
+pub(crate) fn read_patch_utf8(path: &Path) -> Result<String, CoreError> {
+    if let Some(mut text) = decode_patch_text(std::fs::read(path)?) {
+        if text.starts_with('\u{feff}') {
+            text.drain(..'\u{feff}'.len_utf8());
+        }
+        return Ok(text);
+    }
+    Err(CoreError::Invalid(format!(
+        "Unsupported patch encoding for {}. Save the Git patch as UTF-8 and try again.",
+        path.display()
+    )))
 }
 
 /// Applies a patch read from a file (Import / Apply Patch from disk).
@@ -494,7 +559,7 @@ pub async fn apply_patch_file(
     path: &Path,
     files: &[PatchFile],
 ) -> Result<bool, CoreError> {
-    let patch = std::fs::read_to_string(path)?;
+    let patch = read_patch_utf8(path)?;
     apply_patch(exec, repo, &patch, files).await
 }
 
@@ -645,14 +710,15 @@ pub async fn create_patch_from_commits(
     diff_args.push(newest.clone());
     diff_args.push("--".into());
     diff_args.extend(paths);
-    let patch = exec
-        .run_with(
+    let patch = decode_generated_patch(
+        exec.run_with(
             Some(repo.root()),
             &arg_refs(&diff_args),
             quiet_env(HashMap::new()),
         )
         .await?
-        .stdout_utf8();
+        .stdout,
+    )?;
     Ok(CommitsPatch {
         base,
         newest,
@@ -930,6 +996,73 @@ diff --git a/old.txt b/new.txt\nsimilarity index 90%\nrename from old.txt\nrenam
     }
 
     #[tokio::test]
+    async fn patch_exports_reject_invalid_utf8_in_tracked_untracked_and_committed_text() {
+        let temp = TempDir::new("patch-legacy-source");
+        let exec = test_executor();
+        let dir = temp.path();
+        init_repo(&exec, dir).await;
+        fs::write(dir.join("tracked.txt"), b"original\n").unwrap();
+        commit_all(&exec, dir, "initial").await;
+        let repo = open_repo(&exec, dir);
+        fs::write(dir.join("tracked.txt"), b"caf\xe9\n").unwrap();
+        fs::write(dir.join("untracked.txt"), b"na\xefve\n").unwrap();
+        repo.refresh().await.unwrap();
+        let original_index = out(&exec, dir, &["ls-files", "--stage"]).await;
+        let status = repo.status();
+        assert_eq!(status.changes.len(), 1);
+        assert_eq!(status.unversioned.len(), 1);
+        for change in status.changes.iter().chain(status.unversioned.iter()) {
+            let err = create_patch_from_changes(
+                &exec,
+                &repo,
+                std::slice::from_ref(change),
+                &CreatePatchOptions::default(),
+            )
+            .await
+            .expect_err("non-UTF-8 Git text output must never be exported with substitutions");
+            assert!(err.to_string().contains("UTF-8"), "{err}");
+        }
+        assert_eq!(
+            out(&exec, dir, &["ls-files", "--stage"]).await,
+            original_index
+        );
+        assert_eq!(fs::read(dir.join("tracked.txt")).unwrap(), b"caf\xe9\n");
+        assert_eq!(fs::read(dir.join("untracked.txt")).unwrap(), b"na\xefve\n");
+
+        commit_all(&exec, dir, "legacy source").await;
+        let sha = out(&exec, dir, &["rev-parse", "HEAD"]).await;
+        let err = create_patch_from_commits(&exec, &repo, &[sha], None, false)
+            .await
+            .expect_err("non-UTF-8 commit patch must not be rewritten");
+        assert!(err.to_string().contains("UTF-8"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn patch_export_rejects_nul_when_attributes_force_a_text_diff() {
+        let temp = TempDir::new("patch-forced-text-nul");
+        let exec = test_executor();
+        let dir = temp.path();
+        init_repo(&exec, dir).await;
+        fs::write(dir.join(".gitattributes"), "data.bin diff\n").unwrap();
+        fs::write(dir.join("data.bin"), b"old\0value\n").unwrap();
+        commit_all(&exec, dir, "initial").await;
+        fs::write(dir.join("data.bin"), b"new\0value\n").unwrap();
+        let repo = open_repo(&exec, dir);
+        repo.refresh().await.unwrap();
+        let changes = repo.status().changes;
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].path, "data.bin");
+        let index = out(&exec, dir, &["ls-files", "--stage"]).await;
+
+        let err = create_patch_from_changes(&exec, &repo, &changes, &CreatePatchOptions::default())
+            .await
+            .expect_err("a forced-text NUL diff is not a portable patch");
+        assert!(err.to_string().contains("NUL"), "{err}");
+        assert_eq!(fs::read(dir.join("data.bin")).unwrap(), b"new\0value\n");
+        assert_eq!(out(&exec, dir, &["ls-files", "--stage"]).await, index);
+    }
+
+    #[tokio::test]
     async fn create_patch_includes_untracked_and_binary_and_applies_back() {
         // Port of the shelve-patch test of `commit.test.ts`.
         let dir = TempDir::new("patch-create");
@@ -1019,6 +1152,66 @@ diff --git a/old.txt b/new.txt\nsimilarity index 90%\nrename from old.txt\nrenam
         assert_eq!(
             out(&exec, dir.path(), &["status", "--porcelain", "--", "u.bin"]).await,
             "A  u.bin"
+        );
+    }
+
+    #[tokio::test]
+    async fn patch_staging_treats_added_and_renamed_paths_literally() {
+        let dir = TempDir::new("patch-stage-literal");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        fs::write(dir.path().join("old"), "rename me\n").unwrap();
+        fs::write(dir.path().join("a1.txt"), "base a\n").unwrap();
+        fs::write(dir.path().join("b1.txt"), "base b\n").unwrap();
+        commit_all(&exec, dir.path(), "init").await;
+        exec.run(Some(dir.path()), &["mv", "old", "a[1].txt"])
+            .await
+            .unwrap();
+        fs::write(dir.path().join("b[1].txt"), "new file\n").unwrap();
+        exec.run(
+            Some(dir.path()),
+            &["--literal-pathspecs", "add", "--", "b[1].txt"],
+        )
+        .await
+        .unwrap();
+        let repo = open_repo(&exec, dir.path());
+        repo.refresh().await.unwrap();
+        let change_set = repo.status().changes;
+        let patch =
+            create_patch_from_changes(&exec, &repo, &change_set, &CreatePatchOptions::default())
+                .await
+                .unwrap();
+        assert!(patch
+            .files
+            .iter()
+            .any(|file| file.status == ChangeStatus::Renamed && file.path == "a[1].txt"));
+        assert!(patch
+            .files
+            .iter()
+            .any(|file| file.status == ChangeStatus::Added && file.path == "b[1].txt"));
+        exec.run(Some(dir.path()), &["reset", "--hard", "HEAD"])
+            .await
+            .unwrap();
+        fs::write(dir.path().join("a1.txt"), "unrelated a\n").unwrap();
+        fs::write(dir.path().join("b1.txt"), "unrelated b\n").unwrap();
+        assert!(!apply_patch(&exec, &repo, &patch.patch, &patch.files)
+            .await
+            .unwrap());
+        let status = exec
+            .run(
+                Some(dir.path()),
+                &["status", "--porcelain", "--", "a1.txt", "b1.txt"],
+            )
+            .await
+            .unwrap();
+        assert_eq!(status.stdout_utf8(), " M a1.txt\n M b1.txt\n");
+        assert_eq!(
+            out(&exec, dir.path(), &["show", ":a[1].txt"]).await,
+            "rename me"
+        );
+        assert_eq!(
+            out(&exec, dir.path(), &["show", ":b[1].txt"]).await,
+            "new file"
         );
     }
 

@@ -25,6 +25,7 @@ const stashKey = (s: StashInfo) => `stash:${s.root}\u0000${s.hash}`;
 
 export interface StashTabProps {
   state: CommitViewState;
+  activeRoot?: string;
   /**
    * Opens a file in the built-in viewer (`file` tab). `Edit Source (F4)` uses it, so the viewer
    * shows the working-tree version of the file; `openSource` stays the fallback.
@@ -36,7 +37,11 @@ export interface StashTabProps {
  * The Stash tab (SavedPatchesUi with the git stash provider): the list of stashes on top,
  * the changes of the selected stash below, and Apply / Pop buttons.
  */
-export function StashTab({ state, onOpenFile }: StashTabProps) {
+export function StashTab({ state, activeRoot, onOpenFile }: StashTabProps) {
+  const createRoot = activeRoot ?? (state.repos.length === 1 ? state.repos[0].root : undefined);
+  const createStash = () => {
+    if (createRoot) fire(commands.commitStashChanges({ root: createRoot }));
+  };
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(state.repos.map(r => `repo:${r.root}`)));
   const [selection, setSelection] = useState<Set<string>>(new Set());
   const [fileExpanded, setFileExpanded] = useState<Set<string>>(new Set());
@@ -141,7 +146,7 @@ export function StashTab({ state, onOpenFile }: StashTabProps) {
       <div class="empty-text">
         {t('No stashes or shelves added.')}
         <br />
-        <button type="button" class="link" onClick={() => fire(commands.commitStashChanges())}>
+        <button type="button" class="link" disabled={!createRoot} onClick={createStash}>
           {t('Stash Changes…')}
         </button>
       </div>
@@ -186,6 +191,7 @@ export function StashTab({ state, onOpenFile }: StashTabProps) {
           emptyText={files ? t('No changes') : <span class="spinner" style={{ display: 'inline-block' }} />}
         />
         <div class="stash-buttons">
+          <Button disabled={!createRoot} onClick={createStash}>{t('Stash Changes…')}</Button>
           <Button
             disabled={!selectedStash}
             tip={t('Apply — apply and keep the stash in the list.')}

@@ -22,6 +22,7 @@
 //!   (`git commit --no-edit` / `<op> --continue` with `GIT_EDITOR=':'`).
 
 use std::collections::HashMap;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -31,7 +32,8 @@ use rebased_merge::model::{MergeModel, Side as MSide};
 use rebased_merge::{join_text, split_text};
 use rebased_types::git::{Change, OngoingOperation};
 use rebased_types::merge::{
-    MergeFinish, MergeInit, MergeProgress, MergeResult, MergeSettings, MergeTitles, Side,
+    ChangeState, IgnorePolicy, MergeFinish, MergeInit, MergeProgress, MergeResult, MergeSettings,
+    MergeTitles, Side,
 };
 
 use crate::error::CoreError;
@@ -71,6 +73,154 @@ pub enum FileResolution {
     Resolved(MergeResult),
 }
 
+// Only metadata lives in SQLite. The working tree remains the sole source of draft text.
+const MAX_DRAFT_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_DRAFT_STATES: usize = 20_000;
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+struct DraftIdentity {
+    head: String,
+    merge_head: String,
+    merge_head_written: SystemTime,
+    stages: String,
+    reverse: bool,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+struct DraftCheckpoint {
+    identity: DraftIdentity,
+    versions: Vec<DraftVersion>,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+struct DraftVersion {
+    hash: String,
+    ignore: IgnorePolicy,
+    states: Option<Vec<ChangeState>>,
+    content_modified: bool,
+    #[serde(default = "reviewed_by_default")]
+    reviewed: bool,
+}
+
+fn reviewed_by_default() -> bool {
+    true
+}
+
+fn draft_key(root: &Path, path: &str) -> String {
+    format!("merge.draft.v1:{}", serde_json::json!([root, path]))
+}
+
+/// Git versions that predate root-ref support in show-ref keep AUTO_MERGE
+/// as an exact loose ref in this worktree's Git directory. A present invalid
+/// file is not equivalent to an absent file: never follow it through Git.
+fn loose_auto_merge_ref(git_dir: &Path) -> std::io::Result<Option<String>> {
+    #[cfg(unix)]
+    {
+        use rustix::fs::{open, openat, Mode, OFlags};
+        let directory = open(
+            git_dir,
+            OFlags::DIRECTORY | OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
+        let fd = match openat(
+            &directory,
+            "AUTO_MERGE",
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => fd,
+            Err(rustix::io::Errno::NOENT) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let file = std::fs::File::from(fd);
+        if !file.metadata()?.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "AUTO_MERGE is not a regular file",
+            ));
+        }
+        let mut value = String::new();
+        // A direct SHA-1/SHA-256 ref is at most 64 hex digits plus newline.
+        // Read an extra byte so an overlong value cannot pass as a prefix.
+        file.take(66).read_to_string(&mut value)?;
+        if value.len() == 66 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "AUTO_MERGE ref is overlong",
+            ));
+        }
+        Ok(Some(value))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = git_dir;
+        Ok(None)
+    }
+}
+
+fn draft_worktree(root: &Path, path: &str) -> Result<Vec<u8>, CoreError> {
+    crate::commit::git_ops::validate_rel_path(path)?;
+    let root = root.canonicalize()?;
+    let target = root.join(path);
+    if target.canonicalize()? != target || !target.metadata()?.is_file() {
+        return Err(CoreError::Invalid(format!(
+            "Not a regular repository file: {path}"
+        )));
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(target)?
+        .take(MAX_DRAFT_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_DRAFT_BYTES {
+        return Err(CoreError::Invalid(format!(
+            "Merge draft is too large: {path}"
+        )));
+    }
+    Ok(bytes)
+}
+
+// Write a managed result as one replacement so a crash cannot leave a
+// partial file that matches neither recoverable checkpoint.
+fn replace_draft(root: &Path, path: &str, prior: &[u8], content: &[u8]) -> Result<(), CoreError> {
+    if draft_worktree(root, path)? != prior {
+        return Err(CoreError::Invalid(format!(
+            "The working tree changed while saving {path}"
+        )));
+    }
+    if prior == content {
+        return Ok(());
+    }
+    static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let target = root.canonicalize()?.join(path);
+    let scratch = target.with_file_name(format!(
+        ".rebased-merge-draft-{}-{}.tmp",
+        std::process::id(),
+        TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&scratch)?;
+    let result = (|| -> Result<(), CoreError> {
+        file.write_all(content)?;
+        file.set_permissions(target.metadata()?.permissions())?;
+        file.sync_all()?;
+        drop(file);
+        if draft_worktree(root, path)? != prior {
+            return Err(CoreError::Invalid(format!(
+                "The working tree changed while saving {path}"
+            )));
+        }
+        std::fs::rename(&scratch, target)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(scratch);
+    }
+    result
+}
+
 /// Per-file state of the iterative session (the reference `FileModel`).
 #[derive(Debug, Clone)]
 pub struct FileConflictState {
@@ -90,6 +240,10 @@ pub struct FileConflictState {
     pub saved: bool,
     /// The last progress applied through the merge window.
     pub saved_progress: Option<MergeProgress>,
+    // Exact last worktree bytes observed for a managed Merge draft (not set for other sessions).
+    draft_hash: Option<String>,
+    draft_identity: Option<DraftIdentity>,
+    editor_ignore: Option<IgnorePolicy>,
     pub resolution: FileResolution,
 }
 
@@ -166,6 +320,9 @@ pub struct ConflictSession {
     /// Stash / Shelf restore context says so.
     pub(crate) reverse: bool,
     pub(crate) description: SessionDescription,
+    // Pinned at session creation; losing live stages must not make later
+    // writes fall back to the unprotected non-merge path.
+    managed_merge: bool,
     state: Mutex<SessionState>,
 }
 
@@ -225,6 +382,19 @@ fn read_file<R>(
 ) -> Option<R> {
     let st = sess.state.lock().expect("conflicts session state");
     st.files.iter().find(|x| x.path == path).map(f)
+}
+
+fn text_conflict_has_model(sess: &ConflictSession, path: &str) -> Result<bool, CoreError> {
+    match read_file(sess, path, |f| (f.kind, f.model.is_some())) {
+        None => Err(CoreError::Invalid(format!(
+            "file {path} is not part of session {}",
+            sess.id
+        ))),
+        Some((ConflictKind::Text, has_model)) => Ok(has_model),
+        Some(_) => Err(CoreError::Invalid(format!(
+            "file {path} cannot be merged in the three-pane window (binary or deleted/modified); accept a side instead"
+        ))),
+    }
 }
 
 fn update_file<R>(
@@ -385,8 +555,13 @@ impl ConflictsService {
         if conflicts.is_empty() {
             return Err(CoreError::Invalid("no conflicts to resolve".into()));
         }
+        let operation = repo.detect_operation();
         let reverse = context.as_ref().map(|c| c.reverse).unwrap_or(false)
-            || repo.detect_operation() == OngoingOperation::Rebase;
+            || operation == OngoingOperation::Rebase;
+        let managed_merge = self.store.is_some()
+            && context.is_none()
+            && !reverse
+            && operation == OngoingOperation::Merge;
         let info = repo.info();
         let git_dir = repo.git_dir().to_path_buf();
         let refs = repo.refs();
@@ -405,6 +580,7 @@ impl ConflictsService {
             context,
             reverse,
             description,
+            managed_merge,
             state: Mutex::new(SessionState {
                 files,
                 resolve_pressed_once: false,
@@ -480,6 +656,9 @@ impl ConflictsService {
                 was_reviewed: false,
                 saved: false,
                 saved_progress: None,
+                draft_hash: None,
+                draft_identity: None,
+                editor_ignore: None,
                 resolution: unresolved,
             });
         }
@@ -497,6 +676,9 @@ impl ConflictsService {
                 was_reviewed: false,
                 saved: false,
                 saved_progress: None,
+                draft_hash: None,
+                draft_identity: None,
+                editor_ignore: None,
                 resolution: unresolved,
             });
         }
@@ -514,6 +696,9 @@ impl ConflictsService {
             was_reviewed: false,
             saved: false,
             saved_progress: None,
+            draft_hash: None,
+            draft_identity: None,
+            editor_ignore: None,
             resolution: unresolved,
         })
     }
@@ -557,6 +742,304 @@ impl ConflictsService {
 
     // ------------------------------------------------------------ merge window
 
+    // Persistence is scoped to ordinary Git merges with an explicit MERGE_HEAD.
+    // Other conflict contexts do not necessarily offer a durable operation identity.
+    async fn draft_identity(
+        &self,
+        sess: &ConflictSession,
+        path: &str,
+    ) -> Result<Option<DraftIdentity>, CoreError> {
+        if !sess.managed_merge || sess.repo.detect_operation() != OngoingOperation::Merge {
+            return Ok(None);
+        }
+        let head = self
+            .exec
+            .run_with(
+                Some(&sess.root),
+                &["rev-parse", "--verify", "HEAD"],
+                ExecOptions {
+                    quiet: true,
+                    ..Default::default()
+                },
+            )
+            .await?
+            .stdout_utf8();
+        let marker = sess.repo.git_dir().join("MERGE_HEAD");
+        let merge_head = std::fs::read_to_string(&marker)?;
+        // Abort + rerun can reproduce the same refs and three stage objects.
+        // The operation marker is recreated even in that case.
+        let merge_head_written = marker.metadata()?.modified()?;
+        let stages = self
+            .exec
+            .run_with(
+                Some(&sess.root),
+                &[
+                    "--literal-pathspecs",
+                    "ls-files",
+                    "--unmerged",
+                    "-z",
+                    "--",
+                    path,
+                ],
+                ExecOptions {
+                    quiet: true,
+                    ..Default::default()
+                },
+            )
+            .await?
+            .stdout_utf8();
+        if stages.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(DraftIdentity {
+            head,
+            merge_head,
+            merge_head_written,
+            stages,
+            reverse: sess.reverse,
+        }))
+    }
+
+    async fn draft_hash(&self, root: &Path, bytes: Vec<u8>) -> Result<String, CoreError> {
+        Ok(self
+            .exec
+            .run_with(
+                Some(root),
+                &["hash-object", "--stdin", "--no-filters"],
+                ExecOptions {
+                    input: Some(bytes),
+                    quiet: true,
+                    ..Default::default()
+                },
+            )
+            .await?
+            .stdout_utf8()
+            .trim()
+            .to_owned())
+    }
+
+    fn preserve_worktree_error(path: &str, reason: &str) -> CoreError {
+        CoreError::Invalid(format!(
+            "{reason} for {path}; the working tree was left unchanged. Finish resolving the current file in an external editor, stage only this file, then use Continue Merge."
+        ))
+    }
+
+    /// A fresh Result can start from the index stages only if the disk bytes
+    /// still match Git's original conflict output. Older/non-ort merges and
+    /// checkout filters may lack such an exact baseline; preserve their bytes.
+    async fn is_pristine_conflict(
+        &self,
+        repo: &Repository,
+        path: &str,
+        bytes: &[u8],
+    ) -> Result<bool, CoreError> {
+        let root = repo.root();
+        let oid_text = match loose_auto_merge_ref(repo.git_dir()) {
+            Ok(Some(oid)) => oid,
+            Ok(None) => {
+                // A backend such as reftable can store root refs without a
+                // loose file. Use exact lookup, never a DWIM revision name.
+                let reference = self
+                    .exec
+                    .run_with(
+                        Some(root),
+                        &["show-ref", "--verify", "--hash", "--", "AUTO_MERGE"],
+                        ExecOptions {
+                            quiet: true,
+                            allow_failure: true,
+                            ..Default::default()
+                        },
+                    )
+                    .await?;
+                if reference.exit_code != 0 {
+                    return Ok(false);
+                }
+                reference.stdout_utf8()
+            }
+            Err(_) => return Ok(false),
+        };
+        let oid = oid_text.strip_suffix('\n').unwrap_or(&oid_text);
+        if !matches!(oid.len(), 40 | 64) || !oid.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Ok(false);
+        }
+        let format = self
+            .exec
+            .run_with(
+                Some(root),
+                &["rev-parse", "--show-object-format"],
+                ExecOptions {
+                    quiet: true,
+                    allow_failure: true,
+                    ..Default::default()
+                },
+            )
+            .await?;
+        if format.exit_code != 0 {
+            return Ok(false);
+        }
+        let format = format.stdout_utf8();
+        let width = match format.strip_suffix('\n').unwrap_or(&format) {
+            "sha1" => 40,
+            "sha256" => 64,
+            _ => return Ok(false),
+        };
+        // Git can DWIM a hex string of the wrong length as a named ref.
+        if oid.len() != width {
+            return Ok(false);
+        }
+        let spec = format!("{oid}:{path}");
+        let out = self
+            .exec
+            .run_with(
+                Some(root),
+                &["cat-file", "blob", &spec],
+                ExecOptions {
+                    quiet: true,
+                    allow_failure: true,
+                    ..Default::default()
+                },
+            )
+            .await?;
+        Ok(out.exit_code == 0 && out.stdout == bytes)
+    }
+
+    async fn resume_draft(&self, sess: &ConflictSession, path: &str) -> Result<(), CoreError> {
+        let Some(store) = &self.store else {
+            return Ok(());
+        };
+        let Some(identity) = self.draft_identity(sess, path).await? else {
+            if sess.managed_merge {
+                return Err(CoreError::Invalid(format!(
+                    "Git no longer reports this merge conflict for {path}; the working tree was left unchanged. Refresh the Conflicts dialog."
+                )));
+            }
+            return Ok(());
+        };
+        let bytes = draft_worktree(&sess.root, path)?;
+        let hash = self.draft_hash(&sess.root, bytes.clone()).await?;
+        let ignore = self.merge_settings()?.ignore;
+        let stored = store
+            .get_kv(&draft_key(&sess.root, path))?
+            .and_then(|value| serde_json::from_value::<DraftCheckpoint>(value).ok())
+            .filter(|draft| draft.identity == identity);
+        let version = match stored {
+            Some(draft) => Some(
+                draft
+                    .versions
+                    .into_iter()
+                    .find(|v| v.hash == hash)
+                    .ok_or_else(|| {
+                        Self::preserve_worktree_error(
+                            path,
+                            "The saved merge draft was changed outside Rebased",
+                        )
+                    })?,
+            ),
+            None => None,
+        };
+        let has_editor_baseline =
+            read_file(sess, path, |file| file.draft_identity.is_some()).unwrap_or(false);
+        if !has_editor_baseline
+            && !version
+                .as_ref()
+                .is_some_and(|candidate| candidate.states.is_some())
+            && !self.is_pristine_conflict(&sess.repo, path, &bytes).await?
+        {
+            return Err(Self::preserve_worktree_error(
+                path,
+                "Rebased could not verify the original Git conflict text",
+            ));
+        }
+        let mut original_model = None;
+        if let Some(version) = version
+            .as_ref()
+            .filter(|v| v.states.is_some() && v.ignore != ignore)
+        {
+            let (base, left, right) = self.read_stages(&sess.repo, path, sess.reverse).await?;
+            original_model = Some(MergeModel::create(
+                &split_text(&String::from_utf8_lossy(&base)).lines,
+                &split_text(&String::from_utf8_lossy(&left)).lines,
+                &split_text(&String::from_utf8_lossy(&right)).lines,
+                merge_window::ignore_from_dto(version.ignore),
+            ));
+        }
+        update_file(sess, path, |file| -> Result<(), CoreError> {
+            if let Some(open_identity) = &file.draft_identity {
+                if open_identity != &identity || file.draft_hash.as_ref() != Some(&hash) {
+                    return Err(CoreError::Invalid(format!(
+                        "Merge conflict or worktree changed for {path}"
+                    )));
+                }
+                return Ok(()); // In-session state remains authoritative.
+            }
+            if let Some(model) = original_model {
+                file.model = Some(model);
+            }
+            file.editor_ignore = Some(ignore);
+            if let (Some(version), Some(model)) = (version, file.model.as_mut()) {
+                if let Some(states) = version.states {
+                    let text = std::str::from_utf8(&bytes).map_err(|_| {
+                        CoreError::Invalid(format!("Saved merge draft is not UTF-8: {path}"))
+                    })?;
+                    let split = split_text(text);
+                    model.lines = split.lines;
+                    if states.len() == model.states.len()
+                        && states.iter().all(|state| {
+                            state.start >= 0
+                                && state.end >= state.start
+                                && state.end as usize <= model.lines.len()
+                        })
+                    {
+                        model.states = merge_window::states_from_dto(&states);
+                    } else {
+                        // Preserve exact bytes even when a newer app uses different hunk
+                        // ranges. Discard completion flags rather than marking a wrong hunk.
+                        let size = model.lines.len() as i64;
+                        for state in &mut model.states {
+                            state.start = state.start.min(size);
+                            state.end = state.end.min(size);
+                            state.resolved_left = false;
+                            state.resolved_right = false;
+                        }
+                    }
+                    model.content_modified = version.content_modified;
+                    file.editor_ignore = Some(version.ignore);
+                    file.was_reviewed = version.reviewed;
+                    file.saved = true;
+                }
+            }
+            file.draft_hash = Some(hash);
+            file.draft_identity = Some(identity);
+            Ok(())
+        })
+        .ok_or_else(|| CoreError::Invalid(format!("File is not part of this conflict: {path}")))?
+    }
+
+    /// Associate whitespace state with the editor that produced its hunk coordinates.
+    pub fn set_editor_ignore(
+        &self,
+        session_id: &str,
+        path: &str,
+        ignore: IgnorePolicy,
+    ) -> Result<(), CoreError> {
+        let sess = self.session(session_id)?;
+        update_file(&sess, path, |file| file.editor_ignore = Some(ignore))
+            .ok_or_else(|| CoreError::Invalid(format!("File is not part of this conflict: {path}")))
+    }
+
+    /// Preflight before creating a native window, whose close protocol needs a loaded editor.
+    pub async fn validate_manual_merge_file(
+        &self,
+        session_id: &str,
+        path: &str,
+    ) -> Result<(), CoreError> {
+        let sess = self.session(session_id)?;
+        if !text_conflict_has_model(&sess, path)? {
+            self.prepare_model(&sess, path).await?;
+        }
+        self.resume_draft(&sess, path).await
+    }
+
     /// `openMerge` for one file: the `MergeInit` payload with the latest
     /// `MergeProgress` (`Save and Close` continuation). Binary and
     /// deleted/modified files are not mergeable — they go through
@@ -567,24 +1050,10 @@ impl ConflictsService {
         path: &str,
     ) -> Result<MergeInit, CoreError> {
         let sess = self.session(session_id)?;
-        match read_file(&sess, path, |f| (f.kind, f.model.is_some())) {
-            None => {
-                return Err(CoreError::Invalid(format!(
-                    "file {path} is not part of session {session_id}"
-                )))
-            }
-            Some((ConflictKind::Text, has_model)) => {
-                if !has_model {
-                    // Rebuilt after a revert.
-                    self.prepare_model(&sess, path).await?;
-                }
-            }
-            Some(_) => {
-                return Err(CoreError::Invalid(format!(
-                    "file {path} cannot be merged in the three-pane window (binary or deleted/modified); accept a side instead"
-                )))
-            }
+        if !text_conflict_has_model(&sess, path)? {
+            self.prepare_model(&sess, path).await?;
         }
+        self.resume_draft(&sess, path).await?;
         let (base, yours, theirs) = self.read_stages(&sess.repo, path, sess.reverse).await?;
         let base = String::from_utf8_lossy(&base).into_owned();
         let left = String::from_utf8_lossy(&yours).into_owned();
@@ -605,13 +1074,17 @@ impl ConflictsService {
             }
         })
         .expect("file part of session");
+        let mut settings = self.merge_settings()?;
+        if let Some(ignore) = read_file(&sess, path, |file| file.editor_ignore).flatten() {
+            settings.ignore = ignore;
+        }
         Ok(merge_window::build_merge_init(
             path,
             titles,
             &base,
             &left,
             &right,
-            self.merge_settings()?,
+            settings,
             self.context_lines()?,
             Some(progress),
         ))
@@ -627,7 +1100,29 @@ impl ConflictsService {
         path: &str,
         finish: MergeFinish,
     ) -> Result<(), CoreError> {
+        self.save_file_progress_with_review(session_id, path, finish, true, None)
+            .await
+    }
+
+    async fn save_file_progress_with_review(
+        &self,
+        session_id: &str,
+        path: &str,
+        finish: MergeFinish,
+        reviewed: bool,
+        planned_start: Option<(String, DraftIdentity)>,
+    ) -> Result<(), CoreError> {
         let sess = self.session(session_id)?;
+        // An empty payload is reserved for explicitly discarding the buffer.
+        // A real blank editor has one empty line, not zero lines.
+        if finish.result == MergeResult::Cancel
+            && finish.lines.is_empty()
+            && finish.states.is_empty()
+            && !finish.content_modified
+        {
+            text_conflict_has_model(&sess, path)?;
+            return Ok(());
+        }
         let needs_model = read_file(&sess, path, |f| {
             f.kind == ConflictKind::Text && f.model.is_none()
         })
@@ -653,6 +1148,76 @@ impl ConflictsService {
                 "file {path} cannot be merged in the three-pane window (binary or deleted/modified); accept a side instead"
             )));
         };
+        let unchanged = finish.result == MergeResult::Cancel
+            && read_file(&sess, path, |file| {
+                file.model.as_ref().is_some_and(|model| {
+                    finish.lines == model.lines
+                        && finish.states == merge_window::states_to_dto(&model.states)
+                })
+            })
+            .unwrap_or(false);
+        let should_write = finish.result != MergeResult::Cancel || modified;
+        let draft = if let Some((expected, open_identity, ignore)) =
+            read_file(&sess, path, |file| {
+                Some((
+                    file.draft_hash.clone()?,
+                    file.draft_identity.clone()?,
+                    file.editor_ignore?,
+                ))
+            })
+            .flatten()
+        {
+            if planned_start
+                .as_ref()
+                .is_some_and(|(hash, identity)| hash != &expected || identity != &open_identity)
+            {
+                return Err(CoreError::Invalid(format!(
+                    "A newer merge checkpoint exists: {path}"
+                )));
+            }
+            if unchanged {
+                return Ok(()); // No worktree/hash/index reads are needed for an unchanged close.
+            }
+            let bytes_on_disk = draft_worktree(&sess.root, path)?;
+            let current = self.draft_hash(&sess.root, bytes_on_disk.clone()).await?;
+            let identity = self.draft_identity(&sess, path).await?;
+            if current != expected || identity.as_ref() != Some(&open_identity) {
+                return Err(CoreError::Invalid(format!(
+                    "The merge result for {path} or its index was changed outside Rebased; copy any edits before closing"
+                )));
+            }
+            let next = if should_write {
+                let crlf = model_info.expect("merge model checked").0;
+                let bytes = join_text(&finish.lines, crlf).into_bytes();
+                if finish.lines.is_empty()
+                    || bytes.len() as u64 > MAX_DRAFT_BYTES
+                    || finish.states.len() > MAX_DRAFT_STATES
+                {
+                    return Err(CoreError::Invalid(format!(
+                        "Merge draft is too large or empty: {path}"
+                    )));
+                }
+                let hash = self.draft_hash(&sess.root, bytes).await?;
+                Some(DraftVersion {
+                    hash,
+                    ignore,
+                    states: Some(finish.states.clone()),
+                    content_modified: finish.content_modified,
+                    reviewed,
+                })
+            } else {
+                None
+            };
+            Some((expected, bytes_on_disk, open_identity, next))
+        } else {
+            if planned_start.is_some() || (should_write && sess.managed_merge) {
+                return Err(Self::preserve_worktree_error(
+                    path,
+                    "No verified Merge Window baseline is available",
+                ));
+            }
+            None
+        };
         // Apply the payload and save, under one lock.
         {
             let mut st = sess.state.lock().expect("conflicts session state");
@@ -661,22 +1226,75 @@ impl ConflictsService {
                     "file {path} is not part of session {session_id}"
                 )));
             };
+            if let Some((expected, bytes_on_disk, _, _)) = &draft {
+                // Another callback may have advanced this session while Git was running.
+                if f.draft_hash.as_ref() != Some(expected) {
+                    return Err(CoreError::Invalid(format!(
+                        "A newer merge checkpoint exists: {path}"
+                    )));
+                }
+                let latest = draft_worktree(&sess.root, path)?;
+                if &latest != bytes_on_disk {
+                    return Err(CoreError::Invalid(format!(
+                        "The working tree changed while saving {path}"
+                    )));
+                }
+            }
             let Some(model) = f.model.as_mut() else {
                 return Err(CoreError::Invalid(format!(
                     "file {path} has no merge model"
                 )));
             };
+            if finish.result != MergeResult::Cancel || modified {
+                let content = join_text(
+                    if finish.lines.is_empty() {
+                        &model.lines
+                    } else {
+                        &finish.lines
+                    },
+                    f.crlf,
+                );
+                if let Some((expected, before, identity, Some(next))) = draft {
+                    let store = self.store.as_ref().expect("managed draft has store");
+                    let key = draft_key(&sess.root, path);
+                    let previous = store
+                        .get_kv(&key)?
+                        .and_then(|value| serde_json::from_value::<DraftCheckpoint>(value).ok())
+                        .filter(|record| record.identity == identity)
+                        .and_then(|record| {
+                            record.versions.into_iter().find(|v| v.hash == expected)
+                        });
+                    let hash = next.hash.clone();
+                    // Persist both possibilities before writing. On interruption the
+                    // working-tree hash selects the previous or next checkpoint.
+                    let mut versions = vec![next];
+                    if hash != expected {
+                        versions.push(previous.unwrap_or(DraftVersion {
+                            hash: expected,
+                            ignore: versions[0].ignore,
+                            states: None,
+                            content_modified: false,
+                            reviewed: false,
+                        }));
+                    }
+                    store.set_kv(
+                        &key,
+                        serde_json::to_value(DraftCheckpoint { identity, versions })
+                            .map_err(|error| CoreError::Other(error.to_string()))?,
+                    )?;
+                    replace_draft(&sess.root, &f.path, &before, content.as_bytes())?;
+                    f.draft_hash = Some(hash);
+                } else {
+                    std::fs::write(sess.root.join(&f.path), content)?;
+                }
+                f.saved = true;
+            }
             if !finish.lines.is_empty() {
                 model.lines = finish.lines.clone();
                 model.states = merge_window::states_from_dto(&finish.states);
                 model.content_modified = finish.content_modified;
             }
-            if finish.result != MergeResult::Cancel || modified {
-                let content = join_text(&model.lines, f.crlf);
-                std::fs::write(sess.root.join(&f.path), content)?;
-                f.saved = true;
-            }
-            f.was_reviewed = true;
+            f.was_reviewed = reviewed;
             f.saved_progress = Some(MergeProgress {
                 lines: model.lines.clone(),
                 states: merge_window::states_to_dto(&model.states),
@@ -729,33 +1347,59 @@ impl ConflictsService {
                 .map(|f| f.path.clone())
                 .collect()
         };
+        let mut planned = Vec::new();
         for path in targets {
-            // prepareModel: rebuild after a revert; skip non-mergeable.
-            let kind_missing = read_file(&sess, &path, |f| (f.kind, f.model.is_none()));
-            match kind_missing {
-                Some((ConflictKind::Text, true)) => {
-                    self.prepare_model(&sess, &path).await?;
-                }
+            // Rebuild after revert; binary and deleted/modified paths stay
+            // available through their explicit "accept a side" actions.
+            match read_file(&sess, &path, |f| (f.kind, f.model.is_none())) {
+                Some((ConflictKind::Text, true)) => self.prepare_model(&sess, &path).await?,
                 Some((ConflictKind::Text, false)) => {}
-                _ => continue, // Binary / deleted-modified: no merge model.
+                _ => continue,
             }
-            // resolveAllChangesAutomatically + save.
-            {
-                let mut st = sess.state.lock().expect("conflicts session state");
-                let Some(f) = st.files.iter_mut().find(|x| x.path == path) else {
+            let candidate = || {
+                read_file(&sess, &path, |file| {
+                    let mut model = file.model.clone()?;
+                    model.resolve_all_changes_automatically().then(|| {
+                        (
+                            MergeFinish {
+                                result: MergeResult::Cancel,
+                                lines: model.lines,
+                                states: merge_window::states_to_dto(&model.states),
+                                content_modified: model.content_modified,
+                            },
+                            file.draft_hash.clone().zip(file.draft_identity.clone()),
+                        )
+                    })
+                })
+                .flatten()
+            };
+            let Some(mut planned_file) = candidate() else {
+                continue;
+            };
+            if sess.managed_merge {
+                // Preflight every would-be write before changing any file.
+                // If recovery loaded a newer model, plan from that snapshot.
+                self.resume_draft(&sess, &path).await?;
+                let Some(current) = candidate() else {
                     continue;
                 };
-                let Some(model) = f.model.as_mut() else {
-                    continue;
-                };
-                if !model.resolve_all_changes_automatically() {
-                    continue;
+                planned_file = current;
+            }
+            planned.push((path, planned_file));
+        }
+        for (written, (path, (finish, planned_start))) in planned.into_iter().enumerate() {
+            let result = self
+                .save_file_progress_with_review(session_id, &path, finish, false, planned_start)
+                .await;
+            if let Err(error) = result {
+                if written == 0 {
+                    return Err(error);
                 }
-                model.take_edits();
-                f.was_reviewed = false;
-                let content = join_text(&model.lines, f.crlf);
-                std::fs::write(sess.root.join(&f.path), content)?;
-                f.saved = true;
+                // An external edit can still race the guarded writes after
+                // preflight. Be explicit about files already saved.
+                return Err(CoreError::Other(format!(
+                    "Automatically saved {written} file(s) before stopping: {error}"
+                )));
             }
         }
         let (resolved, unresolved, files_with_unresolved, status) = {
@@ -790,7 +1434,9 @@ impl ConflictsService {
                 } else if files_with_unresolved == 1 {
                     format!("{unresolved} conflicts in 1 file still require attention")
                 } else {
-                    format!("{unresolved} conflicts in {files_with_unresolved} files still require attention")
+                    format!(
+                        "{unresolved} conflicts in {files_with_unresolved} files still require attention"
+                    )
                 };
                 format!("{resolved_text} {remaining_text}")
             };
@@ -973,6 +1619,11 @@ impl ConflictsService {
                 }
                 f.model = None;
                 f.saved_progress = None;
+                f.draft_hash = None;
+                f.draft_identity = None;
+                if let Some(store) = &self.store {
+                    store.set_kv(&draft_key(&sess.root, path), serde_json::Value::Null)?;
+                }
                 f.was_reviewed = false;
                 f.saved = false;
                 f.resolution = FileResolution::Unresolved;
@@ -1032,6 +1683,39 @@ impl ConflictsService {
                 } else if f.saved {
                     restore.push(f.path.clone());
                 }
+            }
+        }
+        // Do not stage an unknown result or restore conflict markers over
+        // out-of-band edits. Externally staged paths are not in the live set.
+        for path in add.iter().chain(&restore) {
+            let Some((pinned, accepted_side)) = read_file(&sess, path, |file| {
+                let explicitly_accepted_side = matches!(
+                    file.resolution,
+                    FileResolution::Resolved(MergeResult::Left | MergeResult::Right)
+                );
+                let accepted_side = file
+                    .model
+                    .as_ref()
+                    .filter(|_| explicitly_accepted_side)
+                    .map(|model| join_text(&model.lines, file.crlf));
+                (file.draft_identity.is_some(), accepted_side)
+            }) else {
+                continue;
+            };
+            if let Some(content) = accepted_side {
+                // Accept Yours/Theirs intentionally replaces the file. Guard
+                // the later stage against edits made after that choice.
+                if sess.managed_merge
+                    && (self.draft_identity(&sess, path).await?.is_none()
+                        || draft_worktree(&sess.root, path)? != content.as_bytes())
+                {
+                    return Err(Self::preserve_worktree_error(
+                        path,
+                        "The selected side was changed outside Rebased",
+                    ));
+                }
+            } else if pinned {
+                self.resume_draft(&sess, path).await?;
             }
         }
         if !add.is_empty() {
@@ -1266,28 +1950,38 @@ mod tests {
     /// a modified line only ours touched, a word-level conflict both
     /// sides changed in different words, and a hard conflict.
     fn merge_crlf_repo(dir: &Path) {
+        merge_crlf_files_repo(dir, &["f.txt"]);
+    }
+
+    fn merge_crlf_files_repo(dir: &Path, paths: &[&str]) {
         git(dir, &["init", "-q", "-b", "main", "."]);
         git(dir, &["config", "user.email", "test@example.com"]);
         git(dir, &["config", "user.name", "Test"]);
-        fs::write(
-            dir.join("f.txt"),
-            b"intro\r\nx = 1\r\nsize = 10 x 20\r\nmid\r\ncolor = red\r\ntail\r\n",
-        )
-        .unwrap();
+        for path in paths {
+            fs::write(
+                dir.join(path),
+                b"intro\r\nx = 1\r\nsize = 10 x 20\r\nmid\r\ncolor = red\r\ntail\r\n",
+            )
+            .unwrap();
+        }
         commit_all(dir, "base");
         git(dir, &["checkout", "-b", "feature"]);
-        fs::write(
-            dir.join("f.txt"),
-            b"intro\r\nx = 1\r\nsize = 10 x 40\r\nmid\r\ncolor = green\r\ntail\r\n",
-        )
-        .unwrap();
+        for path in paths {
+            fs::write(
+                dir.join(path),
+                b"intro\r\nx = 1\r\nsize = 10 x 40\r\nmid\r\ncolor = green\r\ntail\r\n",
+            )
+            .unwrap();
+        }
         commit_all(dir, "feature work");
         git(dir, &["checkout", "main"]);
-        fs::write(
-            dir.join("f.txt"),
-            b"intro-main\r\nx = 1\r\nsize = 30 x 20\r\nmid\r\ncolor = blue\r\ntail\r\n",
-        )
-        .unwrap();
+        for path in paths {
+            fs::write(
+                dir.join(path),
+                b"intro-main\r\nx = 1\r\nsize = 30 x 20\r\nmid\r\ncolor = blue\r\ntail\r\n",
+            )
+            .unwrap();
+        }
         commit_all(dir, "main work");
         git_conflict(dir, &["merge", "-m", "merge feature", "feature"]);
     }
@@ -1616,6 +2310,568 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn managed_merge_refuses_unknown_worktree_bytes_before_first_open() {
+        for (tag, bytes, drop_auto_merge) in [
+            (
+                "preexisting-edit",
+                b"\xef\xbb\xbfoutside draft\r\nsecond\n".as_slice(),
+                false,
+            ),
+            ("invalid-utf8", b"outside draft\xff\r\n".as_slice(), false),
+            ("empty-edit", b"".as_slice(), false),
+            ("no-auto-merge", b"".as_slice(), true),
+        ] {
+            let dir = TempDir::new(tag);
+            let app = TempDir::new("unverified-merge-store");
+            merge_crlf_repo(&dir);
+            let exec = test_executor();
+            let repo = open_repo(&exec, &dir);
+            if drop_auto_merge {
+                git(&dir, &["update-ref", "-d", "AUTO_MERGE"]);
+            }
+            let svc = ConflictsService::new(
+                exec.clone(),
+                Some(Arc::new(Store::open(&app.join("state.db")).unwrap())),
+            );
+            let index_file = repo.git_dir().join("index");
+            let marker_file = repo.git_dir().join("MERGE_HEAD");
+            let head = git_out(&dir, &["rev-parse", "HEAD"]);
+            let index = fs::read(&index_file).unwrap();
+            let marker = fs::read(&marker_file).unwrap();
+            let pristine = read_file_bytes(&dir, "f.txt");
+            let bytes = if drop_auto_merge {
+                pristine.as_slice()
+            } else {
+                bytes
+            };
+            fs::write(dir.join("f.txt"), bytes).unwrap();
+            let session = svc.start_session(&repo, None).await.unwrap();
+
+            let error = svc
+                .validate_manual_merge_file(&session.session_id, "f.txt")
+                .await
+                .unwrap_err();
+            let message = error.to_string();
+            assert!(message.contains("external editor"), "{tag}: {message}");
+            assert!(message.contains("stage only this file"), "{tag}: {message}");
+            assert!(message.contains("Continue Merge"), "{tag}: {message}");
+            assert!(svc
+                .open_file_merge(&session.session_id, "f.txt")
+                .await
+                .is_err());
+            let direct_write = svc
+                .save_file_progress(
+                    &session.session_id,
+                    "f.txt",
+                    MergeFinish {
+                        result: MergeResult::Cancel,
+                        lines: vec!["unverified result".into()],
+                        states: vec![],
+                        content_modified: true,
+                    },
+                )
+                .await
+                .unwrap_err();
+            assert!(direct_write
+                .to_string()
+                .contains("No verified Merge Window baseline"));
+            assert_eq!(read_file_bytes(&dir, "f.txt"), bytes);
+            assert_eq!(fs::read(&index_file).unwrap(), index);
+            assert_eq!(fs::read(&marker_file).unwrap(), marker);
+            assert_eq!(git_out(&dir, &["rev-parse", "HEAD"]), head);
+
+            // The advised continuation uses the current bytes, not an old
+            // draft or regenerated conflict markers.
+            if tag == "preexisting-edit" {
+                git(&dir, &["add", "--", "f.txt"]);
+                let outcome = svc.accept_and_finish(&session.session_id).await.unwrap();
+                assert!(outcome.completed_operation);
+                assert_eq!(outcome.remaining_conflicts, 0);
+                let committed = std::process::Command::new("git")
+                    .current_dir(&dir.0)
+                    .args(["show", "HEAD:f.txt"])
+                    .output()
+                    .unwrap();
+                assert!(committed.status.success());
+                assert_eq!(committed.stdout, bytes);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn managed_automatic_resolve_preflights_every_write_and_keeps_a_reopenable_checkpoint() {
+        let dir = TempDir::new("managed-automatic-resolve");
+        let app = TempDir::new("managed-automatic-store");
+        merge_crlf_files_repo(&dir, &["a.txt", "z.txt"]);
+        let exec = test_executor();
+        let repo = open_repo(&exec, &dir);
+        let svc = ConflictsService::new(
+            exec,
+            Some(Arc::new(Store::open(&app.join("state.db")).unwrap())),
+        );
+        let initial_a = read_file_bytes(&dir, "a.txt");
+        let initial_z = read_file_bytes(&dir, "z.txt");
+        let head = git_out(&dir, &["rev-parse", "HEAD", "MERGE_HEAD"]);
+        let index = fs::read(repo.git_dir().join("index")).unwrap();
+        let external = b"externally edited before Automatic\r\n";
+        fs::write(dir.join("z.txt"), external).unwrap();
+        let session = svc.start_session(&repo, None).await.unwrap();
+        let error = svc
+            .resolve_all_simple(&session.session_id)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("for z.txt"));
+        assert!(error.to_string().contains("stage only this file"));
+        assert_eq!(
+            read_file_bytes(&dir, "a.txt"),
+            initial_a,
+            "no earlier file may be changed by failed preflight"
+        );
+        assert_eq!(read_file_bytes(&dir, "z.txt"), external);
+        assert_eq!(fs::read(repo.git_dir().join("index")).unwrap(), index);
+        assert_eq!(git_out(&dir, &["rev-parse", "HEAD", "MERGE_HEAD"]), head);
+
+        fs::write(dir.join("z.txt"), initial_z).unwrap();
+        let summary = svc.resolve_all_simple(&session.session_id).await.unwrap();
+        assert!(summary.resolved > 0 && summary.remaining_conflicts > 0);
+        let saved = read_file_bytes(&dir, "a.txt");
+        assert_ne!(saved, initial_a);
+        assert!(String::from_utf8(saved.clone())
+            .unwrap()
+            .contains("size = 30 x 40"));
+        let progress = svc
+            .open_file_merge(&session.session_id, "a.txt")
+            .await
+            .unwrap()
+            .progress
+            .unwrap();
+        assert_eq!(join_text(&progress.lines, true).as_bytes(), saved);
+        svc.end_session(&session.session_id);
+        let fresh = svc.start_session(&repo, None).await.unwrap();
+        let recovered = svc
+            .open_file_merge(&fresh.session_id, "a.txt")
+            .await
+            .unwrap()
+            .progress
+            .unwrap();
+        assert_eq!(recovered, progress);
+        assert_eq!(fs::read(repo.git_dir().join("index")).unwrap(), index);
+
+        // Accept and Finish would normally re-checkout unresolved saved
+        // files. An external edit after auto-resolve must stop that path.
+        fs::write(dir.join("a.txt"), external).unwrap();
+        let error = svc.accept_and_finish(&fresh.session_id).await.unwrap_err();
+        assert!(error.to_string().contains("changed outside Rebased"));
+        assert_eq!(read_file_bytes(&dir, "a.txt"), external);
+        assert_eq!(fs::read(repo.git_dir().join("index")).unwrap(), index);
+        assert_eq!(git_out(&dir, &["rev-parse", "HEAD", "MERGE_HEAD"]), head);
+    }
+
+    #[tokio::test]
+    async fn managed_finish_never_stages_edits_after_an_automatic_or_explicit_side_resolution() {
+        for choose_side in [false, true] {
+            let dir = TempDir::new("managed-finish-external");
+            let exec = test_executor();
+            auto_resolvable_repo(&dir);
+            let repo = open_repo(&exec, &dir);
+            let svc = ConflictsService::new(exec, Some(Arc::new(Store::open_in_memory().unwrap())));
+            let initial = svc.start_session(&repo, None).await.unwrap();
+            let index = fs::read(repo.git_dir().join("index")).unwrap();
+            let heads = git_out(&dir, &["rev-parse", "HEAD", "MERGE_HEAD"]);
+            if choose_side {
+                svc.accept_side_quick(&initial.session_id, &["size.txt"], Side::Left)
+                    .await
+                    .unwrap();
+                assert_eq!(read_file_bytes(&dir, "size.txt"), b"size = 30 x 20\n");
+            } else {
+                assert_eq!(
+                    svc.resolve_all_simple(&initial.session_id)
+                        .await
+                        .unwrap()
+                        .remaining_conflicts,
+                    0
+                );
+                assert_eq!(read_file_bytes(&dir, "size.txt"), b"size = 30 x 40\n");
+            }
+            let external = b"manually edited after resolution\n";
+            fs::write(dir.join("size.txt"), external).unwrap();
+            let error = svc
+                .accept_and_finish(&initial.session_id)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("changed outside Rebased"));
+            assert_eq!(read_file_bytes(&dir, "size.txt"), external);
+            assert_eq!(fs::read(repo.git_dir().join("index")).unwrap(), index);
+            assert_eq!(git_out(&dir, &["rev-parse", "HEAD", "MERGE_HEAD"]), heads);
+
+            git(&dir, &["add", "--", "size.txt"]);
+            assert!(
+                svc.accept_and_finish(&initial.session_id)
+                    .await
+                    .unwrap()
+                    .completed_operation
+            );
+            assert_eq!(
+                git_out(&dir, &["show", "HEAD:size.txt"]),
+                "manually edited after resolution"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn managed_session_never_becomes_raw_after_git_removes_the_unmerged_index_stages() {
+        let dir = TempDir::new("managed-git-stage-race");
+        let exec = test_executor();
+        auto_resolvable_repo(&dir);
+        let repo = open_repo(&exec, &dir);
+        let svc = ConflictsService::new(exec, Some(Arc::new(Store::open_in_memory().unwrap())));
+        let session = svc.start_session(&repo, None).await.unwrap();
+        let outside = b"staged by the user outside Rebased\n";
+        fs::write(dir.join("size.txt"), outside).unwrap();
+        git(&dir, &["add", "--", "size.txt"]);
+        let index = fs::read(repo.git_dir().join("index")).unwrap();
+        let error = svc
+            .open_file_merge(&session.session_id, "size.txt")
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("no longer reports"));
+        let stale_progress = MergeFinish {
+            result: MergeResult::Cancel,
+            lines: vec!["stale planned write".into()],
+            states: vec![],
+            content_modified: true,
+        };
+        assert!(svc
+            .save_file_progress(&session.session_id, "size.txt", stale_progress)
+            .await
+            .is_err());
+        assert_eq!(read_file_bytes(&dir, "size.txt"), outside);
+        assert_eq!(fs::read(repo.git_dir().join("index")).unwrap(), index);
+        assert!(
+            svc.accept_and_finish(&session.session_id)
+                .await
+                .unwrap()
+                .completed_operation
+        );
+        assert_eq!(
+            git_out(&dir, &["show", "HEAD:size.txt"]),
+            "staged by the user outside Rebased"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn managed_merge_reads_only_the_exact_loose_auto_merge_ref_with_legacy_git() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = TempDir::new("legacy-auto-merge");
+        let executable = TempDir::new("legacy-show-ref");
+        let wrapper = executable.join("legacy-git");
+        // Older Git's show-ref --verify accepts HEAD and refs/* only.
+        // Use real Git for the repository, object and index operations.
+        fs::write(&wrapper, "#!/bin/sh\ncase \"$*\" in *'show-ref --verify --hash -- AUTO_MERGE') exit 128;; esac\nexec git \"$@\"\n").unwrap();
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+
+        auto_resolvable_repo(&dir);
+        let exec = test_executor();
+        exec.set_git_path(wrapper.to_str());
+        let repo = open_repo(&exec, &dir);
+        let svc = ConflictsService::new(exec, Some(Arc::new(Store::open_in_memory().unwrap())));
+        let path = repo.git_dir().join("AUTO_MERGE");
+        let oid = fs::read_to_string(&path).unwrap();
+        let original = read_file_bytes(&dir, "size.txt");
+        let index = fs::read(repo.git_dir().join("index")).unwrap();
+        let head = git_out(&dir, &["rev-parse", "HEAD", "MERGE_HEAD"]);
+        let sess = svc.start_session(&repo, None).await.unwrap();
+        let init = svc
+            .open_file_merge(&sess.session_id, "size.txt")
+            .await
+            .unwrap();
+        assert!(init.progress.is_some());
+        assert_eq!(read_file_bytes(&dir, "size.txt"), original);
+        svc.end_session(&sess.session_id);
+
+        // A similarly named branch and tag are not substitutes for the ref.
+        fs::remove_file(&path).unwrap();
+        git(&dir, &["update-ref", "refs/heads/AUTO_MERGE", "HEAD"]);
+        git(&dir, &["update-ref", "refs/tags/AUTO_MERGE", "HEAD"]);
+        fs::write(dir.join("size.txt"), b"size = 30 x 20\n").unwrap();
+        let sess = svc.start_session(&repo, None).await.unwrap();
+        assert!(svc
+            .open_file_merge(&sess.session_id, "size.txt")
+            .await
+            .is_err());
+        svc.end_session(&sess.session_id);
+
+        // Nor is a symlink outside the per-worktree Git directory.
+        let outside = executable.join("external-ref");
+        fs::write(&outside, oid).unwrap();
+        symlink(&outside, &path).unwrap();
+        fs::write(dir.join("size.txt"), &original).unwrap();
+        let sess = svc.start_session(&repo, None).await.unwrap();
+        assert!(svc
+            .open_file_merge(&sess.session_id, "size.txt")
+            .await
+            .is_err());
+        assert_eq!(read_file_bytes(&dir, "size.txt"), original);
+        assert_eq!(fs::read(repo.git_dir().join("index")).unwrap(), index);
+        assert_eq!(git_out(&dir, &["rev-parse", "HEAD", "MERGE_HEAD"]), head);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn managed_merge_rejects_a_wrong_width_hex_ref_even_if_it_names_the_right_tree() {
+        let dir = TempDir::new("wrong-width-auto-merge");
+        auto_resolvable_repo(&dir);
+        let exec = test_executor();
+        let repo = open_repo(&exec, &dir);
+        let marker = repo.git_dir().join("AUTO_MERGE");
+        let tree = fs::read_to_string(&marker).unwrap();
+        let wrong_width = "1".repeat(if tree.trim_end().len() == 40 { 64 } else { 40 });
+        git(
+            &dir,
+            &[
+                "update-ref",
+                &format!("refs/tags/{wrong_width}"),
+                tree.trim_end(),
+            ],
+        );
+        // This full-looking hex string is actually a tag, not an object ID
+        // in the repository's format; it matches the current content exactly.
+        let dereferenced = std::process::Command::new("git")
+            .current_dir(&dir.0)
+            .args(["cat-file", "blob", &format!("{wrong_width}:size.txt")])
+            .output()
+            .unwrap();
+        let original = read_file_bytes(&dir, "size.txt");
+        assert!(dereferenced.status.success());
+        assert_eq!(dereferenced.stdout, original);
+        let index = fs::read(repo.git_dir().join("index")).unwrap();
+        let svc = ConflictsService::new(exec, Some(Arc::new(Store::open_in_memory().unwrap())));
+        for invalid in [
+            format!("{wrong_width}\n"),
+            format!(" {tree}"),
+            format!("{tree}\n"),
+        ] {
+            fs::write(&marker, invalid).unwrap();
+            let session = svc.start_session(&repo, None).await.unwrap();
+            assert!(svc
+                .open_file_merge(&session.session_id, "size.txt")
+                .await
+                .is_err());
+            assert_eq!(read_file_bytes(&dir, "size.txt"), original);
+            assert_eq!(fs::read(repo.git_dir().join("index")).unwrap(), index);
+        }
+        fs::write(&marker, tree).unwrap();
+        let session = svc.start_session(&repo, None).await.unwrap();
+        assert!(svc
+            .open_file_merge(&session.session_id, "size.txt")
+            .await
+            .is_ok());
+    }
+
+    #[tokio::test]
+    async fn managed_merge_does_not_treat_same_named_branch_or_tag_as_auto_merge() {
+        let dir = TempDir::new("fake-auto-merge");
+        let exec = test_executor();
+        merge_crlf_repo(&dir);
+        git(&dir, &["update-ref", "-d", "AUTO_MERGE"]);
+        git(&dir, &["update-ref", "refs/heads/AUTO_MERGE", "HEAD"]);
+        git(&dir, &["update-ref", "refs/tags/AUTO_MERGE", "HEAD"]);
+        let same_as_named_ref =
+            b"intro-main\r\nx = 1\r\nsize = 30 x 20\r\nmid\r\ncolor = blue\r\ntail\r\n";
+        fs::write(dir.join("f.txt"), same_as_named_ref).unwrap();
+        let repo = open_repo(&exec, &dir);
+        let svc = ConflictsService::new(exec, Some(Arc::new(Store::open_in_memory().unwrap())));
+        let session = svc.start_session(&repo, None).await.unwrap();
+        let error = svc
+            .open_file_merge(&session.session_id, "f.txt")
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("could not verify"));
+        assert_eq!(read_file_bytes(&dir, "f.txt"), same_as_named_ref);
+    }
+
+    #[tokio::test]
+    async fn persisted_draft_reopens_in_new_merge_session_without_touching_git() {
+        let dir = TempDir::new("durable-merge-draft");
+        let app = TempDir::new("durable-merge-store");
+        merge_crlf_repo(&dir);
+        let exec = test_executor();
+        let repo = open_repo(&exec, &dir);
+        let db = app.join("state.db");
+        let svc = ConflictsService::new(exec.clone(), Some(Arc::new(Store::open(&db).unwrap())));
+        let snapshot = svc.start_session(&repo, None).await.unwrap();
+        let mut expected = svc
+            .open_file_merge(&snapshot.session_id, "f.txt")
+            .await
+            .unwrap()
+            .progress
+            .unwrap();
+        expected.lines[0] = "saved-result-marker".into();
+        expected.states[0].resolved_left = true;
+        expected.content_modified = true;
+        let index = git_out(&dir, &["ls-files", "-s"]);
+        let head = git_out(&dir, &["rev-parse", "HEAD", "MERGE_HEAD"]);
+        let original_merge_head = fs::read(repo.git_dir().join("MERGE_HEAD")).unwrap();
+        svc.save_file_progress(
+            &snapshot.session_id,
+            "f.txt",
+            MergeFinish {
+                result: MergeResult::Cancel,
+                lines: expected.lines.clone(),
+                states: expected.states.clone(),
+                content_modified: true,
+            },
+        )
+        .await
+        .unwrap();
+        let saved = join_text(&expected.lines, true).into_bytes();
+        assert_eq!(read_file_bytes(&dir, "f.txt"), saved);
+        // Simulate an interruption between catalog commit and the next
+        // worktree write: a catalog contains both hashes but old bytes remain.
+        let mut next = expected.lines.clone();
+        next[0] = "second-checkpoint-marker".into();
+        svc.save_file_progress(
+            &snapshot.session_id,
+            "f.txt",
+            MergeFinish {
+                result: MergeResult::Cancel,
+                lines: next,
+                states: expected.states.clone(),
+                content_modified: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert_ne!(read_file_bytes(&dir, "f.txt"), saved);
+        fs::write(dir.join("f.txt"), &saved).unwrap();
+        assert!(svc.end_session(&snapshot.session_id));
+        drop(svc);
+
+        let reopened =
+            ConflictsService::new(exec.clone(), Some(Arc::new(Store::open(&db).unwrap())));
+        let mut global = reopened.merge_settings().unwrap();
+        let original_ignore = global.ignore;
+        global.ignore = IgnorePolicy::Trim;
+        reopened.save_merge_settings(&global).unwrap();
+        let session = reopened.start_session(&repo, None).await.unwrap();
+        let init = reopened
+            .open_file_merge(&session.session_id, "f.txt")
+            .await
+            .unwrap();
+        assert_eq!(init.settings.ignore, original_ignore);
+        assert_eq!(reopened.merge_settings().unwrap().ignore, global.ignore);
+        let progress = init.progress.unwrap();
+        assert_eq!(progress, expected);
+        assert_eq!(git_out(&dir, &["ls-files", "-s"]), index);
+        assert_eq!(git_out(&dir, &["rev-parse", "HEAD", "MERGE_HEAD"]), head);
+
+        let other = TempDir::new("durable-merge-other-root");
+        merge_crlf_repo(&other);
+        let other_repo = open_repo(&exec, &other);
+        fs::write(other.join("f.txt"), &saved).unwrap();
+        let other_session = reopened.start_session(&other_repo, None).await.unwrap();
+        let other_error = reopened
+            .open_file_merge(&other_session.session_id, "f.txt")
+            .await
+            .unwrap_err();
+        assert!(other_error.to_string().contains("could not verify"));
+        assert_eq!(read_file_bytes(&other, "f.txt"), saved);
+
+        // A no-op close may leave outside edits untouched. A close carrying
+        // different result text may not write over the on-disk external edit.
+        let external = b"external working tree edit\r\n";
+        fs::write(dir.join("f.txt"), external).unwrap();
+        let mut stale = MergeFinish {
+            result: MergeResult::Cancel,
+            lines: progress.lines,
+            states: progress.states,
+            content_modified: progress.content_modified,
+        };
+        reopened
+            .save_file_progress(&session.session_id, "f.txt", stale.clone())
+            .await
+            .unwrap();
+        assert_eq!(read_file_bytes(&dir, "f.txt"), external);
+        stale.lines[0] = "unsaved newer edit".into();
+        let err = reopened
+            .save_file_progress(&session.session_id, "f.txt", stale)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("changed outside Rebased"));
+        assert_eq!(read_file_bytes(&dir, "f.txt"), external);
+        fs::remove_file(dir.join("f.txt")).unwrap();
+        let no_write = MergeFinish {
+            result: MergeResult::Cancel,
+            lines: vec![],
+            states: vec![],
+            content_modified: false,
+        };
+        reopened
+            .save_file_progress(&session.session_id, "f.txt", no_write)
+            .await
+            .unwrap();
+        assert!(!dir.join("f.txt").exists());
+        assert_eq!(git_out(&dir, &["ls-files", "-s"]), index);
+        fs::write(dir.join("f.txt"), external).unwrap();
+        reopened.end_session(&session.session_id);
+        let fresh = reopened.start_session(&repo, None).await.unwrap();
+        let mismatch = reopened
+            .validate_manual_merge_file(&fresh.session_id, "f.txt")
+            .await
+            .unwrap_err();
+        assert!(mismatch.to_string().contains("changed outside Rebased"));
+        assert!(mismatch.to_string().contains("stage only this file"));
+        assert!(mismatch.to_string().contains("Continue Merge"));
+        assert_eq!(read_file_bytes(&dir, "f.txt"), external);
+        assert_eq!(git_out(&dir, &["ls-files", "-s"]), index);
+
+        // Change only a Git index stage; restore the exact old draft bytes.
+        // The old marker must not be imported even though HEAD/MERGE_HEAD and bytes match.
+        let wrong_stage = git_out(&dir, &["rev-parse", ":1:f.txt"]);
+        exec.run_with(
+            Some(&dir.0),
+            &["update-index", "--index-info"],
+            ExecOptions {
+                input: Some(format!("100644 {wrong_stage} 3\tf.txt\n").into_bytes()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        fs::write(dir.join("f.txt"), &saved).unwrap();
+        let new_session = reopened.start_session(&repo, None).await.unwrap();
+        let new_error = reopened
+            .open_file_merge(&new_session.session_id, "f.txt")
+            .await
+            .unwrap_err();
+        assert!(new_error.to_string().contains("could not verify"));
+        assert_eq!(read_file_bytes(&dir, "f.txt"), saved);
+        assert_ne!(git_out(&dir, &["ls-files", "-s"]), index);
+        assert_eq!(
+            fs::read(repo.git_dir().join("MERGE_HEAD")).unwrap(),
+            original_merge_head
+        );
+
+        // A new invocation of precisely the same merge is a new operation,
+        // even when all refs and stages equal the previous one.
+        git(&dir, &["merge", "--abort"]);
+        git_conflict(&dir, &["merge", "--no-edit", "feature"]);
+        assert_eq!(git_out(&dir, &["rev-parse", "HEAD", "MERGE_HEAD"]), head);
+        assert_eq!(git_out(&dir, &["ls-files", "-s"]), index);
+        let conflict_markers = read_file_bytes(&dir, "f.txt");
+        let redo = reopened.start_session(&repo, None).await.unwrap();
+        let redo_progress = reopened
+            .open_file_merge(&redo.session_id, "f.txt")
+            .await
+            .unwrap()
+            .progress
+            .unwrap();
+        assert_ne!(redo_progress.lines, expected.lines);
+        assert_eq!(read_file_bytes(&dir, "f.txt"), conflict_markers);
+    }
+
+    #[tokio::test]
     async fn save_and_close_progress_resumes_and_revert_restores_conflict() {
         let dir = TempDir::new("save-close");
         merge_two_conflicts_repo(&dir);
@@ -1733,7 +2989,17 @@ mod tests {
         assert!(row("bin.dat").mergeable);
 
         // Binary files and deleted/modified files are not mergeable
-        // in the window.
+        // in the window. The native preflight must fail before creating it.
+        assert!(svc
+            .validate_manual_merge_file(&snapshot.session_id, "t.txt")
+            .await
+            .is_ok());
+        for path in ["bin.dat", "del.txt", "absent.txt"] {
+            assert!(svc
+                .validate_manual_merge_file(&snapshot.session_id, path)
+                .await
+                .is_err());
+        }
         let err = svc
             .open_file_merge(&snapshot.session_id, "bin.dat")
             .await

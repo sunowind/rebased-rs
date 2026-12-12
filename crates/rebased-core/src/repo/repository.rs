@@ -1404,19 +1404,45 @@ mod tests {
         }
     }
 
+    /// Wait for a real watcher-driven refresh of a fixture ref before starting
+    /// timing assertions, then drain queued bootstrap events until quiet.
+    async fn settled_fsevents_fixture(
+        exec: &GitExecutor,
+        dir: &Path,
+    ) -> (Repository, broadcast::Receiver<RepoChangeEvent>) {
+        init_repo(exec, dir).await;
+        // Do not let a fixture commit launch maintenance after the watcher starts.
+        for (key, value) in [("maintenance.auto", "false"), ("gc.auto", "0")] {
+            exec.run(Some(dir), &["config", key, value]).await.unwrap();
+        }
+        fs::write(dir.join("a.txt"), "one\n").unwrap();
+        commit_all(exec, dir, "base").await;
+        let repo = open_repo(exec, dir);
+        let mut rx = repo.subscribe_changes();
+        exec.run(Some(dir), &["branch", "watcher-ready"])
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let event = rx.recv().await.unwrap();
+                if event.refs && repo.refs().iter().any(|r| r.name == "watcher-ready") {
+                    break;
+                }
+            }
+            while let Ok(event) = tokio::time::timeout(REFRESH_DEBOUNCE * 2, rx.recv()).await {
+                event.unwrap();
+            }
+        })
+        .await
+        .expect("watchers must deliver the fixture ref and settle");
+        (repo, rx)
+    }
+
     #[tokio::test]
     async fn fsevents_reports_a_worktree_change_within_a_second() {
         let dir = temp_dir("fsevents");
         let exec = test_executor();
-        init_repo(&exec, &dir).await;
-        fs::write(dir.join("a.txt"), "one\n").unwrap();
-        commit_all(&exec, &dir, "base").await;
-
-        let repo = open_repo(&exec, &dir);
-        let mut rx = repo.subscribe_changes();
-        // Let FSEvents warm up and drain the initial quiet.
-        tokio::time::sleep(Duration::from_millis(400)).await;
-        while rx.try_recv().is_ok() {}
+        let (repo, mut rx) = settled_fsevents_fixture(&exec, &dir).await;
 
         let started = std::time::Instant::now();
         fs::write(dir.join("b.txt"), "hello\n").unwrap();
@@ -1428,6 +1454,11 @@ mod tests {
         assert!(event.status, "worktree change: {event:?}");
         assert!(!event.refs, "worktree change: {event:?}");
         assert_eq!(event.root, dir.to_string_lossy());
+        assert!(repo
+            .status()
+            .unversioned
+            .iter()
+            .any(|file| file.path == "b.txt"));
         assert!(
             elapsed < Duration::from_secs(1),
             "notification too slow: {elapsed:?}"
@@ -1448,21 +1479,23 @@ mod tests {
     async fn fsevents_reports_ref_changes_and_filters_noise() {
         let dir = temp_dir("fsevents-noise");
         let exec = test_executor();
-        init_repo(&exec, &dir).await;
-        fs::write(dir.join("a.txt"), "one\n").unwrap();
-        commit_all(&exec, &dir, "base").await;
-
-        let repo = open_repo(&exec, &dir);
-        let mut rx = repo.subscribe_changes();
-        tokio::time::sleep(Duration::from_millis(400)).await;
-        while rx.try_recv().is_ok() {}
+        let (repo, mut rx) = settled_fsevents_fixture(&exec, &dir).await;
 
         // A lock file coming and going is noise, not a signal.
         let lock = dir.join(".git/index.lock");
         fs::write(&lock, b"").unwrap();
         fs::remove_file(&lock).unwrap();
+        // FSEvents can also report metadata on the bookkeeping directories
+        // themselves, not only notifications for their descendants.
+        #[cfg(unix)]
+        for path in [".git/objects", ".git/logs"] {
+            fs::File::open(dir.join(path))
+                .unwrap()
+                .set_modified(SystemTime::now() + Duration::from_secs(1))
+                .unwrap();
+        }
         if let Ok(ev) = tokio::time::timeout(Duration::from_millis(700), rx.recv()).await {
-            panic!("lock noise triggered a refresh: {ev:?}");
+            panic!("Git bookkeeping noise triggered a refresh: {ev:?}");
         }
 
         // A ref change is a signal and refreshes both parts.

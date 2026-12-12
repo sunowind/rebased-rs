@@ -59,7 +59,7 @@ interface Ask {
   icon?: 'warning' | 'question';
 }
 
-function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
+export function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
   const ctl = useRef<MergeController>();
   if (!ctl.current) ctl.current = new MergeController(init, init.settings, theme.dark);
   const c = ctl.current;
@@ -75,13 +75,47 @@ function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
   const wasDone = useRef(false);
   const finished = useRef(false);
 
+  const [saveError, setSaveError] = useState<string>();
+  const pendingProgress = useRef(Promise.resolve<unknown>(undefined));
+  const confirming = useRef(false);
+  const closeGeneration = useRef(0);
+  const startClose = () => {
+    if (finished.current || changingIgnore.current || confirming.current) return false;
+    finished.current = true;
+    closeGeneration.current++;
+    c.setResultLocked(true);
+    setSaveError(undefined);
+    return true;
+  };
+  const flushClose = async (result: MergeResult, discard = false) => {
+    try {
+      await pendingProgress.current;
+      await commands.mergeFlushAndClose(winId, discard
+        ? { result: 'CANCEL', lines: [], states: [], contentModified: false }
+        : { result, lines: c.resultLines(), states: c.states, contentModified: c.contentModified });
+    } catch (error) {
+      c.setResultLocked(false);
+      finished.current = false;
+      showSaveError(error);
+    }
+  };
+  const changingIgnore = useRef(false);
+  const showSaveError = (error: unknown) =>
+    setSaveError(typeof error === 'object' && error && 'message' in error ? String(error.message) : String(error));
+
   /** Local confirmation modal (DialogWrapper.MessengerProvider.ask of the reference). */
   const askConfirm = (a: Ask): Promise<boolean> =>
     new Promise<boolean>(resolve => {
+      if (confirming.current || finished.current) {
+        resolve(false);
+        return;
+      }
+      confirming.current = true;
       prevFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setAsk({
         a,
         answer: v => {
+          confirming.current = false;
           resolve(v);
           setAsk(undefined);
           const prev = prevFocusRef.current;
@@ -100,13 +134,9 @@ function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
   useEffect(
     () =>
       listenEvent(events.mergeCloseRequestedEvent, p => {
-        if (p.sessionId !== winId || finished.current) return;
-        finished.current = true;
-        const finish: MergeFinish = { result: 'CANCEL', lines: c.resultLines(), states: c.states, contentModified: c.contentModified };
-        void commands.mergeFlushAndClose(winId, finish).catch(e => {
-          finished.current = false;
-          console.error('flushAndClose failed', e);
-        });
+        if (p.sessionId !== winId || !startClose()) return;
+        // The native close gesture saves the current draft directly.
+        void flushClose('CANCEL');
       }),
     [winId],
   );
@@ -119,10 +149,14 @@ function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
       setTick(n => n + 1);
       // The host keeps the latest progress: closing the tab acts as "Cancel" / "Save and Close".
       clearTimeout(progressTimer);
-      progressTimer = window.setTimeout(
-        () => fire(commands.mergeProgress(winId, { result: 'CANCEL', lines: c.resultLines(), states: c.states, contentModified: c.contentModified } satisfies MergeFinish)),
-        150,
-      );
+      progressTimer = window.setTimeout(() => {
+        if (finished.current || changingIgnore.current) return;
+        const snapshot: MergeFinish = { result: 'CANCEL', lines: c.resultLines(), states: c.states, contentModified: c.contentModified };
+        pendingProgress.current = pendingProgress.current.then(() => {
+          if (finished.current || changingIgnore.current) return;
+          return commands.mergeProgress(winId, snapshot).catch(showSaveError);
+        });
+      }, 150);
       // MergeThreesideViewer.onChangeResolved: "All changes have been processed" balloon.
       const s = c.stats;
       const done = s.changes === 0 && s.conflicts === 0;
@@ -140,22 +174,35 @@ function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
   const s = c.views ? c.stats : { changes: 0, conflicts: 0 };
   const done = s.changes === 0 && s.conflicts === 0;
 
+  const discardAfterSaveError = async () => {
+    if (finished.current || changingIgnore.current) return;
+    if (!await askConfirm({
+      title: t('Discard & Close'),
+      message: t('Close without saving your changes?'),
+      yes: t('Discard & Close'),
+      no: t('Continue Merge'),
+    })) return;
+    if (startClose()) await flushClose('CANCEL', true);
+  };
+
   const saveSettings = (next: MergeSettings) => {
+    if (changingIgnore.current || finished.current) return;
     setSettings(next);
     c.settings = next;
-    fire(commands.mergeSaveSettings(winId, next));
+    pendingProgress.current = pendingProgress.current
+      .then(() => commands.mergeSaveSettings(winId, next))
+      .catch(showSaveError);
   };
 
   const finish = async (result: MergeResult) => {
-    if (finished.current) return;
-    const payload = (): MergeFinish => ({ result, lines: c.resultLines(), states: c.states, contentModified: c.contentModified });
+    if (finished.current || changingIgnore.current || confirming.current) return;
     if (result === 'RESOLVED') {
       const st = c.stats;
       if (st.changes > 0 || st.conflicts > 0) {
         const ok = init.iterative
           ? await askConfirm({ title: t('Unprocessed Changes'), message: iterativeUnprocessedMessage(st.conflicts, st.changes), yes: t('Save Current Result'), no: t('Back to Resolving'), icon: 'warning' })
           : await askConfirm({ title: t('Apply Changes'), message: unprocessedMessage(st), yes: t('Apply Changes and Mark Resolved'), no: t('Continue Merge') });
-        if (!ok) return;
+        if (!ok || finished.current || changingIgnore.current) return;
         c.markAllResolved();
       }
     } else if (result === 'LEFT' || result === 'RIGHT') {
@@ -169,7 +216,7 @@ function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
           yes: left ? t('Discard Changes and Accept Left') : t('Discard Changes and Accept Right'),
           no: t('Continue Merge'),
         });
-        if (!ok) return;
+        if (!ok || finished.current || changingIgnore.current) return;
       }
       c.acceptSide(result === 'LEFT' ? 'left' : 'right');
     } else if (c.contentModified) {
@@ -189,12 +236,7 @@ function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
           });
       if (!ok) return;
     }
-    finished.current = true;
-    // The host destroys the window after a successful flush; on failure unlock so the user can retry or cancel.
-    await commands.mergeFlushAndClose(winId, payload()).catch(e => {
-      finished.current = false;
-      console.error('flushAndClose failed', e);
-    });
+    if (startClose()) await flushClose(result);
   };
 
   const compare = (mode: CompareMode) => fire(commands.mergeCompare(winId, { mode }));
@@ -210,7 +252,7 @@ function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
   ];
 
   const changeIgnore = async (ignore: MergeSettings['ignore']) => {
-    if (ignore === settings.ignore) return;
+    if (ignore === settings.ignore || changingIgnore.current || finished.current) return;
     if (c.contentModified) {
       const ok = await askConfirm({
         title: t('Restart Merge'),
@@ -220,9 +262,21 @@ function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
       });
       if (!ok) return;
     }
+    if (changingIgnore.current || finished.current) return;
     const next = { ...settings, ignore };
-    saveSettings(next);
-    c.restart(next);
+    changingIgnore.current = true;
+    try {
+      // Drain earlier progress and block pending callbacks while binding the
+      // new editor model to its host-side whitespace setting.
+      await pendingProgress.current;
+      await commands.mergeSaveSettings(winId, next);
+      setSettings(next);
+      c.restart(next);
+    } catch (error) {
+      showSaveError(error);
+    } finally {
+      changingIgnore.current = false;
+    }
     setTick(n => n + 1);
   };
 
@@ -283,7 +337,9 @@ function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
   const cut = () => void writeClipboardText(c.cut()).catch(() => undefined);
   const paste = async () => {
     try {
-      c.paste(await readClipboardText());
+      const generation = closeGeneration.current;
+      const text = await readClipboardText();
+      if (generation === closeGeneration.current && !finished.current) c.paste(text);
     } catch {
       // The clipboard read is unavailable (permissions / empty clipboard): keep the selection.
     }
@@ -483,6 +539,10 @@ function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
           <div class="mg-host" ref={hosts.right} />
         </div>
       </div>
+      {saveError && <div class="mg-save-error">
+        <span role="alert">{saveError}</span>
+        <Button onClick={() => void discardAfterSaveError()}>{t('Discard & Close')}</Button>
+      </div>}
       <div class="mg-south">
         <Button onClick={() => void finish('LEFT')}>{t('Accept Left')}</Button>
         <Button onClick={() => void finish('RIGHT')}>{t('Accept Right')}</Button>
@@ -549,4 +609,4 @@ async function boot(): Promise<void> {
   }
 }
 
-void boot();
+if (document.getElementById('app')) void boot();

@@ -404,3 +404,9 @@ body.ij-light {
     transition: none;
   }
 }
+
+.mg-save-error {
+  border-top: 1px solid var(--border);
+  color: var(--fg-error);
+  padding: 6px 10px;
+}

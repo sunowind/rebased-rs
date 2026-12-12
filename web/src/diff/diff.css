@@ -383,3 +383,20 @@ body {
 .blame-row.uncommitted .ln {
   color: var(--status-conflict);
 }
+
+/* Standalone working-tree editor: the native modal keeps keyboard focus out of the buffer. */
+.diff-close-confirm {
+  width: min(480px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  padding: 16px;
+  border: 1px solid var(--border-popup);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--fg);
+  box-shadow: var(--shadow);
+  overflow-wrap: anywhere;
+}
+.diff-close-confirm::backdrop { background: rgba(0, 0, 0, .35); }
+.diff-close-confirm h2 { font-size: 14px; margin: 0; }
+.diff-close-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.diff-close-notice { display: flex; align-items: center; gap: 8px; padding: 6px 10px; overflow-wrap: anywhere; }

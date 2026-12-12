@@ -65,10 +65,12 @@ jobs:
         with:
           node-version: '26.13.1'
       - run: python3 scripts/test_ui_fixture.py && python3 scripts/test_ui_runner.py
-      - name: Verify Git used by history tests
+      - name: Verify Git used by core tests
         run: |
           command -v git
           git --version
+          # Some macOS test executors use system Git instead of the runner PATH.
+          /usr/bin/git --version
           git merge-tree --write-tree --merge-base=HEAD HEAD HEAD > /dev/null
       - name: Test Rust workspace including TypeScript binding drift
         run: |
