@@ -3,7 +3,7 @@
 // `log.openTab`; all state is per-tab (LogStore + LogStoreContext) and all RPC goes over the
 // routed instance scope `log:<tabId>` (docs/CONTRACTS.md §2.3 / §7).
 
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { Change, LogFilters, LogInit } from '../types/bindings';
 import { Split } from '../lib/components';
 import { Icon } from '../lib/icons';
@@ -22,6 +22,7 @@ import './log.css';
 export interface LogTabViewProps {
   /** Tab id; routes every RPC of this tab to the scope `log:<tabId>`. */
   tabId: string;
+  active?: boolean;
   /** Initial payload from `log.openTab` (rows come lazily over `rows`). */
   initial: LogInit;
   /** Opens a new filtered log tab; falls back to the scoped `action newTab` when omitted. */
@@ -293,8 +294,13 @@ function LogTabBody({ onOpenFile }: { onOpenFile?: (root: string, path: string, 
 }
 
 /** One Git log tab. Mount any number of instances; each owns its LogStore and `log:<tabId>` scope. */
-export function LogTabView({ tabId, initial, onNewTab, onOpenBlame, onOpenFile, onOpenDiff, onError }: LogTabViewProps) {
+export function LogTabView({ tabId, active = true, initial, onNewTab, onOpenBlame, onOpenFile, onOpenDiff, onError }: LogTabViewProps) {
   const [store] = useState(() => createLogStore(tabId, initial));
+
+  useLayoutEffect(() => {
+    store.setActive(active);
+    return () => store.setActive(false);
+  }, [store, active]);
 
   // Keep the shell callbacks current without re-creating the store.
   useEffect(() => {

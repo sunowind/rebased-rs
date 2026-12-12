@@ -479,15 +479,37 @@ impl LogTab {
         // Path-limited history rewrites graph parents, skipping commits that
         // did not touch the path. A single revision's files must instead be
         // compared against its actual parent from the unfiltered git show.
-        let parents_of = |hash: &str| {
-            if inner.state.mode == LogMode::History && ordered.len() == 1 {
-                details
-                    .iter()
-                    .find(|d| d.hash == hash)
-                    .map(|d| d.parents.clone())
-            } else {
-                inner.parents_of(hash)
+        let history_commit = if inner.state.mode == LogMode::History && ordered.len() == 1 {
+            let selected = details
+                .first()
+                .filter(|d| d.hash == ordered[0])
+                .ok_or_else(|| CoreError::Invalid("File History revision is unavailable".into()))?;
+            if selected.parents.is_empty() {
+                // %P also hides parents at a shallow boundary. Only an actual
+                // root may be shown as a diff against the empty tree.
+                let raw = self
+                    .exec()
+                    .run(Some(repo.root()), &["cat-file", "commit", &selected.hash])
+                    .await?;
+                if raw
+                    .stdout_utf8()
+                    .lines()
+                    .take_while(|line| !line.is_empty())
+                    .any(|line| line.starts_with("parent "))
+                {
+                    return Err(CoreError::Invalid(
+                        "The selected commit's parent is unavailable; deepen the repository first"
+                            .into(),
+                    ));
+                }
             }
+            Some(selected)
+        } else {
+            None
+        };
+        let parents_of = |hash: &str| match history_commit {
+            Some(commit) => Some(commit.parents.clone()),
+            None => inner.parents_of(hash),
         };
         let (changes, left, right) =
             load_changes(self.exec(), repo.root(), &ordered, parents_of).await?;
@@ -1523,6 +1545,69 @@ mod tests {
         assert_eq!(r["total"], 4);
         assert_eq!(r["done"], true);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn file_history_affected_files_distinguish_root_merge_and_shallow_boundary() {
+        let (service, dir) = service_with("history-boundary").await;
+        let mut filters = initial_filters();
+        filters.paths = vec!["a.txt".to_string()];
+        let init = service
+            .open_tab(OpenTabRequest {
+                mode: LogMode::History,
+                repo_roots: vec![dir.to_string_lossy().into_owned()],
+                multi: false,
+                filters,
+                options: default_options(),
+                compare: None,
+                select: None,
+            })
+            .await
+            .unwrap();
+        let tab = service.tab(&init.tab_id).unwrap();
+        let initial = git(&dir, &["rev-parse", "HEAD~3"]).trim().to_owned();
+        let root = tab
+            .details(std::slice::from_ref(&initial), false)
+            .await
+            .unwrap();
+        assert_eq!(root.left, crate::log::EMPTY_TREE);
+        assert_eq!(root.changes.len(), 1);
+        assert_eq!(root.changes[0].path, "a.txt");
+
+        // Synthesize a two-parent object without moving the current branch.
+        let second = git(&dir, &["rev-parse", "HEAD~1"]).trim().to_owned();
+        let merge = git(
+            &dir,
+            &[
+                "commit-tree",
+                "HEAD^{tree}",
+                "-p",
+                &initial,
+                "-p",
+                &second,
+                "-m",
+                "merge",
+            ],
+        )
+        .trim()
+        .to_owned();
+        let result = tab.details(&[merge], true).await.unwrap();
+        assert_eq!(result.left, initial);
+        assert_eq!(result.changes.len(), 3);
+        assert_eq!(result.to_parents.unwrap().len(), 2);
+
+        // Git masks the real parent in %P even if the object is available locally.
+        let boundary = git(&dir, &["rev-parse", "HEAD~2"]);
+        fs::write(dir.join(".git/shallow"), &boundary).unwrap();
+        let error = tab
+            .details(&[boundary.trim().to_owned()], false)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("parent is unavailable"),
+            "{error}"
+        );
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

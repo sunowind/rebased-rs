@@ -6,7 +6,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LogFilters, LogInit, LogUiSettings, RowsResult } from '../../types/bindings';
-import { rpcTransport } from '../../test/rpcMock';
+import { deferred, rpcTransport } from '../../test/rpcMock';
 import { installDomShims } from '../../test/dom';
 import { closePopup } from '../../lib/menu';
 import { FilterBar } from '../filterBar';
@@ -448,6 +448,32 @@ describe('FilterBar: history mode', () => {
     expect(callsOf('details').some(c => c.scope === 't1' && (c.params.params as { hashes: string[] }).hashes[0] === hash(1))).toBe(true);
     expect(callsOf('action')).toHaveLength(0);
     expect(s.settings.showOnlyAffectedChanges).toBe(true);
+  });
+
+  it.each(['closed', 'refreshed', 'reselected', 'hidden and reactivated'])('ignores a late affected files result after the tab is %s', async reason => {
+    const onOpenDiff = vi.fn();
+    const onError = vi.fn();
+    const s = create({ mode: 'history', filters: filters({ paths: ['a.txt'] }) }, { onOpenDiff, onError });
+    const request = deferred<unknown>();
+    reply('details', () => request.promise);
+    s.selection = new Set([hash(1)]);
+    const opening = s.showAllAffectedFiles(hash(1));
+    expect(paramsOf('details')).toEqual({ hashes: [hash(1)], toParents: false });
+    if (reason === 'closed') s.stop();
+    if (reason === 'hidden and reactivated') {
+      s.setActive(false);
+      s.setActive(true);
+    }
+    if (reason === 'refreshed') s.resetRows(0, false);
+    if (reason === 'reselected') s.selection = new Set([hash(0)]);
+    request.resolve({
+      details: [{ hash: hash(1), parents: [hash(2)], root: '/repo' }],
+      changes: [{ root: '/repo', path: 'a.txt', status: 'M' }],
+      left: hash(2), right: hash(1),
+    });
+    await opening;
+    expect(onOpenDiff).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
   });
 
   it('does not mix affected files from another repository into the history tab', async () => {

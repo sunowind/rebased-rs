@@ -1884,6 +1884,7 @@ export function App() {
                       <LogTabView
                         key={tab.init.tabId}
                         tabId={tab.init.tabId}
+                        active={isActive}
                         initial={tab.init}
                         onNewTab={filters => void openLogTab({ kind: 'log', root: tab.root, filters })}
                         onOpenBlame={(root, path, revision) => void openBlameTab(root, path, revision)}

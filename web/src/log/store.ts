@@ -105,6 +105,8 @@ export class LogStore {
   private sigPending = new Set<string>();
   private detailsTimer: number | undefined;
   private detailsGen = 0;
+  private active = true;
+  private affectedRequest = 0;
 
   constructor(tabId: string, initial: LogInit, cb: LogStoreCallbacks = {}) {
     this.init = initial;
@@ -227,8 +229,15 @@ export class LogStore {
     this.emit();
   }
 
+  /** Hidden shell tabs remain mounted, but must not steal focus on a late response. */
+  setActive(active: boolean) {
+    this.active = active;
+    if (!active) this.affectedRequest++;
+  }
+
   /** Unsubscribes the instance events (tab closed / unmounted). */
   stop() {
+    this.setActive(false);
     this.unsubs.forEach(u => u());
     this.unsubs = [];
     clearTimeout(this.detailsTimer);
@@ -582,11 +591,18 @@ export class LogStore {
   /** A history popup can outlive the selection. Query its captured revision on
    * this tab instead of reusing the debounced (possibly stale) details pane. */
   async showAllAffectedFiles(hash: string) {
-    if (this.init.mode !== 'history' || this.init.multi || !hash) return;
+    if (!this.active || this.init.mode !== 'history' || this.init.multi || !hash) return;
+    // Preserve the menu's captured hash, but never reopen a stale Diff if the
+    // tab closed, reloaded or changed selection after the user clicked.
+    const request = ++this.affectedRequest;
+    const generation = this.generation;
+    const selection = this.selection;
+    const stale = () => this.affectedRequest !== request || this.generation !== generation || this.selection !== selection;
     const root = this.root;
     const path = this.init.filters.paths[0];
     try {
       const d = await this.tabCall<DetailsResult>('details', { hashes: [hash], toParents: false });
+      if (stale()) return;
       const commit = d.details[0];
       if (d.details.length !== 1 || commit.hash !== hash || commit.root !== root || d.right !== hash ||
           d.changes.some(c => c.root !== root)) return;
@@ -594,7 +610,7 @@ export class LogStore {
       if (!target) throw new Error(t('No changes'));
       this.openDiff(target, d.left, d.right, d.changes);
     } catch (error) {
-      this.cb.onError?.(error);
+      if (!stale()) this.cb.onError?.(error);
     }
   }
 
