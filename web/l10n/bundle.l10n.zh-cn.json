@@ -505,6 +505,7 @@
   "Update Branch Filter": "更新分支筛选器",
   "Select branches from one repository": "请从同一个仓库选择分支",
   "Group by repository to navigate to a single branch head.": "请先按仓库分组，再选择要跳转的分支头。",
+  "Commit {0} is not visible in the main log.": "主日志中未显示提交 {0}。",
   "Branch head is not visible in this repository.": "当前仓库的日志中未显示该分支头。",
   "Navigate Log to Branch Head": "将日志导航到分支头",
   "Hide Git Branches": "隐藏 Git 分支",

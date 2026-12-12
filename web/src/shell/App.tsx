@@ -607,12 +607,32 @@ export function App() {
 
   /** Links a commit of the Commit sidebar / Blame view into the log: selects it in the main log tab. */
   const selectCommit = useCallback(
-    (root: string, hash: string) => {
+    (root: string, hash: string, historyId?: string) => {
+      const current = () => activeRootRef.current === root && activeTabIdRef.current === historyId;
+      if (historyId && !current()) return;
       const id = MAIN_TAB(root);
       const tab = tabsRef.current.find(x => x.id === id);
       if (!tab || !isLogTab(tab) || !tab.init) {
         // No live main log tab yet: open one that selects the commit after its first page.
         void openLogTab({ id, kind: 'log', root, title: t('Log'), select: hash, closable: false });
+        return;
+      }
+      if (historyId) {
+        // The same SHA can also be present in the source history or another repository.
+        // Address only this root's main log, without resetting a user's existing filters.
+        const tabId = tab.init.tabId;
+        void commands.logSelectRow(tabId, { hash }).then(result => {
+          if (!current() || !tabsRef.current.some(x => x.id === id && isLogTab(x) && x.init?.tabId === tabId)) return;
+          if (!result.selected) {
+            reportErrorRef.current(new Error(t('Commit {0} is not visible in the main log.', hash.slice(0, 8))));
+            return;
+          }
+          activateTabForRoot(root, id);
+          window.requestAnimationFrame(() => {
+            const el = document.getElementById('log-tab-' + tabId);
+            if (el?.closest('.tab-view.active')) el.querySelector<HTMLElement>('.log-table')?.focus({ preventScroll: true });
+          });
+        }).catch(error => { if (current()) reportErrorRef.current(error); });
         return;
       }
       setActiveRoot(root);
@@ -1895,6 +1915,7 @@ export function App() {
                         tabId={tab.init.tabId}
                         active={isActive}
                         initial={tab.init}
+                        onShowInLog={hash => selectCommit(tab.root, hash, tab.id)}
                         onNewTab={filters => void openLogTab({ kind: 'log', root: tab.root, filters })}
                         onOpenBlame={(root, path, revision) => void openBlameTab(root, path, revision)}
                         onOpenFile={openFileTab}

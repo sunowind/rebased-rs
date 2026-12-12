@@ -27,6 +27,8 @@ export interface LogTabViewProps {
   initial: LogInit;
   /** Opens a new filtered log tab; falls back to the scoped `action newTab` when omitted. */
   onNewTab?: (filters: LogFilters) => void;
+  /** Reveal a captured history revision in this repository's main log. */
+  onShowInLog?: (hash: string) => void;
   /** Opens the blame view for a file; falls back to the scoped `openBlame` when omitted. */
   onOpenBlame?: (root: string, path: string, revision: string) => void;
   /**
@@ -294,17 +296,19 @@ function LogTabBody({ onOpenFile }: { onOpenFile?: (root: string, path: string, 
 }
 
 /** One Git log tab. Mount any number of instances; each owns its LogStore and `log:<tabId>` scope. */
-export function LogTabView({ tabId, active = true, initial, onNewTab, onOpenBlame, onOpenFile, onOpenDiff, onError }: LogTabViewProps) {
+export function LogTabView({ tabId, active = true, initial, onNewTab, onShowInLog, onOpenBlame, onOpenFile, onOpenDiff, onError }: LogTabViewProps) {
   const [store] = useState(() => createLogStore(tabId, initial));
 
   useLayoutEffect(() => {
     store.setActive(active);
-    return () => store.setActive(false);
+    // Re-activating a hidden log must not invalidate a pending selectCommit page.
+    return () => { if (active) store.setActive(false); };
   }, [store, active]);
 
   // Keep the shell callbacks current without re-creating the store.
   useEffect(() => {
     store.cb.onNewTab = onNewTab;
+    store.cb.onShowInLog = onShowInLog;
     store.cb.onOpenBlame = onOpenBlame;
     store.cb.onOpenDiff = onOpenDiff;
     store.cb.onError = onError;

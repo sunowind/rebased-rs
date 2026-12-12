@@ -37,6 +37,8 @@ export type LogStoreSlice = 'rows' | 'selection' | 'details' | 'settings' | 'fil
 export interface LogStoreCallbacks {
   /** "Open New Git Log Tab": the shell opens a new tab (log.openTab); fallback `action newTab`. */
   onNewTab?: (filters: LogFilters) => void;
+  /** Reveal a captured history revision in this repository's main log. */
+  onShowInLog?: (hash: string) => void;
   /** Annotate / blame request; fallback `openBlame { root, path, revision }`. */
   onOpenBlame?: (root: string, path: string, revision: string) => void;
   /** Opens a file diff in the shell's main tab strip; fallback `openDiff` standalone window. */
@@ -116,6 +118,7 @@ export class LogStore {
   private active = true;
   private viewEpoch = 0;
   private affectedRequest = 0;
+  private refreshRequest = 0;
 
   constructor(tabId: string, initial: LogInit, cb: LogStoreCallbacks = {}) {
     this.init = initial;
@@ -432,7 +435,15 @@ export class LogStore {
   refresh() {
     this.loading = true;
     this.emit(['loading']);
-    fire(this.tabCall('refresh'));
+    const request = ++this.refreshRequest;
+    const generation = this.generation;
+    // On failure the host sends no refresh event. Keep the loaded rows and allow retry.
+    void this.tabCall('refresh').catch(error => {
+      if (request !== this.refreshRequest || generation !== this.generation) return;
+      this.loading = false;
+      this.emit(['loading']);
+      if (this.active) this.cb.onError?.(error);
+    });
   }
 
   private reselect(keep: string[], fallback = true) {

@@ -17,10 +17,16 @@ function comparisonRoot(store: LogStore, rows: RowData[]) {
   return roots.size === 1 ? [...roots][0] : undefined;
 }
 
+function showInLog(store: LogStore, hash: string) {
+  if (store.cb.onShowInLog) store.cb.onShowInLog(hash);
+  else store.sendAction('commit', { id: 'showInLog', root: store.root, hashes: [hash] });
+}
+
 export function runCommitAction(store: LogStore, id: string, arg?: string) {
   const rows = store.selectedRows();
   const hashes = rows.map(r => r.h);
   if (!hashes.length) return;
+  if (id === 'showInLog' && hashes.length === 1) return showInLog(store, hashes[0]);
   if (id === 'showDiff') {
     const root = comparisonRoot(store, rows);
     if (!root) return store.cb.onError?.(new Error(t('Select commits from one repository')));
@@ -176,7 +182,7 @@ function historyMenu(store: LogStore, info: ContextInfo, hashes: string[], a: (i
     { label: t('Show All Affected Files'), icon: 'vcs/changes', disabled: !one,
       action: () => { if (one) void store.showAllAffectedFiles(hashes[0]); } },
     { label: t('Annotate'), icon: 'general/listFiles', disabled: !one, action: a('historyAnnotate') },
-    { label: t('Show in VCS Log'), icon: 'toolwindows/vcs', disabled: !one, action: a('showInLog') },
+    { label: t('Show in VCS Log'), icon: 'toolwindows/vcs', disabled: !one, action: () => { if (one) showInLog(store, hashes[0]); } },
     { label: count > 1 ? t('Revert Commits') : t('Revert Commit'), disabled: info.operation !== 'none', action: a('revert') },
     { label: t('Fixup…'), disabled: !one || !editable, action: a('fixup') },
     { label: t('Squash Into…'), disabled: !one || !editable, action: a('squashInto') },
