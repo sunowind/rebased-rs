@@ -1,4 +1,4 @@
-import { useState } from 'preact/hooks';
+import { useRef, useState } from 'preact/hooks';
 import { Button, Checkbox, Radio } from '../../../lib/components';
 import { Icon } from '../../../lib/icons';
 import { t } from '../../../lib/l10n';
@@ -40,10 +40,25 @@ registerDialog<CreatePatchProps>('commit.createPatch', ({ props, submit, cancel,
   const [reverse, setReverse] = useState(props.reverse);
   const [encoding, setEncoding] = useState(props.encoding === 'ascii' ? 'ascii' : 'utf8');
   const [error, setError] = useState<string>();
-  const canOk = included.size > 0 && (toClipboard || !!file.trim());
+  const shelfSubmitting = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const canOk = !busy && included.size > 0 && (props.shelfScope || toClipboard || !!file.trim());
+  const cancelPatch = () => { if (!shelfSubmitting.current) cancel(); };
   const ok = async () => {
-    if (!canOk) return;
-    setError(await submit({ keys: [...included], toClipboard, path: props.shelfScope ? file : file.trim(), basePath: basePath.trim(), reverse, encoding }));
+    if (!canOk || shelfSubmitting.current) return;
+    const keys = [...included];
+    if (props.shelfScope) {
+      shelfSubmitting.current = true;
+      setBusy(true);
+      try {
+        setError(await submit({ keys, toClipboard, encoding }));
+      } finally {
+        shelfSubmitting.current = false;
+        setBusy(false);
+      }
+      return;
+    }
+    setError(await submit({ keys, toClipboard, path: file.trim(), basePath: basePath.trim(), reverse, encoding }));
   };
   const keyOf = (c: Change) => (c as Change & { key: string }).key;
   return (
@@ -52,13 +67,13 @@ registerDialog<CreatePatchProps>('commit.createPatch', ({ props, submit, cancel,
       width={680}
       height={640}
       resizable
-      onCancel={cancel}
+      onCancel={cancelPatch}
       onOk={ok}
       okDisabled={!canOk}
       error={error}
       buttons={
         <>
-          <Button onClick={cancel}>{t('Cancel')}</Button>
+          <Button disabled={busy} onClick={cancelPatch}>{t('Cancel')}</Button>
           <Button primary disabled={!canOk} onClick={ok}>
             {t('Create Patch')}
           </Button>
@@ -69,18 +84,20 @@ registerDialog<CreatePatchProps>('commit.createPatch', ({ props, submit, cancel,
       <Group title={t('Patch File Settings')}>
         <div class="wide-labels" style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
           <Row label={<Radio name="target" checked={!toClipboard} onChange={() => setToClipboard(false)} label={t('To file:')} />}>
-            <input class="text-field" value={file} disabled={toClipboard} readOnly={props.shelfScope} spellcheck={false} onInput={e => setFile((e.currentTarget as HTMLInputElement).value)} />
-            <button
-              class="action-button"
-              data-tip={t('Save Patch to')}
-              disabled={toClipboard}
-              onClick={async () => {
-                const p = (await commands.dialogCreatePatchBrowseFile(dialogId, { path: file })) as unknown as string | null;
-                if (p) setFile(p);
-              }}
-            >
-              <Icon name="inline/browse" />
-            </button>
+            {!props.shelfScope && <>
+              <input class="text-field" value={file} disabled={toClipboard} spellcheck={false} onInput={e => setFile((e.currentTarget as HTMLInputElement).value)} />
+              <button
+                class="action-button"
+                data-tip={t('Save Patch to')}
+                disabled={toClipboard}
+                onClick={async () => {
+                  const p = (await commands.dialogCreatePatchBrowseFile(dialogId, { path: file })) as unknown as string | null;
+                  if (p) setFile(p);
+                }}
+              >
+                <Icon name="inline/browse" />
+              </button>
+            </>}
           </Row>
           <Row label={<Radio name="target" checked={toClipboard} onChange={() => setToClipboard(true)} label={t('To clipboard')} />}>
             <span />

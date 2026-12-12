@@ -1099,6 +1099,12 @@ fn write_patch_file(path: &Path, patch: &str, encoding: Option<&Value>) -> Resul
             path.display()
         )));
     }
+    let bytes = encode_patch(patch, encoding)?;
+    std::fs::write(path, bytes)
+        .map_err(|e| invalid(format!("cannot write {}: {e}", path.display())))
+}
+
+fn encode_patch(patch: &str, encoding: Option<&Value>) -> Result<Vec<u8>, RpcError> {
     let encoding = match encoding {
         Some(value) => value
             .as_str()
@@ -1119,8 +1125,7 @@ fn write_patch_file(path: &Path, patch: &str, encoding: Option<&Value>) -> Resul
             ))
         }
     };
-    std::fs::write(path, bytes)
-        .map_err(|e| invalid(format!("cannot write {}: {e}", path.display())))
+    Ok(bytes)
 }
 
 async fn import_patches(
@@ -1623,7 +1628,7 @@ async fn capture_shelf_patch_export(
         None if !allowed.is_empty() => allowed.clone(),
         None => return Err(invalid("The selected shelf has no files")),
     };
-    let mut sections = rebased_core::commit::patch::split_patch(&text);
+    let mut sections = scoped_shelf_patch_sections(&state.executor, &text).await?;
     if allowed.len() != sections.len()
         || allowed
             .iter()
@@ -1647,16 +1652,53 @@ async fn capture_shelf_patch_export(
     })
 }
 
-fn shelf_patch_destination(
-    request: Option<&str>,
-    approved: Option<&Path>,
-) -> Result<PathBuf, RpcError> {
-    let path = request
-        .map(Path::new)
-        .filter(|path| path.is_absolute() && Some(*path) == approved)
-        .ok_or_else(|| invalid("Choose the shelf patch destination with the Save dialog"))?;
-    if is_git_metadata_path(&path.to_string_lossy()) {
-        return Err(invalid("Cannot save a shelf patch into Git metadata"));
+/// Use Git to decode path quoting and spaces; the section splitter's legacy
+/// header heuristic is not authoritative for a verified export.
+async fn scoped_shelf_patch_sections(
+    exec: &rebased_core::exec::GitExecutor,
+    patch: &str,
+) -> Result<Vec<(String, String)>, RpcError> {
+    let sections = rebased_core::commit::patch::split_patch(patch);
+    let names = exec
+        .run_with(
+            Some(&std::env::temp_dir()),
+            &["apply", "--numstat", "-z"],
+            rebased_core::exec::ExecOptions {
+                input: Some(patch.as_bytes().to_vec()),
+                quiet: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+    let names: Vec<_> = names
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            let path = entry
+                .splitn(3, |byte| *byte == b'\t')
+                .nth(2)
+                .and_then(|path| std::str::from_utf8(path).ok())
+                .filter(|path| !path.is_empty())
+                .ok_or_else(|| invalid("Cannot verify file paths in the shelf patch"))?;
+            Ok(path.to_string())
+        })
+        .collect::<Result<_, RpcError>>()?;
+    if names.len() != sections.len() {
+        return Err(invalid(
+            "Cannot match the shelf patch files to their stored sections",
+        ));
+    }
+    Ok(names
+        .into_iter()
+        .zip(sections.into_iter().map(|(_, text)| text))
+        .collect())
+}
+
+fn write_new_shelf_patch(path: &Path, bytes: &[u8]) -> Result<(), RpcError> {
+    use std::io::Write;
+    if !path.is_absolute() || is_git_metadata_path(&path.to_string_lossy()) {
+        return Err(invalid("Choose a shelf patch file outside Git metadata"));
     }
     let parent = path
         .parent()
@@ -1669,21 +1711,28 @@ fn shelf_patch_destination(
         .file_name()
         .ok_or_else(|| invalid("Choose a file destination for the shelf patch"))?;
     let target = parent.join(file);
-    match std::fs::symlink_metadata(&target) {
-        Ok(metadata) if !metadata.is_file() => {
-            return Err(invalid(
-                "The selected shelf patch destination is not a regular file",
-            ));
-        }
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => {
-            return Err(invalid(format!(
-                "Cannot inspect the shelf patch destination: {error}"
-            )))
-        }
-    }
-    Ok(target)
+    // Atomically refuse both existing files and symlinks (including dangling
+    // symlinks) so a concurrent rename/creation cannot be truncated.
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&target)
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                invalid("The shelf patch destination already exists. Choose a new filename.")
+            } else {
+                invalid(format!(
+                    "Cannot create shelf patch {}: {error}",
+                    target.display()
+                ))
+            }
+        })?;
+    file.write_all(bytes).map_err(|error| {
+        invalid(format!(
+            "Cannot write shelf patch {}: {error}",
+            target.display()
+        ))
+    })
 }
 
 async fn shelf_patch(
@@ -1692,48 +1741,41 @@ async fn shelf_patch(
     params: &Value,
     to_clipboard: bool,
 ) -> Result<Value, RpcError> {
-    let export = capture_shelf_patch_export(state, params).await?;
+    let notify = |error: RpcError| {
+        crate::events::emit_error_toast(app, "Shelf", error.message.clone());
+        error
+    };
+    let export = capture_shelf_patch_export(state, params)
+        .await
+        .map_err(notify)?;
     let scope = export.paths();
     if to_clipboard {
-        write_clipboard(app, &export.text(&scope))?;
+        write_clipboard(app, &export.text(&scope)).map_err(notify)?;
         return Ok(Value::Null);
     }
     let props = export.props();
     let export = Arc::new(export);
     let dialog_app = app.clone();
-    let approved_path = Arc::new(std::sync::Mutex::new(None::<PathBuf>));
     let methods: DialogMethods = Arc::new(move |_dialog_id, method, payload| {
         let app = dialog_app.clone();
         let export = Arc::clone(&export);
         let scope = scope.clone();
-        let approved_path = Arc::clone(&approved_path);
         Box::pin(async move {
             match method.as_str() {
-                "browseFile" => {
-                    let suggested = browse_suggested_name(&payload)
-                        .unwrap_or_else(|| "changes.patch".to_string());
-                    let picked = browse_file(&app, &json!(suggested)).await?;
-                    if let Some(path) = picked.as_str() {
-                        *approved_path.lock().map_err(|_| {
-                            invalid("Could not store the chosen patch destination")
-                        })? = Some(PathBuf::from(path));
-                    }
-                    Ok(DialogStep::Reply(picked))
-                }
                 "submit" => {
                     let keys = shelf_export_paths(payload.get("keys"), &scope)?;
                     let patch = export.text(&keys);
                     if bool_field(&payload, "toClipboard") {
                         write_clipboard(&app, &patch)?;
                     } else {
-                        let approved = approved_path.lock().map_err(|_| {
-                            invalid("Could not verify the chosen patch destination")
-                        })?;
-                        let path = shelf_patch_destination(
-                            payload.get("path").and_then(Value::as_str),
-                            approved.as_deref(),
-                        )?;
-                        write_patch_file(&path, &patch, payload.get("encoding"))?;
+                        let bytes = encode_patch(&patch, payload.get("encoding"))?;
+                        // Native Save and exclusive creation happen in one submit.
+                        // Cancel keeps the scope dialog open without any output.
+                        let chosen = browse_file(&app, &json!("changes.patch")).await?;
+                        let Some(path) = chosen.as_str() else {
+                            return Ok(DialogStep::KeepOpen);
+                        };
+                        write_new_shelf_patch(Path::new(path), &bytes)?;
                     }
                     Ok(DialogStep::Resolve(Value::Null))
                 }
@@ -2968,10 +3010,10 @@ mod tests {
         use crate::handlers::test_support as fixture;
         let mut cleanup = fixture::Cleanup::new();
         let dir = cleanup.repo("shelf-export");
-        fixture::write(&dir, "neighbor.txt", "base-neighbor\n");
+        fixture::write(&dir, "dir b/neighbor.txt", "base-neighbor\n");
         fixture::commit_all(&dir, "neighbor");
         fixture::write(&dir, "a.txt", "shelf-selected\n");
-        fixture::write(&dir, "neighbor.txt", "shelf-neighbor\n");
+        fixture::write(&dir, "dir b/neighbor.txt", "shelf-neighbor\n");
         let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
         let state = crate::test_state();
         crate::handlers::app::open_repo(&state, &root)
@@ -3035,9 +3077,11 @@ mod tests {
         assert_eq!(selected.props()["selected"], json!(["a.txt"]));
         assert_eq!(selected.props()["files"].as_array().unwrap().len(), 1);
         assert_eq!(selected.props()["files"][0]["path"], "a.txt");
-        assert!(
-            shelf_export_paths(Some(&json!(["a.txt", "neighbor.txt"])), &selected.paths()).is_err()
-        );
+        assert!(shelf_export_paths(
+            Some(&json!(["a.txt", "dir b/neighbor.txt"])),
+            &selected.paths()
+        )
+        .is_err());
         assert!(shelf_export_paths(Some(&json!([])), &selected.paths()).is_err());
         assert!(shelf_export_paths(None, &selected.paths()).is_err());
         assert_eq!(selected.props()["files"][0]["root"], root);
@@ -3049,6 +3093,16 @@ mod tests {
             .unwrap();
         let whole = all.text(&all.paths());
         assert!(whole.contains("+shelf-selected") && whole.contains("+shelf-neighbor"));
+        assert!(all.paths().contains(&"dir b/neighbor.txt".to_string()));
+        let spaces = capture_shelf_patch_export(
+            &state,
+            &json!({ "id": id, "paths": ["dir b/neighbor.txt"] }),
+        )
+        .await
+        .unwrap();
+        let spaces = spaces.text(&spaces.paths());
+        assert!(spaces.contains("+shelf-neighbor"));
+        assert!(!spaces.contains("+shelf-selected"));
         for malformed in [
             json!([]),
             json!([42]),
@@ -3073,11 +3127,27 @@ mod tests {
         assert_eq!(compatible.text(&compatible.paths()), whole);
 
         let output = cleanup.dir("shelf-export-output").join("selected.patch");
-        assert!(shelf_patch_destination(output.to_str(), None).is_err());
-        assert!(shelf_patch_destination(other.join("a.txt").to_str(), Some(&output)).is_err());
-        let target = shelf_patch_destination(output.to_str(), Some(&output)).unwrap();
-        write_patch_file(&target, &valid, None).unwrap();
-        assert_eq!(std::fs::read(output).unwrap(), valid.as_bytes());
+        write_new_shelf_patch(&output, valid.as_bytes()).unwrap();
+        assert_eq!(std::fs::read(&output).unwrap(), valid.as_bytes());
+
+        // Simulate a different process creating the picked filename immediately
+        // before the write, and refuse even a dangling symlink at the leaf.
+        let raced = output.with_file_name("appeared.after.pick.patch");
+        std::fs::write(&raced, b"created by another process").unwrap();
+        assert!(write_new_shelf_patch(&raced, b"should not overwrite").is_err());
+        assert_eq!(
+            std::fs::read(&raced).unwrap(),
+            b"created by another process"
+        );
+        #[cfg(unix)]
+        {
+            let link = output.with_file_name("dangling.patch");
+            let uncreated = output.with_file_name("must-not-be-created");
+            std::os::unix::fs::symlink(&uncreated, &link).unwrap();
+            assert!(write_new_shelf_patch(&link, b"must not follow").is_err());
+            assert!(!uncreated.exists());
+            assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        }
         assert_eq!(fixture::git(&dir, &["rev-parse", "HEAD"]), head);
         assert_eq!(std::fs::read(dir.join(".git/index")).unwrap(), index);
         assert_eq!(

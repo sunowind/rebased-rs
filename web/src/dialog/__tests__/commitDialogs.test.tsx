@@ -61,29 +61,43 @@ describe('commit.createPatch', () => {
     fireEvent.click(button('Create Patch'));
     await waitFor(() => expect(submit).toHaveBeenCalledWith(expect.objectContaining({ encoding: 'utf8' })));
   });
-  it('shows only the shelf scope, accepts a chosen file destination, and keeps the keys narrow', async () => {
+  it('shows only the shelf scope and submits a narrow selection before Native Save', async () => {
     const file = { ...change('shelf-file.txt'), key: 'shelf-file.txt' };
     const { submit } = open('commit.createPatch', {
       files: [file], selected: [file.key], path: '', basePath: '',
       encoding: 'utf8', groupByDirectory: false, reverse: false, toClipboard: false,
       shelfScope: true, rootLabel: 'Patch snapshot · /repo',
     });
-    rpcTransport.reply('dialogCreatePatchBrowseFile', '/tmp/selected.patch');
     expect(screen.getByText('Patch snapshot · /repo')).toBeTruthy();
     expect(screen.getByText('1 of 1 file selected')).toBeTruthy();
     expect(screen.queryByText('Base path:')).toBeNull();
     expect(screen.queryByText('Reverse patch')).toBeNull();
-    expect((screen.getByRole('textbox') as HTMLInputElement).readOnly).toBe(true);
-    expect(button('Create Patch').disabled).toBe(true);
-    fireEvent.click(document.querySelector('[data-tip="Save Patch to"]')!);
-    await waitFor(() => expect(button('Create Patch').disabled).toBe(false));
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(button('Create Patch').disabled).toBe(false);
     fireEvent.click(checkbox('shelf-file.txt'));
     expect(button('Create Patch').disabled).toBe(true);
     fireEvent.click(checkbox('shelf-file.txt'));
     fireEvent.click(button('Create Patch'));
-    await waitFor(() => expect(submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      keys: [file.key], path: '/tmp/selected.patch', toClipboard: false,
-    })));
+    await waitFor(() => expect(submit).toHaveBeenCalledExactlyOnceWith({
+      keys: [file.key], toClipboard: false, encoding: 'utf8',
+    }));
+  });
+
+  it('suppresses duplicate Shelf Create Patch requests while Native Save is open and re-enables after cancel', async () => {
+    const file = { ...change('shelf-file.txt'), key: 'shelf-file.txt' };
+    const native = deferred<string | undefined>();
+    const submit = vi.fn(() => native.promise);
+    open('commit.createPatch', {
+      files: [file], selected: [file.key], path: '', basePath: '',
+      encoding: 'utf8', groupByDirectory: false, reverse: false, toClipboard: false, shelfScope: true,
+    }, submit);
+    fireEvent.click(button('Create Patch'));
+    expect(button('Create Patch').disabled).toBe(true);
+    expect(button('Cancel').disabled).toBe(true);
+    fireEvent.click(button('Create Patch'));
+    expect(submit).toHaveBeenCalledOnce();
+    await act(async () => { native.resolve(undefined); });
+    expect(button('Create Patch').disabled).toBe(false);
   });
 
   it('cancels the shelf scope dialog without requesting a patch output', () => {
