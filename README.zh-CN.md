@@ -1,114 +1,66 @@
 # Rebased-rs
 
-[English](./README.md) | 简体中文
+[![Checks](https://github.com/sunowind/rebased-rs/actions/workflows/checks.yml/badge.svg)](https://github.com/sunowind/rebased-rs/actions/workflows/checks.yml)
+[![Release](https://img.shields.io/github/v/release/sunowind/rebased-rs?include_prereleases)](https://github.com/sunowind/rebased-rs/releases)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE) · [English](README.md)
 
-基于 **Tauri 2 + Rust + Preact + CodeMirror 6** 构建的 macOS 轻量级原生 Git 桌面客户端，提供 **IntelliJ / Rebased** 风格工作流。
+一款借鉴 IntelliJ 工作流的轻量 macOS Git 客户端。可以在同一个窗口勾选要提交的文件、浏览分支历史和查看提交详情。
 
-> 本项目的交互与工作流主要参考自 [`vs-idea-gittool`](https://github.com/PGshen/vs-idea-gittool)（Apache-2.0），其本身复刻了 [Rebased](https://github.com/detachhead/rebased) 与 [IntelliJ Platform](https://github.com/JetBrains/intellij-community) 的 Git 使用体验。
-
-## 核心特性
-
-- **纯 Rust Git 引擎（`rebased-core`）**：异步 Git 执行与实时 Console 镜像、基于 FSEvents 的精准文件监听、多仓库状态缓存、Commit Graph 增量布局与长边裁剪、无工作区历史改写（Git 2.40+）。
-- **纯 Rust / WASM 统一三栏合并（`rebased-merge`）**：MyersLCS、`MergeModel` 与 ByWord / Magic Resolve 单一 Rust 实现，同时编译为 Native 与 WebAssembly，驱动零延迟独立窗口三栏合并器。
-- **IntelliJ 核心工作流**：
-  - 无暂存区勾选提交、**Changelists**、**Shelf**（支持 untracked 文件）与 **Stash**
-  - 悬浮 **Branches Popup**、**Interactive Rebase**、**Update Project**（Smart Stash / Shelve）、**Worktrees**、**File History** 与 **Annotate / Blame**
-  - 提交身份（`user.name <email>` 与签名状态）预览，以及 Git Hook 失败诊断与一键 `--no-verify` 重试
-- **键盘优先与 macOS 原生体验**：
-  - 全局 **Command Palette**（`Cmd+Shift+P` / `Cmd+P`）：模糊搜索快速切换仓库、分支、常用 Git 操作、视图、主题与语言
-  - macOS Overlay 融合标题栏、原生菜单栏、IntelliJ macOS 快捷键、登录 Shell 环境变量自动继承与 `rebased` CLI 启动入口
-  - 外部工具联动（**Open In…** Cursor / VS Code / Zed / Ghostty / iTerm2 / Terminal / Finder / 浏览器打开 Remote）
-
-## 项目状态
-
-Rebased-rs 已可作为 macOS 主力 Git 客户端日常使用，当前处于**体验维护与细节打磨阶段**（核心功能与 UI 均已落地，后续按需演进）。
-
-- **支持平台**：以 macOS 为主（在 macOS 上构建与验证）。
-
-## 架构概览
-
-```text
-rebased-rs/
-├── crates/
-│   ├── rebased-core/        # 异步 Git 引擎、FSEvents 监听、Commit Graph、SQLite 状态缓存
-│   ├── rebased-merge/       # 纯 Rust Diff 与 3-Way Merge 算法（MyersLCS、Magic Resolve）
-│   ├── rebased-merge-wasm/  # wasm-bindgen 桥接层，将 rebased-merge 编译为 WASM
-│   └── rebased-types/       # 共享 serde + specta DTO（tauri-specta → web/src/types/bindings.ts）
-├── src-tauri/               # Tauri 2 桌面壳、原生菜单与多窗口管理
-├── web/                     # Preact + TypeScript + CodeMirror 6 前端界面
-└── scripts/                 # WASM 构建、bindings.ts 生成、本地化校验与 CLI 安装脚本
-```
+![示例仓库中勾选的修改、分支图和提交详情](.github/assets/rebased.png)
 
 ## 下载与安装
 
-预编译的 macOS `.dmg` 安装包（Apple Silicon）发布在 [GitHub Releases](https://github.com/sunowind/rebased-rs/releases)。
+1. 需要 Git。可运行 `xcode-select --install` 安装命令行工具。编辑提交历史时建议使用 Git 2.40 或更高版本。
+2. 从 [GitHub Releases](https://github.com/sunowind/rebased-rs/releases) 下载 Apple Silicon 版 DMG，留意预发布标记。如果提供了校验文件，将两个文件放在同一目录，把以下命令中的 VERSION 换成实际版本号后运行 `shasum -a 256 -c Rebased_VERSION_aarch64.dmg.sha256`。
+3. 打开 DMG，将 Rebased 拖入「应用程序」。
 
-> **macOS 首次打开提示**：当前发布包未进行 Apple 开发者公证，首次打开若提示“已损坏”或“无法验证开发者”，将 `Rebased.app` 拖入 `/Applications` 后在终端执行一次即可：
-> ```bash
-> xattr -cr /Applications/Rebased.app
-> ```
+安装包**未经开发者签名和 Apple 公证**，Gatekeeper 可能阻止首次启动。确认来源可信并完成校验后，可按 [Apple 指引](https://support.apple.com/zh-cn/102445) 在「系统设置 → 隐私与安全性」中选择「仍要打开」。如果校验失败或系统报告恶意软件，请停止安装。
 
-## 从源码构建
+## 日常使用
 
-### 环境要求
+- 勾选文件提交，用变更列表整理工作，通过 Shelf 或 Git stash 暂存未完成的修改。
+- 从分支图追踪提交，在标签页查看差异，浏览文件历史和逐行归属。
+- 切换工作树、更新分支、推送标签，或用交互式变基整理提交。
+- 使用三栏编辑器解决冲突。按 ⌘P 浏览文件，按 ⇧⌘P 查找命令。
 
-- **macOS**（Apple Silicon 或 Intel）
-- **Rust** 工具链（`rustup`）及 WASM 编译目标：
-  ```bash
-  rustup target add wasm32-unknown-unknown
-  ```
-- **`wasm-pack`**：
-  ```bash
-  brew install wasm-pack
-  # 或：cargo install wasm-pack
-  ```
-- **Node.js** 与 **pnpm**（推荐版本见 `mise.toml`）
-- **Git**（推荐 **2.40+** 以完整支持无工作区历史改写）
+## 项目状态与平台
 
-### 安装依赖与运行
+Rebased-rs 是作者日常使用的个人 macOS Git 客户端，目前处于**维护模式**。新功能按实际使用需求添加，没有固定发布计划。
 
-```bash
-# 安装根目录与前端依赖
-pnpm install
-pnpm --dir web install
+官方安装包仅面向 Apple Silicon。暂不提供 Intel 预编译版本，不支持 Windows 和 Linux。
 
-# 开发模式启动（自动编译 WASM dev 包 + Vite + Tauri）
+## 在 macOS 上开发
+
+准备好 Xcode 命令行工具、通过 rustup 安装的稳定版 Rust、Python 3.11+、wasm-pack，以及 [mise.toml](mise.toml) 指定的 Node.js 和 pnpm。
+
+```sh
+rustup target add wasm32-unknown-unknown aarch64-apple-darwin
+pnpm install --frozen-lockfile
+pnpm --dir web install --frozen-lockfile --ignore-scripts
 pnpm dev
-
-# 构建 macOS 生产安装包（.app / .dmg）
-pnpm build
 ```
 
-### 常用校验命令
+运行 `pnpm build`，ARM64 安装包会生成到 `target/aarch64-apple-darwin/release/bundle/dmg/`。使用当前版本号运行 `bash scripts/verify-dmg.sh 0.2.9` 可验证临时安装并生成校验文件。可选运行 `bash scripts/install-cli.sh` 安装启动器，之后用 `rebased .` 打开仓库。
 
-`pnpm install` 会安装 Husky hooks：提交前检查类型和多语言文案，推送前检查
-类型绑定、UI runner/fixture 并运行完整测试。GitHub 的 Checks 工作流在
-Actions 页面手动触发，并在干净环境中构建 WASM。
+[Checks](.github/workflows/checks.yml) 会在向 main 推送代码、向 main 提交 PR 或手动触发时运行。自动工作流首次成功前保留 Husky。提交前检查类型和翻译，推送前检查绑定、UI 测试工具和完整测试套件。
 
-```bash
-pnpm test        # 运行 Rust workspace 测试与前端 Vitest 测试
-pnpm typecheck   # 前端 TypeScript 类型检查
-pnpm gen-types   # 重新生成 web/src/types/bindings.ts（tauri-specta 导出）
-pnpm l10n-check  # 校验多语言文案键一致性
+```sh
+pnpm --dir web build:wasm
+pnpm typecheck
+pnpm l10n-check
+pnpm gen-types --check
+python3 scripts/test_ui_fixture.py && python3 scripts/test_ui_runner.py
+pnpm test
 ```
 
-### 可选：安装 `rebased` 命令行启动器
+推送版本标签后，工作流通过验证才会生成发布**草稿**。正式发布前需确认安装体验和核心 Git 操作。
 
-```bash
-bash scripts/install-cli.sh
-# 默认软链到 ~/.local/bin/rebased（也可传入自定义目录参数）
-```
+## 架构
 
-## 参考与致谢
+Tauri 2 桌面外壳承载 Preact、TypeScript 和 CodeMirror 界面。Rust 负责运行 Git、监听仓库和存储本地状态。原生端与 WebAssembly 共用 Rust 合并算法。修改 Rust 命令、事件或共享类型后运行 `pnpm gen-types`。
 
-本项目深受以下开源项目启发，特此致谢：
+## 致谢与许可
 
-- **[`vs-idea-gittool`](https://github.com/PGshen/vs-idea-gittool)**（Apache-2.0）—— 核心参考实现，提供了 IntelliJ Git 界面交互与三栏合并行为的设计蓝本。
-- **[Rebased](https://github.com/detachhead/rebased)** —— 启发本项目定位的独立 IntelliJ 风格 Git 客户端。
-- **[IntelliJ Platform](https://github.com/JetBrains/intellij-community)**（Apache-2.0）—— `web/public/icons/` 中的 `expui` 图标及 UI 术语（`GitBundle` / `VcsBundle`）来源。
+工作流、部分界面代码和合并算法改编自 [IdeaGitTool](https://github.com/PGshen/vs-idea-gittool)。独立客户端的设计受 [Rebased](https://github.com/DetachHead/rebased) 启发。[IntelliJ Platform](https://github.com/JetBrains/intellij-community) 提供了 expui 图标及 GitBundle、VcsBundle 中的术语。
 
-## 开源许可
-
-本项目采用 [Apache License, Version 2.0](./LICENSE) 开源许可。
-
-第三方归属与图标版权声明请参见 [NOTICE](./NOTICE)。
+[Apache-2.0](LICENSE) · [上游声明](NOTICE)。安装包中的依赖许可位于 `Rebased.app/Contents/Resources/THIRD-PARTY.txt`。

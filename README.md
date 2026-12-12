@@ -1,115 +1,66 @@
 # Rebased-rs
 
-English | [简体中文](./README.zh-CN.md)
+[![Checks](https://github.com/sunowind/rebased-rs/actions/workflows/checks.yml/badge.svg)](https://github.com/sunowind/rebased-rs/actions/workflows/checks.yml)
+[![Release](https://img.shields.io/github/v/release/sunowind/rebased-rs?include_prereleases)](https://github.com/sunowind/rebased-rs/releases)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE) · [简体中文](README.zh-CN.md)
 
-A lightweight, native macOS desktop Git client with an **IntelliJ / Rebased** workflow, built with **Tauri 2 + Rust + Preact + CodeMirror 6**.
+A lightweight macOS Git client inspired by IntelliJ. Select files for a commit, inspect history and resolve conflicts without leaving the desktop app.
 
-> Inspired by and built upon the workflow design of [`vs-idea-gittool`](https://github.com/PGshen/vs-idea-gittool) (Apache-2.0), which itself recreates the Git UX of [Rebased](https://github.com/detachhead/rebased) and the [IntelliJ Platform](https://github.com/JetBrains/intellij-community).
+![Rebased showing a selected change, branch graph and commit details in a sample repository](.github/assets/rebased.png)
 
-## Features
+## Install
 
-- **Pure Rust Git Engine (`rebased-core`)**: Async Git execution with live Git Console mirror, FSEvents-based repository watching, multi-repo state cache, incremental Commit Graph layout with long-edge pruning, and worktree-free history rewrites (Git 2.40+).
-- **Unified Rust / WASM 3-Way Merge (`rebased-merge`)**: Single Rust implementation of MyersLCS, `MergeModel`, and ByWord / Magic Resolve compiled to both native and WebAssembly, powering a zero-latency standalone 3-way merge window.
-- **IntelliJ Git Workflow**:
-  - Staging-free checkbox commits, **Changelists**, **Shelf** (including untracked files), and **Stash**
-  - Floating **Branches Popup**, **Interactive Rebase**, **Update Project** (Smart Stash / Shelve), **Worktrees**, **File History**, and **Annotate / Blame**
-  - Commit identity (`user.name <email>` & signing) preview and hook failure diagnostics with one-click `--no-verify` retry
-- **Keyboard-First & macOS Native**:
-  - Global **Command Palette** (`Cmd+Shift+P` / `Cmd+P`) for switching repos, branches, actions, views, themes, and locales
-  - macOS Overlay titlebar, native menu bar, IntelliJ macOS keymap, login shell `PATH`/env inheritance, and `rebased` CLI launcher
-  - External tool integration (**Open In…** Cursor, VS Code, Zed, Ghostty, iTerm2, Terminal, Finder, or remote browser)
+1. Install Git if needed (`xcode-select --install`). Git 2.40+ is recommended for history editing.
+2. Download the Apple Silicon DMG from [GitHub Releases](https://github.com/sunowind/rebased-rs/releases). Check the pre-release label. If a checksum is available, save both files together and run `shasum -a 256 -c Rebased_VERSION_aarch64.dmg.sha256` with the actual version.
+3. Open the DMG and drag Rebased into Applications.
 
-## Project Status
+Builds are **unsigned and not notarized**. Gatekeeper may block the first launch. If you trust the download and have checked it, follow [Apple’s Open Anyway instructions](https://support.apple.com/en-us/102445) in System Settings → Privacy & Security. Stop if the checksum fails or macOS reports malware.
 
-Rebased-rs is actively used as a daily-driver macOS Git client and is currently in **maintenance & polish mode** (core workflows and UI are complete; new features are added on demand).
+## Everyday workflows
 
-- **Platform**: macOS-first (built and tested on macOS).
+- Check files to commit, organize changelists and save work with Shelf or Git stash.
+- Follow branches through the graph, open a commit’s diff in a tab and inspect file history or blame.
+- Switch worktrees, update a branch, push tags and edit an interactive rebase.
+- Resolve conflicts in a three-way editor. Use ⌘P to browse files and ⇧⌘P to find actions.
+
+## Status and platforms
+
+Rebased-rs is a personal macOS Git client used as a daily driver. The project is in **maintenance mode**. New features follow actual usage needs, with no guaranteed release schedule.
+
+Official downloads target Apple Silicon. No Intel binaries are provided. Windows and Linux are unsupported.
+
+## Develop on macOS
+
+Install Xcode Command Line Tools, stable Rust via rustup, Python 3.11+, wasm-pack and the Node.js and pnpm versions in [mise.toml](mise.toml).
+
+```sh
+rustup target add wasm32-unknown-unknown aarch64-apple-darwin
+pnpm install --frozen-lockfile
+pnpm --dir web install --frozen-lockfile --ignore-scripts
+pnpm dev
+```
+
+Run `pnpm build` for the ARM64 DMG in `target/aarch64-apple-darwin/release/bundle/dmg/`. Run `bash scripts/verify-dmg.sh 0.2.9` with the current version to test a temporary installation and generate the checksum. Optionally run `bash scripts/install-cli.sh` for the `rebased .` launcher.
+
+[Checks](.github/workflows/checks.yml) runs on code pushes and pull requests to main, and on manual dispatch. Husky remains enabled while the automated workflow awaits its first successful run. Commits check types and translations. Pushes check bindings, UI test infrastructure and the full suite.
+
+```sh
+pnpm --dir web build:wasm
+pnpm typecheck
+pnpm l10n-check
+pnpm gen-types --check
+python3 scripts/test_ui_fixture.py && python3 scripts/test_ui_runner.py
+pnpm test
+```
+
+Version tags trigger a verified **draft** release. Review the installation and core Git workflows before publishing.
 
 ## Architecture
 
-```text
-rebased-rs/
-├── crates/
-│   ├── rebased-core/        # Async Git engine, FSEvents watcher, commit graph, SQLite state
-│   ├── rebased-merge/       # Pure Rust diff & 3-way merge algorithms (MyersLCS, Magic Resolve)
-│   ├── rebased-merge-wasm/  # wasm-bindgen bridge compiling rebased-merge to WebAssembly
-│   └── rebased-types/       # Shared serde + specta DTOs (tauri-specta -> web/src/types/bindings.ts)
-├── src-tauri/               # Tauri 2 desktop shell, native menus, multi-window management
-├── web/                     # Preact + TypeScript + CodeMirror 6 frontend
-└── scripts/                 # WASM build, bindings.ts generation, l10n checks, CLI launcher
-```
+The Tauri 2 shell hosts a Preact, TypeScript and CodeMirror interface. Rust runs Git, watches repositories and stores local state. The native and WebAssembly editors share the Rust merge engine. Run `pnpm gen-types` after changing Rust commands, events or shared types.
 
-## Download & Install
+## Credits and license
 
-Prebuilt macOS `.dmg` packages (Apple Silicon) are published on [GitHub Releases](https://github.com/sunowind/rebased-rs/releases).
+[IdeaGitTool](https://github.com/PGshen/vs-idea-gittool) contributed the workflow, adapted UI code and merge algorithms. [Rebased](https://github.com/DetachHead/rebased) inspired the standalone client. The [IntelliJ Platform](https://github.com/JetBrains/intellij-community) supplied expui icons and terminology from GitBundle and VcsBundle.
 
-> **macOS Gatekeeper note**: Releases are currently unsigned (not Apple-notarized). If macOS warns that `Rebased.app` is damaged or cannot be verified on first launch, drag it to `/Applications` and run:
-> ```bash
-> xattr -cr /Applications/Rebased.app
-> ```
-
-## Building from Source
-
-### Prerequisites
-
-- **macOS** (Apple Silicon or Intel)
-- **Rust** toolchain (`rustup`) with the WASM target:
-  ```bash
-  rustup target add wasm32-unknown-unknown
-  ```
-- **`wasm-pack`**:
-  ```bash
-  brew install wasm-pack
-  # or: cargo install wasm-pack
-  ```
-- **Node.js** & **pnpm** (see `mise.toml` for the recommended pnpm version)
-- **Git** (Git **2.40+** recommended for full history rewrite support)
-
-### Setup & Run
-
-```bash
-# Install workspace & frontend dependencies
-pnpm install
-pnpm --dir web install
-
-# Start in development mode (builds WASM dev bundle + Vite + Tauri)
-pnpm dev
-
-# Build production macOS .app / .dmg bundle
-pnpm build
-```
-
-### Verification Commands
-
-`pnpm install` installs Husky hooks: commits run type and localization checks;
-pushes run the bindings drift check, UI runner/fixture tests, and the full test
-suite. The GitHub Checks workflow runs manually from the Actions tab and also
-builds WASM in a clean environment.
-
-```bash
-pnpm test        # Run Rust workspace tests + frontend Vitest suite
-pnpm typecheck   # TypeScript type-check (web)
-pnpm gen-types   # Regenerate web/src/types/bindings.ts (tauri-specta export)
-pnpm l10n-check  # Verify localization keys
-```
-
-### Optional: Install the `rebased` CLI Launcher
-
-```bash
-bash scripts/install-cli.sh
-# Installs a symlink to ~/.local/bin/rebased (or pass a custom target directory)
-```
-
-## Acknowledgements & Credits
-
-Rebased-rs would not exist without the following projects:
-
-- **[`vs-idea-gittool`](https://github.com/PGshen/vs-idea-gittool)** (Apache-2.0) — Primary reference implementation for the IntelliJ Git UI, interaction flows, and 3-way merge behavior.
-- **[Rebased](https://github.com/detachhead/rebased)** — Standalone IntelliJ-based Git client that inspired the workflow.
-- **[IntelliJ Platform](https://github.com/JetBrains/intellij-community)** (Apache-2.0) — Source of the `expui` icons in `web/public/icons/` and UI terminology (`GitBundle` / `VcsBundle`).
-
-## License
-
-Licensed under the [Apache License, Version 2.0](./LICENSE).
-
-See [NOTICE](./NOTICE) for required third-party attributions (including JetBrains `expui` icons and upstream notices).
+[Apache-2.0](LICENSE) · [Upstream notices](NOTICE). Packaged builds include dependency licenses in `Rebased.app/Contents/Resources/THIRD-PARTY.txt`.

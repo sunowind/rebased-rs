@@ -1,7 +1,7 @@
 # Rebased-rs Project Instructions
 
 ## Stack & Codegen
-- Backend: Rust / Tauri v2 (`src-tauri/`); Frontend: React / TypeScript (`web/src/`).
+- Backend: Rust / Tauri v2 (`src-tauri/`); Frontend: Preact / TypeScript (`web/src/`).
 - Never hand-edit `web/src/types/bindings.ts`. After changing Rust DTOs/commands/events, run `pnpm gen-types` (`bash scripts/gen-types.sh`).
 
 ## Verification Gates
@@ -19,6 +19,6 @@
 - Support both light and dark themes, verify `data-tauri-drag-region` does not swallow button clicks, and exercise trigger buttons to confirm dialogs/tabs open and close cleanly.
 
 ## Git & Workflow Hygiene
-- Use `batch_search(type="git")` for read-only git inspection (avoids sandbox failures on `~/.gitconfig-personal`).
-- Do not stage unrelated pre-existing dirty files (e.g. `Cargo.lock`).
-- Commit verified milestones locally (`git commit`), never `git push` unless explicitly requested; when using worktrees, verify clean merge before deleting the worktree.
+- Validate changes locally before committing. Run the relevant checks above, plus `pnpm gen-types --check` for contract changes and both Python UI harness tests for runner changes.
+- Keep commits focused. Leave unrelated work untouched and push only on explicit request.
+- Verify a clean merge before deleting a worktree.
