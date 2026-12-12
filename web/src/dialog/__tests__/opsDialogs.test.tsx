@@ -4,10 +4,10 @@
 // "cannot drop every commit" guard). Every dialog is rendered through the registry, as <DialogView>
 // does.
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/preact';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/preact';
 import type { FunctionComponent } from 'preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { rpcTransport } from '../../test/rpcMock';
+import { deferred, rpcTransport } from '../../test/rpcMock';
 import { installDomShims } from '../../test/dom';
 import type { DialogProps } from '../registry';
 import { getDialog } from '../registry';
@@ -117,6 +117,69 @@ describe('ops.remotes', () => {
     expect(rpcTransport.calls.map(c => c.args)).toEqual([['d1', 'addRemote', {
       root: '/a/project', oldName: null, name: 'backup', url: local,
     }]]);
+  });
+
+  it('shows the first fetch URL but refuses all edit paths for multiple configured URLs', () => {
+    open('ops.remotes', { ...props, remotes: [...remotes.slice(0, 2), { ...remotes[2], multipleUrls: true }], initialRemote: 'origin', edit: true });
+    expect(selected()).toBe('/b.git');
+    expect(screen.getByText(/multiple fetch URLs/)).toBeTruthy();
+    expect(button('Edit').disabled).toBe(true);
+    fireEvent.dblClick(screen.getByText('/b.git'));
+    expect(screen.queryByRole('textbox')).toBeNull();
+    fireEvent.mouseDown(screen.getByText('/a.git'));
+    expect(button('Edit').disabled).toBe(false);
+    expect(screen.queryByText(/multiple fetch URLs/)).toBeNull();
+    expect(rpcTransport.calls).toEqual([]);
+  });
+
+  it.each([true, false])('keeps the submitted editor exclusive until save settles (success: %s)', async success => {
+    const pending = deferred<typeof remotes>();
+    rpcTransport.reply('dialogMethod', pending.promise);
+    const { submit, cancel } = open('ops.remotes', { ...props, initialRemote: 'origin', edit: true });
+    fireEvent.input(fields()[1], { target: { value: '/draft.git' } });
+    const ok = button('OK');
+    fireEvent.click(ok);
+    fireEvent.click(ok);
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Enter' });
+    expect(rpcTransport.calls).toHaveLength(1);
+    expect(fields().every(f => f.disabled)).toBe(true);
+    expect(button('Cancel').disabled).toBe(true);
+    fireEvent.click(button('Close'));
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+    expect(fields()[1].value).toBe('/draft.git');
+    await act(async () => success ? pending.resolve([...remotes.slice(0, 2), { ...remotes[2], url: '/draft.git' }]) : pending.reject(new Error('save refused')));
+    if (success) {
+      expect(selected()).toBe('/draft.git');
+    } else {
+      expect(screen.getByText('save refused')).toBeTruthy();
+      expect(fields()[1].value).toBe('/draft.git');
+      expect(fields()[1].disabled).toBe(false);
+      fireEvent.click(button('Cancel'));
+      expect(selected()).toBe('/b.git');
+    }
+    expect(submit).not.toHaveBeenCalled();
+    expect(cancel).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('prevents row changes or dismissal until remove settles (success: %s)', async success => {
+    const pending = deferred<typeof remotes>();
+    rpcTransport.reply('dialogMethod', pending.promise);
+    const { submit, cancel } = open('ops.remotes', { ...props, initialRemote: 'origin' });
+    fireEvent.click(button('Remove'));
+    for (const name of ['Add', 'Edit', 'Remove', 'OK']) expect(button(name).disabled).toBe(true);
+    fireEvent.mouseDown(screen.getByText('/a.git'));
+    fireEvent.dblClick(screen.getByText('/a.git'));
+    fireEvent.click(button('Close'));
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Enter' });
+    expect(selected()).toBe('/b.git');
+    expect(rpcTransport.calls.map(c => c.args)).toEqual([['d1', 'removeRemote', { root: '/b/project', name: 'origin' }]]);
+    await act(async () => success ? pending.resolve(remotes.slice(0, 2)) : pending.reject(new Error('remove refused')));
+    if (!success) expect(screen.getByText('remove refused')).toBeTruthy();
+    expect(selected()).toBe(success ? '/backup.git' : '/b.git');
+    expect(button('Edit').disabled).toBe(false);
+    expect(submit).not.toHaveBeenCalled();
+    expect(cancel).not.toHaveBeenCalled();
   });
 
   it('retains the edited remote across reordering and closes with OK without replaying the edit', async () => {

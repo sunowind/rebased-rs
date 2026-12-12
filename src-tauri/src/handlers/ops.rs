@@ -1444,6 +1444,41 @@ pub(crate) fn validate_remote(name: &str, url: &str) -> Result<(), RpcError> {
     Ok(())
 }
 
+// Fetch uses the first configured URL, whereas config --get returns the last.
+// Preserve spaces and count even empty duplicate values.
+async fn remote_fetch_urls(
+    state: &AppState,
+    root: &Path,
+    name: &str,
+) -> Result<Vec<String>, RpcError> {
+    let out = state
+        .executor
+        .run_with(
+            Some(root),
+            &[
+                "config",
+                "--null",
+                "--get-all",
+                &format!("remote.{name}.url"),
+            ],
+            ExecOptions {
+                quiet: true,
+                allow_failure: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+    match out.exit_code {
+        0 => Ok(out
+            .stdout_utf8()
+            .split_terminator('\0')
+            .map(str::to_owned)
+            .collect()),
+        1 => Ok(Vec::new()),
+        _ => Err(invalid("Could not read the configured remote URLs")),
+    }
+}
+
 /// Rows of the `ops.remotes` dialog (all open repositories).
 async fn remote_rows(state: &AppState) -> Result<Vec<Value>, RpcError> {
     let mut rows = Vec::new();
@@ -1453,15 +1488,13 @@ async fn remote_rows(state: &AppState) -> Result<Vec<Value>, RpcError> {
         for reference in remote::list_remotes(&state.executor, repo.root()).await? {
             // The editor runs set-url (not --push). Use the stored fetch URL rather
             // than the push endpoint or an expanded insteadOf URL from remote -v.
-            let url = repo
-                .get_config(&format!("remote.{}.url", reference.name))
-                .await?
-                .unwrap_or(reference.fetch_url);
+            let urls = remote_fetch_urls(state, repo.root(), &reference.name).await?;
             rows.push(json!({
                 "root": root,
                 "repo": name,
                 "name": reference.name,
-                "url": url,
+                "url": urls.first().unwrap_or(&reference.fetch_url),
+                "multipleUrls": urls.len() > 1,
             }));
         }
     }
@@ -1513,6 +1546,25 @@ async fn remotes_dialog_props(state: &AppState, target: &Value) -> Result<Value,
     )
 }
 
+async fn edit_dialog_remote(state: &AppState, payload: &Value) -> Result<String, RpcError> {
+    let root = require_open_repo(state, &str_field(payload, "root").unwrap_or_default())?;
+    let name = str_field(payload, "name").unwrap_or_default();
+    let url = str_field(payload, "url").unwrap_or_default();
+    let old_name = str_field(payload, "oldName").unwrap_or_else(|| name.clone());
+    validate_remote(&name, &url)?;
+    validate_remote(&old_name, &url)?;
+    // Recheck before rename: set-url can fail for multiple values, leaving a partial rename.
+    if remote_fetch_urls(state, Path::new(&root), &old_name)
+        .await?
+        .len()
+        != 1
+    {
+        return Err(invalid("Editing requires one configured fetch URL"));
+    }
+    remote::edit_remote(&state.executor, Path::new(&root), &old_name, &name, &url).await?;
+    Ok(root)
+}
+
 pub(super) async fn open_targeted_remotes_dialog(
     app: &AppHandle,
     state: &AppState,
@@ -1543,28 +1595,7 @@ pub(super) async fn open_targeted_remotes_dialog(
                     .await?;
                     repo_root
                 }
-                "editRemote" => {
-                    let repo_root = require_open_repo(
-                        &state,
-                        &str_field(&payload, "root").unwrap_or_default(),
-                    )?;
-                    let name = str_field(&payload, "name").unwrap_or_default();
-                    let url = str_field(&payload, "url").unwrap_or_default();
-                    let old_name = str_field(&payload, "oldName")
-                        .filter(|old| !old.trim().is_empty())
-                        .unwrap_or_else(|| name.trim().to_string());
-                    validate_remote(&name, &url)?;
-                    validate_remote(&old_name, &url)?;
-                    remote::edit_remote(
-                        &state.executor,
-                        Path::new(&repo_root),
-                        old_name.trim(),
-                        name.trim(),
-                        url.trim(),
-                    )
-                    .await?;
-                    repo_root
-                }
+                "editRemote" => edit_dialog_remote(&state, &payload).await?,
                 "removeRemote" => {
                     let repo_root = require_open_repo(
                         &state,
@@ -2998,15 +3029,7 @@ mod tests {
         // Exercise only the local set-url path on the disposable second clone.
         let changed = base.join("beta  replacement.git");
         git(&seed, &["clone", "--bare", ".", changed.to_str().unwrap()]);
-        remote::edit_remote(
-            &state.executor,
-            &b,
-            "origin",
-            "origin",
-            changed.to_str().unwrap(),
-        )
-        .await
-        .unwrap();
+        edit_dialog_remote(&state, &json!({ "root": root_of(&b), "oldName": "origin", "name": "origin", "url": changed.to_str().unwrap() })).await.unwrap();
         let rows = remote_rows(&state).await.unwrap();
         let updated = rows
             .iter()
@@ -3022,6 +3045,41 @@ mod tests {
         assert_eq!(after[1].0, before[1].0);
         assert_eq!(after[1].2, before[1].2);
         assert_eq!(after[1].3, before[1].3);
+    }
+
+    #[tokio::test]
+    async fn remotes_preview_uses_first_fetch_url_and_refuses_multi_url_edits() {
+        use test_support::git;
+        let mut cleanup = test_support::Cleanup::new();
+        let repo = cleanup.repo("remotes-multiple");
+        let root = root_of(&repo);
+        let state = test_state();
+        git(&repo, &["remote", "add", "origin", "/first URL.git"]);
+        git(
+            &repo,
+            &["config", "--add", "remote.origin.url", "/second.git"],
+        );
+        git(
+            &repo,
+            &["config", "--add", "remote.origin.pushurl", "/push.git"],
+        );
+        state.repos.open(&repo).await.unwrap().unwrap();
+        let before = std::fs::read(repo.join(".git/config")).unwrap();
+        let rows = remote_rows(&state).await.unwrap();
+        assert_eq!(rows[0]["root"], root);
+        assert_eq!(rows[0]["url"], "/first URL.git");
+        assert_eq!(rows[0]["multipleUrls"], true);
+        let err = edit_dialog_remote(&state, &json!({ "root": root, "oldName": "origin", "name": "renamed", "url": "/replacement.git" })).await.unwrap_err();
+        assert_eq!(err.message, "Editing requires one configured fetch URL");
+        assert_eq!(
+            git(&repo, &["config", "--get-all", "remote.origin.url"]),
+            "/first URL.git\n/second.git\n"
+        );
+        assert_eq!(
+            git(&repo, &["config", "--get", "remote.origin.pushurl"]),
+            "/push.git\n"
+        );
+        assert_eq!(std::fs::read(repo.join(".git/config")).unwrap(), before);
     }
 
     /// `ops.remotes` rows and the remote branch names of one remote.

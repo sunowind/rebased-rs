@@ -130,6 +130,7 @@
   "Update Project": "更新项目",
   "Fetch": "获取",
   "Fetch URL": "获取地址",
+  "Cannot edit a remote with multiple fetch URLs.": "无法编辑配置了多个获取地址的远程仓库。",
   "Fetch URL:": "获取地址：",
   "Merge…": "合并…",
   "Resolve Conflicts…": "解决冲突…",
