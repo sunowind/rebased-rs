@@ -362,8 +362,20 @@ async fn recent_users_and_paths_preserve_log_primary_and_other_filters() {
     let exec = test_executor();
     let manager = Arc::new(RepositoryManager::new(exec.clone(), None));
     let mut commits = Vec::new();
+    // Each special file and its pathspec lookalike live in different commits.
+    let extras = [
+        "dir/[x].txt",
+        "dir/x.txt",
+        if cfg!(windows) {
+            "_magic.txt"
+        } else {
+            ":magic.txt"
+        },
+        "magic.txt",
+    ];
     for (i, root) in roots.iter().enumerate() {
         let git_dir = init_repo(root);
+        std::fs::create_dir(root.join("dir")).unwrap();
         let run = |args: &[&str]| git(root, args, None);
         for (j, (name, file)) in [
             ("Jane Doe", "shared.txt"),
@@ -376,7 +388,8 @@ async fn recent_users_and_paths_preserve_log_primary_and_other_filters() {
         {
             let title = format!("audit {i}/{j}");
             std::fs::write(root.join(file), &title).unwrap();
-            run(&["add", file]);
+            std::fs::write(root.join(extras[j]), &title).unwrap();
+            run(&["--literal-pathspecs", "add", "--", file, extras[j]]);
             let author = format!("{name} <author@example.invalid>");
             git(
                 root,
@@ -401,6 +414,7 @@ async fn recent_users_and_paths_preserve_log_primary_and_other_filters() {
                 std::fs::read(root.join(".git/index")).unwrap(),
                 std::fs::read(root.join("shared.txt")).unwrap(),
                 std::fs::read(root.join("other.txt")).unwrap(),
+                extras.map(|name| std::fs::read(root.join(name)).unwrap()),
             )
         })
     };
@@ -435,11 +449,12 @@ async fn recent_users_and_paths_preserve_log_primary_and_other_filters() {
     let tab = service.tab(&init.tab_id).unwrap();
     let primary = Path::new(&init.root);
     assert_eq!(primary, a);
-    let pick = |root: &Path| {
-        let file = root.join("shared.txt");
+    let relative = |root: &Path, path: &str| {
+        let file = root.join(path);
         crate::repo::relative_to_root(primary, &file)
             .unwrap_or_else(|| file.to_string_lossy().into_owned())
     };
+    let pick = |root: &Path| relative(root, "shared.txt");
     let users = ["Jane Doe".to_owned(), "John Roe".to_owned()];
     let only_b = vec![b.to_string_lossy().into_owned()];
     for (authors, paths, scope, expected) in [
@@ -449,6 +464,19 @@ async fn recent_users_and_paths_preserve_log_primary_and_other_filters() {
         (&[][..], vec![pick(b)], only_b.clone(), vec![7, 5, 4]),
         (&users[..], vec![pick(b)], only_b, vec![7, 4]),
         (&users[..], vec![], vec![], vec![7, 6, 4, 3, 2, 0]),
+        (&[][..], vec![relative(a, "dir")], vec![], vec![1, 0]),
+        (
+            &[][..],
+            vec![relative(a, extras[0]), relative(b, extras[2])],
+            vec![],
+            vec![6, 0],
+        ),
+        (
+            &[][..],
+            vec![relative(a, extras[2]), relative(b, extras[0])],
+            vec![],
+            vec![4, 2],
+        ),
     ] {
         f.users = authors.to_vec();
         f.paths = paths;

@@ -94,7 +94,13 @@ pub fn log_args(f: &LogFilters, o: &LogOptions) -> Vec<String> {
     }
     args.push("--".into());
     if f.lines.is_none() {
-        args.extend(f.paths.iter().cloned());
+        if f.follow == Some(true) {
+            args.extend(f.paths.iter().cloned());
+        } else {
+            // The structure picker supplies real paths, not Git patterns.
+            // "--" alone still expands [x] and interprets leading ':' as magic.
+            args.extend(f.paths.iter().map(|p| format!(":(literal){p}")));
+        }
     }
     args
 }
@@ -364,7 +370,7 @@ mod tests {
                 "--parents",
                 "master",
                 "--",
-                "src/a.ts",
+                ":(literal)src/a.ts",
             ]
         );
         let mut f = empty_filters();
@@ -382,6 +388,7 @@ mod tests {
         f.follow = Some(true);
         let a = log_args(&f, &opts(LogSort::Date, false));
         assert!(a.contains(&"--follow".to_string()) && !a.contains(&"--parents".to_string()));
+        assert_eq!(a.last().map(String::as_str), Some("a.ts"));
     }
 
     #[test]
