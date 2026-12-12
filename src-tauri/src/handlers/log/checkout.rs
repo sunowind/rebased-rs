@@ -16,6 +16,81 @@ fn stale() -> RpcError {
     invalid("The Log row, repository or branch changed. Refresh the Log and try again.")
 }
 
+/// Neither side of a tracking name has a fixed slash count. Only the
+/// configured fetch destination identifies the remote unambiguously.
+async fn tracking_branch<'a>(
+    state: &AppState,
+    root: &Path,
+    reference: &'a str,
+) -> Result<(&'a str, &'a str), RpcError> {
+    let unclear = || {
+        invalid("The selected remote branch does not have one unambiguous, name-preserving fetch mapping. Check the remote configuration.")
+    };
+    let output = state
+        .executor
+        .run_with(
+            Some(root),
+            &["config", "--null", "--get-regexp", r"^remote\..*\.fetch$"],
+            rebased_core::exec::ExecOptions {
+                quiet: true,
+                allow_failure: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+    if output.exit_code != 0 {
+        return Err(unclear());
+    }
+    let config = std::str::from_utf8(&output.stdout).map_err(|_| unclear())?;
+    let short = reference
+        .strip_prefix("refs/remotes/")
+        .ok_or_else(unclear)?;
+    let mut found = None;
+    let mut counts = HashMap::new();
+    for record in config.split_terminator('\0') {
+        let (key, spec) = record.split_once('\n').ok_or_else(unclear)?;
+        let remote = key
+            .strip_prefix("remote.")
+            .and_then(|s| s.strip_suffix(".fetch"))
+            .ok_or_else(unclear)?;
+        *counts.entry(remote).or_insert(0usize) += 1;
+        let spec = spec.strip_prefix('+').unwrap_or(spec);
+        if spec.starts_with('^') {
+            continue;
+        }
+        let Some((source, dest)) = spec.split_once(':') else {
+            continue;
+        };
+        let applies = match dest.split_once('*') {
+            Some((prefix, suffix)) => reference
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.ends_with(suffix)),
+            None => reference == dest,
+        };
+        if !applies {
+            continue;
+        }
+        let local = short
+            .strip_prefix(remote)
+            .and_then(|s| s.strip_prefix('/'))
+            .ok_or_else(unclear)?;
+        // Limit automatic creation to the normal fetch mapping or its
+        // exact single-branch equivalent. Never infer a branch from a remap.
+        if found.is_some()
+            || !(source == "refs/heads/*" && dest == format!("refs/remotes/{remote}/*")
+                || source == format!("refs/heads/{local}") && dest == reference)
+        {
+            return Err(unclear());
+        }
+        found = Some((&short[..remote.len()], local));
+    }
+    // A second fetch destination for the same source could redirect
+    // @{upstream}; negative exclusions and custom multi-maps are unsupported.
+    found
+        .filter(|(name, _)| counts.get(name) == Some(&1))
+        .ok_or_else(unclear)
+}
+
 impl Target {
     pub async fn capture(state: &AppState, tab_id: &str, args: &Value) -> Result<Self, RpcError> {
         let root = str_field(args, "root").ok_or_else(stale)?;
@@ -289,6 +364,7 @@ impl Target {
         let root = self.repo.root();
         let mut command = vec!["switch", "--no-guess", "--no-overwrite-ignore"];
         let full_name = args["arg"].as_str();
+        let mut tracking = None;
         let local_name = match (args["id"].as_str(), full_name) {
             (Some("checkoutRevision"), None) => {
                 command.extend(["--detach", "--", &self.hash]);
@@ -308,8 +384,9 @@ impl Target {
                     }
                     command.extend(["--", local]);
                     Some(local)
-                } else if let Some(remote) = reference.strip_prefix("refs/remotes/") {
-                    let (_, local) = remote.split_once('/').ok_or_else(stale)?;
+                } else if reference.starts_with("refs/remotes/") {
+                    let (remote, local) = tracking_branch(state, root, reference).await?;
+                    tracking = Some((remote, local, reference));
                     if engine::is_valid_branch_name(local).is_some() || local.starts_with("refs/") {
                         return Err(stale());
                     }
@@ -362,6 +439,23 @@ impl Target {
             if !attached || engine::rev_parse(exec, root, "HEAD").await.as_ref() != Some(&self.hash)
             {
                 return Err(invalid("Checkout finished on an unexpected branch or revision. Inspect HEAD before continuing."));
+            }
+            if let Some((remote, local, reference)) = tracking {
+                let actual = exec
+                    .run(
+                        Some(root),
+                        &[
+                            "for-each-ref",
+                            "--format=%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream)",
+                            &format!("refs/heads/{local}"),
+                        ],
+                    )
+                    .await?;
+                if actual.stdout_utf8().trim_end()
+                    != format!("{remote}\0refs/heads/{local}\0{reference}")
+                {
+                    return Err(invalid("Checkout finished with an unexpected upstream. Inspect branch tracking before continuing."));
+                }
             }
         }
         Ok(outcome)
@@ -710,6 +804,68 @@ mod tests {
             "refs/remotes/origin/tracked"
         );
         assert_eq!(run(&["rev-parse", "refs/heads/origin/tracked"]), tip);
+        assert_eq!(snapshot(&active), wrong);
+        run(&["switch", "main"]);
+        // A slash belongs to the remote name too. Only the fetch mapping
+        // can distinguish team/origin + feature/nested from team + origin/...
+        let slash_ref = "refs/remotes/team/origin/feature/nested";
+        run(&["remote", "add", "team/origin", remote.to_str().unwrap()]);
+        run(&["update-ref", slash_ref, &target]);
+        args["arg"] = json!(slash_ref);
+        // Modern Git blocks overlapping names in remote add, but existing
+        // configuration can still contain both mappings.
+        run(&["config", "remote.team.url", remote.to_str().unwrap()]);
+        run(&[
+            "config",
+            "remote.team.fetch",
+            "+refs/heads/*:refs/remotes/team/*",
+        ]);
+        let ambiguous = snapshot(&selected);
+        assert!(pin.switch(&state, tab, &args).await.is_err());
+        assert_eq!(snapshot(&selected), ambiguous);
+        run(&["config", "--remove-section", "remote.team"]);
+        let key = "remote.team/origin.fetch";
+        run(&[
+            "config",
+            key,
+            "+refs/heads/other:refs/remotes/team/origin/feature/nested",
+        ]);
+        let remapped = snapshot(&selected);
+        assert!(pin.switch(&state, tab, &args).await.is_err());
+        assert_eq!(snapshot(&selected), remapped);
+        run(&["config", key, "+refs/heads/*:refs/remotes/alias/*"]);
+        run(&[
+            "config",
+            "--add",
+            key,
+            "+refs/heads/*:refs/remotes/team/origin/*",
+        ]);
+        let duplicate = snapshot(&selected);
+        assert!(pin.switch(&state, tab, &args).await.is_err());
+        assert_eq!(snapshot(&selected), duplicate);
+        run(&[
+            "config",
+            "--replace-all",
+            key,
+            "+refs/heads/*:refs/remotes/team/origin/*",
+        ]);
+        let outcome = pin.switch(&state, tab, &args).await.unwrap();
+        assert!(outcome.is_success(), "{outcome:?}");
+        assert_eq!(run(&["symbolic-ref", "HEAD"]), "refs/heads/feature/nested");
+        assert_eq!(run(&["rev-parse", "HEAD"]), target);
+        assert_eq!(
+            run(&["config", "branch.feature/nested.remote"]),
+            "team/origin"
+        );
+        assert_eq!(
+            run(&["config", "branch.feature/nested.merge"]),
+            "refs/heads/feature/nested"
+        );
+        assert_eq!(
+            run(&["rev-parse", "--symbolic-full-name", "@{upstream}"]),
+            slash_ref
+        );
+        assert_eq!(run(&["branch", "--list", "origin/feature/nested"]), "");
         assert_eq!(snapshot(&active), wrong);
         run(&["switch", "main"]);
         args["id"] = json!("checkoutRevision");
