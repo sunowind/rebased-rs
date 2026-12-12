@@ -993,21 +993,17 @@ fn write_patch_file(path: &Path, patch: &str, encoding: Option<&Value>) -> Resul
     };
     let bytes = match encoding {
         "utf8" => patch.as_bytes().to_vec(),
-        "utf16le" => patch.encode_utf16().flat_map(u16::to_le_bytes).collect(),
-        "latin1" => patch
-            .chars()
-            .map(|c| u8::try_from(u32::from(c)))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| {
-                invalid("The patch contains characters that ISO-8859-1 cannot represent")
-            })?,
         "ascii" if patch.is_ascii() => patch.as_bytes().to_vec(),
         "ascii" => {
             return Err(invalid(
                 "The patch contains characters that US-ASCII cannot represent",
             ))
         }
-        _ => return Err(invalid("Unsupported patch encoding")),
+        _ => {
+            return Err(invalid(
+                "Unsupported patch encoding. Choose UTF-8 or US-ASCII.",
+            ))
+        }
     };
     std::fs::write(path, bytes)
         .map_err(|e| invalid(format!("cannot write {}: {e}", path.display())))
@@ -2747,28 +2743,50 @@ mod tests {
 
     #[test]
     fn patch_file_export_respects_the_requested_encoding() {
-        let dir = crate::handlers::test_support::init_repo("patch-encoding");
-        let path = dir.join("changes.patch");
-        write_patch_file(&path, "+Aé\n", Some(&json!("utf16le"))).unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), [43, 0, 65, 0, 233, 0, 10, 0]);
+        let mut cleanup = crate::handlers::test_support::Cleanup::new();
+        let path = cleanup.dir("patch-encoding").join("changes.patch");
+        let utf8 = "+Aé 中文\n".as_bytes();
+        write_patch_file(&path, "+Aé 中文\n", None).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), utf8);
 
-        write_patch_file(&path, "+Aé\n", Some(&json!("latin1"))).unwrap();
-        let latin1_bytes = [43, 65, 233, 10];
-        assert_eq!(std::fs::read(&path).unwrap(), latin1_bytes);
         for (value, patch) in [
             (json!("ascii"), "+é"),
-            (json!("latin1"), "+中"),
+            (json!("latin1"), "+A"),
+            (json!("utf16le"), "+A"),
             (json!("unknown"), "+A"),
             (json!(5), "+A"),
         ] {
             assert!(write_patch_file(&path, patch, Some(&value)).is_err());
-            assert_eq!(std::fs::read(&path).unwrap(), latin1_bytes);
+            assert_eq!(std::fs::read(&path).unwrap(), utf8);
         }
 
         write_patch_file(&path, "+A\n", Some(&json!("ascii"))).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"+A\n");
-        write_patch_file(&path, "+Aé\n", None).unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), b"+A\xc3\xa9\n");
+    }
+
+    #[tokio::test]
+    async fn utf8_patch_export_roundtrips_through_shelf_file_import() {
+        use crate::handlers::test_support::{git, write, Cleanup};
+        use rebased_core::commit::shelf::{import_patch_files, Shelf};
+        let mut cleanup = Cleanup::new();
+        let repo = cleanup.repo("encoded-patch-source");
+        let storage = cleanup.dir("encoded-patch-shelf");
+        let path = storage.join("changes.patch");
+        write(&repo, "a.txt", "café 中文 😀\n");
+        let diff = git(&repo, &["diff", "--binary", "--", "a.txt"]);
+        let original_index = git(&repo, &["ls-files", "--stage"]);
+        write_patch_file(&path, &diff, Some(&json!("utf8"))).unwrap();
+
+        let mut shelf = Shelf::new(storage.join("shelf")).unwrap();
+        import_patch_files(&mut shelf, &repo.to_string_lossy(), &[path])
+            .await
+            .unwrap();
+        let saved = shelf.list();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].files[0].path, "a.txt");
+        assert_eq!(shelf.read_patch(&saved[0].id), diff);
+        assert!(shelf.read_patch(&saved[0].id).contains("+café 中文 😀"));
+        assert_eq!(git(&repo, &["ls-files", "--stage"]), original_index);
     }
 
     #[test]

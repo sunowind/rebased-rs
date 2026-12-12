@@ -48,6 +48,21 @@ afterEach(() => {
   cleanup();
 });
 
+describe('commit.createPatch', () => {
+  it('offers only encodings that can be imported and falls back from legacy selection', async () => {
+    const file = { ...change('café.txt'), key: '/repo:café.txt' };
+    const { submit } = open('commit.createPatch', {
+      files: [file], selected: [file.key], path: '/tmp/changes.patch', basePath: '/repo',
+      encoding: 'utf16le', groupByDirectory: false, reverse: false, toClipboard: false,
+    });
+    const selector = screen.getByRole('combobox') as HTMLSelectElement;
+    expect([...selector.options].map(option => option.textContent)).toEqual(['UTF-8', 'US-ASCII']);
+    expect(selector.value).toBe('utf8');
+    fireEvent.click(button('Create Patch'));
+    await waitFor(() => expect(submit).toHaveBeenCalledWith(expect.objectContaining({ encoding: 'utf8' })));
+  });
+});
+
 describe('commit.rollback', () => {
   const first = change('src/app.ts');
   const added = change('src/new.ts', { status: 'A' });

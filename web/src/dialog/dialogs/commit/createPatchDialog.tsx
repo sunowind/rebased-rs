@@ -23,8 +23,6 @@ export interface CreatePatchProps {
 
 const ENCODINGS: [string, string][] = [
   ['utf8', 'UTF-8'],
-  ['utf16le', 'UTF-16LE'],
-  ['latin1', 'ISO-8859-1'],
   ['ascii', 'US-ASCII'],
 ];
 
@@ -38,7 +36,7 @@ registerDialog<CreatePatchProps>('commit.createPatch', ({ props, submit, cancel,
   const [file, setFile] = useState(props.path);
   const [basePath, setBasePath] = useState(props.basePath);
   const [reverse, setReverse] = useState(props.reverse);
-  const [encoding, setEncoding] = useState(props.encoding);
+  const [encoding, setEncoding] = useState(props.encoding === 'ascii' ? 'ascii' : 'utf8');
   const [error, setError] = useState<string>();
   const canOk = included.size > 0 && (toClipboard || !!file.trim());
   const ok = async () => {

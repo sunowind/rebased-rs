@@ -107,6 +107,14 @@ async fn has_head(exec: &GitExecutor, repo: &Repository) -> Result<bool, CoreErr
     Ok(out.exit_code == 0)
 }
 
+// Git's --binary still emits ordinary text hunks for legacy-encoded files
+// that Git classifies as text. Never replace bytes inside those hunks.
+fn decode_generated_patch(bytes: Vec<u8>) -> Result<String, CoreError> {
+    String::from_utf8(bytes).map_err(|_| CoreError::Invalid(
+        "Git produced patch text that is not valid UTF-8. Convert the affected text files to UTF-8 or export these changes with Git directly to preserve their original bytes.".into()
+    ))
+}
+
 /// Builds a patch of the given changes against HEAD (or the empty tree in
 /// a fresh repository), including unversioned files, without touching the
 /// real index.
@@ -169,14 +177,15 @@ pub async fn create_patch_from_changes(
     diff_args.push(head.into());
     diff_args.push("--".into());
     diff_args.extend(paths.iter().cloned());
-    let patch = exec
-        .run_with(
+    let patch = decode_generated_patch(
+        exec.run_with(
             Some(repo.root()),
             &arg_refs(&diff_args),
             quiet_env(env.clone()),
         )
         .await?
-        .stdout_utf8();
+        .stdout,
+    )?;
 
     let mut raw_args: Vec<String> = vec![
         "diff".into(),
@@ -521,6 +530,23 @@ async fn stage_patch_paths(
     Ok(())
 }
 
+/// Decodes a text Git patch as strict UTF-8 (ASCII is a subset). A UTF-8 BOM
+/// is safe to strip; guessing a legacy encoding can corrupt hunk text.
+/// Git binary patch data is ASCII-armored, so NULs are not valid here.
+pub(crate) fn read_patch_utf8(path: &Path) -> Result<String, CoreError> {
+    let bytes = std::fs::read(path)?;
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        if !text.contains('\0') {
+            return Ok(text.to_owned());
+        }
+    }
+    Err(CoreError::Invalid(format!(
+        "Unsupported patch encoding for {}. Save the Git patch as UTF-8 and try again.",
+        path.display()
+    )))
+}
+
 /// Applies a patch read from a file (Import / Apply Patch from disk).
 pub async fn apply_patch_file(
     exec: &GitExecutor,
@@ -528,7 +554,7 @@ pub async fn apply_patch_file(
     path: &Path,
     files: &[PatchFile],
 ) -> Result<bool, CoreError> {
-    let patch = std::fs::read_to_string(path)?;
+    let patch = read_patch_utf8(path)?;
     apply_patch(exec, repo, &patch, files).await
 }
 
@@ -679,14 +705,15 @@ pub async fn create_patch_from_commits(
     diff_args.push(newest.clone());
     diff_args.push("--".into());
     diff_args.extend(paths);
-    let patch = exec
-        .run_with(
+    let patch = decode_generated_patch(
+        exec.run_with(
             Some(repo.root()),
             &arg_refs(&diff_args),
             quiet_env(HashMap::new()),
         )
         .await?
-        .stdout_utf8();
+        .stdout,
+    )?;
     Ok(CommitsPatch {
         base,
         newest,
@@ -961,6 +988,48 @@ diff --git a/old.txt b/new.txt\nsimilarity index 90%\nrename from old.txt\nrenam
             modes.split('\n').take(2).collect::<Vec<_>>(),
             vec!["deleted file mode 100644", "new file mode 100755"]
         );
+    }
+
+    #[tokio::test]
+    async fn patch_exports_reject_invalid_utf8_in_tracked_untracked_and_committed_text() {
+        let temp = TempDir::new("patch-legacy-source");
+        let exec = test_executor();
+        let dir = temp.path();
+        init_repo(&exec, dir).await;
+        fs::write(dir.join("tracked.txt"), b"original\n").unwrap();
+        commit_all(&exec, dir, "initial").await;
+        let repo = open_repo(&exec, dir);
+        fs::write(dir.join("tracked.txt"), b"caf\xe9\n").unwrap();
+        fs::write(dir.join("untracked.txt"), b"na\xefve\n").unwrap();
+        repo.refresh().await.unwrap();
+        let original_index = out(&exec, dir, &["ls-files", "--stage"]).await;
+        let status = repo.status();
+        assert_eq!(status.changes.len(), 1);
+        assert_eq!(status.unversioned.len(), 1);
+        for change in status.changes.iter().chain(status.unversioned.iter()) {
+            let err = create_patch_from_changes(
+                &exec,
+                &repo,
+                std::slice::from_ref(change),
+                &CreatePatchOptions::default(),
+            )
+            .await
+            .expect_err("non-UTF-8 Git text output must never be exported with substitutions");
+            assert!(err.to_string().contains("UTF-8"), "{err}");
+        }
+        assert_eq!(
+            out(&exec, dir, &["ls-files", "--stage"]).await,
+            original_index
+        );
+        assert_eq!(fs::read(dir.join("tracked.txt")).unwrap(), b"caf\xe9\n");
+        assert_eq!(fs::read(dir.join("untracked.txt")).unwrap(), b"na\xefve\n");
+
+        commit_all(&exec, dir, "legacy source").await;
+        let sha = out(&exec, dir, &["rev-parse", "HEAD"]).await;
+        let err = create_patch_from_commits(&exec, &repo, &[sha], None, false)
+            .await
+            .expect_err("non-UTF-8 commit patch must not be rewritten");
+        assert!(err.to_string().contains("UTF-8"), "{err}");
     }
 
     #[tokio::test]

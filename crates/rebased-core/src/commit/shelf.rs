@@ -14,7 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::commit::git_ops::{delete_paths, rollback_changes};
 use crate::commit::patch::{
-    apply_patch, create_patch_from_changes, split_patch, CreatePatchOptions, PatchFile,
+    apply_patch, create_patch_from_changes, read_patch_utf8, split_patch, CreatePatchOptions,
+    PatchFile,
 };
 use crate::commit::{new_id, unix_now_secs};
 use crate::error::CoreError;
@@ -47,6 +48,19 @@ async fn read_worktree_status(
         CoreError::Invalid("Cannot determine which shelf paths were applied".into())
     })?;
     Ok(parse_status_v2(&repo.root().to_string_lossy(), status))
+}
+
+// This is a structural preflight, not a substitute for Git's apply checks.
+fn has_patch_change(section: &str) -> bool {
+    let body = || section.lines().skip(1);
+    let has = |prefix: &str| body().any(|line| line.starts_with(prefix));
+    has("@@ ")
+        || (has("GIT binary patch") && (has("literal ") || has("delta ")))
+        || has("new file mode ")
+        || has("deleted file mode ")
+        || (has("old mode ") && has("new mode "))
+        || (has("rename from ") && has("rename to "))
+        || (has("copy from ") && has("copy to "))
 }
 
 /// Metadata record persisted in `shelf.json` (camelCase, mirrors the
@@ -470,10 +484,18 @@ impl Shelf {
 
     /// Imports a patch file into the shelf as a new shelved changelist.
     pub fn import_patch(&mut self, root: &str, name: &str, patch: &str) -> Result<(), CoreError> {
-        let id = new_id("shelf");
-        std::fs::write(self.patch_path(&id)?, patch)?;
+        let sections = split_patch(patch);
+        if sections.is_empty()
+            || sections
+                .iter()
+                .any(|(path, section)| path.is_empty() || !has_patch_change(section))
+        {
+            return Err(CoreError::Invalid(format!(
+                "{name} does not contain complete Git patch file sections. Choose a patch created by Git or Rebased."
+            )));
+        }
         let mut files: Vec<PatchFile> = Vec::new();
-        for (path, section) in split_patch(patch) {
+        for (path, section) in sections {
             let status = if section.lines().any(|l| l.starts_with("new file mode")) {
                 ChangeStatus::Added
             } else if section.lines().any(|l| l.starts_with("deleted file mode")) {
@@ -504,6 +526,8 @@ impl Shelf {
                 binary: None,
             });
         }
+        let id = new_id("shelf");
+        std::fs::write(self.patch_path(&id)?, patch)?;
         self.items.push(StoredShelf {
             id,
             root: root.to_string(),
@@ -543,7 +567,7 @@ pub async fn import_patch_files(
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "imported".into());
-        let patch = std::fs::read_to_string(file)?;
+        let patch = read_patch_utf8(file)?;
         shelf.import_patch(root, &name, &patch)?;
     }
     Ok(())
@@ -708,6 +732,74 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn malformed_and_legacy_patch_files_cannot_create_an_empty_shelf() {
+        let storage = TempDir::new("shelf-unsupported-import");
+        let shelf_dir = storage.path().join("shelf");
+        let mut shelf = Shelf::new(shelf_dir.clone()).unwrap();
+        let entries = fs::read_dir(&shelf_dir).unwrap().count();
+        let patch =
+            "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n";
+        let utf16le = patch
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>();
+        let latin1 = patch.replace("+new", "+café");
+        let latin1 = latin1.chars().map(|c| c as u8).collect::<Vec<_>>();
+        for (name, bytes, message) in [
+            ("legacy-utf16", utf16le, "UTF-8"),
+            ("legacy-latin1", latin1, "UTF-8"),
+            ("empty", Vec::new(), "Git patch"),
+            (
+                "not-a-patch",
+                "just notes with 中文".as_bytes().to_vec(),
+                "Git patch",
+            ),
+            (
+                "header-only",
+                b"diff --git a/a.txt b/a.txt\nindex 123..456 100644\n".to_vec(),
+                "Git patch",
+            ),
+        ] {
+            let file = storage.path().join(format!("{name}.patch"));
+            fs::write(&file, bytes).unwrap();
+            let error = import_patch_files(&mut shelf, "/fixture", &[file])
+                .await
+                .expect_err("unsupported or empty patch must not report success");
+            assert!(error.to_string().contains(message), "{error}");
+            assert!(shelf.list().is_empty());
+            assert_eq!(fs::read_dir(&shelf_dir).unwrap().count(), entries);
+        }
+    }
+
+    #[test]
+    fn import_accepts_git_metadata_only_changes_and_binary_payload() {
+        let storage = TempDir::new("shelf-valid-sections");
+        let mut shelf = Shelf::new(storage.path().join("shelf")).unwrap();
+        let patch = concat!(
+            "diff --git a/empty.txt b/empty.txt\nnew file mode 100644\nindex 0000000..e69de29\n",
+            "diff --git a/removed.txt b/removed.txt\ndeleted file mode 100644\nindex e69de29..0000000\n",
+            "diff --git a/old.txt b/new.txt\nsimilarity index 100%\nrename from old.txt\nrename to new.txt\n",
+            "diff --git a/tool b/tool\nold mode 100644\nnew mode 100755\n",
+        );
+        shelf.import_patch("/fixture", "metadata", patch).unwrap();
+        let saved = shelf.list();
+        assert_eq!(
+            saved[0]
+                .files
+                .iter()
+                .map(|file| file.path.as_str())
+                .collect::<Vec<_>>(),
+            ["empty.txt", "removed.txt", "new.txt", "tool"]
+        );
+        assert!(has_patch_change(
+            "diff --git a/data b/data\nGIT binary patch\nliteral 0\nHcmV?d00001\n"
+        ));
+        assert!(!has_patch_change(
+            "diff --git a/data b/data\nGIT binary patch\n"
+        ));
+    }
+
+    #[tokio::test]
     async fn import_patch_creates_a_new_shelf_and_unshelves() {
         let dir = TempDir::new("shelf-import");
         let storage = TempDir::new("shelf-import-storage");
@@ -715,7 +807,8 @@ mod tests {
         init_repo(&exec, dir.path()).await;
         fs::write(dir.path().join("a.txt"), "a\n").unwrap();
         commit_all(&exec, dir.path(), "init").await;
-        fs::write(dir.path().join("a.txt"), "A\n").unwrap();
+        let tracked = "café 中文 😀\n";
+        fs::write(dir.path().join("a.txt"), tracked).unwrap();
         fs::write(dir.path().join("extra.txt"), "extra\n").unwrap();
 
         // Produce a patch, then reset the work tree.
@@ -726,6 +819,7 @@ mod tests {
             create_patch_from_changes(&exec, &repo, &changes, &CreatePatchOptions::default())
                 .await
                 .unwrap();
+        assert!(result.patch.contains("+café 中文 😀"));
         let patch_path = storage.path().join("changes.patch");
         fs::write(&patch_path, &result.patch).unwrap();
         rollback_changes(&exec, &repo, &changes, true)
@@ -757,11 +851,19 @@ mod tests {
         assert_eq!(extra.status, ChangeStatus::Added);
         assert!(extra.new_blob.is_some());
 
+        let tracked_index = out(&exec, dir.path(), &["ls-files", "--stage", "--", "a.txt"]).await;
         shelf
             .unshelve(&exec, &repo, &imported.id, None, false)
             .await
             .unwrap();
-        assert_eq!(fs::read_to_string(dir.path().join("a.txt")).unwrap(), "A\n");
+        assert_eq!(
+            fs::read(dir.path().join("a.txt")).unwrap(),
+            tracked.as_bytes()
+        );
+        assert_eq!(
+            out(&exec, dir.path(), &["ls-files", "--stage", "--", "a.txt"]).await,
+            tracked_index
+        );
         assert_eq!(
             fs::read_to_string(dir.path().join("extra.txt")).unwrap(),
             "extra\n"
