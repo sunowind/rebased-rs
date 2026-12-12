@@ -75,6 +75,12 @@ function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
   const wasDone = useRef(false);
   const finished = useRef(false);
 
+  const [saveError, setSaveError] = useState<string>();
+  const pendingProgress = useRef(Promise.resolve<unknown>(undefined));
+  const changingIgnore = useRef(false);
+  const showSaveError = (error: unknown) =>
+    setSaveError(typeof error === 'object' && error && 'message' in error ? String(error.message) : String(error));
+
   /** Local confirmation modal (DialogWrapper.MessengerProvider.ask of the reference). */
   const askConfirm = (a: Ask): Promise<boolean> =>
     new Promise<boolean>(resolve => {
@@ -100,12 +106,13 @@ function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
   useEffect(
     () =>
       listenEvent(events.mergeCloseRequestedEvent, p => {
-        if (p.sessionId !== winId || finished.current) return;
+        if (p.sessionId !== winId || finished.current || changingIgnore.current) return;
         finished.current = true;
         const finish: MergeFinish = { result: 'CANCEL', lines: c.resultLines(), states: c.states, contentModified: c.contentModified };
-        void commands.mergeFlushAndClose(winId, finish).catch(e => {
+        setSaveError(undefined);
+        void pendingProgress.current.then(() => commands.mergeFlushAndClose(winId, finish)).catch(e => {
           finished.current = false;
-          console.error('flushAndClose failed', e);
+          showSaveError(e);
         });
       }),
     [winId],
@@ -119,10 +126,14 @@ function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
       setTick(n => n + 1);
       // The host keeps the latest progress: closing the tab acts as "Cancel" / "Save and Close".
       clearTimeout(progressTimer);
-      progressTimer = window.setTimeout(
-        () => fire(commands.mergeProgress(winId, { result: 'CANCEL', lines: c.resultLines(), states: c.states, contentModified: c.contentModified } satisfies MergeFinish)),
-        150,
-      );
+      progressTimer = window.setTimeout(() => {
+        if (finished.current || changingIgnore.current) return;
+        const snapshot: MergeFinish = { result: 'CANCEL', lines: c.resultLines(), states: c.states, contentModified: c.contentModified };
+        pendingProgress.current = pendingProgress.current.then(() => {
+          if (finished.current || changingIgnore.current) return;
+          return commands.mergeProgress(winId, snapshot).catch(showSaveError);
+        });
+      }, 150);
       // MergeThreesideViewer.onChangeResolved: "All changes have been processed" balloon.
       const s = c.stats;
       const done = s.changes === 0 && s.conflicts === 0;
@@ -140,14 +151,33 @@ function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
   const s = c.views ? c.stats : { changes: 0, conflicts: 0 };
   const done = s.changes === 0 && s.conflicts === 0;
 
+  const discardAfterSaveError = async () => {
+    if (finished.current || changingIgnore.current) return;
+    if (!await askConfirm({
+      title: t('Discard & Close'),
+      message: t('Close without saving your changes?'),
+      yes: t('Discard & Close'),
+      no: t('Continue Merge'),
+    })) return;
+    finished.current = true;
+    await pendingProgress.current;
+    await commands.mergeFlushAndClose(winId, {
+      result: 'CANCEL', lines: [], states: [], contentModified: false,
+    }).catch(error => {
+      finished.current = false;
+      showSaveError(error);
+    });
+  };
+
   const saveSettings = (next: MergeSettings) => {
+    if (changingIgnore.current || finished.current) return;
     setSettings(next);
     c.settings = next;
     fire(commands.mergeSaveSettings(winId, next));
   };
 
   const finish = async (result: MergeResult) => {
-    if (finished.current) return;
+    if (finished.current || changingIgnore.current) return;
     const payload = (): MergeFinish => ({ result, lines: c.resultLines(), states: c.states, contentModified: c.contentModified });
     if (result === 'RESOLVED') {
       const st = c.stats;
@@ -191,9 +221,11 @@ function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
     }
     finished.current = true;
     // The host destroys the window after a successful flush; on failure unlock so the user can retry or cancel.
+    setSaveError(undefined);
+    await pendingProgress.current;
     await commands.mergeFlushAndClose(winId, payload()).catch(e => {
       finished.current = false;
-      console.error('flushAndClose failed', e);
+      showSaveError(e);
     });
   };
 
@@ -210,7 +242,7 @@ function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
   ];
 
   const changeIgnore = async (ignore: MergeSettings['ignore']) => {
-    if (ignore === settings.ignore) return;
+    if (ignore === settings.ignore || changingIgnore.current || finished.current) return;
     if (c.contentModified) {
       const ok = await askConfirm({
         title: t('Restart Merge'),
@@ -220,9 +252,21 @@ function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
       });
       if (!ok) return;
     }
+    if (changingIgnore.current || finished.current) return;
     const next = { ...settings, ignore };
-    saveSettings(next);
-    c.restart(next);
+    changingIgnore.current = true;
+    try {
+      // Drain earlier progress and block pending callbacks while binding the
+      // new editor model to its host-side whitespace setting.
+      await pendingProgress.current;
+      await commands.mergeSaveSettings(winId, next);
+      setSettings(next);
+      c.restart(next);
+    } catch (error) {
+      showSaveError(error);
+    } finally {
+      changingIgnore.current = false;
+    }
     setTick(n => n + 1);
   };
 
@@ -483,6 +527,10 @@ function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
           <div class="mg-host" ref={hosts.right} />
         </div>
       </div>
+      {saveError && <div class="mg-save-error">
+        <span role="alert">{saveError}</span>
+        <Button onClick={() => void discardAfterSaveError()}>{t('Discard & Close')}</Button>
+      </div>}
       <div class="mg-south">
         <Button onClick={() => void finish('LEFT')}>{t('Accept Left')}</Button>
         <Button onClick={() => void finish('RIGHT')}>{t('Accept Right')}</Button>

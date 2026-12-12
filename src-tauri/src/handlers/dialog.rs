@@ -266,7 +266,8 @@ pub fn conflicts_methods(app: &AppHandle, session_id: &str) -> DialogMethods {
                             &path,
                             Some(&dialog_id),
                             false,
-                        )?;
+                        )
+                        .await?;
                     }
                     Ok(DialogStep::KeepOpen)
                 }

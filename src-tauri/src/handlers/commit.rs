@@ -1542,7 +1542,7 @@ async fn merge_conflict(
     let snapshot = state.conflicts.start_session(&repo, None).await?;
     // Opened straight from the context menu: the window finishes its own
     // single-file session (no Conflicts dialog is behind it).
-    windows::open_merge_window(app, state, &snapshot.session_id, &root, &path, None, true)?;
+    windows::open_merge_window(app, state, &snapshot.session_id, &root, &path, None, true).await?;
     Ok(json!({ "sessionId": snapshot.session_id }))
 }
 

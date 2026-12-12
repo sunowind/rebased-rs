@@ -339,7 +339,7 @@ pub fn merge_window_id(session_id: &str, file_path: &str) -> String {
 /// registry so `merge:<winId>` can resolve `getInit` / `flushAndClose`.
 /// `conflicts_dialog_id` links the window to the dialog it was opened from;
 /// `standalone_single_file` marks a `commit.mergeConflict` window.
-pub fn open_merge_window(
+pub async fn open_merge_window(
     app: &AppHandle,
     state: &crate::AppState,
     conflicts_session_id: &str,
@@ -351,6 +351,7 @@ pub fn open_merge_window(
     if let Err(error) = state
         .conflicts
         .validate_manual_merge_file(conflicts_session_id, file_path)
+        .await
     {
         if standalone_single_file {
             state.conflicts.end_session(conflicts_session_id);

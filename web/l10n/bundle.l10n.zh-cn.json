@@ -823,6 +823,7 @@
   "Unsaved changes": "未保存的更改",
   "Unsaved changes in {0}": "{0} 有未保存的更改",
   "The editor has changes that are not saved to disk yet.": "编辑器中有尚未保存到磁盘的更改。",
+  "Close without saving your changes?": "关闭并放弃未保存的修改？",
   "Discard & Close": "放弃并关闭",
   "Saved": "已保存",
   "Binary file. No text preview is available.": "二进制文件，无法提供文本预览。",

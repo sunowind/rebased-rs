@@ -126,3 +126,22 @@ click_named '.dialog[aria-label=Conflicts] .dialog-south button' Close
 wait_js "!document.querySelector('.dialog[aria-label=Conflicts]')" 'Conflicts dialog did not close'
 assert_index
 printf 'PASS: reopening the same conflict in its existing Conflicts session shows the saved Result; Git remains unresolved. Fixture: %s\n' "$root"
+
+# Closing the whole dialog disposed of the old session. Reopen the file via
+# a newly created Conflicts dialog, not just another child of the same dialog.
+click_named '.commit-sidebar .operation-banner .link' 'Resolve…'
+wait_js "document.querySelector('.dialog[aria-label=Conflicts]')?.textContent.includes('conflict.txt')" 'Fresh Conflicts dialog lacks fixture'
+open_editor
+cmp "$root/conflict.txt" "$oracle/expected"
+assert_index
+wait_js "$(editor_text) === '$marker-header\\nmain-value\\nfooter'" 'Fresh conflict session did not restore the exact saved draft'
+click_named '.mg-south button' 'Save and Close|保存并关闭'
+wait_js "!!document.querySelector('.mg-ask')" 'Fresh draft close confirmation missing'
+click_named '.mg-ask button' 'Save and Close|保存并关闭'
+wait_closed
+window=main
+click_named '.dialog[aria-label=Conflicts] .dialog-south button' Close
+wait_js "!document.querySelector('.dialog[aria-label=Conflicts]')" 'Fresh Conflicts dialog did not close'
+cmp "$root/conflict.txt" "$oracle/expected"
+assert_index
+printf 'PASS: a fresh Conflicts session restores the exact saved draft and still leaves Git unresolved.\n'

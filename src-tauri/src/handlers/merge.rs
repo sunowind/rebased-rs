@@ -65,6 +65,11 @@ pub async fn dispatch(
         "saveSettings" => {
             let settings: MergeSettings = parse_value(params, "merge.saveSettings")?;
             state.conflicts.save_merge_settings(&settings)?;
+            state.conflicts.set_editor_ignore(
+                &entry.session_id,
+                &entry.file_path,
+                settings.ignore,
+            )?;
             Ok(Value::Null)
         }
         "compare" => {

@@ -152,5 +152,6 @@ Merge WebView's editor and buttons. It checks that Continue Merge keeps the draf
 and that Save and Close saves the exact bytes without changing HEAD, MERGE_HEAD,
 the index (including all conflict stages), or an unrelated file. It then reopens the
 same file from the **same** Conflicts dialog and checks the displayed draft independently.
-It does not verify native title-bar clicks, reopen after ending the Conflicts session,
-or app restart. The fixture and oracle remain under the supplied scratch directory.
+It also closes the entire Conflicts dialog and checks the exact persisted draft in a fresh
+ordinary Git merge session, with the index still unresolved. It does not verify native
+title-bar clicks or a full app restart. The fixture and oracle remain under the supplied scratch directory.
