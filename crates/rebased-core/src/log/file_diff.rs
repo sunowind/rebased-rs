@@ -146,7 +146,8 @@ async fn line_count(
         let out = exec
             .run_with(
                 Some(root),
-                &["cat-file", "-p", &spec],
+                // A tree at this path is not file content and must not contribute line counts.
+                &["cat-file", "blob", &spec],
                 ExecOptions {
                     quiet: true,
                     allow_failure: true,
@@ -208,8 +209,18 @@ pub async fn file_diff(
     let blob = is_blob_revision(&diff_left);
     let blob_pair = blob && diff_right.as_deref().is_some_and(is_blob_revision);
     let local_head = diff_right.is_none() && diff_left == "HEAD" && old_path.is_none();
+    let single_file = !blob && old_path.is_none() && status.is_none();
     let mut args: Vec<String> = vec![
-        "--literal-pathspecs".into(),
+        // Suppress index stat refresh as well as optional locks when viewing worktree files.
+        "--no-optional-locks".into(),
+        "-c".into(),
+        "diff.autoRefreshIndex=false".into(),
+        if single_file {
+            "--no-literal-pathspecs"
+        } else {
+            "--literal-pathspecs"
+        }
+        .into(),
         "diff".into(),
         "--no-color".into(),
         "--no-ext-diff".into(),
@@ -226,7 +237,14 @@ pub async fn file_diff(
     // Git accepts a path for blob vs worktree, but not for two blob objects.
     if !blob_pair {
         args.push("--".into());
-        args.extend(paths);
+        if single_file {
+            // The worktree may have changed since opening the window. Exclude the
+            // subtree explicitly so even a literal path never includes child hunks.
+            args.push(format!(":(literal){path}"));
+            args.push(format!(":(exclude,literal){path}/"));
+        } else {
+            args.extend(paths);
+        }
     }
     let mut out = exec
         .run_with(
@@ -615,6 +633,58 @@ mod tests {
         assert_eq!(r1.hunks, r2.hunks);
         assert_eq!(r1.old_total, 0);
         assert_eq!(r1.new_total, 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn standalone_diff_never_includes_subtree_hunks_after_a_path_changes_type() {
+        let (dir, base, _) = temp_repo("literal-leaf").await;
+        let exec = test_exec();
+        fs::create_dir(dir.join("sub")).unwrap();
+        #[cfg(unix)]
+        let name = "sub/:[x]";
+        #[cfg(not(unix))]
+        let name = "sub/[x]";
+        let child = format!("{name}/child");
+        fs::write(dir.join(name), "leaf\n").unwrap();
+        let neighbor = name.replace("[x]", "x");
+        fs::write(dir.join(&neighbor), "literal neighbor\n").unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-qm", "leaf"]);
+        let leaf = git(&dir, &["rev-parse", "HEAD"]).trim().to_owned();
+        fs::remove_file(dir.join(name)).unwrap();
+        fs::create_dir(dir.join(name)).unwrap();
+        fs::write(dir.join(&child), "unrelated child\n").unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-qm", "subtree"]);
+        let tree = git(&dir, &["rev-parse", "HEAD"]).trim().to_owned();
+        let index = fs::read(dir.join(".git/index")).unwrap();
+        for (left, right) in [
+            (leaf.as_str(), WORKTREE),
+            (leaf.as_str(), tree.as_str()),
+            (tree.as_str(), leaf.as_str()),
+            (base.as_str(), leaf.as_str()),
+            (leaf.as_str(), base.as_str()),
+        ] {
+            let diff = file_diff(&exec, &dir, name, None, None, left, right, 3)
+                .await
+                .unwrap();
+            let lines: Vec<_> = diff
+                .hunks
+                .iter()
+                .flat_map(|h| &h.lines)
+                .map(|line| line.s.as_str())
+                .collect();
+            assert_eq!(lines, ["leaf"], "{left} -> {right}");
+            assert_eq!(diff.old_total, u32::from(left == leaf));
+            assert_eq!(diff.new_total, u32::from(right == leaf));
+        }
+        assert_eq!(fs::read(dir.join(&child)).unwrap(), b"unrelated child\n");
+        assert_eq!(
+            fs::read(dir.join(&neighbor)).unwrap(),
+            b"literal neighbor\n"
+        );
+        assert_eq!(fs::read(dir.join(".git/index")).unwrap(), index);
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -2002,11 +2002,21 @@ async fn log_comparison_request(
         }
         _ => return Err(invalid("Unknown log comparison")),
     };
+    // Even a read-only name scan can refresh index stat data when file bytes haven't changed.
     let mut diff = vec![
+        "--no-optional-locks",
+        "-c",
+        "diff.autoRefreshIndex=false",
         "diff",
         "--no-ext-diff",
         "--no-textconv",
-        "--name-status",
+        // Without index refresh, --name-status can report a mere stat change.
+        // --numstat checks file contents; immutable tree pairs only need names.
+        if right == "WORKTREE" {
+            "--numstat"
+        } else {
+            "--name-status"
+        },
         "-z",
         "-M",
         left,
@@ -2026,18 +2036,86 @@ async fn log_comparison_request(
                 .ok_or_else(|| invalid("Invalid comparison path"))
         })
         .transpose()?;
-    let change = rebased_core::log::details::parse_name_status(&root, names)
-        .into_iter()
-        .find(|c| path.is_none_or(|p| p == c.path))
-        .ok_or_else(|| invalid("No changes to compare"))?;
-    // The standalone viewer reads a single path on both sides.
-    if change.old_path.is_some() {
-        return Err(invalid(
-            "This comparison cannot show a renamed or copied file",
-        ));
+    let path = if right == "WORKTREE" {
+        local_comparison_path(names, path)?.to_owned()
+    } else {
+        let change = rebased_core::log::details::parse_name_status(&root, names)
+            .into_iter()
+            .find(|c| path.is_none_or(|p| p == c.path))
+            .ok_or_else(|| invalid("No changes to compare"))?;
+        // The standalone viewer reads a single path on both sides.
+        if change.old_path.is_some() {
+            return Err(invalid(
+                "This comparison cannot show a renamed or copied file",
+            ));
+        }
+        change.path
+    };
+    // A literal Git pathspec also matches descendants. Check only the actual
+    // endpoints: a local directory is irrelevant to a purely historical diff.
+    let path = path.as_str();
+    let absolute = crate::handlers::validate_repo_content_path(&root, path)?;
+    for revision in [left, right] {
+        if revision == "WORKTREE" {
+            let index = exec
+                .run(
+                    Some(repo),
+                    &["--literal-pathspecs", "ls-files", "-z", "--", path],
+                )
+                .await?;
+            if absolute.is_dir()
+                || (index.stdout.is_empty() && absolute.exists())
+                || index
+                    .stdout
+                    .split(|b| *b == 0)
+                    .any(|name| !name.is_empty() && name != path.as_bytes())
+            {
+                return Err(invalid(
+                    "The comparison no longer identifies a single local file",
+                ));
+            }
+        } else {
+            let entry = exec
+                .run(
+                    Some(repo),
+                    &["--literal-pathspecs", "ls-tree", "-z", revision, "--", path],
+                )
+                .await?;
+            if !entry.stdout.is_empty()
+                && entry.stdout.split(|b| *b == b' ').nth(1) != Some(b"blob".as_slice())
+            {
+                return Err(invalid(
+                    "The comparison path is not a file at this revision",
+                ));
+            }
+        }
     }
-    crate::handlers::validate_repo_content_path(&root, &change.path)?;
-    Ok(DiffWindowRequest::diff(&root, &change.path, left, right))
+    Ok(DiffWindowRequest::diff(&root, path, left, right))
+}
+
+/// NUL-delimited numstat: two counters, then a path or an empty field
+/// followed by separate old/new paths for a rename or copy.
+fn local_comparison_path<'a>(
+    output: &'a str,
+    requested: Option<&str>,
+) -> Result<&'a str, RpcError> {
+    let malformed = || invalid("Unexpected comparison output");
+    let mut entries = output.split_terminator('\0');
+    while let Some(entry) = entries.next() {
+        let path = entry.splitn(3, '\t').nth(2).ok_or_else(malformed)?;
+        if path.is_empty() {
+            let _old = entries.next().ok_or_else(malformed)?;
+            let new = entries.next().ok_or_else(malformed)?;
+            if requested.is_none_or(|p| p == new) {
+                return Err(invalid(
+                    "This comparison cannot show a renamed or copied file",
+                ));
+            }
+        } else if requested.is_none_or(|p| p == path) {
+            return Ok(path);
+        }
+    }
+    Err(invalid("No changes to compare"))
 }
 
 /// Bind the before/local comparison to the selected file's historical parent.
@@ -3660,6 +3738,147 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn log_comparisons_refuse_subtrees_only_on_compared_endpoints() {
+        use test_support::{commit_all, git, write};
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.repo("log-compare-subtree");
+        let head = || git(&dir, &["rev-parse", "HEAD"]).trim().to_owned();
+        write(&dir, "item", "old leaf\n");
+        commit_all(&dir, "leaf");
+        let old = head();
+        write(&dir, "item", "new leaf\n");
+        commit_all(&dir, "edited leaf");
+        let leaf = head();
+        git(&dir, &["rm", "-q", "item"]);
+        write(&dir, "item/child", "unrelated staged child\n");
+        commit_all(&dir, "subtree");
+        let tree = head();
+        write(&dir, "item/child", "unrelated local child\n");
+        let state = test_state();
+        let repo = state.repos.open(&dir).await.unwrap().unwrap();
+        let root = repo.root().to_string_lossy().into_owned();
+        let index = std::fs::read(dir.join(".git/index")).unwrap();
+        // A current local directory must not suppress a valid, purely historical file diff.
+        let pair = json!({"root": root, "hashes": [old, leaf]});
+        let request = log_comparison_request(&state, "compareVersions", &pair)
+            .await
+            .unwrap();
+        assert_eq!(request, DiffWindowRequest::diff(&root, "item", &old, &leaf));
+        let diff = state
+            .log
+            .get_diff(&root, "item", &old, &leaf, 3)
+            .await
+            .unwrap();
+        let lines: Vec<_> = diff
+            .hunks
+            .iter()
+            .flat_map(|h| &h.lines)
+            .map(|line| line.s.as_str())
+            .collect();
+        assert_eq!(lines, ["old leaf", "new leaf"]);
+
+        for (action, hashes) in [
+            ("compareWithLocal", vec![&leaf]),
+            ("compareVersions", vec![&leaf, &tree]),
+            ("compareVersions", vec![&tree, &leaf]),
+            ("showDiff", vec![&tree]),
+        ] {
+            let args = json!({"root": root, "hashes": hashes});
+            let result = log_comparison_request(&state, action, &args).await;
+            assert!(result.is_err(), "{action}: {result:?}");
+        }
+        assert_eq!(std::fs::read(dir.join(".git/index")).unwrap(), index);
+        assert_eq!(
+            std::fs::read(dir.join("item/child")).unwrap(),
+            b"unrelated local child\n"
+        );
+        assert_eq!(head(), tree);
+    }
+
+    #[test]
+    fn local_comparison_names_keep_nul_boundaries_and_skip_unrequested_renames() {
+        let names = "0\t0\t\0old\tname\0new\nname\0-\t-\tfile\twith\nnewline\0";
+        assert!(local_comparison_path(names, None).is_err());
+        assert!(local_comparison_path(names, Some("new\nname")).is_err());
+        let path = "file\twith\nnewline";
+        assert_eq!(local_comparison_path(names, Some(path)).unwrap(), path);
+        assert!(local_comparison_path(names, Some("absent")).is_err());
+        assert!(local_comparison_path("1\t2\t\0old\0", None).is_err());
+    }
+
+    #[tokio::test]
+    async fn log_comparisons_do_not_refresh_the_index_even_for_stat_only_changes() {
+        use test_support::{commit_all, git, write};
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.repo("log-compare-stat");
+        write(&dir, "a.txt", "updated\n");
+        write(&dir, "side", "other\n");
+        write(&dir, "z.txt", "tracked\n");
+        commit_all(&dir, "edited");
+        git(&dir, &["config", "diff.autoRefreshIndex", "true"]);
+        let tip = git(&dir, &["rev-parse", "HEAD"]);
+        let state = test_state();
+        let repo = state.repos.open(&dir).await.unwrap().unwrap();
+        let root = repo.root().to_string_lossy().into_owned();
+        let index = std::fs::read(dir.join(".git/index")).unwrap();
+        // Keep bytes identical to the index while invalidating its cached stat metadata.
+        for name in ["a.txt", "side"] {
+            let file = std::fs::OpenOptions::new()
+                .write(true)
+                .open(dir.join(name))
+                .unwrap();
+            file.set_modified(
+                std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000),
+            )
+            .unwrap();
+        }
+        let args = json!({"root": root, "hashes": [tip.trim()]});
+        let error = log_comparison_request(&state, "compareWithLocal", &args)
+            .await
+            .unwrap_err();
+        assert_eq!(error.message, "No changes to compare");
+        assert_eq!(
+            std::fs::read(dir.join(".git/index")).unwrap(),
+            index,
+            "scan refreshed index"
+        );
+        let diff = state
+            .log
+            .get_diff(&root, "a.txt", tip.trim(), "WORKTREE", 3)
+            .await
+            .unwrap();
+        assert!(diff.hunks.is_empty());
+        assert_eq!(
+            std::fs::read(dir.join(".git/index")).unwrap(),
+            index,
+            "viewer refreshed index"
+        );
+        assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"updated\n");
+        assert_eq!(std::fs::read(dir.join("side")).unwrap(), b"other\n");
+        // Stat-only neighbors sort first but must not steal the actual changed path.
+        write(&dir, "z.txt", "only real change\n");
+        let request = log_comparison_request(&state, "compareWithLocal", &args)
+            .await
+            .unwrap();
+        assert_eq!(request.path, "z.txt");
+        let mut explicit = args;
+        explicit["path"] = json!("a.txt");
+        assert!(
+            log_comparison_request(&state, "compareWithLocal", &explicit)
+                .await
+                .is_err()
+        );
+        explicit["path"] = json!("z.txt");
+        assert_eq!(
+            log_comparison_request(&state, "compareWithLocal", &explicit)
+                .await
+                .unwrap(),
+            request
+        );
+        assert_eq!(std::fs::read(dir.join(".git/index")).unwrap(), index);
+    }
+
+    #[tokio::test]
     async fn log_comparisons_refuse_unchanged_ranges_renames_and_shallow_roots() {
         use test_support::git;
         let mut cleanup = test_support::Cleanup::new();
@@ -3677,6 +3896,11 @@ mod tests {
         assert_eq!(unchanged.message, "No changes to compare");
         let pair = json!({"root": repo.root(), "hashes": [tip.trim(), initial.trim()]});
         let renamed = log_comparison_request(&state, "compareVersions", &pair)
+            .await
+            .unwrap_err();
+        assert!(renamed.message.contains("renamed"), "{renamed:?}");
+        let local = json!({"root": repo.root(), "hashes": [initial.trim()]});
+        let renamed = log_comparison_request(&state, "compareWithLocal", &local)
             .await
             .unwrap_err();
         assert!(renamed.message.contains("renamed"), "{renamed:?}");
