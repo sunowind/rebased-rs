@@ -192,12 +192,12 @@ registerDialog<PullProps>('ops.pull', ({ props, submit, cancel }) => {
 
 export const REBASE_OPTIONS: OptionDef[] = [
   { id: 'onto', flag: '--onto', description: t('Specify a new base for the rebased commits'), excludes: ['root', 'interactive'] },
-  { id: 'interactive', flag: '--interactive', description: t('Edit commits before rebasing'), excludes: ['onto'] },
+  { id: 'interactive', flag: '--interactive', description: t('Edit commits before rebasing'), excludes: ['onto', 'switch'] },
   { id: 'update-refs', flag: '--update-refs', description: t('Auto-update branches pointing to rebased commits') },
   { id: 'rebase-merges', flag: '--rebase-merges', description: t('Recreate commits topology') },
   { id: 'keep-empty', flag: '--keep-empty', description: t('Do not remove empty commits during rebase') },
   { id: 'root', flag: '--root', description: t('Rebase all commits in the branch'), excludes: ['onto'] },
-  { id: 'switch', flag: t('Select another branch to rebase'), description: t('Select another branch to rebase') },
+  { id: 'switch', flag: t('Select another branch to rebase'), description: t('Select another branch to rebase'), excludes: ['interactive'] },
 ];
 
 export interface RebaseProps {

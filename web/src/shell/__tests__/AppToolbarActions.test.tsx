@@ -285,6 +285,57 @@ it.each([
   expect(document.querySelector('.combo-popup')).toBeNull();
 });
 
+it.each(['Merge', 'Rebase'])('rejects a typed ambiguous ref then submits qualified %s selections', async label => {
+  const root = second.root;
+  const merge = label === 'Merge';
+  const tag = 'refs/tags/topic';
+  const head = 'refs/heads/topic';
+  const source = 'refs/heads/source';
+  const props = {
+    root, repos: [{ root, name: 'project', branch: 'main' }],
+    branches: { [root]: [{ value: head }] },
+    refs: { [root]: [{ value: head }, { value: tag }] },
+    locals: { [root]: [{ value: source }] },
+  };
+  const error = 'Unknown or ambiguous revision. Select a full ref.';
+  rpcTransport.replies({
+    appGetState: { repos: [first, second], activeRepo: second, recentRepos: [], theme: { themeClass: 'ij-light', dark: false }, settings: {} },
+    appGetConsoleHistory: [],
+    dialogSubmit: (value: { upstream?: string; branch?: string }) => {
+      if ((merge ? value.branch : value.upstream) === 'topic') throw new Error(error);
+      return { ok: true };
+    },
+  });
+  await act(async () => { render(<App />); });
+  act(() => rpcTransport.emitEvent('appDialogOpenEvent', { dialogId: 'history', kind: 'ops.' + label.toLowerCase(), props }));
+  const dialog = within(screen.getByRole('dialog', { name: merge ? 'Merge into main' : 'Rebase' }));
+  const field = dialog.getByPlaceholderText(merge ? 'Specify branch' : 'branch or hash');
+  fireEvent.input(field, { target: { value: 'topic' } });
+  fireEvent.keyDown(field, { key: 'Escape' });
+  fireEvent.click(dialog.getByRole('button', { name: label }));
+  expect(await dialog.findByText(error)).toBeTruthy();
+  const pick = async (input: HTMLElement, value: string) => {
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByText(value, { selector: '.combo-popup .menu-text' }));
+    expect(input).toHaveProperty('value', value);
+  };
+  await pick(field, merge ? head : tag);
+  if (!merge) {
+    for (const flag of ['--onto', 'Select another branch to rebase']) {
+      fireEvent.click(dialog.getByText('Modify options'));
+      fireEvent.click(await screen.findByText(flag, { selector: '.menu-text' }));
+    }
+    await pick(dialog.getByPlaceholderText('new base (branch or hash)'), head);
+    await pick(dialog.getByPlaceholderText('source branch'), source);
+  }
+  await act(async () => { fireEvent.click(dialog.getByRole('button', { name: label })); });
+  expect(rpcTransport.callsOf('dialogSubmit')).toHaveLength(2);
+  expect(rpcTransport.last('dialogSubmit')?.args).toEqual(['history', merge
+    ? { root, branch: head, options: [], message: '' }
+    : { root, upstream: tag, onto: head, branch: source, options: ['onto', 'switch'] }]);
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
 it('disables toolbar Fetch without a repository and issues one workspace fetch while busy', async () => {
   const pending = deferred<{ failures: string[] }>();
   rpcTransport.replies({

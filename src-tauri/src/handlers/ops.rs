@@ -1749,11 +1749,20 @@ fn branch_items(
     exclude: Option<&str>,
 ) -> Vec<Value> {
     let mut items: Vec<Value> = Vec::new();
-    for reference in repo.refs() {
+    // Include names outside the picker too: Merge doesn't offer tags, but
+    // Git can still prefer a tag over the branch that was selected.
+    let refs = repo.refs();
+    let mut counts = std::collections::HashMap::new();
+    for reference in &refs {
+        *counts.entry(&reference.name).or_insert(0usize) += 1;
+    }
+    for reference in &refs {
         if !kinds.contains(&reference.ref_type) {
             continue;
         }
-        if exclude == Some(reference.name.as_str()) {
+        if reference.ref_type == rebased_types::RefType::Local
+            && exclude.is_some_and(|name| name == reference.name || reference.current == Some(true))
+        {
             continue;
         }
         let icon = if reference.ref_type == rebased_types::RefType::Tag {
@@ -1761,7 +1770,12 @@ fn branch_items(
         } else {
             "general/vcs"
         };
-        items.push(json!({ "value": reference.name, "icon": icon }));
+        let value = if counts[&reference.name] > 1 {
+            &reference.full_name
+        } else {
+            &reference.name
+        };
+        items.push(json!({ "value": value, "icon": icon }));
     }
     items.sort_by(|a, b| a["value"].as_str().cmp(&b["value"].as_str()));
     items.dedup_by(|a, b| a["value"] == b["value"]);
@@ -1808,6 +1822,89 @@ impl HistoryDialog {
         }
         Ok(root)
     }
+}
+
+async fn history_ref_exists(
+    state: &AppState,
+    root: &str,
+    reference: &str,
+) -> Result<bool, RpcError> {
+    let out = state
+        .executor
+        .run_with(
+            Some(Path::new(root)),
+            &["show-ref", "--verify", "--quiet", reference],
+            ExecOptions {
+                quiet: true,
+                allow_failure: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+    Ok(out.exit_code == 0)
+}
+
+/// Also validate hand-typed revisions. Git can successfully resolve an
+/// ambiguous shorthand to the tag; force ambiguity diagnostics on for this query.
+async fn validate_history_revision(
+    state: &AppState,
+    root: &str,
+    value: &str,
+    context: &str,
+) -> Result<(), RpcError> {
+    validate_git_arg(value, context)?;
+    // rev-parse also tries refs/tags/<input> when a formerly present
+    // full branch name disappears. Never let that retarget a picker item.
+    if value.starts_with("refs/")
+        && engine::is_valid_branch_name(value).is_none()
+        && !history_ref_exists(state, root, value).await?
+    {
+        return Err(invalid(format!(
+            "{context} '{value}' is no longer available."
+        )));
+    }
+    let result = state
+        .executor
+        .run_with(
+            Some(Path::new(root)),
+            &[
+                "-c",
+                "core.warnAmbiguousRefs=true",
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                &format!("{value}^{{commit}}"),
+            ],
+            ExecOptions {
+                quiet: true,
+                allow_failure: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+    if result.exit_code != 0 || !result.stderr.trim().is_empty() {
+        return Err(invalid(format!("{context} '{value}' is unknown or ambiguous. Select a full ref or enter a commit hash.")));
+    }
+    Ok(())
+}
+
+async fn history_switch_branch(
+    state: &AppState,
+    root: &str,
+    value: &str,
+) -> Result<String, RpcError> {
+    validate_history_revision(state, root, value, "The branch to rebase").await?;
+    // Unlike a base, checkout needs a local branch name, not refs/heads/X
+    // (which could detach HEAD) or a path, remote, tag or commit.
+    let branch = value.strip_prefix("refs/heads/").unwrap_or(value);
+    if engine::is_valid_branch_name(branch).is_some()
+        || branch.starts_with("refs/")
+        || (branch == value
+            && !history_ref_exists(state, root, &format!("refs/heads/{branch}")).await?)
+    {
+        return Err(invalid("Select an existing local branch to rebase."));
+    }
+    Ok(branch.to_owned())
 }
 
 fn dialog_onto(payload: &Value, flags: &[String]) -> Result<Option<String>, RpcError> {
@@ -1870,7 +1967,7 @@ pub async fn open_merge_dialog(
                 .map(|branch| branch.trim().to_string())
                 .filter(|branch| !branch.is_empty())
                 .ok_or_else(|| invalid("The merge branch should be selected."))?;
-            validate_git_arg(&branch, "The merge branch")?;
+            validate_history_revision(&state, &repo_root, &branch, "The merge branch").await?;
             let flags = str_list_field(&payload, "options");
             let message = str_field(&payload, "message")
                 .map(|message| message.trim().to_string())
@@ -1891,6 +1988,8 @@ pub async fn open_merge_dialog(
                     ask_smart_operation(&app, &state, &repo_root, "merge", &outcome).await?;
                 if policy.is_some() {
                     target.resolve_root(&state, &payload).await?;
+                    validate_history_revision(&state, &repo_root, &branch, "The merge branch")
+                        .await?;
                 }
                 match apply_merge_smart_policy(
                     &state.executor,
@@ -2089,9 +2188,19 @@ pub async fn open_rebase_dialog(
                 .map(|upstream| upstream.trim().to_string())
                 .filter(|upstream| !upstream.is_empty());
             if let Some(upstream_ref) = &upstream {
-                validate_git_arg(upstream_ref, "The rebase upstream")?;
+                validate_history_revision(&state, &repo_root, upstream_ref, "The rebase upstream")
+                    .await?;
             }
+            if let Some(base) = &onto {
+                validate_history_revision(&state, &repo_root, base, "The new base").await?;
+            }
+            let switch = flags.iter().any(|flag| flag == "switch");
             if flags.iter().any(|flag| flag == "interactive") {
+                if switch {
+                    return Err(invalid(
+                        "Choose a branch before starting interactive rebase.",
+                    ));
+                }
                 crate::handlers::log::open_interactive_rebase_dialog(
                     &app,
                     &state,
@@ -2111,23 +2220,13 @@ pub async fn open_rebase_dialog(
                     ))
                 }
             };
-            let switch = flags.iter().any(|flag| flag == "switch");
             let switch_branch = if switch {
-                str_field(&payload, "branch")
-                    .map(|branch| branch.trim().to_string())
-                    .filter(|branch| !branch.is_empty())
+                let value = str_field(&payload, "branch")
+                    .ok_or_else(|| invalid("Select a branch to switch to"))?;
+                Some(history_switch_branch(&state, &repo_root, &value).await?)
             } else {
                 None
             };
-            if switch && switch_branch.is_none() {
-                return Err(invalid("Select a branch to switch to"));
-            }
-            if !root_flag {
-                validate_git_arg(&upstream, "The rebase upstream")?;
-            }
-            if let Some(branch) = &switch_branch {
-                validate_git_arg(branch, "The branch to rebase")?;
-            }
             let rebase_options = history::RebaseBranchOptions {
                 onto,
                 switch_branch,
@@ -2153,6 +2252,22 @@ pub async fn open_rebase_dialog(
                     ask_smart_operation(&app, &state, &repo_root, "rebase", &outcome).await?;
                 if policy.is_some() {
                     target.resolve_root(&state, &payload).await?;
+                    if !root_flag {
+                        validate_history_revision(
+                            &state,
+                            &repo_root,
+                            &upstream,
+                            "The rebase upstream",
+                        )
+                        .await?;
+                    }
+                    if let Some(base) = &rebase_options.onto {
+                        validate_history_revision(&state, &repo_root, base, "The new base").await?;
+                    }
+                    if let Some(branch) = &rebase_options.switch_branch {
+                        history_switch_branch(&state, &repo_root, &format!("refs/heads/{branch}"))
+                            .await?;
+                    }
                 }
                 match apply_rebase_smart_policy(
                     &state.executor,
@@ -3636,6 +3751,120 @@ mod tests {
             .unwrap_or_default()
     }
 
+    #[tokio::test]
+    async fn history_dialog_disambiguates_same_named_refs_and_switches_only_local_branches() {
+        use test_support::{commit_all, git, write};
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.repo("history-refs");
+        let root = root_of(&dir);
+        git(&dir, &["tag", "topic"]);
+        git(&dir, &["tag", "source"]);
+        git(&dir, &["tag", "only-tag"]);
+        git(&dir, &["tag", "refs/heads/vanished"]);
+        git(&dir, &["checkout", "-qb", "topic"]);
+        write(&dir, "onto", "branch not tag\n");
+        commit_all(&dir, "topic tip");
+        let topic = git(&dir, &["rev-parse", "refs/heads/topic"]);
+        let tag = git(&dir, &["rev-parse", "refs/tags/topic"]);
+        assert_ne!(topic, tag);
+        git(&dir, &["checkout", "-qb", "source", "main"]);
+        write(&dir, "mine", "replay me\n");
+        commit_all(&dir, "one local change");
+        git(&dir, &["checkout", "-q", "main"]);
+        git(&dir, &["config", "core.warnAmbiguousRefs", "false"]);
+        let state = test_state();
+        state.repos.open(&dir).await.unwrap().unwrap();
+        let (_, merge) = merge_dialog_preview(&state, &root, None).unwrap();
+        let (_, rebase) = rebase_dialog_preview(&state, &root).unwrap();
+        let has = |items: &Value, value: &str| {
+            items
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|it| it["value"] == value)
+        };
+        for items in [
+            &merge["branches"][&root],
+            &rebase["refs"][&root],
+            &rebase["locals"][&root],
+        ] {
+            assert!(has(items, "refs/heads/topic"), "{items}");
+            assert!(!has(items, "topic"));
+        }
+        assert!(!has(&merge["branches"][&root], "refs/tags/topic"));
+        assert!(has(&rebase["refs"][&root], "refs/tags/topic"));
+        assert!(has(&rebase["refs"][&root], "main"));
+        let before = git(&dir, &["show-ref", "--head"]);
+        assert!(validate_history_revision(
+            &state,
+            &root,
+            "refs/heads/vanished",
+            "The merge branch"
+        )
+        .await
+        .is_err());
+        for context in ["The merge branch", "The rebase upstream", "The new base"] {
+            let err = validate_history_revision(&state, &root, "topic", context)
+                .await
+                .unwrap_err();
+            assert!(err.message.contains("ambiguous") && err.message.contains(context));
+            for value in ["main", "refs/heads/topic", "refs/tags/topic", tag.trim()] {
+                validate_history_revision(&state, &root, value, context)
+                    .await
+                    .unwrap();
+            }
+        }
+        for invalid in [
+            "source",
+            "refs/tags/source",
+            "only-tag",
+            "main~1",
+            "missing",
+            topic.trim(),
+        ] {
+            assert!(
+                history_switch_branch(&state, &root, invalid).await.is_err(),
+                "{invalid}"
+            );
+        }
+        assert_eq!(
+            history_switch_branch(&state, &root, "main").await.unwrap(),
+            "main"
+        );
+        let switch = history_switch_branch(&state, &root, "refs/heads/source")
+            .await
+            .unwrap();
+        assert_eq!(switch, "source");
+        assert_eq!(git(&dir, &["show-ref", "--head"]), before);
+        let options = history::RebaseBranchOptions {
+            switch_branch: Some(switch),
+            onto: Some("refs/heads/topic".into()),
+            ..Default::default()
+        };
+        let result = history::rebase_branch(
+            &state.executor,
+            &dir,
+            "refs/tags/topic",
+            &options,
+            &mut StashSaver::new(true),
+        )
+        .await
+        .unwrap();
+        assert!(result.is_success(), "{}", result.output());
+        assert_eq!(
+            git(&dir, &["symbolic-ref", "HEAD"]).trim(),
+            "refs/heads/source"
+        );
+        assert_eq!(git(&dir, &["rev-parse", "HEAD^"]), topic);
+        assert_eq!(git(&dir, &["rev-parse", "refs/heads/main"]), tag);
+        assert_eq!(git(&dir, &["rev-parse", "refs/tags/source"]), tag);
+        assert_eq!(git(&dir, &["show", ":mine"]), "replay me\n");
+        assert_eq!(
+            std::fs::read(dir.join("onto")).unwrap(),
+            b"branch not tag\n"
+        );
+    }
+
     #[test]
     fn history_dialog_ignores_values_hidden_by_removed_options() {
         let payload = json!({"onto":"base/B", "message":"old message"});
@@ -3673,6 +3902,7 @@ mod tests {
         commit_all(&b, "local B");
         let before = git(&b, &["rev-parse", "HEAD"]);
         git(&b, &["branch", "other"]);
+        git(&b, &["tag", "feature/B"]);
         let state = test_state();
         state.repos.open(&a).await.unwrap().unwrap();
         state.repos.open(&b).await.unwrap().unwrap();
@@ -3686,7 +3916,7 @@ mod tests {
             )
         };
         let original = peer();
-        let payload = json!({"root":root_of(&b),"branch":"feature/B","message":"Combine B\n\nOnly the selected feature","options":["commit-msg"]});
+        let payload = json!({"root":root_of(&b),"branch":"refs/heads/feature/B","message":"Combine B\n\nOnly the selected feature","options":["commit-msg"]});
         assert!(target
             .resolve_root(&state, &json!({"root":root_of(&a)}))
             .await
