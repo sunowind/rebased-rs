@@ -5333,6 +5333,167 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn checkout_smart_preserves_preexisting_stash_and_reports_recovery_in_the_chosen_root() {
+        use test_support::{commit_all, git, isolated, write, Cleanup};
+        if !isolated("handlers::ops::tests::checkout_smart_preserves_preexisting_stash_and_reports_recovery_in_the_chosen_root") {
+            return;
+        }
+        const FILE: &str = "nested/blocked.txt";
+        let mut cleanup = Cleanup::new();
+        let a = cleanup.repo("smart-neighbor");
+        git(&a, &["branch", "topic"]);
+        write(&a, "a.txt", "A stash");
+        git(&a, &["stash", "push", "-m", "existing A"]);
+        write(&a, "a.txt", "A staged");
+        git(&a, &["add", "a.txt"]);
+        write(&a, "a.txt", "A unstaged");
+        let snapshot = |dir: &Path| {
+            (
+                git(dir, &["show-ref", "--head"]),
+                git(dir, &["stash", "list", "--format=%H"]),
+                std::fs::read(dir.join(".git/HEAD")).unwrap(),
+                std::fs::read(dir.join(".git/index")).unwrap(),
+                ["a.txt", FILE, "note"].map(|path| std::fs::read(dir.join(path)).ok()),
+            )
+        };
+        let a_before = snapshot(&a);
+        for case in ["restored", "conflict", "index failure"] {
+            let b = cleanup.repo("smart-target");
+            let base = "base\n1\n2\n3\n4\n5\n6\n7\nlast\n";
+            let incoming = base.replace("base", "target");
+            write(&b, FILE, base);
+            commit_all(&b, "common");
+            let old = git(&b, &["rev-parse", "HEAD"]);
+            git(&b, &["switch", "-c", "topic"]);
+            write(&b, FILE, &incoming);
+            commit_all(&b, "topic");
+            let oid = git(&b, &["rev-parse", "HEAD"]);
+            git(&b, &["switch", "main"]);
+            write(&b, "a.txt", "B prior stash");
+            git(&b, &["stash", "push", "-m", "existing B"]);
+            let prior = git(&b, &["rev-parse", "refs/stash"]);
+            let edited = if case == "restored" {
+                base.replace("last", "edited")
+            } else {
+                base.replace("base", "edited")
+            };
+            write(&b, FILE, &edited);
+            if case == "index failure" {
+                git(&b, &["add", FILE]);
+            }
+            if case == "restored" {
+                write(&b, "a.txt", "B staged");
+                git(&b, &["add", "a.txt"]);
+                write(&b, "a.txt", "B unstaged");
+            }
+            write(&b, "note", "B untracked");
+            let state = test_state();
+            state.repos.open(&a).await.unwrap().unwrap();
+            state.repos.open(&b).await.unwrap().unwrap();
+            state.set_active_root(Some(root_of(&a)));
+            let root = root_of(&b);
+            let (pin, _) = checkout_revision_preview(&state, &root).unwrap();
+            let payload = json!({"ref":"refs/heads/topic"});
+            let reviewed = checkout_revision_input(&state, &pin, &payload)
+                .await
+                .unwrap();
+            let before = snapshot(&b);
+            let blocked = checkout_reviewed_revision(&state, &reviewed, SmartPolicy::Fail)
+                .await
+                .unwrap();
+            let props =
+                smart_operation_props(&root, "checkout", &blocked, Some(&reviewed.2)).unwrap();
+            assert_eq!(props["root"], root);
+            assert_eq!(props["revision"], oid.trim());
+            assert_eq!(props["files"], json!([FILE]));
+            assert_eq!(props["untracked"], false);
+            assert_eq!(snapshot(&b), before);
+
+            let choice = smart_operation_choice("checkout", Some(&json!({"button":"smart"})))
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                checkout_revision_input(&state, &pin, &payload)
+                    .await
+                    .unwrap(),
+                reviewed
+            );
+            let result = checkout_reviewed_revision(&state, &reviewed, choice).await;
+            assert_eq!(git(&b, &["rev-parse", "HEAD"]), oid);
+            assert_eq!(
+                git(&b, &["symbolic-ref", "HEAD"]).trim(),
+                "refs/heads/topic"
+            );
+            assert_eq!(git(&b, &["rev-parse", "main"]), old);
+            let own = git(&b, &["rev-parse", "refs/stash"]).trim().to_owned();
+            assert_ne!(own, prior.trim());
+            assert_eq!(
+                git(&b, &["stash", "list", "--format=%H"]),
+                format!("{own}\n{prior}")
+            );
+            assert_eq!(
+                git(&b, &["show", &format!("{}:a.txt", prior.trim())]),
+                "B prior stash"
+            );
+            assert_eq!(git(&b, &["show", &format!("{own}:{FILE}")]), edited);
+            assert_eq!(git(&b, &["show", &format!("{own}^3:note")]), "B untracked");
+            let commands = state.executor.console_history();
+            assert_eq!(
+                commands
+                    .iter()
+                    .filter(|c| c.text.contains(" stash apply "))
+                    .count(),
+                1
+            );
+            assert!(commands
+                .iter()
+                .any(|c| c.text.contains(&format!("stash apply --index {own}"))));
+            assert!(!commands
+                .iter()
+                .any(|c| c.text.contains(" stash drop ") || c.text.contains(" stash pop ")));
+            match case {
+                "restored" => {
+                    let value = result.unwrap();
+                    assert!(value.is_success(), "{value:?}");
+                    assert!(value
+                        .output()
+                        .contains(&format!("Recovery stash {own} retained")));
+                    assert_eq!(
+                        std::fs::read_to_string(b.join(FILE)).unwrap(),
+                        incoming.replace("last", "edited")
+                    );
+                    assert_eq!(git(&b, &["show", &format!(":{FILE}")]), incoming);
+                    assert_eq!(git(&b, &["show", ":a.txt"]), "B staged");
+                    assert_eq!(std::fs::read(b.join("a.txt")).unwrap(), b"B unstaged");
+                    assert_eq!(std::fs::read(b.join("note")).unwrap(), b"B untracked");
+                }
+                "conflict" => {
+                    let value = outcome_json(&result.unwrap());
+                    assert_eq!(value["status"], "conflicts");
+                    assert_eq!(value["savedChangesKept"], true);
+                    assert_eq!(value["files"], json!([FILE]));
+                    assert!(value["output"].as_str().unwrap().contains(&own));
+                    assert_eq!(git(&b, &["show", &format!(":2:{FILE}")]), incoming);
+                    assert_eq!(git(&b, &["show", &format!(":3:{FILE}")]), edited);
+                }
+                _ => {
+                    let err = result.unwrap_err();
+                    assert!(
+                        err.message.contains(&own)
+                            && err.message.contains("No automatic drop or retry"),
+                        "{}",
+                        err.message
+                    );
+                    assert_eq!(git(&b, &["show", &format!(":{FILE}")]), incoming);
+                    assert_eq!(std::fs::read_to_string(b.join(FILE)).unwrap(), incoming);
+                    assert_eq!(git(&b, &["show", &format!("{own}^2:{FILE}")]), edited);
+                }
+            }
+            assert_eq!(snapshot(&a), a_before);
+        }
+    }
+
+    #[tokio::test]
     async fn history_dialog_unique_picker_values_cannot_rebind_to_another_namespace() {
         use test_support::{commit_all, git, write};
         let mut cleanup = test_support::Cleanup::new();
