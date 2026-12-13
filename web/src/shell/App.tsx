@@ -896,6 +896,10 @@ export function App() {
       listenEvent(events.appMenuEvent, (p) => {
         if (quitHoldRef.current) return;
         switch (p.name) {
+          case 'menu:openRepository':
+            // Share the picker and its activation step with the palette and toolbar.
+            void shortcuts.current.pickAndOpenRepo();
+            break;
           case 'menu:openSettings':
             if (modalsRef.current.length || document.querySelector('.palette-backdrop')) return;
             setModals((m) =>

@@ -82,6 +82,64 @@ it('shows a just-closed repository on Welcome and opens it again without a reloa
   expect(rpcTransport.paramsOf('appOpenRepo')).toEqual({ path: '/fixture/project' });
 });
 
+it('A92: a native File menu pick opens and visibly selects the exact second repository', async () => {
+  const pick = deferred<RepoSummary>();
+  rpcTransport.replies({
+    appGetState: state([recent], [repo]),
+    appGetConsoleHistory: [],
+    appPickAndOpenRepo: () => pick.promise,
+  });
+  await act(async () => {
+    render(<App />);
+  });
+  await act(() => rpcTransport.emitEvent('appReposEvent', { repos: [repo] }));
+  const roots = within(screen.getByRole('tablist', { name: 'Open repositories' }));
+  expect(roots.getByRole('tab', { name: /project/, selected: true })).toBeTruthy();
+
+  await act(() => {
+    rpcTransport.emitEvent('appMenuEvent', { name: 'menu:openRepository' });
+    rpcTransport.emitEvent('appMenuEvent', { name: 'menu:openRepository' });
+  });
+  expect(rpcTransport.callsOf('appPickAndOpenRepo')).toHaveLength(1);
+  expect(roots.getByRole('tab', { name: /project/, selected: true })).toBeTruthy();
+
+  await act(async () => {
+    rpcTransport.reply('appGetState', { ...state([recent, otherRecent], [repo, other]), activeRepo: other });
+    rpcTransport.emitEvent('appReposEvent', { repos: [repo, other] });
+    pick.resolve(other);
+    await pick.promise;
+  });
+  expect((await roots.findByRole('tab', { name: /other/, selected: true })).getAttribute('data-tip')).toBe(other.root);
+  expect(roots.getByRole('tab', { name: /project/, selected: false })).toBeTruthy();
+  expect(rpcTransport.callsOf('appSetActiveRepo')).toHaveLength(0); // the picker already activated it
+});
+
+it('A92: cancelling or rejecting the native File picker preserves the current repo', async () => {
+  rpcTransport.replies({
+    appGetState: state([recent, otherRecent], [repo, other]),
+    appGetConsoleHistory: [],
+    appPickAndOpenRepo: null,
+  });
+  await act(async () => {
+    render(<App />);
+  });
+  const roots = within(screen.getByRole('tablist', { name: 'Open repositories' }));
+  const choose = () => act(async () => rpcTransport.emitEvent('appMenuEvent', { name: 'menu:openRepository' }));
+  await choose();
+  expect(rpcTransport.callsOf('appPickAndOpenRepo')).toHaveLength(1);
+  expect(roots.getByRole('tab', { name: /project/, selected: true })).toBeTruthy();
+  expect(screen.queryByText(/not a git repository/)).toBeNull();
+
+  rpcTransport.reply('appPickAndOpenRepo', () => {
+    throw new Error('not a git repository: /fixture/not-git');
+  });
+  await choose();
+  expect(await screen.findByText('not a git repository: /fixture/not-git')).toBeTruthy();
+  expect(roots.getAllByRole('tab')).toHaveLength(2);
+  expect(roots.getByRole('tab', { name: /project/, selected: true })).toBeTruthy();
+  expect(rpcTransport.callsOf('appSetActiveRepo')).toHaveLength(0);
+});
+
 it('does not apply the active repo from a recents snapshot', async () => {
   rpcTransport.replies({
     appGetState: state([], [repo, other]),
