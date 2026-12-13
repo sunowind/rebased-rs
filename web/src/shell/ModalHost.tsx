@@ -5,7 +5,7 @@
 // opened over `dialog:open` and the shell’s own settings window.
 
 import { ComponentChildren } from 'preact';
-import { useEffect, useRef } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 
 export interface ModalEntry {
   key: string;
@@ -47,11 +47,23 @@ export function ModalHost({ modals, close, closeTop }: { modals: ModalEntry[]; c
 
   // Focus management across the whole stack: the element focused before the first modal opened gets
   // focus back when the last one closes (a dialog below the top one takes over the keyboard again).
-  useEffect(() => {
+  // Capture before the child DialogFrame's effects focus a field inside the new modal.
+  useLayoutEffect(() => {
     if (!open) return;
-    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const previous = document.activeElement;
+    if (!(previous instanceof HTMLElement) || previous === document.body) return;
+    const shell = topRef.current?.closest('.shell-root');
+    const activeTab = () => shell?.querySelector<HTMLElement>('.repo-tab[aria-selected="true"]');
+    const owner = activeTab();
     return () => {
-      if (previous?.isConnected) previous.focus({ preventScroll: true });
+      const current = activeTab();
+      // A host-side repository switch can remove the opener while its dialog is open.
+      // Return to the active repository, not a same-named action in a different clone.
+      if (current === owner && previous.isConnected && !previous.closest('[hidden], [inert], [aria-hidden="true"], :disabled')) {
+        previous.focus({ preventScroll: true });
+        if (document.activeElement === previous) return;
+      }
+      current?.focus({ preventScroll: true });
     };
   }, [open]);
 

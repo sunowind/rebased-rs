@@ -173,7 +173,10 @@ describe('Commit tree refresh and conflict routes', () => {
     fireEvent.mouseDown(row('chosen[1].txt'));
     fireEvent.mouseDown(row('untracked.txt'), { ctrlKey: true });
     for (const name of ['chosen[1].txt', 'untracked.txt']) expect(row(name).getAttribute('aria-selected')).toBe('true');
+    const opener = document.querySelector<HTMLElement>('.changes-tree')!;
+    opener.focus();
     const item = rollback();
+    expect(document.activeElement === opener).toBe(true);
     await act(async () => { fireEvent.click(item); });
     expect(calls('commitRollback')).toEqual([{ keys: [key(files[1])] }]);
     const prompt = within(await screen.findByRole('dialog', { name: 'Rollback Changes' }));
@@ -181,6 +184,10 @@ describe('Commit tree refresh and conflict routes', () => {
     for (const excluded of ['chosen1.txt', 'untracked.txt', 'old.txt']) expect(prompt.queryByText(excluded)).toBeNull();
     expect((prompt.getByRole('checkbox', { name: 'Delete local copies of added files' }) as HTMLInputElement).disabled).toBe(true);
     await act(async () => { fireEvent.click(prompt.getByRole('button', { name: choice })); });
+    if (choice === 'Cancel') {
+      expect(opener.isConnected).toBe(true);
+      expect(document.activeElement === opener).toBe(true);
+    }
     expect(rpcTransport.callsOf('dialogCancel').map(c => c.args)).toEqual(choice === 'Cancel' ? [['rollback-b']] : []);
     expect(rpcTransport.callsOf('dialogSubmit').map(c => c.args)).toEqual(choice === 'Rollback'
       ? [['rollback-b', { keys: [key(files[1])], deleteAdded: false }]] : []);
@@ -189,7 +196,12 @@ describe('Commit tree refresh and conflict routes', () => {
   });
 
   it.each(['B090 submenu', 'B091 tree link', 'B092 banner'])('%s: resolve only the visible conflicting repository', async entry => {
+    // A178 + D-C01.1: actual dialogs share the App's modal host. Both
+    // clones have independent unsent drafts and the same conflicted path.
+    for (const root of [a, b]) rpcTransport.persistedValue('commit', 'message:' + root, 'draft ' + root);
+    const draft = () => (screen.getByRole('textbox', { name: 'Commit Message' }) as HTMLTextAreaElement).value;
     await start(workspace('conflicts'));
+    expect(draft()).toBe('draft ' + a);
     const resolve = () => {
       if (entry === 'B090 submenu') return submenu('a.txt').getByRole('menuitem', { name: 'Resolve Conflicts…' });
       if (entry === 'B091 tree link') return within(row('Merge Conflicts')).getByRole('button', { name: 'Resolve' });
@@ -202,7 +214,12 @@ describe('Commit tree refresh and conflict routes', () => {
     expect(screen.queryByRole('menu')).toBeNull();
     expect(tree().queryByText('only-A.txt')).toBeNull();
     expect(row('only-B.txt').getAttribute('data-tip')).toBe('Conflict · only-B.txt');
-    fireEvent.click(resolve());
+    expect(draft()).toBe('draft ' + b);
+    const switched = entry === 'B090 submenu';
+    const opener = switched ? document.querySelector<HTMLElement>('.changes-tree')! : resolve();
+    opener.focus();
+    expect(document.activeElement === opener).toBe(true);
+    fireEvent.click(switched ? resolve() : opener);
     expect(calls('commitResolveConflicts')).toEqual([{ root: b }]);
     const dialogId = 'fixture-b';
     act(() => rpcTransport.emitEvent('appDialogOpenEvent', {
@@ -219,12 +236,33 @@ describe('Commit tree refresh and conflict routes', () => {
     expect(within(dialog).getByText('a.txt')).toBeTruthy();
     expect(within(dialog).getByText('only-B.txt')).toBeTruthy();
     expect(within(dialog).queryByText('only-A.txt')).toBeNull();
-    fireEvent.click(within(dialog.querySelector<HTMLElement>('.dialog-south')!).getByRole('button', { name: 'Close' }));
+    const frame = dialog.closest<HTMLElement>('.modal-frame')!;
+    expect(frame.contains(document.activeElement)).toBe(true);
+    const close = within(dialog.querySelector<HTMLElement>('.dialog-south')!).getByRole('button', { name: 'Close' });
+    close.focus();
+    if (switched) {
+      act(() => rpcTransport.emitEvent('appActiveRepoEvent', { root: a }));
+      expect(opener.isConnected).toBe(false);
+      expect(draft()).toBe('draft ' + a);
+      expect(within(dialog).getByText('only-B.txt')).toBeTruthy();
+      expect(within(dialog).queryByText('only-A.txt')).toBeNull();
+      expect(document.activeElement === close).toBe(true);
+    }
+    fireEvent.click(close);
     expect(rpcTransport.callsOf('dialogClose').map(c => c.args)).toEqual([[dialogId, null]]);
     act(() => rpcTransport.emitEvent('appDialogCloseEvent', { dialogId }));
     expect(screen.queryByRole('dialog')).toBeNull();
+    const active = within(screen.getByRole('tablist', { name: 'Open repositories' })).getByRole('tab', { selected: true });
+    expect(active.getAttribute('data-tip')).toBe(switched ? a : b);
+    expect(document.activeElement === (switched ? active : opener)).toBe(true);
+    expect(calls('commitSaveDraft')).toEqual([]);
+    expect(calls('commitSetIncluded')).toEqual([]);
+    expect(calls('commitCommit')).toEqual([]);
     expect(rpcTransport.methods().filter(m => m.startsWith('dialogConflicts'))).toEqual([]);
+    if (switched) await switchTo(b);
+    expect(draft()).toBe('draft ' + b);
     await switchTo(a);
+    expect(draft()).toBe('draft ' + a);
     fireEvent.click(resolve());
     expect(calls('commitResolveConflicts')).toEqual([{ root: b }, { root: a }]);
     const mixed = workspace('conflicts');
