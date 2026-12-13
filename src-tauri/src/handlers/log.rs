@@ -755,8 +755,6 @@ pub(crate) async fn branch_action(
         args_root(state, args)?
     };
     let root = require_open_repo(state, &root)?;
-    let exec = &state.executor;
-    let root_path = Path::new(&root);
     // Ref submenu actions that are not plain branch commands. The prefix is
     // kept: a bare `open` / `create` would be indistinguishable from branch
     // commands, so both spellings are routed explicitly here.
@@ -2603,7 +2601,8 @@ fn in_memory_error(error: rebased_core::log::in_memory::InMemoryError) -> RpcErr
 
 /// `Drop Selected Changes` (in-memory commit edit; the working tree is only
 /// updated to the rewritten history, never rolled back file by file).
-pub async fn drop_selected_changes(
+#[cfg(test)]
+async fn drop_selected_changes(
     state: &AppState,
     root: &str,
     hash: &str,
@@ -2626,7 +2625,8 @@ pub async fn drop_selected_changes(
 }
 
 /// `Extract Selected Changes to Separate Commit…`.
-pub async fn extract_selected_changes(
+#[cfg(test)]
+async fn extract_selected_changes(
     state: &AppState,
     root: &str,
     hash: &str,
