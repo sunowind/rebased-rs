@@ -534,6 +534,54 @@ describe('ops.interactiveRebase', () => {
     await waitFor(() => expect(screen.getByText('app.ts')).toBeTruthy());
   });
 
+  it('C13.48–49: keeps an edited todo on Continue and submits the visible, not-yet-blurred Reword once in replay order', async () => {
+    const saving = deferred<string | undefined>();
+    const submit = vi.fn(async (_payload: unknown) => saving.promise);
+    const third = { ...commits[1], hash: hash(3), subject: 'third commit', body: 'third commit' };
+    const { cancel } = open('ops.interactiveRebase', { ...props, commits: [...commits, third] }, submit);
+    fireEvent.keyDown(table(), { key: 'd' });
+    fireEvent.mouseDown(rows()[2]);
+    fireEvent.keyDown(table(), { key: 'ArrowUp', altKey: true });
+    fireEvent.click(button('Cancel'));
+    fireEvent.click(button('Continue Rebasing'));
+    expect(cancel).not.toHaveBeenCalled();
+    expect(submit).not.toHaveBeenCalled();
+    expect(rows().map(r => r.querySelector('.subject')?.textContent)).toEqual(['third commit', 'first commit', 'second commit']);
+    expect(rows()[0].classList.contains('drop')).toBe(true);
+    fireEvent.mouseDown(rows()[1]);
+    fireEvent.keyDown(table(), { key: 'r' });
+    const input = document.querySelector<HTMLInputElement>('input.reword')!;
+    fireEvent.input(input, { target: { value: 'first revised' } });
+    const start = button('Start Rebasing');
+    fireEvent.click(start);
+    const payload = submit.mock.calls[0][0] as { entries: { hash: string; action: string; message?: string }[] };
+    expect(payload.entries.map(e => [e.hash, e.action, e.message])).toEqual([
+      [hash(2), 'pick', undefined], [hash(1), 'reword', 'first revised\n\nbody one'], [hash(3), 'drop', undefined],
+    ]);
+    expect(button('Cancel').disabled).toBe(true);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByText('Discard changes and cancel rebase?')).toBeNull();
+    expect(cancel).not.toHaveBeenCalled();
+    expect(submit).toHaveBeenCalledTimes(1);
+    await act(async () => saving.resolve('Branch changed'));
+    expect(await screen.findByText('Branch changed')).toBeTruthy();
+    expect(button('Cancel').disabled).toBe(false);
+    fireEvent.click(button('Cancel'));
+    fireEvent.click(button('Discard'));
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(submit).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not silently discard a pending Reword on Cancel', () => {
+    const { cancel } = open('ops.interactiveRebase', props);
+    fireEvent.keyDown(table(), { key: 'r' });
+    fireEvent.input(document.querySelector<HTMLInputElement>('input.reword')!, { target: { value: 'pending' } });
+    fireEvent.click(button('Cancel'));
+    expect(cancel).not.toHaveBeenCalled();
+    fireEvent.click(button('Continue Rebasing'));
+    expect(document.querySelector<HTMLInputElement>('input.reword')!.value).toBe('pending');
+  });
+
   it('marks a commit as Drop with the keyboard and submits the todo list', async () => {
     const { submit } = open('ops.interactiveRebase', props);
     fireEvent.keyDown(table(), { key: 'd' });

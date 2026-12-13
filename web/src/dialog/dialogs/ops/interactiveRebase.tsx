@@ -71,6 +71,7 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
   const [modified, setModified] = useState(false);
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const submitting = useRef(false);
   const tableRef = useRef<HTMLDivElement>(null);
   const display = [...entries].reverse();
 
@@ -89,6 +90,7 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
   const selectedIdx = () => entries.map((e, i) => (selection.has(e.hash) ? i : -1)).filter(i => i >= 0);
 
   const setAction = (action: Action) => {
+    if (submitting.current) return;
     const idx = selectedIdx();
     if (!idx.length) return;
     let next = entries.map(e => ({ ...e }));
@@ -144,6 +146,7 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
   };
 
   const move = (dir: -1 | 1) => {
+    if (submitting.current) return;
     // dir is in display terms: -1 = up (newer), which is +1 in todo order.
     const idx = selectedIdx();
     if (!idx.length) return;
@@ -159,11 +162,12 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
   };
 
   const applyReword = () => {
-    if (!rewording) return;
-    const next = entries.map(e => (e.hash === rewording.hash ? { ...e, message: rewording.text.replace(/\s+$/, ''), action: e.action === 'pick' ? ('reword' as Action) : e.action } : e));
+    if (!rewording) return entries;
+    const next = entries.map(e => (e.hash === rewording.hash ? { ...e, message: rewording.text.replace(/\s+$/, ''), action: e.action === 'pick' && e.message === undefined ? ('reword' as Action) : e.action } : e));
     setRewording(null);
     change(next);
     tableRef.current?.focus();
+    return next;
   };
 
   const onKey = (e: KeyboardEvent) => {
@@ -197,26 +201,31 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
   };
 
   const start = async () => {
-    if (busy) return;
-    if (rewording) applyReword();
-    if (entries.every(e => e.action === 'drop')) {
+    if (submitting.current) return;
+    // Applying the inline draft schedules a render; submit that snapshot, not
+    // the previous render's entries, even without a prior Enter key.
+    const todo = applyReword();
+    if (todo.every(e => e.action === 'drop')) {
       setError(t('Cannot drop all commits'));
       return;
     }
-    if (entries[0]?.action === 'squash' || entries[0]?.action === 'fixup') {
+    if (todo[0]?.action === 'squash' || todo[0]?.action === 'fixup') {
       setError(t('Cannot squash or fixup the first commit'));
       return;
     }
+    submitting.current = true;
     setBusy(true);
     try {
-      setError(await submit({ entries }));
+      setError(await submit({ entries: todo }));
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   };
 
   const doCancel = () => {
-    if (modified) {
+    if (submitting.current) return;
+    if (modified || rewording) {
       showPopup(
         close => (
           <div style={{ padding: '10px 14px', display: 'flex', flexDirection: 'column', gap: '10px', maxWidth: '320px' }}>
@@ -275,14 +284,14 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
       error={error}
       buttons={
         <>
-          <Button onClick={doCancel}>{t('Cancel')}</Button>
+          <Button onClick={doCancel} disabled={busy}>{t('Cancel')}</Button>
           <Button primary onClick={() => void start()} disabled={busy}>
             {t('Start Rebasing')}
           </Button>
         </>
       }
     >
-      <div class="panel-box" style={{ flex: 1, minHeight: 0 }}>
+      <div class="panel-box" inert={busy} style={{ flex: 1, minHeight: 0 }}>
         <Split persistKey="irebase" initial={620}>
           <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
             <div class="irebase-toolbar">
