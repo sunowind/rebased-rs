@@ -45,7 +45,7 @@ use crate::AppState;
 mod apply_commits;
 mod checkout;
 mod compound;
-mod history_preview;
+pub(super) mod history_preview;
 mod integrate_ref;
 mod local_ref;
 pub(super) mod new_branch;

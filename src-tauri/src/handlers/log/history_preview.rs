@@ -171,7 +171,7 @@ async fn diff(
     Ok(DiffWindowRequest::diff(root, path, before, after))
 }
 
-pub(super) async fn blob(
+pub(in crate::handlers) async fn blob(
     exec: &rebased_core::exec::GitExecutor,
     root: &str,
     revision: &str,
@@ -181,7 +181,15 @@ pub(super) async fn blob(
     let entry = exec
         .run(
             Some(Path::new(root)),
-            &["--literal-pathspecs", "ls-tree", "-z", revision, "--", path],
+            &[
+                "--no-replace-objects",
+                "--literal-pathspecs",
+                "ls-tree",
+                "-z",
+                revision,
+                "--",
+                path,
+            ],
         )
         .await?;
     if entry.stdout.is_empty() {

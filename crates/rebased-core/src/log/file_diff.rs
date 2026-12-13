@@ -130,6 +130,7 @@ async fn line_count(
     root: &Path,
     rev: &str,
     path: &str,
+    raw_blobs: bool,
 ) -> Result<u32, CoreError> {
     if rev == EMPTY_TREE {
         return Ok(0);
@@ -139,9 +140,14 @@ async fn line_count(
             .await
             .unwrap_or_default()
     } else if is_blob_revision(rev) {
+        let mut args = Vec::new();
+        if raw_blobs {
+            args.push("--no-replace-objects");
+        }
+        args.extend(["cat-file", "blob", rev]);
         exec.run_with(
             Some(root),
-            &["cat-file", "blob", rev],
+            &args,
             ExecOptions {
                 quiet: true,
                 binary: true,
@@ -243,7 +249,7 @@ pub async fn file_diff(
         "-M".into(),
         format!("-U{context}"),
     ];
-    if raw_tree_pair {
+    if raw_tree_pair || blob_pair {
         args.insert(0, "--no-replace-objects".into());
     }
     if blob || raw_tree_pair {
@@ -330,12 +336,12 @@ pub async fn file_diff(
     let old_total = if status == Some(ChangeStatus::Added) {
         0
     } else {
-        line_count(exec, root, &left_rev, old_path.unwrap_or(path)).await?
+        line_count(exec, root, &left_rev, old_path.unwrap_or(path), blob_pair).await?
     };
     let new_total = if status == Some(ChangeStatus::Deleted) {
         0
     } else {
-        line_count(exec, root, &right_rev, path).await?
+        line_count(exec, root, &right_rev, path, blob_pair).await?
     };
     if total > MAX_LINES {
         return Ok(FileDiffResult {

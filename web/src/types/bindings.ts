@@ -915,6 +915,8 @@ export type DialogStashViewParams = {
 export type DiffGetDiffParams = {
 	repoRoot: string,
 	path: string,
+	/**  Old file name; allowed only for immutable historical pairs. */
+	oldPath?: string | null,
 	before?: string | null,
 	after?: string | null,
 	context?: number | null,

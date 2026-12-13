@@ -833,9 +833,9 @@ it('C06.23: changing Directory grouping preserves the exact selected file despit
 });
 
 
-it.each(['Cmd+D', 'toolbar'])('C06.03/.05: %s opens the selected older B file and only B navigation', async entry => {
+it.each(['Cmd+D', 'toolbar', 'double click'])('C06 historical rename: %s opens the selected older B file and only B navigation', async entry => {
   const a = change('a/other.txt');
-  const b = change('z/target.txt', { root: '/other' });
+  const b = change('z/target.txt', { root: '/other', oldPath: 'z/original.txt', status: 'R' });
   const neighbor = change('z/neighbor.txt', { root: '/other' });
   const onOpenDiff = vi.fn();
   const s = create({
@@ -853,7 +853,8 @@ it.each(['Cmd+D', 'toolbar'])('C06.03/.05: %s opens the selected older B file an
     const tree = screen.getByRole('tree');
     tree.focus();
     fireEvent.keyDown(tree, { metaKey: true, key: 'd' });
-  } else fireEvent.click(screen.getByRole('button', { name: 'Show Diff' }));
+  } else if (entry === 'double click') fireEvent.dblClick(treeItem('target.txt'));
+  else fireEvent.click(screen.getByRole('button', { name: 'Show Diff' }));
   expect(onOpenDiff).toHaveBeenCalledExactlyOnceWith(b, hash(2), hash(1), [neighbor, b]);
   expect(callsOf('action').map(call => (call.params.args as { id: string }).id)).toEqual(['followDiff']);
 });

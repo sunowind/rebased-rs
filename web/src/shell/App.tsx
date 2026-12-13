@@ -22,6 +22,7 @@ import { CommitSidebar } from '../commit';
 import { DialogView } from '../dialog';
 import { BlameView } from '../diff/BlameView';
 import { DiffViewer } from '../diff/DiffViewer';
+import { historicalRenameOldPath } from '../diff/historicalRename';
 import { FileViewer } from '../file/FileViewer';
 import { ActionButton, basename } from '../lib/components';
 import type { PaletteItem } from '../lib/commandPalette';
@@ -2129,10 +2130,11 @@ function DiffTabView({
   onError?: (err: unknown) => void;
 }) {
   const { change, before, after, files } = tab;
+  const sourcePath = historicalRenameOldPath(change.path, change.oldPath ?? undefined, before, after);
   const fetchDiff = useCallback(
     (context: number) =>
-      commands.diffGetDiff({ repoRoot: change.root, path: change.path, before, after, context }),
-    [change.root, change.path, change.oldPath, before, after],
+      commands.diffGetDiff({ repoRoot: change.root, path: change.path, before, after, context, ...(sourcePath ? { oldPath: sourcePath } : {}) }),
+    [change.root, change.path, sourcePath, before, after],
   );
   const editable = after === '';
   const rev = editable ? undefined : change.status === 'D' ? before : after;
@@ -2146,8 +2148,8 @@ function DiffTabView({
       path={change.path}
       oldPath={change.oldPath ?? undefined}
       fetchDiff={fetchDiff}
-      repoRoot={change.root}
-      onOpenFile={onOpenFile}
+      repoRoot={sourcePath ? undefined : change.root}
+      onOpenFile={sourcePath ? undefined : onOpenFile}
       rev={rev}
       editable={editable}
       canPrevFile={hasFileNav && fileIndex > 0}

@@ -20,6 +20,7 @@ import type { BlameLine } from '../types/bindings';
 import { applyTheme } from '../lib/theme';
 import { t } from '../lib/l10n';
 import type { HunkNav } from './DiffViewer';
+import { historicalRenameOldPath } from './historicalRename';
 
 /** Window parameters of the dev sandbox (`?mock=1`); undefined in the production build. */
 interface MockDiffDefaults {
@@ -87,13 +88,14 @@ function DiffWindow({ repoRoot, path, oldPath, before, after, onDirtyChange, onR
   onRegisterSave: (save: (() => Promise<boolean>) | null) => void;
   onError: (error: unknown) => void;
 }) {
+  const sourcePath = historicalRenameOldPath(path, oldPath, before, after);
   const fetchDiff = useCallback(
-    (context: number) => commands.diffGetDiff({ repoRoot, path, before, after, context }),
-    [repoRoot, path, before, after],
+    (context: number) => commands.diffGetDiff({ repoRoot, path, before, after, context, ...(sourcePath ? { oldPath: sourcePath } : {}) }),
+    [repoRoot, path, sourcePath, before, after],
   );
   // Immutable snapshots must not expose the local file in an editor or Finder.
   // Keep the root for the diff request but omit it from the viewer's source controls.
-  const comparison = before.startsWith('MERGE:') || after.startsWith('MERGE:')
+  const comparison = !!sourcePath || before.startsWith('MERGE:') || after.startsWith('MERGE:')
     || (isRawTreeRevision(before) && isRawTreeRevision(after));
   // Mirror the host's working-tree sentinels; historical previews keep their own revision.
   const editable = ['', 'LOCAL', 'local', 'WORKTREE', 'worktree'].includes(after.trim());

@@ -14,7 +14,10 @@ vi.mock('@tauri-apps/api/window', () => ({
 // Supply the historical selection only. App owns the diff and source tabs.
 vi.mock('../../log/LogTabView', () => ({
   LogTabView: ({ tabId, onOpenDiff }: LogTabViewProps) => (
-    <button onClick={() => onOpenDiff!({ root: tabId, path, oldPath: 'old.txt', status: 'R' }, 'parent', 'snapshot')}>Historical diff</button>
+    <>
+      <button onClick={() => onOpenDiff!({ root: tabId, path, oldPath: 'old.txt', status: 'R' }, 'parent', 'snapshot')}>Historical diff</button>
+      <button onClick={() => onOpenDiff!({ root: tabId, path, oldPath: 'old.txt', status: 'R' }, 'a'.repeat(40), 'b'.repeat(40))}>Pinned rename diff</button>
+    </>
   ),
 }));
 
@@ -91,6 +94,22 @@ it('opens each distinct worktree tab via toolbar or focused F4, and reveals only
   expect(rpcTransport.callsOf('appRevealInFinder').map(c => c.params)).toEqual(roots.map(target));
   expect(rpcTransport.callsOf('repoReadFile').map(c => c.params)).toEqual(roots.map(target));
   expect(rpcTransport.callsOf('appOpenInEditor')).toHaveLength(0);
+  expect(rpcTransport.callsOf('repoWriteFile')).toHaveLength(0);
+});
+
+it('binds a pinned rename Diff to both historical paths and does not expose a live source link', async () => {
+  await start();
+  fireEvent.click(document.querySelector('.repo-tab[data-tip="' + roots[1] + '"]')!);
+  await waitFor(() => expect(active()?.textContent).toContain('Pinned rename diff'));
+  fireEvent.click(within(active()).getByRole('button', { name: 'Pinned rename diff' }));
+  await waitFor(() => expect(active().querySelector('.diff-body')?.textContent).toContain('parent text'));
+  expect(active().querySelector('.diff-body')?.textContent).toContain('snapshot text');
+  expect(rpcTransport.paramsOf('diffGetDiff')).toEqual({
+    repoRoot: roots[1], path, oldPath: 'old.txt', before: 'a'.repeat(40), after: 'b'.repeat(40), context: 3,
+  });
+  expect(within(active()).queryByRole('button', { name: 'Edit Source' })).toBeNull();
+  expect(within(active()).queryByRole('button', { name: 'Reveal in Finder' })).toBeNull();
+  expect(rpcTransport.callsOf('repoReadFile')).toHaveLength(0);
   expect(rpcTransport.callsOf('repoWriteFile')).toHaveLength(0);
 });
 

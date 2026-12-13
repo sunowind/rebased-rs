@@ -181,8 +181,8 @@ function ChangesTree({ onOpenFile }: { onOpenFile?: OpenFile }) {
         const c = n.data?.change;
         if (!c) return;
         // Double click opens the diff in a shell tab (falling back to a standalone window).
-        const range = changedFileRange(d, c);
-        if (range) s.openDiff(c, range.left, range.right, d.toParents ? range.files : d.changes);
+        const target = changedFilesDiffTarget(d, [c], changes);
+        if (target) s.openDiff(target.change, target.left, target.right, target.files);
       }}
       onKeyDown={(e, sel) => {
         const ch = selectedChanges(new Set(sel.map(n => n.key)));

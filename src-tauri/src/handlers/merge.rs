@@ -525,6 +525,7 @@ mod tests {
                 let query = DiffGetDiffParams {
                     repo_root: request.repo_root.clone(),
                     path: request.path.clone(),
+                    old_path: None,
                     before: request.before.clone(),
                     after: request.after.clone(),
                     context: Some(3),
