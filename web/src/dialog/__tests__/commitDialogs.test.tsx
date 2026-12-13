@@ -441,6 +441,39 @@ describe('commit.conflicts', () => {
 
   const selectedConflictKeys = () => Array.from(document.querySelectorAll<HTMLElement>('.conflicts-file.selected'), el => el.dataset.key);
 
+  it.each([
+    ['D-C07', 'keep.txt', 'binary', 'Yours', true],
+    ['D-C08', 'chosen[1].txt', 'deletedModified', 'Theirs', false],
+  ] as const)('%s: inline %s accepts only the hovered side, not a previous multi-selection', async (_, path, kind, side, yours) => {
+    const neighbors = ['chosen1.txt', 'other.txt'].map(name => row('/repo\0' + name, name));
+    const picked = row('/repo\0' + path, path, {
+      kind, mergeable: kind === 'binary', yours: 'modified', theirs: yours ? 'modified' : 'deleted',
+    });
+    const pending = deferred<void>();
+    rpcTransport.reply('dialogConflictsAccept', pending.promise);
+    open('commit.conflicts', payload({ rows: [...neighbors, picked], status: '', showResolvedGroup: false }));
+    fireEvent.mouseDown(conflictRow(neighbors[0].path));
+    fireEvent.mouseDown(conflictRow(neighbors[1].path), { metaKey: true });
+    expect(selectedConflictKeys()).toEqual(neighbors.map(n => n.key));
+    const target = conflictRow(path);
+    fireEvent.mouseEnter(target);
+    const header = screen.getByRole('columnheader', { name: side }) as HTMLTableCellElement;
+    const cell = target.cells[header.cellIndex];
+    expect(within(cell).getByText(yours ? 'modified' : 'deleted')).toBeTruthy();
+    const accept = within(cell).getByRole('button', { name: 'Accept' });
+    fireEvent.mouseDown(accept);
+    fireEvent.click(accept);
+    expect(accept).toHaveProperty('disabled', true);
+    expect(rpcTransport.calls).toMatchObject([{ scope: 'd1', method: 'dialogConflictsAccept', params: { keys: [picked.key], yours } }]);
+    await act(async () => { pending.resolve(); });
+    expect(screen.getByText(path)).toBeTruthy(); // the displayed list follows the host, not the RPC return
+    act(() => rpcTransport.emitEvent('dialogRowsEvent', { dialogId: 'd1', rows: payload({ rows: neighbors, showResolvedGroup: false, status: '' }) }));
+    expect(screen.queryByText(path)).toBeNull();
+    for (const n of neighbors) expect(conflictRow(n.path)).toBeTruthy();
+    expect(button('Accept and Finish').disabled).toBe(true);
+    expect(rpcTransport.calls).toHaveLength(1);
+  });
+
   it('Cmd toggles individual text files in both directions and opens only the remaining selection', async () => {
     const files = ['a.ts', 'b.ts', 'c.ts'].map(path => row('/repo\0' + path, path));
     open('commit.conflicts', payload({ rows: files }));

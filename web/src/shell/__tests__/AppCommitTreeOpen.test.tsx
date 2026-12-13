@@ -147,6 +147,30 @@ describe('Commit tree through the application shell', () => {
     checkReads('none');
   });
 
+  it('D-C18.2: Commit Merge shows the standalone host refusal on the selected clone without accepting either side', async () => {
+    await mount('diff');
+    const state = workspace('diff');
+    const chosen = 'chosen[1].txt';
+    state.conflicts = repos.flatMap(({ root }) => [chosen, 'chosen1.txt'].map(name => ({ root, path: name, status: 'U' as const })));
+    for (const repo of state.repos) repo.operation = 'merge';
+    act(() => rpcTransport.emitEvent('commitStateEvent', { state }));
+    fireEvent.click(within(document.querySelector<HTMLElement>('.commit-sidebar')!).getByRole('button', { name: 'Expand All' }));
+    const message = 'file ' + chosen + ' cannot be merged in the three-pane window (binary or deleted/modified); accept a side instead';
+    rpcTransport.reply('commitMergeConflict', () => {
+      rpcTransport.emitEvent('appToastEvent', { toast: { id: 'unsupported', level: 'error', title: 'Merge', message } });
+      throw new Error(message);
+    });
+    fireEvent.mouseDown(row('chosen1.txt'));
+    fireEvent.contextMenu(row(chosen));
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: /^Merge…/ })); });
+    expect(calls('commitMergeConflict')).toEqual([{ key: second.root + '\0' + chosen }]);
+    expect(document.querySelector('.toast.error .toast-message')?.textContent).toBe(message);
+    expect(document.querySelectorAll('.toast')).toHaveLength(1);
+    expect(rpcTransport.methods().filter(m => /^commit(Accept|Rollback|Revert)/.test(m))).toEqual([]);
+    expect(selectedRepo()).toBe(second.root);
+    expect(row(chosen)).toBeTruthy();
+  });
+
   const showPreview = (enabled: boolean) => {
     const tabs = within(document.querySelector<HTMLElement>('.commit-sidebar .tw-tabs')!);
     fireEvent.click(tabs.getByRole('button', { name: 'Options' }));

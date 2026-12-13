@@ -933,3 +933,122 @@ async fn conflict_finish_detects_unrelated_new_and_replaced_index_bytes_before_s
         }
     }
 }
+
+// D-C07/D-C08: each inline action has one key, unlike a multi-row context accept.
+// D-C18.2 uses the same unsupported files before either choice is made.
+#[tokio::test]
+async fn inline_sides_stage_binary_and_delete_only_the_selected_path() {
+    if !crate::handlers::test_support::isolated(
+        "handlers::commit::selection_tests::inline_sides_stage_binary_and_delete_only_the_selected_path",
+    ) {
+        return;
+    }
+    let mut cleanup = Cleanup::new();
+    let state = test_state();
+    let a = cleanup.repo("inline").canonicalize().unwrap();
+    for side in ["base", "incoming", "local"] {
+        if side == "incoming" {
+            git(&a, &["checkout", "-qb", "incoming"]);
+            fs::remove_file(a.join(PICK)).unwrap();
+        } else {
+            if side == "local" {
+                git(&a, &["checkout", "-q", "main"]);
+            }
+            write(&a, PICK, &format!("delete conflict: {side}\n"));
+        }
+        write(&a, KEEP, &format!("\0binary {side}\n"));
+        write(&a, SIMILAR, &format!("neighbor {side}\n"));
+        commit_all(&a, side);
+    }
+    git_may_fail(&a, &["merge", "incoming"]);
+    assert_eq!(git(&a, &["ls-files", "-u"]).lines().count(), 8);
+    let b = conflicts(&mut cleanup, "inline-other", false, false);
+    for dir in [&a, &b] {
+        crate::handlers::app::open_repo(&state, dir.to_str().unwrap())
+            .await
+            .unwrap();
+    }
+    assert_eq!(state.active_root().unwrap(), b.to_str().unwrap());
+    let unaffected = || {
+        (
+            operation(&a),
+            operation(&b),
+            snapshot(&b, true),
+            git(&a, &["ls-files", "--stage", "--", SIMILAR, "a.txt"]),
+            fs::read(a.join(SIMILAR)).unwrap(),
+            fs::read(a.join("a.txt")).unwrap(),
+        )
+    };
+    let before = unaffected();
+    let original = snapshot(&a, true);
+    for path in [KEEP, PICK] {
+        let (session, root, file) = start_context_merge(&state, &json!({"key":key(&a,path)}))
+            .await
+            .unwrap();
+        assert_eq!(root, a.to_str().unwrap());
+        assert_eq!(file, path);
+        let error = state
+            .conflicts
+            .validate_manual_merge_file(&session, &file)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(path) && error.contains("accept a side instead"),
+            "{error}"
+        );
+        state.conflicts.end_session(&session);
+        assert_eq!(snapshot(&a, true), original);
+    }
+    let (id, payload) = dialog::prepare_conflicts_dialog(&state, a.to_str().unwrap())
+        .await
+        .unwrap();
+    let row = |path| {
+        payload["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["path"] == path)
+            .unwrap()
+    };
+    assert_eq!(row(KEEP)["kind"], "binary");
+    assert_eq!(row(PICK)["kind"], "deletedModified");
+    assert_eq!(row(PICK)["theirs"], "deleted");
+    let ours = git(&a, &["show", &format!(":2:{KEEP}")]);
+    assert_eq!(ours, "\0binary local\n");
+    let deletion = git(
+        &a,
+        &["--literal-pathspecs", "ls-files", "--stage", "--", PICK],
+    );
+    assert_eq!(deletion.lines().count(), 2);
+    for (path, yours) in [(KEEP, true), (PICK, false)] {
+        dialog::accept_conflict_rows(
+            &state,
+            &id,
+            &json!({"keys":[row(path)["key"]],"yours":yours}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(unaffected(), before);
+        assert_eq!(fs::read(a.join(KEEP)).unwrap(), ours.as_bytes());
+        assert_eq!(git(&a, &["show", &format!(":{KEEP}")]), ours);
+        let entries = git(
+            &a,
+            &["--literal-pathspecs", "ls-files", "--stage", "--", PICK],
+        );
+        if yours {
+            assert_eq!(entries, deletion);
+            assert_eq!(fs::read(a.join(PICK)).unwrap(), b"delete conflict: local\n");
+        } else {
+            assert!(entries.is_empty());
+            assert!(!a.join(PICK).try_exists().unwrap());
+        }
+        let rows = state.conflicts.session_snapshot(&id).await.unwrap();
+        assert!(!rows.can_finish);
+        assert_eq!(rows.rows.len(), if yours { 2 } else { 1 });
+        assert!(rows
+            .rows
+            .iter()
+            .all(|r| !r.resolved && (r.path == SIMILAR || (yours && r.path == PICK))));
+    }
+}
