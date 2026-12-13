@@ -468,6 +468,50 @@ pub async fn move_head(
     operation: &str,
     working_tree: bool,
 ) -> Result<(), InMemoryError> {
+    move_head_inner(
+        exec,
+        root,
+        old_head,
+        new_head,
+        operation,
+        working_tree,
+        true,
+    )
+    .await
+}
+
+/// Publish a reviewed path-limited edit without ever stashing/resetting unrelated files.
+pub async fn publish_selected_edit(
+    exec: &GitExecutor,
+    root: &Path,
+    edit: &EditResult,
+) -> Result<(), InMemoryError> {
+    let operation = if edit.working_tree {
+        "drop selected changes"
+    } else {
+        "extract selected changes"
+    };
+    move_head_inner(
+        exec,
+        root,
+        &edit.old_head,
+        &edit.new_head,
+        operation,
+        edit.working_tree,
+        false,
+    )
+    .await
+}
+
+async fn move_head_inner(
+    exec: &GitExecutor,
+    root: &Path,
+    old_head: &str,
+    new_head: &str,
+    operation: &str,
+    working_tree: bool,
+    allow_stash: bool,
+) -> Result<(), InMemoryError> {
     let current = run_text(exec, root, &["rev-parse", "HEAD"])
         .await?
         .trim()
@@ -523,6 +567,9 @@ pub async fn move_head(
         } else {
             update.stderr.trim().to_string()
         }));
+    }
+    if !allow_stash {
+        return Err(InMemoryError::Error("Could not update the selected files safely. No automatic stash or reset was attempted.".into()));
     }
     // Local changes touch the rewritten files: stash only if we create a new
     // stash object, so a pre-existing user stash is never popped by mistake.
@@ -625,6 +672,26 @@ pub async fn drop_selected_changes(
     hash: &str,
     changes: &[Change],
 ) -> Result<EditResult, InMemoryError> {
+    let edit = prepare_drop_selected_changes(exec, root, hash, changes).await?;
+    move_head(
+        exec,
+        root,
+        &edit.old_head,
+        &edit.new_head,
+        "drop selected changes",
+        true,
+    )
+    .await?;
+    Ok(edit)
+}
+
+/// Build the candidate objects only. The caller must verify the resulting trees before publication.
+pub async fn prepare_drop_selected_changes(
+    exec: &GitExecutor,
+    root: &Path,
+    hash: &str,
+    changes: &[Change],
+) -> Result<EditResult, InMemoryError> {
     let old_head = head_hash(exec, root).await?;
     let range = range_to_head(exec, root, hash).await?;
     let (target, rest) = split_range(range, "Changes of a merge commit can not be dropped")?;
@@ -633,7 +700,6 @@ pub async fn drop_selected_changes(
     let rewritten =
         commit_tree(exec, root, &tree, &target.parents, &target.message, &target).await?;
     let (head, _) = chain_commits(exec, root, &rewritten, &rest).await?;
-    move_head(exec, root, &old_head, &head, "drop selected changes", true).await?;
     Ok(EditResult {
         old_head,
         new_head: head,
@@ -646,6 +712,27 @@ pub async fn drop_selected_changes(
 /// other changes and its message; a new commit with `message` and the
 /// selected changes follows it. The final tree does not change.
 pub async fn extract_selected_changes(
+    exec: &GitExecutor,
+    root: &Path,
+    hash: &str,
+    changes: &[Change],
+    message: &str,
+) -> Result<EditResult, InMemoryError> {
+    let edit = prepare_extract_selected_changes(exec, root, hash, changes, message).await?;
+    move_head(
+        exec,
+        root,
+        &edit.old_head,
+        &edit.new_head,
+        "extract selected changes",
+        false,
+    )
+    .await?;
+    Ok(edit)
+}
+
+/// Build the candidate objects only. The caller must verify the resulting trees before publication.
+pub async fn prepare_extract_selected_changes(
     exec: &GitExecutor,
     root: &Path,
     hash: &str,
@@ -672,15 +759,6 @@ pub async fn extract_selected_changes(
     for c in &rest {
         head = commit_tree(exec, root, &c.tree, &[head], &c.message, c).await?;
     }
-    move_head(
-        exec,
-        root,
-        &old_head,
-        &head,
-        "extract selected changes",
-        false,
-    )
-    .await?;
     Ok(EditResult {
         old_head,
         new_head: head,

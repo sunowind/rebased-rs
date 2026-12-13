@@ -447,6 +447,11 @@ export function Tree<T>(props: TreeProps<T>) {
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
+    // Let the IME own these keys; modified chords must not trigger shell shortcuts (e.g. Push).
+    if (e.isComposing || e.keyCode === 229) {
+      if (e.ctrlKey || e.metaKey) e.stopPropagation();
+      return;
+    }
     // Speed search takes ⌫ before the tab's handler: tabs that delete their selection on plain ⌫ (macOS)
     // must not delete anything while the user is fixing a typo in the query.
     if (speedSearchBackspace(e, search)) {

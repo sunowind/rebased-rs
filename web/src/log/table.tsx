@@ -75,7 +75,9 @@ async function jumpTo(store: LogStore, hash: string) {
 
 function isMine(store: LogStore, r: RowData) {
   const me = store.init.me;
-  return (me.email && r.ae === me.email) || (me.name && r.an === me.name);
+  // Like the log's "me" filter, prefer the configured email; a shared name alone is ambiguous.
+  // The host trims both values when reading Git config.
+  return me.email ? r.ae === me.email : !!me.name && r.an === me.name;
 }
 
 interface LogRowProps {
@@ -168,11 +170,19 @@ export function LogTable() {
   const [width, setWidth] = useState(800);
   const wrap = useRef<HTMLDivElement>(null);
   const frame = useRef(0);
+  const checkingReword = useRef(false);
+  const cancelResize = useRef<(() => void) | undefined>(undefined);
+  useLayoutEffect(() => () => cancelResize.current?.(), []);
   const settings = s.settings;
   const dark = useDark();
 
   useLayoutEffect(() => {
     const el = ref.current!;
+    const saved = s.tableLayoutScroll;
+    if (saved?.generation === s.generation && saved.selection === s.selection && saved.details === s.details) {
+      el.scrollTop = saved.top;
+      setScrollTop(el.scrollTop);
+    }
     const ro = new ResizeObserver(() => {
       setHeight(el.clientHeight);
       setWidth(el.clientWidth);
@@ -182,7 +192,7 @@ export function LogTable() {
       ro.disconnect();
       cancelAnimationFrame(frame.current);
     };
-  }, []);
+  }, [s]);
 
   // Scroll requests from the store (navigation, keyboard).
   useEffect(() => {
@@ -226,11 +236,35 @@ export function LogTable() {
   const highlightBranch = settings.highlightCurrentBranch && !filteredToHead && s.init.mode === 'log' && s.anyOutsideHead;
 
   const onScroll = () => {
+    if (!ref.current) return;
+    s.tableLayoutScroll = { generation: s.generation, selection: s.selection, details: s.details, top: ref.current.scrollTop };
     if (frame.current) return;
     frame.current = requestAnimationFrame(() => {
       frame.current = 0;
       if (ref.current) setScrollTop(ref.current.scrollTop);
     });
+  };
+
+  // Match the menu eligibility before opening a reword editor. The active host
+  // repository can still be the previous clone while a tab switch is pending.
+  const reword = async () => {
+    const rows = s.selectedRows();
+    if (checkingReword.current || rows.length !== 1 || s.selection.size !== 1) return;
+    const [row] = rows;
+    const root = row.r != null ? s.repos[row.r]?.root : s.init.multi ? undefined : s.root;
+    if (!root) return;
+    const stale = s.selectionGuard();
+    const hashes = [row.h];
+    checkingReword.current = true;
+    try {
+      const info = await s.contextInfo(hashes);
+      if (stale() || document.activeElement !== ref.current || !info.inHead || info.mixedRoots || info.operation !== 'none') return;
+      s.sendAction('commit', { id: 'reword', root, hashes });
+    } catch (error) {
+      if (!stale()) s.cb.onError?.(error);
+    } finally {
+      checkingReword.current = false;
+    }
   };
 
   const onKey = (e: KeyboardEvent) => {
@@ -265,8 +299,10 @@ export function LogTable() {
         e.preventDefault();
         return runCommitAction(s, s.init.mode === 'history' ? 'historyDiff' : 'showDiff');
       case 'F2':
+        if (e.isComposing || e.keyCode === 229 || ctrl || e.altKey || e.shiftKey) return;
         e.preventDefault();
-        return runCommitAction(s, 'reword');
+        if (!e.repeat) void reword();
+        return;
       case 'ContextMenu': {
         e.preventDefault();
         const row = ref.current!.querySelector('.log-row.selected');
@@ -284,19 +320,14 @@ export function LogTable() {
       runCommitAction(s, s.init.mode === 'history' ? 'historyDiff' : 'showDiff');
     } else if (ctrl && !e.shiftKey && e.key.toLowerCase() === 'a') {
       e.preventDefault();
-      void (async () => {
-        // ensureRows throttles the chunk RPCs, so selecting 10k commits does not flood the bridge.
-        await s.ensureRows(0, s.total);
-        s.selection = new Set([...s.rows.values()].map(r => r.h));
-        s.emit(['selection']);
-        s.scheduleDetails();
-      })();
+      void s.selectAll();
     }
   };
 
   const startResize = (col: 'author' | 'date' | 'hash', e: MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    cancelResize.current?.();
     const startX = e.clientX;
     const startW = cw[col];
     let latest = startW;
@@ -305,12 +336,18 @@ export function LogTable() {
       // The dragged column follows through a CSS variable: no store emit and no row re-render per mousemove.
       wrap.current?.style.setProperty(`--w-${col}`, `${latest}px`);
     };
-    const up = () => {
+    const cleanup = () => {
       document.removeEventListener('mousemove', move);
       document.removeEventListener('mouseup', up);
+      wrap.current?.style.setProperty(`--w-${col}`, `${startW}px`);
+      cancelResize.current = undefined;
+    };
+    const up = () => {
+      cleanup();
       // Persist once (the host answers with a settings event, which re-renders from the stored widths).
       s.updateSettings({ columnWidths: { ...s.settings.columnWidths, [col]: latest } });
     };
+    cancelResize.current = cleanup;
     document.addEventListener('mousemove', move);
     document.addEventListener('mouseup', up);
   };
@@ -328,7 +365,7 @@ export function LogTable() {
   }
   if (cols.author) resizers.push({ col: 'author', right: right + cw.author });
 
-  const emptyFilters = !s.filters.text && !s.filters.users.length && !s.filters.paths.length && !s.filters.branches.length && !s.filters.since && !s.filters.until;
+  const emptyFilters = !s.filters.text && !s.filters.users.length && !s.filters.paths.length && !s.filters.roots?.length && !s.filters.branches.length && !s.filters.since && !s.filters.until;
   // Column widths live in CSS variables on the table: a drag rewrites them without re-rendering the rows.
   const widthVars = { '--w-author': `${cw.author}px`, '--w-date': `${cw.date}px`, '--w-hash': `${cw.hash}px`, '--w-signature': `${cw.signature}px` } as Record<string, string>;
 
@@ -424,7 +461,7 @@ export function LogTable() {
               <button
                 type="button"
                 class="link"
-                onClick={() => void s.setFilters({ ...s.filters, branches: [], users: [], paths: [], text: '', since: undefined, until: undefined })}
+                onClick={() => void s.setFilters({ ...s.filters, branches: [], users: [], paths: [], roots: [], text: '', since: undefined, until: undefined })}
               >
                 {t('Reset filters')}
               </button>
@@ -445,22 +482,26 @@ export function LogTable() {
 }
 
 /** Go to Parent / Child Commit (Right / Left keys). */
-export async function goToRelative(store: LogStore, dir: 'parent' | 'child') {
-  const row = store.rows.get(store.lead);
-  if (!row) return;
+export async function goToRelative(store: LogStore, dir: 'parent' | 'child', row = store.rows.get(store.lead)) {
+  if (!row || (store.init.multi && !store.repoOf(row))) return;
+  // A popup may outlive its keyboard lead or even its model. Never follow another clone's edge.
+  const origin = store.indexOfHash(row.h);
+  if (store.rows.get(origin) !== row) return;
   if (dir === 'parent') {
     const p = row.p[0];
     if (!p) return;
+    const selection = store.selection;
     let i = store.indexOfHash(p);
     for (let n = 0; i < 0 && n < 20 && !store.done; n++) {
-      await store.ensureRows(store.lead, store.lead + 400 * (n + 1));
+      await store.ensureRows(origin, origin + 400 * (n + 1));
+      if (store.rows.get(origin) !== row || store.selection !== selection) return;
       i = store.indexOfHash(p);
     }
-    if (i >= 0) await store.selectIndex(i);
+    if (i >= 0 && store.rows.get(i)?.r === row.r) await store.selectIndex(i);
   } else {
-    for (let i = store.lead - 1; i >= 0; i--) {
+    for (let i = origin - 1; i >= 0; i--) {
       const r = store.rows.get(i);
-      if (r?.p.includes(row.h)) return store.selectIndex(i);
+      if (r && r.r === row.r && r.p.includes(row.h)) return store.selectIndex(i);
     }
   }
 }

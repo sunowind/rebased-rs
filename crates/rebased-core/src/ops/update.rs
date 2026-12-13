@@ -40,7 +40,7 @@ pub enum UpdateMethodChoice {
 pub enum CleanWorkingTreePolicy {
     /// No saver: `--autostash` handles the local changes.
     AutoStash,
-    /// `git stash push` / `stash pop --index` around the update.
+    /// `git stash push` / `stash apply --index` around the update.
     Stash,
     /// The host-provided [`ShelfBackend`]; falls back to the stash when the
     /// shelf is unavailable.
@@ -99,6 +99,13 @@ impl ChangesSaver for ShelveSaver {
         } else {
             SaverMethod::Shelve
         }
+    }
+
+    fn recovery_label(&self) -> String {
+        self.fallback
+            .as_ref()
+            .map(ChangesSaver::recovery_label)
+            .unwrap_or_else(|| self.method().name().to_string())
     }
 
     fn save<'a>(
@@ -228,8 +235,8 @@ pub struct UpdateResult {
     /// Result of restoring the saved local changes, when they were saved
     /// and restored.
     pub restore: Option<OperationOutcome>,
-    /// The saved changes are still in the stash / shelf (the update
-    /// stopped, or restoring failed).
+    /// A recovery checkpoint remains, including after a successful stash
+    /// apply. Inspect restore separately to see if local edits were restored.
     pub saved_changes_kept: bool,
     pub force_pushed: Option<ForcePushed>,
 }
@@ -268,7 +275,7 @@ pub async fn update_repository(
     exec: &GitExecutor,
     root: &Path,
     method: UpdateMethod,
-    mut saver: Option<&mut dyn ChangesSaver>,
+    saver: Option<&mut dyn ChangesSaver>,
 ) -> Result<UpdateResult, CoreError> {
     let opts = RunOptions::default();
     let upstream = exec
@@ -343,6 +350,18 @@ pub async fn update_repository(
         }
         _ => None,
     };
+    integrate_update(exec, root, method, saver, up, force_pushed).await
+}
+
+async fn integrate_update(
+    exec: &GitExecutor,
+    root: &Path,
+    method: UpdateMethod,
+    mut saver: Option<&mut dyn ChangesSaver>,
+    up: String,
+    force_pushed: Option<ForcePushed>,
+) -> Result<UpdateResult, CoreError> {
+    let opts = RunOptions::default();
     let before = engine::rev_parse(exec, root, "HEAD").await;
     let incoming = engine::count_commits(exec, root, &format!("HEAD..{up}")).await;
     if incoming == 0 {
@@ -357,32 +376,67 @@ pub async fn update_repository(
             force_pushed,
         });
     }
-    let mut saved = false;
-    if let Some(saver) = saver.as_deref_mut() {
-        saved = saver.save(exec, root, "update").await?;
-    }
-    let auto: &[&str] = if saver.is_some() {
-        &[]
+    // Neither a stash nor a shelf protects ignored files. Guard before
+    // touching local changes, and recheck after a save can change .gitignore.
+    // With Git's own autostash we cannot recheck between the save and
+    // integration. Restoring HEAD's .gitignore can hide untracked files.
+    let mut preflight = if saver.is_some() {
+        engine::ensure_no_ignored_files(exec, root).await
     } else {
-        &["--autostash"]
+        engine::ensure_no_untracked_files(exec, root).await
     };
-    let args: Vec<String> = match method {
-        UpdateMethod::Rebase => {
-            let mut a = vec!["rebase".to_string()];
-            a.extend(auto.iter().map(|s| s.to_string()));
-            a.push(up.clone());
-            a
+    let mut saved = false;
+    if preflight.is_ok() {
+        if let Some(saver) = saver.as_deref_mut() {
+            saved = saver.save(exec, root, "update").await?;
+            if method == UpdateMethod::Rebase {
+                // A tracked-only or no-op stash can leave untracked files.
+                // Upstream ignore rules may hide them during intermediate replay.
+                preflight = engine::ensure_no_untracked_files(exec, root).await;
+            } else if saved {
+                preflight = engine::ensure_no_ignored_files(exec, root).await;
+            }
         }
-        UpdateMethod::Merge => {
-            let mut a = vec!["merge".to_string()];
-            a.extend(auto.iter().map(|s| s.to_string()));
-            a.push("--no-edit".into());
-            a.push(up.clone());
-            a
+    }
+    // Explicit savers own recovery; don't also apply merge/rebase.autoStash.
+    let auto = if saver.is_some() {
+        "--no-autostash"
+    } else {
+        "--autostash"
+    };
+    // Updating the current checkout never authorizes moving sibling branches.
+    let arg_refs = match method {
+        UpdateMethod::Rebase => ["rebase", "--no-update-refs", auto, up.as_str()],
+        UpdateMethod::Merge => ["merge", "--no-edit", auto, up.as_str()],
+    };
+    // Report the blocked root like a failed integration so siblings can
+    // still update and a completed save follows the ordinary restore path.
+    let (commits, mut operation) = match preflight {
+        Ok(()) => (
+            incoming,
+            engine::run_conflict_aware(exec, root, &arg_refs, &opts).await,
+        ),
+        Err(reason) => {
+            let output = reason.to_string();
+            (
+                0,
+                Ok(OperationOutcome::Error {
+                    error: git_error("update", &output),
+                    output,
+                }),
+            )
         }
     };
-    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let op_outcome = engine::run_conflict_aware(exec, root, &arg_refs, &opts).await?;
+    let (restore, saved_changes_kept) = if saved {
+        let saver = saver.expect("saved implies saver");
+        let restore = engine::restore_after_operation(exec, root, saver, &mut operation).await?;
+        let kept = saver.method() == SaverMethod::Stash
+            || !restore.as_ref().is_some_and(OperationOutcome::is_success);
+        (restore, kept)
+    } else {
+        (None, false)
+    };
+    let op_outcome = operation?;
     let after = engine::rev_parse(exec, root, "HEAD")
         .await
         .or_else(|| before.clone());
@@ -406,27 +460,9 @@ pub async fn update_repository(
             }
         }
     }
-    let mut restore = None;
-    let mut saved_changes_kept = false;
-    if saved {
-        if let Some(saver) = saver.as_deref_mut() {
-            match &op_outcome {
-                OperationOutcome::Conflicts { .. } | OperationOutcome::Stopped { .. } => {
-                    // IntelliJ keeps the changes saved until the operation
-                    // is finished.
-                    saved_changes_kept = true;
-                }
-                _ => {
-                    let r = saver.restore(exec, root).await?;
-                    saved_changes_kept = matches!(r, OperationOutcome::Error { .. });
-                    restore = Some(r);
-                }
-            }
-        }
-    }
     Ok(UpdateResult {
         outcome: UpdateOutcome::Operation(op_outcome),
-        commits: incoming,
+        commits,
         files,
         before,
         after,
@@ -496,89 +532,250 @@ pub async fn update_project(
     Ok(results)
 }
 
-/// "Reset to the Remote Branch" (port of `resetToRemoteBranch`): fetch,
-/// then recreate the current branch from its tracked branch (`checkout -B`),
-/// dropping local commits.
-pub async fn reset_to_remote_branch(
-    exec: &GitExecutor,
-    root: &Path,
-    force: bool,
-) -> Result<ResetRemoteResult, CoreError> {
-    let branch = engine::current_branch(exec, root).await;
-    let Some(branch) = branch else {
-        return Ok(ResetRemoteResult {
-            outcome: UpdateOutcome::Skipped {
-                reason: "detached HEAD".into(),
-            },
-            before: None,
-            after: None,
-        });
-    };
-    let upstream = exec
-        .run_with(
-            Some(root),
-            &[
-                "rev-parse",
-                "--abbrev-ref",
-                "--symbolic-full-name",
-                "@{upstream}",
-            ],
-            quiet_allow(),
-        )
-        .await?;
-    if upstream.exit_code != 0 {
-        return Ok(ResetRemoteResult {
-            outcome: UpdateOutcome::Skipped {
-                reason: "no tracked branch".into(),
-            },
-            before: None,
-            after: None,
-        });
+/// A host-only confirmation, never reconstructed from webview parameters.
+/// Do not log this structure: the effective fetch URL can contain credentials.
+#[derive(PartialEq, Eq)]
+pub struct ResetPreview {
+    root: PathBuf,
+    git_dir: PathBuf,
+    identity: [DirectoryId; 2],
+    branch: String,
+    head: String,
+    upstream: String,
+    target: String,
+    remote: String,
+    merge: String,
+    url: Vec<u8>,
+}
+
+#[cfg(unix)]
+type DirectoryId = (u64, u64);
+#[cfg(not(unix))]
+type DirectoryId = std::time::SystemTime;
+
+fn directory_id(path: &Path) -> std::io::Result<DirectoryId> {
+    let metadata = path.metadata()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok((metadata.dev(), metadata.ino()))
     }
-    let up = upstream.stdout_utf8().trim().to_string();
-    let remote = engine::get_config(exec, root, &format!("branch.{branch}.remote")).await;
-    if let Some(remote) = remote.as_deref().filter(|r| *r != ".") {
-        let f = fetch(
-            exec,
-            root,
-            &FetchRemote::One(remote.to_string()),
-            false,
-            &RunOptions::default(),
-        )
+    #[cfg(not(unix))]
+    metadata.created()
+}
+
+fn stale_reset() -> CoreError {
+    CoreError::Invalid("Reset target changed. Please preview the branch again.".into())
+}
+
+impl ResetPreview {
+    pub fn branch(&self) -> &str {
+        &self.branch
+    }
+    pub fn head(&self) -> &str {
+        &self.head
+    }
+    pub fn upstream(&self) -> &str {
+        &self.upstream
+    }
+    pub fn target(&self) -> &str {
+        &self.target
+    }
+
+    /// Resolve full names from the actual branch; short names can collide with tags.
+    pub async fn read(exec: &GitExecutor, root: &Path) -> Result<Self, CoreError> {
+        let root = root.canonicalize()?;
+        let query = async |args: &[&str]| -> Result<String, CoreError> {
+            let out = exec.run_with(Some(&root), args, quiet_allow()).await?;
+            if out.exit_code != 0 {
+                return Err(stale_reset());
+            }
+            let output = String::from_utf8(out.stdout).map_err(|_| stale_reset())?;
+            Ok(output.strip_suffix('\n').unwrap_or(&output).to_owned())
+        };
+        let dirs = query(&["rev-parse", "--show-toplevel", "--absolute-git-dir"]).await?;
+        let (top, git_dir) = dirs.split_once('\n').ok_or_else(stale_reset)?;
+        if Path::new(top).canonicalize()? != root {
+            return Err(stale_reset());
+        }
+        let git_dir = Path::new(git_dir).canonicalize()?;
+        let identity = [directory_id(&root)?, directory_id(&git_dir)?];
+        let reference = query(&["symbolic-ref", "-q", "HEAD"]).await?;
+        let branch = reference
+            .strip_prefix("refs/heads/")
+            .ok_or_else(stale_reset)?;
+        let info = query(&["for-each-ref", "--format=%(refname)%00%(objectname)%00%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)", &reference]).await?;
+        let fields = info.split('\0').collect::<Vec<_>>();
+        let [name, head, upstream, remote, merge] = fields.as_slice() else {
+            return Err(stale_reset());
+        };
+        if *name != reference || remote.is_empty() || !merge.starts_with("refs/heads/") {
+            return Err(stale_reset());
+        }
+        let url = if *remote == "." {
+            if *upstream != *merge {
+                return Err(stale_reset());
+            }
+            Vec::new()
+        } else {
+            if !upstream.starts_with("refs/remotes/") {
+                return Err(stale_reset());
+            }
+            let url = exec
+                .run_with(
+                    Some(&root),
+                    &["remote", "get-url", "--", remote],
+                    quiet_allow(),
+                )
+                .await?;
+            if url.exit_code != 0 || url.stdout.is_empty() {
+                return Err(stale_reset());
+            }
+            url.stdout
+        };
+        let tip = query(&[
+            "for-each-ref",
+            "--format=%(refname)%00%(objectname)%00%(symref)",
+            upstream,
+        ])
         .await?;
-        if !f.ok {
-            return Ok(ResetRemoteResult {
-                outcome: UpdateOutcome::Operation(OperationOutcome::Error {
-                    output: f.output.clone(),
-                    error: f.error.unwrap_or_else(|| git_error("fetch", &f.output)),
-                }),
-                before: None,
-                after: None,
-            });
+        let fields = tip.split('\0').collect::<Vec<_>>();
+        let [tracked, target, ""] = fields.as_slice() else {
+            return Err(stale_reset());
+        };
+        if tracked != upstream {
+            return Err(stale_reset());
+        }
+        Ok(Self {
+            root,
+            git_dir,
+            identity,
+            branch: branch.into(),
+            head: (*head).into(),
+            upstream: (*upstream).into(),
+            target: (*target).into(),
+            remote: (*remote).into(),
+            merge: (*merge).into(),
+            url,
+        })
+    }
+}
+
+/// The Reset and Update Project dialogs both review a single upstream.
+async fn fetch_tracking(exec: &GitExecutor, preview: &ResetPreview) -> Result<(), CoreError> {
+    let spec = format!("+{}:{}", preview.merge, preview.upstream);
+    exec.run(
+        Some(&preview.root),
+        &[
+            "-c",
+            &format!("remote.{}.followRemoteHEAD=never", preview.remote),
+            "fetch",
+            "--no-prune-tags",
+            "--no-tags",
+            "--no-prune",
+            "--no-recurse-submodules",
+            "--no-write-fetch-head",
+            "--refmap=",
+            "--",
+            &preview.remote,
+            &spec,
+        ],
+    )
+    .await?;
+    Ok(())
+}
+
+/// Update Project accepts new commits from the reviewed upstream but must
+/// never integrate them into another checkout, even during a slow fetch.
+pub async fn update_reviewed(
+    exec: &GitExecutor,
+    preview: &ResetPreview,
+    method: UpdateMethod,
+    policy: CleanWorkingTreePolicy,
+    still_open: impl Fn() -> bool,
+) -> Result<UpdateResult, CoreError> {
+    let root = &preview.root;
+    let validate = async || {
+        let stale = || CoreError::Invalid("Update target changed. Reopen Update Project.".into());
+        let mut live = ResetPreview::read(exec, root).await.map_err(|_| stale())?;
+        // Unlike Reset, a current tip on the same upstream is expected here.
+        let target = std::mem::replace(&mut live.target, preview.target.clone());
+        if &live != preview || !still_open() {
+            return Err(stale());
+        }
+        engine::ensure_operation_idle(exec, root).await?;
+        Ok(target)
+    };
+    let mut target = validate().await?;
+    if preview.remote != "." {
+        fetch_tracking(exec, preview).await?;
+        target = validate().await?;
+    }
+    let mut saver = make_saver(policy, None);
+    // Integrate by immutable OID: a tag or local branch can have the same
+    // short name as either the current branch or its upstream.
+    let mut result = match saver.as_mut() {
+        Some(boxed) => {
+            integrate_update(exec, root, method, Some(boxed.as_mut()), target, None).await?
+        }
+        None => integrate_update(exec, root, method, None, target, None).await?,
+    };
+    if let UpdateOutcome::Operation(OperationOutcome::Conflicts {
+        output,
+        saved_changes_kept: true,
+        ..
+    }) = &mut result.outcome
+    {
+        if let Some(saver) = saver {
+            output.push_str(&format!(
+                "\nLocal changes left in {} until the operation finishes.",
+                saver.recovery_label()
+            ));
         }
     }
-    let before = engine::rev_parse(exec, root, "HEAD").await;
-    let spec = engine::CheckoutSpec {
-        force,
-        new_branch: Some(branch.clone()),
-        overwrite: true,
-        track: None,
-        ignore_other_worktrees: false,
+    Ok(result)
+}
+
+/// Fetch only the reviewed ref. If it advanced, the fresh tracking ref is
+/// available for a new preview, but no local branch or worktree is reset.
+pub async fn reset_to_remote_branch(
+    exec: &GitExecutor,
+    preview: ResetPreview,
+    still_open: impl Fn() -> bool,
+) -> Result<ResetRemoteResult, CoreError> {
+    let root = &preview.root;
+    let validate = async || {
+        if ResetPreview::read(exec, root).await.ok().as_ref() != Some(&preview) || !still_open() {
+            return Err(stale_reset());
+        }
+        Ok(())
     };
-    let outcome = engine::checkout(exec, root, &up, &spec, &RunOptions::default()).await?;
-    if outcome.is_success() {
-        let _ = exec
-            .run_with(
-                Some(root),
-                &["branch", "--set-upstream-to", &up, &branch],
-                quiet_allow(),
-            )
-            .await;
+    validate().await?;
+    if preview.remote != "." {
+        fetch_tracking(exec, &preview).await?;
+        validate().await?;
     }
+    // Keep checkout's dirty-file protections and do not reconfigure tracking.
+    // An external process can still race Git after the last validation.
+    let outcome = engine::run_conflict_aware(
+        exec,
+        root,
+        &[
+            "checkout",
+            "--no-overwrite-ignore",
+            "--no-track",
+            "-B",
+            &preview.branch,
+            &preview.target,
+            "--",
+        ],
+        &RunOptions::default(),
+    )
+    .await?;
     let after = engine::rev_parse(exec, root, "HEAD").await;
     Ok(ResetRemoteResult {
         outcome: UpdateOutcome::Operation(outcome),
-        before,
+        before: Some(preview.head),
         after,
     })
 }
@@ -943,6 +1140,249 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn explicit_update_rebase_checks_files_left_by_the_saver_before_replay() {
+        let (_bare, a, b, exec) = remote_setup("intermediate-secret").await;
+        std::fs::write(b.path().join(".gitignore"), "secret.txt\n").unwrap();
+        commit_all(&exec, b.path(), "start ignoring secret").await;
+        sh(&exec, b.path(), &["push", "-q"]).await;
+
+        let root = a.path();
+        commit_file(&exec, root, "secret", "tracked only during replay").await;
+        sh(&exec, root, &["mv", "secret.txt", "archived.txt"]).await;
+        commit_all(&exec, root, "move tracked file").await;
+        std::fs::write(root.join("secret.txt"), b"private\0bytes").unwrap();
+        let preview = ResetPreview::read(&exec, root).await.unwrap();
+        let update = async |policy| {
+            update_reviewed(&exec, &preview, UpdateMethod::Rebase, policy, || true)
+                .await
+                .unwrap()
+        };
+
+        // A tracked-only stash may have nothing to save, or may save and
+        // need to restore another edit. Neither case protects secret.txt.
+        for dirty in [false, true] {
+            let content = if dirty { "tracked draft\n" } else { "base\n" };
+            if dirty {
+                std::fs::write(root.join("base.txt"), content).unwrap();
+            }
+            let result = update(CleanWorkingTreePolicy::Stash).await;
+            assert_eq!(
+                std::fs::read(root.join("secret.txt")).unwrap(),
+                b"private\0bytes"
+            );
+            assert_eq!(
+                std::fs::read(root.join("archived.txt")).unwrap(),
+                b"secret\n"
+            );
+            assert_eq!(
+                std::fs::read(root.join("base.txt")).unwrap(),
+                content.as_bytes()
+            );
+            assert_eq!(
+                sh(&exec, root, &["rev-parse", "HEAD"]).await,
+                preview.head()
+            );
+            assert!(!result.outcome.is_success());
+            assert!(result.outcome.output().contains("untracked"));
+            assert_eq!(result.commits, 0);
+            assert_eq!(result.restore.is_some_and(|o| o.is_success()), dirty);
+        }
+
+        // The Shelve fallback includes untracked files, so integration can
+        // safely proceed and recover both the draft and the private bytes.
+        let result = update(CleanWorkingTreePolicy::Shelve).await;
+        assert!(result.outcome.is_success(), "{}", result.outcome.output());
+        assert!(result.restore.is_some_and(|o| o.is_success()));
+        assert_eq!(
+            sh(&exec, root, &["rev-parse", "HEAD~2"]).await,
+            sh(&exec, b.path(), &["rev-parse", "HEAD"]).await
+        );
+        assert_eq!(
+            std::fs::read(root.join("secret.txt")).unwrap(),
+            b"private\0bytes"
+        );
+        assert_eq!(
+            std::fs::read(root.join("archived.txt")).unwrap(),
+            b"secret\n"
+        );
+        assert_eq!(
+            std::fs::read(root.join("base.txt")).unwrap(),
+            b"tracked draft\n"
+        );
+    }
+
+    async fn check_autostash_ignore_change(method: UpdateMethod) {
+        let (_bare, a, b, exec) = remote_setup("dirty-ignore").await;
+        commit_file(&exec, b.path(), "secret", "incoming").await;
+        sh(&exec, b.path(), &["push", "-q"]).await;
+        let remote = sh(&exec, b.path(), &["rev-parse", "HEAD"]).await;
+        std::fs::write(a.path().join(".gitignore"), "secret.txt\n").unwrap();
+        commit_all(&exec, a.path(), "ignore secret").await;
+        let head = sh(&exec, a.path(), &["rev-parse", "HEAD"]).await;
+        std::fs::write(a.path().join(".gitignore"), "# local\n").unwrap();
+        std::fs::write(a.path().join("secret.txt"), b"private\0bytes").unwrap();
+        assert_eq!(
+            sh(
+                &exec,
+                a.path(),
+                &["ls-files", "--others", "--exclude-standard"]
+            )
+            .await,
+            "secret.txt"
+        );
+        let index = std::fs::read(a.path().join(".git/index")).unwrap();
+
+        let result = update_repository(&exec, a.path(), method, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(a.path().join("secret.txt")).unwrap(),
+            b"private\0bytes"
+        );
+        assert!(!result.outcome.is_success());
+        assert!(result.outcome.output().contains("untracked"));
+        assert_eq!(result.commits, 0);
+        assert_eq!(sh(&exec, a.path(), &["rev-parse", "HEAD"]).await, head);
+        assert_eq!(
+            sh(&exec, a.path(), &["rev-parse", "origin/master"]).await,
+            remote
+        );
+        assert_eq!(std::fs::read(a.path().join(".git/index")).unwrap(), index);
+        assert_eq!(
+            std::fs::read(a.path().join(".gitignore")).unwrap(),
+            b"# local\n"
+        );
+        assert_eq!(sh(&exec, a.path(), &["stash", "list"]).await, "");
+    }
+
+    #[tokio::test]
+    async fn autostash_merge_does_not_overwrite_a_newly_ignored_file() {
+        check_autostash_ignore_change(UpdateMethod::Merge).await;
+    }
+
+    #[tokio::test]
+    async fn autostash_rebase_does_not_overwrite_a_newly_ignored_file() {
+        check_autostash_ignore_change(UpdateMethod::Rebase).await;
+    }
+
+    #[tokio::test]
+    async fn ignored_collision_blocks_reviewed_rebase_before_stashing() {
+        let (_bare, a, b, exec) = remote_setup("ignored-reviewed").await;
+        commit_file(&exec, a.path(), "mine", "mine").await;
+        let preview = ResetPreview::read(&exec, a.path()).await.unwrap();
+        commit_file(&exec, b.path(), "secret", "incoming").await;
+        sh(&exec, b.path(), &["push", "-q"]).await;
+        std::fs::write(a.path().join(".git/info/exclude"), "secret.txt\n").unwrap();
+        std::fs::write(a.path().join("secret.txt"), b"private\x00bytes").unwrap();
+        std::fs::write(a.path().join("base.txt"), "staged\n").unwrap();
+        sh(&exec, a.path(), &["add", "base.txt"]).await;
+        std::fs::write(a.path().join("base.txt"), "unstaged\n").unwrap();
+        let index = std::fs::read(a.path().join(".git/index")).unwrap();
+
+        let result = update_reviewed(
+            &exec,
+            &preview,
+            UpdateMethod::Rebase,
+            CleanWorkingTreePolicy::Stash,
+            || true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            std::fs::read(a.path().join("secret.txt")).unwrap(),
+            b"private\x00bytes"
+        );
+        assert!(!result.outcome.is_success());
+        assert!(result.outcome.output().contains("ignored files"));
+        assert_eq!(result.commits, 0);
+        assert_eq!(
+            sh(&exec, a.path(), &["rev-parse", "HEAD"]).await,
+            preview.head()
+        );
+        assert_eq!(std::fs::read(a.path().join(".git/index")).unwrap(), index);
+        assert_eq!(
+            std::fs::read(a.path().join("base.txt")).unwrap(),
+            b"unstaged\n"
+        );
+        assert_eq!(sh(&exec, a.path(), &["stash", "list"]).await, "");
+    }
+
+    #[tokio::test]
+    async fn ignored_collision_reports_only_the_blocked_update_root() {
+        let (_bare, a, b, exec) = remote_setup("ignored-merge").await;
+        commit_file(&exec, b.path(), "secret", "incoming").await;
+        sh(&exec, b.path(), &["push", "-q"]).await;
+        std::fs::write(a.path().join(".git/info/exclude"), "secret.txt\n").unwrap();
+        std::fs::write(a.path().join("secret.txt"), "private\n").unwrap();
+        let head = sh(&exec, a.path(), &["rev-parse", "HEAD"]).await;
+        let (other_bare, other, sender, _) = remote_setup("ordinary-merge").await;
+        commit_file(&exec, sender.path(), "public", "ordinary").await;
+        sh(&exec, sender.path(), &["push", "-q"]).await;
+
+        let results = update_project(
+            &exec,
+            &[a.path().to_path_buf(), other.path().to_path_buf()],
+            UpdateMethodChoice::Merge,
+            CleanWorkingTreePolicy::AutoStash,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            std::fs::read(a.path().join("secret.txt")).unwrap(),
+            b"private\n"
+        );
+        assert_eq!(sh(&exec, a.path(), &["rev-parse", "HEAD"]).await, head);
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].root, a.path().to_string_lossy());
+        assert!(!results[0].result.outcome.is_success());
+        assert!(results[0].result.outcome.output().contains("ignored files"));
+        assert_eq!(results[1].root, other.path().to_string_lossy());
+        assert!(results[1].result.outcome.is_success());
+        assert_eq!(
+            sh(&exec, other.path(), &["rev-parse", "HEAD"]).await,
+            sh(&exec, other_bare.path(), &["rev-parse", "HEAD"]).await
+        );
+        assert_eq!(
+            std::fs::read(other.path().join("public.txt")).unwrap(),
+            b"public\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn ignored_collision_rechecked_after_shelving_restores_ignore_rules() {
+        let (_bare, a, b, exec) = remote_setup("ignored-shelf").await;
+        commit_file(&exec, b.path(), "secret", "incoming").await;
+        sh(&exec, b.path(), &["push", "-q"]).await;
+        std::fs::write(a.path().join(".gitignore"), "secret.txt\n").unwrap();
+        commit_all(&exec, a.path(), "ignore secret").await;
+        std::fs::write(a.path().join(".gitignore"), "# edited\n").unwrap();
+        std::fs::write(a.path().join("secret.txt"), "private\n").unwrap();
+        let shelf = std::sync::Arc::new(PatchShelf {
+            patch: std::sync::Mutex::new(String::new()),
+            calls: std::sync::Mutex::new(vec![]),
+        });
+        let mut saver = ShelveSaver::new(shelf.clone(), true);
+        let result = update_repository(&exec, a.path(), UpdateMethod::Merge, Some(&mut saver))
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(a.path().join("secret.txt")).unwrap(),
+            b"private\n"
+        );
+        assert!(!result.outcome.is_success());
+        assert!(result.outcome.output().contains("ignored files"));
+        assert_eq!(result.commits, 0);
+        assert_eq!(subjects(&exec, a.path()).await, ["ignore secret", "base"]);
+        assert_eq!(
+            std::fs::read(a.path().join(".gitignore")).unwrap(),
+            b"# edited\n"
+        );
+        assert_eq!(*shelf.calls.lock().unwrap(), ["shelve", "unshelve"]);
+        assert!(result.restore.is_some_and(|o| o.is_success()));
+    }
+
+    #[tokio::test]
     async fn a_shelf_backend_is_used_instead_of_autostash() {
         let (_bare, a, b, exec) = remote_setup("shelve").await;
         commit_file(&exec, b.path(), "remote", "remote").await;
@@ -1015,7 +1455,9 @@ mod tests {
         sh(&exec, b.path(), &["push", "-q"]).await;
         commit_file(&exec, a.path(), "local", "local").await;
 
-        let r = reset_to_remote_branch(&exec, a.path(), false)
+        sh(&exec, a.path(), &["fetch", "origin"]).await;
+        let preview = ResetPreview::read(&exec, a.path()).await.unwrap();
+        let r = reset_to_remote_branch(&exec, preview, || true)
             .await
             .unwrap();
         assert!(r.outcome.is_success(), "{}", r.outcome.output());
@@ -1167,6 +1609,76 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn thrown_update_and_failed_restore_keep_both_errors_and_checkpoint_identity() {
+        let (dir, exec) = make_repo("update-thrown", &["base"]).await;
+        let root = dir.path();
+        std::fs::write(root.join("base.txt"), b"recover me\n").unwrap();
+        let mut saver = StashSaver::new(false);
+        assert!(saver.save(&exec, root, "update").await.unwrap());
+        let checkpoint = sh(&exec, root, &["rev-parse", "refs/stash"]).await;
+        let mut op = Err(CoreError::Other("interrupted update".into()));
+        // Simulate loss of the Git executable before checking operation state.
+        let unavailable = test_executor();
+        unavailable.set_git_path(Some(root.join("missing-git").to_str().unwrap()));
+        let err = engine::restore_after_operation(&unavailable, root, &mut saver, &mut op)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("interrupted update")
+                && err.contains("No restore attempted")
+                && err.contains(&checkpoint),
+            "{err}"
+        );
+        assert_eq!(
+            sh(&exec, root, &["rev-parse", "refs/stash"]).await,
+            checkpoint
+        );
+        assert_eq!(std::fs::read(root.join("base.txt")).unwrap(), b"base\n");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn update_hook_error_keeps_the_checkpoint_while_merge_is_pending() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_bare, a, b, exec) = remote_setup("hook-pending").await;
+        let root = a.path();
+        commit_file(&exec, b.path(), "remote", "remote").await;
+        sh(&exec, b.path(), &["push", "-q"]).await;
+        commit_file(&exec, root, "local", "local").await;
+        std::fs::write(root.join("base.txt"), b"saved edit\n").unwrap();
+        let head = sh(&exec, root, &["rev-parse", "HEAD"]).await;
+        let hook = root.join(".git/hooks/pre-merge-commit");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, "#!/bin/sh\necho reject-merge >&2\nexit 1\n").unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        sh(&exec, root, &["config", "core.hooksPath", ".git/hooks"]).await;
+
+        let mut saver = StashSaver::new(false);
+        let result = update_repository(&exec, root, UpdateMethod::Merge, Some(&mut saver)).await;
+        assert_eq!(
+            engine::detect_operation(&exec, root).await,
+            OngoingOperation::Merge
+        );
+        assert_eq!(sh(&exec, root, &["rev-parse", "HEAD"]).await, head);
+        assert_eq!(std::fs::read(root.join("base.txt")).unwrap(), b"base\n");
+        assert_eq!(sh(&exec, root, &["show", ":base.txt"]).await, "base");
+        assert_eq!(sh(&exec, root, &["show", ":remote.txt"]).await, "remote");
+        let checkpoint = sh(&exec, root, &["rev-parse", "refs/stash"]).await;
+        assert_eq!(
+            sh(&exec, root, &["show", "refs/stash:base.txt"]).await,
+            "saved edit"
+        );
+        let message = result.unwrap_err().to_string();
+        assert!(
+            message.contains("reject-merge")
+                && message.contains(&checkpoint)
+                && message.contains("in progress"),
+            "{message}"
+        );
+    }
+
+    #[tokio::test]
     async fn update_repository_keeps_the_saved_changes_when_the_merge_conflicts() {
         let (_bare, a, b, exec) = remote_setup("update-conflict").await;
         std::fs::write(b.path().join("base.txt"), "remote\n").unwrap();
@@ -1219,10 +1731,18 @@ mod tests {
         sh(&exec, b.path(), &["push", "-q"]).await;
         commit_file(&exec, a.path(), "y", "from a").await;
 
+        let old = sh(&exec, a.path(), &["rev-parse", "HEAD"]).await;
+        sh(&exec, a.path(), &["branch", "neighbor"]).await;
+        sh(&exec, a.path(), &["config", "rebase.updateRefs", "true"]).await;
+
         let up = update_repository(&exec, a.path(), UpdateMethod::Rebase, None)
             .await
             .unwrap();
         assert!(up.outcome.is_success(), "{}", up.outcome.output());
+        assert_eq!(
+            sh(&exec, a.path(), &["rev-parse", "refs/heads/neighbor"]).await,
+            old
+        );
         assert_eq!(
             subjects(&exec, a.path()).await,
             vec!["from a", "from b", "base"]
@@ -1297,7 +1817,7 @@ mod tests {
         let result = &results[0].result;
         assert!(result.outcome.is_success(), "{}", result.outcome.output());
         assert_eq!(result.commits, 1);
-        assert!(!result.saved_changes_kept);
+        assert!(result.saved_changes_kept);
         assert!(matches!(
             result.restore,
             Some(OperationOutcome::Success { .. })
@@ -1308,7 +1828,9 @@ mod tests {
                 .contains("dirty"),
             "the stashed change was restored"
         );
-        assert_eq!(sh(&exec, a.path(), &["stash", "list"]).await, "");
+        assert!(sh(&exec, a.path(), &["stash", "list"])
+            .await
+            .contains("Rebased recovery"));
         assert!(sh(&exec, a.path(), &["status", "--porcelain"])
             .await
             .contains("M base.txt"));
@@ -1327,7 +1849,8 @@ mod tests {
         sh(&exec, a.path(), &["add", "base.txt"]).await;
         std::fs::write(a.path().join("base.txt"), b"base\nstaged\nunstaged\n").unwrap();
         std::fs::write(a.path().join("untracked"), b"untracked\n").unwrap();
-        let mut saver = StashSaver::new(false);
+        // Successful replay requires a checkpoint that covers the untracked file too.
+        let mut saver = StashSaver::new(true);
         let result = update_repository(&exec, a.path(), UpdateMethod::Rebase, Some(&mut saver))
             .await
             .unwrap();
@@ -1336,12 +1859,16 @@ mod tests {
             result.restore,
             Some(OperationOutcome::Success { .. })
         ));
-        assert!(!result.saved_changes_kept);
+        assert!(result.saved_changes_kept);
         assert_eq!(
             subjects(&exec, a.path()).await,
             vec!["mine", "remote", "base"]
         );
-        assert_eq!(sh(&exec, a.path(), &["rev-parse", "refs/stash"]).await, old);
+        assert_eq!(
+            sh(&exec, a.path(), &["show", "refs/stash^3:untracked"]).await,
+            "untracked"
+        );
+        assert_eq!(sh(&exec, a.path(), &["rev-parse", "stash@{1}"]).await, old);
         assert_eq!(
             exec.run(Some(a.path()), &["show", ":base.txt"])
                 .await
@@ -1376,8 +1903,7 @@ mod tests {
             "{:?}",
             result.restore
         );
-        // Current implementation only marks Error, not Conflicts, as kept.
-        assert!(!result.saved_changes_kept);
+        assert!(result.saved_changes_kept);
         assert_eq!(
             exec.run(Some(a.path()), &["show", "refs/stash:base.txt"])
                 .await
@@ -1670,25 +2196,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reset_to_remote_branch_skips_without_a_tracked_branch() {
+    async fn reset_to_remote_branch_requires_a_tracked_branch() {
         let (solo, exec) = standalone_repo("reset-skip").await;
-        match reset_to_remote_branch(&exec, solo.path(), false)
-            .await
-            .unwrap()
-            .outcome
-        {
-            UpdateOutcome::Skipped { reason } => assert_eq!(reason, "no tracked branch"),
-            other => panic!("expected skip, got {other:?}"),
-        }
+        assert!(ResetPreview::read(&exec, solo.path()).await.is_err());
         sh(&exec, solo.path(), &["checkout", "-q", "--detach", "HEAD"]).await;
-        match reset_to_remote_branch(&exec, solo.path(), false)
-            .await
-            .unwrap()
-            .outcome
-        {
-            UpdateOutcome::Skipped { reason } => assert_eq!(reason, "detached HEAD"),
-            other => panic!("expected skip, got {other:?}"),
-        }
+        assert!(ResetPreview::read(&exec, solo.path()).await.is_err());
     }
 
     #[tokio::test]

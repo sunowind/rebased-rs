@@ -328,7 +328,9 @@ async fn resolve_open_target(
     let root = require_root(state, root)?;
     // Only an opened repository or one of its worktrees may be opened.
     let base = require_open_repo_or_worktree(state, &root).await?;
-    match path.map(|p| p.trim().to_string()).filter(|p| !p.is_empty()) {
+    // Only an omitted or empty path denotes the root. Trimming a Git filename
+    // can select a different existing file before the usual path validation.
+    match path.filter(|p| !p.is_empty()) {
         None => {
             let absolute = validate_open_path(&base)?;
             Ok(OpenTarget {
@@ -1031,7 +1033,7 @@ pub(crate) fn remote_web_url(
     if let Some(rev) = rev {
         validate_rev(rev)?;
     }
-    let file = path.map(str::trim).filter(|p| !p.is_empty());
+    let file = path.filter(|p| !p.is_empty());
     match (rev, file) {
         (None, None) => Ok(base),
         (Some(hash), None) => Ok(match hosting {
@@ -2156,6 +2158,180 @@ mod tests {
         assert_eq!(find_matching_herdr_space_id(&empty_id, &target), None);
     }
 
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn blame_external_plans_keep_local_and_historical_coordinates_separate() {
+        use crate::handlers::test_support::{commit_all, git, write, Cleanup};
+        let mut cleanup = Cleanup::new();
+        let dir = cleanup.repo("blame-tools").canonicalize().unwrap();
+        let root = dir.to_str().unwrap().to_owned();
+        let old = "old/then \"x\".txt ";
+        let current = "src/[x] 文件.txt";
+        write(
+            &dir,
+            old,
+            "first original\nsecond original\nthird original\n",
+        );
+        commit_all(&dir, "original");
+        let hash = git(&dir, &["rev-parse", "HEAD"]).trim().to_owned();
+        std::fs::remove_file(dir.join(old)).unwrap();
+        write(
+            &dir,
+            current,
+            "added\nfirst original\nsecond original\nthird original\n",
+        );
+        commit_all(&dir, "rename and insert");
+        git(
+            &dir,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://forge.invalid/b/project.git",
+            ],
+        );
+        let state = crate::test_state();
+        open_repo(&state, &root).await.unwrap();
+        let lines = state
+            .log
+            .blame_file(&root, current, None, Default::default())
+            .await
+            .unwrap();
+        assert_ne!(lines[0].hash, hash);
+        assert_eq!(lines[0].original_line, None);
+        // The second line of this group has a short porcelain header, not the
+        // full metadata of its predecessor. It needs its own source offset.
+        let row = &lines[2];
+        assert_eq!(row.hash, hash);
+        assert_eq!(row.filename, old);
+        assert_eq!((row.line, row.original_line), (2, Some(1)));
+
+        let local = resolve_open_target(&state, Some(root.clone()), Some(current.into()))
+            .await
+            .unwrap();
+        let editor = editor_launch(
+            ExternalEditor::Custom,
+            Some("fake-edit {path} {line}"),
+            &local.absolute,
+            Some(row.line + 1),
+            &Default::default(),
+        )
+        .unwrap();
+        assert_eq!(editor.args, [dir.join(current).to_str().unwrap(), "3"]);
+        let terminal = terminal_launch(
+            ExternalTerminal::Custom,
+            Some("fake-term {dir}"),
+            &working_directory(&local.absolute),
+            &Default::default(),
+        )
+        .unwrap();
+        assert_eq!(terminal.args, [dir.join("src").to_str().unwrap()]);
+        assert_eq!(
+            reveal_launch(&local.absolute, true).args,
+            ["-R", "--", dir.join(current).to_str().unwrap()]
+        );
+
+        let historical = resolve_open_target(&state, Some(root), Some(row.filename.clone()))
+            .await
+            .unwrap();
+        let remote = remote_url_of(&state, &historical.root, None).await.unwrap();
+        let url = remote_web_url(
+            &remote,
+            Some(&row.hash),
+            historical.relative.as_deref(),
+            Some(row.original_line.unwrap() + 1),
+        )
+        .unwrap();
+        assert_eq!(
+            url,
+            format!("https://forge.invalid/b/project/blob/{hash}/old/then%20%22x%22.txt%20#L2")
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn external_tools_preserve_literal_filename_spaces_without_launching() {
+        use crate::handlers::test_support::{write, Cleanup};
+        let mut cleanup = Cleanup::new();
+        let dir = cleanup.repo("literal-external").canonicalize().unwrap();
+        let root = dir.to_str().unwrap().to_owned();
+        let state = crate::test_state();
+        open_repo(&state, &root).await.unwrap();
+        let tools = EditorAvailability {
+            vscode_cli: true,
+            ..Default::default()
+        };
+        for path in [
+            " [x] 文件.png",
+            "assets/[x] 文件.bin ",
+            " assets/[x] 文件.txt ",
+        ] {
+            write(&dir, path.trim(), "neighbor");
+            write(&dir, path, "chosen");
+            let target = resolve_open_target(&state, Some(root.clone()), Some(path.into()))
+                .await
+                .unwrap();
+            let expected = dir.join(path);
+            assert_eq!(target.relative.as_deref(), Some(path));
+            assert_eq!(target.absolute, expected);
+            assert_eq!(std::fs::read_to_string(&target.absolute).unwrap(), "chosen");
+            let editor =
+                editor_launch(ExternalEditor::Vscode, None, &target.absolute, None, &tools)
+                    .unwrap();
+            assert_eq!(editor.args, [expected.to_str().unwrap()]);
+            let finder = reveal_launch(&target.absolute, target.relative.is_some());
+            assert_eq!(finder.args, ["-R", "--", expected.to_str().unwrap()]);
+            assert_eq!(
+                std::fs::read_to_string(dir.join(path.trim())).unwrap(),
+                "neighbor"
+            );
+        }
+        for invalid in ["  ", "../outside", "path\n"] {
+            assert!(
+                resolve_open_target(&state, Some(root.clone()), Some(invalid.into()))
+                    .await
+                    .is_err()
+            );
+        }
+        for empty in [None, Some(String::new())] {
+            let target = resolve_open_target(&state, Some(root.clone()), empty)
+                .await
+                .unwrap();
+            assert_eq!(target.absolute, dir);
+            assert!(target.relative.is_none());
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn diff_reveal_selects_only_the_requested_worktree_file_without_launching_finder() {
+        use crate::handlers::test_support::{git, temp_dir, write, Cleanup};
+        let mut cleanup = Cleanup::new();
+        let temp = cleanup.add(temp_dir("diff-reveal"));
+        let state = crate::test_state();
+        let path = "docs/当前 file.txt";
+        let mut roots = Vec::new();
+        for side in ["A", "B"] {
+            let dir = temp.join(side).join("project");
+            std::fs::create_dir_all(&dir).unwrap();
+            git(&dir, &["init", "-q", "-b", "main"]);
+            write(&dir, path, side);
+            let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+            open_repo(&state, &root).await.unwrap();
+            roots.push(root);
+        }
+        for (root, expected) in roots.iter().zip(["A", "B"]) {
+            let target = resolve_open_target(&state, Some(root.clone()), Some(path.into()))
+                .await
+                .unwrap();
+            let absolute = Path::new(root).join(path);
+            let launch = reveal_launch(&target.absolute, target.relative.is_some());
+            assert_eq!(launch.program, "open");
+            assert_eq!(launch.args, ["-R", "--", absolute.to_str().unwrap()]);
+            assert_eq!(std::fs::read_to_string(&absolute).unwrap(), expected);
+        }
+    }
+
     #[tokio::test]
     async fn external_tools_only_open_the_opened_repository_or_its_worktrees() {
         let state = crate::test_state();
@@ -2222,6 +2398,88 @@ mod tests {
             Path::new(&root).join("src")
         );
         crate::handlers::test_support::assert_clean(&dir);
+    }
+
+    #[tokio::test]
+    async fn worktree_browser_targets_reject_missing_and_local_remotes_before_launch() {
+        use crate::handlers::test_support::{commit_all, git, isolated, write, Cleanup};
+
+        if !isolated("handlers::app::tests::worktree_browser_targets_reject_missing_and_local_remotes_before_launch") {
+            return;
+        }
+        let mut cleanup = Cleanup::new();
+        let main = cleanup.repo("worktree-browser").canonicalize().unwrap();
+        let linked = cleanup
+            .dir("linked-browser")
+            .canonicalize()
+            .unwrap()
+            .join("project");
+        git(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "side",
+                linked.to_str().unwrap(),
+            ],
+        );
+        write(&linked, "a.txt", "linked\n");
+        commit_all(&linked, "separate");
+        let snapshot = || {
+            [&main, &linked].map(|path| {
+                (
+                    git(path, &["rev-parse", "HEAD"]),
+                    git(path, &["ls-files", "--stage"]),
+                    std::fs::read(path.join("a.txt")).unwrap(),
+                )
+            })
+        };
+        let before = snapshot();
+        let state = crate::test_state();
+        open_repo(&state, main.to_str().unwrap()).await.unwrap();
+        let rows = rebased_core::ops::worktrees::list_worktrees(&state.executor, &main).await;
+        assert_eq!(rows.len(), 2);
+        assert_ne!(rows[0].head, rows[1].head);
+        for (row, path) in rows.iter().zip([&main, &linked]) {
+            let target = resolve_open_target(&state, Some(row.path.clone()), None)
+                .await
+                .unwrap();
+            assert_eq!(target.absolute, *path);
+            assert_eq!(target.root, path.to_str().unwrap());
+            assert_eq!(
+                row.head.as_deref(),
+                Some(git(path, &["rev-parse", "HEAD"]).trim())
+            );
+            assert_eq!(
+                remote_url_of(&state, &target.root, None)
+                    .await
+                    .unwrap_err()
+                    .code,
+                "notFound"
+            );
+        }
+        // Stop at URL planning; never call the system browser, even if validation regresses.
+        let bare = cleanup.dir("local-browser").canonicalize().unwrap();
+        git(&bare, &["init", "--bare", "--template="]);
+        let local = bare.to_str().unwrap();
+        git(&main, &["remote", "add", "origin", local]);
+        for url in [local.to_owned(), format!("file://{local}")] {
+            git(&main, &["remote", "set-url", "origin", &url]);
+            for row in &rows {
+                let raw = remote_url_of(&state, &row.path, None).await.unwrap();
+                assert_eq!(raw, url);
+                assert_eq!(
+                    remote_web_url(&raw, row.head.as_deref(), None, None)
+                        .unwrap_err()
+                        .code,
+                    "invalid"
+                );
+            }
+        }
+        assert_eq!(snapshot(), before);
+        assert!(git(&bare, &["for-each-ref"]).trim().is_empty());
     }
 
     #[tokio::test]

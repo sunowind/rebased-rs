@@ -6,14 +6,19 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Change, CommitViewSettings, CommitViewState, ShelfInfo, StashInfo } from '../../types/bindings';
-import { rpcTransport } from '../../test/rpcMock';
+import { deferred, rpcTransport } from '../../test/rpcMock';
 import { installDomShims } from '../../test/dom';
+import { FileViewer } from '../../file/FileViewer';
 import { CommitSidebar } from '../commitSidebar';
 import { changeKey } from '../changesTree';
 import { ShelfTab } from '../shelfTab';
 import { StashTab, type StashFile } from '../stashTab';
 
 vi.mock('../../lib/rpc', async () => (await import('../../test/rpcMock')).rpcModule());
+
+vi.mock('../../lib/keys', async importOriginal => ({
+  ...await importOriginal<typeof import('../../lib/keys')>(), isMac: true,
+}));
 
 installDomShims();
 
@@ -145,6 +150,23 @@ describe('ShelfTab', () => {
     expect(rpcTransport.paramsOf('commitUnshelveSilently')).toEqual({ ids: ['shelf-1'], paths: ['src/app.ts'] });
   });
 
+  it('routes Shelf Create and Copy Patch context actions with the exact file scope or no subset for the shelf', async () => {
+    rpcTransport.replies({ commitShelfCreatePatch: undefined, commitShelfCopyPatch: undefined });
+    expandShelves('shelf:shelf-1');
+    renderShelf(commitState({ shelves: [shelf()] }));
+    for (const [name, method] of [
+      ['Create Patch…', 'commitShelfCreatePatch'],
+      ['Copy as Patch to Clipboard', 'commitShelfCopyPatch'],
+    ] as const) {
+      fireEvent.contextMenu(treeItem('app.ts'));
+      await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name })); });
+      expect(rpcTransport.paramsOf(method)).toEqual({ id: 'shelf-1', paths: ['src/app.ts'] });
+      fireEvent.contextMenu(treeItem('login fix'));
+      await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name })); });
+      expect(JSON.parse(JSON.stringify(rpcTransport.paramsOf(method)))).toEqual({ id: 'shelf-1' });
+    }
+  });
+
   it('opens Unshelve with only the selected shelf file from the context menu or shortcut', async () => {
     expandShelves('shelf:shelf-1');
     renderShelf(commitState({ shelves: [shelf()] }));
@@ -158,12 +180,55 @@ describe('ShelfTab', () => {
     expect(rpcTransport.last('commitUnshelve')?.params).toEqual({ id: 'shelf-1', paths: ['src/login.ts'] });
   });
 
+  it('B156: Ctrl+Shift+U opens only one visible shelf or file scope, never a cross-shelf selection', async () => {
+    const second = shelf({ id: 'second', name: 'other shelf', files: [change('only-second.ts')] });
+    expandShelves('shelf:shelf-1', 'shelf:second');
+    rpcTransport.reply('commitUnshelve', undefined);
+    renderShelf(commitState({ shelves: [shelf(), second] }));
+    const open = () => fireEvent.keyDown(screen.getByRole('tree'), { key: 'U', ctrlKey: true, shiftKey: true });
+    fireEvent.mouseDown(treeItem('app.ts'));
+    fireEvent.mouseDown(treeItem('only-second.ts'), { ctrlKey: true });
+    open();
+    fireEvent.mouseDown(treeItem('login fix'));
+    fireEvent.mouseDown(treeItem('other shelf'), { ctrlKey: true });
+    open();
+    expect(rpcTransport.callsOf('commitUnshelve')).toHaveLength(0);
+    fireEvent.mouseDown(treeItem('other shelf'));
+    open();
+    fireEvent.mouseDown(treeItem('login.ts'));
+    open();
+    expect(rpcTransport.callsOf('commitUnshelve').map(c => c.params)).toEqual([
+      { id: second.id }, { id: 'shelf-1', paths: ['src/login.ts'] },
+    ]);
+    expect(rpcTransport.callsOf('commitUnshelveSilently')).toHaveLength(0);
+  });
+
   it('shows the diff of the first selected file', async () => {
     expandShelves('shelf:shelf-1');
     renderShelf(commitState({ shelves: [shelf()] }));
     fireEvent.mouseDown(treeItem('login.ts'));
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Show Diff' })); });
     expect(rpcTransport.paramsOf('commitShelfDiff')).toEqual({ id: 'shelf-1', path: 'src/login.ts' });
+  });
+
+  it('B162: compares the context-clicked shelf file with local rather than showing its stored diff', async () => {
+    expandShelves('shelf:shelf-1');
+    rpcTransport.reply('commitShelfCompareWithLocal', undefined);
+    renderShelf(commitState({ shelves: [shelf()] }));
+    fireEvent.mouseDown(treeItem('app.ts'));
+    fireEvent.contextMenu(treeItem('login.ts'));
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'Compare with Local' })); });
+    expect(rpcTransport.paramsOf('commitShelfCompareWithLocal')).toEqual({ id: 'shelf-1', path: 'src/login.ts' });
+    expect(rpcTransport.callsOf('commitShelfDiff')).toHaveLength(0);
+  });
+
+  it('B161: Show Diff from the shelf context menu opens the stored diff for the selected file', async () => {
+    expandShelves('shelf:shelf-1');
+    renderShelf(commitState({ shelves: [shelf()] }));
+    fireEvent.contextMenu(treeItem('login.ts'));
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: /^Show Diff/ })); });
+    expect(rpcTransport.paramsOf('commitShelfDiff')).toEqual({ id: 'shelf-1', path: 'src/login.ts' });
+    expect(rpcTransport.callsOf('commitShelfCompareWithLocal')).toHaveLength(0);
   });
 
   it('deletes the selected shelf with the Delete key', async () => {
@@ -174,11 +239,21 @@ describe('ShelfTab', () => {
     expect(rpcTransport.paramsOf('commitDeleteShelves')).toEqual({ ids: ['shelf-1'] });
   });
 
-  it('offers Restore for a deleted shelf from the context menu', async () => {
-    renderShelf(commitState({ shelves: [shelf({ id: 'gone', name: 'old shelf', deleted: true })] }));
+  it('B160: Restore only targets explicitly selected deleted shelves, not a file or a live neighbor', async () => {
+    expandShelves('shelf:gone');
+    rpcTransport.reply('commitRestoreShelves', undefined);
+    renderShelf(commitState({ shelves: [shelf(), shelf({ id: 'gone', name: 'old shelf', deleted: true })] }));
+    fireEvent.contextMenu(treeItem('login.ts'));
+    const restore = screen.queryByRole('menuitem', { name: 'Restore' });
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(restore).toBeNull();
+    fireEvent.mouseDown(treeItem('login fix'));
+    fireEvent.mouseDown(treeItem('old shelf'), { ctrlKey: true });
     fireEvent.contextMenu(treeItem('old shelf'));
     await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'Restore' })); });
-    expect(rpcTransport.paramsOf('commitRestoreShelves')).toEqual({ ids: ['gone'] });
+    expect(rpcTransport.callsOf('commitRestoreShelves').map(c => c.params)).toEqual([{ ids: ['gone'] }]);
+    expect(rpcTransport.callsOf('commitUnshelve')).toHaveLength(0);
+    expect(rpcTransport.callsOf('commitUnshelveSilently')).toHaveLength(0);
   });
 
   it('toggles the directory grouping from the view options', async () => {
@@ -220,12 +295,105 @@ describe('StashTab', () => {
     expect(rpcTransport.last('commitStashFiles')?.params).toEqual({ root: '/repo', ref: hash(8) });
   });
 
+  it.each(['double click', 'Ctrl+D', 'context Show Diff', 'context Compare with Local'] as const)(
+    'opens the requested stash row first file even while its files are pending (%s)',
+    async entry => {
+      const a = stash({ root: '/a', message: 'stash A' });
+      // Equal SHA in separate clones is possible, but a diff still belongs to the chosen root.
+      const b = stash({ root: '/b', message: 'stash B', hash: entry === 'Ctrl+D' ? a.hash : hash(8) });
+      const firstA = stashFile('src/first.ts', { root: a.root, left: `${a.hash}^1`, right: a.hash });
+      const firstB = stashFile('src/first.ts', { root: b.root, left: `${b.hash}^1`, right: b.hash });
+      const pending = deferred<StashFile[]>();
+      rpcTransport.reply('commitStashFiles', ({ root }: Record<string, unknown>) => root === b.root ? pending.promise : [firstA]);
+      rpcTransport.reply('commitStashDiff', undefined);
+      renderStash(commitState({ repos: [repoInfo('/a', 'alpha'), repoInfo('/b', 'beta')], stashes: [a, b] }));
+      await waitFor(() => expect(treeItem('first.ts')).toBeTruthy());
+
+      if (entry === 'double click') {
+        // Preact's testing-library compatibility helper uses its own event
+        // aliases; dispatch the native event the shared Tree listens for.
+        fireEvent(treeItem('stash B'), new MouseEvent('dblclick', { bubbles: true }));
+      }
+      if (entry === 'Ctrl+D') {
+        fireEvent.mouseDown(treeItem('stash B'));
+        fireEvent.keyDown(screen.getAllByRole('tree')[0], { key: 'd', ctrlKey: true });
+      }
+      if (entry === 'context Compare with Local') {
+        fireEvent.contextMenu(treeItem('stash B'));
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Compare with Local' }));
+      }
+      if (entry === 'context Show Diff') {
+        fireEvent.contextMenu(treeItem('stash B'));
+        fireEvent.click(screen.getByRole('menuitem', { name: /^Show Diff/ }));
+      }
+      expect(rpcTransport.callsOf('commitStashDiff')).toHaveLength(0);
+      await act(async () => { pending.resolve([firstB, { ...firstB, path: 'src/second.ts' }]); });
+      await waitFor(() => expect(rpcTransport.callsOf('commitStashDiff')).toHaveLength(1));
+      expect(rpcTransport.paramsOf('commitStashDiff')).toEqual({ file: firstB, ...(entry === 'context Compare with Local' ? { withLocal: 'after' } : {}) });
+      expect(rpcTransport.last('commitStashFiles')?.params).toEqual({ root: b.root, ref: b.hash });
+    },
+  );
+
+  it('does not open a pending diff after the requested stash disappears', async () => {
+    const a = stash({ root: '/a', message: 'stash A' });
+    const b = stash({ root: '/b', message: 'stash B', hash: hash(8) });
+    const pending = deferred<StashFile[]>();
+    rpcTransport.reply('commitStashFiles', ({ root }: Record<string, unknown>) => root === b.root
+      ? pending.promise
+      : [stashFile('a.txt', { root: a.root })]);
+    rpcTransport.reply('commitStashDiff', undefined);
+    const state = commitState({ repos: [repoInfo('/a', 'alpha'), repoInfo('/b', 'beta')], stashes: [a, b] });
+    const { rerender } = renderStash(state);
+    await waitFor(() => expect(treeItem('a.txt')).toBeTruthy());
+    fireEvent(treeItem('stash B'), new MouseEvent('dblclick', { bubbles: true }));
+    expect(rpcTransport.last('commitStashFiles')?.params).toEqual({ root: b.root, ref: b.hash });
+    rerender(<StashTab state={{ ...state, stashes: [a] }} />);
+    await act(async () => { pending.resolve([stashFile('b.txt', { root: b.root })]); });
+    expect(rpcTransport.callsOf('commitStashDiff')).toHaveLength(0);
+  });
+
+  it.each([
+    ['file double click', undefined],
+    ['file Ctrl+D', undefined],
+    ['Show Diff', undefined],
+    ['Compare with Local', 'after'],
+    ['Compare Before with Local', 'before'],
+  ] as const)('opens the non-first file with the exact captured stash sides (%s)', async (entry, withLocal) => {
+    const a = stash({ root: '/a', message: 'stash A' });
+    const b = stash({ root: '/b', message: 'stash B', hash: hash(8) });
+    const sharedPath = 'src/selected.ts';
+    const firstB = stashFile('src/first.ts', { root: b.root, left: `${b.hash}^1`, right: b.hash });
+    const selectedB = stashFile(sharedPath, { root: b.root, left: `${b.hash}^1`, right: b.hash });
+    rpcTransport.reply('commitStashFiles', ({ root }: Record<string, unknown>) => root === b.root
+      ? [firstB, selectedB]
+      : [stashFile(sharedPath, { root: a.root, left: `${a.hash}^1`, right: a.hash })]);
+    rpcTransport.reply('commitStashDiff', undefined);
+    renderStash(commitState({ repos: [repoInfo('/a', 'alpha'), repoInfo('/b', 'beta')], stashes: [a, b] }));
+    await waitFor(() => expect(treeItem('selected.ts')).toBeTruthy());
+    fireEvent.mouseDown(treeItem('stash B'));
+    await waitFor(() => expect(treeItem('first.ts')).toBeTruthy());
+    const target = treeItem('selected.ts');
+    if (entry === 'file double click') {
+      fireEvent(target, new MouseEvent('dblclick', { bubbles: true }));
+    } else if (entry === 'file Ctrl+D') {
+      fireEvent.mouseDown(target);
+      fireEvent.keyDown(screen.getAllByRole('tree')[1], { key: 'd', ctrlKey: true });
+    } else {
+      fireEvent.contextMenu(target);
+      fireEvent.click(screen.getByRole('menuitem', { name: new RegExp(`^${entry}`) }));
+    }
+    await waitFor(() => expect(rpcTransport.callsOf('commitStashDiff')).toHaveLength(1));
+    expect(rpcTransport.paramsOf('commitStashDiff')).toEqual({
+      file: selectedB, ...(withLocal ? { withLocal } : {}),
+    });
+  });
+
   it('applies and pops the selected stash from the buttons', async () => {
     renderStash(commitState({ stashes: [stash()] }));
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Apply' })); });
-    expect(rpcTransport.paramsOf('commitStashApply')).toEqual({ root: '/repo', ref: 'stash@{0}', pop: false });
+    expect(rpcTransport.paramsOf('commitStashApply')).toEqual({ root: '/repo', ref: hash(9), pop: false });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Pop' })); });
-    expect(rpcTransport.paramsOf('commitStashApply')).toEqual({ root: '/repo', ref: 'stash@{0}', pop: true });
+    expect(rpcTransport.paramsOf('commitStashApply')).toEqual({ root: '/repo', ref: hash(9), pop: true });
   });
 
   it('drops a stash with the Delete key and applies it with Cmd+Enter', async () => {
@@ -233,11 +401,127 @@ describe('StashTab', () => {
     fireEvent.mouseDown(treeItem('WIP login'));
     fireEvent.keyDown(screen.getAllByRole('tree')[0], { key: 'Delete' });
     await waitFor(() => expect(rpcTransport.callsOf('commitStashDrop')).toHaveLength(1));
-    expect(rpcTransport.paramsOf('commitStashDrop')).toEqual({ root: '/repo', ref: 'stash@{0}' });
+    expect(rpcTransport.paramsOf('commitStashDrop')).toEqual({ root: '/repo', ref: hash(9) });
 
     fireEvent.keyDown(screen.getAllByRole('tree')[0], { key: 'Enter', metaKey: true });
     await waitFor(() => expect(rpcTransport.callsOf('commitStashApply')).toHaveLength(1));
-    expect(rpcTransport.paramsOf('commitStashApply')).toEqual({ root: '/repo', ref: 'stash@{0}', pop: false });
+    expect(rpcTransport.paramsOf('commitStashApply')).toEqual({ root: '/repo', ref: hash(9), pop: false });
+  });
+
+  it.each(['Ctrl+Enter', 'context Pop', 'context Apply'] as const)(
+    'binds %s to the selected stash OID and originating repository',
+    async entry => {
+      const a = stash({ root: '/a', message: 'target stash' });
+      const b = stash({ root: '/b', message: 'same ordinal in other repo', hash: hash(8) });
+      const state = commitState({ repos: [repoInfo('/a', 'alpha'), repoInfo('/b', 'beta')], stashes: [a, b] });
+      const { rerender } = render(<StashTab state={state} activeRoot="/b" />);
+      if (entry === 'Ctrl+Enter') {
+        fireEvent.mouseDown(treeItem(a.message));
+        fireEvent.keyDown(screen.getAllByRole('tree')[0], { key: 'Enter', ctrlKey: true });
+      } else {
+        fireEvent.contextMenu(treeItem(a.message));
+        const newer = { ...a, hash: hash(7), message: 'new stash occupies old position' };
+        rerender(<StashTab state={{ ...state, stashes: [newer, { ...a, ref: 'stash@{1}', index: 1 }, b] }} activeRoot="/b" />);
+        await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: entry === 'context Pop' ? 'Pop' : 'Apply' })); });
+      }
+      expect(rpcTransport.paramsOf('commitStashApply')).toEqual({ root: a.root, ref: a.hash, pop: entry === 'context Pop' });
+    },
+  );
+
+  it('opens Unstash for the captured stash hash after an ordinal reshuffle', async () => {
+    const selected = stash({ root: '/a/project', message: 'original target' });
+    const other = stash({ root: '/b/project', message: 'other root', hash: hash(8) });
+    const newer = { ...selected, hash: hash(7), message: 'new occupant' };
+    const state = commitState({ repos: [repoInfo('/a/project', 'project'), repoInfo('/b/project', 'project')], stashes: [selected, other] });
+    rpcTransport.reply('commitUnstashAs', undefined);
+    const { rerender } = render(<StashTab state={state} activeRoot="/b/project" />);
+    fireEvent.contextMenu(treeItem(selected.message));
+    rerender(<StashTab state={{ ...state, stashes: [newer, { ...selected, ref: 'stash@{1}', index: 1 }, other] }} activeRoot="/b/project" />);
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'Unstash…' })); });
+    expect(rpcTransport.paramsOf('commitUnstashAs')).toEqual({ root: '/a/project', ref: selected.hash });
+    expect(rpcTransport.callsOf('commitStashApply')).toHaveLength(0);
+  });
+
+  it('B191/B198: compare the first item, edit the clicked renamed file at its working-tree path, refuse deleted or vanished rows', async () => {
+    const a = stash({ root: '/a/project', message: 'stash A' });
+    const b = stash({ root: '/b/project', message: 'stash B' });
+    const first = stashFile('first.txt', { root: b.root, left: b.hash + '^1', right: b.hash });
+    const renamed = { ...first, path: 'new.txt', oldPath: 'old.txt', status: 'R' as const };
+    const state = commitState({ repos: [repoInfo(a.root), repoInfo(b.root)], stashes: [a, b] });
+    rpcTransport.replies({
+      commitStashFiles: ({ root }: Record<string, unknown>) => root === b.root
+        ? [first, renamed, { ...first, path: 'gone.txt', status: 'D' }] : [{ ...renamed, root: a.root }],
+      commitStashDiff: undefined,
+      repoReadFile: { root: b.root, path: renamed.path, kind: 'text', content: 'working tree B', size: 14, readonly: false, mtimeMs: 9 },
+    });
+    const onOpenFile = vi.fn((root: string, path: string) => { render(<FileViewer root={root} path={path} />); });
+    const { rerender } = renderStash(state, { onOpenFile });
+    await screen.findByText('new.txt');
+    fireEvent.mouseDown(treeItem('stash B'));
+    await screen.findByText('first.txt');
+    fireEvent.mouseDown(treeItem('new.txt'));
+    fireEvent.contextMenu(treeItem('stash B'));
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'Compare with Local' })); });
+    expect(rpcTransport.paramsOf('commitStashDiff')).toEqual({ file: first, withLocal: 'after' });
+    const edit = () => screen.getByRole('menuitem', { name: /^Edit Source/ });
+    fireEvent.contextMenu(treeItem('gone.txt'));
+    expect(edit().getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(edit());
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(onOpenFile).not.toHaveBeenCalled();
+
+    fireEvent.mouseDown(treeItem('first.txt'));
+    fireEvent.contextMenu(treeItem('new.txt'));
+    rerender(<StashTab state={{ ...state, stashes: [a, { ...b, ref: 'stash@{1}', index: 1 }] }} onOpenFile={onOpenFile} />);
+    await act(async () => { fireEvent.click(edit()); });
+    await waitFor(() => expect(document.querySelector('.cm-content')?.textContent).toBe('working tree B'));
+    expect(onOpenFile.mock.calls).toEqual([[b.root, renamed.path]]);
+    expect(rpcTransport.paramsOf('repoReadFile')).toEqual({ root: b.root, path: renamed.path });
+
+    fireEvent.contextMenu(treeItem('new.txt'));
+    rerender(<StashTab state={{ ...state, stashes: [a, { ...b, hash: hash(11) }] }} onOpenFile={onOpenFile} />);
+    await act(async () => { fireEvent.click(edit()); });
+    expect(onOpenFile).toHaveBeenCalledTimes(1);
+    expect(rpcTransport.callsOf('commitOpenSource')).toHaveLength(0);
+    expect(rpcTransport.callsOf('repoWriteFile')).toHaveLength(0);
+  });
+
+  it('B191/B198: does not substitute the first selected row for an ambiguous multi-selection', async () => {
+    const a = stash({ message: 'first stash' });
+    const b = stash({ message: 'second stash', hash: hash(8) });
+    const onOpenFile = vi.fn();
+    rpcTransport.reply('commitStashFiles', [stashFile('a.txt'), stashFile('z.txt')]);
+    renderStash(commitState({ stashes: [a, b] }), { onOpenFile });
+    await screen.findByText('a.txt');
+    for (const [first, second, name] of [
+      ['a.txt', 'z.txt', /^Edit Source/],
+      [a.message, b.message, /^Compare with Local/],
+    ] as const) {
+      fireEvent.mouseDown(treeItem(first));
+      fireEvent.mouseDown(treeItem(second), { ctrlKey: true });
+      fireEvent.contextMenu(treeItem(second));
+      const entry = screen.getByRole('menuitem', { name });
+      const disabled = entry.getAttribute('aria-disabled');
+      await act(async () => { fireEvent.click(entry); });
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(disabled).toBe('true');
+    }
+    expect(onOpenFile).not.toHaveBeenCalled();
+    expect(rpcTransport.callsOf('commitStashDiff')).toHaveLength(0);
+  });
+
+  it('B198: refuses an unverified stash row even if the visible list has not refreshed yet', async () => {
+    const selected = stash();
+    const onOpenFile = vi.fn();
+    renderStash(commitState({ stashes: [selected] }), { onOpenFile });
+    await screen.findByText('app.ts');
+    rpcTransport.reply('commitStashFiles', () => { throw new Error('stash no longer exists'); });
+    fireEvent.contextMenu(treeItem('app.ts'));
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: /^Edit Source/ })); });
+    expect(rpcTransport.last('commitStashFiles')?.params).toEqual({ root: selected.root, ref: selected.hash });
+    expect(screen.getByRole('alert').textContent).toMatch(/verify the selected stash/);
+    expect(onOpenFile).not.toHaveBeenCalled();
+    expect(rpcTransport.callsOf('commitOpenSource')).toHaveLength(0);
   });
 
   it('shows the diff of a stash file and edits it in the built-in viewer on F4', async () => {
@@ -246,7 +530,7 @@ describe('StashTab', () => {
     await waitFor(() => expect(treeItem('app.ts')).toBeTruthy());
     fireEvent.mouseDown(treeItem('app.ts'));
     fireEvent.keyDown(screen.getAllByRole('tree')[1], { key: 'F4' });
-    expect(onOpenFile).toHaveBeenCalledWith('/repo', 'src/app.ts');
+    await waitFor(() => expect(onOpenFile).toHaveBeenCalledWith('/repo', 'src/app.ts'));
   });
 
   it('does not open a deleted file in the viewer', async () => {
@@ -271,11 +555,33 @@ describe('StashTab', () => {
     expect(within(treeItem('beta')).getByText('beta')).toBeTruthy();
   });
 
+  it('routes macOS Backspace to the selected immutable stash in its actual repository', async () => {
+    const a = stash({ root: '/a', message: 'selected stash' });
+    const b = stash({ root: '/b', message: 'other stash', hash: hash(8) });
+    render(<StashTab activeRoot="/b" state={commitState({
+      repos: [repoInfo('/a', 'alpha'), repoInfo('/b', 'beta')], stashes: [a, b],
+    })} />);
+    fireEvent.mouseDown(treeItem(a.message));
+    await act(async () => { fireEvent.keyDown(screen.getAllByRole('tree')[0], { key: 'Backspace' }); });
+    expect(rpcTransport.paramsOf('commitStashDrop')).toEqual({ root: '/a', ref: a.hash });
+  });
+
+  it('uses the context row root for Clear instead of the active repository', async () => {
+    const a = stash({ root: '/a', message: 'selected stash' });
+    const b = stash({ root: '/b', message: 'other stash', hash: hash(8) });
+    render(<StashTab activeRoot="/b" state={commitState({
+      repos: [repoInfo('/a', 'alpha'), repoInfo('/b', 'beta')], stashes: [a, b],
+    })} />);
+    fireEvent.contextMenu(treeItem(a.message));
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'Clear Stashes in alpha' })); });
+    expect(rpcTransport.paramsOf('commitStashClear')).toEqual({ root: '/a' });
+  });
+
   it('offers Pop / Apply / Drop from the stash context menu', async () => {
     renderStash(commitState({ stashes: [stash()] }));
     fireEvent.contextMenu(treeItem('WIP login'));
     await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'Drop' })); });
-    expect(rpcTransport.paramsOf('commitStashDrop')).toEqual({ root: '/repo', ref: 'stash@{0}' });
+    expect(rpcTransport.paramsOf('commitStashDrop')).toEqual({ root: '/repo', ref: hash(9) });
   });
 });
 
@@ -308,6 +614,31 @@ describe('CommitSidebar repository switches', () => {
     expect(rpcTransport.paramsOf('commitCommit').keys).toEqual([changeKey(b)]);
     rerender(<CommitSidebar activeRoot={a.root} />);
     expect(message().value).toBe('draft A');
+  });
+
+  it('B165: Shelf Import follows the displayed clone, closing stale menus when switching roots', async () => {
+    const [a, b] = ['/fixtures/a/project', '/fixtures/b/project'];
+    const state = commitState({
+      repos: [repoInfo(a, 'project'), repoInfo(b, 'project')],
+      shelves: [a, b].map(root => shelf({ id: root, root, name: 'same shelf', files: [{ root, path: 'target.txt', status: 'M' }] })),
+    });
+    rpcTransport.replies({ commitReady: { state, draft: '' }, commitImportPatches: null });
+    const panel = (activeRoot: string) => <CommitSidebar activeRoot={activeRoot} initialTab="shelf" />;
+    const { rerender } = render(panel(a));
+    await waitFor(() => expect(treeItem('same shelf')).toBeTruthy());
+    const open = () => {
+      fireEvent.contextMenu(treeItem('same shelf'));
+      return screen.getByRole('menuitem', { name: 'Import Patches…' });
+    };
+    const old = open();
+    rerender(panel(b));
+    expect(old.isConnected).toBe(false);
+    expect(rpcTransport.callsOf('commitImportPatches')).toHaveLength(0);
+    await act(async () => { fireEvent.click(open()); });
+    expect(rpcTransport.callsOf('commitImportPatches').map(c => c.params)).toEqual([{ root: b }]);
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(treeItem('same shelf')).toBeTruthy();
+    expect(rpcTransport.callsOf('commitUnshelve')).toHaveLength(0);
   });
 
   it('scopes stash content and offers stash creation whether or not the current repo has stashes', async () => {

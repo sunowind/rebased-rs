@@ -7,6 +7,7 @@
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import { BranchesPopupContent } from '../commit';
 import { t } from '../lib/l10n';
+import type { BranchesPopupContentProps } from '../commit/branchesPopupContent';
 
 const GAP = 6;
 /** Minimum distance the popup keeps to the window edges, px. */
@@ -16,6 +17,10 @@ export interface BranchesPopupProps {
   /** Rect of the anchor (the branch pill) in viewport coordinates. */
   anchor: DOMRect;
   onClose: () => void;
+  onRunTop?: (action: string) => void;
+  root?: string;
+  onOperation?: BranchesPopupContentProps['onOperation'];
+  onError?: (error: unknown) => void;
 }
 
 /** Places the popup under its anchor, flipping above it (or clamping) so async content never clips. */
@@ -32,7 +37,7 @@ function place(el: HTMLElement, anchor: DOMRect): void {
   el.style.top = `${y}px`;
 }
 
-export function BranchesPopup({ anchor, onClose }: BranchesPopupProps) {
+export function BranchesPopup({ anchor, onClose, onRunTop, root, onOperation, onError }: BranchesPopupProps) {
   const ref = useRef<HTMLDivElement>(null);
 
   // Anchored below the pill; flips above it (or clamps) when the window is too short. Re-run when
@@ -90,7 +95,7 @@ export function BranchesPopup({ anchor, onClose }: BranchesPopupProps) {
       aria-label={t('Branches')}
       style={{ left: `${anchor.left}px`, top: `${anchor.bottom + GAP}px` }}
     >
-      <BranchesPopupContent autoFocus popup onCloseRequest={onClose} />
+      <BranchesPopupContent autoFocus popup root={root} onOperation={onOperation} onCloseRequest={onClose} onRunTop={onRunTop} onError={onError} />
     </div>
   );
 }

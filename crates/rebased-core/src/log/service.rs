@@ -197,6 +197,7 @@ pub struct OpenTabRequest {
 
 struct TabState {
     mode: LogMode,
+    history_file: Option<String>,
     root: String,
     multi: bool,
     filters: LogFilters,
@@ -378,6 +379,47 @@ impl LogTab {
         &self.shared.exec
     }
 
+    pub async fn is_file_history(&self) -> bool {
+        self.inner.lock().await.state.mode == LogMode::History
+    }
+
+    /// A branch can be outside the filtered commit page, but must still
+    /// belong to the same open repository instance in this Log tab.
+    pub async fn contains_repository(&self, repo: &Arc<Repository>) -> bool {
+        self.inner
+            .lock()
+            .await
+            .repos
+            .iter()
+            .any(|r| Arc::ptr_eq(r, repo))
+    }
+
+    /// Writes require a loaded row, never the primary-repository fallback of read-only lookups.
+    pub async fn loaded_commit_root(&self, hash: &str) -> Option<String> {
+        self.inner.lock().await.model.root_of(hash)
+    }
+
+    /// A write launched from a Log row must never fall back to the primary
+    /// repository when the row disappeared or the caller chose another root.
+    pub async fn loaded_repository(&self, hash: &str) -> Option<Arc<Repository>> {
+        let inner = self.inner.lock().await;
+        let root = inner.model.root_of(hash)?;
+        inner
+            .repos
+            .iter()
+            .find(|repo| repo.root() == Path::new(&root))
+            .cloned()
+    }
+
+    /// Exact file bound when opening a single-repository File History tab.
+    /// If filters no longer show that single file, do not offer a write target.
+    pub async fn history_file(&self) -> Option<(String, String)> {
+        let inner = self.inner.lock().await;
+        let path = inner.state.history_file.as_ref()?;
+        (inner.state.filters.paths.as_slice() == [path.as_str()])
+            .then(|| (inner.state.root.clone(), path.clone()))
+    }
+
     /// `rows { start, count }`.
     pub async fn rows(&self, start: u32, count: u32) -> RowsResult {
         let show_long_edges = self.shared.settings.lock().unwrap().show_long_edges;
@@ -462,11 +504,46 @@ impl LogTab {
         let repo = &inner.repos[inner.repo_of(&ordered[0])];
         let capped: Vec<String> = ordered.iter().take(50).cloned().collect();
         let details = load_details(self.exec(), repo.root(), &capped).await?;
+        // Path-limited history rewrites graph parents, skipping commits that
+        // did not touch the path. A single revision's files must instead be
+        // compared against its actual parent from the unfiltered git show.
+        let history_commit = if inner.state.mode == LogMode::History && ordered.len() == 1 {
+            let selected = details
+                .first()
+                .filter(|d| d.hash == ordered[0])
+                .ok_or_else(|| CoreError::Invalid("File History revision is unavailable".into()))?;
+            if selected.parents.is_empty() {
+                // %P also hides parents at a shallow boundary. Only an actual
+                // root may be shown as a diff against the empty tree.
+                let raw = self
+                    .exec()
+                    .run(Some(repo.root()), &["cat-file", "commit", &selected.hash])
+                    .await?;
+                if raw
+                    .stdout_utf8()
+                    .lines()
+                    .take_while(|line| !line.is_empty())
+                    .any(|line| line.starts_with("parent "))
+                {
+                    return Err(CoreError::Invalid(
+                        "The selected commit's parent is unavailable; deepen the repository first"
+                            .into(),
+                    ));
+                }
+            }
+            Some(selected)
+        } else {
+            None
+        };
+        let parents_of = |hash: &str| match history_commit {
+            Some(commit) => Some(commit.parents.clone()),
+            None => inner.parents_of(hash),
+        };
         let (changes, left, right) =
-            load_changes(self.exec(), repo.root(), &ordered, |h| inner.parents_of(h)).await?;
+            load_changes(self.exec(), repo.root(), &ordered, parents_of).await?;
         let mut to_parents_result = None;
         if to_parents && ordered.len() == 1 {
-            if let Some(parents) = inner.parents_of(&ordered[0]) {
+            if let Some(parents) = parents_of(&ordered[0]) {
                 if parents.len() > 1 {
                     to_parents_result = Some(
                         load_changes_to_parents(self.exec(), repo.root(), &ordered[0], &parents)
@@ -591,7 +668,10 @@ impl LogTab {
     /// `cherryPicked { branch }` → the non-picked hashes.
     pub async fn cherry_picked(&self, branch: &str) -> Result<Vec<String>, CoreError> {
         let inner = self.inner.lock().await;
-        inner.model.non_cherry_picked(branch).await
+        inner
+            .model
+            .non_cherry_picked(branch, inner.state.filters.roots.as_deref())
+            .await
     }
 
     /// `myBranches` → full names (multi-root: `"<root>\0<full name>"`).
@@ -867,6 +947,14 @@ impl LogService {
         );
         let state = TabState {
             mode: req.mode,
+            history_file: match req.filters.paths.as_slice() {
+                [path]
+                    if matches!(req.mode, LogMode::History) && !req.multi && !path.is_empty() =>
+                {
+                    Some(path.clone())
+                }
+                _ => None,
+            },
             root: primary.root().to_string_lossy().into_owned(),
             multi: req.multi,
             filters: req.filters,
@@ -1322,12 +1410,16 @@ mod tests {
     }
 
     async fn service_with(tag: &str) -> (LogService, PathBuf) {
+        let dir = temp_repo(tag);
+        (service_for(&dir).await, dir)
+    }
+
+    async fn service_for(dir: &Path) -> LogService {
         let exec = test_exec();
         let store = Store::open_in_memory().expect("store");
         let manager = Arc::new(RepositoryManager::new(exec.clone(), Some(Arc::new(store))));
-        let dir = temp_repo(tag);
-        manager.open(&dir).await.expect("open repo");
-        let service = LogService::new(
+        manager.open(dir).await.expect("open repo");
+        LogService::new(
             exec,
             manager,
             None,
@@ -1337,8 +1429,7 @@ mod tests {
                 ssh_auth_sock: None,
                 gnupg_home: None,
             },
-        );
-        (service, dir)
+        )
     }
 
     async fn open(service: &LogService, dir: &Path) -> LogInit {
@@ -1427,6 +1518,143 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn log_me_prefers_the_configured_email_over_a_shared_name() {
+        let dir = temp_repo("log-me");
+        for (author, subject) in [
+            ("Alias <test@example.com>", "same address"),
+            ("Test <another@example.com>", "namesake"),
+            ("Test <Test@example.com>", "different case"),
+        ] {
+            git(
+                &dir,
+                &[
+                    "commit",
+                    "-qm",
+                    subject,
+                    "--allow-empty",
+                    "--author",
+                    author,
+                ],
+            );
+        }
+        git(&dir, &["config", "user.email", " test@example.com "]);
+        let service = service_for(&dir).await;
+        let init = open(&service, &dir).await;
+        assert_eq!(init.me.email, "test@example.com");
+        let tab = service.tab(&init.tab_id).unwrap();
+        let all = tab.rows(0, 10).await;
+        assert_eq!(all.rows[1].an, init.me.name);
+        assert_ne!(all.rows[1].ae, init.me.email);
+        assert_ne!(all.rows[2].an, init.me.name);
+        assert_eq!(all.rows[2].ae, init.me.email);
+
+        tab.set_filters(LogFilters {
+            users: vec!["me".into()],
+            ..initial_filters()
+        })
+        .await
+        .unwrap();
+        let page = tab.rows(0, 10).await;
+        assert!(page.done && page.error.is_none(), "{page:?}");
+        assert_eq!(page.rows.len(), 5);
+        assert_eq!(page.rows[0].h, all.rows[2].h);
+        assert!(page.rows.iter().all(|row| row.ae == init.me.email));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn text_and_date_filters_keep_exact_commits_at_inclusive_boundaries() {
+        // 2024-01-08 00:00 UTC, matching the FilterBar test clock.
+        const WEEK: i64 = 1_704_067_200;
+        const DAY: i64 = 1_704_585_600;
+        let dir = temp_dir("dated-log");
+        git(&dir, &["init", "-q", "-b", "main"]);
+        git(&dir, &["config", "user.name", "Test"]);
+        git(&dir, &["config", "user.email", "test@example.com"]);
+        let dated_git = |time: i64, author: &str, args: &[&str]| {
+            let date = format!("@{time} +0000");
+            let result = std::process::Command::new("git")
+                .current_dir(&dir)
+                .env("GIT_COMMITTER_DATE", &date)
+                .env("GIT_AUTHOR_DATE", &date)
+                .env("GIT_AUTHOR_NAME", author)
+                .env("GIT_AUTHOR_EMAIL", "fixture@example.org")
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{result:?}");
+            String::from_utf8(result.stdout).unwrap()
+        };
+        let mut hashes = Vec::new();
+        for (time, subject, author, path) in [
+            (WEEK - 1, "Fix 0", "Test", "a.txt"),
+            (WEEK, "Fix 1", "Test", "a.txt"),
+            (WEEK + 1, "fix 1", "Test", "a.txt"),
+            (WEEK + 2, "Fix 2", "Test", "other.txt"),
+            (WEEK + 3, "Fix 3", "Else", "a.txt"),
+            (WEEK + 4, "other", "Test", "a.txt"),
+            (DAY - 1, "Fix 4", "Test", "a.txt"),
+            (DAY, "Fix 5", "Test", "a.txt"),
+            (DAY + 1, "fix 5", "Test", "a.txt"),
+        ] {
+            fs::write(dir.join(path), subject).unwrap();
+            git(&dir, &["add", path]);
+            dated_git(time, author, &["commit", "-qm", subject]);
+            hashes.push(git(&dir, &["rev-parse", "HEAD"]).trim().to_owned());
+        }
+        // Also expose a matching commit outside main without changing HEAD.
+        let sibling = dated_git(
+            DAY - 1,
+            "Test",
+            &["commit-tree", "HEAD^{tree}", "-m", "Fix 9"],
+        );
+        git(&dir, &["branch", "sibling", sibling.trim()]);
+        let service = service_for(&dir).await;
+        let init = open(&service, &dir).await;
+        let tab = service.tab(&init.tab_id).unwrap();
+        let query = "^Fix [0-9]+$";
+        for (since, until, text, regex, match_case, expected) in [
+            (Some(DAY), None, "", false, false, vec![8, 7]),
+            (Some(WEEK), None, "", false, false, vec![8, 7, 6, 5, 2, 1]),
+            (
+                Some(WEEK),
+                Some(DAY - 1),
+                "",
+                false,
+                false,
+                vec![6, 5, 2, 1],
+            ),
+            (Some(WEEK), Some(DAY - 1), query, false, false, vec![]),
+            (Some(WEEK), Some(DAY - 1), query, true, false, vec![6, 2, 1]),
+            (Some(WEEK), Some(DAY - 1), query, true, true, vec![6, 1]),
+            (None, None, "", false, false, vec![8, 7, 6, 5, 2, 1, 0]),
+        ] {
+            tab.set_filters(LogFilters {
+                branches: vec!["main".into()],
+                users: vec!["Test".into()],
+                paths: vec!["a.txt".into()],
+                since,
+                until,
+                text: text.into(),
+                regex,
+                match_case,
+                ..initial_filters()
+            })
+            .await
+            .unwrap();
+            let page = tab.rows(0, 50).await;
+            assert!(page.done && page.error.is_none(), "{page:?}");
+            let actual: Vec<_> = page.rows.iter().map(|r| &r.h).collect();
+            let wanted: Vec<_> = expected.into_iter().map(|i: usize| &hashes[i]).collect();
+            assert_eq!(
+                actual, wanted,
+                "{since:?} {until:?} {text} {regex} {match_case}"
+            );
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn set_filters_and_set_options_reset_the_model() {
         let (service, dir) = service_with("filters").await;
         let init = open(&service, &dir).await;
@@ -1488,6 +1716,129 @@ mod tests {
         assert_eq!(r["total"], 4);
         assert_eq!(r["done"], true);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn file_history_affected_files_distinguish_root_merge_and_shallow_boundary() {
+        let (service, dir) = service_with("history-boundary").await;
+        let mut filters = initial_filters();
+        filters.paths = vec!["a.txt".to_string()];
+        let init = service
+            .open_tab(OpenTabRequest {
+                mode: LogMode::History,
+                repo_roots: vec![dir.to_string_lossy().into_owned()],
+                multi: false,
+                filters,
+                options: default_options(),
+                compare: None,
+                select: None,
+            })
+            .await
+            .unwrap();
+        let tab = service.tab(&init.tab_id).unwrap();
+        let initial = git(&dir, &["rev-parse", "HEAD~3"]).trim().to_owned();
+        let root = tab
+            .details(std::slice::from_ref(&initial), false)
+            .await
+            .unwrap();
+        assert_eq!(root.left, crate::log::EMPTY_TREE);
+        assert_eq!(root.changes.len(), 1);
+        assert_eq!(root.changes[0].path, "a.txt");
+
+        // Synthesize a two-parent object without moving the current branch.
+        let second = git(&dir, &["rev-parse", "HEAD~1"]).trim().to_owned();
+        let merge = git(
+            &dir,
+            &[
+                "commit-tree",
+                "HEAD^{tree}",
+                "-p",
+                &initial,
+                "-p",
+                &second,
+                "-m",
+                "merge",
+            ],
+        )
+        .trim()
+        .to_owned();
+        let result = tab.details(&[merge], true).await.unwrap();
+        assert_eq!(result.left, initial);
+        assert_eq!(result.changes.len(), 3);
+        assert_eq!(result.to_parents.unwrap().len(), 2);
+
+        // Git masks the real parent in %P even if the object is available locally.
+        let boundary = git(&dir, &["rev-parse", "HEAD~2"]);
+        fs::write(dir.join(".git/shallow"), &boundary).unwrap();
+        let error = tab
+            .details(&[boundary.trim().to_owned()], false)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("parent is unavailable"),
+            "{error}"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn file_history_affected_files_are_relative_to_the_real_parent() {
+        // The fixture has c.txt and d.txt commits invisible in a.txt history.
+        let (service, dir) = service_with("history-affected").await;
+        let parent = git(&dir, &["rev-parse", "HEAD"]).trim().to_owned();
+        fs::write(dir.join("a.txt"), "selected\n").unwrap();
+        fs::write(dir.join("0-sibling.txt"), "neighbor\n").unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-qm", "two paths"]);
+        let selected = git(&dir, &["rev-parse", "HEAD"]).trim().to_owned();
+        fs::write(dir.join("a.txt"), "later\n").unwrap();
+        git(&dir, &["commit", "-qam", "later"]);
+        fs::write(dir.join("a.txt"), "staged\n").unwrap();
+        git(&dir, &["add", "a.txt"]);
+        fs::write(dir.join("a.txt"), "working\n").unwrap();
+        let head = git(&dir, &["rev-parse", "HEAD"]);
+        let index = git(&dir, &["ls-files", "--stage"]);
+        let mut filters = initial_filters();
+        filters.paths = vec!["a.txt".to_owned()];
+        let tab = service
+            .open_tab(OpenTabRequest {
+                mode: LogMode::History,
+                repo_roots: vec![dir.to_string_lossy().into_owned()],
+                multi: false,
+                filters,
+                options: default_options(),
+                compare: None,
+                select: None,
+            })
+            .await
+            .unwrap();
+        let rows = service
+            .dispatch(&tab.tab_id, "rows", json!({"start":0,"count":50}))
+            .await
+            .unwrap();
+        assert_eq!(rows["rows"][1]["h"], selected);
+        let result = service
+            .dispatch(
+                &tab.tab_id,
+                "details",
+                json!({"hashes":[selected], "toParents":false}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result["left"], parent);
+        assert_eq!(result["right"], selected);
+        let changes = result["changes"].as_array().unwrap();
+        let paths: Vec<_> = changes
+            .iter()
+            .map(|c| c["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(paths, ["0-sibling.txt", "a.txt"]);
+        assert!(changes.iter().all(|c| c["root"] == tab.root));
+        assert_eq!(git(&dir, &["rev-parse", "HEAD"]), head);
+        assert_eq!(git(&dir, &["ls-files", "--stage"]), index);
+        assert_eq!(fs::read(dir.join("a.txt")).unwrap(), b"working\n");
+        assert_eq!(fs::read(dir.join("0-sibling.txt")).unwrap(), b"neighbor\n");
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
@@ -1897,20 +2248,19 @@ mod tests {
             .dispatch(
                 &tab_id,
                 "setSettings",
-                json!({ "patch": { "showDetails": false, "columnWidths": { "author": 200 } } }),
+                json!({ "patch": { "showDetails": false, "compactRefs": false, "refsOnLeft": true, "columnWidths": { "author": 200 } } }),
             )
             .await
             .unwrap();
         let settings = service.settings();
         assert!(!settings.show_details);
+        assert!(!settings.compact_refs && settings.refs_on_left);
         assert_eq!(settings.column_widths.author, 200);
         assert_eq!(settings.column_widths.date, 140, "defaults kept");
-        // Persisted: a fresh service over the same store reloads it.
-        let reloaded = {
-            let raw = store.get_kv(LOG_SETTINGS_KV_KEY).unwrap().unwrap();
-            serde_json::from_value::<LogUiSettings>(raw).unwrap()
-        };
+        // The production settings loader restores these preferences on reopen.
+        let reloaded = load_settings(Some(&store));
         assert!(!reloaded.show_details);
+        assert!(!reloaded.compact_refs && reloaded.refs_on_left);
         assert_eq!(reloaded.column_widths.author, 200);
 
         // The tab received a settings event.
@@ -1921,6 +2271,7 @@ mod tests {
         match event {
             LogTabEvent::Settings { settings, .. } => {
                 assert!(!settings.show_details);
+                assert!(!settings.compact_refs && settings.refs_on_left);
                 assert_eq!(settings.column_widths.author, 200);
             }
             other => panic!("expected Settings event, got {other:?}"),
@@ -1974,6 +2325,15 @@ mod tests {
         let manager = Arc::new(RepositoryManager::new(exec.clone(), None));
         let a = temp_repo_tagged("multi-a", "[a]");
         let b = temp_repo_tagged("multi-b", "[b]");
+        for repo in [&a, &b] {
+            git(repo, &["branch", "feature/x", "HEAD~2"]);
+            git(repo, &["tag", "feature/x", "HEAD~1"]);
+            git(repo, &["branch", "origin/feature/x", "HEAD"]);
+            git(
+                repo,
+                &["update-ref", "refs/remotes/origin/feature/x", "HEAD~3"],
+            );
+        }
         manager.open(&a).await.unwrap();
         manager.open(&b).await.unwrap();
         let service = LogService::new(
@@ -2025,6 +2385,108 @@ mod tests {
         let b_hash = git(&b, &["rev-parse", "HEAD"]).trim().to_string();
         let hashes: Vec<&str> = rows.iter().filter_map(|x| x["h"].as_str()).collect();
         assert!(hashes.contains(&a_hash.as_str()) && hashes.contains(&b_hash.as_str()));
+
+        // A subject exclusive to A cannot match when the Paths chip limits the log to B.
+        fs::write(a.join("a.txt"), "staged\n").unwrap();
+        git(&a, &["add", "a.txt"]);
+        fs::write(a.join("a.txt"), "working\n").unwrap();
+        let index_before = git(&a, &["ls-files", "--stage"]);
+        let mut filters = initial_filters();
+        // The branches pane can select a branch and a tag with identical short
+        // names in just one root. The other clone, tag and current branch differ.
+        filters.roots = Some(vec![b_canonical]);
+        let before = [&a, &b].map(|repo| git(repo, &["show-ref", "--head"]));
+        // Same choices as the quick filter, Favorites and Recent: both the
+        // local/tag and the local/remote pairs share a name but differ in tip.
+        filters.users = vec!["Test".into()];
+        filters.text = "[b]".into();
+        for names in [
+            vec![], // Clear keeps the author, text and selected repository.
+            vec!["refs/heads/origin/feature/x"],
+            vec!["refs/remotes/origin/feature/x"],
+            vec!["refs/heads/feature/x", "refs/remotes/origin/feature/x"],
+            vec!["refs/heads/feature/x"],
+            vec!["refs/tags/feature/x"],
+            vec!["refs/heads/feature/x", "refs/tags/feature/x"],
+        ] {
+            filters.branches = names.iter().map(|s| (*s).to_string()).collect();
+            service
+                .dispatch(&init.tab_id, "setFilters", json!({ "filters": filters }))
+                .await
+                .unwrap();
+            let actual = service
+                .dispatch(&init.tab_id, "rows", json!({ "start": 0, "count": 100 }))
+                .await
+                .unwrap();
+            let rows = actual["rows"].as_array().unwrap();
+            let mut args = vec![
+                "rev-list",
+                "--date-order",
+                "--author=Test",
+                "--fixed-strings",
+                "--grep=[b]",
+            ];
+            if names.is_empty() {
+                args.push("--all");
+            } else {
+                args.extend(names);
+            }
+            let expected = git(&b, &args);
+            assert!(rows.iter().all(|r| r["r"] == 1));
+            assert_eq!(
+                rows.iter()
+                    .map(|r| r["h"].as_str().unwrap())
+                    .collect::<Vec<_>>(),
+                expected.lines().collect::<Vec<_>>()
+            );
+        }
+        assert_eq!(
+            before,
+            [&a, &b].map(|repo| git(repo, &["show-ref", "--head"]))
+        );
+        filters.users = vec!["Nobody".into()];
+        let unmatched = service
+            .dispatch(&init.tab_id, "setFilters", json!({ "filters": filters }))
+            .await
+            .unwrap();
+        assert_eq!(unmatched["total"], 0);
+        filters.users.clear();
+        filters.branches.clear();
+        filters.text = "[a]".into();
+        let empty = service
+            .dispatch(&init.tab_id, "setFilters", json!({ "filters": filters }))
+            .await
+            .unwrap();
+        assert_eq!(empty["total"], 0);
+        assert_eq!(empty["done"], true);
+
+        // The empty-state Reset filters button sends an explicit empty list of roots.
+        filters.roots = Some(vec![]);
+        filters.text.clear();
+        service
+            .dispatch(&init.tab_id, "setFilters", json!({ "filters": filters }))
+            .await
+            .unwrap();
+        let restored = service
+            .dispatch(&init.tab_id, "rows", json!({ "start": 0, "count": 100 }))
+            .await
+            .unwrap();
+        let rows = restored["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 8);
+        for (i, repo) in [&a, &b].iter().enumerate() {
+            let mut actual: Vec<_> = rows
+                .iter()
+                .filter(|row| row["r"] == i)
+                .map(|row| row["h"].as_str().unwrap())
+                .collect();
+            let history = git(repo, &["rev-list", "HEAD"]);
+            let mut expected: Vec<_> = history.lines().collect();
+            actual.sort_unstable();
+            expected.sort_unstable();
+            assert_eq!(actual, expected);
+        }
+        assert_eq!(git(&a, &["ls-files", "--stage"]), index_before);
+        assert_eq!(fs::read_to_string(a.join("a.txt")).unwrap(), "working\n");
         let _ = fs::remove_dir_all(&a);
         let _ = fs::remove_dir_all(&b);
     }

@@ -311,6 +311,9 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.commit-abort-warning {
+  overflow-wrap: anywhere;
+}
 .operation-banner .link {
   margin-left: 4px;
 }

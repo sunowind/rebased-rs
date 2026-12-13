@@ -88,6 +88,8 @@ export function buildBranchRows(state: BranchesState, o: TreeOptions): BranchRow
 
   const before = rows.length;
   const s = state.settings;
+  const matchingRepos = new Set(searching && state.repos.length > 1
+    ? state.repos.filter(repo => matchText(repo.name, q)).map(repo => repo.root) : []);
 
   /** Adds the rows of a list of refs, grouped by directory. `strip` removes a prefix (the remote name). */
   const addRefs = (refs: BranchRef[], scope: string, depth: number, root: string | undefined, opts: { strip?: string; currentBranchDirOpen?: boolean } = {}) => {
@@ -95,7 +97,7 @@ export function buildBranchRows(state: BranchesState, o: TreeOptions): BranchRow
     for (const ref of refs) {
       const name = opts.strip && ref.name.startsWith(opts.strip + '/') ? ref.name.slice(opts.strip.length + 1) : ref.name;
       let match: number[] | undefined;
-      if (searching) {
+      if (searching && (!root || !matchingRepos.has(root))) {
         match = matchText(name, q);
         if (!match) continue;
       }
@@ -189,26 +191,20 @@ export function buildBranchRows(state: BranchesState, o: TreeOptions): BranchRow
   const repos = state.repos;
   if (repos.length === 1) {
     repoSections(repos[0], repos[0].root, 0, '', true);
-  } else if (state.sync) {
-    // Branches present in every repository first; their actions run in all repositories.
-    const common: BranchesRepo = { root: '', name: '', operation: 'none', recent: [], refs: state.common };
-    repoSections(common, undefined, 0, '*|', false);
-    for (const repo of repos) {
-      const id = `${repo.root}|repo`;
-      const expanded = isOpen(id, false);
-      rows.push({ kind: 'repo', id, label: repo.name, hint: repo.branch ?? undefined, depth: 0, expanded });
-      const at = rows.length;
-      repoSections(repo, repo.root, 1, `${repo.root}|`, true);
-      if (!expanded) rows.splice(at);
-    }
   } else {
+    if (state.sync) {
+      // Branches present in every repository first; their actions run in all repositories.
+      const common: BranchesRepo = { root: '', name: '', operation: 'none', recent: [], refs: state.common };
+      repoSections(common, undefined, 0, '*|', false);
+    }
     for (const repo of repos) {
       const id = `${repo.root}|repo`;
-      const expanded = isOpen(id, true);
+      const expanded = isOpen(id, !state.sync);
       rows.push({ kind: 'repo', id, label: repo.name, hint: repo.branch ?? undefined, depth: 0, expanded });
       const at = rows.length;
       repoSections(repo, repo.root, 1, `${repo.root}|`, true);
-      if (!expanded) rows.splice(at);
+      if (searching && rows.length === at && !matchingRepos.has(repo.root)) rows.pop();
+      else if (!expanded) rows.splice(at);
     }
   }
   if (searching && rows.length === before && !rows.some(r => r.kind === 'action')) {

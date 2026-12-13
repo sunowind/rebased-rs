@@ -8,7 +8,7 @@
 // records of worktrees whose directory is gone). Both refresh the list afterwards and report host
 // failures in the panel's error slot.
 
-import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { ActionButton, Toolbar } from '../lib/components';
 import { externalToolEntries, openInEditor, openInTerminal, revealInFinder } from '../lib/externalTools';
 import { Icon } from '../lib/icons';
@@ -42,7 +42,11 @@ export function WorktreesView({ root }: WorktreesViewProps) {
   const [list, setList] = useState<WorktreeInfo[] | undefined>();
   const [error, setError] = useState<string | undefined>();
   // Guard for rapid clicks and stale responses across repo switches.
+  const activeRoot = useRef(root);
   const reqSeqRef = useRef(0);
+  const closeRowMenu = useRef<(() => void) | undefined>(undefined);
+  const remoteRequest = useRef(0);
+  const [remoteError, setRemoteError] = useState<string>();
   const loadingRef = useRef(false);
   const [loading, setLoading] = useState(false);
   const launchingRef = useRef<string | null>(null);
@@ -59,9 +63,11 @@ export function WorktreesView({ root }: WorktreesViewProps) {
     (force = false) => {
       if (!force && loadingRef.current) return;
       const seq = ++reqSeqRef.current;
+      closeRowMenu.current?.();
+      closeRowMenu.current = undefined;
+      setRemoteError(undefined);
       loadingRef.current = true;
       setLoading(true);
-      setError(undefined);
       setList(undefined);
       if (!root) {
         setList([]);
@@ -72,7 +78,10 @@ export function WorktreesView({ root }: WorktreesViewProps) {
       worktrees({ root, op: 'list' })
         .then(
           rows => {
-            if (seq === reqSeqRef.current) setList(rows as WorktreeInfo[]);
+            if (seq !== reqSeqRef.current) return;
+            // Keep the previous failure readable during a retry, until this root has a result.
+            setError(undefined);
+            setList(rows as WorktreeInfo[]);
           },
           e => {
             if (seq === reqSeqRef.current) setError(e instanceof Error ? e.message : String(e));
@@ -88,10 +97,17 @@ export function WorktreesView({ root }: WorktreesViewProps) {
     [root],
   );
 
-  useEffect(() => {
+  // Invalidate the previous repository's rows and confirmation before the next paint.
+  useLayoutEffect(() => {
+    activeRoot.current = root;
+    setError(undefined);
+    setConfirm(undefined);
     load(true);
     return () => {
+      activeRoot.current = undefined;
       reqSeqRef.current++;
+      closeRowMenu.current?.();
+      closeRowMenu.current = undefined;
     };
   }, [load]);
 
@@ -127,9 +143,10 @@ export function WorktreesView({ root }: WorktreesViewProps) {
   /** Runs one `ops.worktrees` mutation and reloads the list; a non-success outcome lands in `error`. */
   const mutate = useCallback(
     async (params: Omit<OpsWorktreesParams, 'root'>) => {
-      if (!root) return;
+      if (!root || activeRoot.current !== root) return;
       try {
         const outcome = (await worktrees({ root, ...params })) as OpOutcome | null;
+        if (activeRoot.current !== root) return;
         if (outcome && outcome.status && outcome.status !== 'success') {
           setError(outcome.message ?? outcome.output ?? t('The operation failed: {0}', outcome.status));
           return;
@@ -137,7 +154,7 @@ export function WorktreesView({ root }: WorktreesViewProps) {
         setError(undefined);
         load(true);
       } catch (e) {
-        setError(e instanceof Error ? e.message : String(e));
+        if (activeRoot.current === root) setError(e instanceof Error ? e.message : String(e));
       }
     },
     [root, load],
@@ -160,6 +177,16 @@ export function WorktreesView({ root }: WorktreesViewProps) {
   /** The repository's own worktree (`git worktree list` also lists it) and bare worktrees cannot be removed. */
   const isMainWorktree = (wt: WorktreeInfo) => wt.bare || (!!root && sameWorktreePath(wt.path, root));
 
+  // Keep the list usable on failure; raw host errors may include a private remote URL.
+  const openRemote = (wt: WorktreeInfo, seq: number) => {
+    if (seq !== reqSeqRef.current) return;
+    const request = ++remoteRequest.current;
+    setRemoteError(undefined);
+    void commands.appOpenRemoteInBrowser({ root: wt.path, ...(wt.head ? { hash: wt.head } : {}) }).catch(() => {
+      if (seq === reqSeqRef.current && request === remoteRequest.current) setRemoteError(wt.path);
+    });
+  };
+
   let body;
   if (error)
     body = (
@@ -181,7 +208,10 @@ export function WorktreesView({ root }: WorktreesViewProps) {
             onContextMenu={e => {
               e.preventDefault();
               // A worktree is an opened-repository root of its own (the host accepts it).
-              showMenu(externalToolEntries({ root: wt.path, hash: wt.head ?? undefined }), anchorAt(e));
+              const seq = reqSeqRef.current;
+              const entries = externalToolEntries({ root: wt.path }, { remote: false });
+              entries.push({ label: t('Open Remote in Browser'), icon: 'toolwindows/web', action: () => openRemote(wt, seq) });
+              closeRowMenu.current = showMenu(entries, anchorAt(e));
             }}
           >
             <Icon name="nodes/folder" size={14} />
@@ -190,6 +220,11 @@ export function WorktreesView({ root }: WorktreesViewProps) {
                 {wt.branch ?? (wt.detached ? t('Detached HEAD') : (wt.head ?? '').slice(0, 8) || t('Branch'))}
               </div>
               <div class="worktrees-path mono">{wt.path}</div>
+              {remoteError === wt.path && (
+                <div class="worktrees-error-message" role="alert">
+                  {t('Could not open the browser. Check that this repository has a web remote.')}
+                </div>
+              )}
             </div>
             {wt.locked && <span class="worktrees-badge">{wt.locked}</span>}
             {wt.prunable && <span class="worktrees-badge">{wt.prunable}</span>}

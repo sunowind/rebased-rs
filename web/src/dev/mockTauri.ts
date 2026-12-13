@@ -1664,9 +1664,10 @@ class MockHost {
   private merge(method: string, _params: Params): unknown {
     switch (method) {
       case 'getInit':
-        return this.mergeInit();
-      case 'progress':
+        return { ...this.mergeInit(), editorVersion: 1 };
       case 'saveSettings':
+        return 1;
+      case 'progress':
       case 'compare':
       case 'flushAndClose':
         return null;

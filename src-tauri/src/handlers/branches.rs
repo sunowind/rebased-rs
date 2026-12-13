@@ -16,11 +16,13 @@ use tauri::{AppHandle, Manager};
 use crate::dialog_host::{show_dialog, DialogMethods, DialogStep};
 use crate::errors::{bool_field, invalid, str_field, to_json, unknown_method};
 use crate::handlers::app::{typed_params, typed_result};
-use crate::handlers::dialog;
 use crate::handlers::log;
 use crate::rpc::RpcError;
 use crate::windows::MAIN_WINDOW;
 use crate::AppState;
+
+mod scoped_fetch;
+pub(super) use scoped_fetch::fetch_selected;
 
 /// KV key of the persisted Branches settings.
 const SETTINGS_KEY: &str = "branches.settings";
@@ -47,23 +49,18 @@ pub async fn dispatch(
             Ok(Value::Null)
         }
         "toggleFavorite" => {
-            let address = parse_address(&params)?;
-            let root = match &address.root {
-                Some(root) => root.clone(),
-                None => crate::handlers::require_root(state, None)?,
-            };
-            let full_name = full_ref_name(&address);
-            state.repos.toggle_favorite(&root, &full_name).await?;
+            favorite(state, &params, None).await?;
             emit_state(app, state).await?;
             Ok(Value::Null)
         }
         "runTop" => run_top(app, state, &params).await,
         "refActions" => {
             let address = parse_address(&params)?;
-            let root = match &address.root {
-                Some(root) => root.clone(),
-                None => crate::handlers::require_root(state, None)?,
-            };
+            let root = address
+                .root
+                .as_deref()
+                .ok_or_else(|| invalid("Select a branch in one repository."))?;
+            let root = crate::handlers::require_open_repo(state, root)?;
             let settings = load_settings(state);
             let actions = branches::ref_actions(
                 &state.executor,
@@ -153,6 +150,48 @@ fn parse_address(params: &Value) -> Result<RefAddress, RpcError> {
     serde_json::from_value(params.clone()).map_err(|e| invalid(format!("invalid ref address: {e}")))
 }
 
+/// Both the log and popup set an explicit preference per displayed repository.
+/// Keep the old toggle command for single-root clients, never infer an active root.
+pub(super) async fn favorite(
+    state: &AppState,
+    params: &Value,
+    tab: Option<&str>,
+) -> Result<(), RpcError> {
+    let invalid_target = || invalid("Select an existing local or remote branch in one repository.");
+    let address = parse_address(params)?;
+    let root = address.root.as_deref().ok_or_else(invalid_target)?;
+    if address.ref_type == BranchRefKind::Tag || !params["roots"].is_null() {
+        return Err(invalid_target());
+    }
+    let desired = match &params["arg"] {
+        Value::Null => None,
+        Value::String(value) if value == "add" => Some(true),
+        Value::String(value) if value == "remove" => Some(false),
+        _ => return Err(invalid_target()),
+    };
+    let _guard = state.commit.lock().await;
+    let repo = state.repos.get(root).ok_or_else(invalid_target)?;
+    if let Some(id) = tab {
+        if !state
+            .log
+            .tab(id)
+            .ok_or_else(invalid_target)?
+            .contains_repository(&repo)
+            .await
+        {
+            return Err(invalid_target());
+        }
+    }
+    let full = full_ref_name(&address);
+    if !repo.refs().iter().any(|r| r.full_name == full) {
+        return Err(invalid_target());
+    }
+    if desired != Some(repo.favorites().contains(&full)) {
+        state.repos.toggle_favorite(root, &full).await?;
+    }
+    Ok(())
+}
+
 fn full_ref_name(address: &RefAddress) -> String {
     full_ref_name_of(&address.name, address.ref_type)
 }
@@ -219,6 +258,9 @@ async fn fetch_open_repositories(state: &AppState) -> (usize, Vec<String>) {
 async fn run_top(app: &AppHandle, state: &AppState, params: &Value) -> Result<Value, RpcError> {
     let action =
         str_field(params, "action").ok_or_else(|| invalid("branches.runTop requires an action"))?;
+    if action == "fetch" {
+        return fetch_selected(state, params, None).await;
+    }
     // The shell passes the repository of the popup; the active repository is
     // only the fallback (multi-repository workbenches).
     let root = crate::handlers::require_root(state, str_field(params, "root"))?;
@@ -266,8 +308,7 @@ async fn run_top(app: &AppHandle, state: &AppState, params: &Value) -> Result<Va
             Ok(Value::Null)
         }
         "reset" => {
-            crate::handlers::ops::open_reset_dialog(app, state, &root, Vec::new(), None, true)
-                .await?;
+            crate::handlers::ops::open_reset_dialog(app, state, &root, None).await?;
             let _ = emit_state(app, state).await;
             Ok(Value::Null)
         }
@@ -280,27 +321,10 @@ async fn run_top(app: &AppHandle, state: &AppState, params: &Value) -> Result<Va
             let _ = emit_state(app, state).await;
             Ok(Value::Null)
         }
-        "abortOperation" => {
-            engine::abort_operation(&state.executor, std::path::Path::new(&root)).await?;
-            let _ = emit_state(app, state).await;
-            Ok(Value::Null)
-        }
-        "continueOperation" => {
-            let Some(outcome) =
-                crate::handlers::continue_with_feedback(app, state, std::path::Path::new(&root))
-                    .await?
-            else {
-                return Ok(Value::Null);
-            };
-            dialog::open_conflicts_if_any(app, state, &root).await?;
-            let _ = emit_state(app, state).await;
-            Ok(crate::handlers::ops::outcome_json(&outcome))
-        }
-        "skipCommit" => {
-            let outcome = engine::skip_commit(&state.executor, std::path::Path::new(&root)).await?;
-            dialog::open_conflicts_if_any(app, state, &root).await?;
-            let _ = emit_state(app, state).await;
-            Ok(crate::handlers::ops::outcome_json(&outcome))
+        // Destructive operation commands require the reviewed repo + step from
+        // the popup, via commit.operation. Never fall back to a bare action id.
+        "abortOperation" | "continueOperation" | "skipCommit" => {
+            Err(invalid("Refresh and confirm the current operation"))
         }
         // The Commit panel is shell UI: re-dispatch its shortcut so the menu
         // accelerator and the shell's key handler share one implementation.
@@ -320,28 +344,17 @@ async fn run_top(app: &AppHandle, state: &AppState, params: &Value) -> Result<Va
             Ok(Value::Null)
         }
         "createBranch" => {
-            open_new_branch_dialog(app, state, &root, "", None).await?;
+            log::new_branch::from_head(app, state, &root).await?;
             Ok(Value::Null)
         }
         other => Err(invalid(format!("unknown top action {other:?}"))),
     }
 }
 
-/// `ops.newBranch` dialog → `git branch` / `git checkout -b` (shared by the
-/// Branches popup and the log context menu).
-pub async fn open_new_branch_dialog(
-    app: &AppHandle,
-    state: &AppState,
-    root: &str,
-    initial: &str,
-    from: Option<String>,
-) -> Result<Option<String>, RpcError> {
-    let repo = state
-        .repos
-        .get(root)
-        .ok_or_else(|| crate::errors::not_found(format!("repository is not open: {root}")))?;
-    let (locals, remotes): (Vec<String>, Vec<String>) = repo
-        .refs()
+pub(super) fn new_branch_names(
+    repo: &rebased_core::repo::Repository,
+) -> (Vec<String>, Vec<String>) {
+    repo.refs()
         .iter()
         .filter(|r| {
             r.ref_type == rebased_types::RefType::Local
@@ -354,134 +367,7 @@ pub async fn open_new_branch_dialog(
                 r.push(reference.name.clone());
             }
             (l, r)
-        });
-    let current_branch = repo.info().branch.unwrap_or_else(|| "HEAD".to_owned());
-    let start_label = from.as_deref().unwrap_or(&current_branch);
-    let props = json!({
-        "title": format!("New Branch from '{start_label}'"),
-        "okLabel": "Create",
-        "initial": initial,
-        "mode": "create",
-        "checkout": true,
-        "showCheckout": true,
-        "showOverwrite": true,
-        "locals": locals,
-        "remotes": remotes,
-        "renaming": Value::Null,
-    });
-    // If no start point was selected, pin HEAD now, not at submission time.
-    let from = match from {
-        Some(from) => from,
-        None => engine::rev_parse(&state.executor, repo.root(), "HEAD")
-            .await
-            .ok_or_else(|| invalid("The repository has no commit to branch from"))?,
-    };
-    let app_handle = app.clone();
-    let root_owned = root.to_string();
-    let methods: DialogMethods = Arc::new(move |_id, method, payload| {
-        let app = app_handle.clone();
-        let root = root_owned.clone();
-        let from = from.clone();
-        Box::pin(async move {
-            if method != "submit" {
-                return Ok(DialogStep::KeepOpen);
-            }
-            let name = str_field(&payload, "name")
-                .ok_or_else(|| invalid("Specify name for the new branch"))?;
-            let checkout = payload
-                .get("checkout")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
-            let overwrite = bool_field(&payload, "overwrite");
-            let state = app.state::<AppState>();
-            let root = crate::handlers::require_open_repo(&state, &root)?;
-            let options = branches::CreateBranchOptions {
-                name: &name,
-                from: Some(&from),
-                checkout,
-                overwrite,
-                track: false,
-                smart_policy: rebased_core::ops::engine::SmartPolicy::Smart,
-            };
-            let outcome = branches::create_branch(
-                &state.executor,
-                std::path::Path::new(&root),
-                &options,
-                Some(&state.store),
-            )
-            .await?;
-            crate::handlers::ops::require_outcome_ok(&outcome)?;
-            crate::handlers::ops::after_dialog_operation(&app, &state, &root).await;
-            Ok(DialogStep::Resolve(json!({ "name": name })))
         })
-    });
-    let outcome = show_dialog(app, &state.dialogs, "ops.newBranch", props, Some(methods)).await?;
-    Ok(outcome.and_then(|v| str_field(&v, "name")))
-}
-
-/// Opens the Tag creation dialog (`ops.tag`) targeting `commit` (or `HEAD` when `None`).
-pub async fn open_new_tag_dialog(
-    app: &AppHandle,
-    state: &AppState,
-    root: &str,
-    commit: Option<String>,
-) -> Result<Option<String>, RpcError> {
-    let repo = state
-        .repos
-        .get(root)
-        .ok_or_else(|| crate::errors::not_found(format!("repository is not open: {root}")))?;
-    let info = repo.info();
-    let tags: Vec<String> = repo
-        .refs()
-        .iter()
-        .filter(|r| r.ref_type == rebased_types::RefType::Tag)
-        .map(|r| r.name.clone())
-        .collect();
-    let props = json!({
-        "root": root,
-        "repoName": info.name,
-        "currentBranch": info.branch.unwrap_or_default(),
-        "commit": commit,
-        "tags": tags,
-    });
-    let app_handle = app.clone();
-    let root_owned = root.to_string();
-    let methods: DialogMethods = Arc::new(move |_id, method, payload| {
-        let app = app_handle.clone();
-        let root = root_owned.clone();
-        Box::pin(async move {
-            if method != "submit" {
-                return Ok(DialogStep::KeepOpen);
-            }
-            let name = str_field(&payload, "name")
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| invalid("Specify tag name"))?;
-            let force = bool_field(&payload, "force");
-            let commit_target = str_field(&payload, "commit")
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-            let message = str_field(&payload, "message")
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-            let state = app.state::<AppState>();
-            rebased_core::ops::history::create_tag(
-                &state.executor,
-                std::path::Path::new(&root),
-                &name,
-                message.as_deref(),
-                commit_target.as_deref(),
-                force,
-            )
-            .await?;
-            if let Some(repo) = state.repos.get(&root) {
-                let _ = repo.refresh().await;
-            }
-            Ok(DialogStep::Resolve(json!({ "name": name })))
-        })
-    });
-    let outcome = show_dialog(app, &state.dialogs, "ops.tag", props, Some(methods)).await?;
-    Ok(outcome.and_then(|v| str_field(&v, "name")))
 }
 
 // ---------------------------------------------------------------- worktrees
@@ -677,6 +563,36 @@ async fn run_ref(app: &AppHandle, state: &AppState, params: &Value) -> Result<Va
     let action =
         str_field(params, "action").ok_or_else(|| invalid("branches.runRef requires an action"))?;
     let tracked = log::command_id(&action) == "trackRemote";
+    let checkout = matches!(log::command_id(&action), "checkout" | "newBranchFrom");
+    let update = log::command_id(&action) == "update";
+    let compare = log::command_id(&action) == "compare";
+    let integrate = matches!(
+        log::command_id(&action),
+        "mergeIntoCurrent"
+            | "rebaseCurrentOnto"
+            | "checkoutAndRebase"
+            | "checkoutAndUpdate"
+            | "pullMerge"
+            | "pullRebase"
+    );
+    let local_edit = address.ref_type == BranchRefKind::Local
+        && matches!(log::command_id(&action), "rename" | "delete");
+    let tag_edit = address.ref_type == BranchRefKind::Tag
+        && matches!(log::command_id(&action), "push" | "delete");
+    let favorite = log::command_id(&action) == "toggleFavorite";
+    if (checkout || update || local_edit || integrate || compare || tag_edit || favorite)
+        && address.root.is_none()
+    {
+        return Err(invalid("Select a branch or tag in one repository."));
+    }
+    if log::command_id(&action) == "delete"
+        && address.ref_type == BranchRefKind::Remote
+        && address.root.is_none()
+    {
+        let message = "Select a remote branch in one repository.";
+        crate::events::emit_error_toast(app, "Delete Remote Branch", message.into());
+        return Err(invalid(message));
+    }
     let root = match &address.root {
         Some(root) => root.clone(),
         None if tracked => {
@@ -687,7 +603,15 @@ async fn run_ref(app: &AppHandle, state: &AppState, params: &Value) -> Result<Va
         None => crate::handlers::require_root(state, None)?,
     };
     let args = ref_action_args(&address, &action, &root, params);
-    let result = log::branch_action(app, state, &args).await;
+    let result = log::branch_action(app, state, &args, None).await;
+    // Comparison is read-only and does not require rebuilding the popup model.
+    if compare {
+        return result;
+    }
+    if checkout || update || local_edit || integrate || tag_edit {
+        // The callers report rejections in the shell. The host refreshes the model.
+        return result;
+    }
     if let Err(error) = &result {
         if tracked {
             crate::events::emit_error_toast(app, "Tracked Branch", error.message.clone());
@@ -711,6 +635,8 @@ fn ref_action_args(address: &RefAddress, action: &str, root: &str, params: &Valu
         },
         "root": root,
         "currentBranch": str_field(params, "currentBranch"),
+        "expectedHead": str_field(params, "expectedHead"),
+        "expectedHash": str_field(params, "expectedHash"),
         "path": str_field(params, "path"),
         "arg": str_field(params, "arg"),
     })
@@ -796,6 +722,12 @@ pub struct BranchesRunRefParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub current_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub expected_head: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub expected_hash: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub path: Option<String>,
@@ -1095,6 +1027,17 @@ mod tests {
         assert_eq!(args["currentBranch"], Value::Null);
         assert_eq!(args["path"], Value::Null);
         assert_eq!(args["arg"], Value::Null);
+        let request: BranchesRunRefParams = serde_json::from_value(json!({
+            "root":"/r","type":"tag","name":"feature","action":"checkout",
+            "currentBranch":"main","expectedHead":"a".repeat(40),"expectedHash":"b".repeat(40),
+        }))
+        .unwrap();
+        let params = typed_params(&request, "branches.runRef").unwrap();
+        let args = ref_action_args(&parse_address(&params).unwrap(), "checkout", "/r", &params);
+        assert_eq!(args["currentBranch"], "main");
+        assert_eq!(args["expectedHead"], "a".repeat(40));
+        assert_eq!(args["expectedHash"], "b".repeat(40));
+        assert_eq!(args["type"], "tag");
 
         let args = ref_action_args(
             &address,
@@ -1121,6 +1064,52 @@ mod tests {
                 wire
             );
         }
+    }
+
+    #[tokio::test]
+    async fn fetch_updates_each_open_clone_from_its_own_remote_and_skips_closed_roots() {
+        use test_support::git;
+
+        let mut cleanup = test_support::Cleanup::new();
+        let seed = cleanup.repo("fetch-seed");
+        let base = cleanup.dir("fetch-scope").canonicalize().unwrap();
+        let a = base.join("a/project");
+        let b = base.join("b/project");
+        let left = base.join("left.git");
+        let right = base.join("right.git");
+        let state = test_state();
+        for (clone, remote) in [(&a, &left), (&b, &right)] {
+            git(&seed, &["clone", "--bare", ".", remote.to_str().unwrap()]);
+            git(
+                &base,
+                &["clone", remote.to_str().unwrap(), clone.to_str().unwrap()],
+            );
+            state.repos.open(clone).await.unwrap().unwrap();
+        }
+        let a_root = a.to_string_lossy().into_owned();
+        let b_root = b.to_string_lossy().into_owned();
+        state.set_active_root(Some(b_root.clone()));
+        let has = |dir: &std::path::Path, name: &str| {
+            let reference = format!("refs/remotes/origin/{name}");
+            git(dir, &["for-each-ref", "--format=%(refname)", &reference]).trim() == reference
+        };
+
+        // The refs appear only after both same-named clones are open.
+        git(&left, &["branch", "only-a"]);
+        git(&right, &["branch", "only-b"]);
+        assert!(!has(&a, "only-a") && !has(&b, "only-b"));
+        assert_eq!(fetch_open_repositories(&state).await, (2, vec![]));
+        assert!(has(&a, "only-a") && !has(&a, "only-b"));
+        assert!(has(&b, "only-b") && !has(&b, "only-a"));
+        assert_eq!(state.active_root(), Some(b_root.clone()));
+
+        assert!(state.repos.close(&a_root));
+        git(&left, &["branch", "after-close"]);
+        git(&right, &["branch", "still-open"]);
+        assert_eq!(fetch_open_repositories(&state).await, (1, vec![]));
+        assert!(!has(&a, "after-close"));
+        assert!(has(&b, "still-open"));
+        assert_eq!(state.active_root(), Some(b_root));
     }
 
     #[tokio::test]
@@ -1207,6 +1196,153 @@ mod tests {
         assert!(model.common.is_empty());
         assert!(!model.fetching);
         test_support::assert_clean(&dir);
+    }
+
+    #[tokio::test]
+    async fn my_branches_matches_exclusive_authors_per_clone_not_shared_names() {
+        if !test_support::isolated("handlers::branches::tests::my_branches_matches_exclusive_authors_per_clone_not_shared_names"){return;}
+        let mut cleanup = test_support::Cleanup::new();
+        let a = cleanup.repo("mine-a").canonicalize().unwrap();
+        let b = cleanup.repo("mine-b").canonicalize().unwrap();
+        let state = test_state();
+        for root in [&a, &b] {
+            let run = |args: &[&str]| test_support::git(root, args);
+            let me = if root == &a {
+                "alpha@example.com"
+            } else {
+                "beta@example.com"
+            };
+            run(&["config", "user.email", me]);
+            run(&["switch", "-c", "feature/x"]);
+            if root == &a {
+                run(&[
+                    "commit",
+                    "--allow-empty",
+                    "--author",
+                    "Test <other@example.com>",
+                    "-m",
+                    "same name, different address",
+                ]);
+            }
+            run(&[
+                "commit",
+                "--allow-empty",
+                "--author",
+                &format!("Alias <{me}>"),
+                "-m",
+                "own tip",
+            ]);
+            // Its own tracking ref also contains the branch: it must not
+            // hide a co-author by reducing the query to the branch tip.
+            run(&["remote", "add", "origin", root.to_str().unwrap()]);
+            run(&["update-ref", "refs/remotes/origin/feature/x", "HEAD"]);
+            run(&["branch", "--set-upstream-to=origin/feature/x", "feature/x"]);
+            // The similarly named local branch must not consume the remote's exclusion.
+            run(&["branch", "origin/feature/x", "main"]);
+            run(&["switch", "main"]);
+            if root == &b {
+                run(&["switch", "-c", "not-mine"]);
+                run(&[
+                    "commit",
+                    "--allow-empty",
+                    "--author",
+                    "Test <alpha@example.com>",
+                    "-m",
+                    "author configured in A only",
+                ]);
+                run(&["switch", "main"]);
+            }
+            run(&["tag", "feature/x"]);
+            run(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+            state.repos.open(root).await.unwrap().unwrap();
+        }
+        let init = log::open_tab(&state, json!({"repoRoots":[a,b],"mode":"log","multi":true}))
+            .await
+            .unwrap();
+        let tab = state.log.tab(init["tabId"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            tab.my_branches().await.unwrap(),
+            vec![format!("{}\0refs/heads/feature/x", b.display())]
+        );
+        test_support::git(&b, &["config", "--unset", "user.name"]);
+        test_support::git(&b, &["config", "--unset", "user.email"]);
+        assert!(
+            tab.my_branches().await.unwrap().is_empty(),
+            "never borrow author configuration from clone A"
+        );
+    }
+
+    #[tokio::test]
+    async fn favorites_are_exact_per_clone_and_namespace_after_reopening() {
+        if !test_support::isolated("handlers::branches::tests::favorites_are_exact_per_clone_and_namespace_after_reopening"){return;}
+        let mut cleanup = test_support::Cleanup::new();
+        let a = cleanup.repo("fav-a").canonicalize().unwrap();
+        let b = cleanup.repo("fav-b").canonicalize().unwrap();
+        let state = test_state();
+        for root in [&a, &b] {
+            let run = |args: &[&str]| test_support::git(root, args);
+            run(&["branch", "topic"]);
+            run(&["branch", "origin/topic"]);
+            run(&["tag", "topic"]);
+            run(&["update-ref", "refs/remotes/origin/topic", "HEAD"]);
+            state.repos.open(root).await.unwrap().unwrap();
+        }
+        let readonly = |root: &Path| {
+            (
+                test_support::git(root, &["show-ref", "--head"]),
+                std::fs::read(root.join(".git/config")).unwrap(),
+                test_support::git(root, &["ls-files", "--stage"]),
+                std::fs::read(root.join("a.txt")).unwrap(),
+            )
+        };
+        let before = (readonly(&a), readonly(&b), load_settings(&state));
+        state.set_active_root(Some(a.to_string_lossy().into_owned()));
+        let open = log::open_tab(&state, json!({"repoRoot":b,"mode":"log"}))
+            .await
+            .unwrap();
+        let tab = open["tabId"].as_str();
+        let mark =
+            |root: &Path, arg: &str| json!({"root":root,"type":"local","name":"topic","arg":arg});
+        for bad in [
+            json!({"type":"local","name":"topic"}),
+            json!({"root":b,"type":"tag","name":"topic"}),
+            json!({"root":b,"type":"local","name":"missing"}),
+            mark(&a, "add"),
+        ] {
+            assert!(favorite(&state, &bad, tab).await.is_err());
+        }
+        let common = |tree: &rebased_types::BranchesState| {
+            tree.common
+                .iter()
+                .find(|r| r.full_name == "refs/heads/topic")
+                .unwrap()
+                .favorite
+                .unwrap_or(false)
+        };
+        let model = build_state(&state).await.unwrap();
+        assert!(model.sync && !common(&model));
+        for _ in 0..2 {
+            favorite(&state, &mark(&b, "add"), tab).await.unwrap();
+        }
+        let remote = json!({"root":b,"type":"remote","name":"origin/topic","arg":"add"});
+        favorite(&state, &remote, None).await.unwrap();
+        assert!(!common(&build_state(&state).await.unwrap()));
+        favorite(&state, &mark(&a, "add"), None).await.unwrap();
+        assert!(common(&build_state(&state).await.unwrap()));
+        favorite(&state, &mark(&a, "remove"), None).await.unwrap();
+        let reopened = state_sharing_store(Arc::clone(&state.store));
+        for root in [&a, &b] {
+            let repo = reopened.repos.open(root).await.unwrap().unwrap();
+            let favorites = repo.favorites();
+            assert_eq!(favorites.contains("refs/heads/topic"), root == &b);
+            assert_eq!(favorites.contains("refs/remotes/origin/topic"), root == &b);
+            assert!(!favorites.contains("refs/heads/origin/topic"));
+            assert!(!favorites.contains("refs/tags/topic"));
+        }
+        assert_eq!(
+            (readonly(&a), readonly(&b), load_settings(&reopened)),
+            before
+        );
     }
 
     /// Favorites are persisted under `favorites:<root>`: a second `AppState`

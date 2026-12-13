@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Manager, State};
 
 use crate::dialog_host::{self, emit_typed_to, DialogMethods, DialogStep};
-use crate::errors::{bool_field, invalid, not_found, str_field, str_list_field, unknown_method};
+use crate::errors::{invalid, not_found, str_field, str_list_field, unknown_method};
 use crate::handlers::{require_repo, split_change_key};
 use crate::rpc::RpcError;
 use crate::windows::{self, MAIN_WINDOW};
@@ -129,6 +129,19 @@ where
 
 // ---------------------------------------------------------------- conflicts
 
+pub(super) async fn prepare_conflicts_dialog(
+    state: &AppState,
+    root: &str,
+) -> Result<(String, Value), RpcError> {
+    if root.trim().is_empty() {
+        return Err(invalid("Select a repository to resolve conflicts"));
+    }
+    let (_, repo) = require_repo(state, Some(root.to_string()))?;
+    let snapshot = state.conflicts.start_session(&repo, None).await?;
+    let payload = snapshot_payload(state, &snapshot);
+    Ok((snapshot.session_id, payload))
+}
+
 /// Starts an iterative Conflicts session for `root` and opens the
 /// `commit.conflicts` dialog in the background (fire-and-forget: the ops
 /// call returns while the user resolves). Returns the dialog session id.
@@ -137,10 +150,7 @@ pub async fn start_conflicts_dialog(
     state: &AppState,
     root: &str,
 ) -> Result<String, RpcError> {
-    let (_, repo) = require_repo(state, Some(root.to_string()))?;
-    let snapshot = state.conflicts.start_session(&repo, None).await?;
-    let session_id = snapshot.session_id.clone();
-    let payload = snapshot_payload(state, &snapshot);
+    let (session_id, payload) = prepare_conflicts_dialog(state, root).await?;
     let methods = conflicts_methods(app, &session_id);
     let dialog_app = app.clone();
     let host = Arc::clone(&state.dialogs);
@@ -155,16 +165,7 @@ pub async fn start_conflicts_dialog(
         )
         .await;
         let state = dialog_app.state::<AppState>();
-        // Keep the conflict session alive if a 3-way merge window opened from
-        // this dialog is still active; `on_merge_window_destroyed` ends it later.
-        let keep_session = state
-            .merge_windows
-            .lock()
-            .expect("merge windows")
-            .has_session(&dialog_session);
-        if !keep_session {
-            state.conflicts.end_session(&dialog_session);
-        }
+        end_conflict_dialog(&state, &dialog_session);
         // The finished operation changes the workbench state.
         let _ = crate::handlers::commit::broadcast_state(&dialog_app, &state).await;
         crate::handlers::app::broadcast_repos(&dialog_app, &state);
@@ -176,6 +177,19 @@ pub async fn start_conflicts_dialog(
         }
     });
     Ok(session_id)
+}
+
+pub(super) fn end_conflict_dialog(state: &AppState, dialog_session: &str) {
+    // Keep the conflict session alive if a 3-way merge window opened from
+    // this dialog is still active; `on_merge_window_destroyed` ends it later.
+    let keep_session = state
+        .merge_windows
+        .lock()
+        .expect("merge windows")
+        .has_session(dialog_session);
+    if !keep_session {
+        state.conflicts.end_session(dialog_session);
+    }
 }
 
 /// Opens the Conflicts dialog for every open repository that still has
@@ -272,29 +286,22 @@ pub fn conflicts_methods(app: &AppHandle, session_id: &str) -> DialogMethods {
                     Ok(DialogStep::KeepOpen)
                 }
                 "accept" => {
-                    let yours = bool_field(&params, "yours");
-                    let side = if yours { Side::Left } else { Side::Right };
-                    for path in paths(&params) {
-                        state
-                            .conflicts
-                            .accept_side_quick(&session_id, &[path.as_str()], side)
-                            .await?;
-                    }
-                    refresh_rows(&state, &session_id, &emit_rows).await?;
+                    let result = accept_conflict_rows(&state, &session_id, &params).await;
+                    // A later Git refusal must not leave earlier changes hidden.
+                    let refreshed = refresh_rows(&state, &session_id, &emit_rows).await;
+                    result?;
+                    refreshed?;
                     Ok(DialogStep::KeepOpen)
                 }
                 "revert" => {
-                    for path in paths(&params) {
-                        state
-                            .conflicts
-                            .revert_resolution(&session_id, &[path.as_str()])
-                            .await?;
-                    }
-                    refresh_rows(&state, &session_id, &emit_rows).await?;
+                    let result = revert_conflict_rows(&state, &session_id, &params).await;
+                    let refreshed = refresh_rows(&state, &session_id, &emit_rows).await;
+                    result?;
+                    refreshed?;
                     Ok(DialogStep::KeepOpen)
                 }
                 "resolveAutomatically" => {
-                    let result = state.conflicts.resolve_all_simple(&session_id).await;
+                    let result = resolve_simple_rows(&state, &session_id).await;
                     // A concurrent edit may stop a later guarded write after
                     // an earlier file was saved. Refresh without masking the error.
                     let refreshed = refresh_rows(&state, &session_id, &emit_rows).await;
@@ -302,14 +309,135 @@ pub fn conflicts_methods(app: &AppHandle, session_id: &str) -> DialogMethods {
                     refreshed?;
                     Ok(DialogStep::KeepOpen)
                 }
-                "acceptAndFinish" => {
-                    state.conflicts.accept_and_finish(&session_id).await?;
-                    Ok(DialogStep::ResolveCancel)
-                }
+                "acceptAndFinish" => finish_conflict_rows(&state, &session_id).await,
                 other => Err(unknown_method(&format!("dialog:{dialog_id}"), other)),
             }
         })
     })
+}
+
+/// The dialog is scoped to a single session. Validate the entire request
+/// against fresh unresolved rows before discarding any part of a change key.
+pub(super) async fn accept_conflict_rows(
+    state: &AppState,
+    session_id: &str,
+    params: &Value,
+) -> Result<(), RpcError> {
+    let stale = || invalid("The selected conflicts changed. Refresh the Conflicts dialog.");
+    let request: DialogConflictsAcceptParams =
+        serde_json::from_value(params.clone()).map_err(|_| stale())?;
+    let snapshot = state.conflicts.session_snapshot(session_id).await?;
+    let paths = selected_conflicts(state, &snapshot, &request.keys, |r| !r.resolved)?;
+    let side = if request.yours {
+        Side::Left
+    } else {
+        Side::Right
+    };
+    state
+        .conflicts
+        .accept_side_quick(session_id, &paths, side)
+        .await?;
+    Ok(())
+}
+
+fn selected_conflicts<'a>(
+    state: &AppState,
+    snapshot: &ConflictSessionSnapshot,
+    keys: &'a [String],
+    eligible: impl Fn(&ConflictRow) -> bool,
+) -> Result<Vec<&'a str>, RpcError> {
+    let stale = || invalid("The selected conflicts changed. Refresh the Conflicts dialog.");
+    if keys.is_empty() || state.repos.get(&snapshot.root).is_none() {
+        return Err(stale());
+    }
+    let mut available: std::collections::HashSet<_> = snapshot
+        .rows
+        .iter()
+        .filter(|row| eligible(row))
+        .map(|row| row.path.as_str())
+        .collect();
+    let mut paths = Vec::with_capacity(keys.len());
+    {
+        let windows = state.merge_windows.lock().expect("merge windows");
+        for key in keys {
+            let (root, path) = key.split_once('\0').ok_or_else(stale)?;
+            if root != snapshot.root || !available.remove(path) {
+                return Err(stale());
+            }
+            if windows.has_file(root, path) {
+                return Err(invalid(format!(
+                    "Close the Merge window for {path} before modifying the resolution."
+                )));
+            }
+            paths.push(path);
+        }
+    }
+    Ok(paths)
+}
+
+pub(super) async fn revert_conflict_rows(
+    state: &AppState,
+    session_id: &str,
+    params: &Value,
+) -> Result<(), RpcError> {
+    let request: DialogConflictsPathsParams = serde_json::from_value(params.clone())
+        .map_err(|_| invalid("Select the conflicts to revert."))?;
+    let snapshot = state.conflicts.session_snapshot(session_id).await?;
+    let paths = selected_conflicts(state, &snapshot, &request.keys, |r| {
+        r.badge.is_some_and(|(n, _)| n > 0)
+    })?;
+    state
+        .conflicts
+        .revert_resolution(session_id, &paths)
+        .await?;
+    Ok(())
+}
+
+async fn idle_conflicts(
+    state: &AppState,
+    session_id: &str,
+) -> Result<ConflictSessionSnapshot, RpcError> {
+    let snapshot = state.conflicts.session_snapshot(session_id).await?;
+    if state.repos.get(&snapshot.root).is_none() {
+        return Err(invalid("The repository is no longer open."));
+    }
+    let windows = state.merge_windows.lock().expect("merge windows");
+    if snapshot
+        .rows
+        .iter()
+        .any(|row| windows.has_file(&snapshot.root, &row.path))
+    {
+        return Err(invalid(
+            "Close the active Merge window before changing these conflicts.",
+        ));
+    }
+    Ok(snapshot)
+}
+
+pub(super) async fn resolve_simple_rows(
+    state: &AppState,
+    session_id: &str,
+) -> Result<(), RpcError> {
+    idle_conflicts(state, session_id).await?;
+    state.conflicts.resolve_all_simple(session_id).await?;
+    Ok(())
+}
+
+pub(super) async fn finish_conflict_rows(
+    state: &AppState,
+    session_id: &str,
+) -> Result<DialogStep, RpcError> {
+    let snapshot = idle_conflicts(state, session_id).await?;
+    if !snapshot.can_finish {
+        return Err(invalid("Resolve the remaining conflicts before finishing."));
+    }
+    let outcome = state.conflicts.accept_and_finish(session_id).await?;
+    if outcome.remaining_conflicts != 0 {
+        return Err(invalid(
+            "Some conflicts remain. Close and reopen Conflicts.",
+        ));
+    }
+    Ok(DialogStep::ResolveCancel)
 }
 
 fn validate_manual_merge_paths(rows: &[ConflictRow], paths: &[String]) -> Result<(), RpcError> {
@@ -530,6 +658,13 @@ pub struct DialogCreatePatchBrowseFileParams {
     pub path: Option<String>,
 }
 
+/// Required only for the Push dialog, which shares the rebase file commands.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct PushPreviewGeneration {
+    pub target: u32,
+    pub selection: u32,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DialogRebaseCommitChangesParams {
@@ -537,6 +672,9 @@ pub struct DialogRebaseCommitChangesParams {
     #[specta(optional)]
     pub root: Option<String>,
     pub hashes: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub push_preview: Option<PushPreviewGeneration>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
@@ -547,6 +685,9 @@ pub struct DialogRebaseShowDiffParams {
     pub root: Option<String>,
     pub change: rebased_types::Change,
     pub hash: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub push_preview: Option<PushPreviewGeneration>,
 }
 
 /// Generic `dialog:<dialogId>` resolver — Esc / the window's close button.

@@ -58,6 +58,8 @@ export function openRemoteInBrowser(target: ExternalTarget): void {
 export interface ExternalToolMenuOptions {
   /** Hide "Open Remote in Browser" (no commit / remote context). */
   remote?: boolean;
+  /** Blame may point to a different file and line in the owning commit. */
+  remoteLocation?: { path: string; line: number };
   /** Line number to name in the editor entry. */
   line?: number;
 }
@@ -78,7 +80,7 @@ export function externalToolEntries(target: ExternalTarget, opts: ExternalToolMe
     { label: t('Open in Terminal'), icon: 'toolwindows/run', action: () => openInTerminal(target) },
   ];
   if (opts.remote !== false) {
-    entries.push({ label: t('Open Remote in Browser'), icon: 'toolwindows/web', action: () => openRemoteInBrowser(target) });
+    entries.push({ label: t('Open Remote in Browser'), icon: 'toolwindows/web', action: () => openRemoteInBrowser({ ...target, ...opts.remoteLocation }) });
   }
   return entries;
 }

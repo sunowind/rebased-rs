@@ -498,6 +498,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_failed_refresh_and_retry_leave_the_other_open_repository_untouched() {
+        use crate::ops::test_support::TempDir;
+
+        let exec = test_executor();
+        let a = TempDir::new("refresh-unavailable");
+        let b = TempDir::new("refresh-other");
+        init_repo(&exec, a.path()).await;
+        init_repo(&exec, b.path()).await;
+        fs::write(b.path().join("a.txt"), "unsaved in B\n").unwrap();
+        let manager = RepositoryManager::new(exec, None);
+        let other = manager.open(b.path()).await.unwrap().unwrap().summary();
+        assert!(other.has_tracked_changes);
+        let target = manager.open(a.path()).await.unwrap().unwrap();
+        let root = target.summary().root;
+        let git = a.path().join(".git");
+        let disabled = a.path().join("git-disabled");
+
+        fs::rename(&git, &disabled).unwrap();
+        let failed = manager.get(&root).unwrap();
+        assert!(failed.refresh_checked().await.is_err());
+        assert!(failed.summary().refresh_error.is_some());
+        assert!(manager.repo_summaries().contains(&other));
+
+        fs::rename(&disabled, &git).unwrap();
+        let recovered = manager.get(&root).unwrap();
+        recovered.refresh_checked().await.unwrap();
+        assert_eq!(recovered.summary().root, root);
+        assert!(recovered.summary().refresh_error.is_none());
+        assert_eq!(manager.repo_summaries().len(), 2);
+        assert!(manager.repo_summaries().contains(&other));
+        assert_eq!(fs::read(b.path().join("a.txt")).unwrap(), b"unsaved in B\n");
+    }
+
+    #[tokio::test]
     async fn close_removes_the_repository() {
         let exec = test_executor();
         let dir = temp_dir("close");

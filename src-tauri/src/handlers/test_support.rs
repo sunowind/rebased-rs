@@ -76,9 +76,74 @@ impl Drop for Cleanup {
     }
 }
 
+// The test executor and the sanitized subprocess must resolve the same Git.
+pub fn runner_git_path() -> std::ffi::OsString {
+    std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into())
+}
+
+// A test launched from a Git hook can inherit a completely different worktree,
+// index, object store and config. Allowlist the environment per child process;
+// never change the environment shared with concurrently running tests.
+pub fn clean_git_env(cmd: &mut Command) -> &mut Command {
+    // Only PATH is inherited; Git hook variables and configs stay isolated.
+    cmd.env_clear()
+        .env("PATH", runner_git_path())
+        .env("HOME", "/dev/null")
+        .env("LC_ALL", "C")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_ATTR_NOSYSTEM", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_TEMPLATE_DIR", "")
+}
+
+// The app's GitExecutor also launches git, not just test_support::git.
+pub fn isolated(name: &str) -> bool {
+    const MARK: &str = "REBASED_CHECKOUT_FIXTURE";
+    if std::env::var(MARK).as_deref() == Ok(name) {
+        for var in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_CONFIG_COUNT",
+        ] {
+            assert!(std::env::var_os(var).is_none());
+        }
+        return true;
+    }
+    let mut cleanup = Cleanup::new();
+    let home = cleanup.dir("checkout-home");
+    let mut runner = Command::new(std::env::current_exe().unwrap());
+    let output = clean_git_env(&mut runner)
+        .env("HOME", &home)
+        .env("GIT_ALLOW_PROTOCOL", "file")
+        .env(MARK, name)
+        .args(["--exact", name, "--nocapture"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains(name) && stdout.contains("1 passed"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
+}
+
+fn fixture_git() -> Command {
+    let mut cmd = Command::new("git");
+    clean_git_env(&mut cmd)
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com")
+        .args(["-c", "core.hooksPath=/dev/null"]);
+    cmd
+}
+
 /// Runs `git` in `dir` and returns stdout+stderr (panics on failure).
 pub fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = fixture_git()
         .args(args)
         .current_dir(dir)
         .output()
@@ -95,7 +160,7 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
 /// Runs `git` in `dir` and returns stdout+stderr, without asserting the exit
 /// status (for commands that are expected to fail, e.g. a conflicting merge).
 pub fn git_may_fail(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = fixture_git()
         .args(args)
         .current_dir(dir)
         .output()
@@ -111,7 +176,7 @@ pub fn git_may_fail(dir: &Path, args: &[&str]) -> String {
 /// initial commit containing `a.txt`.
 pub fn init_repo(tag: &str) -> PathBuf {
     let dir = temp_dir(tag);
-    git(&dir, &["init", "-q", "-b", "main"]);
+    git(&dir, &["init", "--template=", "-q", "-b", "main"]);
     git(&dir, &["config", "user.email", "test@example.com"]);
     git(&dir, &["config", "user.name", "Test"]);
     git(&dir, &["config", "commit.gpgsign", "false"]);
@@ -157,4 +222,27 @@ pub fn init_conflicted_repo(tag: &str) -> PathBuf {
     let out = git_may_fail(&dir, &["merge", "feature"]);
     assert!(out.contains("CONFLICT"), "merge did not conflict:\n{out}");
     dir
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn sanitized_fixture_and_app_executor_use_the_launcher_git() {
+        let launcher = Command::new("git").arg("--version").output().unwrap();
+        let isolated = fixture_git().arg("--version").output().unwrap();
+        assert!(launcher.status.success() && isolated.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&isolated.stdout),
+            String::from_utf8_lossy(&launcher.stdout),
+        );
+
+        let app = crate::test_state();
+        let executor = app.executor.run(None, &["--version"]).await.unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&executor.stdout),
+            String::from_utf8_lossy(&launcher.stdout),
+        );
+    }
 }

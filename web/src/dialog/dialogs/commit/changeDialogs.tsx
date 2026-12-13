@@ -1,4 +1,4 @@
-import { useState } from 'preact/hooks';
+import { useRef, useState } from 'preact/hooks';
 import { Button, Checkbox } from '../../../lib/components';
 import { t } from '../../../lib/l10n';
 import type { Change, ShelfInfo } from '../../../types/bindings';
@@ -12,29 +12,51 @@ registerDialog<{ files: Change[]; selected: string[]; groupByDirectory: boolean 
   const [included, setIncluded] = useState(new Set(props.selected));
   const [deleteAdded, setDeleteAdded] = useState(false);
   const [error, setError] = useState<string>();
-  const hasAdded = props.files.some(f => included.has(changeKey(f)) && (f.status === 'A' || f.status === 'C'));
-  const ok = async () => setError(await submit({ keys: [...included], deleteAdded }));
+  const [busy, setBusy] = useState(false);
+  const submitting = useRef(false);
+  const additions = props.files.filter(f => f.status === 'A' || f.status === 'C').map(changeKey);
+  const hasAdded = additions.some(key => included.has(key));
+  const select = (next: Set<string>) => {
+    if (submitting.current) return;
+    // A destructive opt-in belongs only to the specific additions and copies on screen.
+    if (additions.some(key => next.has(key) !== included.has(key))) setDeleteAdded(false);
+    setIncluded(next);
+  };
+  const close = () => { if (!submitting.current) cancel(); };
+  const ok = async () => {
+    if (submitting.current || !included.size) return;
+    submitting.current = true;
+    setBusy(true);
+    try {
+      const failure = await submit({ keys: [...included], deleteAdded: hasAdded && deleteAdded });
+      if (failure) setDeleteAdded(false);
+      setError(failure);
+    } finally {
+      submitting.current = false;
+      setBusy(false);
+    }
+  };
   return (
     <DialogFrame
       title={t('Rollback Changes')}
       width={620}
       height={520}
       resizable
-      onCancel={cancel}
+      onCancel={close}
       onOk={ok}
-      okDisabled={!included.size}
+      okDisabled={busy || !included.size}
       error={error}
-      left={<Checkbox checked={deleteAdded} disabled={!hasAdded} onChange={setDeleteAdded} label={t('Delete local copies of added files')} />}
+      left={<Checkbox checked={deleteAdded} disabled={busy || !hasAdded} onChange={setDeleteAdded} label={t('Delete local copies of added files')} />}
       buttons={
         <>
-          <Button onClick={cancel}>{t('Cancel')}</Button>
-          <Button primary disabled={!included.size} onClick={ok}>
+          <Button disabled={busy} onClick={close}>{t('Cancel')}</Button>
+          <Button primary disabled={busy || !included.size} onClick={ok}>
             {t('Rollback')}
           </Button>
         </>
       }
     >
-      <ChangesSelector files={props.files} included={included} onIncludedChange={setIncluded} groupByDirectory={props.groupByDirectory} />
+      <ChangesSelector files={props.files} included={included} onIncludedChange={select} groupByDirectory={props.groupByDirectory} />
     </DialogFrame>
   );
 });
@@ -44,7 +66,9 @@ registerDialog<{ files: Change[]; selected: string[]; name: string; groupByDirec
   const [included, setIncluded] = useState(new Set(props.selected));
   const [name, setName] = useState(props.name);
   const [error, setError] = useState<string>();
-  const ok = async () => setError(await submit({ keys: [...included], name }));
+  const ok = async () => {
+    if (included.size) setError(await submit({ keys: [...included], name }));
+  };
   return (
     <DialogFrame
       title={t('Shelve Changes')}
@@ -126,33 +150,50 @@ registerDialog<{ mode: 'new' | 'edit'; name: string; comment: string; makeActive
   const [comment, setComment] = useState(props.comment);
   const [makeActive, setMakeActive] = useState(props.makeActive);
   const [error, setError] = useState<string>();
+  const submitting = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const close = () => { if (!submitting.current) cancel(); };
+  const onTextKey = (e: KeyboardEvent) => {
+    if (e.key !== 'Enter' || (!e.isComposing && e.keyCode !== 229 && !e.repeat)) return;
+    // Leave composition and multiline editing to the field, not the frame's default OK action.
+    e.stopPropagation();
+  };
   const validation = !name.trim() ? t('Changelist name cannot be empty') : props.existing.includes(name.trim()) ? t('Changelist "{0}" already exists', name.trim()) : undefined;
   const ok = async () => {
+    if (submitting.current) return;
     if (validation) return setError(validation);
-    setError(await submit({ name: name.trim(), comment, makeActive }));
+    submitting.current = true;
+    setBusy(true);
+    try {
+      setError(await submit({ name: name.trim(), comment, makeActive }));
+    } finally {
+      submitting.current = false;
+      setBusy(false);
+    }
   };
   return (
     <DialogFrame
       title={props.mode === 'new' ? t('New Changelist') : t('Edit Changelist')}
       width={460}
-      onCancel={cancel}
+      onCancel={close}
       onOk={ok}
+      okDisabled={busy}
       error={error}
-      left={<Checkbox checked={makeActive} onChange={setMakeActive} label={t('Set active')} disabled={props.mode === 'edit' && props.makeActive} />}
+      left={<Checkbox checked={makeActive} onChange={setMakeActive} label={t('Set active')} disabled={busy || (props.mode === 'edit' && props.makeActive)} />}
       buttons={
         <>
-          <Button onClick={cancel}>{t('Cancel')}</Button>
-          <Button primary onClick={ok} disabled={!!validation}>
+          <Button onClick={close} disabled={busy}>{t('Cancel')}</Button>
+          <Button primary onClick={ok} disabled={busy || !!validation}>
             {t('OK')}
           </Button>
         </>
       }
     >
       <Row label={t('Name:')}>
-        <input class={`text-field ${error && validation ? 'error' : ''}`} autofocus value={name} onInput={e => (setName((e.currentTarget as HTMLInputElement).value), setError(undefined))} />
+        <input class={`text-field ${error && validation ? 'error' : ''}`} autofocus disabled={busy} onKeyDown={onTextKey} value={name} onInput={e => (setName((e.currentTarget as HTMLInputElement).value), setError(undefined))} />
       </Row>
       <Row label={t('Comment:')} top>
-        <textarea class="text-area" style={{ height: '90px', userSelect: 'text' }} value={comment} onInput={e => setComment((e.currentTarget as HTMLTextAreaElement).value)} />
+        <textarea class="text-area" style={{ height: '90px', userSelect: 'text' }} disabled={busy} onKeyDown={onTextKey} value={comment} onInput={e => setComment((e.currentTarget as HTMLTextAreaElement).value)} />
       </Row>
     </DialogFrame>
   );

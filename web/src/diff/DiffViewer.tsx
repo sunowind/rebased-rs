@@ -268,7 +268,10 @@ export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot, o
   const dark = useDark();
   const previewKind = getPreviewKind(path);
   /** Rich media preview is offered for a previewable file of a known repository. */
-  const canPreview = !!repoRoot && previewKind !== 'none';
+  // Shelf Show Diff supplies a raw blob. It has no revision:path for FilePreview,
+  // and the working tree must not be offered as an editor for that snapshot.
+  const shelfBlob = rev?.endsWith('^{blob}');
+  const canPreview = !!repoRoot && !shelfBlob && previewKind !== 'none';
   /** The embedded editor in the segmented switch is for writable working-tree previewable diffs. */
   const canEdit = canPreview && editable && !isBinaryImage(path);
   /**
@@ -276,15 +279,21 @@ export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot, o
    * toggle into the embedded `<FileViewer />` for the working-tree file on disk instead of jumping
    * out to an external editor.
    */
-  const canInlineEdit = !!repoRoot && !onOpenFile && !isBinaryImage(path);
+  const canInlineEdit = !!repoRoot && !shelfBlob && !onOpenFile && !isBinaryImage(path);
   const [mode, setMode] = useState<ViewerMode>('diff');
   /** The embedded editor mounts on its first use and then stays alive (see the render below). */
   const [editMounted, setEditMounted] = useState(false);
   /** Bumped by a successful save of the embedded editor, so the diff is recomputed. */
   const [diffToken, setDiffToken] = useState(0);
-  const [diff, setDiff] = useState<FileDiffResult | undefined>();
-  const [error, setError] = useState<string | undefined>();
-  const [loading, setLoading] = useState(true);
+  // A new request can reuse the same visible path in a different repository/revision.
+  // Never present the previous request's bytes or error under the new target.
+  const request = useMemo(() => ({ fetchDiff }), [fetchDiff, repoRoot, path, oldPath, rev]);
+  const [loaded, setLoaded] = useState<{ request: typeof request; diff: FileDiffResult }>();
+  const [failure, setFailure] = useState<{ request: typeof request; message: string }>();
+  const [fetching, setFetching] = useState(true);
+  const diff = loaded?.request === request ? loaded.diff : undefined;
+  const error = failure?.request === request ? failure.message : undefined;
+  const loading = fetching || (!diff && error === undefined);
   const [full, setFull] = useState(false);
   const [unified, setUnified] = useState<boolean>(() => persisted('diff.unified', false));
   const [collapseSetting, setCollapseSetting] = useState<boolean>(() => persisted('diff.collapse', true));
@@ -302,11 +311,12 @@ export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot, o
   // A new file / revision pair starts collapsed again (embedded preview switches in place).
   useEffect(() => setFull(false), [fetchDiff, path, oldPath]);
 
-  // A different file or revision always opens on the diff itself, with a fresh embedded editor.
+  // oldPath belongs to the comparison, not the writable document. A rename becoming
+  // untracked must refresh the hunks above without discarding edits to the same file.
   useEffect(() => {
     setMode('diff');
     setEditMounted(false);
-  }, [path, oldPath, rev]);
+  }, [repoRoot, path, rev]);
 
   // The editor stays mounted once it was shown, so an unsaved buffer survives a mode switch.
   useEffect(() => {
@@ -315,20 +325,20 @@ export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot, o
 
   useEffect(() => {
     let live = true;
-    setLoading(true);
-    setError(undefined);
-    fetchDiff(collapse ? COLLAPSED_CONTEXT : FULL_CONTEXT)
-      .then(r => live && setDiff(r))
+    setFetching(true);
+    setFailure(undefined);
+    request.fetchDiff(collapse ? COLLAPSED_CONTEXT : FULL_CONTEXT)
+      .then(diff => live && setLoaded({ request, diff }))
       .catch(e => {
         if (!live) return;
-        setDiff(undefined);
-        setError(e instanceof Error ? e.message : String(e));
+        setLoaded(undefined);
+        setFailure({ request, message: e instanceof Error ? e.message : String(e) });
       })
-      .finally(() => live && setLoading(false));
+      .finally(() => live && setFetching(false));
     return () => {
       live = false;
     };
-  }, [fetchDiff, path, oldPath, collapse, diffToken]);
+  }, [request, collapse, diffToken]);
 
   const aligned = useMemo(
     () => (diff && !diff.binary && !diff.tooLarge ? alignHunks(diff.hunks, diff.oldTotal, diff.newTotal) : undefined),
@@ -458,10 +468,12 @@ export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot, o
             <ActionButton
               icon="actions/unselectAll"
               tip={t('Collapse Unchanged Fragments')}
-              toggled={collapseSetting}
+              toggled={collapse}
               onClick={() => {
-                setCollapseSetting(!collapseSetting);
-                persist('diff.collapse', !collapseSetting);
+                // A gap click only expanded this view. Toggle what is visible now.
+                setFull(false);
+                setCollapseSetting(!collapse);
+                persist('diff.collapse', !collapse);
               }}
             />
             <ActionButton
@@ -500,7 +512,17 @@ export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot, o
           </span>
         )}
       </Toolbar>
-      <div class={`diff-body mono ${unified ? 'unified' : 'side'} ${wrap ? 'wrap' : ''} ${mode === 'diff' ? '' : 'hidden'}`} ref={body} tabIndex={0}>
+      <div class={`diff-body mono ${unified ? 'unified' : 'side'} ${wrap ? 'wrap' : ''} ${mode === 'diff' ? '' : 'hidden'}`} ref={body} tabIndex={0}
+        onKeyDown={e => {
+          // F4 belongs to this focused preview only, never a log tree or hidden tab.
+          if (!onOpenFile || !repoRoot || mode !== 'diff' || e.key !== 'F4' || e.defaultPrevented ||
+              e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.repeat || e.isComposing || e.keyCode === 229 ||
+              !e.currentTarget.contains(document.activeElement) || e.currentTarget.closest('.tab-view:not(.active), [inert]') ||
+              document.querySelector('.popup, [role="dialog"], dialog[open]')) return;
+          e.preventDefault();
+          e.stopPropagation();
+          onOpenFile(repoRoot, path);
+        }}>
         {typeof content === 'string' ? <div class="diff-empty">{content}</div> : content}
       </div>
       {canPreview && mode === 'preview' && (

@@ -17,7 +17,7 @@
 // production build, which drops the sandbox (and its fixtures) from web/dist.
 import { readText as readClipboardText, writeText as writeClipboardText } from '@tauri-apps/plugin-clipboard-manager';
 import { render } from 'preact';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import '../lib/base.css';
 import './merge.css';
 import { ActionButton, Button, Separator, Spacer, Toolbar } from '../lib/components';
@@ -25,7 +25,7 @@ import { Icon } from '../lib/icons';
 import { t } from '../lib/l10n';
 import { anchorAt, MenuEntry, showMenu } from '../lib/menu';
 import { applyTheme, onThemeChange, theme } from '../lib/theme';
-import type { CompareMode, MergeFinish, MergeInit, MergeResult, MergeSettings, TitlePart } from '../types/bindings';
+import type { CompareMode, MergeEditorInit, MergeEditorSnapshot, MergeResult, MergeSettings, TitlePart } from '../types/bindings';
 import { iterativeUnprocessedMessage, MergeController, Pane, statusText, unprocessedMessage } from './controller';
 import { initMergeWasm } from './wasmBridge';
 
@@ -37,7 +37,7 @@ if (import.meta.env.DEV) {
   if (mock.installMockTauriIfRequested()) mockSessionId = mock.MOCK_MERGE_SESSION_ID;
 }
 
-const { commands, events, fire, listenEvent, inTauriShell } = await import('../lib/rpc');
+const { commands, events, listenEvent, inTauriShell } = await import('../lib/rpc');
 
 function titlePlainText(parts: TitlePart[]): string {
   return parts.map(p => p.text).join('');
@@ -59,7 +59,8 @@ interface Ask {
   icon?: 'warning' | 'question';
 }
 
-export function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
+export function MergeApp({ init, winId }: { init: MergeEditorInit; winId: string }) {
+  const editorVersion = useRef(init.editorVersion);
   const ctl = useRef<MergeController>();
   if (!ctl.current) ctl.current = new MergeController(init, init.settings, theme.dark);
   const c = ctl.current;
@@ -76,13 +77,12 @@ export function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
   const finished = useRef(false);
 
   const [saveError, setSaveError] = useState<string>();
+  const [actionError, setActionError] = useState<string>();
   const pendingProgress = useRef(Promise.resolve<unknown>(undefined));
   const confirming = useRef(false);
-  const closeGeneration = useRef(0);
   const startClose = () => {
     if (finished.current || changingIgnore.current || confirming.current) return false;
     finished.current = true;
-    closeGeneration.current++;
     c.setResultLocked(true);
     setSaveError(undefined);
     return true;
@@ -91,8 +91,8 @@ export function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
     try {
       await pendingProgress.current;
       await commands.mergeFlushAndClose(winId, discard
-        ? { result: 'CANCEL', lines: [], states: [], contentModified: false }
-        : { result, lines: c.resultLines(), states: c.states, contentModified: c.contentModified });
+        ? { editorVersion: editorVersion.current, result: 'CANCEL', lines: [], states: [], contentModified: false }
+        : { editorVersion: editorVersion.current, result, lines: c.resultLines(), states: c.states, contentModified: c.contentModified });
     } catch (error) {
       c.setResultLocked(false);
       finished.current = false;
@@ -141,9 +141,11 @@ export function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
     [winId],
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     c.mount({ left: hosts.left.current!, result: hosts.result.current!, right: hosts.right.current! }, [d1.current!, d2.current!]);
     wasDone.current = c.stats.changes === 0 && c.stats.conflicts === 0;
+    // Mount precedes the edit subscription: render the loaded model without checkpointing it.
+    setTick(n => n + 1);
     let progressTimer = 0;
     const off = c.onChange(() => {
       setTick(n => n + 1);
@@ -151,7 +153,7 @@ export function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
       clearTimeout(progressTimer);
       progressTimer = window.setTimeout(() => {
         if (finished.current || changingIgnore.current) return;
-        const snapshot: MergeFinish = { result: 'CANCEL', lines: c.resultLines(), states: c.states, contentModified: c.contentModified };
+        const snapshot: MergeEditorSnapshot = { editorVersion: editorVersion.current, result: 'CANCEL', lines: c.resultLines(), states: c.states, contentModified: c.contentModified };
         pendingProgress.current = pendingProgress.current.then(() => {
           if (finished.current || changingIgnore.current) return;
           return commands.mergeProgress(winId, snapshot).catch(showSaveError);
@@ -190,7 +192,7 @@ export function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
     setSettings(next);
     c.settings = next;
     pendingProgress.current = pendingProgress.current
-      .then(() => commands.mergeSaveSettings(winId, next))
+      .then(() => commands.mergeSaveSettings(winId, { ...next, editorVersion: editorVersion.current }))
       .catch(showSaveError);
   };
 
@@ -239,7 +241,15 @@ export function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
     if (startClose()) await flushClose(result);
   };
 
-  const compare = (mode: CompareMode) => fire(commands.mergeCompare(winId, { mode }));
+  const compare = (mode: CompareMode) => {
+    if (finished.current || confirming.current || changingIgnore.current) return;
+    const usesResult = mode === 'left-result' || mode === 'result-right' || mode === 'base-result';
+    setActionError(undefined);
+    void commands.mergeCompare(winId, {
+      mode, editorVersion: editorVersion.current,
+      ...(usesResult ? { result: c.views.result.state.doc.toString() } : {}),
+    }).catch(() => setActionError(t('Cannot show diff')));
+  };
 
   const compareMenu = (): MenuEntry[] => [
     { separator: true, label: t('Compare Contents') },
@@ -265,14 +275,18 @@ export function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
     if (changingIgnore.current || finished.current) return;
     const next = { ...settings, ignore };
     changingIgnore.current = true;
+    c.setResultLocked(true);
     try {
       // Drain earlier progress and block pending callbacks while binding the
       // new editor model to its host-side whitespace setting.
       await pendingProgress.current;
-      await commands.mergeSaveSettings(winId, next);
+      editorVersion.current = await commands.mergeSaveSettings(winId, { ...next, editorVersion: editorVersion.current });
+      // The remount is synchronous; unlock before it can auto-apply non-conflicting hunks.
+      c.setResultLocked(false);
       setSettings(next);
       c.restart(next);
     } catch (error) {
+      c.setResultLocked(false);
       showSaveError(error);
     } finally {
       changingIgnore.current = false;
@@ -333,21 +347,31 @@ export function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
 
   // Cut / Copy / Paste through the Tauri clipboard plugin (the reference routed them through the
   // host because VS Code's webview never forwards them; a Tauri webview is a plain browser context).
-  const copy = (pane: Pane) => void writeClipboardText(c.copyText(pane)).catch(() => undefined);
-  const cut = () => void writeClipboardText(c.cut()).catch(() => undefined);
-  const paste = async () => {
+  const clipboardAction = async (pane: Pane, action: 'cut' | 'copy' | 'paste') => {
+    const busy = () => finished.current || confirming.current || changingIgnore.current;
+    if (busy() || (pane !== 'result' && action !== 'copy')) return;
+    const current = c.beginClipboardRequest();
+    setActionError(undefined);
+    let text: string;
     try {
-      const generation = closeGeneration.current;
-      const text = await readClipboardText();
-      if (generation === closeGeneration.current && !finished.current) c.paste(text);
+      if (action === 'paste') text = await readClipboardText();
+      else {
+        text = c.copyText(pane);
+        await writeClipboardText(text);
+      }
     } catch {
-      // The clipboard read is unavailable (permissions / empty clipboard): keep the selection.
+      if (current()) setActionError(t('Could not access the clipboard.'));
+      return;
     }
+    // A delayed cut may become a copy, but must never delete a newer selection or draft.
+    if (!text || action === 'copy' || !current() || busy()) return;
+    if (action === 'cut') c.deleteCutSelection();
+    else c.paste(text);
   };
   const clipboardItems = (pane: Pane) => ({
-    cut: { label: t('Cut'), icon: 'general/cut', shortcut: 'Ctrl+X', action: cut },
-    copy: { label: t('Copy'), icon: 'general/copy', shortcut: 'Ctrl+C', action: () => copy(pane) },
-    paste: { label: t('Paste'), icon: 'general/paste', shortcut: 'Cmd+V', action: () => void paste() },
+    cut: { label: t('Cut'), icon: 'general/cut', shortcut: 'Ctrl+X', action: () => void clipboardAction(pane, 'cut') },
+    copy: { label: t('Copy'), icon: 'general/copy', shortcut: 'Ctrl+C', action: () => void clipboardAction(pane, 'copy') },
+    paste: { label: t('Paste'), icon: 'general/paste', shortcut: 'Cmd+V', action: () => void clipboardAction(pane, 'paste') },
   });
 
   // Move focus into the confirmation dialog when opened (safe/cancel button first).
@@ -450,7 +474,7 @@ export function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
         return;
       }
       if (document.querySelector('.popup')) return;
-      if (e.key === 'F7') {
+      if (e.key === 'F7' && !e.ctrlKey && !e.altKey && !e.metaKey) {
         e.preventDefault();
         c.navigate(e.shiftKey ? -1 : 1);
       } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
@@ -539,6 +563,10 @@ export function MergeApp({ init, winId }: { init: MergeInit; winId: string }) {
           <div class="mg-host" ref={hosts.right} />
         </div>
       </div>
+      {!saveError && actionError && <div class="mg-save-error">
+        <span role="alert">{actionError}</span>
+        <Button onClick={() => setActionError(undefined)}>{t('Close')}</Button>
+      </div>}
       {saveError && <div class="mg-save-error">
         <span role="alert">{saveError}</span>
         <Button onClick={() => void discardAfterSaveError()}>{t('Discard & Close')}</Button>

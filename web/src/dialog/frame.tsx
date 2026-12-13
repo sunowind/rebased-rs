@@ -145,6 +145,12 @@ export function DialogFrame({
       if (e.defaultPrevented) return; // an inline editor applied the Enter itself
       const el = e.target as HTMLElement;
       if (el.tagName === 'BUTTON' && !el.classList.contains('primary')) return; // native activation
+      if (e.isComposing || e.keyCode === 229 || e.repeat) {
+        // Keep IME and multiline editing native, but suppress the implicit
+        // click that Enter would still generate on a focused primary button.
+        if (el.tagName === 'BUTTON' && el === document.activeElement) e.preventDefault();
+        return;
+      }
       const inTextArea = el.tagName === 'TEXTAREA';
       if (!inTextArea || e.ctrlKey || e.metaKey) {
         e.preventDefault();

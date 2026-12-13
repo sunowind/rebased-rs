@@ -29,6 +29,8 @@ pub struct BlameCommit {
     /// `(hash, path)` of the previous revision for renamed files.
     pub previous: Option<(String, String)>,
     pub filename: String,
+    /// Only per-line copies carry a shifted, zero-based original line.
+    pub original_line: Option<u32>,
 }
 
 /// Parsed blame: per-commit metadata plus the commit of each file line
@@ -46,8 +48,10 @@ pub fn parse_blame_porcelain(out: &str) -> BlameResult {
     let mut result = BlameResult::default();
     let mut cur: Option<BlameCommit> = None;
     let mut final_line = 0usize;
+    let mut original_line = None;
     for row in out.split('\n') {
-        if let Some((hash, line)) = parse_header(row) {
+        if let Some((hash, original, line)) = parse_header(row) {
+            original_line = (original as usize != line).then_some(original - 1);
             final_line = line;
             cur = result.commits.get(&hash).cloned();
             if cur.is_none() {
@@ -75,7 +79,11 @@ pub fn parse_blame_porcelain(out: &str) -> BlameResult {
                 result.lines[idx] = if c.hash == ZERO_HASH {
                     None
                 } else {
-                    Some(c.clone())
+                    // Each short header has its own origin; never cache it by commit.
+                    Some(BlameCommit {
+                        original_line,
+                        ..c.clone()
+                    })
                 };
             }
             continue;
@@ -108,7 +116,7 @@ pub fn parse_blame_porcelain(out: &str) -> BlameResult {
                 let (h, p) = val.split_once(' ').unwrap_or((val, ""));
                 c.previous = Some((h.to_string(), p.to_string()));
             }
-            "filename" => c.filename = val.to_string(),
+            "filename" => c.filename = crate::commit::patch::unquote(val),
             _ => {}
         }
         // Keep the map in sync with the mutations above.
@@ -118,7 +126,7 @@ pub fn parse_blame_porcelain(out: &str) -> BlameResult {
 }
 
 /// `<40 hex> <n> <n>[ <n>]` header line.
-fn parse_header(row: &str) -> Option<(String, usize)> {
+fn parse_header(row: &str) -> Option<(String, u32, usize)> {
     let (hash, rest) = row.split_once(' ')?;
     if hash.len() != 40 || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
         return None;
@@ -129,10 +137,11 @@ fn parse_header(row: &str) -> Option<(String, usize)> {
     }
     // The third number (final line in the file) is what we index lines by.
     let final_line: usize = nums[1].parse().ok()?;
-    if nums.iter().any(|n| n.parse::<usize>().is_err()) {
+    let original: u32 = nums[0].parse().ok()?;
+    if original == 0 || nums.get(2).is_some_and(|n| n.parse::<usize>().is_err()) {
         return None;
     }
-    Some((hash.to_string(), final_line))
+    Some((hash.to_string(), original, final_line))
 }
 
 /// Blame options, like the reference's annotation view options.
@@ -189,6 +198,7 @@ pub async fn blame_file(
         }
         lines.push(BlameLine {
             line: i as u32,
+            original_line: c.original_line,
             hash: c.hash.clone(),
             author: c.author.clone(),
             author_time: c.author_time,

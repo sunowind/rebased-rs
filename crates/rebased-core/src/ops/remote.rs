@@ -125,11 +125,54 @@ pub async fn push(
     spec: &PushSpec,
     opts: &RunOptions,
 ) -> Result<PushOutcome, CoreError> {
+    send_push(exec, root, spec, opts, PushScope::Configured).await
+}
+
+enum PushScope<'a> {
+    Configured,
+    Reviewed(Option<&'a str>),
+}
+
+/// Honor the dialog's explicit destination and tags, not additional targets
+/// from ambient config. A lease must refer to the exact OID previewed.
+pub async fn push_reviewed(
+    exec: &GitExecutor,
+    root: &Path,
+    spec: &PushSpec,
+    opts: &RunOptions,
+    lease: Option<&str>,
+) -> Result<PushOutcome, CoreError> {
+    send_push(exec, root, spec, opts, PushScope::Reviewed(lease)).await
+}
+
+async fn send_push(
+    exec: &GitExecutor,
+    root: &Path,
+    spec: &PushSpec,
+    opts: &RunOptions,
+    scope: PushScope<'_>,
+) -> Result<PushOutcome, CoreError> {
     let mut args: Vec<String> = vec!["push".into(), "--porcelain".into(), "--progress".into()];
-    match spec.force {
-        Some(PushForce::Lease) => args.push("--force-with-lease".into()),
-        Some(PushForce::Force) => args.push("--force".into()),
-        None => {}
+    match scope {
+        PushScope::Configured => match spec.force {
+            Some(PushForce::Lease) => args.push("--force-with-lease".into()),
+            Some(PushForce::Force) => args.push("--force".into()),
+            None => {}
+        },
+        PushScope::Reviewed(lease) => {
+            args.push("--recurse-submodules=no".into());
+            if spec.tags.is_none() {
+                args.push("--no-follow-tags".into());
+            }
+            match (spec.force, lease) {
+                (Some(PushForce::Lease), Some(oid)) if is_full_hash(oid) => args.push(format!(
+                    "--force-with-lease=refs/heads/{}:{oid}",
+                    spec.target
+                )),
+                (None, None) => {}
+                _ => return Err(CoreError::Invalid("Invalid reviewed push lease".into())),
+            }
+        }
     }
     match spec.tags {
         Some(PushTags::All) => args.push("--tags".into()),
@@ -603,7 +646,36 @@ pub async fn pull(
     options: &PullOptions,
     opts: &RunOptions,
 ) -> Result<PullResult, CoreError> {
-    let args = pull_args(remote, branch, options);
+    run_pull(exec, root, pull_args(remote, branch, options), opts).await
+}
+
+/// The Pull dialog and explicit Push recovery authorize one checkout only.
+/// Git fetches and integrates inside one pull: we cannot inspect the incoming
+/// tree or intermediate replay trees here. Refuse before fetch/autostash if
+/// untracked bytes are at risk. A dirty .gitignore may be reverted by
+/// autostash, making an apparently visible local file silently replaceable.
+pub async fn pull_reviewed(
+    exec: &GitExecutor,
+    root: &Path,
+    remote: &str,
+    branch: &str,
+    options: &PullOptions,
+    opts: &RunOptions,
+) -> Result<PullResult, CoreError> {
+    crate::ops::engine::ensure_no_untracked_files(exec, root).await?;
+    let mut args = pull_args(remote, branch, options);
+    if options.rebase {
+        args.splice(0..0, ["-c".into(), "rebase.updateRefs=false".into()]);
+    }
+    run_pull(exec, root, args, opts).await
+}
+
+async fn run_pull(
+    exec: &GitExecutor,
+    root: &Path,
+    args: Vec<String>,
+    opts: &RunOptions,
+) -> Result<PullResult, CoreError> {
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let before = rev_parse(exec, root, "HEAD").await;
     let outcome = run_conflict_aware(exec, root, &arg_refs, opts).await?;
@@ -796,6 +868,66 @@ mod tests {
         .unwrap();
         crate::ops::test_support::init_repo(&exec, b.path()).await;
         (bare, a, b, exec)
+    }
+
+    #[tokio::test]
+    async fn push_runs_the_selected_roots_hook_unless_explicitly_disabled() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (bare_a, a, _clone_a, exec) = remote_setup("pre-push-a").await;
+        let (bare_b, b, _clone_b, _) = remote_setup("pre-push-b").await;
+        let mut before = Vec::new();
+        for (repo, bare) in [(&a, &bare_a), (&b, &bare_b)] {
+            sh(
+                &exec,
+                repo.path(),
+                &["config", "core.hooksPath", ".git/hooks"],
+            )
+            .await;
+            let hook = repo.path().join(".git/hooks/pre-push");
+            std::fs::write(&hook, "#!/bin/sh\nprintf 'ran' >> .git/pre-push-witness\n").unwrap();
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o700)).unwrap();
+            before.push(sh(&exec, bare.path(), &["rev-parse", "refs/heads/master"]).await);
+        }
+        let a_status = sh(&exec, a.path(), &["status", "--porcelain=v1", "--branch"]).await;
+        for (no_verify, name) in [(false, "checked"), (true, "unchecked")] {
+            let prior = sh(&exec, bare_b.path(), &["rev-parse", "refs/heads/master"]).await;
+            commit_file(&exec, b.path(), name, name).await;
+            let expected = sh(&exec, b.path(), &["rev-parse", "HEAD"]).await;
+            assert_ne!(expected, prior);
+            let result = push(
+                &exec,
+                b.path(),
+                &PushSpec {
+                    remote: "origin".into(),
+                    source: "master".into(),
+                    target: "master".into(),
+                    no_verify,
+                    ..Default::default()
+                },
+                &RunOptions::default(),
+            )
+            .await
+            .unwrap();
+            assert!(result.is_ok(), "{:?}", result.output);
+            assert_eq!(
+                sh(&exec, bare_b.path(), &["rev-parse", "refs/heads/master"]).await,
+                expected
+            );
+            assert_eq!(
+                std::fs::read_to_string(b.path().join(".git/pre-push-witness")).unwrap(),
+                "ran"
+            );
+            assert!(!a.path().join(".git/pre-push-witness").exists());
+            assert_eq!(
+                sh(&exec, bare_a.path(), &["rev-parse", "refs/heads/master"]).await,
+                before[0]
+            );
+            assert_eq!(
+                sh(&exec, a.path(), &["status", "--porcelain=v1", "--branch"]).await,
+                a_status
+            );
+        }
     }
 
     #[tokio::test]

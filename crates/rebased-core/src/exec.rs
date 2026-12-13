@@ -149,13 +149,32 @@ impl GitExecutor {
 
     /// Updates the console history bound; existing history is trimmed to fit.
     pub fn set_console_line_limit(&self, limit: u32) {
+        // Keep the same lock order as emit_console so an in-flight append cannot
+        // restore lines trimmed by an accepted settings update.
+        let mut history = self.inner.history.lock().expect("console history lock");
         let mut settings = self.inner.settings.write().expect("executor settings lock");
         settings.console_line_limit = limit.max(1) as usize;
+        let excess = history.len().saturating_sub(settings.console_line_limit);
+        history.drain(..excess);
     }
 
     /// Subscribes to live console events (`cmd` / `err` / `done`).
     pub fn subscribe_console(&self) -> broadcast::Receiver<ConsoleLineEvent> {
         self.inner.console_tx.subscribe()
+    }
+
+    /// Publish an operation note even when a caller ignores Git stdout.
+    pub(crate) fn console_note(&self, root: &Path, text: &str) {
+        emit_console(
+            &self.inner,
+            ConsoleLineEvent {
+                kind: ConsoleLineKind::Out,
+                text: text.to_owned(),
+                repo_root: Some(path_to_string(root)),
+                exit_code: None,
+                ts: now_ms(),
+            },
+        );
     }
 
     /// Returns the console history, oldest line first.
@@ -880,6 +899,55 @@ mod tests {
         .unwrap();
 
         assert_eq!(exec.console_history().len(), before);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn git_path_override_is_used_and_clearing_it_recovers_from_spawn_failure() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("override");
+        let fixture = dir.join("fixture git");
+        fs::write(&fixture, "#!/bin/sh\necho 'git version 1.2.3-fixture'\n").unwrap();
+        fs::set_permissions(&fixture, fs::Permissions::from_mode(0o700)).unwrap();
+        let exec = test_executor();
+        let consumer = exec.clone();
+        exec.set_git_path(Some(&format!("  {}  ", fixture.display())));
+        let version = consumer.run(None, &["--version"]).await.unwrap();
+        assert_eq!(version.stdout_utf8().trim(), "git version 1.2.3-fixture");
+
+        exec.set_git_path(dir.join("absent").to_str());
+        let error = consumer.run(None, &["--version"]).await.unwrap_err();
+        let CoreError::Git(error) = error else {
+            panic!("expected a Git spawn error")
+        };
+        assert!(error.message.starts_with("Cannot run git:"));
+        assert!(error.exit_code.is_none());
+        exec.set_git_path(None);
+        assert_eq!(consumer.git_path(), "git");
+        let auto = consumer.run(None, &["--version"]).await.unwrap();
+        assert!(auto.stdout_utf8().starts_with("git version "));
+        assert_ne!(auto.stdout, version.stdout);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn lowering_console_limit_trims_history_without_another_command() {
+        let exec = test_executor();
+        for text in ["old", "middle", "new"] {
+            exec.console_note(Path::new("fixture"), text);
+        }
+        exec.set_console_line_limit(2);
+        let lines = || {
+            exec.console_history()
+                .into_iter()
+                .map(|e| e.text)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(lines(), ["middle", "new"]);
+        exec.console_note(Path::new("fixture"), "last");
+        assert_eq!(lines(), ["new", "last"]);
+        exec.set_console_line_limit(4);
+        assert_eq!(lines(), ["new", "last"]);
     }
 
     #[tokio::test]

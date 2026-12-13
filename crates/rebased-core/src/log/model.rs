@@ -640,14 +640,42 @@ impl LogModel {
         let multi = self.repos.len() > 1;
         let mut mine: Vec<String> = Vec::new();
         for repo in &self.repos {
-            let email = match repo.get_config("user.email").await? {
-                Some(v) => v,
-                None => me.email.clone(),
-            };
-            let name = match repo.get_config("user.name").await? {
-                Some(v) => v,
-                None => me.name.clone(),
-            };
+            // The tab's fallback identity belongs to the primary root only.
+            // git config already includes global values effective in this clone.
+            let fallback = (!multi).then_some(me);
+            let email = repo
+                .get_config("user.email")
+                .await?
+                .unwrap_or_else(|| fallback.map(|m| m.email.clone()).unwrap_or_default());
+            let name = repo
+                .get_config("user.name")
+                .await?
+                .unwrap_or_else(|| fallback.map(|m| m.name.clone()).unwrap_or_default());
+            if email.is_empty() && name.is_empty() {
+                continue;
+            }
+            // --exclude is consumed by the next --branches/--remotes.
+            // Read the full upstream once: a local branch can also be named origin/topic.
+            let tracking = self
+                .exec
+                .run_with(
+                    Some(repo.root()),
+                    &[
+                        "for-each-ref",
+                        "--format=%(refname)%00%(upstream)",
+                        "refs/heads",
+                    ],
+                    ExecOptions {
+                        quiet: true,
+                        ..Default::default()
+                    },
+                )
+                .await?
+                .stdout_utf8();
+            let upstreams: HashMap<_, _> = tracking
+                .lines()
+                .filter_map(|line| line.split_once('\0'))
+                .collect();
             for r in repo.refs().iter().filter(|r| r.ref_type == RefType::Local) {
                 let mut args: Vec<String> = vec![
                     "log".into(),
@@ -659,14 +687,15 @@ impl LogModel {
                     // refnames.
                     format!("--exclude={}", r.name),
                 ];
-                if let Some(upstream) = &r.upstream {
-                    args.push(format!("--exclude={upstream}"));
+                let upstream = upstreams.get(r.full_name.as_str());
+                if let Some(local) = upstream.and_then(|name| name.strip_prefix("refs/heads/")) {
+                    args.push(format!("--exclude={local}"));
                 }
-                args.extend(
-                    ["--branches", "--remotes", "--tags", "--"]
-                        .iter()
-                        .map(|s| s.to_string()),
-                );
+                args.push("--branches".into());
+                if let Some(remote) = upstream.and_then(|name| name.strip_prefix("refs/remotes/")) {
+                    args.push(format!("--exclude={remote}"));
+                }
+                args.extend(["--remotes".into(), "--tags".into(), "--".into()]);
                 let out = self
                     .exec
                     .run_with(
@@ -711,8 +740,15 @@ impl LogModel {
                     }
                 }
                 let all_mine = authors.iter().all(|a| {
-                    let f: Vec<&str> = a.split('\0').collect();
-                    f.first().is_some_and(|e| *e == email) || f.get(1).is_some_and(|n| *n == name)
+                    // Match Log's "me" filter: a shared display name alone
+                    // is not sufficient when an email is configured.
+                    a.split_once('\0').is_some_and(|(address, author)| {
+                        if email.is_empty() {
+                            !name.is_empty() && author == name
+                        } else {
+                            address == email
+                        }
+                    })
                 });
                 if all_mine {
                     mine.push(if multi {
@@ -729,18 +765,48 @@ impl LogModel {
     /// Not Cherry-Picked Commits highlighter: commits of `branch` whose
     /// changes are not in the current branch yet (`git cherry`-like
     /// comparison by patch id).
-    pub async fn non_cherry_picked(&self, branch: &str) -> Result<Vec<String>, CoreError> {
+    pub async fn non_cherry_picked(
+        &self,
+        branch: &str,
+        roots: Option<&[String]>,
+    ) -> Result<Vec<String>, CoreError> {
         let mut non_picked: Vec<String> = Vec::new();
         for repo in &self.repos {
-            if !repo
-                .refs()
-                .iter()
-                .any(|r| r.name == branch || r.full_name == branch)
-            {
+            let root = repo.root();
+            if roots.is_some_and(|roots| {
+                !roots.is_empty() && !roots.iter().any(|item| root == std::path::Path::new(item))
+            }) {
                 continue;
             }
-            let target = repo.info().branch.unwrap_or_else(|| "HEAD".to_string());
-            let range = format!("{target}...{branch}");
+            let refs = repo.refs();
+            let mut sources = refs.iter().filter(|r| {
+                matches!(r.ref_type, RefType::Local | RefType::Remote)
+                    && (r.full_name == branch || (!branch.starts_with("refs/") && r.name == branch))
+            });
+            let Some(source) = sources.next() else {
+                continue;
+            };
+            if sources.next().is_some() {
+                continue;
+            }
+            let current = self
+                .exec
+                .run_with(
+                    Some(root),
+                    &["symbolic-ref", "--quiet", "HEAD"],
+                    ExecOptions {
+                        quiet: true,
+                        allow_failure: true,
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            if current.exit_code != 0 {
+                continue;
+            }
+            // Anonymous revisions/tags with the same short spelling are not
+            // either side of this branch-only highlight.
+            let range = format!("HEAD...{}", source.full_name);
             let out = self
                 .exec
                 .run_with(
@@ -786,6 +852,7 @@ fn strip_shortlog_count(line: &str) -> String {
 pub fn repo_head(repo: &Repository) -> RepoHead {
     let info = repo.info();
     RepoHead {
+        rebase_abort_token: crate::commit::rebase_snapshot(repo, &info).map(|(_, token)| token),
         branch: info.branch,
         hash: info.head_hash,
         detached: info.detached,
@@ -1470,7 +1537,7 @@ mod tests {
         assert!(!mine.contains(&"refs/heads/other".to_string()), "{mine:?}");
 
         // Commits of `other` not yet in main.
-        let non_picked = m.non_cherry_picked("other").await.unwrap();
+        let non_picked = m.non_cherry_picked("other", None).await.unwrap();
         assert_eq!(non_picked.len(), 1, "{non_picked:?}");
         let other_hash = git(&dir, &["rev-parse", "other"]).trim().to_string();
         assert_eq!(non_picked[0], other_hash);

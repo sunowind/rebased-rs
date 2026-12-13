@@ -117,6 +117,10 @@ export function BlameView({ path, lines, content, onSelectCommit, repoRoot, onOp
   const bucketOf = (l: BlameLine): number =>
     colors === 'author' ? ((authorIndex.get(l.author) ?? 0) * 3) % BUCKETS : (ageRank.get(l.authorTime) ?? BUCKETS - 1);
 
+  // A popup lives outside this subtree. Retire only our row menu when its source changes.
+  const closeRowMenu = useRef<() => void>();
+  useLayoutEffect(() => () => closeRowMenu.current?.(), [repoRoot, path, lines]);
+
   // Right-clicking a line opens the external tool entries with its 1-based line number; an
   // uncommitted (all-zero hash) line has no remote counterpart.
   const rowMenu = (e: MouseEvent, l: BlameLine) => {
@@ -124,14 +128,18 @@ export function BlameView({ path, lines, content, onSelectCommit, repoRoot, onOp
     e.preventDefault();
     const zero = ZERO_HASH.test(l.hash);
     const line = l.line + 1;
-    showMenu(
+    closeRowMenu.current = showMenu(
       [
         // Annotate → the built-in viewer, positioned on the clicked line.
         ...(onOpenFile ? [{ label: t('Edit Source'), icon: 'general/edit', action: () => onOpenFile(repoRoot, path, line) }] : []),
         { separator: true },
-        ...externalToolEntries({ root: repoRoot, path, line, hash: zero ? undefined : l.hash }, { remote: !zero }),
+        ...externalToolEntries({ root: repoRoot, path, line, hash: zero ? undefined : l.hash }, {
+          remote: !zero,
+          remoteLocation: { path: l.filename || path, line: (l.originalLine ?? l.line) + 1 },
+        }),
       ],
       anchorAt(e),
+      { onClose: () => { closeRowMenu.current = undefined; } },
     );
   };
 

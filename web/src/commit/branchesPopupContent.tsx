@@ -18,7 +18,7 @@ import { isMac, formatShortcut } from '../lib/keys';
 import { t } from '../lib/l10n';
 import { Anchor, MenuEntry, showMenu } from '../lib/menu';
 import { commands, events, fire, listenEvent, persist, persisted } from '../lib/rpc';
-import type { ActionItem, BranchRef, BranchesState, RefAddress } from '../types/bindings';
+import type { ActionItem, BranchRef, BranchesRepo, BranchesState, RefAddress } from '../types/bindings';
 import { BranchRow, buildBranchRows } from './branchesTree';
 import './commit.css';
 
@@ -81,6 +81,11 @@ export interface BranchesPopupContentProps {
   autoFocus?: boolean;
   /** Called when Escape is pressed with an empty query — the popup host closes itself. */
   onCloseRequest?: () => void;
+  /** The shell can bind actions to the repository that opened the popup. */
+  onRunTop?: (action: string) => void;
+  root?: string;
+  onOperation?: (repo: BranchesRepo, item: ActionItem) => void;
+  onError?: (error: unknown) => void;
   /** Mounts a fixed-height popup body instead of a stretchable tab. Default: true. */
   popup?: boolean;
 }
@@ -88,30 +93,41 @@ export interface BranchesPopupContentProps {
 /**
  * IntelliJ's Git branches popup (GitBranchesTreePopup) as an embeddable component.
  */
-export function BranchesPopupContent({ autoFocus = true, onCloseRequest, popup = true }: BranchesPopupContentProps) {
+export function BranchesPopupContent({ autoFocus = true, onCloseRequest, onRunTop, root, onOperation, onError, popup = true }: BranchesPopupContentProps) {
   const [state, setState] = useState<BranchesState | undefined>();
   const [fetching, setFetching] = useState(false);
   const [query, setQuery] = useState('');
   const [expanded, setExpanded] = useState<Record<string, boolean>>(() => persisted('expanded', {}, 'branches'));
-  const [selected, setSelected] = useState<string | undefined>();
+  const [selected, setSelected] = useState<BranchRow>();
   const [hover, setHover] = useState<string | undefined>();
   const [scrollTop, setScrollTop] = useState(0);
   const [height, setHeight] = useState(400);
   const listRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const clickTimer = useRef<number | undefined>();
+  const menuRequest = useRef(0);
+  const cancelPendingMenu = () => {
+    window.clearTimeout(clickTimer.current);
+    menuRequest.current++;
+  };
+  const choose = (row: BranchRow | undefined) => {
+    cancelPendingMenu();
+    setSelected(row);
+  };
 
   useEffect(() => {
-    commands.branchesReady().then(setState, () => undefined);
-    const offState = listenEvent(events.branchesStateEvent, p => setState(p.state));
+    let refreshed = false;
+    const offState = listenEvent(events.branchesStateEvent, p => {
+      refreshed = true;
+      setState(p.state);
+    });
+    commands.branchesReady().then(initial => { if (!refreshed) setState(initial); }, () => undefined);
     const offFetching = listenEvent(events.branchesFetchingEvent, p => setFetching(p.fetching));
     return () => {
       offState();
       offFetching();
     };
   }, []);
-  // A pending single-click timer must not open a menu after the popup is gone.
-  useEffect(() => () => window.clearTimeout(clickTimer.current), []);
   // Focus the search field once when the popup opens and its content is mounted.
   const didAutoFocusRef = useRef(false);
   useEffect(() => {
@@ -130,7 +146,16 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, popup =
     return () => ro.disconnect();
   }, [state === undefined]);
 
-  const rows = useMemo(() => (state ? buildBranchRows(state, { query, expanded }) : []), [state, query, expanded]);
+  // Synchronous ref control doesn't turn operation actions into a workspace-wide command.
+  const target = onOperation && state?.repos.find(repo => repo.root === root);
+  const rows = useMemo(() => {
+    if (!state) return [];
+    const top = [...state.top];
+    top.splice(top.findIndex(item => item.separator) + 1, 0, ...(target?.operationActions ?? []));
+    return buildBranchRows({ ...state, top }, { query, expanded });
+  }, [state, target, query, expanded]);
+  // An in-flight action list belongs to this row snapshot and this popup only.
+  useLayoutEffect(() => cancelPendingMenu, [rows]);
   const offsets = useMemo(() => {
     const out: number[] = [];
     let y = 0;
@@ -155,10 +180,19 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, popup =
   useEffect(() => {
     if (!query) return;
     const first = rows.find(r => r.kind === 'branch') ?? rows.find(r => selectable(r));
-    setSelected(first && selectable(first) ? first.id : undefined);
-  }, [query, state]);
+    choose(first && selectable(first) ? first : undefined);
+    // A refresh is not a new search: never move selection to a namesake in another clone.
+  }, [query]);
 
-  const index = rows.findIndex(r => r.id === selected);
+  // A refreshed operation with the same label may refer to a different rebase step.
+  const index = rows.findIndex(r => r.id === selected?.id &&
+    (r.kind !== 'action' || !target?.operationActions?.includes(r.item) ||
+      (selected.kind === 'action' && r.item === selected.item)) &&
+    (selected.kind !== 'branch' ||
+      (r.kind === 'branch' && r.root === selected.root && r.ref.hash === selected.ref.hash)));
+  useLayoutEffect(() => {
+    if (selected && index < 0) choose(undefined);
+  }, [rows]);
 
   const scrollTo = (i: number) => {
     const el = listRef.current;
@@ -173,7 +207,7 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, popup =
   const select = (i: number) => {
     const r = rows[i];
     if (!r || !selectable(r)) return;
-    setSelected(r.id);
+    choose(r);
     scrollTo(i);
   };
 
@@ -194,20 +228,67 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, popup =
 
   const runAction = (item: ActionItem) => {
     if (!item.action) return;
-    fire(commands.branchesRunTop({ action: item.action }));
+    if (target?.operationActions?.includes(item)) onOperation?.(target, item);
+    else if (onRunTop) onRunTop(item.action);
+    else fire(commands.branchesRunTop({ action: item.action }));
     // Top-level actions (Update Project, Commit, Push, …) leave the popup, like in IntelliJ.
     onCloseRequest?.();
   };
 
+  // A common row is starred iff each repository has the exact same favorite.
+  // Never send an omitted root and rely on whichever repository happens to be active.
+  const favorite = async (r: Extract<BranchRow, { kind: 'branch' }>) => {
+    if (!state || r.ref.type === 'tag') return;
+    const repos = r.root ? state.repos.filter(repo => repo.root === r.root) : state.sync ? state.repos : [];
+    const targets = repos.map(repo => ({
+      root: repo.root, ref: repo.refs.find(x => x.type === r.ref.type && x.fullName === r.ref.fullName),
+    }));
+    if (!targets.length || targets.some(t => !t.ref)) throw new Error(t('Select branches from one repository'));
+    for (const { root, ref } of targets) {
+      if (!!ref?.favorite !== !!r.ref.favorite) continue;
+      await commands.branchesRunRef({ ...address(r), root, action: 'toggleFavorite', arg: r.ref.favorite ? 'remove' : 'add' });
+    }
+  };
+
+  const editRef = (r: Extract<BranchRow, { kind: 'branch' }>, action: string) => {
+    const repo = state?.repos.find(repo => repo.root === r.root);
+    void commands.branchesRunRef({
+      ...address(r), action, currentBranch: repo?.branch, expectedHead: repo?.headHash, expectedHash: r.ref.hash,
+    }).catch(error => onError?.(error));
+  };
+
   const openRefMenu = async (r: Extract<BranchRow, { kind: 'branch' }>, anchor: Anchor) => {
-    setSelected(r.id);
+    choose(r);
+    const request = menuRequest.current;
     const addr = address(r);
+    if (!addr.root) return onError?.(new Error(t('Select branches from one repository')));
+    const repo = state?.repos.find(repo => repo.root === addr.root);
+    const snapshot = { currentBranch: repo?.branch, expectedHead: repo?.headHash, expectedHash: r.ref.hash };
+    const upstream = r.ref.upstream;
     const items = await commands.branchesRefActions(addr).catch(() => [] as ActionItem[]);
-    const entries: MenuEntry[] = items.map(it =>
-      it.separator
-        ? { separator: true }
-        : { label: it.label, icon: it.icon ?? undefined, shortcut: it.shortcut ?? undefined, action: () => { if (it.action) fire(commands.branchesRunRef({ ...addr, action: it.action })); } },
-    );
+    if (request !== menuRequest.current || !listRef.current) return;
+    const entries: MenuEntry[] = items.map(it => it.separator ? { separator: true } : {
+      label: it.label, icon: it.icon ?? undefined, shortcut: it.shortcut ?? undefined,
+      action: () => {
+        if (it.action?.split('.').pop() === 'checkout') {
+          if (request === menuRequest.current && listRef.current) checkout(r);
+        } else if (it.action && r.ref.type === 'local' && /(^|\.)trackRemote$/.test(it.action)) {
+          // runRef already reports picker errors. Don't retarget a stale menu.
+          if (request === menuRequest.current && listRef.current) {
+            fire(commands.branchesRunRef({ ...addr, action: it.action, ...snapshot, arg: upstream }));
+          }
+        } else if (it.action && ((r.ref.type === 'local' && /(^|\.)(rename|delete)$/.test(it.action)) ||
+                   (r.ref.type === 'tag' && /(^|\.)delete$/.test(it.action)))) {
+          if (request === menuRequest.current && listRef.current) editRef(r, it.action);
+        } else if ((it.action && /(^|\.)(update|checkoutAndUpdate)$/.test(it.action)) || (it.action === 'ideagittool.tag.push' && r.ref.type === 'tag')) {
+          if (request !== menuRequest.current || !listRef.current) return;
+          void commands.branchesRunRef({ ...addr, action: it.action, ...snapshot, arg: upstream }).catch(error => onError?.(error));
+        } else if (it.action && /(^|\.)(compare|mergeIntoCurrent|rebaseCurrentOnto|checkoutAndRebase|newBranchFrom|pullMerge|pullRebase)$/.test(it.action)) {
+          if (request !== menuRequest.current || !listRef.current) return;
+          void commands.branchesRunRef({ ...addr, action: it.action, ...snapshot }).catch(error => onError?.(error));
+        } else if (it.action) fire(commands.branchesRunRef({ ...addr, action: it.action }));
+      },
+    });
     showMenu(entries, anchor, { onClose: () => listRef.current?.focus() });
   };
 
@@ -239,20 +320,29 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, popup =
 
   const checkout = (r: Extract<BranchRow, { kind: 'branch' }>) => {
     if (r.ref.current) return;
-    fire(commands.branchesRunRef({ ...address(r), action: 'checkout' }));
+    cancelPendingMenu();
+    const repo = state?.repos.find(repo => repo.root === r.root);
+    void commands.branchesRunRef({
+      ...address(r), action: 'checkout', currentBranch: repo?.branch,
+      expectedHead: repo?.headHash, expectedHash: r.ref.hash,
+    }).catch(error => onError?.(error));
     onCloseRequest?.();
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
+    if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
     const r = rows[index];
     // Delete / ⌫ runs the Delete action of the selected ref, like the context menu (hidden for the
     // current branch); while the search field has the key, it edits the query.
     if (
-      e.target !== searchRef.current &&
+      e.target === listRef.current &&
       r?.kind === 'branch' && !r.ref.current &&
       (e.key === 'Delete' || (isMac && e.key === 'Backspace')) && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey
     ) {
-      fire(commands.branchesRunRef({ ...address(r), action: 'delete' }));
+      cancelPendingMenu();
+      if (r.ref.type === 'local' || r.ref.type === 'tag') {
+        if (!e.repeat) editRef(r, 'delete');
+      } else fire(commands.branchesRunRef({ ...address(r), action: 'delete' }));
       e.preventDefault();
       return;
     }
@@ -287,7 +377,7 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, popup =
       case 'Enter':
         if (r) {
           e.preventDefault();
-          activate(r);
+          if (!e.repeat || r.kind !== 'action') activate(r);
         }
         return;
       case 'ArrowRight':
@@ -408,7 +498,7 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, popup =
                   {ROW_LABELS[r.label] ?? r.label}
                 </div>
               );
-            const sel = r.id === selected;
+            const sel = i === index;
             const cls = `branches-row ${sel ? 'selected' : ''}`;
             const common = {
               key: r.id,
@@ -422,7 +512,8 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, popup =
             };
             if (r.kind === 'action') {
               return (
-                <div {...common} class={`${cls} action`} onClick={() => (setSelected(r.id), runAction(r.item))}>
+                <div {...common} key={target?.operationActions?.includes(r.item) ? r.id + ':' + target.rebaseAbortToken : r.id}
+                  class={`${cls} action`} onClick={() => (choose(r), runAction(r.item))}>
                   <span class="branches-icon">{r.item.icon && <Icon name={r.item.icon} />}</span>
                   <span class="branches-label">
                     <Highlighted text={r.item.label} match={r.match} />
@@ -434,7 +525,7 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, popup =
             const pad = { paddingLeft: `${12 + r.depth * INDENT}px` };
             if (r.kind === 'section' || r.kind === 'folder' || r.kind === 'repo') {
               return (
-                <div {...common} style={{ ...style, ...pad }} onClick={() => (setSelected(r.id), setOpen(r.id, !r.expanded))}>
+                <div {...common} style={{ ...style, ...pad }} onClick={() => (choose(r), setOpen(r.id, !r.expanded))}>
                   <span class="branches-chevron">
                     <Icon name={r.expanded ? 'general/chevronDown' : 'general/chevronRight'} />
                   </span>
@@ -453,8 +544,7 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, popup =
                 style={{ ...style, ...pad }}
                 class={`${cls} branch ${ref.current ? 'current' : ''}`}
                 onClick={e => {
-                  setSelected(r.id);
-                  window.clearTimeout(clickTimer.current);
+                  choose(r);
                   const anchor = rowAnchor(r.id);
                   if (e.detail > 1) return;
                   clickTimer.current = window.setTimeout(() => void openRefMenu(r, anchor), 220);
@@ -477,8 +567,8 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, popup =
                     data-tip={ref.favorite ? t('Remove from Favorites') : t('Add to Favorites')}
                     onClick={e => {
                       e.stopPropagation();
-                      window.clearTimeout(clickTimer.current);
-                      fire(commands.branchesToggleFavorite(address(r)));
+                      cancelPendingMenu();
+                      void favorite(r).catch(error => onError?.(error));
                     }}
                     onDblClick={e => e.stopPropagation()}
                   >
@@ -515,7 +605,6 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, popup =
                   aria-label={t('Actions')}
                   onClick={e => {
                     e.stopPropagation();
-                    window.clearTimeout(clickTimer.current);
                     void openRefMenu(r, rowAnchor(r.id));
                   }}
                   onDblClick={e => e.stopPropagation()}

@@ -69,9 +69,11 @@ const linesContent = (lines: string[], range: [number, number]) => lines.slice(r
  */
 export class MergeController {
   private resultLocked = false;
+  private clipboardEpoch = 0;
   private readonly resultReadOnly = new Compartment();
 
   setResultLocked(locked: boolean) {
+    if (locked) this.clipboardEpoch++;
     this.resultLocked = locked;
     this.views.result.dispatch({
       effects: this.resultReadOnly.reconfigure(EditorState.readOnly.of(locked)),
@@ -155,6 +157,9 @@ export class MergeController {
       EditorView.updateListener.of(u => {
         if (u.geometryChanged || u.viewportChanged) this.schedule();
       }),
+      EditorView.domEventHandlers({
+        focusin: () => { if (pane !== 'result') this.clipboardEpoch++; },
+      }),
       keymap.of(this.mergeKeymap(pane)),
     ];
     const doc = (lines: string[]) => Text.of(lines);
@@ -172,7 +177,10 @@ export class MergeController {
             history(),
             keymap.of([...defaultKeymap, ...historyKeymap]),
             EditorView.updateListener.of(u => {
-              if (u.docChanged || u.transactions.some(tr => tr.effects.length && !tr.effects.every(e => e.is(setDecorations) || e.is(setFolds) || e.is(setOperations) || e.is(setGutterClasses)))) {
+              // Navigation and reconfiguration can carry effects without changing the merge.
+              const changed = u.docChanged || modelValue(u.startState) !== modelValue(u.state);
+              if (changed || !u.startState.selection.eq(u.state.selection)) this.clipboardEpoch++;
+              if (changed) {
                 this.refresh();
                 this.emit();
               }
@@ -380,7 +388,8 @@ export class MergeController {
     this.settings = settings;
     for (const v of Object.values(this.views)) v.destroy();
     this.expandedGroups.clear();
-    this.mount(this.hosts, this.dividers, undefined);
+    // undefined would default to the original, now discarded checkpoint.
+    this.mount(this.hosts, this.dividers, null);
   }
 
   // ---------------------------------------------------------------- selected changes (ApplySelectedChangesActionBase)
@@ -476,6 +485,13 @@ export class MergeController {
 
   // ---------------------------------------------------------------- clipboard (Cut / Copy / Paste)
 
+  /** Newest request wins, even if it fails or the user returns to the same selection. */
+  beginClipboardRequest() {
+    const epoch = ++this.clipboardEpoch;
+    const view = this.views.result;
+    return () => epoch === this.clipboardEpoch && this.views.result === view && view.dom.isConnected;
+  }
+
   /**
    * Cut / Copy / Paste. Without a selection, Copy and Cut take the caret lines like IntelliJ and
    * CodeMirror; the host clipboard write itself is done by the caller (main.tsx).
@@ -500,12 +516,10 @@ export class MergeController {
     return ranges.map(r => s.sliceDoc(r.from, r.to)).join(linewise ? '' : s.lineBreak);
   }
 
-  cut(): string {
-    if (this.resultLocked) return '';
-    const v = this.views.result;
-    const text = this.copyText('result');
-    v.dispatch({ changes: this.clipboardRanges('result'), userEvent: 'delete.cut', scrollIntoView: true });
-    return text;
+  /** Only after the clipboard write succeeded and the original selection is still active. */
+  deleteCutSelection() {
+    if (this.resultLocked) return;
+    this.views.result.dispatch({ changes: this.clipboardRanges('result'), userEvent: 'delete.cut', scrollIntoView: true });
   }
 
   paste(text: string) {
@@ -565,8 +579,10 @@ export class MergeController {
 
   private mergeKeymap(pane: Pane) {
     return [
-      { key: 'F7', run: () => (this.navigate(1), true) },
-      { key: 'Shift-F7', run: () => (this.navigate(-1), true) },
+      // Apply Changes runs on document keydown. Block CodeMirror's insertBlankLine
+      // first, without stopping the event from reaching the merge window.
+      { key: 'Mod-Enter', run: () => true },
+      // F7 / Shift+F7 bubble to the window's document handler; never navigate twice.
       { key: 'Mod-Alt-ArrowDown', run: () => (this.navigate(1), true) },
       { key: 'Mod-Alt-ArrowUp', run: () => (this.navigate(-1), true) },
       // The physical-Control forms keep working where they already did (they were the only match before Mod-).

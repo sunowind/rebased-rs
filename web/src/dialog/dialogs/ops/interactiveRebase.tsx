@@ -71,6 +71,7 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
   const [modified, setModified] = useState(false);
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const submitting = useRef(false);
   const tableRef = useRef<HTMLDivElement>(null);
   const display = [...entries].reverse();
 
@@ -86,42 +87,44 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
     setModified(true);
   };
 
-  const selectedIdx = () => entries.map((e, i) => (selection.has(e.hash) ? i : -1)).filter(i => i >= 0);
+  const selectedIdx = (target = selection) => entries.map((e, i) => (target.has(e.hash) ? i : -1)).filter(i => i >= 0);
 
-  const setAction = (action: Action) => {
-    const idx = selectedIdx();
+  const canCombine = (idx: number[]) => {
+    if (idx.length > 1) return !['drop', 'squash', 'fixup'].includes(entries[idx[0]].action);
+    return idx.length === 1 && groupRoot(entries, idx[0]) >= 0;
+  };
+  const combineDisabled = !canCombine(selectedIdx());
+
+  const setAction = (action: Action, target = selection) => {
+    if (submitting.current) return;
+    const idx = selectedIdx(target);
     if (!idx.length) return;
-    let next = entries.map(e => ({ ...e }));
-    if (action === 'squash' || action === 'fixup') {
-      if (idx.length === 1) {
-        // Squash into the previous (older) commit.
-        const i = idx[0];
-        if (i === 0) return;
-        next[i].action = action;
-        const root = groupRoot(next, i);
-        if (action === 'squash') {
-          const group = groupMembers(next, root);
-          const msg = prettySquash(group.filter(g => next[g].action !== 'fixup').map(g => next[g].message ?? fullMessage(next[g].hash)));
-          next[root].message = msg;
-          setEntries(next);
-          setModified(true);
-          setRewording({ hash: next[root].hash, text: msg });
-          return;
-        }
-      } else {
-        // Combine the selected commits into the oldest one.
-        const [first, ...rest] = idx;
-        const moved = rest.map(i => ({ ...next[i], action }));
+    const combine = action === 'squash' || action === 'fixup';
+    if (combine && !canCombine(idx)) return;
+    // Apply the editor first: a pending Reword must not be applied again
+    // after the user explicitly turned that row into a Fixup or Pick.
+    let next = applyReword().map(e => ({ ...e }));
+    if (combine) {
+      const [first, ...rest] = idx;
+      // A single commit folds into its preceding retained group. A selection
+      // uses its oldest member as the root and keeps its relative order.
+      const root = rest.length ? first : groupRoot(next, first);
+      if (rest.length) {
+        const moved = rest.map(i => next[i]);
         next = next.filter((_, i) => !rest.includes(i));
         next.splice(first + 1, 0, ...moved);
-        if (action === 'squash') {
-          const msg = prettySquash([next[first], ...moved].map(e => e.message ?? fullMessage(e.hash)));
-          next[first].message = msg;
-          change(next);
-          setRewording({ hash: next[first].hash, text: msg });
-          return;
-        }
+        for (const e of moved) e.action = action;
+      } else next[first].action = action;
+
+      const group = groupMembers(next, root);
+      if (action === 'squash') {
+        const msg = prettySquash(group.filter(g => next[g].action !== 'fixup').map(g => next[g].message ?? fullMessage(next[g].hash)));
+        next[root].message = msg;
+        setRewording({ hash: next[root].hash, text: msg });
       }
+      // Only the root owns the combined message. A previous Reword on a
+      // child must not amend the parent behind the user's back.
+      for (const child of group.slice(1)) delete next[child].message;
     } else if (action === 'reword') {
       const i = idx[idx.length - 1];
       const e = next[i];
@@ -132,7 +135,7 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
     } else {
       for (const i of idx) {
         next[i].action = action;
-        if (action === 'pick') delete next[i].message;
+        if (action === 'pick' || action === 'drop') delete next[i].message;
       }
     }
     change(next);
@@ -144,6 +147,7 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
   };
 
   const move = (dir: -1 | 1) => {
+    if (submitting.current) return;
     // dir is in display terms: -1 = up (newer), which is +1 in todo order.
     const idx = selectedIdx();
     if (!idx.length) return;
@@ -152,18 +156,20 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
     const sorted = todoDir > 0 ? [...idx].reverse() : idx;
     for (const i of sorted) {
       const j = i + todoDir;
-      if (j < 0 || j >= next.length || idx.includes(j)) return;
+      // Swapping the leading edge first already leaves room for an adjacent selected row.
+      if (j < 0 || j >= next.length) return;
       [next[i], next[j]] = [next[j], next[i]];
     }
     change(next);
   };
 
   const applyReword = () => {
-    if (!rewording) return;
-    const next = entries.map(e => (e.hash === rewording.hash ? { ...e, message: rewording.text.replace(/\s+$/, ''), action: e.action === 'pick' ? ('reword' as Action) : e.action } : e));
+    if (!rewording) return entries;
+    const next = entries.map(e => (e.hash === rewording.hash ? { ...e, message: rewording.text.replace(/\s+$/, ''), action: e.action === 'pick' && e.message === undefined ? ('reword' as Action) : e.action } : e));
     setRewording(null);
     change(next);
     tableRef.current?.focus();
+    return next;
   };
 
   const onKey = (e: KeyboardEvent) => {
@@ -197,26 +203,32 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
   };
 
   const start = async () => {
-    if (busy) return;
-    if (rewording) applyReword();
-    if (entries.every(e => e.action === 'drop')) {
+    if (submitting.current) return;
+    // Applying the inline draft schedules a render; submit that snapshot, not
+    // the previous render's entries, even without a prior Enter key.
+    const todo = applyReword();
+    if (todo.every(e => e.action === 'drop')) {
       setError(t('Cannot drop all commits'));
       return;
     }
-    if (entries[0]?.action === 'squash' || entries[0]?.action === 'fixup') {
+    const first = todo.find(e => e.action !== 'drop');
+    if (first?.action === 'squash' || first?.action === 'fixup') {
       setError(t('Cannot squash or fixup the first commit'));
       return;
     }
+    submitting.current = true;
     setBusy(true);
     try {
-      setError(await submit({ entries }));
+      setError(await submit({ entries: todo }));
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   };
 
   const doCancel = () => {
-    if (modified) {
+    if (submitting.current) return;
+    if (modified || rewording) {
       showPopup(
         close => (
           <div style={{ padding: '10px 14px', display: 'flex', flexDirection: 'column', gap: '10px', maxWidth: '320px' }}>
@@ -240,15 +252,26 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
     } else cancel();
   };
 
-  const contextMenu = (e: MouseEvent) =>
+  const contextMenu = (e: MouseEvent, hash: string) => {
+    const target = selection.has(hash) ? selection : new Set([hash]);
+    if (target !== selection) {
+      setSelection(target);
+      setLead(hash);
+    }
+    const eligible = canCombine(selectedIdx(target));
     showMenu(
       [
-        ...ACTIONS.map(a => ({ label: a.label, shortcut: a.key, icon: a.icon, action: () => setAction(a.id) })),
+        ...ACTIONS.map(a => ({
+          label: a.label, shortcut: a.key, icon: a.icon,
+          disabled: (a.id === 'squash' || a.id === 'fixup') && !eligible,
+          action: () => setAction(a.id, target),
+        })),
         { separator: true as const },
         { label: t('View Git Commands'), action: () => showCommands() },
       ],
       anchorAt(e),
     );
+  };
 
   const showCommands = () =>
     showPopup(
@@ -275,14 +298,14 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
       error={error}
       buttons={
         <>
-          <Button onClick={doCancel}>{t('Cancel')}</Button>
+          <Button onClick={doCancel} disabled={busy}>{t('Cancel')}</Button>
           <Button primary onClick={() => void start()} disabled={busy}>
             {t('Start Rebasing')}
           </Button>
         </>
       }
     >
-      <div class="panel-box" style={{ flex: 1, minHeight: 0 }}>
+      <div class="panel-box" inert={busy} style={{ flex: 1, minHeight: 0 }}>
         <Split persistKey="irebase" initial={620}>
           <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
             <div class="irebase-toolbar">
@@ -303,13 +326,13 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
                 {t('Reword')}
               </button>
               <span class="btn-split">
-                <button class="toolbar-button-text" data-tip={t('Squash')} data-shortcut="Alt+S" onClick={() => setAction('squash')}>
+                <button class="toolbar-button-text" data-tip={t('Squash')} data-shortcut="Alt+S" disabled={combineDisabled} onClick={() => setAction('squash')}>
                   {t('Squash')}
                 </button>
                 <button
                   class="toolbar-button-text"
                   style={{ padding: '0 2px' }}
-                  onClick={e => showMenu([{ label: t('Fixup'), shortcut: 'Alt+F', action: () => setAction('fixup') }], anchorBelow(e.currentTarget as Element))}
+                  onClick={e => showMenu([{ label: t('Fixup'), shortcut: 'Alt+F', disabled: combineDisabled, action: () => setAction('fixup') }], anchorBelow(e.currentTarget as Element))}
                 >
                   <Icon name="general/chevronDown" size={12} />
                 </button>
@@ -359,7 +382,7 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
                     onDblClick={() => setAction('reword')}
                     onContextMenu={ev => {
                       ev.preventDefault();
-                      contextMenu(ev);
+                      contextMenu(ev, e.hash);
                     }}
                   >
                     <span class={`irebase-node ${e.action}`} style={{ marginLeft: `${squashGroupDepth(i) * 0}px` }}>
@@ -436,7 +459,7 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
               </div>
             )}
           </div>
-          <CommitDetails root={props.root} dialogId={dialogId} entry={leadEntry} commit={lead ? byHash.get(lead) : undefined} />
+          <CommitDetails key={JSON.stringify([dialogId, props.root, lead])} root={props.root} dialogId={dialogId} entry={leadEntry} commit={lead ? byHash.get(lead) : undefined} />
         </Split>
       </div>
     </DialogFrame>
@@ -444,14 +467,20 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
 });
 
 function groupRoot(entries: Entry[], i: number) {
-  let r = i;
-  while (r > 0 && (entries[r].action === 'squash' || entries[r].action === 'fixup')) r--;
-  return r;
+  for (let j = i - 1; j >= 0; j--) {
+    const action = entries[j].action;
+    if (action !== 'drop' && action !== 'squash' && action !== 'fixup') return j;
+  }
+  return -1;
 }
 
 function groupMembers(entries: Entry[], root: number) {
   const out = [root];
-  for (let j = root + 1; j < entries.length && (entries[j].action === 'squash' || entries[j].action === 'fixup'); j++) out.push(j);
+  for (let j = root + 1; j < entries.length; j++) {
+    if (entries[j].action === 'drop') continue;
+    if (entries[j].action !== 'squash' && entries[j].action !== 'fixup') break;
+    out.push(j);
+  }
   return out;
 }
 

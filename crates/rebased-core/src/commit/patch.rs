@@ -130,6 +130,87 @@ pub async fn create_patch_from_changes(
     changes: &[Change],
     opts: &CreatePatchOptions,
 ) -> Result<PatchResult, CoreError> {
+    build_patch(exec, repo, changes, PatchPurpose::Export(*opts)).await
+}
+
+// With --no-renames, every raw record is exactly one metadata/path pair.
+// Full object IDs and modes matter: identical text alone isn't sufficient.
+fn raw_entries(raw: &[u8]) -> Result<HashMap<&str, &str>, CoreError> {
+    let invalid = || CoreError::Invalid("Cannot verify staged changes before shelving.".into());
+    let fields = split_nul(std::str::from_utf8(raw).map_err(|_| invalid())?);
+    let mut records = HashMap::new();
+    for pair in fields.chunks(2) {
+        let [metadata, path] = pair else {
+            return Err(invalid());
+        };
+        if !metadata.starts_with(':')
+            || path.is_empty()
+            || records.insert(*path, *metadata).is_some()
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(records)
+}
+
+// A shelf stores one HEAD -> worktree patch, not a second index patch.
+// Every selected real-index delta must also be in the temporary patch index.
+// Look at Git's actual entries, not cached status flags, which can be stale.
+async fn require_staged_deltas(
+    exec: &GitExecutor,
+    repo: &Repository,
+    paths: &[String],
+    head: &str,
+    patch_env: &HashMap<String, String>,
+) -> Result<(), CoreError> {
+    let mut args = vec![
+        "--no-optional-locks",
+        "--literal-pathspecs",
+        "diff-index",
+        "--cached",
+        "--raw",
+        "--no-abbrev",
+        "--no-renames",
+        "-z",
+        head,
+        "--",
+    ];
+    args.extend(arg_refs(paths));
+    let staged = exec
+        .run_with(Some(repo.root()), &args, quiet_env(HashMap::new()))
+        .await?;
+    if staged.stdout.is_empty() {
+        return Ok(());
+    }
+    let worktree = exec
+        .run_with(Some(repo.root()), &args, quiet_env(patch_env.clone()))
+        .await?;
+    let captured = raw_entries(&worktree.stdout)?;
+    for (path, entry) in raw_entries(&staged.stdout)? {
+        if captured.get(path) != Some(&entry) {
+            return Err(CoreError::Invalid(format!(
+                "Cannot shelve {path}: its staged version differs from the working file. Commit or separate the staged changes first."
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub(super) enum PatchPurpose {
+    Export(CreatePatchOptions),
+    Shelf { rollback: bool },
+}
+
+pub(super) async fn build_patch(
+    exec: &GitExecutor,
+    repo: &Repository,
+    changes: &[Change],
+    purpose: PatchPurpose,
+) -> Result<PatchResult, CoreError> {
+    let opts = match purpose {
+        PatchPurpose::Export(opts) => opts,
+        PatchPurpose::Shelf { .. } => CreatePatchOptions::default(),
+    };
     let index = TempPath::file("rebased-patch-index")?;
     let env = HashMap::from([("GIT_INDEX_FILE".to_string(), index.to_string())]);
     let head = if has_head(exec, repo).await? {
@@ -156,6 +237,7 @@ pub async fn create_patch_from_changes(
     exec.run_with(
         Some(repo.root()),
         &[
+            "--literal-pathspecs",
             "add",
             "-A",
             "-f",
@@ -171,7 +253,29 @@ pub async fn create_patch_from_changes(
     )
     .await?;
 
-    let mut diff_args: Vec<String> = vec!["diff".into(), "--cached".into()];
+    if matches!(purpose, PatchPurpose::Shelf { rollback: true }) {
+        require_staged_deltas(exec, repo, &paths, head, &env).await?;
+    }
+
+    let mut diff_args: Vec<String> = vec![
+        "--literal-pathspecs".into(),
+        "diff".into(),
+        "--cached".into(),
+    ];
+    // Shelves must be replayable, not rendered through a user’s display
+    // converter. The section reader also requires the canonical b/ prefix.
+    if matches!(purpose, PatchPurpose::Shelf { .. }) {
+        diff_args.extend(
+            [
+                "--no-textconv",
+                "--no-ext-diff",
+                "--no-color",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+            ]
+            .map(String::from),
+        );
+    }
     if opts.binary {
         diff_args.push("--binary".into());
     }
@@ -194,15 +298,26 @@ pub async fn create_patch_from_changes(
     )?;
 
     let mut raw_args: Vec<String> = vec![
+        "--literal-pathspecs".into(),
         "diff".into(),
         "--cached".into(),
         "-M".into(),
         "--full-index".into(),
         "--raw".into(),
         "-z".into(),
-        head.into(),
-        "--".into(),
     ];
+    if matches!(purpose, PatchPurpose::Shelf { .. }) {
+        raw_args.extend(
+            [
+                "--no-textconv",
+                "--no-ext-diff",
+                "--no-color",
+                "--no-abbrev",
+            ]
+            .map(String::from),
+        );
+    }
+    raw_args.extend([head.into(), "--".into()]);
     raw_args.extend(paths.iter().cloned());
     let raw = exec
         .run_with(
@@ -332,7 +447,7 @@ fn parse_diff_header_path(header: &str) -> String {
 }
 
 /// Decodes a git-quoted path (`"…"` with C-style and octal escapes).
-fn unquote(s: &str) -> String {
+pub(crate) fn unquote(s: &str) -> String {
     String::from_utf8_lossy(&unquote_bytes(s)).into_owned()
 }
 
@@ -617,14 +732,27 @@ pub async fn create_patch_from_commits(
     };
 
     let root = repo.root().to_string_lossy().into_owned();
-    let name_status = exec
+    let mut name_status_args = vec!["diff", "--name-status", "-z", "-M"];
+    if only.is_some() {
+        name_status_args.extend(["--no-ext-diff", "--no-textconv"]);
+    }
+    name_status_args.extend([base.as_str(), newest.as_str()]);
+    let names = exec
         .run_with(
             Some(repo.root()),
-            &["diff", "--name-status", "-z", "-M", &base, &newest],
+            &name_status_args,
             quiet_env(HashMap::new()),
         )
-        .await?
-        .stdout_utf8();
+        .await?;
+    let name_status = if only.is_some() {
+        String::from_utf8(names.stdout).map_err(|_| {
+            CoreError::Invalid(
+                "Cannot verify exact paths in a patch with non-UTF-8 filenames".into(),
+            )
+        })?
+    } else {
+        names.stdout_utf8()
+    };
     let parts = split_nul(&name_status);
     let mut files: Vec<Change> = Vec::new();
     let mut i = 0;
@@ -677,32 +805,62 @@ pub async fn create_patch_from_commits(
         }
     }
 
-    let paths: Vec<String> = match only {
-        Some(selected) => files
-            .iter()
-            .filter(|f| selected.iter().any(|s| *s == f.path))
-            .flat_map(|f| {
-                let mut v = Vec::new();
-                if let Some(old) = &f.old_path {
-                    v.push(old.clone());
+    // A missing scoped path must not leave a trailing bare `--`: Git treats
+    // that invocation as an unscoped diff. Match all requested paths exactly.
+    if let Some(selected) = only {
+        if selected.is_empty()
+            || selected
+                .iter()
+                .any(|path| !files.iter().any(|file| file.path == *path))
+        {
+            return Err(CoreError::Invalid(
+                "A selected file has no change in this commit".into(),
+            ));
+        }
+        fn file_paths(file: &Change) -> [Option<&str>; 2] {
+            [Some(file.path.as_str()), file.old_path.as_deref()]
+        }
+        for file in files.iter().filter(|file| selected.contains(&file.path)) {
+            if file.status == ChangeStatus::Copied {
+                return Err(CoreError::Invalid(
+                    "Cannot safely scope copied files in this patch".into(),
+                ));
+            }
+            // Even literal Git pathspecs also match descendants if one side of
+            // the change turns a file into a directory (or vice versa).
+            for path in file_paths(file).into_iter().flatten() {
+                if files
+                    .iter()
+                    .filter(|other| !selected.contains(&other.path))
+                    .flat_map(|other| file_paths(other).into_iter().flatten())
+                    .any(|other| {
+                        other == path
+                            || other
+                                .strip_prefix(path)
+                                .is_some_and(|suffix| suffix.starts_with('/'))
+                    })
+                {
+                    return Err(CoreError::Invalid(
+                        "Cannot isolate the selected patch paths".into(),
+                    ));
                 }
-                v.push(f.path.clone());
-                v
-            })
-            .collect(),
-        None => files
-            .iter()
-            .flat_map(|f| {
-                let mut v = Vec::new();
-                if let Some(old) = &f.old_path {
-                    v.push(old.clone());
-                }
-                v.push(f.path.clone());
-                v
-            })
-            .collect(),
-    };
-    let mut diff_args: Vec<String> = vec!["diff".into(), "--binary".into(), "-M".into()];
+            }
+        }
+        files.retain(|file| selected.contains(&file.path));
+    }
+    let paths: Vec<_> = files
+        .iter()
+        .flat_map(|file| file.old_path.iter().chain(std::iter::once(&file.path)))
+        .cloned()
+        .collect();
+    let mut diff_args: Vec<String> = vec![];
+    if only.is_some() {
+        diff_args.push("--literal-pathspecs".into());
+    }
+    diff_args.extend(["diff".into(), "--binary".into(), "-M".into()]);
+    if only.is_some() {
+        diff_args.extend(["--no-ext-diff".into(), "--no-textconv".into()]);
+    }
     if reverse {
         diff_args.push("-R".into());
     }
@@ -834,6 +992,58 @@ fn parse_hunk_header(line: &str) -> Option<(String, String, String)> {
     ))
 }
 
+/// The ordinary dialog must not emit a rebased patch when Git's header
+/// syntax cannot be rewritten unambiguously. With no prefix, keep the
+/// original Git-generated bytes (including quoted names) unchanged.
+pub(super) fn rebase_confirmed_patch_paths(
+    patch: &str,
+    repo_root: &Path,
+    base_path: &Path,
+) -> Result<String, CoreError> {
+    let relative = repo_root.strip_prefix(base_path).map_err(|_| {
+        CoreError::Invalid("The base directory must contain every selected repository.".into())
+    })?;
+    if relative.as_os_str().is_empty() {
+        return Ok(patch.to_owned());
+    }
+    let unsupported = || {
+        CoreError::Invalid(
+        "Cannot safely rebase this patch's quoted or ambiguous file paths. Use the repository root as the base, or export each repository separately.".into(),
+    )
+    };
+    let relative = relative.to_str().ok_or_else(unsupported)?;
+    if relative
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '"' | '\\'))
+        || relative.contains(" a/")
+        || relative.contains(" b/")
+    {
+        return Err(unsupported());
+    }
+    for header in patch
+        .lines()
+        .filter_map(|line| line.strip_prefix("diff --git "))
+    {
+        let (paths, divider) = header
+            .strip_prefix("a/")
+            .map(|p| (p, " b/"))
+            .or_else(|| header.strip_prefix("b/").map(|p| (p, " a/")))
+            .ok_or_else(unsupported)?;
+        let mut fields = paths.split(divider);
+        let old = fields.next().unwrap_or_default();
+        let new = fields.next().unwrap_or_default();
+        if old.is_empty()
+            || new.is_empty()
+            || fields.next().is_some()
+            || old.contains('"')
+            || new.contains('"')
+        {
+            return Err(unsupported());
+        }
+    }
+    Ok(rebase_patch_paths(patch, repo_root, base_path))
+}
+
 /// Rewrites the paths of a git patch produced in `repo_root` so that they
 /// are relative to `base_path`. Files outside of the base path keep a
 /// `../`-style relative path (port of `rebasePatchPaths`).
@@ -845,9 +1055,27 @@ pub fn rebase_patch_paths(patch: &str, repo_root: &Path, base_path: &Path) -> St
     }
     let fix = |p: &str| format!("{rel}/{p}");
     let mut out: Vec<String> = Vec::new();
+    let mut in_headers = false;
     for line in patch.split('\n') {
-        if let Some((a, b)) = match_diff_header(line) {
-            out.push(format!("diff --git a/{} b/{}", fix(&a), fix(&b)));
+        if line.starts_with("diff --git ") {
+            in_headers = true;
+            if let Some((a, b)) = match_diff_header(line) {
+                out.push(format!("diff --git a/{} b/{}", fix(&a), fix(&b)));
+            } else if let Some((old, new)) = line
+                .strip_prefix("diff --git b/")
+                .and_then(|line| line.rsplit_once(" a/"))
+            {
+                out.push(format!("diff --git b/{} a/{}", fix(old), fix(new)));
+            } else {
+                out.push(line.to_owned());
+            }
+            continue;
+        }
+        if line.starts_with("@@ ") || line == "GIT binary patch" {
+            in_headers = false;
+        }
+        if !in_headers {
+            out.push(line.to_owned());
             continue;
         }
         if let Some((marker, side, rest)) = parse_minus_plus_line(line) {
@@ -1350,11 +1578,86 @@ diff --git a/old.txt b/new.txt\nsimilarity index 90%\nrename from old.txt\nrenam
         assert!(!limited.patch.contains("+three"));
         assert!(limited.patch.contains("drop.txt"));
 
+        let rename_only = create_patch_from_commits(
+            &exec,
+            &repo,
+            &[second.clone()],
+            Some(&["renamed.txt".into()]),
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(rename_only.patch.contains("rename from a.txt\n"));
+        assert!(rename_only.patch.contains("rename to renamed.txt\n"));
+        assert!(!rename_only.patch.contains("drop.txt"));
+
         // Reverse flag produces the undo patch.
         let reversed = create_patch_from_commits(&exec, &repo, &[second], None, true)
             .await
             .unwrap();
         assert!(reversed.patch.lines().any(|l| l == "-seven"));
+    }
+
+    #[tokio::test]
+    async fn historical_patch_refuses_lossy_name_matching() {
+        let dir = TempDir::new("patch-non-utf8");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        fs::write(dir.path().join("base.txt"), "original\n").unwrap();
+        commit_all(&exec, dir.path(), "base").await;
+        let blob = out(&exec, dir.path(), &["rev-parse", "HEAD:base.txt"]).await;
+        let parent = out(&exec, dir.path(), &["rev-parse", "HEAD"]).await;
+        // Construct a historical tree directly: macOS may refuse to create
+        // a byte-invalid name in the working tree, but Git tree names are bytes.
+        let mut input = format!("100644 blob {blob}\talias-�.txt").into_bytes();
+        input.push(0);
+        input.extend_from_slice(format!("100644 blob {blob}\talias-").as_bytes());
+        input.push(255);
+        input.extend_from_slice(b".txt\0");
+        let tree = exec
+            .run_with(
+                Some(dir.path()),
+                &["mktree", "-z"],
+                ExecOptions {
+                    input: Some(input),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap()
+            .stdout_utf8();
+        let tip = out(
+            &exec,
+            dir.path(),
+            &["commit-tree", tree.trim(), "-p", &parent, "-m", "bytes"],
+        )
+        .await;
+        let repo = open_repo(&exec, dir.path());
+        let error =
+            create_patch_from_commits(&exec, &repo, &[tip], Some(&["alias-�.txt".into()]), false)
+                .await
+                .unwrap_err();
+        assert!(error.to_string().contains("non-UTF-8 filenames"));
+    }
+
+    #[tokio::test]
+    async fn historical_patch_refuses_file_directory_pathspec_overlap() {
+        let dir = TempDir::new("patch-directory-overlap");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        fs::write(dir.path().join("switch"), "old file\n").unwrap();
+        commit_all(&exec, dir.path(), "base").await;
+        fs::remove_file(dir.path().join("switch")).unwrap();
+        fs::create_dir(dir.path().join("switch")).unwrap();
+        fs::write(dir.path().join("switch/other.txt"), "separate child\n").unwrap();
+        commit_all(&exec, dir.path(), "tree shape").await;
+        let repo = open_repo(&exec, dir.path());
+        let tip = out(&exec, dir.path(), &["rev-parse", "HEAD"]).await;
+        let error =
+            create_patch_from_commits(&exec, &repo, &[tip], Some(&["switch".into()]), false)
+                .await
+                .unwrap_err();
+        assert!(error.to_string().contains("Cannot isolate"));
     }
 
     #[tokio::test]

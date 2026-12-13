@@ -902,6 +902,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn changed_files_edit_source_reads_exact_live_path_without_history_or_active_fallback() {
+        let mut cleanup = test_support::Cleanup::new();
+        let a = cleanup.repo("edit-source-a");
+        let b = cleanup.repo("edit-source-b");
+        let root =
+            |dir: &std::path::Path| dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let (ar, br) = (root(&a), root(&b));
+        let state = test_state();
+        for r in [&ar, &br] {
+            crate::handlers::app::open_repo(&state, r).await.unwrap();
+        }
+        crate::handlers::app::set_active_repo(&state, &ar).unwrap();
+        test_support::write(&a, "same.txt", "unrelated A\n");
+        test_support::write(&b, "same.txt", "B old committed\n");
+        test_support::commit_all(&b, "older B");
+        test_support::write(&b, "same.txt", "B index\n");
+        test_support::git(&b, &["add", "--", "same.txt"]);
+        test_support::write(&b, "same.txt", "B live\n");
+        let state_before = |dir: &std::path::Path| {
+            (
+                test_support::git(dir, &["rev-parse", "HEAD"]),
+                std::fs::read(dir.join(".git/index")).unwrap(),
+            )
+        };
+        let (before_a, before_b) = (state_before(&a), state_before(&b));
+        let params = || Some(serde_json::json!({ "root": br, "path": "same.txt" }));
+        let live: RepoReadFileResult =
+            serde_json::from_value(read_file(&state, params()).await.unwrap()).unwrap();
+        assert_eq!(
+            (live.root.as_str(), live.path.as_str()),
+            (br.as_str(), "same.txt")
+        );
+        assert_eq!(live.content.as_deref(), Some("B live\n"));
+        assert!(!live.readonly);
+
+        std::fs::remove_file(b.join("same.txt")).unwrap();
+        let removed = read_file(&state, params()).await.unwrap_err();
+        assert_eq!(removed.code, "notFound");
+        assert!(removed.message.contains("same.txt"));
+        assert_eq!(
+            std::fs::read_to_string(a.join("same.txt")).unwrap(),
+            "unrelated A\n"
+        );
+        assert!(!b.join("same.txt").exists());
+        assert_eq!(state_before(&a), before_a);
+        assert_eq!(state_before(&b), before_b);
+    }
+
+    #[tokio::test]
     async fn read_file_reports_oversized_and_binary_files() {
         let (_dir, state, root) = open_repo("repo-read-limits").await;
         let big = Path::new(&root).join("big.txt");

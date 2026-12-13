@@ -2,7 +2,7 @@
 // Migrated from vendor vs-idea-gittool src/webview/commit/shelfTab.tsx (P2-C); its actions use the
 // typed `commands.commit*` contract.
 
-import { useMemo, useState } from 'preact/hooks';
+import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { commands, fire, persist, persisted } from '../lib/rpc';
 import { ActionButton, Toolbar, Tree, TreeNode } from '../lib/components';
 import { shortcutKey, isMac } from '../lib/keys';
@@ -68,6 +68,42 @@ export function ShelfTab({ state, activeRoot }: ShelfTabProps) {
     return m;
   }, [nodes]);
 
+  const visibleSelection = useMemo(() => {
+    const selected: TreeNode<NodeData>[] = [];
+    const visit = (rows: TreeNode<NodeData>[]) => {
+      for (const row of rows) {
+        if (selection.has(row.key)) selected.push(row);
+        if (row.children && expanded.has(row.key)) visit(row.children);
+      }
+    };
+    visit(nodes);
+    return selected;
+  }, [expanded, nodes, selection]);
+
+  const previousGrouping = useRef({ grouped: settings.groupByDirectory, visibleFiles: new Set<string>() });
+  useLayoutEffect(() => {
+    const previous = previousGrouping.current;
+    previousGrouping.current = {
+      grouped: settings.groupByDirectory,
+      visibleFiles: new Set(visibleSelection.filter(n => n.data?.kind === 'file').map(n => n.key)),
+    };
+    if (previous.grouped === settings.groupByDirectory || !previous.visibleFiles.size) return;
+    const next = new Set(expanded);
+    // A selected leaf keeps its shelfId + path through regrouping. Open only
+    // the newly introduced ancestors of already-visible selected leaves.
+    const reveal = (rows: TreeNode<NodeData>[]): boolean => {
+      let hit = false;
+      for (const row of rows) {
+        const child = row.children && reveal(row.children);
+        if (child) next.add(row.key);
+        if (child || (selection.has(row.key) && previous.visibleFiles.has(row.key))) hit = true;
+      }
+      return hit;
+    };
+    reveal(nodes);
+    if (next.size !== expanded.size) setExpanded(next);
+  }, [expanded, nodes, selection, settings.groupByDirectory, visibleSelection]);
+
   /** Selected shelves and files grouped by shelf. */
   const selected = (sel?: TreeNode<NodeData>[]) => {
     const list = sel ?? [...selection].map(k => byKey.get(k)).filter((n): n is TreeNode<NodeData> => !!n);
@@ -84,15 +120,16 @@ export function ShelfTab({ state, activeRoot }: ShelfTabProps) {
     return { shelves: [...shelves], files };
   };
 
-  const firstFile = (sel?: TreeNode<NodeData>[]) => {
+  const firstFile = (sel?: TreeNode<NodeData>[], storedDiff = false) => {
     const { files, shelves } = selected(sel);
     for (const [id, paths] of files) return { id, path: paths[0] };
     const s = state.shelves.find(x => x.id === shelves[0]);
-    return s?.files[0] ? { id: s.id, path: s.files[0].path } : undefined;
+    const file = storedDiff ? s?.files.find(f => !!f.oldBlob && !!f.newBlob) : s?.files[0];
+    return s && file ? { id: s.id, path: file.path } : undefined;
   };
 
-  const showDiff = (sel?: TreeNode<NodeData>[]) => {
-    const f = firstFile(sel);
+  const showDiff = (sel: TreeNode<NodeData>[]) => {
+    const f = firstFile(sel, true);
     if (f) fire(commands.commitShelfDiff(f));
   };
 
@@ -108,29 +145,39 @@ export function ShelfTab({ state, activeRoot }: ShelfTabProps) {
     for (const [id, paths] of files) if (!shelves.includes(id)) fire(commands.commitDeleteShelfFiles({ id, paths }));
   };
 
+  const renameTarget = (sel: TreeNode<NodeData>[]) =>
+    sel.length === 1 && sel[0].data?.kind === 'shelf' ? sel[0].data.id : undefined;
+
+  // The menu lives outside the sidebar. A previously opened repository
+  // must not remain an actionable import destination after switching tabs.
+  const menu = useRef<() => void>();
+  useLayoutEffect(() => () => menu.current?.(), [activeRoot]);
+
   const contextMenu = (e: MouseEvent, sel: TreeNode<NodeData>[]) => {
     const { shelves, files } = selected(sel);
     const ids = [...new Set([...shelves, ...files.keys()])];
     const one = ids.length === 1 ? ids[0] : undefined;
-    const isDeleted = ids.some(id => state.shelves.find(s => s.id === id)?.deleted);
+    // Restore operates on whole shelves. A recycled file alone cannot authorize its siblings.
+    const restoreIds = shelves.filter(id => state.shelves.some(s => s.id === id && s.deleted));
     const paths = one && !shelves.length ? files.get(one) : undefined;
     const f = firstFile(sel);
+    const renameId = renameTarget(sel);
     const entries: MenuEntry[] = [
       { label: t('Unshelve…'), icon: 'vcs/unshelve', shortcut: 'Ctrl+Shift+U', disabled: !one, action: () => fire(commands.commitUnshelve({ id: one!, paths })) },
       { label: t('Unshelve Silently'), icon: 'vcs/unshelve', shortcut: 'Ctrl+Alt+U', disabled: !ids.length, action: () => unshelveSilently(sel) },
-      ...(isDeleted ? [{ label: t('Restore'), action: () => fire(commands.commitRestoreShelves({ ids })) }] : []),
-      { label: t('Show Diff'), icon: 'vcs/diff', shortcut: 'Ctrl+D', disabled: !f, action: () => showDiff(sel) },
+      ...(restoreIds.length ? [{ label: t('Restore'), action: () => fire(commands.commitRestoreShelves({ ids: restoreIds })) }] : []),
+      { label: t('Show Diff'), icon: 'vcs/diff', shortcut: 'Ctrl+D', disabled: !firstFile(sel, true), action: () => showDiff(sel) },
       { label: t('Compare with Local'), disabled: !f, action: () => f && fire(commands.commitShelfCompareWithLocal(f)) },
       { label: t('Create Patch…'), icon: 'vcs/patch', disabled: !one, action: () => fire(commands.commitShelfCreatePatch({ id: one!, paths })) },
       { label: t('Copy as Patch to Clipboard'), disabled: !one, action: () => fire(commands.commitShelfCopyPatch({ id: one!, paths })) },
-      { label: t('Import Patches…'), action: () => fire(commands.commitImportPatches({ root: activeRoot })) },
+      { label: t('Import Patches…'), disabled: !activeRoot, action: () => activeRoot && fire(commands.commitImportPatches({ root: activeRoot })) },
       { separator: true },
-      { label: t('Rename…'), shortcut: 'F2', disabled: !one || !!paths, action: () => fire(commands.commitRenameShelf({ id: one! })) },
+      { label: t('Rename…'), shortcut: 'F2', disabled: !renameId, action: () => renameId && fire(commands.commitRenameShelf({ id: renameId })) },
       { label: t('Delete'), shortcut: 'Delete', disabled: !ids.length, action: () => del(sel) },
       { separator: true },
-      { label: t('Clean Already Unshelved…'), disabled: !state.shelves.some(s => s.deleted), action: () => fire(commands.commitCleanShelves({ root: activeRoot })) },
+      { label: t('Clean Already Unshelved…'), disabled: !activeRoot || !state.shelves.some(s => s.root === activeRoot && s.deleted), action: () => activeRoot && fire(commands.commitCleanShelves({ root: activeRoot })) },
     ];
-    showMenu(entries, anchorAt(e));
+    menu.current = showMenu(entries, anchorAt(e));
   };
 
   const onKeyDown = (e: KeyboardEvent, sel: TreeNode<NodeData>[]) => {
@@ -148,8 +195,8 @@ export function ShelfTab({ state, activeRoot }: ShelfTabProps) {
       return true;
     }
     if (e.key === 'F2') {
-      const { shelves } = selected(sel);
-      if (shelves.length === 1) fire(commands.commitRenameShelf({ id: shelves[0] }));
+      const id = renameTarget(sel);
+      if (id) fire(commands.commitRenameShelf({ id }));
       return true;
     }
     return false;
@@ -166,7 +213,7 @@ export function ShelfTab({ state, activeRoot }: ShelfTabProps) {
     <>
       <Toolbar class="changes-toolbar">
         <ActionButton icon="vcs/unshelve" tip={t('Unshelve Silently')} shortcut="Ctrl+Alt+U" disabled={!selection.size} onClick={() => unshelveSilently()} />
-        <ActionButton icon="vcs/diff" tip={t('Show Diff')} shortcut="Ctrl+D" disabled={!selection.size} onClick={() => showDiff()} />
+        <ActionButton icon="vcs/diff" tip={t('Show Diff')} shortcut="Ctrl+D" disabled={!firstFile(visibleSelection, true)} onClick={() => showDiff(visibleSelection)} />
         <ActionButton icon="general/show" tip={t('View Options')} menu={viewOptions} />
         <ActionButton
           icon="general/expandAll"

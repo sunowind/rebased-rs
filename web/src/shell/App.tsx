@@ -22,6 +22,7 @@ import { CommitSidebar } from '../commit';
 import { DialogView } from '../dialog';
 import { BlameView } from '../diff/BlameView';
 import { DiffViewer } from '../diff/DiffViewer';
+import { historicalRenameOldPath } from '../diff/historicalRename';
 import { FileViewer } from '../file/FileViewer';
 import { ActionButton, basename } from '../lib/components';
 import type { PaletteItem } from '../lib/commandPalette';
@@ -36,8 +37,10 @@ import { BrowserPreviewError, CancelledError, commands, events, listenEvent, fir
 import { applyTheme } from '../lib/theme';
 import { LogTabView } from '../log/LogTabView';
 import type {
+  ActionItem,
   AppSettings,
   BlameLine,
+  BranchesRepo,
   BranchesState,
   BranchRef,
   Change,
@@ -167,7 +170,8 @@ const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
  * Palette entry of one branch / remote branch / tag: the checkout is exactly the `branches.runRef`
  * call of <BranchesPopupContent/>, and its rejection reaches the palette's onError (shell toast).
  */
-function branchItem(root: string, repoName: string, ref: BranchRef): PaletteItem {
+function branchItem(repo: BranchesState['repos'][number], ref: BranchRef): PaletteItem {
+  const { root, name: repoName } = repo;
   const badge = ref.current ? t('Current') : ref.type === 'remote' ? t('Remote') : ref.type === 'tag' ? t('Tag') : undefined;
   return {
     id: `branch:${root}:${ref.type}:${ref.name}`,
@@ -178,7 +182,10 @@ function branchItem(root: string, repoName: string, ref: BranchRef): PaletteItem
     keywords: ['branch', 'checkout', 'switch', ref.type],
     run: () => {
       if (ref.current) return undefined;
-      return commands.branchesRunRef({ root, name: ref.name, type: ref.type, action: 'checkout' }).then(() => undefined);
+      return commands.branchesRunRef({
+        root, name: ref.name, type: ref.type, action: 'checkout',
+        currentBranch: repo.branch, expectedHead: repo.headHash, expectedHash: ref.hash,
+      }).then(() => undefined);
     },
   };
 }
@@ -202,6 +209,10 @@ interface OpenLogRequest {
   closable?: boolean;
 }
 
+function boundedHistory(lines: ConsoleLineEvent[], limit?: number) {
+  return limit && lines.length > limit ? lines.slice(-limit) : lines;
+}
+
 export function App() {
   const [repos, setRepos] = useState<RepoSummary[]>([]);
   const [activeRoot, setActiveRoot] = useState<string | null>(null);
@@ -209,6 +220,7 @@ export function App() {
   const recentRequest = useRef(0);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [consoleLines, setConsoleLines] = useState<ConsoleLineEvent[]>([]);
+  const consoleClearEpoch = useRef(0);
   const [toasts, setToasts] = useState<ShellToast[]>([]);
   // `progress` notifications are not part of the typed event contract; the host never emits them.
   const progress: ProgressEvent[] = [];
@@ -222,9 +234,9 @@ export function App() {
     const saved = persisted<string>('shell.sideView', 'commit');
     return saved === 'worktrees' ? 'worktrees' : 'commit';
   });
-  const [focusMessageToken, setFocusMessageToken] = useState(0);
+  const [commitFocus, setCommitFocus] = useState<{ root: string; token: number }>();
   const [modals, setModals] = useState<ModalEntry[]>([]);
-  const [branchesAnchor, setBranchesAnchor] = useState<DOMRect | null>(null);
+  const [branchesAnchor, setBranchesAnchor] = useState<{ root: string; rect: DOMRect } | null>(null);
   // Global command palette (M3.1): `null` = closed, `''` = open with an empty query (a leading `>` /
   // `@` / `#` of the input switches the mode inside the component).
   const [palettePrefix, setPalettePrefix] = useState<string | null>(null);
@@ -248,9 +260,12 @@ export function App() {
   const settingsRef = useRef(settings);
   const activeRootRef = useRef(activeRoot);
   const tabsRef = useRef<ShellTab[]>(tabs);
+  // Opening a Log allocates a host model even if its loading tab has since closed.
+  const pendingLogs = useRef(new Map<string, LogShellTab>());
   const fileDirtyRef = useRef(new Map<string, boolean>());
   const fileSaveRef = useRef(new Map<string, () => Promise<boolean>>());
   const closingConfirmedRef = useRef(false);
+  const quitHoldRef = useRef(false);
   const activeTabIdRef = useRef(activeTabId);
   const activeTabByRootRef = useRef(new Map<string, string>());
   const closeRepoRef = useRef<(root: string) => void>(() => undefined);
@@ -368,6 +383,7 @@ export function App() {
   const dropTab = useCallback((id: string) => {
     const tab = tabsRef.current.find(x => x.id === id);
     if (!tab) return;
+    pendingLogs.current.delete(id);
     // Log tabs own a host model: release it before dropping the view.
     if (isLogTab(tab) && tab.init) fire(commands.logCloseTab({ tabId: tab.init.tabId }));
     fileDirtyRef.current.delete(id);
@@ -375,30 +391,36 @@ export function App() {
     setTabs(ts => ts.filter(x => x.id !== id));
   }, []);
 
-  const protectFileTabs = useCallback((scope: (tab: EditableShellTab) => boolean, proceed: () => void) => {
+  const protectFileTabs = useCallback((scope: (tab: EditableShellTab) => boolean, proceed: () => void, discardLabel?: string) => {
     const dirty = () => tabsRef.current.filter((tab): tab is EditableShellTab => (tab.kind === 'file' || tab.kind === 'diff') && scope(tab) && (fileDirtyRef.current.get(tab.id) ?? (tab.kind === 'file' && tab.dirty)));
     const affected = dirty();
     if (!affected.length) { proceed(); return; }
     const key = `confirm-close:${affected.map(tab => tab.id).join('|')}`;
-    setModals(m => m.some(x => x.key === key) ? m : [...m, {
+    const confirmation: ModalEntry = {
       key,
       render: close => <UnsavedChangesDialog
         title={affected.map(tab => tab.title).join(', ')}
         path={affected.map(tab => tab.kind === 'file' ? tab.path : tab.change.path).join('\n')}
+        discardLabel={discardLabel}
         onDiscard={() => { close(); proceed(); }}
         onCancel={close}
         onSave={async () => {
+          // An in-flight write can finish after Escape. Do not begin another
+          // write or close/reload anything after the user dismissed this prompt.
+          const stillConfirmed = () => modalsRef.current.includes(confirmation);
           for (const tab of dirty()) {
+            if (!stillConfirmed()) return false;
             const save = fileSaveRef.current.get(tab.id);
             if (!save || !(await save())) return false;
           }
-          if (dirty().length) return false;
+          if (dirty().length || !stillConfirmed()) return false;
           close();
           proceed();
           return true;
         }}
       />,
-    }]);
+    };
+    setModals(m => m.some(x => x.key === key) ? m : [...m, confirmation]);
   }, []);
 
   useEffect(() => {
@@ -407,11 +429,12 @@ export function App() {
     let unlisten: (() => void) | undefined;
     const window = getCurrentWindow();
     void window.onCloseRequested(event => {
-      if (closingConfirmedRef.current) return;
       event.preventDefault();
+      if (closingConfirmedRef.current) return;
       protectFileTabs(() => true, () => {
         closingConfirmedRef.current = true;
-        void window.close().catch(error => {
+        // Finish the intercepted request once, just as Tauri does after an unprevented close.
+        void window.destroy().catch(error => {
           closingConfirmedRef.current = false;
           reportErrorRef.current(error);
         });
@@ -419,6 +442,35 @@ export function App() {
     }).then(off => { if (live) unlisten = off; else off(); }).catch(error => reportErrorRef.current(error));
     return () => { live = false; unlisten?.(); };
   }, [protectFileTabs]);
+
+  useEffect(() => {
+    let heldRequest: number | undefined;
+    const release = (requestId = heldRequest) => {
+      if (requestId !== heldRequest) return;
+      heldRequest = undefined;
+      quitHoldRef.current = false;
+      document.querySelector('.shell-root')?.removeAttribute('inert');
+    };
+    let timer: number | undefined;
+    const off = listenEvent(events.quitRequestedEvent, ({ requestId }) => {
+      const dirty = tabsRef.current.some(tab => (tab.kind === 'file' || tab.kind === 'diff')
+        && (fileDirtyRef.current.get(tab.id) ?? (tab.kind === 'file' && tab.dirty)));
+      const ready = !dirty && !closingConfirmedRef.current && !modalsRef.current.some(modal => modal.key.startsWith('confirm-close:'));
+      if (ready) {
+        heldRequest = requestId;
+        quitHoldRef.current = true;
+        document.querySelector('.shell-root')?.setAttribute('inert', '');
+        window.clearTimeout(timer);
+        // If the response is stale or the host rejects Quit, restore input.
+        timer = window.setTimeout(() => release(requestId), 2000);
+      }
+      void commands.appQuitResponse(requestId, ready).catch(error => {
+        reportErrorRef.current(error);
+        release(requestId);
+      });
+    });
+    return () => { off(); window.clearTimeout(timer); release(); };
+  }, []);
 
   const closeTab = useCallback(
     (id: string) => {
@@ -451,6 +503,7 @@ export function App() {
         compare: req.compare,
         select: req.select,
       };
+      pendingLogs.current.set(id, tab);
       setTabs(ts => [...ts.filter(x => x.id !== id), tab]);
       activateTabForRoot(req.root, id);
       try {
@@ -463,9 +516,15 @@ export function App() {
           compare: req.compare,
           select: req.select,
         });
+        if (pendingLogs.current.get(id) !== tab) {
+          fire(commands.logCloseTab({ tabId: init.tabId }));
+          return;
+        }
         patchLogTab(id, x => ({ ...x, status: 'ready', init, title: init.title || x.title }));
       } catch (e) {
-        patchLogTab(id, x => ({ ...x, status: 'unavailable', error: errorText(e) }));
+        if (pendingLogs.current.get(id) === tab) patchLogTab(id, x => ({ ...x, status: 'unavailable', error: errorText(e) }));
+      } finally {
+        if (pendingLogs.current.get(id) === tab) pendingLogs.current.delete(id);
       }
     },
     [patchLogTab],
@@ -573,12 +632,32 @@ export function App() {
 
   /** Links a commit of the Commit sidebar / Blame view into the log: selects it in the main log tab. */
   const selectCommit = useCallback(
-    (root: string, hash: string) => {
+    (root: string, hash: string, sourceTabId?: string) => {
+      const current = () => activeRootRef.current === root && activeTabIdRef.current === sourceTabId;
+      if (sourceTabId && !current()) return;
       const id = MAIN_TAB(root);
       const tab = tabsRef.current.find(x => x.id === id);
       if (!tab || !isLogTab(tab) || !tab.init) {
         // No live main log tab yet: open one that selects the commit after its first page.
         void openLogTab({ id, kind: 'log', root, title: t('Log'), select: hash, closable: false });
+        return;
+      }
+      if (sourceTabId) {
+        // The same SHA can also be present in the source history or another repository.
+        // Address only this root's main log, without resetting a user's existing filters.
+        const tabId = tab.init.tabId;
+        void commands.logSelectRow(tabId, { hash }).then(result => {
+          if (!current() || !tabsRef.current.some(x => x.id === id && isLogTab(x) && x.init?.tabId === tabId)) return;
+          if (!result.selected) {
+            reportErrorRef.current(new Error(t('Commit {0} is not visible in the main log.', hash.slice(0, 8))));
+            return;
+          }
+          activateTabForRoot(root, id);
+          window.requestAnimationFrame(() => {
+            const el = document.getElementById('log-tab-' + tabId);
+            if (el?.closest('.tab-view.active')) el.querySelector<HTMLElement>('.log-table')?.focus({ preventScroll: true });
+          });
+        }).catch(error => { if (current()) reportErrorRef.current(error); });
         return;
       }
       setActiveRoot(root);
@@ -626,6 +705,11 @@ export function App() {
             ...m,
             {
               key,
+              kind,
+              // Keep the submitting instance (including checked Push roots) across its own prompt.
+              keepMountedUnder: kind === 'ops.push' ? 'ops.pushRejected'
+                : kind === 'ops.checkoutRevision' || kind === 'ops.merge' ? 'ops.smartOperation'
+                : kind === 'commit.unstash' || kind === 'ops.update' ? 'confirm' : undefined,
               render: close => (
                 <DialogView
                   kind={kind}
@@ -665,8 +749,10 @@ export function App() {
     const offs: (() => void)[] = [];
     offs.push(
       listenEvent(events.appMenuEvent, p => {
+        if (quitHoldRef.current) return;
         switch (p.name) {
           case 'menu:openSettings':
+            if (modalsRef.current.length || document.querySelector('.palette-backdrop')) return;
             setModals(m =>
               m.some(x => x.key === 'settings')
                 ? m
@@ -679,11 +765,18 @@ export function App() {
           // View > Command Palette… opens (never toggles) the palette: a menu click and the key chord can
           // therefore never cancel each other into a no-op.
           case 'menu:openCommandPalette':
+            if (modalsRef.current.length) return;
             // The two popups never stack: the menu command closes Quick Open like the ⇧⌘P chord does.
             setQuickOpenRoot(null);
             setPalettePrefix(prev => (prev === null ? '' : prev));
             break;
+          case 'menu:reload':
+            // Native menu commands must respect a modal's ownership just like keyboard events.
+            if (modalsRef.current.length) break;
+            protectFileTabs(() => true, () => window.location.reload(), t('Discard & Reload'));
+            break;
           case 'menu:closeTab': {
+            if (modalsRef.current.length) break;
             // ⌘W closes the active tab; the main log tab is permanent, so it falls back to closing the repo.
             const tab = tabsRef.current.find(x => x.id === activeTabIdRef.current && x.root === activeRootRef.current);
             if (tab?.closable) closeTab(tab.id);
@@ -718,11 +811,7 @@ export function App() {
     );
     offs.push(
       listenEvent(events.appConsoleEvent, p =>
-        setConsoleLines(lines => {
-          const next = [...lines, p.line];
-          const limit = settingsRef.current?.consoleLineLimit;
-          return limit && next.length > limit ? next.slice(next.length - limit) : next;
-        }),
+        setConsoleLines(lines => boundedHistory([...lines, p.line], settingsRef.current?.consoleLineLimit)),
       ),
     );
     offs.push(
@@ -750,6 +839,7 @@ export function App() {
       void (async () => {
         try {
           const request = ++recentRequest.current;
+          const clearEpoch = consoleClearEpoch.current;
           const state = await commands.appGetState();
           applyTheme(state.theme);
           setRepos(state.repos);
@@ -757,7 +847,10 @@ export function App() {
           if (request === recentRequest.current) setRecentRepos(state.recentRepos);
           setSettings(state.settings);
           settingsRef.current = state.settings;
-          setConsoleLines(await commands.appGetConsoleHistory());
+          const history = await commands.appGetConsoleHistory();
+          if (clearEpoch === consoleClearEpoch.current) {
+            setConsoleLines(boundedHistory(history, settingsRef.current?.consoleLineLimit));
+          }
         } catch (e) {
           reportError(e);
         }
@@ -765,6 +858,7 @@ export function App() {
     }
     return () => {
       recentRequest.current++;
+      pendingLogs.current.clear();
       offs.forEach(off => off());
     };
   }, []);
@@ -785,6 +879,7 @@ export function App() {
       if (ts.every(x => roots.has(x.root))) return ts;
       for (const tab of ts) {
         if (!roots.has(tab.root)) {
+          pendingLogs.current.delete(tab.id);
           fileDirtyRef.current.delete(tab.id);
           fileSaveRef.current.delete(tab.id);
           activeTabByRootRef.current.delete(tab.root);
@@ -874,12 +969,17 @@ export function App() {
 
   // ---------------------------------------------------------------- Repo actions
 
+  const pickingRepo = useRef(false);
   const pickAndOpenRepo = async () => {
+    if (pickingRepo.current) return;
+    pickingRepo.current = true;
     try {
       const repo = await commands.appPickAndOpenRepo();
       if (repo) setActiveRoot(repo.root); // the repos event brings the full list
     } catch (e) {
       reportError(e);
+    } finally {
+      pickingRepo.current = false;
     }
   };
 
@@ -898,6 +998,7 @@ export function App() {
   closeRepoRef.current = closeRepo;
 
   const clearConsole = () => {
+    consoleClearEpoch.current++;
     fire(commands.appClearConsole());
     setConsoleLines([]);
   };
@@ -991,7 +1092,9 @@ export function App() {
   const saveSettings = async (partial: Partial<AppSettings>): Promise<boolean> => {
     try {
       const merged = await commands.appUpdateSettings(partial);
+      settingsRef.current = merged;
       setSettings(merged);
+      setConsoleLines(lines => boundedHistory(lines, merged.consoleLineLimit));
       pushToast({ id: nextToastId(), level: 'success', title: t('Settings saved') });
       return true;
     } catch (e) {
@@ -1031,8 +1134,17 @@ export function App() {
     persist('shell.sidebarVisible', true);
     setSidebarVisible(true);
     setSideView('commit');
-    setFocusMessageToken(n => n + 1);
+    const root = activeRootRef.current;
+    if (root) setCommitFocus(previous => ({ root, token: (previous?.token ?? 0) + 1 }));
   }, []);
+
+  // A request may outlive commitReady. Never replay it on another repository
+  // or an ordinary rail reopen after hiding the sidebar.
+  useEffect(() => {
+    if (commitFocus && (!sidebarVisible || sideView !== 'commit' || commitFocus.root !== activeRepo?.root)) {
+      setCommitFocus(undefined);
+    }
+  }, [commitFocus, sidebarVisible, sideView, activeRepo?.root]);
 
   /** Runs one toolbar action at most once at a time, so double-clicks never stack host calls. */
   const runToolbarAction = useCallback(async (key: keyof ToolbarBusy, task: () => Promise<unknown>) => {
@@ -1048,6 +1160,48 @@ export function App() {
       setToolbarBusy(toolbarBusyRef.current);
     }
   }, []);
+
+  // The popup's destructive actions use the same reviewed operation/step as the
+  // Commit banner, never the global runTop route or a newly selected repository.
+  const popupOperation = (repo: BranchesRepo, item: ActionItem) => {
+    const { root, operation: expectedOperation, rebaseAbortToken } = repo;
+    const current = () => activeRootRef.current === root && !quitHoldRef.current;
+    if (!current() || modalsRef.current.length || branchPopup?.root !== root) return;
+    if (item.action === 'ideagittool.resolveConflicts') {
+      fire(commands.commitResolveConflicts({ root }));
+      return;
+    }
+    if (expectedOperation === 'rebase' && !rebaseAbortToken) return;
+    const target = { root, expectedOperation, rebaseAbortToken };
+    if (item.action === 'ideagittool.continueOperation') {
+      fire(commands.commitOperation({ ...target, action: 'continue' }));
+      return;
+    }
+    if (item.action !== 'ideagittool.abortOperation' && item.action !== 'ideagittool.skipCommit') return;
+    const skip = item.action === 'ideagittool.skipCommit';
+    let submitted = false;
+    const confirmation: ModalEntry = {
+      key: 'confirm-popup-operation',
+      render: close => (
+        <div class="shell-confirm" role="alertdialog" aria-label={item.label}>
+          <div class="shell-confirm-title">{item.label}</div>
+          <div class="shell-confirm-hint commit-abort-warning">{skip
+            ? t('Drop the current commit from the rebase in {0}? Local changes may be lost.', root)
+            : t('{0} in {1}? Local changes may be lost.', item.label, root)}</div>
+          <div class="shell-confirm-actions">
+            <button type="button" class="btn" onClick={close}>{t('Cancel')}</button>
+            <button type="button" class="btn" onClick={() => {
+              if (submitted || modalsRef.current.at(-1) !== confirmation) return;
+              submitted = true;
+              close();
+              if (current()) fire(commands.commitOperation({ ...target, action: skip ? 'skip' : 'abort' }));
+            }}>{skip ? t('Skip') : t('Abort')}</button>
+          </div>
+        </div>
+      ),
+    };
+    setModals(existing => existing.length ? existing : [confirmation]);
+  };
 
   /** `branches` scope top actions: the ones that open a webview dialog. */
   const runTopAction = useCallback(
@@ -1088,11 +1242,16 @@ export function App() {
   /** Floating branches popup, anchored under the pill (also `Ctrl+V` / `Cmd+Shift+\``). */
   const toggleBranches = useCallback(() => {
     const pill = branchPillRef.current;
-    if (!pill) return;
-    setBranchesAnchor(a => (a ? null : pill.getBoundingClientRect()));
+    const root = activeRootRef.current;
+    if (!pill || !root) return;
+    setBranchesAnchor(a => (a ? null : { root, rect: pill.getBoundingClientRect() }));
   }, []);
 
   const closeBranches = useCallback(() => setBranchesAnchor(null), []);
+  const branchPopup = branchesAnchor?.root === activeRepo?.root ? branchesAnchor : null;
+  useEffect(() => {
+    if (branchesAnchor && !branchPopup) closeBranches();
+  }, [branchesAnchor, branchPopup, closeBranches]);
 
   // ---------------------------------------------------------------- Command palette
 
@@ -1112,7 +1271,6 @@ export function App() {
 
   /** Palette entries run the very handlers of the toolbar / menus / shortcuts (no host duplication). */
   const paletteHandlers = useRef({
-    fetchBranches,
     runTopAction,
     focusCommit,
     toggleBranches,
@@ -1129,7 +1287,6 @@ export function App() {
     openQuickOpen,
   });
   paletteHandlers.current = {
-    fetchBranches,
     runTopAction,
     focusCommit,
     toggleBranches,
@@ -1165,6 +1322,13 @@ export function App() {
     const root = activeRepo?.root ?? null;
     const items: PaletteItem[] = [];
 
+    // These palette actions advertise a particular root. Keep the toolbar's busy
+    // guard but surface a rejected request, including failure to open a preview.
+    const scopedAction = (action: 'fetch' | 'push') => {
+      if (!root || activeRootRef.current !== root) return;
+      void runToolbarAction(action, () => commands.branchesRunTop({ action, root }).catch(reportErrorRef.current));
+    };
+
     // ---- Git ----
     items.push(
       {
@@ -1174,7 +1338,7 @@ export function App() {
         enTitle: 'Fetch',
         subtitle: root ?? undefined,
         keywords: ['fetch', 'pull', 'download', 'origin'],
-        run: h.fetchBranches,
+        run: () => scopedAction('fetch'),
       },
       {
         id: 'git.updateProject',
@@ -1204,7 +1368,7 @@ export function App() {
         subtitle: root ?? undefined,
         keywords: ['push', 'upload', 'remote'],
         shortcut: 'Cmd+Shift+K',
-        run: () => h.runTopAction('push'),
+        run: () => scopedAction('push'),
       },
       {
         id: 'git.pull',
@@ -1342,7 +1506,7 @@ export function App() {
     // ---- Branches / tags of the open repositories (branches.ready model) ----
     for (const repoState of paletteBranches?.repos ?? []) {
       for (const ref of repoState.refs) {
-        items.push(branchItem(repoState.root, repoState.name, ref));
+        items.push(branchItem(repoState, ref));
       }
     }
 
@@ -1477,10 +1641,13 @@ export function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // A modal dialog owns the keyboard (its frame handles Esc / Enter, the host traps Tab).
-      if (modalsRef.current.length > 0) return;
+      if (quitHoldRef.current || modalsRef.current.length > 0) return;
+      // A visible Log can already have claimed Option+G at the document layer.
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.repeat || (e.ctrlKey && e.metaKey)) return;
       const mod = e.metaKey || e.ctrlKey;
       const key = e.key.toLowerCase();
-      const editable = isEditable(e.target);
+      // The native Branches accelerator is forwarded directly to window, not the focused field.
+      const editable = isEditable(e.target instanceof Element ? e.target : document.activeElement);
       const actions = shortcuts.current;
       // ⌘P / ⇧⌘P on macOS (Ctrl+P / Ctrl+Shift+P elsewhere): ⌘P opens Quick Open, ⇧⌘P the command
       // palette — before any focus check, so it also opens from editors without colliding with the
@@ -1492,6 +1659,8 @@ export function App() {
         else actions.openQuickOpen();
         return;
       }
+      // Both palettes are modal except for their own mode-switch chords.
+      if (document.querySelector('.palette-backdrop')) return;
       // IntelliJ macOS: ⌃V is the branches popup (⌘V stays paste; text fields keep their keys).
       const branchesChord = (e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && key === 'v' && !editable) ||
         (mod && e.shiftKey && !e.altKey && e.code === 'Backquote');
@@ -1516,7 +1685,7 @@ export function App() {
         actions.runTopAction('updateProject');
       } else if (mod && !e.shiftKey && !e.altKey && key === 'k') {
         e.preventDefault();
-        actions.focusCommit();
+        if (activeRootRef.current) actions.focusCommit();
       } else if (mod && e.shiftKey && !e.altKey && key === 'k') {
         e.preventDefault();
         actions.runTopAction('push');
@@ -1645,7 +1814,7 @@ export function App() {
         repos={repos}
         activeRoot={activeRepo?.root ?? null}
         consoleVisible={consoleVisible}
-        branchesOpen={branchesAnchor !== null}
+        branchesOpen={branchPopup !== null}
         branchPillRef={branchPillRef}
         busy={toolbarBusy}
         onPickRepo={() => void pickAndOpenRepo()}
@@ -1712,7 +1881,7 @@ export function App() {
                     <div class="side-view" style={{ display: sideView === 'commit' ? 'flex' : 'none' }}>
                       <CommitSidebar
                         activeRoot={activeRepo?.root}
-                        focusMessageToken={focusMessageToken}
+                        focusMessageToken={commitFocus && commitFocus.root === activeRepo?.root && sideView === 'commit' ? commitFocus.token : undefined}
                         onPreviewDiff={previewDiff}
                         onSelectCommit={selectCommit}
                         onOpenBlame={(root, path) => void openBlameTab(root, path, 'HEAD')}
@@ -1770,7 +1939,7 @@ export function App() {
                       data-tip={repos.length > 1 && activeRepo ? `${activeRepo.name}: ${tab.title}` : tab.title}
                       onMouseDown={() => activateTabForRoot(tab.root, tab.id)}
                       onKeyDown={e => {
-                        if (e.key === 'Enter' || e.key === ' ') {
+                        if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
                           e.preventDefault();
                           activateTabForRoot(tab.root, tab.id);
                         }
@@ -1785,6 +1954,7 @@ export function App() {
                           class="tab-close"
                           aria-label={t('Close {0}', tab.title)}
                           data-tip={t('Close {0}', tab.title)}
+                          onMouseDown={e => e.stopPropagation()}
                           onClick={e => {
                             e.stopPropagation();
                             closeTab(tab.id);
@@ -1826,7 +1996,7 @@ export function App() {
                           lines={tab.lines}
                           content={tab.content ?? undefined}
                           repoRoot={tab.root}
-                          onSelectCommit={hash => selectCommit(tab.root, hash)}
+                          onSelectCommit={hash => selectCommit(tab.root, hash, tab.id)}
                           onOpenFile={openFileTab}
                         />
                       ) : (
@@ -1841,7 +2011,12 @@ export function App() {
                       <LogTabView
                         key={tab.init.tabId}
                         tabId={tab.init.tabId}
+                        active={isActive}
                         initial={tab.init}
+                        onShowInLog={hash => selectCommit(tab.root, hash, tab.id)}
+                        onFileHistory={(root, path, hash) => void openLogTab({
+                          kind: 'history', root, filters: { ...EMPTY_FILTERS, paths: [path], branches: [hash] },
+                        })}
                         onNewTab={filters => void openLogTab({ kind: 'log', root: tab.root, filters })}
                         onOpenBlame={(root, path, revision) => void openBlameTab(root, path, revision)}
                         onOpenFile={openFileTab}
@@ -1894,7 +2069,14 @@ export function App() {
           </div>
         </>
       )}
-      {branchesAnchor && <BranchesPopup anchor={branchesAnchor} onClose={closeBranches} />}
+      {branchPopup && (
+        <BranchesPopup root={branchPopup.root} onOperation={popupOperation} anchor={branchPopup.rect} onClose={closeBranches} onError={reportError} onRunTop={action => {
+          if (activeRootRef.current !== branchPopup.root || quitHoldRef.current || modalsRef.current.length) return;
+          // Commit is a local focus request, not an asynchronous global shortcut on a potentially different root.
+          if (action === 'ideagittool.commit' || action === 'commit') focusCommit();
+          else fire(commands.branchesRunTop({ action, root: branchPopup.root }));
+        }} />
+      )}
       {palettePrefix !== null && (
         <CommandPalette
           items={paletteItems}
@@ -1948,10 +2130,11 @@ function DiffTabView({
   onError?: (err: unknown) => void;
 }) {
   const { change, before, after, files } = tab;
+  const sourcePath = historicalRenameOldPath(change.path, change.oldPath ?? undefined, before, after);
   const fetchDiff = useCallback(
     (context: number) =>
-      commands.diffGetDiff({ repoRoot: change.root, path: change.path, before, after, context }),
-    [change.root, change.path, change.oldPath, before, after],
+      commands.diffGetDiff({ repoRoot: change.root, path: change.path, before, after, context, ...(sourcePath ? { oldPath: sourcePath } : {}) }),
+    [change.root, change.path, sourcePath, before, after],
   );
   const editable = after === '';
   const rev = editable ? undefined : change.status === 'D' ? before : after;
@@ -1965,8 +2148,8 @@ function DiffTabView({
       path={change.path}
       oldPath={change.oldPath ?? undefined}
       fetchDiff={fetchDiff}
-      repoRoot={change.root}
-      onOpenFile={onOpenFile}
+      repoRoot={sourcePath ? undefined : change.root}
+      onOpenFile={sourcePath ? undefined : onOpenFile}
       rev={rev}
       editable={editable}
       canPrevFile={hasFileNav && fileIndex > 0}
@@ -1978,7 +2161,7 @@ function DiffTabView({
 }
 
 /** "Unsaved changes in <file>" of a dirty `file` tab: Discard & Close, or keep editing. */
-function UnsavedChangesDialog({ title, path, onDiscard, onCancel, onSave }: { title: string; path: string; onDiscard: () => void; onCancel: () => void; onSave: () => Promise<boolean> }) {
+function UnsavedChangesDialog({ title, path, discardLabel, onDiscard, onCancel, onSave }: { title: string; path: string; discardLabel?: string; onDiscard: () => void; onCancel: () => void; onSave: () => Promise<boolean> }) {
   const [saving, setSaving] = useState(false);
   return (
     <div class="shell-confirm">
@@ -1995,7 +2178,7 @@ function UnsavedChangesDialog({ title, path, onDiscard, onCancel, onSave }: { ti
           {t('Save')}
         </button>
         <button type="button" class="btn primary" disabled={saving} onClick={onDiscard}>
-          {t('Discard & Close')}
+          {discardLabel ?? t('Discard & Close')}
         </button>
       </div>
     </div>

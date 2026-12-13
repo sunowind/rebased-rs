@@ -14,6 +14,7 @@ const loadedBundles = new Map<Language, Record<string, string>>();
 
 let language: Language = 'en';
 let bundle: Record<string, string> = {};
+let localeRequest = 0;
 
 function systemLanguage(): Language {
   const langs = [navigator.language, ...(navigator.languages ?? [])];
@@ -49,8 +50,14 @@ export function t(message: string, ...args: (string | number | boolean)[]): stri
  * Resolves to the applied language; call again to switch at runtime.
  */
 export async function setLocale(lang: Locale): Promise<Language> {
-  language = lang === 'system' ? systemLanguage() : lang;
-  bundle = await bundleFor(language);
+  const request = ++localeRequest;
+  const next = lang === 'system' ? systemLanguage() : lang;
+  const nextBundle = await bundleFor(next);
+  // A slow older lookup may still populate the cache, but must not
+  // publish a bundle that disagrees with the latest palette choice.
+  if (request !== localeRequest) return language;
+  language = next;
+  bundle = nextBundle;
   listeners.forEach(l => l(language));
   return language;
 }

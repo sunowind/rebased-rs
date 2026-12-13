@@ -107,6 +107,22 @@ fn parse_counts(s: &str) -> Option<(i32, i32)> {
     }
 }
 
+fn is_typed_object_revision(rev: &str, suffix: &str) -> bool {
+    rev.strip_suffix(suffix).is_some_and(|oid| {
+        matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit())
+    })
+}
+
+/// Shelf requests explicitly type a full object ID as a blob, not a tree.
+fn is_blob_revision(rev: &str) -> bool {
+    is_typed_object_revision(rev, "^{blob}")
+}
+
+/// Explicit full-OID tree pairs opt into raw Git bytes for readonly previews.
+fn is_raw_tree_revision(rev: &str) -> bool {
+    is_typed_object_revision(rev, "^{tree}")
+}
+
 /// Number of lines of `rev:path` (0 when missing). `WORKTREE` reads the
 /// file from the working tree (only below `root`).
 async fn line_count(
@@ -114,6 +130,7 @@ async fn line_count(
     root: &Path,
     rev: &str,
     path: &str,
+    raw_blobs: bool,
 ) -> Result<u32, CoreError> {
     if rev == EMPTY_TREE {
         return Ok(0);
@@ -122,12 +139,35 @@ async fn line_count(
         tokio::fs::read(safe_worktree_path(root, path)?)
             .await
             .unwrap_or_default()
+    } else if is_blob_revision(rev) {
+        let mut args = Vec::new();
+        if raw_blobs {
+            args.push("--no-replace-objects");
+        }
+        args.extend(["cat-file", "blob", rev]);
+        exec.run_with(
+            Some(root),
+            &args,
+            ExecOptions {
+                quiet: true,
+                binary: true,
+                ..Default::default()
+            },
+        )
+        .await?
+        .stdout
     } else {
         let spec = format!("{rev}:{path}");
+        let mut args = Vec::new();
+        if is_raw_tree_revision(rev) {
+            args.push("--no-replace-objects");
+        }
+        args.extend(["cat-file", "blob", &spec]);
         let out = exec
             .run_with(
                 Some(root),
-                &["cat-file", "-p", &spec],
+                // A tree at this path is not file content and must not contribute line counts.
+                &args,
                 ExecOptions {
                     quiet: true,
                     allow_failure: true,
@@ -186,28 +226,58 @@ pub async fn file_diff(
         Some(old) => vec![old.to_string(), path.to_string()],
         None => vec![path.to_string()],
     };
+    let blob = is_blob_revision(&diff_left);
+    let blob_pair = blob && diff_right.as_deref().is_some_and(is_blob_revision);
+    let raw_tree_pair =
+        is_raw_tree_revision(&diff_left) && diff_right.as_deref().is_some_and(is_raw_tree_revision);
     let local_head = diff_right.is_none() && diff_left == "HEAD" && old_path.is_none();
+    let single_file = !blob && old_path.is_none() && status.is_none();
     let mut args: Vec<String> = vec![
-        "--literal-pathspecs".into(),
+        // Suppress index stat refresh as well as optional locks when viewing worktree files.
+        "--no-optional-locks".into(),
+        "-c".into(),
+        "diff.autoRefreshIndex=false".into(),
+        if single_file {
+            "--no-literal-pathspecs"
+        } else {
+            "--literal-pathspecs"
+        }
+        .into(),
         "diff".into(),
         "--no-color".into(),
         "--no-ext-diff".into(),
         "-M".into(),
         format!("-U{context}"),
-        diff_left,
     ];
+    if raw_tree_pair || blob_pair {
+        args.insert(0, "--no-replace-objects".into());
+    }
+    if blob || raw_tree_pair {
+        args.push("--no-textconv".into());
+    }
+    args.push(diff_left);
     if let Some(r) = diff_right {
         args.push(r);
     }
-    args.push("--".into());
-    args.extend(paths);
+    // Git accepts a path for blob vs worktree, but not for two blob objects.
+    if !blob_pair {
+        args.push("--".into());
+        if single_file {
+            // The worktree may have changed since opening the window. Exclude the
+            // subtree explicitly so even a literal path never includes child hunks.
+            args.push(format!(":(literal){path}"));
+            args.push(format!(":(exclude,literal){path}/"));
+        } else {
+            args.extend(paths);
+        }
+    }
     let mut out = exec
         .run_with(
             Some(root),
             &args.iter().map(String::as_str).collect::<Vec<_>>(),
             ExecOptions {
                 quiet: true,
-                allow_failure: true,
+                allow_failure: !blob && !raw_tree_pair,
                 ..Default::default()
             },
         )
@@ -266,12 +336,12 @@ pub async fn file_diff(
     let old_total = if status == Some(ChangeStatus::Added) {
         0
     } else {
-        line_count(exec, root, &left_rev, old_path.unwrap_or(path)).await?
+        line_count(exec, root, &left_rev, old_path.unwrap_or(path), blob_pair).await?
     };
     let new_total = if status == Some(ChangeStatus::Deleted) {
         0
     } else {
-        line_count(exec, root, &right_rev, path).await?
+        line_count(exec, root, &right_rev, path, blob_pair).await?
     };
     if total > MAX_LINES {
         return Ok(FileDiffResult {
@@ -355,11 +425,20 @@ pub async fn read_revision_text(
     if rev == EMPTY_TREE {
         return Ok(String::new());
     }
-    let spec = format!("{rev}:{path}");
+    let spec = if is_blob_revision(rev) {
+        rev.to_string()
+    } else {
+        format!("{rev}:{path}")
+    };
+    let mut args = Vec::new();
+    if is_raw_tree_revision(rev) {
+        args.push("--no-replace-objects");
+    }
+    args.extend(["cat-file", "-p", &spec]);
     let out = exec
         .run_with(
             Some(root),
-            &["cat-file", "-p", &spec],
+            &args,
             ExecOptions {
                 quiet: true,
                 allow_failure: true,
@@ -592,6 +671,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn standalone_diff_never_includes_subtree_hunks_after_a_path_changes_type() {
+        let (dir, base, _) = temp_repo("literal-leaf").await;
+        let exec = test_exec();
+        fs::create_dir(dir.join("sub")).unwrap();
+        #[cfg(unix)]
+        let name = "sub/:[x]";
+        #[cfg(not(unix))]
+        let name = "sub/[x]";
+        let child = format!("{name}/child");
+        fs::write(dir.join(name), "leaf\n").unwrap();
+        let neighbor = name.replace("[x]", "x");
+        fs::write(dir.join(&neighbor), "literal neighbor\n").unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-qm", "leaf"]);
+        let leaf = git(&dir, &["rev-parse", "HEAD"]).trim().to_owned();
+        fs::remove_file(dir.join(name)).unwrap();
+        fs::create_dir(dir.join(name)).unwrap();
+        fs::write(dir.join(&child), "unrelated child\n").unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-qm", "subtree"]);
+        let tree = git(&dir, &["rev-parse", "HEAD"]).trim().to_owned();
+        let index = fs::read(dir.join(".git/index")).unwrap();
+        for (left, right) in [
+            (leaf.as_str(), WORKTREE),
+            (leaf.as_str(), tree.as_str()),
+            (tree.as_str(), leaf.as_str()),
+            (base.as_str(), leaf.as_str()),
+            (leaf.as_str(), base.as_str()),
+        ] {
+            let diff = file_diff(&exec, &dir, name, None, None, left, right, 3)
+                .await
+                .unwrap();
+            let lines: Vec<_> = diff
+                .hunks
+                .iter()
+                .flat_map(|h| &h.lines)
+                .map(|line| line.s.as_str())
+                .collect();
+            assert_eq!(lines, ["leaf"], "{left} -> {right}");
+            assert_eq!(diff.old_total, u32::from(left == leaf));
+            assert_eq!(diff.new_total, u32::from(right == leaf));
+        }
+        assert_eq!(fs::read(dir.join(&child)).unwrap(), b"unrelated child\n");
+        assert_eq!(
+            fs::read(dir.join(&neighbor)).unwrap(),
+            b"literal neighbor\n"
+        );
+        assert_eq!(fs::read(dir.join(".git/index")).unwrap(), index);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn file_diff_follows_renames() {
         let dir = temp_dir("rename");
         let exec = test_exec();
@@ -649,6 +780,53 @@ mod tests {
             .iter()
             .any(|l| l.t == DiffLineKind::Removed && l.s == "CHANGED IN WORKTREE")));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn preview_reads_only_the_selected_worktree_not_the_index_or_other_clone() {
+        use crate::commit::testutil::{commit_all, init_repo, out, TempDir};
+        let base = TempDir::new("preview-same-path");
+        let exec = test_exec();
+        let path = "src/nested/[x] 笔记.txt";
+        let neighbor = "src/nested/x 笔记.txt";
+        let roots = [base.path().join("a/project"), base.path().join("b/project")];
+        for (i, root) in roots.iter().enumerate() {
+            fs::create_dir_all(root.join("src/nested")).unwrap();
+            init_repo(&exec, root).await;
+            fs::write(root.join(path), format!("base {i}\n")).unwrap();
+            fs::write(root.join(neighbor), "neighbor\n").unwrap();
+            commit_all(&exec, root, "initial").await;
+            fs::write(root.join(path), format!("staged {i}\n")).unwrap();
+            exec.run(Some(root), &["add", "-A"]).await.unwrap();
+            fs::write(root.join(path), format!("worktree {i}\n")).unwrap();
+            fs::write(root.join(neighbor), "another path\n").unwrap();
+        }
+        let snapshot = || {
+            roots.each_ref().map(|root| {
+                [".git/index", path, neighbor].map(|name| fs::read(root.join(name)).unwrap())
+            })
+        };
+        let before = snapshot();
+        let heads = [
+            out(&exec, &roots[0], &["rev-parse", "HEAD"]).await,
+            out(&exec, &roots[1], &["rev-parse", "HEAD"]).await,
+        ];
+        for i in [1, 0, 1] {
+            let root = &roots[i];
+            let diff = file_diff(&exec, root, path, None, None, "HEAD", WORKTREE, 3)
+                .await
+                .unwrap();
+            assert_eq!(diff.path, path);
+            let lines: Vec<_> = diff
+                .hunks
+                .iter()
+                .flat_map(|h| &h.lines)
+                .map(|line| line.s.clone())
+                .collect();
+            assert_eq!(lines, [format!("base {i}"), format!("worktree {i}")]);
+            assert_eq!(snapshot(), before);
+            assert_eq!(out(&exec, root, &["rev-parse", "HEAD"]).await, heads[i]);
+        }
     }
 
     #[tokio::test]

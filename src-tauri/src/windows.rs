@@ -172,6 +172,13 @@ impl MergeWindowRegistry {
         self.entries.len()
     }
 
+    /// A standalone editor for the same file may belong to a different session.
+    pub fn has_file(&self, root: &str, path: &str) -> bool {
+        self.entries
+            .values()
+            .any(|e| e.root == root && e.file_path == path)
+    }
+
     pub fn has_session(&self, session_id: &str) -> bool {
         self.entries.values().any(|e| e.session_id == session_id)
     }

@@ -3,9 +3,10 @@
 // `log.openTab`; all state is per-tab (LogStore + LogStoreContext) and all RPC goes over the
 // routed instance scope `log:<tabId>` (docs/CONTRACTS.md §2.3 / §7).
 
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { Change, LogFilters, LogInit } from '../types/bindings';
 import { Split } from '../lib/components';
+import { GitOperationBanner } from '../lib/gitOperationBanner';
 import { Icon } from '../lib/icons';
 import { shortcutKey } from '../lib/keys';
 import { t } from '../lib/l10n';
@@ -22,10 +23,15 @@ import './log.css';
 export interface LogTabViewProps {
   /** Tab id; routes every RPC of this tab to the scope `log:<tabId>`. */
   tabId: string;
+  active?: boolean;
   /** Initial payload from `log.openTab` (rows come lazily over `rows`). */
   initial: LogInit;
   /** Opens a new filtered log tab; falls back to the scoped `action newTab` when omitted. */
   onNewTab?: (filters: LogFilters) => void;
+  /** Reveal a captured history revision in this repository's main log. */
+  onShowInLog?: (hash: string) => void;
+  /** A single path, bounded by the captured commit and its ancestors. */
+  onFileHistory?: (root: string, path: string, hash: string) => void;
   /** Opens the blame view for a file; falls back to the scoped `openBlame` when omitted. */
   onOpenBlame?: (root: string, path: string, revision: string) => void;
   /**
@@ -124,8 +130,8 @@ function CompareBanner() {
       <button type="button" class="link" onClick={() => s.sendCommand('ideagittool.compareRefs', { root: s.root, ref: c.with, with: c.ref })}>
         {t('Swap Branches')}
       </button>
-      <button type="button" class="link" onClick={() => s.sendCommand('ideagittool.compareRefs.files', { root: s.root, ref: c.ref, with: c.with })}>
-        {t('Show Files Diff')}
+      <button type="button" class="link" disabled>
+        {t('Show Files Diff')} ({t('Not supported')})
       </button>
     </div>
   );
@@ -142,28 +148,12 @@ function OperationBanner() {
       {repos.map(r => {
         const op = r.head.operation;
         const branch = r.head.detached ? undefined : (r.head.branch ?? undefined);
+        const label = s.repos.some(other => other.root !== r.root && other.name === r.name) ? r.root : r.name;
         return (
-          <div class="banner warning" key={r.root}>
-            <span>
-              {operationText(names[op] ?? op, branch, s.init.multi ? r.name : undefined)}
-            </span>
-            <span class="spacer" />
-            {op !== 'bisect' && (
-              <>
-                <button type="button" class="link" onClick={() => s.sendCommand('ideagittool.continueOperation', { root: r.root })}>
-                  {t('Continue')}
-                </button>
-                {op === 'rebase' && (
-                  <button type="button" class="link" onClick={() => s.sendCommand('ideagittool.skipCommit', { root: r.root })}>
-                    {t('Skip')}
-                  </button>
-                )}
-                <button type="button" class="link" onClick={() => s.sendCommand('ideagittool.abortOperation', { root: r.root })}>
-                  {t('Abort')}
-                </button>
-              </>
-            )}
-          </div>
+          <GitOperationBanner key={JSON.stringify([r.root, op, r.head.hash, r.head.rebaseAbortToken])}
+            repo={{ root: r.root, operation: op, rebaseAbortToken: r.head.rebaseAbortToken }}
+            text={operationText(names[op] ?? op, branch, s.init.multi ? label : undefined)}
+            logCommand={(id, target) => s.sendCommand(id, target)} />
         );
       })}
     </>
@@ -208,6 +198,7 @@ function LogTabBody({ onOpenFile }: { onOpenFile?: (root: string, path: string, 
         e.preventDefault();
         s.refresh();
       } else if (e.altKey && !ctrl && !e.shiftKey && shortcutKey(e) === 'g') {
+        if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.repeat || document.querySelector('.palette-backdrop')) return;
         e.preventDefault();
         s.newTab();
       } else if (e.key === 'F5' && !ctrl && !e.altKey && !e.shiftKey) {
@@ -293,12 +284,20 @@ function LogTabBody({ onOpenFile }: { onOpenFile?: (root: string, path: string, 
 }
 
 /** One Git log tab. Mount any number of instances; each owns its LogStore and `log:<tabId>` scope. */
-export function LogTabView({ tabId, initial, onNewTab, onOpenBlame, onOpenFile, onOpenDiff, onError }: LogTabViewProps) {
+export function LogTabView({ tabId, active = true, initial, onNewTab, onShowInLog, onFileHistory, onOpenBlame, onOpenFile, onOpenDiff, onError }: LogTabViewProps) {
   const [store] = useState(() => createLogStore(tabId, initial));
+
+  useLayoutEffect(() => {
+    store.setActive(active);
+    // Re-activating a hidden log must not invalidate a pending selectCommit page.
+    return () => { if (active) store.setActive(false); };
+  }, [store, active]);
 
   // Keep the shell callbacks current without re-creating the store.
   useEffect(() => {
     store.cb.onNewTab = onNewTab;
+    store.cb.onShowInLog = onShowInLog;
+    store.cb.onFileHistory = onFileHistory;
     store.cb.onOpenBlame = onOpenBlame;
     store.cb.onOpenDiff = onOpenDiff;
     store.cb.onError = onError;

@@ -8,7 +8,8 @@ import { ActionButton } from '../lib/components';
 import { Icon } from '../lib/icons';
 import { t } from '../lib/l10n';
 import { Anchor, anchorBelow, MenuEntry, showMenu, showPopup } from '../lib/menu';
-import { graphOptionsMenu, runCommitAction, viewOptionsMenu } from './menus';
+import { mergeByName } from './branches';
+import { graphOptionsMenu, historyPreviewTarget, runCommitAction, viewOptionsMenu } from './menus';
 import { focusLogTable } from './table';
 import { useLogStoreSlice, type LogStore } from './store';
 
@@ -47,27 +48,58 @@ function setFilter(store: LogStore, patch: Partial<LogFilters>) {
 // frame, the outside-click close and Escape handling).
 
 /** Cancel / OK row of a filter popover. */
-function PopupActions({ onCancel, onOk }: { onCancel: () => void; onOk: () => void }) {
+function PopupActions({ onCancel, onOk, disabled }: { onCancel: () => void; onOk: () => void; disabled?: boolean }) {
   return (
     <div class="filter-popup-actions">
       <button type="button" class="filter-popup-button" onClick={onCancel}>
         {t('Cancel')}
       </button>
-      <button type="button" class="filter-popup-button primary" onClick={onOk}>
+      <button type="button" class="filter-popup-button primary" disabled={disabled} onClick={onOk}>
         {t('OK')}
       </button>
     </div>
   );
 }
 
+/** Match the ungrouped Branches pane, but only among roots in the current filter. */
+function branchChoices(store: LogStore) {
+  const roots = store.filters.roots;
+  return mergeByName(roots?.length ? store.refs.filter(r => roots.includes(r.root ?? store.root)) : store.refs);
+}
+
+/** Resolve old quick-filter values only when the active roots identify a single ref. */
+function branchResolver(refs: ReturnType<typeof branchChoices>) {
+  const known = new Set(refs.map(r => r.fullName));
+  const aliases = new Map<string, string | null>();
+  for (const r of refs) aliases.set(r.name, aliases.has(r.name) ? null : r.fullName);
+  return (values: string[]) => {
+    const selected = new Set<string>();
+    const unresolved: string[] = [];
+    for (const value of values) {
+      const exact = value === 'HEAD' || known.has(value) ? value : value.startsWith('refs/') ? null : aliases.get(value);
+      if (exact) selected.add(exact);
+      else unresolved.push(value);
+    }
+    return { selected: [...selected], unresolved };
+  };
+}
+
 /** Multi-select of the loaded refs, replacing the host `pickBranches` prompt. */
 function BranchPicker({ store, close }: { store: LogStore; close: () => void }) {
-  const [sel, setSel] = useState<string[]>(store.filters.branches);
+  const [refs] = useState(() => branchChoices(store));
+  const [initial] = useState(() => branchResolver(refs)(store.filters.branches));
+  const [sel, setSel] = useState(initial.selected);
+  const [unresolved, setUnresolved] = useState(initial.unresolved);
   const [query, setQuery] = useState('');
   const q = query.trim().toLowerCase();
-  const matches = q ? store.refs.filter(r => r.name.toLowerCase().includes(q)) : store.refs;
+  // HEAD is a quick choice but need not appear in for-each-ref. Never silently
+  // keep it when the user opens the picker to replace it with another branch.
+  const choices = initial.selected.includes('HEAD') && !refs.some(r => r.fullName === 'HEAD')
+    ? [{ name: 'HEAD', fullName: 'HEAD', type: '' }, ...refs] : refs;
+  const matches = q ? choices.filter(r => r.name.toLowerCase().includes(q)) : choices;
   const shown = matches.slice(0, MENU_LIMIT);
   const apply = () => {
+    if (unresolved.length) return;
     remember(store, 'branch', sel);
     setFilter(store, { branches: sel });
     close();
@@ -83,22 +115,22 @@ function BranchPicker({ store, close }: { store: LogStore; close: () => void }) 
         spellcheck={false}
         onInput={e => setQuery((e.currentTarget as HTMLInputElement).value)}
         onKeyDown={e => {
-          if (e.key !== 'Enter') return;
+          if (e.isComposing || e.keyCode === 229 || e.key !== 'Enter') return;
           e.preventDefault();
           apply();
         }}
       />
       <div class="filter-popup-list" role="listbox" aria-multiselectable="true" aria-label={t('Filter by Branch')}>
         {shown.map(r => {
-          const on = sel.includes(r.name);
+          const on = sel.includes(r.fullName);
           return (
             <button
-              key={`${r.type}:${r.name}`}
+              key={r.fullName}
               type="button"
               class={`filter-popup-row ${on ? 'selected' : ''}`}
               role="option"
               aria-selected={on}
-              onClick={() => setSel(prev => (on ? prev.filter(x => x !== r.name) : [...prev, r.name]))}
+              onClick={() => setSel(prev => (on ? prev.filter(x => x !== r.fullName) : [...prev, r.fullName]))}
             >
               <span class="filter-popup-check">{on && <Icon name="general/greenCheckmark" size={12} />}</span>
               <span class="filter-popup-name">{r.name}</span>
@@ -109,7 +141,13 @@ function BranchPicker({ store, close }: { store: LogStore; close: () => void }) 
         {shown.length === 0 && <div class="empty-text">{t('Nothing found')}</div>}
       </div>
       {matches.length > shown.length && <div class="filter-popup-more">{t('{0} more…', matches.length - shown.length)}</div>}
-      <PopupActions onCancel={close} onOk={apply} />
+      {unresolved.length > 0 && (
+        <div class="filter-popup-error" role="alert">
+          {t('Missing or ambiguous refs: {0}', unresolved.join(', '))}{' '}
+          <button type="button" class="filter-popup-button" onClick={() => setUnresolved([])}>{t('Clear')}</button>
+        </div>
+      )}
+      <PopupActions onCancel={close} onOk={apply} disabled={unresolved.length > 0} />
     </div>
   );
 }
@@ -138,7 +176,7 @@ function UserPrompt({ store, close }: { store: LogStore; close: () => void }) {
         placeholder="me, Jane Doe"
         onInput={e => setValue((e.currentTarget as HTMLInputElement).value)}
         onKeyDown={e => {
-          if (e.key !== 'Enter') return;
+          if (e.isComposing || e.keyCode === 229 || e.key !== 'Enter') return;
           e.preventDefault();
           apply();
         }}
@@ -307,7 +345,7 @@ function SearchField() {
 }
 
 function branchMenu(store: LogStore, anchor: Anchor): MenuEntry[] {
-  const refs = store.refs;
+  const refs = branchChoices(store);
   const pick = (v: string[]) => () => {
     remember(store, 'branch', v);
     setFilter(store, { branches: v });
@@ -315,7 +353,7 @@ function branchMenu(store: LogStore, anchor: Anchor): MenuEntry[] {
   const locals = refs.filter(r => r.type === 'local');
   const remotes = refs.filter(r => r.type === 'remote');
   const tags = refs.filter(r => r.type === 'tag');
-  const favorites = refs.filter(r => r.favorite).map(r => r.name);
+  const favorites = refs.filter(r => r.favorite).map(r => r.fullName);
   const rec = recent(store, 'branch');
   const entries: MenuEntry[] = [
     {
@@ -325,26 +363,38 @@ function branchMenu(store: LogStore, anchor: Anchor): MenuEntry[] {
     { separator: true },
     { label: 'HEAD', action: pick(['HEAD']) },
   ];
-  if (favorites.length) entries.push({ label: t('Favorites'), hint: favorites.join(', '), action: pick(favorites) });
+  if (favorites.length) {
+    const multi = store.init.multi && (store.filters.roots?.length || store.repos.length) > 1;
+    entries.push({ label: multi ? t('Favorites in all matching repositories') : t('Favorites'), hint: favorites.join(', '), action: pick(favorites) });
+  }
   if (rec.length) {
     entries.push({ separator: true, label: t('Recent') });
-    for (const r of rec) entries.push({ label: r.join(', '), action: pick(r) });
+    const resolve = branchResolver(refs);
+    for (const r of rec) {
+      const { selected, unresolved } = resolve(r);
+      const label = r.join(', ');
+      entries.push(unresolved.length ? { label, disabled: true } : { label, action: pick(selected) });
+    }
   }
   entries.push({ separator: true });
   const localLimit = limit(locals);
   entries.push({
     label: t('Local'),
-    children: [...localLimit.items.map(r => ({ label: r.name, icon: r.favorite ? 'nodes/star' : undefined, action: pick([r.name]) })), ...(localLimit.hidden ? [moreEntry(localLimit.hidden)] : [])],
+    children: [...localLimit.items.map(r => ({ label: r.name, icon: r.favorite ? 'nodes/star' : undefined, action: pick([r.fullName]) })), ...(localLimit.hidden ? [moreEntry(localLimit.hidden)] : [])],
   });
-  const byRemote = new Map<string, string[]>();
-  for (const r of remotes) byRemote.set(r.remote ?? '', [...(byRemote.get(r.remote ?? '') ?? []), r.name]);
-  for (const [remote, names] of byRemote) {
-    const lim = limit(names);
-    entries.push({ label: remote, children: lim.hidden ? [...lim.items.map(n => ({ label: n, action: pick([n]) })), moreEntry(lim.hidden)] : lim.items.map(n => ({ label: n, action: pick([n]) })) });
+  const byRemote = new Map<string, typeof remotes>();
+  for (const r of remotes) {
+    const remote = r.remote ?? '';
+    if (!byRemote.has(remote)) byRemote.set(remote, []);
+    byRemote.get(remote)!.push(r);
+  }
+  for (const [remote, branches] of byRemote) {
+    const { items, hidden } = limit(branches);
+    entries.push({ label: remote, children: [...items.map(r => ({ label: r.name, action: pick([r.fullName]) })), ...(hidden ? [moreEntry(hidden)] : [])] });
   }
   if (tags.length) {
-    const lim = limit(tags);
-    entries.push({ label: t('Tags'), children: lim.hidden ? [...lim.items.map(r => ({ label: r.name, icon: 'nodes/tag', action: pick([r.name]) })), moreEntry(lim.hidden)] : lim.items.map(r => ({ label: r.name, icon: 'nodes/tag', action: pick([r.name]) })) });
+    const { items, hidden } = limit(tags);
+    entries.push({ label: t('Tags'), children: [...items.map(r => ({ label: r.name, icon: 'nodes/tag', action: pick([r.fullName]) })), ...(hidden ? [moreEntry(hidden)] : [])] });
   }
   return entries;
 }
@@ -371,8 +421,10 @@ async function userMenu(store: LogStore, anchor: Anchor): Promise<MenuEntry[]> {
   entries.push({ separator: true });
   const lim = limit(authors);
   for (const a of lim.items) {
-    const name = a.replace(/\s*<.*>$/, '');
-    entries.push({ label: name, hint: /<(.*)>/.exec(a)?.[1], action: pick([name]) });
+    const identity = /^(.*?)\s*<([^<>]+)>$/.exec(a);
+    const name = identity?.[1] || a;
+    const email = identity?.[2];
+    entries.push({ label: name, hint: email, action: pick([email ? `<${email}>` : name]) });
   }
   if (lim.hidden) entries.push(moreEntry(lim.hidden));
   return entries;
@@ -392,21 +444,31 @@ function dateMenu(store: LogStore, anchor: Anchor): MenuEntry[] {
 
 function pathsMenu(store: LogStore): MenuEntry[] {
   const rec = recent(store, 'paths');
+  const apply = (paths: string[], save: boolean) => {
+    // An absolute file from a sibling root must stay absolute. Reject a stale
+    // or external group as a whole rather than silently dropping some files.
+    const valid = paths.every(path => {
+      const file = path.replace(/\\/g, '/');
+      if (!file || file.split('/').includes('..')) return false;
+      if (!/^(?:[A-Za-z]:)?\//.test(file)) return store.repos.some(r => r.root === store.root);
+      return store.repos.some(r => file.startsWith(r.root.replace(/\\/g, '/').replace(/\/$/, '') + '/'));
+    });
+    if (!valid) return store.cb.onError?.(new Error(t('Select files from repositories in this log.')));
+    if (save) remember(store, 'paths', paths);
+    setFilter(store, { paths });
+  };
   const entries: MenuEntry[] = [
     {
       label: t('Select…'),
       action: async () => {
         const v = await store.pickPaths();
-        if (v?.length) {
-          remember(store, 'paths', v);
-          setFilter(store, { paths: v });
-        }
+        if (v?.length) apply(v, true);
       },
     },
   ];
   if (rec.length) {
     entries.push({ separator: true, label: t('Recent') });
-    for (const r of rec) entries.push({ label: r.join(', '), action: () => setFilter(store, { paths: r }) });
+    for (const r of rec) entries.push({ label: r.join(', '), action: () => apply(r, false) });
   }
   if (store.init.multi) {
     // Roots of the multi-root log (VcsLogStructureFilter roots). Shown roots are checked.
@@ -509,8 +571,8 @@ export function FilterBar({ onGoTo }: { onGoTo: () => void }) {
       {history ? (
         <>
           <ActionButton icon="general/refresh" tip={t('Refresh')} onClick={() => s.refresh()} />
-          <ActionButton icon="vcs/diff" tip={t('Show Diff')} shortcut="Ctrl+D" disabled={!s.selection.size} onClick={() => runCommitAction(s, 'historyDiff')} />
-          <ActionButton icon="vcs/changes" tip={t('Show All Affected Files')} disabled={s.selection.size !== 1} onClick={() => runCommitAction(s, 'showDiff')} />
+          <ActionButton icon="vcs/diff" tip={t('Show Diff')} shortcut="Ctrl+D" disabled={!historyPreviewTarget(s)} onClick={() => runCommitAction(s, 'historyDiff')} />
+          <ActionButton icon="vcs/changes" tip={t('Show All Affected Files')} disabled={s.selection.size !== 1} onClick={() => { if (s.selection.size === 1) void s.showAllAffectedFiles([...s.selection][0]); }} />
           <ActionButton icon="general/show" tip={t('View Options')} menu={() => viewOptionsMenu(s)} />
           <ActionButton icon="toolwindows/vcs" tip={t('Show in VCS Log')} disabled={s.selection.size !== 1} onClick={() => runCommitAction(s, 'showInLog')} />
         </>

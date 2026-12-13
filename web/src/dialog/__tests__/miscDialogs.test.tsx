@@ -126,6 +126,37 @@ describe('log.newCommitMessage', () => {
   });
 });
 
+describe('Squash Commits review', () => {
+  const props = {
+    squash: true,
+    label: 'Combine the marked commits on this branch.',
+    details: 'Repository: /fixture/project\nSquash older\nSquash newer\nKeep tip',
+    message: 'Original combined message',
+  };
+
+  it.each(['Escape', 'default', 'explicit'])('uses %s without submitting a rewrite', key => {
+    const { submit, cancel } = open('log.newCommitMessage', props);
+    const editor = screen.getByRole('textbox');
+    expect(screen.getByRole('dialog', { name: 'Squash Commits…' }).querySelector('pre')?.textContent).toBe(props.details);
+    if (key === 'Escape') fireEvent.keyDown(editor, { key: 'Escape' });
+    else if (key === 'default') fireEvent.keyDown(editor, { key: 'Enter', metaKey: true });
+    else fireEvent.click(button('Cancel'));
+    expect(submit).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('only sends the edited message on the explicit Squash button', async () => {
+    const { submit, cancel } = open('log.newCommitMessage', props);
+    const editor = screen.getByRole('textbox');
+    fireEvent.input(editor, { target: { value: '   ' } });
+    expect(button('Squash Commits…').disabled).toBe(true);
+    fireEvent.input(editor, { target: { value: 'edited\n\nbody' } });
+    fireEvent.click(button('Squash Commits…'));
+    await waitFor(() => expect(submit).toHaveBeenCalledExactlyOnceWith({ button: 'Squash Commits', message: 'edited\n\nbody' }));
+    expect(cancel).not.toHaveBeenCalled();
+  });
+});
+
 describe('dialog registry', () => {
   it('resolves the always-on dialogs and reports an unknown kind', () => {
     expect(getDialog('confirm')).toBeTruthy();
@@ -134,4 +165,24 @@ describe('dialog registry', () => {
     // Rendering the unknown kind through the view paints a readable hint instead of crashing.
     expect(rpcTransport.calls).toHaveLength(0);
   });
+});
+
+it('C06.15 shows the reviewed paths and only explicit Extract returns a message to the rewrite', async () => {
+  const props = {
+    extract: true, label: 'Split this commit?', details: 'Repository: /B\nSelected files:\ntask[1].txt',
+    okText: 'Extract Selected Changes', message: 'Extracted changes',
+  };
+  const first = open('log.newCommitMessage', props);
+  expect(screen.getByText(/task\[1\].txt/).textContent).toBe(props.details);
+  fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter', metaKey: true });
+  expect(first.cancel).toHaveBeenCalledOnce();
+  expect(first.submit).not.toHaveBeenCalled();
+  cleanup();
+  const second = open('log.newCommitMessage', props);
+  const area = screen.getByRole('textbox');
+  fireEvent.input(area, { target: { value: '   ' } });
+  expect(button(props.okText).disabled).toBe(true);
+  fireEvent.input(area, { target: { value: 'Only selected' } });
+  fireEvent.click(button(props.okText));
+  await waitFor(() => expect(second.submit).toHaveBeenCalledExactlyOnceWith({ button: props.okText, message: 'Only selected' }));
 });

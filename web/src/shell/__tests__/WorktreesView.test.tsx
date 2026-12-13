@@ -6,6 +6,10 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WorktreeInfo } from '../../types/bindings';
 import { WorktreesView } from '../WorktreesView';
+import { closePopup, showMenu } from '../../lib/menu';
+import { installDomShims } from '../../test/dom';
+
+installDomShims();
 
 interface PendingCall {
   root: string;
@@ -63,6 +67,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  closePopup();
   cleanup();
 });
 
@@ -109,13 +114,41 @@ describe('WorktreesView', () => {
     expect(screen.queryByText('Nothing found')).toBeNull();
 
     // Both the toolbar and the error box offer a Refresh button; the error box one is the retry.
-    const errorBox = screen.getByText('Error').closest('.worktrees-empty') as HTMLElement;
-    fireEvent.click(within(errorBox).getByRole('button', { name: 'Refresh' }));
+    const retry = () => within(screen.getByText('Error').closest('.worktrees-empty') as HTMLElement)
+      .getByRole('button', { name: 'Refresh' });
+    fireEvent.click(retry());
     expect(roots()).toEqual(['/repo', '/repo']);
+    expect(screen.getByText('git worktree list failed')).toBeTruthy();
+    expect(retry()).toHaveProperty('disabled', true);
+
+    await settle('/repo', new Error('repository is unavailable'));
+    expect(screen.queryByText('git worktree list failed')).toBeNull();
+    expect(screen.getByText('repository is unavailable')).toBeTruthy();
+    fireEvent.click(retry());
+    expect(screen.getByText('repository is unavailable')).toBeTruthy();
+    expect(roots()).toEqual(['/repo', '/repo', '/repo']);
 
     await settle('/repo', [worktree('/repo')]);
     await waitFor(() => expect(screen.getByText('/repo')).toBeTruthy());
-    expect(screen.queryByText('git worktree list failed')).toBeNull();
+    expect(screen.queryByText('repository is unavailable')).toBeNull();
+    expect(screen.queryByText('Error')).toBeNull();
+  });
+
+  it('clears the previous repository error on switch and ignores its late retry failure', async () => {
+    const { rerender } = render(<WorktreesView root="/a" />);
+    await settle('/a', new Error('A failed'));
+    const errorBox = screen.getByText('A failed').closest('.worktrees-empty') as HTMLElement;
+    fireEvent.click(within(errorBox).getByRole('button', { name: 'Refresh' }));
+    expect(screen.getByText('A failed')).toBeTruthy();
+
+    rerender(<WorktreesView root="/b" />);
+    expect(screen.queryByText('A failed')).toBeNull();
+    expect(screen.getByText('Loading…')).toBeTruthy();
+    await settle('/b', new Error('B failed'));
+    await settle('/a', new Error('A retry failed'));
+    expect(screen.getByText('B failed')).toBeTruthy();
+    expect(screen.queryByText('A retry failed')).toBeNull();
+    expect(roots()).toEqual(['/a', '/a', '/b']);
   });
 
   it('does not call the host without an open repository', async () => {
@@ -143,9 +176,10 @@ describe('WorktreesView', () => {
     expect(screen.getByText('/repo-b')).toBeTruthy();
     expect(screen.queryByText('Loading…')).toBeNull();
 
-    // ...and neither must a late failure of an already abandoned repository.
+    // Fail an actual pending request, not the already settled first load of B.
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     rerender(<WorktreesView root="/repo-c" />);
-    expect(roots()).toEqual(['/repo-a', '/repo-b', '/repo-c']);
+    expect(roots()).toEqual(['/repo-a', '/repo-b', '/repo-b', '/repo-c']);
     await settle('/repo-c', [worktree('/repo-c')]);
     await waitFor(() => expect(screen.getByText('/repo-c')).toBeTruthy());
 
@@ -153,6 +187,17 @@ describe('WorktreesView', () => {
     expect(screen.queryByText('repo-b is gone')).toBeNull();
     expect(screen.queryByText('Error')).toBeNull();
     expect(screen.getByText('/repo-c')).toBeTruthy();
+  });
+
+  it('does not let an earlier visit to the same root replace its current worktree list', async () => {
+    const { rerender } = render(<WorktreesView root="/a" />);
+    const first = pending('/a');
+    rerender(<WorktreesView root="/b" />);
+    rerender(<WorktreesView root="/a" />);
+    await settle('/a', [worktree('/a/current')]);
+    await act(async () => first.resolve([worktree('/a/outdated')]));
+    expect(screen.getByText('/a/current')).toBeTruthy();
+    expect(screen.queryByText('/a/outdated')).toBeNull();
   });
 
   it('ignores the double click on Refresh while a manual load is in flight', async () => {
@@ -215,6 +260,42 @@ describe('WorktreesView', () => {
     expect(roots()).toEqual(['/repo']);
   });
 
+  it('discards a pending Remove prompt when switching repositories, even on returning', async () => {
+    const { rerender } = render(<WorktreesView root="/a" />);
+    await settle('/a', [worktree('/a'), worktree('/a/linked')]);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove…' }));
+    expect(screen.getByRole('alertdialog').textContent).toContain('/a/linked');
+
+    rerender(<WorktreesView root="/b" />);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    await settle('/b', [worktree('/b'), worktree('/b/linked')]);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove…' }));
+    expect(screen.getByRole('alertdialog').textContent).toContain('/b/linked');
+    rerender(<WorktreesView root="/a" />);
+    await settle('/a', [worktree('/a'), worktree('/a/linked')]);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(rpc.calls.map(c => c.params)).toEqual(['/a', '/b', '/a'].map(root => ({ root, op: 'list' })));
+  });
+
+  it.each(['success', 'refusal', 'rejection'])('ignores a late Remove %s after switching repositories', async result => {
+    const { rerender } = render(<WorktreesView root="/a" />);
+    await settle('/a', [worktree('/a/linked')]);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove…' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+    const removal = pending('/a');
+    expect(removal.params).toEqual({ root: '/a', op: 'remove', path: '/a/linked' });
+
+    rerender(<WorktreesView root="/b" />);
+    await settle('/b', [worktree('/b/linked')]);
+    await act(async () => {
+      if (result === 'rejection') removal.reject(new Error('A unavailable'));
+      else removal.resolve(result === 'success' ? null : { status: 'error', message: 'A busy' });
+    });
+    expect(roots()).toEqual(['/a', '/a', '/b']);
+    expect(screen.queryByText('Error')).toBeNull();
+    expect(screen.getByText('/b/linked')).toBeTruthy();
+  });
+
   it('prunes stale worktree records from the toolbar and reports a host refusal', async () => {
     render(<WorktreesView root="/repo" />);
     await settle('/repo', [worktree('/repo'), worktree('/repo/stale', { prunable: 'gone' })]);
@@ -226,5 +307,95 @@ describe('WorktreesView', () => {
     await act(async () => pending('/repo').resolve({ status: 'error', message: 'fatal: not a git repository' }));
     await waitFor(() => expect(screen.getByText('fatal: not a git repository')).toBeTruthy());
     expect(screen.getByText('Error')).toBeTruthy();
+  });
+});
+
+describe('B221/B225 worktree context menu', () => {
+  const main = worktree('/main/project', { head: '1'.repeat(40) });
+  const linked = worktree('/linked/project', { head: '2'.repeat(40) });
+  const label = 'Open Remote in Browser';
+  const context = (path: string) => fireEvent.contextMenu(screen.getByText(path));
+  const choose = (path: string, name = label) => {
+    context(path);
+    const item = screen.getByRole('menuitem', { name });
+    expect(item.getAttribute('aria-disabled')).not.toBe('true');
+    fireEvent.click(item);
+  };
+  const show = async () => {
+    const view = render(<WorktreesView root={main.path} />);
+    await settle(main.path, [main, linked]);
+    return view;
+  };
+
+  it.each([main, linked])('B221 binds all four menu entries to $path, with the revision only on Remote', async row => {
+    await show();
+    context(row.path);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(rpc.invoke).toHaveBeenCalledTimes(1);
+    for (const name of ['Open in Editor', 'Reveal in Finder', 'Open in Terminal', label]) choose(row.path, name);
+    expect(rpc.invoke.mock.calls).toEqual([
+      ['opsWorktrees', { root: main.path, op: 'list' }],
+      ['appOpenInEditor', { root: row.path }],
+      ['appRevealInFinder', { root: row.path }],
+      ['appOpenInTerminal', { root: row.path }],
+      ['appOpenRemoteInBrowser', { root: row.path, hash: row.head }],
+    ]);
+  });
+
+  it.each(['switch', 'refresh', 'unmount'])('B221 closes only the worktree menu on %s', async action => {
+    const view = await show();
+    context(linked.path);
+    expect(screen.getByRole('menuitem', { name: label })).toBeTruthy();
+    if (action === 'switch') view.rerender(<WorktreesView root="/other" />);
+    else if (action === 'refresh') fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    else view.unmount();
+    expect(screen.queryByRole('menuitem', { name: label })).toBeNull();
+    expect(rpc.invoke.mock.calls.every(([method]) => method === 'opsWorktrees')).toBe(true);
+  });
+
+  it.each(['the repository has no remote', 'unrecognized remote URL: /private/path.git'])
+  ('B225 reports %s on the linked row without exposing the remote or replacing the list', async reason => {
+    await show();
+    choose(linked.path);
+    await settle(linked.path, new Error(reason));
+    const row = screen.getByText(linked.path).closest<HTMLElement>('.worktrees-row')!;
+    expect(within(row).getByRole('alert').textContent).toMatch(/browser.*remote/i);
+    expect(screen.queryByText(/private\/path/)).toBeNull();
+    expect(screen.getByText(main.path)).toBeTruthy();
+    expect(rpc.invoke).toHaveBeenCalledTimes(2);
+    choose(linked.path);
+    await act(async () => pending(linked.path).resolve(undefined));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(rpc.invoke.mock.calls.slice(1)).toEqual([1, 2].map(() =>
+      ['appOpenRemoteInBrowser', { root: linked.path, hash: linked.head }]));
+  });
+
+  it('B221 does not close another popup when its panel unmounts', async () => {
+    const view = await show();
+    context(linked.path);
+    showMenu([{ label: 'Unrelated', action: () => {} }], { x: 0, y: 0 });
+    view.unmount();
+    expect(screen.getByRole('menuitem', { name: 'Unrelated' })).toBeTruthy();
+  });
+
+  it('B225 ignores a late failure after a newer row opens successfully', async () => {
+    await show();
+    choose(linked.path);
+    choose(main.path);
+    await act(async () => pending(main.path).resolve(undefined));
+    await settle(linked.path, new Error('no remote'));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('B225 does not attach an earlier failure to a newer visit to the same repository', async () => {
+    const view = await show();
+    choose(linked.path);
+    const late = pending(linked.path);
+    view.rerender(<WorktreesView root="/other" />);
+    view.rerender(<WorktreesView root={main.path} />);
+    await settle(main.path, [main, linked]);
+    await act(async () => late.reject(new Error('no remote')));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText(linked.path)).toBeTruthy();
   });
 });

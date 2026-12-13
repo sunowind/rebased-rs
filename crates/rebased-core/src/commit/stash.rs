@@ -98,6 +98,18 @@ pub async fn stash_files(
     repo: &Repository,
     hash: &str,
 ) -> Result<Vec<StashFile>, CoreError> {
+    // Resolve reflog positions once: a newly-created stash can move
+    // stash@{N} between the list read and a later diff request.
+    let revision = format!("{hash}^{{commit}}");
+    let pinned = exec
+        .run_with(
+            Some(repo.root()),
+            &["rev-parse", "--verify", "--end-of-options", &revision],
+            quiet(),
+        )
+        .await?
+        .stdout_utf8();
+    let hash = pinned.trim();
     let left = format!("{hash}^1");
     let out = exec
         .run_with(
@@ -175,7 +187,24 @@ pub async fn stash_files(
             },
         )
         .await?;
-    if u.exit_code == 0 {
+    if u.exit_code == 0 && !u.stdout.is_empty() {
+        // The third parent is a tree of files absent from the ordinary
+        // stash. Compare its paths to an empty tree of this repo's format,
+        // never the checked-out HEAD (which may now track the same names).
+        let empty = exec
+            .run_with(
+                Some(repo.root()),
+                &["hash-object", "-t", "tree", "--stdin"],
+                ExecOptions {
+                    input: Some(Vec::new()),
+                    quiet: true,
+                    ..Default::default()
+                },
+            )
+            .await?
+            .stdout_utf8()
+            .trim()
+            .to_owned();
         for p in split_nul(&u.stdout_utf8()) {
             if !p.is_empty() {
                 files.push(StashFile {
@@ -183,7 +212,7 @@ pub async fn stash_files(
                     path: p.to_string(),
                     old_path: None,
                     status: ChangeStatus::Added,
-                    left: String::new(),
+                    left: empty.clone(),
                     right: third.clone(),
                 });
             }
@@ -243,16 +272,38 @@ pub async fn stash_apply_or_pop(
     })
 }
 
-/// `git stash branch <name> <ref>`: checks out a new branch at the commit
-/// the stash was based on, applies the stash and drops it.
+/// Check out a literal branch at the stash base and restore the stash.
+/// Git implicitly drops only when the stash argument is a reflog reference.
 pub async fn stash_branch(
     exec: &GitExecutor,
     repo: &Repository,
     name: &str,
     ref_name: &str,
 ) -> Result<(), CoreError> {
-    exec.run(Some(repo.root()), &["stash", "branch", name, ref_name])
+    let bad_name = || CoreError::Invalid("Enter a valid literal branch name".to_string());
+    if name.is_empty() || name.starts_with('-') || name.contains('\0') {
+        return Err(bad_name());
+    }
+    let checked = exec
+        .run_with(
+            Some(repo.root()),
+            &["check-ref-format", "--branch", name],
+            ExecOptions {
+                allow_failure: true,
+                ..quiet()
+            },
+        )
         .await?;
+    // Git expands @{-N} here. Accept exactly the literal name we will pass
+    // to Branch, never the other branch that Git happened to resolve.
+    if checked.exit_code != 0 || checked.stdout.strip_suffix(b"\n") != Some(name.as_bytes()) {
+        return Err(bad_name());
+    }
+    exec.run(
+        Some(repo.root()),
+        &["stash", "branch", "--", name, ref_name],
+    )
+    .await?;
     Ok(())
 }
 
@@ -324,7 +375,7 @@ mod tests {
         assert_eq!(a.left, format!("{hash}^1"));
         assert_eq!(a.right, hash);
         let u = files.iter().find(|f| f.path == "u.txt").unwrap();
-        assert_eq!(u.left, "");
+        assert_eq!(u.left, crate::log::EMPTY_TREE);
         assert_eq!(u.right, format!("{hash}^3"));
 
         // Apply (not pop): the change is back, the stash stays.

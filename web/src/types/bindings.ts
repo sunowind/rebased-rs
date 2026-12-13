@@ -7,6 +7,7 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 /** Commands */
 export const commands = {
 	appGetState: (options?: InvokeOptions) => __TAURI_INVOKE<AppState>("app_get_state", undefined, options),
+	appQuitResponse: (requestId: number, ready: boolean, options?: InvokeOptions) => __TAURI_INVOKE<void>("app_quit_response", { requestId, ready }, options),
 	appRefreshRepo: (root: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("app_refresh_repo", { root }, options),
 	appOpenRepo: (params: AppOpenRepoParams, options?: InvokeOptions) => __TAURI_INVOKE<RepoSummary>("app_open_repo", { params }, options),
 	appCloseRepo: (params: AppCloseRepoParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("app_close_repo", { params }, options),
@@ -55,9 +56,9 @@ export const commands = {
 	commitIgnore: (params: CommitKeysParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_ignore", { params }, options),
 	commitDeleteFiles: (params: CommitKeysParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_delete_files", { params }, options),
 	commitNewChangelist: (params: CommitKeysParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_new_changelist", { params }, options),
-	commitEditChangelist: (params: CommitIdParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_edit_changelist", { params }, options),
-	commitRemoveChangelist: (params: CommitIdParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_remove_changelist", { params }, options),
-	commitSetActiveChangelist: (params: CommitIdParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_set_active_changelist", { params }, options),
+	commitEditChangelist: (params: CommitChangelistTarget, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_edit_changelist", { params }, options),
+	commitRemoveChangelist: (params: CommitChangelistTarget, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_remove_changelist", { params }, options),
+	commitSetActiveChangelist: (params: CommitChangelistTarget, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_set_active_changelist", { params }, options),
 	commitMoveToChangelist: (params: CommitMoveToChangelistParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_move_to_changelist", { params }, options),
 	commitShelve: (params: CommitKeysParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_shelve", { params }, options),
 	commitShelveSilently: (params: CommitKeysParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_shelve_silently", { params }, options),
@@ -104,10 +105,10 @@ export const commands = {
 	logSelectRow: (tabId: string, params: LogSelectRowParams, options?: InvokeOptions) => __TAURI_INVOKE<LogSelectRowResult>("log_select_row", { tabId, params }, options),
 	logAction: (tabId: string, params: LogActionParams, options?: InvokeOptions) => __TAURI_INVOKE<Value>("log_action", { tabId, params }, options),
 	logTabCall: (tabId: string, params: LogTabCallParams, options?: InvokeOptions) => __TAURI_INVOKE<Value>("log_tab_call", { tabId, params }, options),
-	mergeGetInit: (winId: string, options?: InvokeOptions) => __TAURI_INVOKE<MergeInit>("merge_get_init", { winId }, options),
-	mergeProgress: (winId: string, finish: MergeFinish, options?: InvokeOptions) => __TAURI_INVOKE<null>("merge_progress", { winId, finish }, options),
-	mergeFlushAndClose: (winId: string, finish: MergeFinish, options?: InvokeOptions) => __TAURI_INVOKE<null>("merge_flush_and_close", { winId, finish }, options),
-	mergeSaveSettings: (winId: string, params: MergeSaveSettingsParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("merge_save_settings", { winId, params }, options),
+	mergeGetInit: (winId: string, options?: InvokeOptions) => __TAURI_INVOKE<MergeEditorInit>("merge_get_init", { winId }, options),
+	mergeProgress: (winId: string, finish: MergeEditorSnapshot, options?: InvokeOptions) => __TAURI_INVOKE<null>("merge_progress", { winId, finish }, options),
+	mergeFlushAndClose: (winId: string, finish: MergeEditorSnapshot, options?: InvokeOptions) => __TAURI_INVOKE<null>("merge_flush_and_close", { winId, finish }, options),
+	mergeSaveSettings: (winId: string, params: MergeSaveSettingsParams, options?: InvokeOptions) => __TAURI_INVOKE<number>("merge_save_settings", { winId, params }, options),
 	mergeCompare: (winId: string, params: MergeCompareParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("merge_compare", { winId, params }, options),
 	/**  Generic `dialog:<dialogId>` resolver — Esc / the window's close button. */
 	dialogCancel: (dialogId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("dialog_cancel", { dialogId }, options),
@@ -163,6 +164,7 @@ export const events = {
 	logSettingsEvent: makeEvent<LogSettingsEvent, LogSettingsEvent>("log-settings-event"),
 	logSignatureEvent: makeEvent<LogSignatureEvent, LogSignatureEvent>("log-signature-event"),
 	mergeCloseRequestedEvent: makeEvent<MergeCloseRequestedEvent, MergeCloseRequestedEvent>("merge-close-requested-event"),
+	quitRequestedEvent: makeEvent<QuitRequestedEvent, QuitRequestedEvent>("quit-requested-event"),
 };
 
 /* Types */
@@ -308,6 +310,8 @@ export type BlameFileParams = {
 export type BlameLine = {
 	/**  0-based line number in the blamed revision. */
 	line: number,
+	/**  0-based line in the owning commit, omitted when unchanged. */
+	originalLine?: number | null,
 	/**  Hash of the commit that last touched this line. */
 	hash: string,
 	author: string,
@@ -329,6 +333,8 @@ export type BranchRef = {
 	/**  Short name: master, origin/master, v1.0. */
 	name: string,
 	fullName: string,
+	/**  Commit of the displayed ref. Common rows do not name one checkout target. */
+	hash?: string | null,
 	type: BranchRefKind,
 	current?: boolean | null,
 	favorite?: boolean | null,
@@ -357,7 +363,11 @@ export type BranchesRepo = {
 	name: string,
 	/**  Current branch, omitted when HEAD is detached. */
 	branch?: string | null,
+	headHash?: string | null,
 	operation: OngoingOperation,
+	/**  Only the popup opened for this root may offer these actions. */
+	operationActions?: ActionItem[] | null,
+	rebaseAbortToken?: string | null,
 	/**  Recently checked out local branches, newest first (without the current one). */
 	recent: string[],
 	refs: BranchRef[],
@@ -369,6 +379,8 @@ export type BranchesRunRefParams = {
 	type: BranchRefKind,
 	action: string,
 	currentBranch?: string | null,
+	expectedHead?: string | null,
+	expectedHash?: string | null,
 	path?: string | null,
 	arg?: string | null,
 };
@@ -515,6 +527,12 @@ export type CommitAmendMessageParams = {
 	hash?: string | null,
 };
 
+export type CommitChangelistTarget = {
+	id: string,
+	root: string,
+	keys: string[],
+};
+
 export type CommitCopyPathParams = {
 	keys: string[],
 	kind?: string | null,
@@ -550,10 +568,6 @@ export type CommitDetails = {
 
 export type CommitDraftParams = {
 	message?: string | null,
-};
-
-export type CommitIdParams = {
-	id: string,
 };
 
 /**
@@ -597,6 +611,8 @@ export type CommitMoveToChangelistParams = {
 
 export type CommitOperationParams = {
 	action: string,
+	expectedOperation?: OngoingOperation | null,
+	rebaseAbortToken?: string | null,
 	root?: string | null,
 };
 
@@ -622,9 +638,12 @@ export type CommitParams = {
 	amend?: boolean | null,
 	amendHash?: string | null,
 	amendRoot?: string | null,
+	expectedAmendHead?: string | null,
+	expectedAmendBranch?: string | null,
 	keys: string[],
 	push?: boolean | null,
 	noVerify?: boolean | null,
+	retryToken?: string | null,
 };
 
 export type CommitReadyResult = {
@@ -647,12 +666,15 @@ export type CommitRepoInfo = {
 	rebaseHeadName?: string | null,
 	/**  Short hash (or branch) being rebased onto / merged / cherry-picked. */
 	operationTarget?: string | null,
+	/**  Opaque Commit-banner identity; never derived from the abbreviated target. */
+	rebaseAbortToken?: string | null,
 };
 
 export type CommitResult = {
 	ok: boolean,
 	error?: string | null,
 	hookFailed: boolean,
+	retryToken?: string | null,
 };
 
 export type CommitRevertResolvedResult = {
@@ -855,12 +877,14 @@ export type DialogCreatePatchBrowseFileParams = {
 export type DialogRebaseCommitChangesParams = {
 	root?: string | null,
 	hashes: string[],
+	pushPreview?: PushPreviewGeneration | null,
 };
 
 export type DialogRebaseShowDiffParams = {
 	root?: string | null,
 	change: Change,
 	hash: string,
+	pushPreview?: PushPreviewGeneration | null,
 };
 
 /**
@@ -891,6 +915,8 @@ export type DialogStashViewParams = {
 export type DiffGetDiffParams = {
 	repoRoot: string,
 	path: string,
+	/**  Old file name; allowed only for immutable historical pairs. */
+	oldPath?: string | null,
 	before?: string | null,
 	after?: string | null,
 	context?: number | null,
@@ -1287,7 +1313,17 @@ export type MergeCloseRequestedEvent = {
 
 export type MergeCompareParams = {
 	mode: CompareMode,
+	editorVersion: number,
+	result?: string | null,
 };
+
+export type MergeEditorInit = {
+	editorVersion: number,
+} & MergeInit;
+
+export type MergeEditorSnapshot = {
+	editorVersion: number,
+} & MergeFinish;
 
 /**
  *  Sent by the merge window when it finishes (`merge:<sessionId>` / `flushAndClose`,
@@ -1337,17 +1373,9 @@ export type MergeProgress = {
 /**  MergeResult: how the merge window was closed. */
 export type MergeResult = "CANCEL" | "LEFT" | "RIGHT" | "RESOLVED";
 
-/**
- *  `Partial`-free mirror of `rebased_types::MergeSettings` — the legacy
- *  `merge.saveSettings` parses its params as the settings object itself.
- */
 export type MergeSaveSettingsParams = {
-	highlight: HighlightMode,
-	ignore: IgnorePolicy,
-	syncScroll: boolean,
-	autoApply: boolean,
-	collapseUnchanged: boolean,
-};
+	editorVersion: number,
+} & MergeSettings;
 
 /**  Settings of the three-pane merge window. */
 export type MergeSettings = {
@@ -1442,6 +1470,16 @@ export type PushPlan = {
 	force: boolean,
 };
 
+/**  Required only for the Push dialog, which shares the rebase file commands. */
+export type PushPreviewGeneration = {
+	target: number,
+	selection: number,
+};
+
+export type QuitRequestedEvent = {
+	requestId: number,
+};
+
 /**  An interactive rebase todo line action. */
 export type RebaseTodoAction = "pick" | "reword" | "edit" | "squash" | "fixup" | "drop" | "exec" | "break";
 
@@ -1528,6 +1566,8 @@ export type RepoHead = {
 	detached: boolean,
 	/**  Ongoing operation; `None` serializes as `"none"`. */
 	operation: OngoingOperation,
+	/**  Same observed rebase step as the Commit sidebar; never reused between repositories. */
+	rebaseAbortToken?: string | null,
 };
 
 /**  State of one open repository. */
@@ -1723,9 +1763,9 @@ export type ShelfFileInfo = {
 	additions?: number | null,
 	deletions?: number | null,
 	binary?: boolean | null,
-	/**  Blob hash of the shelved (new) content. */
+	/**  Blob hash of the base content before shelving. */
 	oldBlob?: string | null,
-	/**  Blob hash of the pre-shelve (old) content. */
+	/**  Blob hash of the shelved content. */
 	newBlob?: string | null,
 };
 

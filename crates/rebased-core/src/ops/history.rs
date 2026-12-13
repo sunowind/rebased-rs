@@ -253,11 +253,15 @@ pub struct InteractiveRebaseOptions {
     pub rebase_merges: bool,
     /// `--autostash` (default true).
     pub autostash: bool,
+    /// Do not reuse the repository's saved conflict resolution while replaying.
+    pub disable_rerere: bool,
     /// Extra args (`--onto <x>`, `--update-refs`, …).
     pub extra_args: Vec<String>,
     /// Explicit base args (`--onto x <upstream> <branch>`); default is
     /// `[base]` or `["--root"]`.
     pub base_args: Vec<String>,
+    /// Optional check of the branch/range Git will use before the todo is replaced.
+    pub pin: Option<rebase_editor::RebasePin>,
     /// Pre-built `GIT_SEQUENCE_EDITOR` command (tests inject a wrapper
     /// around the same spec format); the default re-enters the host binary
     /// through `--rebase-editor`.
@@ -281,9 +285,23 @@ pub async fn interactive_rebase(
         EditorSpec::Transform { map }
     } else {
         let todo = build_todo(entries, dir.path())?;
-        EditorSpec::Replace { todo }
+        match opts.pin.clone() {
+            Some(pin) => EditorSpec::ReplacePinned { todo, pin },
+            None => EditorSpec::Replace { todo },
+        }
     };
-    let spec_path = rebase_editor::write_spec(dir.path(), &spec)?;
+    run_rebase_spec(exec, root, base, opts, dir.path(), &spec).await
+}
+
+async fn run_rebase_spec(
+    exec: &GitExecutor,
+    root: &Path,
+    base: Option<&str>,
+    opts: &InteractiveRebaseOptions,
+    dir: &Path,
+    spec: &EditorSpec,
+) -> Result<OperationOutcome, CoreError> {
+    let spec_path = rebase_editor::write_spec(dir, spec)?;
     let editor = match &opts.sequence_editor {
         // A template with a `{spec}` placeholder receives the spec path
         // (tests use it to point a wrapper script at this spec).
@@ -296,11 +314,12 @@ pub async fn interactive_rebase(
             sequence_editor_command(&exe, &spec_path)
         }
     };
-    let mut args: Vec<String> = vec![
-        "rebase".into(),
-        "--interactive".into(),
-        "--no-autosquash".into(),
-    ];
+    let mut args: Vec<String> = if opts.disable_rerere {
+        vec!["-c".into(), "rerere.enabled=false".into()]
+    } else {
+        Vec::new()
+    };
+    args.extend(["rebase", "--interactive", "--no-autosquash"].map(str::to_owned));
     if opts.autostash {
         args.push("--autostash".into());
     }
@@ -392,9 +411,11 @@ impl InteractiveRebaseOptions {
         InteractiveRebaseOptions {
             rebase_merges: self.rebase_merges,
             autostash: self.autostash,
+            disable_rerere: self.disable_rerere,
             extra_args: self.extra_args.clone(),
             base_args: self.base_args.clone(),
             sequence_editor: self.sequence_editor.clone(),
+            pin: self.pin.clone(),
         }
     }
 }
@@ -481,47 +502,125 @@ pub async fn squash_commits(
     interactive_rebase(exec, root, base.as_deref(), order, &rebase_opts).await
 }
 
-/// "Fixup…" / "Squash Into…" from the log: commit the staged changes as
-/// `fixup!` / `squash!` of the target and autosquash.
+/// Raw entries include modes and full blob IDs, so even re-staging the same path
+/// with different content invalidates a confirmation. No index/tree writes.
+pub async fn staged_rewrite_diff(
+    exec: &GitExecutor,
+    root: &Path,
+    head: &str,
+    staged: bool,
+) -> Result<Vec<u8>, CoreError> {
+    let mut args = vec![
+        "--no-optional-locks",
+        "-c",
+        "diff.autoRefreshIndex=false",
+        "diff",
+        "--raw",
+        "-z",
+        "--no-abbrev",
+        "--no-renames",
+        "--no-ext-diff",
+        "--ignore-submodules=none",
+    ];
+    if staged {
+        args.push("--cached");
+    }
+    args.push(head);
+    if !staged {
+        args.push("HEAD");
+    }
+    args.push("--");
+    Ok(exec
+        .run_with(
+            Some(root),
+            &args,
+            ExecOptions {
+                quiet: true,
+                ..Default::default()
+            },
+        )
+        .await?
+        .stdout)
+}
+
+/// Replay only the reviewed range, placing our temporary commit immediately
+/// after its target. Never ask Git to match subjects via global autosquash.
 pub async fn fixup_into(
     exec: &GitExecutor,
     root: &Path,
-    hash: &str,
+    range: &[String],
     squash: bool,
     opts: &InteractiveRebaseOptions,
+    reviewed: &[u8],
 ) -> Result<OperationOutcome, CoreError> {
+    let pin = opts
+        .pin
+        .as_ref()
+        .ok_or_else(|| CoreError::Invalid("Missing staged rewrite review".into()))?;
+    let valid = |h: &str| matches!(h.len(), 40 | 64) && h.bytes().all(|b| b.is_ascii_hexdigit());
+    if range.last() != Some(&pin.head)
+        || !range.iter().all(|h| valid(h))
+        || reviewed.is_empty()
+        || staged_rewrite_diff(exec, root, &pin.head, true).await? != reviewed
+    {
+        return Err(CoreError::Invalid(
+            "Staged changes or commits no longer match the review".into(),
+        ));
+    }
+    let dir = RebaseDir::new()?;
     let kind = if squash { "squash" } else { "fixup" };
-    let target = format!("--{kind}={hash}");
+    let target = &range[0];
+    let message = format!("{kind}! {target}");
     let commit = run_conflict_aware(
         exec,
         root,
-        &["commit", &target, "--no-edit", "--no-verify"],
+        &["commit", "-m", &message],
         &RunOptions::default(),
     )
     .await?;
     if !commit.is_success() {
         return Ok(commit);
     }
-    let full = rev_parse(exec, root, hash)
-        .await
-        .unwrap_or_else(|| hash.to_string());
-    let base = rebase_base_for(exec, root, &full).await;
-    // autosquash needs no editor at all: ':' silences the sequence editor.
-    let env = engine::non_interactive_env();
-    let mut args: Vec<String> = vec![
-        "rebase".into(),
-        "--interactive".into(),
-        "--autosquash".into(),
-        "--autostash".into(),
-    ];
-    args.extend(opts.extra_args.iter().cloned());
-    args.push(base.unwrap_or_else(|| "--root".into()));
-    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let run_opts = RunOptions {
-        env,
-        ..RunOptions::default()
+
+    // Respect commit hooks but never replay a different patch or parent.
+    let tip = exec
+        .run(
+            Some(root),
+            &["log", "-1", "--format=%H%x00%P%x00%s", "HEAD", "--"],
+        )
+        .await?
+        .stdout_utf8();
+    let parts: Vec<_> = tip.trim_end().split('\0').collect();
+    if parts.len() != 3
+        || !valid(parts[0])
+        || parts[1] != pin.head
+        || parts[2] != message
+        || staged_rewrite_diff(exec, root, &pin.head, false).await? != reviewed
+    {
+        return Err(CoreError::Invalid(
+            "The new commit differs from the review. Inspect HEAD and the index before continuing."
+                .into(),
+        ));
+    }
+    let temporary = parts[0];
+    let mut todo = format!("pick {target}\n{kind} {temporary}\n");
+    for hash in &range[1..] {
+        todo.push_str(&format!("pick {hash}\n"));
+    }
+    let spec = EditorSpec::ReplacePinned {
+        todo,
+        pin: rebase_editor::RebasePin {
+            head: temporary.to_owned(),
+            ..pin.clone()
+        },
     };
-    run_conflict_aware(exec, root, &arg_refs, &run_opts).await
+    let rebase = InteractiveRebaseOptions {
+        autostash: true,
+        extra_args: vec!["--no-update-refs".into(), "--no-rebase-merges".into()],
+        sequence_editor: opts.sequence_editor.clone(),
+        ..Default::default()
+    };
+    run_rebase_spec(exec, root, pin.base.as_deref(), &rebase, dir.path(), &spec).await
 }
 
 async fn resolve_all(exec: &GitExecutor, root: &Path, hashes: &[String]) -> Vec<String> {
@@ -570,7 +669,11 @@ impl Default for MergeBranchOptions {
 }
 
 fn merge_branch_args(branch: &str, options: &MergeBranchOptions) -> Vec<String> {
-    let mut args: Vec<String> = vec!["merge".into()];
+    let mut args: Vec<String> = vec![
+        "merge".into(),
+        "--no-autostash".into(),
+        "--no-overwrite-ignore".into(),
+    ];
     if let Some(message) = &options.message {
         args.push("-m".into());
         args.push(message.clone());
@@ -599,6 +702,47 @@ fn merge_branch_args(branch: &str, options: &MergeBranchOptions) -> Vec<String> 
     args
 }
 
+/// Saving tracked changes can put an older .gitignore back on disk.
+/// A currently visible untracked file may then become invisible to Git.
+pub async fn ensure_stable_stash_paths(exec: &GitExecutor, root: &Path) -> Result<(), CoreError> {
+    checked_stash_status(exec, root).await.map(|_| ())
+}
+
+async fn checked_stash_status(exec: &GitExecutor, root: &Path) -> Result<Vec<u8>, CoreError> {
+    engine::ensure_no_ignored_files(exec, root).await?;
+    let status = exec
+        .run_with(
+            Some(root),
+            &[
+                "--no-optional-locks",
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--no-renames",
+                "--untracked-files=all",
+            ],
+            ExecOptions {
+                quiet: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+    let entries = status.stdout.split(|b| *b == 0);
+    let untracked = entries.clone().any(|row| row.starts_with(b"?? "));
+    if untracked
+        && entries.filter_map(|row| row.get(3..)).any(|path| {
+            path.rsplit(|b| *b == b'/')
+                .next()
+                .is_some_and(|name| name.eq_ignore_ascii_case(b".gitignore"))
+        })
+    {
+        return Err(CoreError::Invalid(
+            "Saving .gitignore changes could hide untracked files. Commit the ignore rules or move untracked files out of the worktree first.".into(),
+        ));
+    }
+    Ok(status.stdout)
+}
+
 /// Merges `branch` into the current branch (Smart Merge on local changes).
 pub async fn merge_branch(
     exec: &GitExecutor,
@@ -612,6 +756,13 @@ pub async fn merge_branch(
             "Force merge is unavailable because it could discard unrelated changes. Use Smart Merge or preserve your changes first.".into(),
         ));
     }
+    // Non-FF merges can overwrite ignored paths despite Git's flag.
+    // Smart also saves/restores work outside the merge itself.
+    if options.smart_policy == SmartPolicy::Smart {
+        ensure_stable_stash_paths(exec, root).await?;
+    } else if !options.ff_only {
+        engine::ensure_no_ignored_files(exec, root).await?;
+    }
     let args = merge_branch_args(branch, options);
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let run_opts = RunOptions::default();
@@ -622,7 +773,12 @@ pub async fn merge_branch(
         |_force| {
             let arg_refs = arg_refs.clone();
             let run_opts = run_opts.clone();
-            async move { run_conflict_aware(exec, root, &arg_refs, &run_opts).await }
+            async move {
+                if options.smart_policy == SmartPolicy::Smart {
+                    engine::ensure_no_ignored_files(exec, root).await?;
+                }
+                run_conflict_aware(exec, root, &arg_refs, &run_opts).await
+            }
         },
         saver,
     )
@@ -643,6 +799,9 @@ pub struct RebaseBranchOptions {
     pub update_refs: bool,
     /// `--rebase-merges`.
     pub rebase_merges: bool,
+    /// Explicitly keep commits that started empty. Omission leaves Git's
+    /// normal default intact; never infer --no-keep-empty from an unchecked box.
+    pub keep_empty: bool,
     /// `--autosquash`.
     pub autosquash: bool,
     /// Rebase the root (`--root`, no upstream).
@@ -662,6 +821,22 @@ pub async fn rebase_branch(
     options: &RebaseBranchOptions,
     saver: &mut dyn engine::ChangesSaver,
 ) -> Result<OperationOutcome, CoreError> {
+    // This legacy route only stashes tracked files. A later replay step
+    // may install new ignore rules before re-creating an untracked path.
+    let status = checked_stash_status(exec, root).await?;
+    let rows = status.split(|b| *b == 0).filter(|row| row.len() > 3);
+    if rows.clone().any(|row| row.starts_with(b"?? ")) {
+        // Report tracked blockers first for an attempted checkout.
+        let switching_dirty =
+            options.switch_branch.is_some() && rows.clone().any(|row| !row.starts_with(b"?? "));
+        return Ok(OperationOutcome::LocalChanges {
+            output: "Rebase could overwrite local files. Preserve edits and move untracked files outside the worktree first.".into(),
+            untracked: !switching_dirty,
+            files: rows.filter(|row| row.starts_with(b"?? ") != switching_dirty)
+                .map(|row| String::from_utf8_lossy(&row[3..]).into_owned()).collect(),
+        });
+    }
+    engine::ensure_no_untracked_files(exec, root).await?;
     // A different branch is checked out first (interactive mode keeps the
     // branch checked out via the todo's base args).
     if !options.interactive {
@@ -724,15 +899,41 @@ pub async fn rebase_branch(
             &InteractiveRebaseOptions {
                 rebase_merges: options.rebase_merges,
                 autostash: true,
+                disable_rerere: false,
                 extra_args,
                 base_args,
                 sequence_editor: options.sequence_editor.clone(),
+                pin: None,
             },
         )
         .await;
     }
     let mut args: Vec<String> = vec!["rebase".into()];
     args.extend(extra_args);
+    append_rebase_destination(&mut args, upstream, options);
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let _ = saver;
+    // Save only tracked + staged changes (never untracked files) and restore
+    // with `git stash apply --index`, because `git rebase --autostash` drops
+    // staged index status when restoring after an untracked-file failure.
+    let mut tracked_saver = engine::StashSaver::new(false);
+    let saved = engine::ChangesSaver::save(&mut tracked_saver, exec, root, "rebase").await?;
+    // Do not bypass checkpoint restoration if the post-save check fails.
+    let result = match engine::ensure_no_untracked_files(exec, root).await {
+        Ok(()) => run_conflict_aware(exec, root, &arg_refs, &RunOptions::default()).await,
+        Err(error) => Err(error),
+    };
+    engine::finish_saved_operation(exec, root, &mut tracked_saver, saved, result).await
+}
+
+fn append_rebase_destination(
+    args: &mut Vec<String>,
+    upstream: &str,
+    options: &RebaseBranchOptions,
+) {
+    if options.keep_empty {
+        args.push("--keep-empty".into());
+    }
     if let Some(onto) = &options.onto {
         args.push("--onto".into());
         args.push(onto.clone());
@@ -745,50 +946,40 @@ pub async fn rebase_branch(
     if let Some(branch) = &options.switch_branch {
         args.push(branch.clone());
     }
+}
+
+/// Only the Rebase dialog uses this route. Unchecked options must override
+/// ambient Git config, and only the explicit Smart choice may save local work.
+/// Git handles the optional source branch in this same invocation.
+pub async fn rebase_dialog_branch(
+    exec: &GitExecutor,
+    root: &Path,
+    upstream: &str,
+    options: &RebaseBranchOptions,
+) -> Result<OperationOutcome, CoreError> {
+    // Check again after Smart's include-untracked checkpoint, or directly
+    // before replay for the ordinary path. Upstream can introduce ignores.
+    engine::ensure_no_untracked_files(exec, root).await?;
+    let mut args: Vec<String> = [
+        "rebase",
+        "--no-autostash",
+        if options.update_refs {
+            "--update-refs"
+        } else {
+            "--no-update-refs"
+        },
+        if options.rebase_merges {
+            "--rebase-merges"
+        } else {
+            "--no-rebase-merges"
+        },
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    append_rebase_destination(&mut args, upstream, options);
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let _ = saver;
-    // Save only tracked + staged changes (never untracked files) and restore
-    // with `git stash pop --index`, because `git rebase --autostash` drops
-    // staged index status when restoring after an untracked-file failure.
-    let mut tracked_saver = engine::StashSaver::new(false);
-    let saved = engine::ChangesSaver::save(&mut tracked_saver, exec, root, "rebase").await?;
-    let mut result = match run_conflict_aware(exec, root, &arg_refs, &RunOptions::default()).await {
-        Ok(res) => res,
-        Err(err) => {
-            if saved {
-                let _ = engine::ChangesSaver::restore(&mut tracked_saver, exec, root).await;
-            }
-            return Err(err);
-        }
-    };
-    if !saved {
-        return Ok(result);
-    }
-    if matches!(
-        result,
-        OperationOutcome::Error { .. } | OperationOutcome::LocalChanges { .. }
-    ) {
-        let _ = engine::ChangesSaver::restore(&mut tracked_saver, exec, root).await;
-        return Ok(result);
-    }
-    if matches!(
-        result,
-        OperationOutcome::Conflicts { .. } | OperationOutcome::Stopped { .. }
-    ) && engine::detect_operation(exec, root).await != OngoingOperation::None
-    {
-        if let OperationOutcome::Conflicts {
-            saved_changes_kept, ..
-        } = &mut result
-        {
-            *saved_changes_kept = true;
-        }
-        return Ok(result);
-    }
-    let restored = engine::ChangesSaver::restore(&mut tracked_saver, exec, root).await?;
-    if !restored.is_success() {
-        return Ok(restored);
-    }
-    Ok(result)
+    run_conflict_aware(exec, root, &arg_refs, &RunOptions::default()).await
 }
 
 /// `git merge-base HEAD <ref>`.
@@ -1655,9 +1846,30 @@ mod tests {
         exec.run(Some(dir.path()), &["add", "b.txt"]).await.unwrap();
         std::fs::write(dir.path().join("d.txt"), b"unrelated dirty\n").unwrap();
         std::fs::write(dir.path().join("untracked"), b"untracked\n").unwrap();
-        let (opts, _editor_dir) = editor_opts("ed");
         let b = hash_of(&exec, dir.path(), "commit b").await;
-        let r = fixup_into(&exec, dir.path(), &b, false, &opts)
+        let tip = sh(&exec, dir.path(), &["rev-parse", "HEAD"]).await;
+        let staged = staged_rewrite_diff(&exec, dir.path(), &tip, true)
+            .await
+            .unwrap();
+        let (mut opts, _editor_dir) = editor_opts("fixup");
+        let base = rebase_base_for(&exec, dir.path(), &b).await;
+        let range: Vec<_> = load_rebase_commits(&exec, dir.path(), base.as_deref())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|c| c.hash)
+            .collect();
+        opts.pin = Some(rebase_editor::RebasePin {
+            worktree: rebase_editor::RebaseWorktreePin::capture(
+                dir.path(),
+                &dir.path().join(".git"),
+            )
+            .unwrap(),
+            branch: "refs/heads/master".into(),
+            head: tip,
+            base,
+        });
+        let r = fixup_into(&exec, dir.path(), &range, false, &opts, &staged)
             .await
             .unwrap();
         assert!(r.is_success(), "{}", r.output());
@@ -1886,6 +2098,8 @@ mod tests {
             args,
             vec![
                 "merge",
+                "--no-autostash",
+                "--no-overwrite-ignore",
                 "-m",
                 "merge feature",
                 "--no-commit",

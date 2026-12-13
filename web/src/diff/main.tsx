@@ -20,6 +20,7 @@ import type { BlameLine } from '../types/bindings';
 import { applyTheme } from '../lib/theme';
 import { t } from '../lib/l10n';
 import type { HunkNav } from './DiffViewer';
+import { historicalRenameOldPath } from './historicalRename';
 
 /** Window parameters of the dev sandbox (`?mock=1`); undefined in the production build. */
 interface MockDiffDefaults {
@@ -75,6 +76,11 @@ function readParams(): { params?: WindowParams; missing: string[] } {
   return { params: { mode, repoRoot: repoRoot!, path: path!, oldPath, before, after, revision }, missing: [] };
 }
 
+// Keep this explicit raw tree-pair marker in sync with core file_diff.rs.
+function isRawTreeRevision(revision: string) {
+  return /^(?:[A-Fa-f0-9]{40}|[A-Fa-f0-9]{64})\^\{tree\}$/.test(revision);
+}
+
 /** Diff window: `diff.getDiff` with the context the viewer asks for (3 collapsed / huge expanded). */
 function DiffWindow({ repoRoot, path, oldPath, before, after, onDirtyChange, onRegisterSave, onError }: {
   repoRoot: string; path: string; oldPath?: string; before: string; after: string;
@@ -82,13 +88,18 @@ function DiffWindow({ repoRoot, path, oldPath, before, after, onDirtyChange, onR
   onRegisterSave: (save: (() => Promise<boolean>) | null) => void;
   onError: (error: unknown) => void;
 }) {
+  const sourcePath = historicalRenameOldPath(path, oldPath, before, after);
   const fetchDiff = useCallback(
-    (context: number) => commands.diffGetDiff({ repoRoot, path, before, after, context }),
-    [repoRoot, path, before, after],
+    (context: number) => commands.diffGetDiff({ repoRoot, path, before, after, context, ...(sourcePath ? { oldPath: sourcePath } : {}) }),
+    [repoRoot, path, sourcePath, before, after],
   );
+  // Immutable snapshots must not expose the local file in an editor or Finder.
+  // Keep the root for the diff request but omit it from the viewer's source controls.
+  const comparison = !!sourcePath || before.startsWith('MERGE:') || after.startsWith('MERGE:')
+    || (isRawTreeRevision(before) && isRawTreeRevision(after));
   // Mirror the host's working-tree sentinels; historical previews keep their own revision.
   const editable = ['', 'LOCAL', 'local', 'WORKTREE', 'worktree'].includes(after.trim());
-  return <DiffViewer path={path} oldPath={oldPath} fetchDiff={fetchDiff} repoRoot={repoRoot}
+  return <DiffViewer path={path} oldPath={oldPath} fetchDiff={fetchDiff} repoRoot={comparison ? undefined : repoRoot}
     rev={editable ? undefined : after} editable={editable}
     onDirtyChange={onDirtyChange} onRegisterSave={onRegisterSave} onError={onError} />;
 }
@@ -139,7 +150,7 @@ function App() {
   // Window-level keys of the standalone window (the embedded previews keep their own shortcuts).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || document.querySelector('.diff-close-confirm[open]')) return;
+      if (e.defaultPrevented || document.querySelector('.diff-close-confirm[open], .popup')) return;
       if (e.key === 'F7' && !e.altKey && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
         window.dispatchEvent(new CustomEvent<HunkNav>(HUNK_NAV_EVENT, { detail: e.shiftKey ? 'previous' : 'next' }));

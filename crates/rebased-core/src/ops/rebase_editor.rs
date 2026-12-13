@@ -137,12 +137,70 @@ pub struct TransformEntry {
     pub exec: Option<String>,
 }
 
+/// The actual Git worktree and its per-worktree metadata, not the common
+/// directory shared by linked worktrees.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RebaseWorktreePin {
+    root: std::path::PathBuf,
+    git_dir: std::path::PathBuf,
+    #[cfg(unix)]
+    root_id: (u64, u64),
+    #[cfg(unix)]
+    git_dir_id: (u64, u64),
+}
+
+impl RebaseWorktreePin {
+    pub fn capture(root: &Path, git_dir: &Path) -> Result<Self, CoreError> {
+        let root = root.canonicalize()?;
+        let git_dir = git_dir.canonicalize()?;
+        #[cfg(unix)]
+        let identity = |path: &Path| -> Result<(u64, u64), CoreError> {
+            use std::os::unix::fs::MetadataExt;
+            let meta = fs::metadata(path)?;
+            if !meta.is_dir() {
+                return Err(CoreError::Invalid(
+                    "Git worktree path is not a directory".into(),
+                ));
+            }
+            Ok((meta.dev(), meta.ino()))
+        };
+        Ok(Self {
+            #[cfg(unix)]
+            root_id: identity(&root)?,
+            #[cfg(unix)]
+            git_dir_id: identity(&git_dir)?,
+            root,
+            git_dir,
+        })
+    }
+
+    fn matches_todo(&self, dir: &Path) -> Result<bool, CoreError> {
+        Ok(dir.canonicalize()? == self.git_dir.join("rebase-merge")
+            && Self::capture(&self.root, &self.git_dir)? == *self)
+    }
+}
+
+/// Expected Git state for a todo reviewed against a specific branch tip.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RebasePin {
+    pub worktree: RebaseWorktreePin,
+    pub branch: String,
+    pub head: String,
+    pub base: Option<String>,
+}
+
 /// The whole `--rebase-editor` spec file (consumed by [`run_rebase_editor`]).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "camelCase")]
 pub enum EditorSpec {
     /// Replace git's todo with this text wholesale (see [`build_todo`]).
-    Replace { todo: String },
+    Replace {
+        todo: String,
+    },
+    ReplacePinned {
+        todo: String,
+        pin: RebasePin,
+    },
     /// Rewrite git's own todo line by line (`--rebase-merges` mode): only the
     /// matching `pick` lines change, structure lines are preserved.
     Transform {
@@ -235,6 +293,11 @@ pub fn build_todo(mut entries: Vec<RebaseEntry>, msg_dir: &Path) -> Result<Strin
             {
                 last += 1;
             }
+            // Dropped entries can separate two group members but never
+            // execute the group's amend. Stop at the last retained member.
+            while last > k && entries[last].action == RebaseTodoAction::Drop {
+                last -= 1;
+            }
             if entries[last].message.is_none() {
                 entries[last].message = message;
             }
@@ -304,6 +367,33 @@ pub fn run_rebase_editor(spec_path: &Path, todo_path: &Path) -> Result<(), CoreE
         EditorSpec::Replace { todo } => {
             fs::write(todo_path, todo)?;
         }
+        EditorSpec::ReplacePinned { todo, pin } => {
+            let dir = todo_path
+                .parent()
+                .ok_or_else(|| CoreError::Invalid("Missing Git rebase state directory".into()))?;
+            if !pin.worktree.matches_todo(dir)? {
+                return Err(CoreError::Invalid(
+                    "Git rebase worktree changed; reopen the Log menu".into(),
+                ));
+            }
+            // Git creates these before invoking the editor; check what Git is
+            // actually about to operate on, not just the earlier app preflight.
+            for (name, expected) in [
+                ("head-name", Some(pin.branch.as_str())),
+                ("orig-head", Some(pin.head.as_str())),
+                ("onto", pin.base.as_deref()),
+            ] {
+                if let Some(expected) = expected {
+                    let actual = fs::read_to_string(dir.join(name))?;
+                    if actual.strip_suffix('\n') != Some(expected) {
+                        return Err(CoreError::Invalid(
+                            "Git rebase state changed; reopen the Log menu".into(),
+                        ));
+                    }
+                }
+            }
+            fs::write(todo_path, todo)?;
+        }
         EditorSpec::Transform { map } => {
             let original = fs::read_to_string(todo_path)?;
             let mut out: Vec<String> = Vec::new();
@@ -367,6 +457,55 @@ mod tests {
     }
 
     #[test]
+    fn pinned_todo_is_only_replaced_when_git_bound_the_reviewed_state() {
+        let dir = TempDir::new("pinned-todo");
+        let git_dir = dir.path().join(".git");
+        let rebase_dir = git_dir.join("rebase-merge");
+        fs::create_dir_all(&rebase_dir).unwrap();
+        let todo = rebase_dir.join("git-rebase-todo");
+        let pin = RebasePin {
+            worktree: RebaseWorktreePin::capture(dir.path(), &git_dir).unwrap(),
+            branch: "refs/heads/main".into(),
+            head: "a".repeat(40),
+            base: Some("b".repeat(40)),
+        };
+        let markers = [
+            ("head-name", pin.branch.as_str()),
+            ("orig-head", pin.head.as_str()),
+            ("onto", pin.base.as_deref().unwrap()),
+        ];
+        for (name, value) in markers {
+            fs::write(rebase_dir.join(name), format!("{value}\n")).unwrap();
+        }
+        let spec = write_spec(
+            dir.path(),
+            &EditorSpec::ReplacePinned {
+                todo: "reviewed todo\n".into(),
+                pin: pin.clone(),
+            },
+        )
+        .unwrap();
+        for (name, value) in markers {
+            fs::write(&todo, "original Git todo\n").unwrap();
+            fs::write(rebase_dir.join(name), "stale\n").unwrap();
+            assert!(run_rebase_editor(&spec, &todo).is_err(), "{name}");
+            assert_eq!(fs::read_to_string(&todo).unwrap(), "original Git todo\n");
+            fs::write(rebase_dir.join(name), format!("{value}\n")).unwrap();
+        }
+        run_rebase_editor(&spec, &todo).unwrap();
+        assert_eq!(fs::read_to_string(&todo).unwrap(), "reviewed todo\n");
+        let other_dir = dir.path().join("other");
+        fs::create_dir(&other_dir).unwrap();
+        let other_todo = other_dir.join("git-rebase-todo");
+        fs::write(&other_todo, "other todo\n").unwrap();
+        for (name, value) in markers {
+            fs::write(other_dir.join(name), format!("{value}\n")).unwrap();
+        }
+        assert!(run_rebase_editor(&spec, &other_todo).is_err());
+        assert_eq!(fs::read_to_string(other_todo).unwrap(), "other todo\n");
+    }
+
+    #[test]
     fn todo_uses_exec_lines_for_messages() {
         let dir = TempDir::new("todo-build");
         let todo = build_todo(
@@ -422,6 +561,39 @@ mod tests {
         assert!(lines[3].starts_with("exec git commit --amend"));
         let msg = std::fs::read_to_string(dir.path().join("msg-0.txt")).unwrap();
         assert_eq!(msg, "merged title\n\nbody");
+    }
+
+    #[test]
+    fn trailing_drop_never_swallows_the_previous_squash_message() {
+        let dir = TempDir::new("todo-squash-drop");
+        let todo = build_todo(
+            vec![
+                entry("a", RebaseTodoAction::Pick, Some("combined")),
+                entry("b", RebaseTodoAction::Drop, None),
+                entry("c", RebaseTodoAction::Squash, None),
+                entry("d", RebaseTodoAction::Drop, None),
+                entry("e", RebaseTodoAction::Reword, Some("unrelated")),
+            ],
+            dir.path(),
+        )
+        .unwrap();
+        let lines: Vec<_> = todo.lines().collect();
+        assert_eq!(lines.len(), 7, "{todo}");
+        assert_eq!(
+            lines[..3],
+            ["pick aaaa AAAA", "drop bbbb BBBB", "fixup cccc CCCC"]
+        );
+        assert!(lines[3].starts_with("exec git commit --amend") && lines[3].contains("msg-0.txt"));
+        assert_eq!(lines[4..6], ["drop dddd DDDD", "pick eeee EEEE"]);
+        assert!(lines[6].starts_with("exec git commit --amend") && lines[6].contains("msg-1.txt"));
+        assert_eq!(
+            fs::read_to_string(dir.path().join("msg-0.txt")).unwrap(),
+            "combined"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("msg-1.txt")).unwrap(),
+            "unrelated"
+        );
     }
 
     #[test]

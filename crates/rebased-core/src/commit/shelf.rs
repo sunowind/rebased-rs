@@ -6,16 +6,16 @@
 //! blobs are recorded). The storage directory is injectable (production:
 //! app data dir; tests: a temp dir).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::io::Write;
 use std::path::PathBuf;
 
 use rebased_types::{Change, ChangeStatus, ShelfFileInfo, ShelfInfo};
 use serde::{Deserialize, Serialize};
 
-use crate::commit::git_ops::{delete_paths, rollback_changes};
+use crate::commit::git_ops::{self, delete_files_only, rollback_changes};
 use crate::commit::patch::{
-    apply_patch, create_patch_from_changes, read_patch_utf8, split_patch, CreatePatchOptions,
-    PatchFile,
+    apply_patch, build_patch, read_patch_utf8, split_patch, PatchFile, PatchPurpose, PatchResult,
 };
 use crate::commit::{new_id, unix_now_secs};
 use crate::error::CoreError;
@@ -63,6 +63,103 @@ fn has_patch_change(section: &str) -> bool {
         || (has("copy from ") && has("copy to "))
 }
 
+// These names become literal Git pathspecs after apply. Unlike a display
+// decoder, never drop an escape or substitute a replacement character.
+fn shelf_git_path(value: &str) -> Option<String> {
+    if !value.starts_with('"') {
+        return (!value.is_empty() && !value.contains(['\\', '"', '\0'])).then(|| value.to_owned());
+    }
+    let mut input = value.strip_prefix('"')?.strip_suffix('"')?.bytes();
+    let mut bytes = Vec::with_capacity(value.len());
+    while let Some(byte) = input.next() {
+        bytes.push(match byte {
+            b'"' => return None,
+            b'\\' => match input.next()? {
+                b'a' => 7,
+                b'b' => 8,
+                b't' => b'\t',
+                b'n' => b'\n',
+                b'v' => 11,
+                b'f' => 12,
+                b'r' => b'\r',
+                c @ (b'"' | b'\\') => c,
+                high @ b'0'..=b'3' => {
+                    let (mid @ b'0'..=b'7', low @ b'0'..=b'7') = (input.next()?, input.next()?)
+                    else {
+                        return None;
+                    };
+                    (high - b'0') * 64 + (mid - b'0') * 8 + (low - b'0')
+                }
+                _ => return None,
+            },
+            c => c,
+        });
+    }
+    if bytes.is_empty() || bytes.contains(&0) {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
+// Git leaves spaces unquoted, including a literal " b/" in either name.
+// Enumerate possible splits; callers must match a unique complete pair.
+fn header_pairs(section: &str) -> impl Iterator<Item = (String, String)> + '_ {
+    let header = section
+        .lines()
+        .next()
+        .and_then(|s| s.strip_prefix("diff --git "))
+        .unwrap_or_default();
+    header.match_indices(' ').filter_map(move |(i, _)| {
+        let right = &header[i + 1..];
+        if !right.starts_with("b/") && !right.starts_with("\"b/") {
+            return None;
+        }
+        let old = shelf_git_path(&header[..i])?;
+        let new = shelf_git_path(right)?;
+        Some((
+            old.strip_prefix("a/")?.to_owned(),
+            new.strip_prefix("b/")?.to_owned(),
+        ))
+    })
+}
+
+// A non-empty raw diff does not prove the patch holds every change.
+// Validate the whole shelf before even a partial apply: archiving the
+// selected paths also rewrites the remaining sections.
+fn checked_sections(patch: &str, files: &[PatchFile]) -> Result<Vec<(String, String)>, CoreError> {
+    let mut sections = split_patch(patch);
+    let expected: HashMap<_, _> = files
+        .iter()
+        .map(|f| (f.path.as_str(), f.old_path.as_deref().unwrap_or(&f.path)))
+        .collect();
+    let invalid = || {
+        CoreError::Invalid(
+            "Shelf patch has missing, duplicate, or incomplete file sections. No changes applied."
+                .into(),
+        )
+    };
+    if files.is_empty() || expected.len() != files.len() || sections.len() != files.len() {
+        return Err(invalid());
+    }
+    let mut seen = HashSet::new();
+    for (path, section) in &mut sections {
+        let mut pairs = header_pairs(section).filter_map(|(old, new)| {
+            let (key, source) = expected.get_key_value(new.as_str())?;
+            (old == *source).then_some(*key)
+        });
+        let key = pairs.next().ok_or_else(invalid)?;
+        if key.is_empty()
+            || pairs.next().is_some()
+            || !seen.insert(key)
+            || !has_patch_change(section)
+        {
+            return Err(invalid());
+        }
+        *path = key.to_owned();
+    }
+    Ok(sections)
+}
+
 /// Metadata record persisted in `shelf.json` (camelCase, mirrors the
 /// reference `StoredShelf`).
 /// A shelved changelist as stored in `shelf.json` (fields are
@@ -98,6 +195,13 @@ fn validate_shelf_id(id: &str) -> Result<(), CoreError> {
 pub struct Shelf {
     dir: PathBuf,
     items: Vec<StoredShelf>,
+}
+
+pub(super) struct PreparedShelf<'a> {
+    repo: &'a Repository,
+    changes: &'a [Change],
+    rollback: bool,
+    result: PatchResult,
 }
 
 impl Shelf {
@@ -191,20 +295,57 @@ impl Shelf {
         name: &str,
         rollback: bool,
     ) -> Result<ShelfInfo, CoreError> {
+        let prepared = Self::prepare(exec, repo, changes, rollback).await?;
+        self.store_prepared(exec, prepared, name).await
+    }
+
+    /// Prepare every root before saving a patch or rolling back the first one.
+    pub(super) async fn prepare<'a>(
+        exec: &GitExecutor,
+        repo: &'a Repository,
+        changes: &'a [Change],
+        rollback: bool,
+    ) -> Result<PreparedShelf<'a>, CoreError> {
         #[cfg(not(unix))]
         if rollback && !changes.is_empty() {
             return Err(CoreError::Invalid(
                 "safe deletion is not supported on this platform".into(),
             ));
         }
-        let result =
-            create_patch_from_changes(exec, repo, changes, &CreatePatchOptions::default()).await?;
+        if rollback {
+            let head = git_ops::has_head(exec, repo).await?;
+            git_ops::require_file_targets(exec, repo, &crate::commit::change_paths(changes), head)
+                .await?;
+            git_ops::require_unoccupied_rollback_sources(repo, changes)?;
+        }
+        let result = build_patch(exec, repo, changes, PatchPurpose::Shelf { rollback }).await?;
         if result.files.is_empty() {
             return Err(CoreError::Invalid(
                 "The selected changes affect only directories and no files, so they cannot be shelved"
                     .into(),
             ));
         }
+        checked_sections(&result.patch, &result.files)?;
+        Ok(PreparedShelf {
+            repo,
+            changes,
+            rollback,
+            result,
+        })
+    }
+
+    pub(super) async fn store_prepared(
+        &mut self,
+        exec: &GitExecutor,
+        prepared: PreparedShelf<'_>,
+        name: &str,
+    ) -> Result<ShelfInfo, CoreError> {
+        let PreparedShelf {
+            repo,
+            changes,
+            rollback,
+            result,
+        } = prepared;
         let id = new_id("shelf");
         std::fs::write(self.patch_path(&id)?, &result.patch)?;
         let item = StoredShelf {
@@ -231,13 +372,33 @@ impl Shelf {
                 .filter(|c| c.status == ChangeStatus::Unversioned)
                 .map(|c| c.path.clone())
                 .collect();
-            delete_paths(repo, &unversioned)?;
+            delete_files_only(repo, &unversioned)?;
         }
         Ok(self
             .list()
             .into_iter()
             .find(|s| s.id == id)
             .expect("just added"))
+    }
+
+    pub(super) fn validated_sections(
+        &self,
+        id: &str,
+        paths: Option<&[String]>,
+    ) -> Result<Vec<(String, String)>, CoreError> {
+        let item = self
+            .get(id)
+            .ok_or_else(|| CoreError::NotFound(format!("Shelved changeList {id} not found")))?;
+        if paths.is_some_and(|selected| {
+            selected
+                .iter()
+                .any(|name| !item.files.iter().any(|file| file.path == *name))
+        }) {
+            return Err(CoreError::Invalid(
+                "The selected shelf files have changed. Refresh the shelf and try again.".into(),
+            ));
+        }
+        checked_sections(&self.read_patch(id), &item.files)
     }
 
     /// Applies shelved files to the work tree. `paths` limits the files
@@ -277,25 +438,18 @@ impl Shelf {
                 "Shelf belongs to another repository".into(),
             ));
         }
-        let sections = split_patch(&self.read_patch(id));
+        let sections = self.validated_sections(id, paths)?;
         let files: Vec<PatchFile> = self.items[idx]
             .files
             .iter()
             .filter(|f| paths.is_none_or(|ps| ps.contains(&f.path)))
-            .filter(|f| sections.iter().any(|(path, _)| path == &f.path))
             .cloned()
             .collect();
-        let patch = files
+        let patch: String = sections
             .iter()
-            .map(|f| {
-                sections
-                    .iter()
-                    .find(|(k, _)| k == &f.path)
-                    .map(|(_, s)| s.as_str())
-                    .unwrap_or("")
-            })
-            .collect::<Vec<_>>()
-            .join("");
+            .filter(|(path, _)| paths.is_none_or(|ps| ps.contains(path)))
+            .map(|(_, section)| section.as_str())
+            .collect();
         if patch.trim().is_empty() {
             return Ok(ShelfApplyOutcome::default());
         }
@@ -354,17 +508,11 @@ impl Shelf {
                     .filter(|f| !files.contains(f))
                     .cloned()
                     .collect();
-                let remaining_patch = remaining
+                let remaining_patch: String = sections
                     .iter()
-                    .map(|f| {
-                        sections
-                            .iter()
-                            .find(|(k, _)| k == &f.path)
-                            .map(|(_, s)| s.as_str())
-                            .unwrap_or("")
-                    })
-                    .collect::<Vec<_>>()
-                    .join("");
+                    .filter(|(path, _)| remaining.iter().any(|file| &file.path == path))
+                    .map(|(_, section)| section.as_str())
+                    .collect();
                 std::fs::write(self.patch_path(id)?, remaining_patch)?;
                 self.items[idx].files = remaining;
             }
@@ -376,13 +524,47 @@ impl Shelf {
         })
     }
 
-    /// Renames a shelved changelist.
+    /// Rename without publishing the candidate until its metadata is on disk.
     pub fn rename(&mut self, id: &str, name: &str) -> Result<(), CoreError> {
         validate_shelf_id(id)?;
-        if let Some(item) = self.items.iter_mut().find(|s| s.id == id) {
-            item.name = name.to_string();
-            self.save()?;
+        let index = self
+            .items
+            .iter()
+            .position(|item| item.id == id)
+            .ok_or_else(|| CoreError::NotFound("The selected shelf no longer exists".into()))?;
+        if self.items[index].name == name {
+            return Ok(());
         }
+        let mut candidate = self.items.clone();
+        candidate[index].name = name.to_string();
+        self.replace_metadata(candidate)
+    }
+
+    fn replace_metadata(&mut self, candidate: Vec<StoredShelf>) -> Result<(), CoreError> {
+        let text = serde_json::to_string_pretty(&candidate)
+            .map_err(|e| CoreError::Other(format!("shelf not serializable: {e}")))?;
+        // Never truncate the previous metadata on a failed write. The temp
+        // file stays in this directory so the final replacement is atomic.
+        let temporary = self.dir.join(new_id("shelf-metadata-tmp"));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temporary)?;
+        let written = file
+            .write_all(text.as_bytes())
+            .and_then(|_| file.sync_all());
+        drop(file);
+        if let Err(error) =
+            written.and_then(|_| std::fs::rename(&temporary, self.dir.join("shelf.json")))
+        {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(error.into());
+        }
+        self.items = candidate;
         Ok(())
     }
 
@@ -413,42 +595,39 @@ impl Shelf {
         let Some(idx) = self.items.iter().position(|s| s.id == id) else {
             return Ok(());
         };
-        let sections = split_patch(&self.read_patch(id));
+        let sections = self.validated_sections(id, Some(paths))?;
         self.items[idx].files.retain(|f| !paths.contains(&f.path));
         if self.items[idx].files.is_empty() {
             return self.delete(&[id.to_string()], false);
         }
-        let remaining: Vec<String> = self.items[idx]
-            .files
+        let patch: String = sections
             .iter()
-            .map(|f| f.path.clone())
+            .filter(|(path, _)| !paths.contains(path))
+            .map(|(_, section)| section.as_str())
             .collect();
-        let patch = remaining
-            .iter()
-            .map(|p| {
-                sections
-                    .iter()
-                    .find(|(k, _)| k == p)
-                    .map(|(_, s)| s.as_str())
-                    .unwrap_or("")
-            })
-            .collect::<Vec<_>>()
-            .join("");
         std::fs::write(self.patch_path(id)?, patch)?;
         self.save()
     }
 
     /// Restores shelves from Recently Deleted.
     pub fn restore(&mut self, ids: &[String]) -> Result<(), CoreError> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let mut candidate = self.items.clone();
         for id in ids {
             validate_shelf_id(id)?;
+            let item = candidate
+                .iter_mut()
+                .find(|s| s.id == *id && s.deleted == Some(true))
+                .ok_or_else(|| {
+                    CoreError::Invalid(
+                        "The selected shelves changed. Refresh and try again.".into(),
+                    )
+                })?;
+            item.deleted = None;
         }
-        for id in ids {
-            if let Some(item) = self.items.iter_mut().find(|s| s.id == id.as_str()) {
-                item.deleted = None;
-            }
-        }
-        self.save()
+        self.replace_metadata(candidate)
     }
 
     /// Permanently deletes all applied (Recently Deleted) shelves.
@@ -464,11 +643,12 @@ impl Shelf {
 
     /// Patch text of some files of a shelf (the whole patch otherwise).
     pub fn patch_for(&self, id: &str, paths: Option<&[String]>) -> String {
-        let all = self.read_patch(id);
         let Some(paths) = paths else {
-            return all;
+            return self.read_patch(id);
         };
-        let sections = split_patch(&all);
+        let Ok(sections) = self.validated_sections(id, Some(paths)) else {
+            return String::new();
+        };
         paths
             .iter()
             .map(|p| {
@@ -484,34 +664,87 @@ impl Shelf {
 
     /// Imports a patch file into the shelf as a new shelved changelist.
     pub fn import_patch(&mut self, root: &str, name: &str, patch: &str) -> Result<(), CoreError> {
-        let sections = split_patch(patch);
-        if sections.is_empty()
-            || sections
-                .iter()
-                .any(|(path, section)| path.is_empty() || !has_patch_change(section))
-        {
-            return Err(CoreError::Invalid(format!(
-                "{name} does not contain complete Git patch file sections. Choose a patch created by Git or Rebased."
-            )));
+        self.import_selection(root, [Ok((name.to_string(), patch.to_string()))])
+    }
+
+    // The picker is one decision. Stream and validate one file at a time,
+    // publish metadata once, and clean up only the files this call created.
+    fn import_selection(
+        &mut self,
+        root: &str,
+        patches: impl IntoIterator<Item = Result<(String, String), CoreError>>,
+    ) -> Result<(), CoreError> {
+        let mut created = Vec::new();
+        let result = (|| {
+            let mut candidate = self.items.clone();
+            for selected in patches {
+                let (name, patch) = selected?;
+                let row = Self::import_entry(root, &name, &patch)?;
+                let path = self.patch_path(&row.id)?;
+                let mut output = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&path)?;
+                created.push(path);
+                output.write_all(patch.as_bytes())?;
+                output.sync_all()?;
+                candidate.push(row);
+            }
+            if !created.is_empty() {
+                self.replace_metadata(candidate)?;
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            for path in created {
+                let _ = std::fs::remove_file(path);
+            }
         }
-        let mut files: Vec<PatchFile> = Vec::new();
-        for (path, section) in sections {
-            let status = if section.lines().any(|l| l.starts_with("new file mode")) {
-                ChangeStatus::Added
-            } else if section.lines().any(|l| l.starts_with("deleted file mode")) {
-                ChangeStatus::Deleted
-            } else if let Some(old) = section.lines().find_map(|l| {
-                l.strip_prefix("rename from ")
-                    .or_else(|| l.strip_prefix("copy from "))
-            }) {
-                let _ = old;
-                ChangeStatus::Renamed
-            } else {
-                ChangeStatus::Modified
+        result
+    }
+
+    fn import_entry(root: &str, name: &str, patch: &str) -> Result<StoredShelf, CoreError> {
+        let invalid = || {
+            CoreError::Invalid(format!(
+            "{name} does not contain complete, unambiguous Git patch file sections. Choose a patch created by Git or Rebased."
+        ))
+        };
+        let mut files = Vec::new();
+        for (_, section) in split_patch(patch) {
+            let field = |prefix: &str| {
+                section
+                    .lines()
+                    .find_map(|l| l.strip_prefix(prefix))
+                    .map(|value| shelf_git_path(value).ok_or_else(invalid))
+                    .transpose()
             };
-            let old_path = section
-                .lines()
-                .find_map(|l| l.strip_prefix("rename from ").map(str::to_string));
+            let (path, old_path, status) = match (
+                field("rename from ")?,
+                field("rename to ")?,
+                field("copy from ")?,
+                field("copy to ")?,
+            ) {
+                (Some(old), Some(path), None, None) => (path, Some(old), ChangeStatus::Renamed),
+                (None, None, Some(old), Some(path)) => (path, Some(old), ChangeStatus::Copied),
+                (None, None, None, None) => {
+                    // Without raw index records, only the symmetric pair is
+                    // admissible when Git did not record a rename or copy.
+                    let mut same = header_pairs(&section).filter(|(old, new)| old == new);
+                    let (_, path) = same.next().ok_or_else(invalid)?;
+                    if same.next().is_some() {
+                        return Err(invalid());
+                    }
+                    let status = if section.lines().any(|l| l.starts_with("new file mode")) {
+                        ChangeStatus::Added
+                    } else if section.lines().any(|l| l.starts_with("deleted file mode")) {
+                        ChangeStatus::Deleted
+                    } else {
+                        ChangeStatus::Modified
+                    };
+                    (path, None, status)
+                }
+                _ => return Err(invalid()),
+            };
             let (old_blob, new_blob) = section
                 .lines()
                 .find_map(|l| l.strip_prefix("index "))
@@ -526,17 +759,15 @@ impl Shelf {
                 binary: None,
             });
         }
-        let id = new_id("shelf");
-        std::fs::write(self.patch_path(&id)?, patch)?;
-        self.items.push(StoredShelf {
-            id,
+        checked_sections(patch, &files).map_err(|_| invalid())?;
+        Ok(StoredShelf {
+            id: new_id("shelf"),
             root: root.to_string(),
             name: name.to_string(),
             date: unix_now_secs(),
             files,
             deleted: None,
-        });
-        self.save()
+        })
     }
 }
 
@@ -562,20 +793,22 @@ pub async fn import_patch_files(
     root: &str,
     files: &[PathBuf],
 ) -> Result<(), CoreError> {
-    for file in files {
-        let name = file
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "imported".into());
-        let patch = read_patch_utf8(file)?;
-        shelf.import_patch(root, &name, &patch)?;
-    }
-    Ok(())
+    shelf.import_selection(
+        root,
+        files.iter().map(|file| {
+            let name = file
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "imported".into());
+            Ok((name, read_patch_utf8(file)?))
+        }),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commit::patch::CreatePatchOptions;
     use crate::commit::testutil::{
         commit_all, find, init_repo, open_repo, out, test_executor, TempDir,
     };
@@ -587,6 +820,233 @@ mod tests {
         let mut all = snap.changes.clone();
         all.extend(snap.unversioned.clone());
         all
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shelf_round_trips_original_bytes_despite_display_only_diff_settings() {
+        let exec = test_executor();
+        let a = TempDir::new("shelf-convert-a");
+        let b = TempDir::new("shelf-convert-b");
+        let storage = TempDir::new("shelf-convert-storage");
+        for root in [a.path(), b.path()] {
+            init_repo(&exec, root).await;
+            fs::write(
+                root.join(".gitattributes"),
+                "f diff=summary\ng diff=summary\n",
+            )
+            .unwrap();
+            for path in ["f", "g", "peer"] {
+                fs::write(root.join(path), "title\nOLD\n").unwrap();
+            }
+            commit_all(&exec, root, "base").await;
+            // Legitimate display conversions hide the second line. A shelf must not.
+            exec.run(
+                Some(root),
+                &["config", "diff.summary.textconv", "head -n 1"],
+            )
+            .await
+            .unwrap();
+            exec.run(Some(root), &["config", "diff.noprefix", "true"])
+                .await
+                .unwrap();
+            for path in ["f", "g", "peer"] {
+                fs::write(root.join(path), format!("title\nNEW {path}\n")).unwrap();
+            }
+            exec.run(Some(root), &["add", "--", "f"]).await.unwrap();
+        }
+        let snapshot = || {
+            [".git/HEAD", ".git/index", "f", "g", "peer"]
+                .map(|p| fs::read(a.path().join(p)).unwrap())
+        };
+        let untouched = snapshot();
+        let repo = open_repo(&exec, b.path());
+        repo.refresh().await.unwrap();
+        let mut shelf = Shelf::new(storage.path().to_path_buf()).unwrap();
+        let item = shelf
+            .shelve(&exec, &repo, &local_changes(&repo), "safe", true)
+            .await
+            .unwrap();
+        let patch = shelf.read_patch(&item.id);
+        assert_eq!(item.files.len(), 3);
+        for path in ["f", "g", "peer"] {
+            assert_eq!(fs::read(b.path().join(path)).unwrap(), b"title\nOLD\n");
+            assert!(
+                patch.contains(&format!("diff --git a/{path} b/{path}\n")),
+                "missing section {path}"
+            );
+            assert!(patch.contains(&format!("-OLD\n+NEW {path}\n")));
+        }
+        assert!(!shelf
+            .unshelve(&exec, &repo, &item.id, None, true)
+            .await
+            .unwrap());
+        for path in ["f", "g", "peer"] {
+            assert_eq!(
+                fs::read_to_string(b.path().join(path)).unwrap(),
+                format!("title\nNEW {path}\n")
+            );
+        }
+        assert_eq!(snapshot(), untouched);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shelf_matches_complete_header_pairs_even_when_paths_contain_the_separator() {
+        let exec = test_executor();
+        let dir = TempDir::new("shelf-ambiguous");
+        let storage = TempDir::new("shelf-ambiguous-storage");
+        init_repo(&exec, dir.path()).await;
+        fs::create_dir(dir.path().join("nested b")).unwrap();
+        // Git's unquoted header also contains " b/" inside the filename.
+        for file in ["nested b/f", "f", "原名"] {
+            fs::write(dir.path().join(file), format!("old {file}\n")).unwrap();
+        }
+        commit_all(&exec, dir.path(), "base").await;
+        for file in ["nested b/f", "f"] {
+            fs::write(dir.path().join(file), format!("keep {file}\n")).unwrap();
+        }
+        exec.run(Some(dir.path()), &["mv", "原名", "nested b/new"])
+            .await
+            .unwrap();
+        let repo = open_repo(&exec, dir.path());
+        repo.refresh().await.unwrap();
+        let mut shelf = Shelf::new(storage.path().to_path_buf()).unwrap();
+        let result = shelf
+            .shelve(&exec, &repo, &local_changes(&repo), "spaces", true)
+            .await
+            .unwrap();
+        let selected = ["nested b/f".to_owned()];
+        let text = shelf.patch_for(&result.id, Some(&selected));
+        assert!(text.contains("+keep nested b/f"));
+        assert!(!text.contains("+keep f") && !text.contains("rename to"));
+        let bytes = |file: &str| fs::read_to_string(dir.path().join(file)).unwrap();
+        assert_eq!(bytes("nested b/f"), "old nested b/f\n");
+        assert!(!shelf
+            .unshelve(&exec, &repo, &result.id, Some(&selected), true)
+            .await
+            .unwrap());
+        assert_eq!(bytes("nested b/f"), "keep nested b/f\n");
+        assert_eq!(bytes("f"), "old f\n");
+        assert_eq!(bytes("原名"), "old 原名\n");
+        assert!(!shelf
+            .unshelve(&exec, &repo, &result.id, None, true)
+            .await
+            .unwrap());
+        assert_eq!(bytes("f"), "keep f\n");
+        assert_eq!(bytes("nested b/new"), "old 原名\n");
+        assert!(!dir.path().join("原名").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shelf_refuses_multiple_matching_path_pairs_before_saving_or_reverting_any_file() {
+        let exec = test_executor();
+        let dir = TempDir::new("shelf-collision");
+        let storage = TempDir::new("shelf-collision-storage");
+        let root = dir.path();
+        init_repo(&exec, root).await;
+        fs::create_dir(root.join("a b")).unwrap();
+        fs::create_dir(root.join("b b")).unwrap();
+        fs::write(root.join("a"), "first\n").unwrap();
+        fs::write(root.join("a b/b"), "second\n").unwrap();
+        commit_all(&exec, root, "base").await;
+        // Both renames produce the same unquoted header "a/a b/b b/c".
+        for (old, new) in [("a", "b b/c"), ("a b/b", "c")] {
+            exec.run(Some(root), &["mv", old, new]).await.unwrap();
+        }
+        let repo = open_repo(&exec, root);
+        repo.refresh().await.unwrap();
+        let changes = local_changes(&repo);
+        let snapshot =
+            || [".git/HEAD", ".git/index", "b b/c", "c"].map(|p| fs::read(root.join(p)).unwrap());
+        let before = snapshot();
+        let mut shelf = Shelf::new(storage.path().to_path_buf()).unwrap();
+        let ambiguous = exec
+            .run(Some(root), &["diff", "--cached", "--binary", "-M", "HEAD"])
+            .await
+            .unwrap()
+            .stdout_utf8();
+        assert_eq!(ambiguous.matches("diff --git a/a b/b b/c\n").count(), 2);
+        assert!(shelf
+            .import_patch(&root.to_string_lossy(), "ambiguous", &ambiguous)
+            .is_err());
+        let result = shelf
+            .shelve(&exec, &repo, &changes, "ambiguous", true)
+            .await;
+        assert_eq!(snapshot(), before);
+        assert!(result.unwrap_err().to_string().contains("patch"));
+        assert!(!root.join("a").exists() && !root.join("a b/b").exists());
+        assert!(shelf.list().is_empty());
+        assert!(fs::read_dir(storage.path()).unwrap().next().is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unshelve_rejects_inconsistent_sections_before_applying_even_a_valid_peer() {
+        let exec = test_executor();
+        let dir = TempDir::new("shelf-missing");
+        let storage = TempDir::new("shelf-missing-storage");
+        init_repo(&exec, dir.path()).await;
+        for file in ["f", "peer"] {
+            fs::write(dir.path().join(file), "old\n").unwrap();
+        }
+        commit_all(&exec, dir.path(), "base").await;
+        for file in ["f", "peer"] {
+            fs::write(dir.path().join(file), "new\n").unwrap();
+        }
+        let repo = open_repo(&exec, dir.path());
+        repo.refresh().await.unwrap();
+        let mut shelf = Shelf::new(storage.path().to_path_buf()).unwrap();
+        let id = shelf
+            .shelve(&exec, &repo, &local_changes(&repo), "test", true)
+            .await
+            .unwrap()
+            .id;
+        let patch = shelf.read_patch(&id);
+        let snapshot = || {
+            [".git/HEAD", ".git/index", "f", "peer"].map(|p| fs::read(dir.path().join(p)).unwrap())
+        };
+        let before = snapshot();
+        let metadata = fs::read(storage.path().join("shelf.json")).unwrap();
+        let peer = shelf.patch_for(&id, Some(&["peer".into()]));
+        assert!(shelf
+            .unshelve(
+                &exec,
+                &repo,
+                &id,
+                Some(&["peer".into(), "gone".into()]),
+                true
+            )
+            .await
+            .is_err());
+        assert_eq!(snapshot(), before);
+        for invalid in [
+            String::new(),
+            peer.clone(),
+            format!("{patch}{peer}"),
+            format!("diff --git a/f b/f\n{peer}"),
+            patch.replace("a/f b/f", "f f"),
+            patch.replace("a/f b/f", "a/unrelated b/f"),
+            patch.replace("a/f b/f", "a/f b/other b/f"),
+        ] {
+            fs::write(shelf.patch_path(&id).unwrap(), &invalid).unwrap();
+            assert!(shelf.delete_files(&id, &["peer".into()]).is_err());
+            for selected in [None, Some(&["peer".to_string()][..])] {
+                let err = shelf
+                    .unshelve(&exec, &repo, &id, selected, true)
+                    .await
+                    .unwrap_err();
+                assert!(err.to_string().contains("patch"));
+                assert_eq!(snapshot(), before);
+                assert_eq!(
+                    fs::read(storage.path().join("shelf.json")).unwrap(),
+                    metadata
+                );
+                assert_eq!(shelf.read_patch(&id), invalid);
+                assert_eq!(shelf.list().len(), 1);
+            }
+        }
     }
 
     #[tokio::test]
@@ -716,7 +1176,20 @@ mod tests {
         // Soft delete → Recently Deleted; restore brings it back.
         shelf.delete(&[item.id.clone()], false).unwrap();
         assert_eq!(shelf.get(&item.id).unwrap().deleted, Some(true));
-        shelf.restore(&[item.id.clone()]).unwrap();
+        // A stale multi-selection must not restore whichever rows survived.
+        let metadata = storage.path().join("shelf.json");
+        let before = fs::read(&metadata).unwrap();
+        assert!(shelf.restore(&[item.id.clone(), "missing".into()]).is_err());
+        assert_eq!(shelf.get(&item.id).unwrap().deleted, Some(true));
+        assert_eq!(fs::read(&metadata).unwrap(), before);
+        let backup = storage.path().join("previous.json");
+        fs::rename(&metadata, &backup).unwrap();
+        fs::create_dir(&metadata).unwrap();
+        assert!(shelf.restore(std::slice::from_ref(&item.id)).is_err());
+        assert_eq!(shelf.get(&item.id).unwrap().deleted, Some(true));
+        fs::remove_dir(&metadata).unwrap();
+        fs::rename(&backup, &metadata).unwrap();
+        shelf.restore(std::slice::from_ref(&item.id)).unwrap();
         assert_eq!(shelf.get(&item.id).unwrap().deleted, None);
 
         // Deleting the last file soft-deletes the shelf; permanent delete
@@ -749,6 +1222,7 @@ mod tests {
             ("legacy-utf16", utf16le, "UTF-8"),
             ("legacy-latin1", latin1, "UTF-8"),
             ("empty", Vec::new(), "Git patch"),
+            ("duplicate", patch.repeat(2).into_bytes(), "Git patch"),
             (
                 "not-a-patch",
                 "just notes with 中文".as_bytes().to_vec(),
@@ -769,6 +1243,37 @@ mod tests {
             assert!(shelf.list().is_empty());
             assert_eq!(fs::read_dir(&shelf_dir).unwrap().count(), entries);
         }
+    }
+
+    #[tokio::test]
+    async fn shelf_import_rejects_the_whole_file_selection_without_leaking_partial_shelves() {
+        let storage = TempDir::new("shelf-batch");
+        let dir = storage.path().join("shelf");
+        let mut shelf = Shelf::new(dir.clone()).unwrap();
+        let valid = storage.path().join("literal [1].patch");
+        let bad = storage.path().join("other.patch");
+        let patch =
+            "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n";
+        fs::write(&valid, patch).unwrap();
+        for malformed in [&[0xffu8][..], b"plain text"] {
+            fs::write(&bad, malformed).unwrap();
+            assert!(
+                import_patch_files(&mut shelf, "/b", &[valid.clone(), bad.clone()])
+                    .await
+                    .is_err()
+            );
+            assert!(shelf.list().is_empty());
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        }
+
+        // Failure to publish metadata must not surface a ghost shelf or leave patches behind.
+        fs::create_dir(dir.join("shelf.json")).unwrap();
+        fs::write(&bad, patch).unwrap();
+        assert!(import_patch_files(&mut shelf, "/b", &[valid, bad])
+            .await
+            .is_err());
+        assert!(shelf.list().is_empty());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
     }
 
     #[test]
@@ -799,6 +1304,151 @@ mod tests {
         ));
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn imported_git_escapes_never_retarget_the_plain_name_neighbor() {
+        let exec = test_executor();
+        let source = TempDir::new("shelf-quoted-source");
+        let target = TempDir::new("shelf-quoted-target");
+        let storage = TempDir::new("shelf-quoted-store");
+        for dir in [source.path(), target.path()] {
+            init_repo(&exec, dir).await;
+            fs::write(dir.join("old\rx"), "source\n").unwrap();
+            fs::write(dir.join("oldrx"), "neighbor\n").unwrap();
+            commit_all(&exec, dir, "base").await;
+        }
+        exec.run(Some(source.path()), &["mv", "old\rx", "renamed"])
+            .await
+            .unwrap();
+        let patch = exec
+            .run(
+                Some(source.path()),
+                &["diff", "--binary", "--cached", "-M", "HEAD"],
+            )
+            .await
+            .unwrap()
+            .stdout_utf8();
+        assert!(patch.contains("rename from \"old\\rx\""));
+        let dir = target.path();
+        fs::write(dir.join("oldrx"), "index only\n").unwrap();
+        exec.run(Some(dir), &["add", "--", "oldrx"]).await.unwrap();
+        fs::write(dir.join("oldrx"), "unstaged neighbor\n").unwrap();
+        let neighbor = ["ls-files", "--stage", "-z", "--", "oldrx"];
+        let index_before = exec.run(Some(dir), &neighbor).await.unwrap().stdout;
+        let mut shelf = Shelf::new(storage.path().to_path_buf()).unwrap();
+        let root = dir.to_string_lossy();
+        let repo = open_repo(&exec, dir);
+        shelf.import_patch(&root, "quoted", &patch).unwrap();
+        let row = shelf.list().remove(0);
+        assert!(!shelf
+            .unshelve(&exec, &repo, &row.id, None, false)
+            .await
+            .unwrap());
+        assert_eq!(
+            exec.run(Some(dir), &neighbor).await.unwrap().stdout,
+            index_before
+        );
+        assert_eq!(out(&exec, dir, &["show", ":oldrx"]).await, "index only");
+        assert_eq!(fs::read(dir.join("oldrx")).unwrap(), b"unstaged neighbor\n");
+        assert_eq!(row.files[0].old_path.as_deref(), Some("old\rx"));
+        assert!(!dir.join("old\rx").exists());
+        assert_eq!(fs::read(dir.join("renamed")).unwrap(), b"source\n");
+        assert_eq!(out(&exec, dir, &["show", ":renamed"]).await, "source");
+        assert_eq!(out(&exec, dir, &["ls-files", "--", "old\rx"]).await, "");
+    }
+
+    #[test]
+    fn shelf_rejects_lossy_or_invalid_git_path_escapes_before_publishing() {
+        let storage = TempDir::new("shelf-quoted-invalid");
+        let mut shelf = Shelf::new(storage.path().to_path_buf()).unwrap();
+        for bad in ["\\377", "\\777", "\\0", "\\000", "\\q", "\\12"] {
+            let patch = format!("diff --git \"a/name{bad}\" b/new\nsimilarity index 100%\nrename from \"name{bad}\"\nrename to new\n");
+            assert!(shelf.import_patch("/fixture", "bad", &patch).is_err());
+        }
+        assert!(shelf.list().is_empty());
+        assert!(fs::read_dir(storage.path()).unwrap().next().is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn import_and_reopen_preserve_git_quoted_renames_copies_and_literal_path_separators() {
+        let exec = test_executor();
+        let source = TempDir::new("shelf-git-source");
+        let target = TempDir::new("shelf-git-target");
+        let storage = TempDir::new("shelf-git-import");
+        for dir in [source.path(), target.path()] {
+            init_repo(&exec, dir).await;
+            fs::create_dir(dir.join("nested b")).unwrap();
+            for file in ["原名", "复制", "nested b/f", "f"] {
+                fs::write(dir.join(file), format!("base {file}\n")).unwrap();
+            }
+            commit_all(&exec, dir, "base").await;
+        }
+        let src = source.path();
+        fs::rename(src.join("原名"), src.join("renamed")).unwrap();
+        fs::copy(src.join("复制"), src.join("nested b/copied")).unwrap();
+        fs::write(src.join("nested b/f"), "new\n").unwrap();
+        exec.run(Some(src), &["add", "-A"]).await.unwrap();
+        let patch = exec
+            .run(
+                Some(src),
+                &[
+                    "-c",
+                    "core.quotePath=true",
+                    "diff",
+                    "--cached",
+                    "--binary",
+                    "-M",
+                    "-C",
+                    "--find-copies-harder",
+                    "HEAD",
+                ],
+            )
+            .await
+            .unwrap()
+            .stdout_utf8();
+        assert!(patch.contains("rename from \"") && patch.contains("copy from \""));
+        let root = target.path();
+        let path = storage.path().join("changes.patch");
+        fs::write(&path, &patch).unwrap();
+        let shelf_dir = storage.path().join("shelves");
+        let mut shelf = Shelf::new(shelf_dir.clone()).unwrap();
+        import_patch_files(&mut shelf, &root.to_string_lossy(), &[path])
+            .await
+            .unwrap();
+        let mut shelf = Shelf::new(shelf_dir).unwrap();
+        let item = shelf.list().remove(0);
+        let repo = open_repo(&exec, root);
+        assert!(!shelf
+            .unshelve(&exec, &repo, &item.id, None, false)
+            .await
+            .unwrap());
+        assert_eq!(
+            fs::read_to_string(root.join("renamed")).unwrap(),
+            "base 原名\n"
+        );
+        assert!(!root.join("原名").exists());
+        for path in ["复制", "nested b/copied"] {
+            assert_eq!(fs::read_to_string(root.join(path)).unwrap(), "base 复制\n");
+        }
+        assert_eq!(
+            fs::read_to_string(root.join("nested b/f")).unwrap(),
+            "new\n"
+        );
+        assert_eq!(fs::read_to_string(root.join("f")).unwrap(), "base f\n");
+        let copied = item
+            .files
+            .iter()
+            .find(|f| f.path == "nested b/copied")
+            .unwrap();
+        assert_eq!(copied.old_path.as_deref(), Some("复制"));
+        assert_eq!(copied.status, ChangeStatus::Copied);
+        assert!(item
+            .files
+            .iter()
+            .any(|f| f.path == "renamed" && f.old_path.as_deref() == Some("原名")));
+    }
+
     #[tokio::test]
     async fn import_patch_creates_a_new_shelf_and_unshelves() {
         let dir = TempDir::new("shelf-import");
@@ -815,17 +1465,21 @@ mod tests {
         let repo = open_repo(&exec, dir.path());
         repo.refresh().await.unwrap();
         let changes = local_changes(&repo);
-        let result =
-            create_patch_from_changes(&exec, &repo, &changes, &CreatePatchOptions::default())
-                .await
-                .unwrap();
+        let result = crate::commit::patch::create_patch_from_changes(
+            &exec,
+            &repo,
+            &changes,
+            &CreatePatchOptions::default(),
+        )
+        .await
+        .unwrap();
         assert!(result.patch.contains("+café 中文 😀"));
         let patch_path = storage.path().join("changes.patch");
         fs::write(&patch_path, &result.patch).unwrap();
         rollback_changes(&exec, &repo, &changes, true)
             .await
             .unwrap();
-        delete_paths(&repo, &["extra.txt".to_string()]).unwrap();
+        crate::commit::git_ops::delete_paths(&repo, &["extra.txt".to_string()]).unwrap();
         assert_eq!(out(&exec, dir.path(), &["status", "--porcelain"]).await, "");
 
         let mut shelf = Shelf::new(storage.path().join("shelf").to_path_buf()).unwrap();

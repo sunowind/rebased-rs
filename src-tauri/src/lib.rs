@@ -28,6 +28,7 @@ mod errors;
 mod events;
 mod handlers;
 mod menu;
+mod quit;
 mod rpc;
 mod windows;
 
@@ -68,6 +69,7 @@ pub struct AppState {
     pub active_repo: RwLock<Option<String>>,
     /// Live merge windows (`merge:<winId>` scope, close handshake state).
     pub merge_windows: Mutex<MergeWindowRegistry>,
+    pub(crate) merge_comparisons: handlers::merge::Comparisons,
 }
 
 impl AppState {
@@ -120,6 +122,7 @@ impl AppState {
             dialogs: Arc::new(DialogHost::new()),
             active_repo: RwLock::new(None),
             merge_windows: Mutex::new(MergeWindowRegistry::new()),
+            merge_comparisons: Default::default(),
         })
     }
 
@@ -146,6 +149,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         .commands(collect_commands![
             // ---- app / repo / diff / blame / branches / ops (Stage 2A) ----
             handlers::app::app_get_state,
+            quit::app_quit_response,
             handlers::app::app_refresh_repo,
             handlers::app::app_open_repo,
             handlers::app::app_close_repo,
@@ -284,6 +288,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             dialog_host::AppDialogOpenEvent,
             dialog_host::AppDialogCloseEvent,
             menu::AppMenuEvent,
+            quit::QuitRequestedEvent,
         ])
         .typ::<rebased_types::ActionItem>()
         .typ::<rebased_types::BranchRef>()
@@ -433,12 +438,18 @@ pub fn run_with_paths(initial_paths: Vec<PathBuf>) {
                 }
             }
             app.manage(state);
+            app.manage(quit::QuitGate::default());
             app.set_menu(menu::build(&handle)?)?;
             spawn_background(handle, initial_paths);
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Rebased-rs");
+        .build(tauri::generate_context!())
+        .expect("error while running Rebased-rs")
+        .run(|app, event| {
+            if let tauri::RunEvent::ExitRequested { code, api, .. } = event {
+                quit::on_exit_requested(app, code, &api);
+            }
+        });
 }
 
 /// Decodes the bundled app icon PNG into an `NSImage`.
@@ -766,6 +777,14 @@ fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
         }
         tauri::WindowEvent::Destroyed => {
             let label = window.label().to_string();
+            if label.starts_with(windows::DIFF_WINDOW_PREFIX) {
+                window
+                    .app_handle()
+                    .state::<AppState>()
+                    .merge_comparisons
+                    .forget(&label);
+                return;
+            }
             let Some(win_id) = windows::merge_win_id_of_label(&label) else {
                 return;
             };
@@ -787,7 +806,7 @@ fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
 pub fn test_state() -> AppState {
     let store = Arc::new(Store::open_in_memory().expect("in-memory store"));
     let shell_env = ShellEnv {
-        path: std::ffi::OsString::from("/usr/bin:/bin"),
+        path: handlers::test_support::runner_git_path(),
         ssh_auth_sock: None,
         gnupg_home: None,
     };

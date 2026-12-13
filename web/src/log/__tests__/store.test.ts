@@ -5,7 +5,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Change, DetailsResult, LogFilters, LogInit, LogRepo, LogUiSettings, Ref, RowsResult, RowData } from '../../types/bindings';
-import { rpcTransport } from '../../test/rpcMock';
+import { deferred, rpcTransport } from '../../test/rpcMock';
 import { createLogStore, type LogStore, type LogStoreCallbacks } from '../store';
 
 vi.mock('../../lib/rpc', async () => (await import('../../test/rpcMock')).rpcModule());
@@ -439,6 +439,36 @@ describe('LogStore: selection and details', () => {
     expect(s.scrollTo).toBe(scrolled);
   });
 
+  it.each(['refresh', 'click'])('ignores a late initial target after a %s', async change => {
+    const page = deferred<RowsResult>();
+    const s = create();
+    reply('rows', () => rowsResult(0, [row(0), row(1)], { total: 201 }));
+    await s.start();
+    reply('rows', page.promise);
+    const move = s.selectIndex(200);
+    if (change === 'refresh') {
+      s.resetRows(201, true, 2);
+      reply('rows', rowsResult(200, [row(999)], { gen: 2, total: 201 }));
+      await s.ensureRows(200, 201);
+    } else await s.selectIndex(1);
+    page.resolve(rowsResult(200, [row(200)], { total: 201 }));
+    await move;
+    expect([...s.selection]).toEqual([hash(change === 'refresh' ? 0 : 1)]);
+  });
+
+  it('does not publish a partial Shift selection after a missing middle page', async () => {
+    const s = create();
+    reply('rows', rowsResult(0, Array.from({ length: 200 }, (_, i) => row(i)), { total: 401 }));
+    await s.start();
+    await s.selectIndex(199);
+    reply('rows', rowsResult(400, [row(400)], { total: 401 }));
+    await s.ensureRows(400, 401);
+    reply('rows', () => Promise.reject(new Error('unavailable')));
+    await s.selectIndex(400, { shift: true });
+    expect([...s.selection]).toEqual([hash(199)]);
+    expect(s.lead).toBe(199);
+  });
+
   it('ignores a negative index and an index without a loaded row', async () => {
     const s = create();
     await s.start();
@@ -543,6 +573,215 @@ describe('LogStore: host methods', () => {
     expect(s.rows.size).toBe(1);
   });
 
+  it('publishes only the latest combined model when a filter is followed by graph options', async () => {
+    const s = create();
+    const first = deferred<void>();
+    const second = deferred<void>();
+    let hostGen = 1;
+    let hostFilter = '';
+    let hostFirstParent = false;
+    reply('rows', () => rowsResult(0, [row(hostFilter === 'needle' ? hostFirstParent ? 7 : 6 : 0)], { gen: hostGen }));
+    reply('setFilters', async ({ filters }: Record<string, unknown>) => {
+      hostFilter = (filters as LogFilters).text;
+      const answer = { total: 1, done: true, gen: ++hostGen, title: 'Needle' };
+      await first.promise;
+      return answer;
+    });
+    reply('setOptions', async ({ options }: Record<string, unknown>) => {
+      hostFirstParent = (options as { firstParent: boolean }).firstParent;
+      const answer = { total: 1, done: true, gen: ++hostGen };
+      await second.promise;
+      return answer;
+    });
+    await s.start();
+    const changing = s.setFilters(filters({ text: 'needle' }));
+    const sorting = s.setOptions({ ...s.options, firstParent: true });
+    first.resolve();
+    await changing;
+    expect(s.loading).toBe(true);
+    expect(s.rows.size).toBe(0);
+    second.resolve();
+    await sorting;
+    expect([hostFilter, hostFirstParent, hostGen]).toEqual(['needle', true, 3]);
+    expect(s.modelGen).toBe(3);
+    expect(s.title).toBe('Needle');
+    expect(s.selectedRows().map(r => r.h)).toEqual([hash(7)]);
+    expect(s.loading).toBe(false);
+  });
+
+  it('orders two filter mutations even when the older host call is delayed', async () => {
+    const s = create();
+    const first = deferred<void>();
+    let hostGen = 1;
+    let hostFilter = '';
+    reply('rows', () => rowsResult(0, [row(hostFilter === 'second' ? 2 : hostFilter === 'first' ? 1 : 0)], { gen: hostGen }));
+    reply('setFilters', async ({ filters }: Record<string, unknown>) => {
+      const text = (filters as LogFilters).text;
+      if (text === 'first') await first.promise;
+      hostFilter = text;
+      return { total: 1, done: true, gen: ++hostGen, title: text };
+    });
+    await s.start();
+    const earlier = s.setFilters(filters({ text: 'first' }));
+    const newest = s.setFilters(filters({ text: 'second' }));
+    await tick();
+    const beforeRelease = callsOf('setFilters').map(c => (c.params.params as { filters: LogFilters }).filters.text);
+    first.resolve();
+    await Promise.all([earlier, newest]);
+    expect({ filter: s.filters.text, hostFilter, title: s.title }).toEqual({ filter: 'second', hostFilter: 'second', title: 'second' });
+    expect(s.selectedRows().map(r => r.h)).toEqual([hash(2)]);
+    expect(s.modelGen).toBe(3);
+    expect(s.loading).toBe(false);
+    expect(beforeRelease).toEqual(['first']);
+  });
+
+  it('keeps the newer repository refresh generation while model options are pending', async () => {
+    const s = create();
+    const answer = deferred<typeof filtersAnswer>();
+    reply('setFilters', answer.promise);
+    reply('rows', rowsResult(0, [row(0)]));
+    await s.start();
+    const changing = s.setFilters(filters({ text: 'next' }));
+    reply('rows', rowsResult(0, [row(6)], { gen: 6 }));
+    const head = { ...baseRepo.head, hash: hash(6) };
+    rpcTransport.emitEvent('logRefreshEvent', { tabId: 't1', event: {
+      refs: [], head, repos: [{ ...baseRepo, head }], total: 1, done: true, gen: 6,
+    } });
+    rpcTransport.emitEvent('logLoadingEvent', { tabId: 't1', loading: false });
+    expect(s.loading).toBe(true);
+    expect(s.rows.size).toBe(0);
+    answer.resolve(filtersAnswer);
+    await changing;
+    expect(s.modelGen).toBe(6);
+    expect(s.head.hash).toBe(hash(6));
+    expect(s.selectedRows().map(r => r.h)).toEqual([hash(6)]);
+    expect(s.loading).toBe(false);
+  });
+
+  it('does not queue model writes behind a pending first page or publish its late rows', async () => {
+    const s = create();
+    reply('rows', rowsResult(0, [row(0)]));
+    await s.start();
+    const oldRows = deferred<RowsResult>();
+    reply('rows', oldRows.promise);
+    reply('setFilters', { ...filtersAnswer, gen: 2 });
+    const changing = s.setFilters(filters({ text: 'next' }));
+    await tick();
+    expect(s.modelGen).toBe(2);
+    expect(s.loading).toBe(true);
+    reply('rows', rowsResult(0, [row(3)], { gen: 3 }));
+    reply('setOptions', { total: 1, done: true, gen: 3 });
+    await s.setOptions({ ...s.options, firstParent: true });
+    oldRows.resolve(rowsResult(0, [row(2)], { gen: 2 }));
+    await changing;
+    expect(s.modelGen).toBe(3);
+    expect(s.selectedRows().map(r => r.h)).toEqual([hash(3)]);
+    expect(s.loading).toBe(false);
+  });
+
+  it('does not dispatch queued mutations or publish a late filter reply after closing the tab', async () => {
+    const s = create();
+    const answer = deferred<typeof filtersAnswer>();
+    reply('setFilters', answer.promise);
+    await s.start();
+    const changing = s.setFilters(filters({ text: 'test' }));
+    const queued = s.setOptions({ ...s.options, firstParent: true });
+    s.stop();
+    answer.resolve(filtersAnswer);
+    await Promise.all([changing, queued]);
+    expect(callsOf('setOptions')).toHaveLength(0);
+    expect(callsOf('rows')).toHaveLength(1);
+    expect(s.title).not.toBe(filtersAnswer.title);
+    expect(s.rows.size).toBe(0);
+  });
+
+  it.each(['filtered out', 'retained'])('reconciles a %s selected commit after switching tabs during a pending filter without jumping', async visibility => {
+    const s = create();
+    const replyPage = deferred<RowsResult>();
+    const lateDetails = deferred<DetailsResult>();
+    reply('rows', rowsResult(0, [row(0), row(1)]));
+    reply('details', details([change('old.txt')]));
+    await s.start();
+    await s.selectIndex(1);
+    await s.loadDetails();
+    expect(s.details?.changes[0].path).toBe('old.txt');
+    expect(s.detailsMatchSelection).toBe(true);
+    reply('details', lateDetails.promise);
+    const staleDetails = s.loadDetails();
+    reply('rows', replyPage.promise);
+    reply('setFilters', { ...filtersAnswer, total: 2, gen: 2 });
+    s.scrollTo = undefined;
+    const refilter = s.setFilters(filters({ text: 'new' }));
+    await tick();
+    s.setActive(false);
+    s.setActive(true);
+    const gone = visibility === 'filtered out';
+    if (!gone) reply('details', details([change('kept-current-details.txt')]));
+    replyPage.resolve(rowsResult(0, [row(2), row(gone ? 3 : 1)], { gen: 2 }));
+    await refilter;
+    lateDetails.resolve(details([change('late-stale.txt')]));
+    await staleDetails;
+    await tick();
+    expect(s.selectedRows().map(row => row.h)).toEqual(gone ? [] : [hash(1)]);
+    expect([...s.selection]).toEqual(gone ? [] : [hash(1)]);
+    expect(s.details?.changes[0].path).toBe(gone ? undefined : 'kept-current-details.txt');
+    expect(s.detailsLoading).toBe(false);
+    expect(s.scrollTo).toBeUndefined();
+    expect(callsOf('findCommit')).toHaveLength(0);
+    expect(s.loading).toBe(false);
+  });
+
+  it('keeps the latest sort and finds its anchor on a later page by exact hash', async () => {
+    const s = create();
+    reply('rows', rowsResult(0, [row(0), row(1)]));
+    await s.start();
+    await s.selectIndex(1);
+    const earlier = deferred<{ total: number; done: boolean; gen: number }>();
+    reply('setOptions', earlier.promise);
+    const stale = s.setOptions({ ...s.options, sort: 'topo' });
+    const current = { total: 201, done: true, gen: 3 };
+    reply('setOptions', current);
+    reply('rows', ({ start }: Record<string, unknown>) => start === 0
+      ? rowsResult(0, Array.from({ length: 200 }, (_, i) => row(i + 10)), current)
+      : rowsResult(200, [row(1)], current));
+    reply('findCommit', { index: 200, hash: hash(1) });
+    const latest = s.setOptions({ ...s.options, sort: 'date' });
+    expect(callsOf('setOptions')).toHaveLength(1);
+    earlier.resolve({ total: 1, done: true, gen: 2 });
+    await Promise.all([stale, latest]);
+    expect(s.modelGen).toBe(3);
+    expect(paramsOf('findCommit')).toMatchObject({ query: hash(1) });
+    expect(callsOf('findCommit')).toHaveLength(1);
+    expect(s.anchor).toBe(200);
+    await s.selectIndex(198, { shift: true });
+    expect([...s.selection]).toEqual([hash(208), hash(209), hash(1)]);
+  });
+
+  it.each(['hidden', 'new selection', 'not found', 'different root', 'collapsed'])('does not retarget a sorted anchor: %s', async scenario => {
+    const s = create({ multi: true, repos: [baseRepo, { ...baseRepo, root: '/other' }] });
+    reply('rows', rowsResult(0, [row(0, { r: 0 })]));
+    await s.start();
+    s.scrollTo = undefined;
+    const current = { total: 201, done: true, gen: 2 };
+    reply('setOptions', current);
+    reply('rows', ({ start }: Record<string, unknown>) => start === 0
+      ? rowsResult(0, [row(10, { r: 0 }), row(11, { r: 0 })], current)
+      : rowsResult(200, [row(0, { r: 1 })], current));
+    const hit = deferred<{ index: number; hash: string } | undefined>();
+    reply('findCommit', hit.promise);
+    const sorting = s.setOptions({ ...s.options, sort: 'topo', collapseLinear: scenario === 'collapsed' });
+    await tick();
+    expect(callsOf('findCommit')).toHaveLength(scenario === 'collapsed' ? 0 : 1);
+    if (scenario === 'hidden') { s.setActive(false); s.setActive(true); }
+    if (scenario === 'new selection') await s.selectIndex(1);
+    hit.resolve(scenario === 'not found' ? undefined : { index: 200, hash: hash(0) });
+    await sorting;
+    expect(s.selectedRows().map(r => r.h)).toEqual(scenario === 'new selection' ? [hash(11)] : []);
+    expect(s.scrollTo).toBe(scenario === 'new selection' ? 1 : undefined);
+    expect(callsOf('rows')).toHaveLength(scenario === 'different root' ? 3 : 2);
+    expect(callsOf('setFilters')).toHaveLength(0);
+  });
+
   it('merges a settings patch, persists it and reloads the rows after a long-edge change', async () => {
     reply('rows', () => rowsResult(0, [row(0), row(1)]));
     reply('setSettings', undefined);
@@ -586,6 +825,22 @@ describe('LogStore: host methods', () => {
     await s.loadCherryPicked('main');
     expect(paramsOf('cherryPicked')).toEqual({ branch: 'main' });
     expect(s.cherryPick).toEqual({ branch: 'main', nonPicked: new Set([hash(1), hash(2)]) });
+  });
+
+  it('does not let an older request overwrite a newer one for the same cherry-pick source', async () => {
+    const single = create();
+    const old = deferred<{ nonPicked: string[] }>();
+    const newer = deferred<{ nonPicked: string[] }>();
+    let call = 0;
+    reply('cherryPicked', () => ++call === 1 ? old.promise : newer.promise);
+    const first = single.loadCherryPicked('refs/heads/compare');
+    const second = single.loadCherryPicked('refs/heads/compare');
+    old.resolve({ nonPicked: [hash(1)] });
+    await first;
+    expect(single.cherryPick?.nonPicked).toBeUndefined();
+    newer.resolve({ nonPicked: [hash(2)] });
+    await second;
+    expect(single.cherryPick?.nonPicked).toEqual(new Set([hash(2)]));
   });
 
   it('loads the "my branches" set and emits the refs slice', async () => {

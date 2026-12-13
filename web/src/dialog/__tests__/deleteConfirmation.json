@@ -1,0 +1,14 @@
+{
+  "props": {
+    "title": "Delete Files",
+    "message": "Permanently delete 2 file(s)? This cannot be undone.",
+    "details": "/A/repo: a.txt\n/A/repo: dir/[x] local.txt",
+    "checkbox": null,
+    "buttons": [
+      { "id": "Delete", "label": "Delete", "primary": true },
+      { "id": "Cancel", "label": "Cancel", "primary": false }
+    ]
+  },
+  "Cancel": { "button": "Cancel", "checked": false },
+  "Delete": { "button": "Delete", "checked": false }
+}

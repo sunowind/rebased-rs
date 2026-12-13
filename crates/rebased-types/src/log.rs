@@ -167,6 +167,10 @@ pub struct RepoHead {
     pub detached: bool,
     /// Ongoing operation; `None` serializes as `"none"`.
     pub operation: OngoingOperation,
+    /// Same observed rebase step as the Commit sidebar; never reused between repositories.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub rebase_abort_token: Option<String>,
 }
 
 /// One repository of a multi-root log.
@@ -420,6 +424,10 @@ pub struct FileDiffResult {
 pub struct BlameLine {
     /// 0-based line number in the blamed revision.
     pub line: u32,
+    /// 0-based line in the owning commit, omitted when unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub original_line: Option<u32>,
     /// Hash of the commit that last touched this line.
     pub hash: String,
     pub author: String,

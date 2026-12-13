@@ -31,9 +31,9 @@ function RepoRow({ repos, root, setRoot }: { repos: RepoChoice[]; root: string; 
 export const MERGE_OPTIONS: OptionDef[] = [
   { id: 'no-ff', flag: '--no-ff', description: t('Create a merge commit even if it can be fast-forwarded'), excludes: ['ff-only', 'squash'] },
   { id: 'ff-only', flag: '--ff-only', description: t('Merge only if it can be fast-forwarded'), excludes: ['no-ff', 'squash', 'commit-msg', 'no-commit'] },
-  { id: 'squash', flag: '--squash', description: t('Create a single commit for all merged changes'), excludes: ['no-ff', 'ff-only', 'commit-msg'] },
+  { id: 'squash', flag: '--squash', description: t('Stage the combined changes without committing'), excludes: ['no-ff', 'ff-only', 'commit-msg'] },
   { id: 'commit-msg', flag: '-m', description: t('Specify a message for the merge commit'), excludes: ['ff-only', 'squash', 'no-commit'] },
-  { id: 'no-commit', flag: '--no-commit', description: t('Do not commit the merge result'), excludes: ['ff-only', 'commit-msg'] },
+  { id: 'no-commit', flag: '--no-commit', description: t('Stop before creating a merge commit; fast-forwards still move the branch'), excludes: ['ff-only', 'commit-msg'] },
   { id: 'no-verify', flag: '--no-verify', description: t('Bypass the pre-merge and commit message hooks') },
   { id: 'allow-unrelated-histories', flag: '--allow-unrelated-histories', description: t('Allow merging histories that do not share a common ancestor.') },
 ];
@@ -64,7 +64,7 @@ registerDialog<MergeProps>('ops.merge', ({ props, submit, cancel }) => {
     }
     setBusy(true);
     try {
-      setError(await submit({ root, branch: branch.trim(), options, message }));
+      setError(await submit({ root, branch: branch.trim(), options, message: options.includes('commit-msg') ? message : '' }));
     } finally {
       setBusy(false);
     }
@@ -90,7 +90,9 @@ registerDialog<MergeProps>('ops.merge', ({ props, submit, cancel }) => {
         <span class="spacer" style={{ flex: 1 }} />
         <OptionsLink title={t('Add Merge Options')} options={MERGE_OPTIONS} selected={options} onChange={setOptions} />
       </div>
-      <RepoRow repos={props.repos} root={root} setRoot={setRoot} />
+      {props.repos.length === 1
+        ? <div class="mono secondary" style={{ overflowWrap: 'anywhere' }}>{root}</div>
+        : <RepoRow repos={props.repos} root={root} setRoot={setRoot} />}
       <Row label={<span class="mono">merge</span>}>
         <ComboField value={branch} onChange={setBranch} items={items} placeholder={t('Specify branch')} autofocus error={!!branch && !known && /\s/.test(branch)} />
       </Row>
@@ -170,16 +172,25 @@ registerDialog<PullProps>('ops.pull', ({ props, submit, cancel }) => {
         <span style={{ flex: 1 }} />
         <OptionsLink title={t('Add Pull Options')} options={PULL_OPTIONS} selected={options} onChange={setOptions} />
       </div>
-      <RepoRow repos={props.repos} root={root} setRoot={r => (setRoot(r), setRemote(props.defaultRemote[r] ?? ''), setBranch(props.defaultBranch[r] ?? ''))} />
+      {props.repos.length === 1
+        ? <div class="mono secondary" style={{ overflowWrap: 'anywhere' }}>
+            <span>{root}</span> · <strong>{repo.branch}</strong>
+          </div>
+        : <RepoRow repos={props.repos} root={root} setRoot={r => (setRoot(r), setRemote(props.defaultRemote[r] ?? ''), setBranch(props.defaultBranch[r] ?? ''))} />}
       <Row label={<span class="mono">pull</span>}>
-        <select class="combo" style={{ flex: 'none', width: '140px' }} value={remote} onChange={e => setRemote((e.currentTarget as HTMLSelectElement).value)}>
+        <select class="combo" style={{ flex: 'none', width: '140px' }} value={remote} onChange={e => {
+          setRemote((e.currentTarget as HTMLSelectElement).value);
+          setBranch('');
+          setError(undefined);
+        }}>
+          {!remote && <option value="" disabled>{t('Select a remote')}</option>}
           {remotes.map(r => (
             <option value={r} key={r}>
               {r}
             </option>
           ))}
         </select>
-        <ComboField value={branch} onChange={setBranch} items={items} placeholder={t('Branch')} autofocus />
+        <ComboField key={remote} value={branch} onChange={setBranch} items={items} placeholder={t('Branch')} autofocus />
       </Row>
       <OptionChips options={PULL_OPTIONS} selected={options} onRemove={id => setOptions(options.filter(o => o !== id))} />
     </DialogFrame>
@@ -189,13 +200,13 @@ registerDialog<PullProps>('ops.pull', ({ props, submit, cancel }) => {
 // ------------------------------------------------------------------ Rebase (GitRebaseDialog)
 
 export const REBASE_OPTIONS: OptionDef[] = [
-  { id: 'onto', flag: '--onto', description: t('Specify a new base for the rebased commits'), excludes: ['root'] },
-  { id: 'interactive', flag: '--interactive', description: t('Edit commits before rebasing') },
-  { id: 'update-refs', flag: '--update-refs', description: t('Auto-update branches pointing to rebased commits') },
-  { id: 'rebase-merges', flag: '--rebase-merges', description: t('Recreate commits topology') },
-  { id: 'keep-empty', flag: '--keep-empty', description: t('Do not remove empty commits during rebase') },
+  { id: 'onto', flag: '--onto', description: t('Specify a new base for the rebased commits'), excludes: ['root', 'interactive'] },
+  { id: 'interactive', flag: '--interactive', description: t('Edit commits before rebasing'), excludes: ['onto', 'switch', 'update-refs', 'rebase-merges', 'keep-empty'] },
+  { id: 'update-refs', flag: '--update-refs', description: t('Auto-update branches pointing to rebased commits'), excludes: ['interactive'] },
+  { id: 'rebase-merges', flag: '--rebase-merges', description: t('Recreate commits topology'), excludes: ['interactive'] },
+  { id: 'keep-empty', flag: '--keep-empty', description: t('Keep commits that were empty before the rebase'), excludes: ['interactive'] },
   { id: 'root', flag: '--root', description: t('Rebase all commits in the branch'), excludes: ['onto'] },
-  { id: 'switch', flag: t('Select another branch to rebase'), description: t('Select another branch to rebase') },
+  { id: 'switch', flag: t('Select another branch to rebase'), description: t('Select another branch to rebase'), excludes: ['interactive'] },
 ];
 
 export interface RebaseProps {
@@ -226,7 +237,10 @@ registerDialog<RebaseProps>('ops.rebase', ({ props, submit, cancel }) => {
     if (options.includes('switch') && !branch.trim()) return setError(t('Select a branch to switch to'));
     setBusy(true);
     try {
-      setError(await submit({ root, upstream: upstream.trim(), onto: onto.trim(), branch: branch.trim(), options }));
+      setError(await submit({
+        root, upstream: isRoot ? '' : upstream.trim(), onto: hasOnto ? onto.trim() : '',
+        branch: options.includes('switch') ? branch.trim() : '', options,
+      }));
     } finally {
       setBusy(false);
     }
@@ -255,7 +269,9 @@ registerDialog<RebaseProps>('ops.rebase', ({ props, submit, cancel }) => {
         <span style={{ flex: 1 }} />
         <OptionsLink title={t('Add Rebase Options')} options={REBASE_OPTIONS} selected={options} onChange={setOptions} />
       </div>
-      <RepoRow repos={props.repos} root={root} setRoot={setRoot} />
+      {props.repos.length === 1
+        ? <div class="mono secondary" style={{ overflowWrap: 'anywhere' }}>{root}</div>
+        : <RepoRow repos={props.repos} root={root} setRoot={setRoot} />}
       <Row label={<span class="mono">rebase</span>}>
         {hasOnto && (
           <>

@@ -1,0 +1,31 @@
+{
+  "base": "header\nstart\nfirst\nconst a = 1, b = 2;\nmiddle\nbase-1\nanchor\nconst x = 3, y = 4;\nlast\nend\nfooter",
+  "left": "header\nleft-only\nfirst\nconst a = 10, b = 2;\nmiddle\nleft-1\nanchor\nconst x = 30, y = 4;\nlast\nend\nfooter",
+  "right": "header\nstart\nfirst\nconst a = 1, b = 20;\nmiddle\nright-1\nanchor\nconst x = 3, y = 40;\nlast\nright-only\nfooter",
+  "actions": [
+    {
+      "button": "Left",
+      "text": "header\nleft-only\nfirst\nconst a = 1, b = 2;\nmiddle\nbase-1\nanchor\nconst x = 3, y = 4;\nlast\nend\nfooter",
+      "resolved": [1],
+      "status": "1 change, 3 conflicts"
+    },
+    {
+      "button": "All",
+      "text": "header\nleft-only\nfirst\nconst a = 1, b = 2;\nmiddle\nbase-1\nanchor\nconst x = 3, y = 4;\nlast\nright-only\nfooter",
+      "resolved": [1, 9],
+      "status": "No changes, 3 conflicts"
+    },
+    {
+      "button": "Right",
+      "text": "header\nstart\nfirst\nconst a = 1, b = 2;\nmiddle\nbase-1\nanchor\nconst x = 3, y = 4;\nlast\nright-only\nfooter",
+      "resolved": [9],
+      "status": "1 change, 3 conflicts"
+    },
+    {
+      "button": "Resolve Simple Conflicts",
+      "text": "header\nleft-only\nfirst\nconst a = 10, b = 20;\nmiddle\nbase-1\nanchor\nconst x = 30, y = 40;\nlast\nright-only\nfooter",
+      "resolved": [1, 3, 7, 9],
+      "status": "No changes, 1 conflict"
+    }
+  ]
+}

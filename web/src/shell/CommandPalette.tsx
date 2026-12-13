@@ -121,13 +121,15 @@ export function CommandPalette({ items, initialPrefix = '', mruIds = [], loading
       executedRef.current = true;
       await item.run();
       onExecuted?.(item.id);
-      onClose();
     } catch (e) {
       onError?.(e);
-      onClose();
     } finally {
       busyRef.current = false;
-      if (aliveRef.current) setBusy(false);
+      // A dismissed command still reports its outcome, but must not close a newer palette.
+      if (aliveRef.current) {
+        setBusy(false);
+        onClose();
+      }
     }
   };
 

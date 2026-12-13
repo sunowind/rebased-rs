@@ -53,6 +53,11 @@ pub(crate) struct MenuItemSpec {
 /// accelerators of the menu bar.
 pub(crate) const MENU_ITEMS: &[MenuItemSpec] = &[
     MenuItemSpec {
+        id: "quit",
+        label: "Quit Rebased",
+        accelerator: Some("CmdOrCtrl+Q"),
+    },
+    MenuItemSpec {
         id: "settings",
         label: "Settings…",
         accelerator: Some("CmdOrCtrl+,"),
@@ -176,7 +181,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let settings = menu_item(app, "settings")?;
     let services = PredefinedMenuItem::services(app, None)?;
     let hide = PredefinedMenuItem::hide(app, None)?;
-    let quit = PredefinedMenuItem::quit(app, None)?;
+    let quit = menu_item(app, "quit")?;
     let app_menu = Submenu::with_items(
         app,
         "Rebased",
@@ -310,10 +315,10 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 /// What a native menu click does (see [`on_menu_event`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MenuRoute {
+    /// Application Quit (including the native shortcut).
+    Quit,
     /// `File > Open Repository…`: the `app.pickAndOpenRepo` flow.
     OpenRepository,
-    /// Reloads the main webview.
-    Reload,
     /// `Git > Fetch`: every open repository.
     Fetch,
     /// Opens one of the host-driven `ops.*` dialogs.
@@ -334,12 +339,13 @@ pub(crate) enum MenuRoute {
 
 /// The click routing table: every id of [`MENU_ITEMS`] has exactly one entry.
 pub(crate) const MENU_ROUTES: &[(&str, MenuRoute)] = &[
+    ("quit", MenuRoute::Quit),
     ("openRepo", MenuRoute::OpenRepository),
     ("settings", MenuRoute::Emit("menu:openSettings")),
     ("commandPalette", MenuRoute::Emit("menu:openCommandPalette")),
     ("toggleConsole", MenuRoute::Emit("menu:toggleConsole")),
     ("closeTab", MenuRoute::Emit("menu:closeTab")),
-    ("reload", MenuRoute::Reload),
+    ("reload", MenuRoute::Emit("menu:reload")),
     // Git menu: the shell owns the Commit panel / Push dialog / Branches popup
     // and already implements their shortcuts; the menu re-dispatches the same
     // key event so both paths share one implementation.
@@ -394,9 +400,9 @@ pub(crate) fn menu_route(id: &str) -> Option<MenuRoute> {
 /// forwarded to the main window as typed `AppMenuEvent` events.
 pub fn on_menu_event(app: &AppHandle, event: MenuEvent) {
     match menu_route(event.id().as_ref()) {
+        Some(MenuRoute::Quit) => crate::quit::request(app),
         Some(MenuRoute::OpenRepository) => spawn_open_repository(app),
         Some(MenuRoute::Emit(name)) => emit_menu(app, name),
-        Some(MenuRoute::Reload) => reload_main(app),
         Some(MenuRoute::Shortcut { key, shift, ctrl }) => forward_shortcut(app, key, shift, ctrl),
         Some(MenuRoute::Fetch) => spawn_fetch(app),
         Some(MenuRoute::Dialog(dialog)) => spawn_git_dialog(app, dialog),
@@ -477,7 +483,7 @@ fn spawn_git_dialog(app: &AppHandle, dialog: GitDialog) {
                 handlers::ops::open_checkout_revision_dialog(&app, &state, &root).await
             }
             GitDialog::ResetHead => {
-                handlers::ops::open_reset_dialog(&app, &state, &root, Vec::new(), None, true).await
+                handlers::ops::open_reset_dialog(&app, &state, &root, None).await
             }
             GitDialog::Remotes => handlers::ops::open_remotes_dialog(&app, &state, &root).await,
         };
@@ -563,15 +569,6 @@ fn forward_shortcut(app: &AppHandle, key: &str, shift: bool, ctrl: bool) {
     }
 }
 
-/// View > Reload — reloads the main window's webview.
-fn reload_main(app: &AppHandle) {
-    if let Some(main) = app.get_webview_window(MAIN_WINDOW) {
-        if let Err(e) = main.eval("window.location.reload()") {
-            eprintln!("menu: failed to reload the main window: {e}");
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -640,6 +637,7 @@ mod tests {
     #[test]
     fn accelerators_keep_the_frozen_shortcuts() {
         for (id, accelerator) in [
+            ("quit", Some("CmdOrCtrl+Q")),
             ("settings", Some("CmdOrCtrl+,")),
             ("openRepo", Some("CmdOrCtrl+O")),
             ("closeTab", Some("CmdOrCtrl+W")),
@@ -672,8 +670,9 @@ mod tests {
 
     #[test]
     fn menu_routes_map_onto_the_host_actions() {
+        assert_eq!(menu_route("quit"), Some(MenuRoute::Quit));
         assert_eq!(menu_route("openRepo"), Some(MenuRoute::OpenRepository));
-        assert_eq!(menu_route("reload"), Some(MenuRoute::Reload));
+        assert_eq!(menu_route("reload"), Some(MenuRoute::Emit("menu:reload")));
         assert_eq!(menu_route("gitFetch"), Some(MenuRoute::Fetch));
         assert_eq!(
             menu_route("gitResolveConflicts"),

@@ -24,6 +24,7 @@ import type {
   Value,
 } from '../types/bindings';
 import { commands, events, fire, listenEvent, persist as persistValue, persisted as persistedValue } from '../lib/rpc';
+import { t } from '../lib/l10n';
 
 const CHUNK = 200;
 /** Chunk RPCs in flight at once; Cmd+A / large Shift+Click must not flood the bridge. */
@@ -36,6 +37,10 @@ export type LogStoreSlice = 'rows' | 'selection' | 'details' | 'settings' | 'fil
 export interface LogStoreCallbacks {
   /** "Open New Git Log Tab": the shell opens a new tab (log.openTab); fallback `action newTab`. */
   onNewTab?: (filters: LogFilters) => void;
+  /** Reveal a captured history revision in this repository's main log. */
+  onShowInLog?: (hash: string) => void;
+  /** A single path, bounded by the captured commit and its ancestors. */
+  onFileHistory?: (root: string, path: string, hash: string) => void;
   /** Annotate / blame request; fallback `openBlame { root, path, revision }`. */
   onOpenBlame?: (root: string, path: string, revision: string) => void;
   /** Opens a file diff in the shell's main tab strip; fallback `openDiff` standalone window. */
@@ -67,8 +72,12 @@ export class LogStore {
   cherryPick: { branch: string; nonPicked?: Set<string> } | undefined;
   /** Show My Branches: full ref names (prefixed with root and NUL in a multi-root log). */
   myBranches: Set<string> | undefined;
+  private myBranchesRequest = 0;
   /** File shown in the diff preview. */
+  private detailsHashes?: string[];
   previewChange: Change | undefined;
+  /** Changed-file selection belongs to the same loaded details, not to a layout pane. */
+  changedFilesSelection?: { details: DetailsResult; keys: Set<string>; files: Change[] };
   total = 0;
   done = false;
   error: string | undefined;
@@ -77,12 +86,21 @@ export class LogStore {
   generation = 0;
   rows = new Map<number, RowData>();
   lead = -1;
-  anchor = -1;
+  // Sort/filter changes move the range anchor without changing the selected commit.
+  private rangeAnchor?: { hash: string; root?: string };
+  get anchor() {
+    return this.rangeAnchor ? this.indexOfHash(this.rangeAnchor.hash) : -1;
+  }
+
+  private rememberAnchor(row: RowData | undefined) {
+    this.rangeAnchor = row && { hash: row.h, root: this.init.multi ? this.repoOf(row)?.root : this.root };
+  }
   details: DetailsResult | null = null;
   detailsLoading = false;
   showChangesToParents = false;
   /** Index to scroll to (consumed by the table). */
   scrollTo: number | undefined;
+  tableLayoutScroll?: { generation: number; selection: Set<string>; details: DetailsResult | null; top: number };
   /**
    * True as soon as one loaded row is outside the current branch (incremental in ensureRows); the table uses
    * it to decide whether highlighting the current branch is useful, without scanning all rows.
@@ -93,7 +111,7 @@ export class LogStore {
   /** Expand All / Collapse All of the changed-files tree, scoped to this tab. */
   readonly treeListeners = new Set<(cmd: 'expand' | 'collapse') => void>();
 
-  private pending = new Set<number>();
+  private pending = new Map<number, Promise<void>>();
   private listeners = new Set<() => void>();
   private sliceListeners = new Map<LogStoreSlice, Set<() => void>>();
   /** Hash -> row index, updated with the row cache so indexOfHash / rootOf stay O(1). */
@@ -104,6 +122,16 @@ export class LogStore {
   private sigPending = new Set<string>();
   private detailsTimer: number | undefined;
   private detailsGen = 0;
+  private active = true;
+  private viewEpoch = 0;
+  private affectedRequest = 0;
+  private refreshRequest = 0;
+  private modelMutationTail?: Promise<void>;
+  private modelMutationId = 0;
+  private filterMutationId = 0;
+  private modelMutationLifetime = 0;
+  private awaitingModelMutation = false;
+  private pendingModelRefresh?: { total: number; done: boolean; gen: number };
 
   constructor(tabId: string, initial: LogInit, cb: LogStoreCallbacks = {}) {
     this.init = initial;
@@ -166,18 +194,44 @@ export class LogStore {
       listenEvent(events.logRefreshEvent, async p => {
         if (p.tabId !== this.tabId) return;
         const d = p.event;
+        if (this.modelGen !== undefined && d.gen < this.modelGen) return;
         this.refs = d.refs;
         this.head = d.head;
         this.repos = d.repos;
         this.emit(['refs']);
-        const keep = [...this.selection];
+        if (this.awaitingModelMutation) {
+          if (!this.pendingModelRefresh || d.gen >= this.pendingModelRefresh.gen) this.pendingModelRefresh = d;
+          if (this.head.detached) this.cherryPick = undefined;
+          return;
+        }
         this.resetRows(d.total, d.done, d.gen);
-        if (this.cherryPick) void this.loadCherryPicked(this.cherryPick.branch);
-        if (this.myBranches) void this.loadMyBranches();
-        await this.ensureRows(0, CHUNK);
-        this.loading = false;
-        // Keep the selection on the same commits when they are still loaded.
-        this.reselect(keep);
+        this.refreshBranchOverlays();
+        const { generation, selection } = this;
+        const keep = [...selection];
+        const stale = () => generation !== this.generation || selection !== this.selection;
+        try {
+          await this.ensureRows(0, CHUNK);
+          if (stale()) return;
+          // A fetch can move a selected commit beyond page one. Search only for an
+          // unambiguous single SHA; findCommit can expand a collapsed graph.
+          const hash = keep[0];
+          if (keep.length === 1 && !this.init.multi && !this.options.collapseLinear && !this.error
+              && this.indexOfHash(hash) < 0 && (!this.done || this.rows.size < this.total)) {
+            const hit = await this.findCommit(hash).catch(() => undefined);
+            if (stale()) return;
+            if (hit?.hash === hash) {
+              await this.ensureRows(hit.index, hit.index + 1);
+              if (stale()) return;
+              if (this.rows.get(hit.index)?.h === hash) this.scrollTo = hit.index;
+            }
+          }
+          this.reselect(keep);
+        } finally {
+          if (generation === this.generation) {
+            this.loading = false;
+            this.emit(['loading']);
+          }
+        }
       }),
       listenEvent(events.logSelectCommitEvent, p => {
         if (p.tabId !== this.tabId) return;
@@ -191,6 +245,7 @@ export class LogStore {
       }),
       listenEvent(events.logLoadingEvent, p => {
         if (p.tabId !== this.tabId) return;
+        if (this.awaitingModelMutation) return;
         this.loading = p.loading;
         this.emit(['loading']);
       }),
@@ -213,7 +268,9 @@ export class LogStore {
         this.emit(['filters', 'rows']);
       }),
     );
+    const initialMutation = this.modelMutationId;
     await this.ensureRows(0, CHUNK);
+    if (initialMutation !== this.modelMutationId || this.awaitingModelMutation) return;
     this.loading = false;
     if (this.init.select) {
       const r = [...this.rows.values()].find(x => x.h.startsWith(this.init.select!));
@@ -226,8 +283,25 @@ export class LogStore {
     this.emit();
   }
 
+  /** Hidden shell tabs remain mounted, but must not steal focus on a late response. */
+  setActive(active: boolean) {
+    this.active = active;
+    if (!active) {
+      this.affectedRequest++;
+      this.viewEpoch++;
+    }
+  }
+
   /** Unsubscribes the instance events (tab closed / unmounted). */
   stop() {
+    this.myBranchesRequest++;
+    this.modelMutationLifetime++;
+    this.modelMutationId++;
+    this.awaitingModelMutation = false;
+    this.pendingModelRefresh = undefined;
+    this.setActive(false);
+    this.generation++;
+    this.pending.clear();
     this.unsubs.forEach(u => u());
     this.unsubs = [];
     clearTimeout(this.detailsTimer);
@@ -271,12 +345,13 @@ export class LogStore {
 
   /** Loads rows [start, end) that are not cached yet, in batches of a few chunk RPCs. */
   async ensureRows(start: number, end: number) {
+    if (this.awaitingModelMutation) return;
     const gen = this.generation;
     const first = Math.floor(Math.max(0, start) / CHUNK);
     const last = Math.floor(Math.max(0, end - 1) / CHUNK);
     const chunks: number[] = [];
     for (let c = first; c <= last; c++) {
-      if (this.pending.has(c) || this.rows.has(c * CHUNK)) continue;
+      if (this.rows.has(c * CHUNK)) continue;
       if (this.done && c * CHUNK >= this.total) continue;
       chunks.push(c);
     }
@@ -284,10 +359,16 @@ export class LogStore {
     // flight and go through the batches sequentially, so the bridge is not flooded and the first rows paint early.
     for (let k = 0; k < chunks.length; k += CHUNK_BATCH) {
       if (gen !== this.generation) return;
-      const batch = chunks.slice(k, k + CHUNK_BATCH).filter(c => !this.pending.has(c) && !this.rows.has(c * CHUNK));
+      const batch = chunks.slice(k, k + CHUNK_BATCH).filter(c => !this.rows.has(c * CHUNK));
       if (!batch.length) continue;
-      batch.forEach(c => this.pending.add(c));
-      await Promise.all(batch.map(c => this.fetchChunk(c, gen)));
+      // Selection and navigation must wait for pages already requested by scrolling.
+      await Promise.all(batch.map(c => {
+        const pending = this.pending.get(c);
+        if (pending) return pending;
+        const request = this.fetchChunk(c, gen);
+        this.pending.set(c, request);
+        return request;
+      }));
       if (gen !== this.generation) return;
       this.emit(['rows']);
     }
@@ -323,42 +404,114 @@ export class LogStore {
 
   // ---------------------------------------------------------------- Host methods
 
-  /** Applies new filters (`log:<tabId>` / `setFilters`). */
-  async setFilters(filters: LogFilters) {
-    this.filters = filters;
+  /** Dispatch only the model writes in user order. Row loading must not block a later write. */
+  private mutateModel<T>(method: string, params: unknown): Promise<T | undefined> {
+    const lifetime = this.modelMutationLifetime;
+    const invoke = () => lifetime === this.modelMutationLifetime ? this.tabCall<T>(method, params) : undefined;
+    const pending = this.modelMutationTail ? this.modelMutationTail.then(invoke) : Promise.resolve(invoke());
+    const tail = pending.then(() => undefined, () => undefined);
+    this.modelMutationTail = tail;
+    void tail.then(() => { if (this.modelMutationTail === tail) this.modelMutationTail = undefined; });
+    return pending;
+  }
+
+  private beginModelMutation() {
+    const id = ++this.modelMutationId;
+    this.awaitingModelMutation = true;
     this.loading = true;
     this.resetRows(0, false);
+    return id;
+  }
+
+  private applyModelMutation(id: number, reply: { total: number; done: boolean; gen: number }) {
+    if (id !== this.modelMutationId) return;
+    const refresh = this.pendingModelRefresh;
+    this.awaitingModelMutation = false;
+    this.pendingModelRefresh = undefined;
+    const rows = refresh && refresh.gen > reply.gen ? refresh : reply;
+    this.resetRows(rows.total, rows.done, rows.gen);
+    if (refresh) this.refreshBranchOverlays();
+  }
+
+  private refreshBranchOverlays() {
+    if (this.head.detached) this.cherryPick = undefined;
+    else if (this.cherryPick) void this.loadCherryPicked(this.cherryPick.branch);
+    if (this.settings.showMyBranches) void this.loadMyBranches();
+  }
+
+  private finishModelMutation(id: number, generation?: number) {
+    if (id !== this.modelMutationId || (generation !== undefined && generation !== this.generation)) return;
+    this.awaitingModelMutation = false;
+    this.pendingModelRefresh = undefined;
+    this.loading = false;
+    this.emit(['loading']);
+  }
+
+  /** Applies new filters (`log:<tabId>` / `setFilters`). */
+  async setFilters(filters: LogFilters) {
+    const filterId = ++this.filterMutationId;
+    const lifetime = this.modelMutationLifetime;
+    this.filters = filters;
+    const request = this.beginModelMutation();
+    const { selection, viewEpoch } = this;
+    if (this.cherryPick && !(filters.branches.length === 1 && filters.branches[0] === this.cherryPick.branch)) this.cherryPick = undefined;
+    const pending = this.mutateModel<{ total: number; done: boolean; title: string; gen: number }>('setFilters', { filters });
     this.emit(['filters', 'rows', 'loading']);
+    let generation: number | undefined;
     try {
-      const res = await this.tabCall<{ total: number; done: boolean; title: string; gen: number }>('setFilters', { filters });
-      this.title = res.title;
-      this.resetRows(res.total, res.done, res.gen);
-      if (this.cherryPick && !(filters.branches.length === 1 && filters.branches[0] === this.cherryPick.branch)) this.cherryPick = undefined;
+      const res = await pending;
+      if (!res || lifetime !== this.modelMutationLifetime) return;
+      // A newer options change can own the rows while this still supplies the current filter title.
+      if (filterId === this.filterMutationId && this.filters === filters) this.title = res.title;
+      if (request !== this.modelMutationId) return;
+      this.applyModelMutation(request, res);
+      generation = this.generation;
       await this.ensureRows(0, CHUNK);
+      if (generation !== this.generation || selection !== this.selection) return;
+      // A hidden/reopened view still needs to drop filtered-out SHAs and refresh
+      // retained details. Do not auto-select the first row or search/scroll off page.
+      this.reselect([...selection], this.active && viewEpoch === this.viewEpoch);
     } finally {
-      this.loading = false;
-      this.emit(['loading']);
+      this.finishModelMutation(request, generation);
     }
-    const keep = [...this.selection];
-    this.reselect(keep);
   }
 
   /** Applies new graph / sort options (`log:<tabId>` / `setOptions`). */
   async setOptions(options: LogOptions) {
+    // Only a sort change preserves the search space. In collapsed graphs findCommit
+    // may expand hidden rows, so do not use it there.
+    const anchor = options.sort !== this.options.sort && this.rangeAnchor && this.selection.has(this.rangeAnchor.hash)
+      ? this.rangeAnchor : undefined;
+    const { selection, viewEpoch } = this;
     this.options = options;
-    this.loading = true;
-    this.resetRows(0, false);
+    const request = this.beginModelMutation();
+    let gen: number | undefined;
+    const stale = () => gen !== this.generation || selection !== this.selection || viewEpoch !== this.viewEpoch;
+    const pending = this.mutateModel<{ total: number; done: boolean; gen: number }>('setOptions', { options });
     this.emit(['settings', 'rows', 'loading']);
     try {
-      const res = await this.tabCall<{ total: number; done: boolean; gen: number }>('setOptions', { options });
-      this.resetRows(res.total, res.done, res.gen);
+      const res = await pending;
+      if (!res || request !== this.modelMutationId) return;
+      this.applyModelMutation(request, res);
+      gen = this.generation;
       await this.ensureRows(0, CHUNK);
+      if (stale()) return;
+      if (anchor?.root && !options.collapseLinear && this.indexOfHash(anchor.hash) < 0 && (!this.done || this.rows.size < this.total)) {
+        const hit = await this.findCommit(anchor.hash).catch(() => undefined);
+        if (stale()) return;
+        if (hit?.hash === anchor.hash) await this.ensureRows(hit.index, hit.index + 1);
+        if (stale()) return;
+      }
+      if (anchor) {
+        const index = this.indexOfHash(anchor.hash);
+        const row = this.rows.get(index);
+        if (!row || !anchor.root || (this.init.multi && this.repoOf(row)?.root !== anchor.root)) return this.reselect([], false);
+        this.scrollTo = index;
+      }
+      this.reselect([...selection]);
     } finally {
-      this.loading = false;
-      this.emit(['loading']);
+      this.finishModelMutation(request, gen);
     }
-    const keep = [...this.selection];
-    this.reselect(keep);
   }
 
   /** Merges a settings patch and persists it on the host (`log:<tabId>` / `setSettings`). */
@@ -381,45 +534,92 @@ export class LogStore {
   refresh() {
     this.loading = true;
     this.emit(['loading']);
-    fire(this.tabCall('refresh'));
+    const request = ++this.refreshRequest;
+    const generation = this.generation;
+    // On failure the host sends no refresh event. Keep the loaded rows and allow retry.
+    void this.tabCall('refresh').catch(error => {
+      if (this.awaitingModelMutation || request !== this.refreshRequest || generation !== this.generation) return;
+      this.loading = false;
+      this.emit(['loading']);
+      if (this.active) this.cb.onError?.(error);
+    });
   }
 
-  private reselect(keep: string[]) {
+  private reselect(keep: string[], fallback = true) {
     const indices = keep.map(h => this.indexOfHash(h)).filter(i => i >= 0);
     this.selection = new Set(indices.map(i => this.rows.get(i)!.h));
     if (indices.length) this.lead = indices[0];
-    else if (this.rows.size) {
+    else if (fallback && this.rows.size) {
       this.lead = 0;
       this.selection = new Set([this.rows.get(0)!.h]);
-    }
+    } else this.lead = -1;
+    if (!this.rangeAnchor || !this.selection.has(this.rangeAnchor.hash)) this.rememberAnchor(this.rows.get(this.lead));
     this.emit(['selection', 'details']);
     void this.loadDetails();
   }
 
   // ---------------------------------------------------------------- Selection & details
 
+  /** Only publish complete ranges. A rejected page or model mismatch leaves holes. */
+  private hashesInRange(start: number, end: number) {
+    const hashes = new Set<string>();
+    for (let i = start; i < end; i++) {
+      const row = this.rows.get(i);
+      if (!row) return;
+      hashes.add(row.h);
+    }
+    return hashes;
+  }
+
+  selectionGuard() {
+    const { generation, selection, viewEpoch } = this;
+    return () => generation !== this.generation || selection !== this.selection || viewEpoch !== this.viewEpoch;
+  }
+
+  async selectAll() {
+    const stale = this.selectionGuard();
+    const total = this.total;
+    await this.ensureRows(0, total);
+    if (stale()) return;
+    // The host may discover more commits during the fetch. Include them if already
+    // cached; never chase unbounded history or silently publish a partial selection.
+    const range = this.hashesInRange(0, this.total);
+    if (!range || this.total < total) {
+      this.cb.onError?.(new Error(t('Log changed. Select all again.')));
+      return;
+    }
+    this.selection = range;
+    this.emit(['selection']);
+    this.scheduleDetails();
+  }
+
   async selectIndex(i: number, opts: { hash?: string; shift?: boolean; toggle?: boolean; noScroll?: boolean } = {}) {
     if (i < 0) return;
-    if (!this.rows.has(i)) await this.ensureRows(i - CHUNK / 2, i + CHUNK / 2);
+    const stale = this.selectionGuard();
+    if (!this.rows.has(i)) {
+      await this.ensureRows(i - CHUNK / 2, i + CHUNK / 2);
+      if (stale()) return;
+    }
     const row = this.rows.get(i);
-    if (!row) return;
-    if (opts.shift && this.anchor >= 0) {
-      const sel = new Set<string>();
-      await this.ensureRows(Math.min(this.anchor, i), Math.max(this.anchor, i) + 1);
-      for (let j = Math.min(this.anchor, i); j <= Math.max(this.anchor, i); j++) {
-        const r = this.rows.get(j);
-        if (r) sel.add(r.h);
-      }
-      this.selection = sel;
+    if (!row || (opts.hash && opts.hash !== row.h)) return;
+    const anchor = this.anchor;
+    if (opts.shift && anchor >= 0) {
+      const start = Math.min(anchor, i);
+      const end = Math.max(anchor, i) + 1;
+      await this.ensureRows(start, end);
+      if (stale()) return;
+      const range = this.hashesInRange(start, end);
+      if (!range) return;
+      this.selection = range;
     } else if (opts.toggle) {
       const sel = new Set(this.selection);
       if (sel.has(row.h)) sel.delete(row.h);
       else sel.add(row.h);
       this.selection = sel;
-      this.anchor = i;
+      this.rememberAnchor(row);
     } else {
       this.selection = new Set([row.h]);
-      this.anchor = i;
+      this.rememberAnchor(row);
     }
     this.lead = i;
     if (!opts.noScroll) this.scrollTo = i;
@@ -437,7 +637,8 @@ export class LogStore {
     const hashes = [...this.selection];
     const gen = ++this.detailsGen;
     if (!hashes.length) {
-      this.details = null;
+      this.detailsLoading = false;
+      this.setDetails(null);
       this.emit(['details']);
       return;
     }
@@ -446,15 +647,29 @@ export class LogStore {
     try {
       const d = await this.tabCall<DetailsResult>('details', { hashes, toParents: this.showChangesToParents });
       if (gen !== this.detailsGen) return;
-      this.details = d;
+      this.setDetails(d, hashes);
     } catch {
-      if (gen === this.detailsGen) this.details = null;
+      if (gen === this.detailsGen) this.setDetails(null);
     } finally {
       if (gen === this.detailsGen) {
         this.detailsLoading = false;
         this.emit(['details']);
       }
     }
+  }
+
+  get detailsMatchSelection(): boolean {
+    const hashes = this.detailsHashes;
+    return !hashes || (hashes.length === this.selection.size && hashes.every(hash => this.selection.has(hash)));
+  }
+
+  private setDetails(details: DetailsResult | null, hashes?: string[]) {
+    if (details !== this.details) {
+      this.previewChange = undefined;
+      this.changedFilesSelection = undefined;
+    }
+    this.details = details;
+    this.detailsHashes = hashes;
   }
 
   /** Rows of the selection in index order; cached, since the selection and the row cache rarely change. */
@@ -503,19 +718,37 @@ export class LogStore {
 
   /** Commits of `branch` not cherry-picked into the current branch (`log:<tabId>` / `cherryPicked`). */
   async loadCherryPicked(branch: string) {
-    this.cherryPick = { branch };
+    if (this.head.detached) return;
+    const request = { branch };
+    this.cherryPick = request;
     this.emit(['rows']);
-    const res = await this.tabCall<{ nonPicked: string[] }>('cherryPicked', { branch });
-    if (this.cherryPick?.branch === branch) {
-      this.cherryPick = { branch, nonPicked: new Set(res.nonPicked) };
+    try {
+      const res = await this.tabCall<{ nonPicked: string[] }>('cherryPicked', { branch });
+      if (this.cherryPick === request) {
+        this.cherryPick = { branch, nonPicked: new Set(res.nonPicked) };
+        this.emit(['rows']);
+      }
+    } catch (error) {
+      if (this.cherryPick !== request) return;
+      this.cherryPick = undefined;
       this.emit(['rows']);
+      if (this.active) this.cb.onError?.(error);
     }
   }
 
   /** Local branches with only my commits (`log:<tabId>` / `myBranches`). */
   async loadMyBranches() {
-    this.myBranches = new Set(await this.tabCall<string[]>('myBranches'));
+    const request = ++this.myBranchesRequest;
+    this.myBranches = undefined;
     this.emit(['refs']);
+    try {
+      const names = await this.tabCall<string[]>('myBranches');
+      if (request !== this.myBranchesRequest) return;
+      this.myBranches = new Set(names);
+      this.emit(['refs']);
+    } catch (error) {
+      if (request === this.myBranchesRequest && this.settings.showMyBranches) this.cb.onError?.(error);
+    }
   }
 
   /** Context actions state of commits (`log:<tabId>` / `context`). */
@@ -540,8 +773,15 @@ export class LogStore {
 
   /** Native multi-file picker; undefined when the host cancels it. */
   async pickPaths(): Promise<string[] | undefined> {
-    const paths = await commands.logPickPaths(this.tabId, {});
-    return paths ?? undefined;
+    // The log interprets relative paths against its primary, not whichever
+    // repository happens to be active in the application shell.
+    const { viewEpoch, filters } = this;
+    try {
+      const paths = await commands.logPickPaths(this.tabId, { root: this.root });
+      if (this.active && viewEpoch === this.viewEpoch && filters === this.filters) return paths ?? undefined;
+    } catch (error) {
+      if (this.active && viewEpoch === this.viewEpoch) this.cb.onError?.(error);
+    }
   }
 
   /** Fetches a file diff for the preview (`log:<tabId>` / `fileDiff`). */
@@ -560,14 +800,14 @@ export class LogStore {
 
   /** Runs a log action on the host (`log:<tabId>` / `action { command, args }`). */
   sendAction(command: string, args?: unknown) {
-    void commands.logAction(this.tabId, { command, args: (args ?? null) as Value }).catch(e => {
+    return commands.logAction(this.tabId, { command, args: (args ?? null) as Value }).catch(e => {
       this.cb.onError?.(e);
     });
   }
 
   /** A host-level command (the old VS Code command surface, e.g. ideagittool.fetch). */
   sendCommand(id: string, args?: unknown) {
-    this.sendAction('command', { id, args });
+    return this.sendAction('command', { id, args });
   }
 
   copyText(text: string) {
@@ -576,6 +816,32 @@ export class LogStore {
 
   openUrl(url: string) {
     this.sendAction('openUrl', { url });
+  }
+
+  /** A history popup can outlive the selection. Query its captured revision on
+   * this tab instead of reusing the debounced (possibly stale) details pane. */
+  async showAllAffectedFiles(hash: string) {
+    if (!this.active || this.init.mode !== 'history' || this.init.multi || !hash) return;
+    // Preserve the menu's captured hash, but never reopen a stale Diff if the
+    // tab closed, reloaded or changed selection after the user clicked.
+    const request = ++this.affectedRequest;
+    const generation = this.generation;
+    const selection = this.selection;
+    const stale = () => this.affectedRequest !== request || this.generation !== generation || this.selection !== selection;
+    const root = this.root;
+    const path = this.init.filters.paths[0];
+    try {
+      const d = await this.tabCall<DetailsResult>('details', { hashes: [hash], toParents: false });
+      if (stale()) return;
+      const commit = d.details[0];
+      if (d.details.length !== 1 || commit.hash !== hash || commit.root !== root || d.right !== hash ||
+          d.changes.some(c => c.root !== root)) return;
+      const target = d.changes.find(c => c.path === path || c.oldPath === path) ?? d.changes[0];
+      if (!target) throw new Error(t('No changes'));
+      this.openDiff(target, d.left, d.right, d.changes);
+    } catch (error) {
+      if (!stale()) this.cb.onError?.(error);
+    }
   }
 
   /** Opens this file's diff in the shell tab strip when available, otherwise a standalone window. */
@@ -601,6 +867,19 @@ export class LogStore {
   openBlame(root: string, path: string, revision: string) {
     if (this.cb.onOpenBlame) this.cb.onOpenBlame(root, path, revision);
     else fire(commands.logOpenBlame(this.tabId, { root, path, revision }));
+  }
+
+  /** A popup may outlive the row, but not the tab it came from. */
+  fileHistoryAction(files: Change[]) {
+    const { details, viewEpoch } = this;
+    if (!this.cb.onFileHistory || !details || !this.detailsMatchSelection ||
+        this.detailsLoading || details.toParents || files.length !== 1 || !details.changes.includes(files[0])) return;
+    const { root, path } = files[0];
+    const hash = details.revs ? details.revs[root]?.right : details.right;
+    if (!root || !path || !hash || !this.selection.has(hash) || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(hash)) return;
+    return () => {
+      if (this.active && viewEpoch === this.viewEpoch) this.cb.onFileHistory?.(root, path, hash);
+    };
   }
 
   /** Opens a new filtered log tab, or asks the shell to (`action newTab` fallback). */

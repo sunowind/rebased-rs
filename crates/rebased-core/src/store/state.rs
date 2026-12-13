@@ -437,6 +437,37 @@ mod tests {
     }
 
     #[test]
+    fn external_tool_choices_round_trip_across_database_reopen() {
+        use rebased_types::{ExternalEditor, ExternalTerminal};
+
+        let path = temp_db_path("persist-external-tools");
+        for (editor, terminal) in [
+            (ExternalEditor::Cursor, ExternalTerminal::Herdr),
+            (ExternalEditor::Auto, ExternalTerminal::Auto),
+            (ExternalEditor::Vscode, ExternalTerminal::Iterm2),
+            (ExternalEditor::Zed, ExternalTerminal::Terminal),
+            (ExternalEditor::Cursor, ExternalTerminal::Ghostty),
+            (ExternalEditor::Custom, ExternalTerminal::Custom),
+        ] {
+            let settings = AppSettings {
+                external_editor: editor,
+                external_terminal: terminal,
+                custom_editor_command: Some(r#"fixture-editor --goto "{path}:{line}""#.into()),
+                custom_terminal_command: Some(r#"fixture-terminal --cwd "{dir}""#.into()),
+                console_line_limit: 2,
+                ..AppSettings::default()
+            };
+            Store::open(&path)
+                .unwrap()
+                .save_settings(&settings)
+                .unwrap();
+            let reopened = Store::open(&path).unwrap();
+            assert_eq!(reopened.get_settings().unwrap(), settings);
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn file_backed_store_persists_across_reopen() {
         let path = temp_db_path("persist");
         {

@@ -1,15 +1,17 @@
 // Floating modal host (Wave 1 P0-D, dialog stack in P3-C): a stack of centered dialogs with a shared
 // dim backdrop, Esc-to-close for the topmost dialog and a Tab focus trap inside it. The host renders
-// the topmost entry only — a modal is modal, like IntelliJ's DialogWrapper stack: the dialogs below
-// it keep their place in the stack (and are revealed again when the top one closes) but do not
-// receive keys or focus. Every dialog of the app (Dialogs opened by the host over `dialog:open` and
-// the shell's own settings window) renders through this host.
+// only the top entry by default. A dialog awaiting a nested prompt can opt into staying mounted
+// but hidden and inert while that specific prompt is on top. This handles both backend dialogs
+// opened over `dialog:open` and the shell’s own settings window.
 
 import { ComponentChildren } from 'preact';
-import { useEffect, useRef } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 
 export interface ModalEntry {
   key: string;
+  kind?: string;
+  /** Keep the parent component and its pending command alive under this kind of prompt. */
+  keepMountedUnder?: string;
   /** Renders the dialog content; `close` removes this entry from the stack. */
   render: (close: () => void) => ComponentChildren;
 }
@@ -25,18 +27,17 @@ function trapTab(e: KeyboardEvent, frame: HTMLElement): void {
       el.getClientRects().length > 0 &&
       getComputedStyle(el).visibility !== 'hidden',
   );
-  if (!items.length) return;
   const first = items[0];
   const last = items[items.length - 1];
-  const active = document.activeElement as HTMLElement | null;
-  const inside = !!active && frame.contains(active);
-  if (e.shiftKey && (!inside || active === first)) {
-    e.preventDefault();
-    last.focus();
-  } else if (!e.shiftKey && (!inside || active === last)) {
-    e.preventDefault();
-    first.focus();
-  }
+  const active = document.activeElement;
+  // Button-only prompts initially focus the frame itself. Reverse Tab
+  // from there must enter the prompt, not the underlying editor. A busy
+  // prompt with every control disabled keeps both directions on the frame.
+  const inside = active !== frame && frame.contains(active);
+  if (items.length && inside && active !== (e.shiftKey ? first : last)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  ((e.shiftKey ? last : first) ?? frame).focus();
 }
 
 export function ModalHost({ modals, close, closeTop }: { modals: ModalEntry[]; close: (key: string) => void; closeTop: () => void }) {
@@ -46,11 +47,23 @@ export function ModalHost({ modals, close, closeTop }: { modals: ModalEntry[]; c
 
   // Focus management across the whole stack: the element focused before the first modal opened gets
   // focus back when the last one closes (a dialog below the top one takes over the keyboard again).
-  useEffect(() => {
+  // Capture before the child DialogFrame's effects focus a field inside the new modal.
+  useLayoutEffect(() => {
     if (!open) return;
-    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const previous = document.activeElement;
+    if (!(previous instanceof HTMLElement) || previous === document.body) return;
+    const shell = topRef.current?.closest('.shell-root');
+    const activeTab = () => shell?.querySelector<HTMLElement>('.repo-tab[aria-selected="true"]');
+    const owner = activeTab();
     return () => {
-      if (previous?.isConnected) previous.focus({ preventScroll: true });
+      const current = activeTab();
+      // A host-side repository switch can remove the opener while its dialog is open.
+      // Return to the active repository, not a same-named action in a different clone.
+      if (current === owner && previous.isConnected && !previous.closest('[hidden], [inert], [aria-hidden="true"], :disabled')) {
+        previous.focus({ preventScroll: true });
+        if (document.activeElement === previous) return;
+      }
+      current?.focus({ preventScroll: true });
     };
   }, [open]);
 
@@ -78,9 +91,16 @@ export function ModalHost({ modals, close, closeTop }: { modals: ModalEntry[]; c
   if (!top) return null;
   return (
     <div class="modal-backdrop">
-      <div key={top.key} class="modal-frame" ref={topRef} tabIndex={-1} role="dialog" aria-modal="true">
-        {top.render(() => close(top.key))}
-      </div>
+      {modals.map(entry => {
+        const active = entry === top;
+        if (!active && (!top.kind || entry.keepMountedUnder !== top.kind)) return null;
+        return (
+          <div key={entry.key} class={active ? 'modal-frame' : undefined} ref={active ? topRef : undefined}
+            tabIndex={-1} role="dialog" aria-modal={active} hidden={!active} inert={!active}>
+            {entry.render(() => close(entry.key))}
+          </div>
+        );
+      })}
     </div>
   );
 }
