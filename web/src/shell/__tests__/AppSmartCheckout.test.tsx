@@ -75,3 +75,50 @@ it.each(['success', 'restore failed'])('C10.16 Smart Checkout keeps the reviewed
   ]);
   expect(rpcTransport.callsOf('dialogCancel')).toHaveLength(0);
 });
+
+it('Smart Merge preserves the reviewed B ref and parent on a deferred stale-source refusal', async () => {
+  const a = { root: '/fixture/a/project', name: 'project', activeBranch: 'main', headShort: null,
+    ahead: 0, behind: 0, hasTrackedChanges: true };
+  const b = { ...a, root: '/fixture/b/project' };
+  const branch = 'refs/heads/topic';
+  const revision = branch + ' (' + 'b'.repeat(40) + ')';
+  const pending = deferred<null>();
+  rpcTransport.replies({
+    appGetState: { repos: [a, b], activeRepo: a, recentRepos: [],
+      theme: { themeClass: 'ij-light', dark: false }, settings: {} },
+    appGetConsoleHistory: [],
+    dialogSubmit: (_value: unknown, call: { scope: string }) => {
+      if (call.scope === 'merge-b') {
+        rpcTransport.emitEvent('appDialogOpenEvent', { dialogId: 'smart-b', kind: 'ops.smartOperation',
+          props: { operation: 'merge', root: b.root, revision, files: ['a.txt'], untracked: false } });
+        return pending.promise;
+      }
+      rpcTransport.emitEvent('appDialogCloseEvent', { dialogId: 'smart-b' });
+      return null;
+    },
+  });
+  await act(async () => { render(<App />); });
+  act(() => rpcTransport.emitEvent('appDialogOpenEvent', {
+    dialogId: 'merge-b', kind: 'ops.merge', props: { root: b.root,
+      repos: [{ root: b.root, branch: 'main', name: 'project' }], branches: { [b.root]: [{ value: branch }] } },
+  }));
+  const field = screen.getByPlaceholderText('Specify branch');
+  fireEvent.input(field, { target: { value: branch } });
+  fireEvent.click(screen.getByRole('button', { name: 'Merge' }));
+  const smart = within(await screen.findByRole('dialog', { name: 'Git Merge Problem' }));
+  expect(field.closest('[hidden][inert]')).toBeTruthy();
+  expect(smart.getByText(b.root)).toBeTruthy();
+  expect(smart.queryByText(a.root)).toBeNull();
+  expect(smart.getByText(revision)).toBeTruthy();
+  expect(smart.getByText('a.txt')).toBeTruthy();
+  await act(async () => { fireEvent.click(smart.getByRole('button', { name: 'Smart Merge' })); });
+  expect(screen.getByRole('button', { name: 'Merge' })).toHaveProperty('disabled', true);
+  const error = 'The merge source or operation changed. Reopen the dialog and review the revision.';
+  await act(async () => { pending.reject(new Error(error)); });
+  expect(await screen.findByText(error)).toBeTruthy();
+  expect(screen.getByPlaceholderText('Specify branch')).toBe(field);
+  expect(field).toHaveProperty('value', branch);
+  expect(rpcTransport.callsOf('dialogSubmit').map(c => c.args)).toEqual([
+    ['merge-b', { root: b.root, branch, options: [], message: '' }], ['smart-b', { button: 'smart' }],
+  ]);
+});

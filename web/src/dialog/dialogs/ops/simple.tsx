@@ -63,8 +63,8 @@ registerDialog<{ operation: string; files: string[]; untracked: boolean; root?: 
         </>
       }
     >
-      {props.operation === 'checkout' && props.root && <Row label={t('Repository:')}><span class="mono">{props.root}</span></Row>}
-      {props.operation === 'checkout' && props.revision && <Row label={t('Revision:')}><span class="mono">{props.revision}</span></Row>}
+      {props.root && <Row label={t('Repository:')}><span class="mono">{props.root}</span></Row>}
+      {props.revision && <Row label={t('Revision:')}><span class="mono" style={{ overflowWrap: 'anywhere' }}>{props.revision}</span></Row>}
       <div style={{ lineHeight: '20px', padding: '2px 0 6px' }}>
         {props.untracked ? (
           t('The following untracked working tree files would be overwritten by {0}.', op)

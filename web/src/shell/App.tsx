@@ -708,7 +708,7 @@ export function App() {
               kind,
               // Keep the submitting instance (including checked Push roots) across its own prompt.
               keepMountedUnder: kind === 'ops.push' ? 'ops.pushRejected'
-                : kind === 'ops.checkoutRevision' ? 'ops.smartOperation'
+                : kind === 'ops.checkoutRevision' || kind === 'ops.merge' ? 'ops.smartOperation'
                 : kind === 'commit.unstash' || kind === 'ops.update' ? 'confirm' : undefined,
               render: close => (
                 <DialogView

@@ -669,7 +669,11 @@ impl Default for MergeBranchOptions {
 }
 
 fn merge_branch_args(branch: &str, options: &MergeBranchOptions) -> Vec<String> {
-    let mut args: Vec<String> = vec!["merge".into()];
+    let mut args: Vec<String> = vec![
+        "merge".into(),
+        "--no-autostash".into(),
+        "--no-overwrite-ignore".into(),
+    ];
     if let Some(message) = &options.message {
         args.push("-m".into());
         args.push(message.clone());
@@ -710,6 +714,11 @@ pub async fn merge_branch(
         return Err(CoreError::Other(
             "Force merge is unavailable because it could discard unrelated changes. Use Smart Merge or preserve your changes first.".into(),
         ));
+    }
+    // Non-FF merges can overwrite ignored paths despite Git's flag.
+    // Smart also saves/restores work outside the merge itself.
+    if !options.ff_only || options.smart_policy == SmartPolicy::Smart {
+        engine::ensure_no_ignored_files(exec, root).await?;
     }
     let args = merge_branch_args(branch, options);
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -764,6 +773,7 @@ pub async fn rebase_branch(
     options: &RebaseBranchOptions,
     saver: &mut dyn engine::ChangesSaver,
 ) -> Result<OperationOutcome, CoreError> {
+    engine::ensure_no_ignored_files(exec, root).await?;
     // A different branch is checked out first (interactive mode keeps the
     // branch checked out via the todo's base args).
     if !options.interactive {
@@ -880,6 +890,7 @@ pub async fn rebase_dialog_branch(
     upstream: &str,
     options: &RebaseBranchOptions,
 ) -> Result<OperationOutcome, CoreError> {
+    engine::ensure_no_ignored_files(exec, root).await?;
     let mut args: Vec<String> = [
         "rebase",
         "--no-autostash",
@@ -2018,6 +2029,8 @@ mod tests {
             args,
             vec![
                 "merge",
+                "--no-autostash",
+                "--no-overwrite-ignore",
                 "-m",
                 "merge feature",
                 "--no-commit",

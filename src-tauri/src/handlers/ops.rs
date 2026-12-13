@@ -1867,7 +1867,7 @@ fn smart_operation_props(
     else {
         return None;
     };
-    if operation == "checkout" {
+    if operation == "checkout" || operation == "merge" {
         Some(
             json!({ "operation": operation, "files": files, "untracked": untracked,
             "root": root, "revision": revision }),
@@ -1939,6 +1939,7 @@ async fn apply_rebase_smart_policy(
 ) -> Result<Option<OperationOutcome>, RpcError> {
     match policy {
         Some(SmartPolicy::Smart) => {
+            engine::ensure_no_ignored_files(exec, repo_root).await?;
             let mut smart_saver = StashSaver::new(true);
             let outcome = rebased_core::ops::engine::smart_operation(
                 exec,
@@ -2584,6 +2585,112 @@ fn merge_dialog_preview(
     Ok((HistoryDialog::new(&repo, &info), props))
 }
 
+async fn resolve_merge_source(
+    state: &AppState,
+    target: &HistoryDialog,
+    payload: &Value,
+    branch: &str,
+) -> Result<(String, String), RpcError> {
+    let root = target.resolve_root(state, payload).await?;
+    let path = Path::new(&root);
+    if engine::detect_operation(&state.executor, path).await
+        != rebased_types::OngoingOperation::None
+    {
+        return Err(invalid("Finish the current Git operation before merging."));
+    }
+    if let Some(current) = &target.branch {
+        if engine::get_config(
+            &state.executor,
+            path,
+            &format!("branch.{current}.mergeOptions"),
+        )
+        .await
+        .is_some_and(|value| !value.is_empty())
+        {
+            return Err(invalid("This branch has custom merge options. Review them before merging from the command line."));
+        }
+    }
+    let source = validate_history_revision(state, &root, branch, "The merge branch").await?;
+    Ok((root, source))
+}
+
+async fn run_merge_dialog<Fut>(
+    state: &AppState,
+    target: &HistoryDialog,
+    payload: &Value,
+    prompt: impl FnOnce(Value) -> Fut,
+) -> Result<Option<(String, OperationOutcome)>, RpcError>
+where
+    Fut: std::future::Future<Output = Result<Option<Value>, RpcError>>,
+{
+    let branch = str_field(payload, "branch")
+        .map(|branch| branch.trim().to_string())
+        .filter(|branch| !branch.is_empty())
+        .ok_or_else(|| invalid("The merge branch should be selected."))?;
+    let flags = str_list_field(payload, "options");
+    let message = str_field(payload, "message")
+        .map(|message| message.trim().to_string())
+        .filter(|message| !message.is_empty());
+    let (root, source, props) = {
+        let _guard = state.commit.lock().await;
+        let (root, source) = resolve_merge_source(state, target, payload, &branch).await?;
+        let path = Path::new(&root);
+        let mut options = merge_options_from_flags(&flags, message.clone(), SmartPolicy::Fail);
+        // Only a forced fast-forward can defer ignored-file protection to
+        // --no-overwrite-ignore. Keep the configured no-ff behavior intact.
+        if !options.no_ff
+            && !options.squash
+            && matches!(
+                engine::get_config(&state.executor, path, "merge.ff")
+                    .await
+                    .as_deref(),
+                None | Some("true" | "only")
+            )
+            && engine::is_ancestor(&state.executor, path, "HEAD", &source).await
+        {
+            options.ff_only = true;
+        }
+        let outcome = history::merge_branch(
+            &state.executor,
+            path,
+            &source,
+            &options,
+            &mut StashSaver::new(true),
+        )
+        .await?;
+        let revision = format!("{branch} ({source})");
+        let Some(props) = smart_operation_props(&root, "merge", &outcome, Some(&revision)) else {
+            return Ok(Some((root, outcome)));
+        };
+        // Ignored paths cannot be protected by a Smart stash.
+        engine::ensure_no_ignored_files(&state.executor, path).await?;
+        (root, source, props)
+    };
+    // Do not hold the mutation lock while the user decides.
+    let reply = prompt(props).await?;
+    let Some(policy) = smart_operation_choice("merge", reply.as_ref())? else {
+        return Ok(None);
+    };
+    let _guard = state.commit.lock().await;
+    let (checked_root, checked_source) =
+        resolve_merge_source(state, target, payload, &branch).await?;
+    if checked_root != root || checked_source != source {
+        return Err(invalid(
+            "The merge source or operation changed. Reopen the dialog and review the revision.",
+        ));
+    }
+    let outcome = apply_merge_smart_policy(
+        &state.executor,
+        Path::new(&root),
+        &source,
+        &flags,
+        message,
+        Some(policy),
+    )
+    .await?;
+    Ok(outcome.map(|outcome| (root, outcome)))
+}
+
 /// Opens `ops.merge` (`Git > Merge…`).
 pub async fn open_merge_dialog(
     app: &AppHandle,
@@ -2598,49 +2705,13 @@ pub async fn open_merge_dialog(
         let target = target.clone();
         async move {
             let state = app.state::<AppState>();
-            let repo_root = target.resolve_root(&state, &payload).await?;
-            let branch = str_field(&payload, "branch")
-                .map(|branch| branch.trim().to_string())
-                .filter(|branch| !branch.is_empty())
-                .ok_or_else(|| invalid("The merge branch should be selected."))?;
-            validate_history_revision(&state, &repo_root, &branch, "The merge branch").await?;
-            let flags = str_list_field(&payload, "options");
-            let message = str_field(&payload, "message")
-                .map(|message| message.trim().to_string())
-                .filter(|message| !message.is_empty());
-            let options =
-                |policy: SmartPolicy| merge_options_from_flags(&flags, message.clone(), policy);
-            let mut saver = StashSaver::new(true);
-            let mut outcome = history::merge_branch(
-                &state.executor,
-                Path::new(&repo_root),
-                &branch,
-                &options(SmartPolicy::Fail),
-                &mut saver,
-            )
+            let result = run_merge_dialog(&state, &target, &payload, |props| {
+                dialog_host::show_dialog(&app, &state.dialogs, "ops.smartOperation", props, None)
+            })
             .await?;
-            if matches!(outcome, OperationOutcome::LocalChanges { .. }) {
-                let policy =
-                    ask_smart_operation(&app, &state, &repo_root, "merge", &outcome, None).await?;
-                if policy.is_some() {
-                    target.resolve_root(&state, &payload).await?;
-                    validate_history_revision(&state, &repo_root, &branch, "The merge branch")
-                        .await?;
-                }
-                match apply_merge_smart_policy(
-                    &state.executor,
-                    Path::new(&repo_root),
-                    &branch,
-                    &flags,
-                    message.clone(),
-                    policy,
-                )
-                .await?
-                {
-                    Some(next) => outcome = next,
-                    None => return Ok(json!({ "status": "cancelled" })),
-                }
-            }
+            let Some((repo_root, outcome)) = result else {
+                return Ok(json!({ "status": "cancelled" }));
+            };
             require_outcome_ok(&outcome)?;
             dialog::open_conflicts_if_any(&app, &state, &repo_root).await?;
             after_dialog_operation(&app, &state, &repo_root).await;
@@ -5687,6 +5758,194 @@ mod tests {
         assert!(dialog_onto(&payload, &["onto".into(), "interactive".into()]).is_err());
         let opts = merge_options_from_flags(&[], str_field(&payload, "message"), SmartPolicy::Fail);
         assert!(opts.message.is_none());
+    }
+
+    #[tokio::test]
+    async fn reviewed_merge_prompt_binds_source_and_retains_flags() {
+        use test_support::{commit_all, git, isolated, write};
+        if !isolated("handlers::ops::tests::reviewed_merge_prompt_binds_source_and_retains_flags") {
+            return;
+        }
+        let mut cleanup = test_support::Cleanup::new();
+        let a = cleanup.repo("merge-prompt-a");
+        let b = cleanup.repo("merge-prompt-b");
+        git(&a, &["branch", "topic"]);
+        write(&a, "a.txt", "dirty A");
+        let snapshot = |dir: &Path| {
+            (
+                git(dir, &["rev-parse", "HEAD"]),
+                git(dir, &["symbolic-ref", "HEAD"]),
+                git(dir, &["ls-files", "--stage"]),
+                git(dir, &["stash", "list", "--format=%H"]),
+                std::fs::read(dir.join("a.txt")).unwrap(),
+            )
+        };
+        let original = snapshot(&a);
+        write(&b, "a.txt", "1\n2\n3\n4\n5\n6\n7\n");
+        commit_all(&b, "base");
+        git(&b, &["switch", "-c", "topic"]);
+        write(&b, "a.txt", "topic\n2\n3\n4\n5\n6\n7\n");
+        commit_all(&b, "reviewed");
+        let source = git(&b, &["rev-parse", "HEAD"]);
+        git(&b, &["switch", "-c", "advanced"]);
+        write(&b, "later", "not reviewed");
+        commit_all(&b, "advanced");
+        git(&b, &["switch", "main"]);
+        write(&b, "a.txt", "1\n2\n3\n4\n5\n6\ndirty\n");
+        write(&b, "other", "staged");
+        git(&b, &["add", "other"]);
+        let before = snapshot(&b);
+        git(&b, &["config", "merge.autoStash", "true"]);
+        let state = test_state();
+        state.repos.open(&a).await.unwrap().unwrap();
+        state.repos.open(&b).await.unwrap().unwrap();
+        state.set_active_root(Some(root_of(&a)));
+        let (target, _) = merge_dialog_preview(&state, &root_of(&b), None).unwrap();
+        let payload = json!({"root":root_of(&b),"options":["no-ff","commit-msg"],"branch":"refs/heads/topic","message":"reviewed B"});
+        let (shown, waiting) = tokio::sync::oneshot::channel();
+        let (answer, ready) = tokio::sync::oneshot::channel();
+        let submit = run_merge_dialog(&state, &target, &payload, |props| async move {
+            shown.send(props).unwrap();
+            Ok(Some(ready.await.unwrap()))
+        });
+        let move_source = async {
+            let props = waiting.await.unwrap();
+            git(&b, &["branch", "-f", "topic", "advanced"]);
+            answer.send(json!({"button":"smart"})).unwrap();
+            props
+        };
+        let (result, props) = tokio::join!(submit, move_source);
+        assert_eq!(snapshot(&b), before);
+        assert!(!b.join("later").exists());
+        assert!(result.unwrap_err().message.contains("Reopen"));
+        assert_eq!(props["root"], root_of(&b));
+        assert_eq!(
+            props["revision"],
+            format!("refs/heads/topic ({})", source.trim())
+        );
+        assert_eq!(snapshot(&a), original);
+        git(&b, &["branch", "-f", "topic", source.trim()]);
+        assert!(
+            run_merge_dialog(&state, &target, &payload, |_| async { Ok(None) })
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(snapshot(&b), before);
+        let (_, outcome) = run_merge_dialog(&state, &target, &payload, |_| async {
+            Ok(Some(json!({"button":"smart"})))
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(outcome.is_success(), "{outcome:?}");
+        assert_eq!(git(&b, &["rev-parse", "HEAD^1"]), before.0);
+        assert_eq!(git(&b, &["rev-parse", "HEAD^2"]), source);
+        assert_eq!(git(&b, &["log", "-1", "--format=%s"]).trim(), "reviewed B");
+        assert_eq!(git(&b, &["show", ":other"]), "staged");
+        assert_eq!(
+            std::fs::read(b.join("a.txt")).unwrap(),
+            b"topic\n2\n3\n4\n5\n6\ndirty\n"
+        );
+        assert_eq!(snapshot(&a), original);
+    }
+
+    #[tokio::test]
+    async fn reviewed_merge_and_rebase_preserve_ignored_files() {
+        use test_support::{commit_all, git, isolated, write};
+        if !isolated("handlers::ops::tests::reviewed_merge_and_rebase_preserve_ignored_files") {
+            return;
+        }
+        let mut cleanup = test_support::Cleanup::new();
+        for action in [
+            "rebase",
+            "merge",
+            "no-ff",
+            "ff-only",
+            "smart-rebase",
+            "smart-merge",
+        ] {
+            let repo = cleanup.repo("ignored-history");
+            write(&repo, ".gitignore", "cache/\n");
+            commit_all(&repo, "ignore cache");
+            git(&repo, &["switch", "-c", "topic"]);
+            write(&repo, "cache/file", "incoming");
+            git(&repo, &["add", "-f", "cache/file"]);
+            commit_all(&repo, "upstream");
+            let oid = git(&repo, &["rev-parse", "HEAD"]);
+            git(&repo, &["switch", "main"]);
+            if action == "no-ff" {
+                write(&repo, "diverge", "main");
+                commit_all(&repo, "diverge");
+            }
+            write(&repo, "cache/file", "irreplaceable");
+            if action.starts_with("smart") {
+                write(&repo, "a.txt", "dirty");
+            }
+            let state = test_state();
+            state.repos.open(&repo).await.unwrap().unwrap();
+            let root = root_of(&repo);
+            let (target, _) = merge_dialog_preview(&state, &root, None).unwrap();
+            let payload = json!({"root":root,"branch":"refs/heads/topic","options":[action]});
+            let snapshot = || {
+                (
+                    git(&repo, &["show-ref", "--head"]),
+                    git(&repo, &["ls-files", "--stage"]),
+                    git(&repo, &["stash", "list", "--format=%H"]),
+                    std::fs::read(repo.join("cache/file")).unwrap(),
+                    std::fs::read(repo.join("a.txt")).unwrap(),
+                )
+            };
+            let before = snapshot();
+            let opts = history::RebaseBranchOptions::default();
+            let result = match action {
+                "rebase" => {
+                    start_reviewed_rebase(&state, &target, &payload, oid.trim(), &opts).await
+                }
+                "smart-rebase" => apply_rebase_smart_policy(
+                    &state.executor,
+                    &repo,
+                    oid.trim(),
+                    &opts,
+                    Some(SmartPolicy::Smart),
+                )
+                .await
+                .map(Option::unwrap),
+                "smart-merge" => apply_merge_smart_policy(
+                    &state.executor,
+                    &repo,
+                    oid.trim(),
+                    &[],
+                    None,
+                    Some(SmartPolicy::Smart),
+                )
+                .await
+                .map(Option::unwrap),
+                _ => run_merge_dialog(&state, &target, &payload, |_| async {
+                    panic!("An ignored collision is not stashable")
+                })
+                .await
+                .map(|r| r.unwrap().1),
+            };
+            assert_eq!(snapshot(), before, "{action}");
+            assert!(result.unwrap_err().message.contains("ignored"), "{action}");
+            if action == "merge" {
+                std::fs::rename(repo.join("cache/file"), repo.join("cache/other")).unwrap();
+                let (_, outcome) = run_merge_dialog(&state, &target, &payload, |_| async {
+                    panic!("unrelated ignored path must not prompt")
+                })
+                .await
+                .unwrap()
+                .unwrap();
+                assert!(outcome.is_success(), "{outcome:?}");
+                assert_eq!(git(&repo, &["rev-parse", "HEAD"]), oid);
+                assert_eq!(
+                    std::fs::read(repo.join("cache/other")).unwrap(),
+                    b"irreplaceable"
+                );
+                assert_eq!(std::fs::read(repo.join("cache/file")).unwrap(), b"incoming");
+            }
+        }
     }
 
     #[tokio::test]
