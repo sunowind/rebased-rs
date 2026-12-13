@@ -74,6 +74,115 @@ afterEach(() => {
   cleanup();
 });
 
+describe('CommitSidebar: source groups and view options', () => {
+  const staged = change('src/nested/staged.txt', { status: 'A', index: 'A', workTree: 'M' });
+  const tracked = change('src/nested/file.txt');
+  const other = { ...staged, root: '/other' };
+  const untracked = change('new.txt', { status: '?' });
+  const ignored = change('ignored.bin', { status: '!' });
+  const list = 'Default Changelist';
+  const groups = [list, 'Unversioned Files', 'Ignored Files', 'Merge Conflicts'];
+  const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+  const toggle = (name: string) => fireEvent.click(treeItem(name).querySelector('.chevron')!);
+
+  async function mount() {
+    const changes = [other, staged, tracked];
+    const state = commitState({
+      repos: [repoInfo, { ...repoInfo, root: other.root }],
+      changelists: [{ id: 'default', name: list, isDefault: true, files: changes.map(changeKey), changes }],
+      included: [other, staged, untracked].map(changeKey),
+      unversioned: [untracked],
+      ignored: [ignored],
+      conflicts: [change('conflict.txt', { status: 'U' })],
+    });
+    rpcTransport.replies({ commitReady: { state, draft: '' }, commitSetIncluded: null, commitSetSettings: null });
+    const onPreviewDiff = vi.fn();
+    render(<CommitSidebar activeRoot={repoInfo.root} onPreviewDiff={onPreviewDiff} />);
+    await screen.findByText('staged.txt');
+    click('Expand All');
+    return { state, onPreviewDiff };
+  }
+
+  it('folds each source independently, then collapses and restores all groups without touching checks', async () => {
+    await mount();
+    const initialChecks = () => {
+      expect(checkbox(list).indeterminate).toBe(true);
+      expect(checkbox('staged.txt').checked).toBe(true);
+      expect(checkbox('file.txt').checked).toBe(false);
+      expect(checkbox('new.txt').checked).toBe(true);
+      expect(checkbox('ignored.bin')).toBeNull();
+      expect(checkbox('conflict.txt')).toBeNull();
+    };
+    initialChecks();
+    const leaves = ['staged.txt', 'new.txt', 'ignored.bin', 'conflict.txt'];
+    for (const [index, group] of groups.entries()) {
+      toggle(group);
+      for (const [i, leaf] of leaves.entries()) {
+        expect(screen.queryByText(leaf) !== null).toBe(i !== index);
+        expect(treeItem(groups[i]).getAttribute('aria-expanded')).toBe(String(i !== index));
+      }
+      toggle(group);
+      initialChecks();
+    }
+    click('Collapse All');
+    expect(screen.getAllByRole('treeitem')).toHaveLength(groups.length);
+    for (const group of groups) expect(treeItem(group).getAttribute('aria-expanded')).toBe('false');
+    click('Expand All');
+    initialChecks();
+    expect(rpcTransport.callsOf('commitSetIncluded')).toHaveLength(0);
+  });
+
+  it('toggles a staged file and a mixed list without including sibling sources or the other root', async () => {
+    await mount();
+    const fileKeys = [changeKey(staged)];
+    const listKeys = [tracked, staged].map(changeKey);
+    for (const [label, value, keys] of [
+      ['staged.txt', false, fileKeys], ['staged.txt', true, fileKeys],
+      [list, true, listKeys], [list, false, listKeys],
+    ] as const) {
+      if (label === list && value) expect(checkbox(list).getAttribute('aria-checked')).toBe('mixed');
+      fireEvent.click(checkbox(label));
+      expect(rpcTransport.paramsOf('commitSetIncluded')).toEqual({ keys, value });
+      expect(checkbox('staged.txt').checked).toBe(value);
+      expect(checkbox('file.txt').checked).toBe(label === list && value);
+      expect(checkbox('new.txt').checked).toBe(true);
+    }
+    expect(rpcTransport.callsOf('commitSetIncluded')).toHaveLength(4);
+    expect(rpcTransport.callsOf('commitAddToVcs')).toHaveLength(0);
+    expect(rpcTransport.callsOf('commitCommit')).toHaveLength(0);
+  });
+
+  it('round-trips Directory and Ignored Files while keeping the selected nested file and root', async () => {
+    const { state, onPreviewDiff } = await mount();
+    fireEvent.mouseDown(treeItem('staged.txt'));
+    let settings = state.settings;
+    for (const [label, patch] of [
+      ['Directory', { groupByDirectory: true }], ['Ignored Files', { showIgnored: false }],
+      ['Ignored Files', { showIgnored: true }], ['Directory', { groupByDirectory: false }],
+    ] as const) {
+      click('View Options');
+      fireEvent.click(screen.getByRole('menuitem', { name: label }));
+      expect(rpcTransport.paramsOf('commitSetSettings')).toEqual(patch);
+      settings = { ...settings, ...patch };
+      act(() => rpcTransport.emitEvent('commitStateEvent', { state: {
+        ...state, settings, ignored: settings.showIgnored ? [ignored] : [],
+      } }));
+      const directory = screen.getAllByRole('treeitem').find(el => el.querySelector('.label')?.textContent === 'src/nested');
+      expect(!!directory).toBe(settings.groupByDirectory);
+      expect(screen.queryByText('ignored.bin') !== null).toBe(settings.showIgnored);
+      expect(screen.queryByText('Ignored Files') !== null).toBe(settings.showIgnored);
+      expect(treeItem('staged.txt').getAttribute('aria-selected')).toBe('true');
+      expect(checkbox(list).indeterminate).toBe(true);
+      click('Show Diff');
+      expect(onPreviewDiff).toHaveBeenLastCalledWith(staged, expect.any(Array));
+    }
+    expect(onPreviewDiff).toHaveBeenCalledTimes(4);
+    expect(rpcTransport.callsOf('commitSetSettings')).toHaveLength(4);
+    expect(rpcTransport.callsOf('commitIgnore')).toHaveLength(0);
+    expect(rpcTransport.callsOf('commitSetIncluded')).toHaveLength(0);
+  });
+});
+
 describe('CommitTab: changes tree', () => {
   it('renders the changelist with its file and the empty state below when there is nothing else', () => {
     renderTab(commitState());

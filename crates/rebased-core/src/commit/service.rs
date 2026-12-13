@@ -260,11 +260,18 @@ impl CommitService {
     /// The full `CommitViewState` (port of `view.buildState`).
     pub async fn build_state(&mut self) -> Result<CommitViewState, CoreError> {
         let repos = self.manager.repositories();
+        let settings = self.settings()?;
         let mut changes: Vec<Change> = Vec::new();
         let mut unversioned: Vec<Change> = Vec::new();
         let mut ignored: Vec<Change> = Vec::new();
         let mut conflicts: Vec<Change> = Vec::new();
         for r in &repos {
+            // Include ignored files on the first snapshot after opt-in, including
+            // repos opened later. Use the serialized refresh driver so an older
+            // watcher pass cannot overwrite the new snapshot. Hiding is local.
+            if r.set_show_ignored(settings.show_ignored) && settings.show_ignored {
+                r.refresh().await?;
+            }
             let snap = r.status();
             changes.extend(snap.changes.iter().cloned());
             unversioned.extend(snap.unversioned.iter().cloned());
@@ -279,7 +286,6 @@ impl CommitService {
             .cloned()
             .collect();
         let changelists = self.changelists.sync(&non_conflict, &unversioned)?;
-        let settings = self.settings()?;
         let stashes: Vec<StashInfo> = repos
             .iter()
             .flat_map(|r| {
@@ -484,18 +490,14 @@ impl CommitService {
             .unwrap_or_default())
     }
 
-    /// `setSettings`: persists the view settings and applies
-    /// `showIgnored` to the open repositories.
+    /// `setSettings`: persist the settings; the next view snapshot applies
+    /// `showIgnored` to each open repository before reading its status.
     pub fn set_settings(&mut self, settings: &CommitViewSettings) -> Result<(), CoreError> {
         self.store.set_kv(
             SETTINGS_KV_KEY,
             serde_json::to_value(settings)
                 .map_err(|e| CoreError::Other(format!("settings not serializable: {e}")))?,
-        )?;
-        for repo in self.manager.repositories() {
-            repo.set_show_ignored(settings.show_ignored);
-        }
-        Ok(())
+        )
     }
 
     /// The view settings (per-field merge over the defaults).
@@ -2577,6 +2579,92 @@ mod tests {
         let state = service.build_state().await.unwrap();
         assert_eq!(state.changelists.len(), 1);
         assert_eq!(state.changelists[0].files.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn inclusion_and_ignored_visibility_never_stage_files_or_edit_ignore_rules() {
+        let (_parent, exec, mut service, a, b) = amend_fixture().await;
+        let staged = "src/nested/staged.txt";
+        fs::create_dir_all(b.join("src/nested")).unwrap();
+        fs::write(b.join(staged), "index bytes\n").unwrap();
+        exec.run(Some(&b), &["add", "--", staged]).await.unwrap();
+        fs::write(b.join(staged), "working bytes\n").unwrap();
+        fs::write(b.join(".gitignore"), b"# preserve\r\n/ignored.bin\r\n").unwrap();
+        fs::write(b.join("ignored.bin"), [0, 1, 2]).unwrap();
+        fs::write(b.join("new.txt"), "untracked\n").unwrap();
+        service.refresh().await.unwrap();
+        let before_a = amend_snapshot(&exec, &a).await;
+        let before_b = amend_snapshot(&exec, &b).await;
+        let snapshot = || {
+            [
+                a.join(".git/index"),
+                b.join(".git/index"),
+                b.join(".gitignore"),
+                b.join("ignored.bin"),
+                b.join("new.txt"),
+                b.join(staged),
+            ]
+            .map(|path| fs::read(path).unwrap())
+        };
+        let before = snapshot();
+        let other = change_key(a.to_str().unwrap(), "file");
+        let root = b.to_str().unwrap();
+        let file = change_key(root, "file");
+        let staged_key = change_key(root, staged);
+        let new = change_key(root, "new.txt");
+        let state = service.build_state().await.unwrap();
+        assert!(state.ignored.is_empty());
+        let group = [file.clone(), staged_key.clone()];
+        assert!(group
+            .iter()
+            .all(|key| state.changelists[0].files.contains(key)));
+        service
+            .set_included_exactly(&[other.clone(), new.clone(), staged_key.clone()])
+            .unwrap();
+        for (keys, check, expected) in [
+            (std::slice::from_ref(&staged_key), false, vec![&other, &new]),
+            (
+                std::slice::from_ref(&staged_key),
+                true,
+                vec![&other, &new, &staged_key],
+            ),
+            (&group[..], true, vec![&other, &new, &staged_key, &file]),
+            (&group[..], false, vec![&other, &new]),
+        ] {
+            service.set_included(keys, check).unwrap();
+            let state = service.build_state().await.unwrap();
+            assert_eq!(state.included.len(), expected.len());
+            assert!(expected.into_iter().all(|key| state.included.contains(key)));
+            assert_eq!(snapshot(), before);
+        }
+
+        let mut settings = service.settings().unwrap();
+        for show in [true, false, true] {
+            settings.show_ignored = show;
+            service.set_settings(&settings).unwrap();
+            // setSettings immediately broadcasts build_state, without an explicit Refresh.
+            let state = service.build_state().await.unwrap();
+            assert_eq!(state.ignored.len(), usize::from(show));
+            if show {
+                assert_eq!(
+                    change_key_of(&state.ignored[0]),
+                    change_key(root, "ignored.bin")
+                );
+            }
+            assert!(state.included.contains(&other) && state.included.contains(&new));
+            assert_eq!(snapshot(), before);
+        }
+        assert!(service.manager.close(root));
+        service.manager.open(&b).await.unwrap().unwrap();
+        let (state, _) = service.ready().await.unwrap();
+        assert_eq!(state.ignored.len(), 1);
+        assert_eq!(
+            change_key_of(&state.ignored[0]),
+            change_key(root, "ignored.bin")
+        );
+        assert_eq!(snapshot(), before);
+        assert_eq!(amend_snapshot(&exec, &a).await, before_a);
+        assert_eq!(amend_snapshot(&exec, &b).await, before_b);
     }
 
     #[tokio::test]

@@ -243,8 +243,10 @@ impl Repository {
     }
 
     /// Whether ignored files are included in the status (default off).
-    pub fn set_show_ignored(&self, show: bool) {
-        self.inner.cache.lock().expect("repo cache").show_ignored = show;
+    /// Returns whether subsequent status queries need a different mode.
+    pub fn set_show_ignored(&self, show: bool) -> bool {
+        let mut cache = self.inner.cache.lock().expect("repo cache");
+        std::mem::replace(&mut cache.show_ignored, show) != show
     }
 
     /// Diagnostics: the last refresh error, if any (refreshes swallow
