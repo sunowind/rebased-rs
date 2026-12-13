@@ -390,6 +390,10 @@ export function refActions(store: LogStore, r: MergedRef, current: string | unde
   } else if (r.root) current = store.repos.find(x => x.root === r.root)?.head.branch ?? current;
   const cur = current ?? 'HEAD';
   const target = oneRef(store, r);
+  const integrate = (id: 'mergeIntoCurrent' | 'rebaseCurrentOnto') => ({
+    disabled: !target?.currentBranch,
+    action: () => { if (target?.currentBranch) store.sendAction('branch', { id, ...target }); },
+  });
   const edit = (id: 'rename' | 'delete') => ({
     disabled: !target || (id === 'delete' && !!r.current),
     action: () => { if (target) store.sendAction('branch', { id, ...target }); },
@@ -408,7 +412,7 @@ export function refActions(store: LogStore, r: MergedRef, current: string | unde
       comparison,
       { label: t('Show Diff with Working Tree'), action: each('ideagittool.branch.showDiffWithWorkingTree', x => ({ root: x, name: r.name, type: 'tag' })) },
       { separator: true },
-      { label: t("Merge '{0}' into '{1}'", r.name, cur), action: act('mergeIntoCurrent') },
+      { label: t("Merge '{0}' into '{1}'", r.name, cur), ...integrate('mergeIntoCurrent') },
       { separator: true },
       { label: t('Push Tag…'), disabled: !target,
         action: () => { if (target) store.sendAction('branch', { id: 'push', ...target }); } },
@@ -438,8 +442,8 @@ export function refActions(store: LogStore, r: MergedRef, current: string | unde
     comparison,
     { label: t('Show Diff with Working Tree'), action: act('showDiffWithWorkingTree') },
     { separator: true },
-    { label: t("Rebase '{0}' onto '{1}'", cur, r.name), disabled: !current, action: act('rebaseCurrentOnto') },
-    { label: t("Merge '{0}' into '{1}'", r.name, cur), action: act('mergeIntoCurrent') },
+    { label: t("Rebase '{0}' onto '{1}'", cur, r.name), ...integrate('rebaseCurrentOnto') },
+    { label: t("Merge '{0}' into '{1}'", r.name, cur), ...integrate('mergeIntoCurrent') },
     { separator: true },
   ];
   if (r.type === 'local') {

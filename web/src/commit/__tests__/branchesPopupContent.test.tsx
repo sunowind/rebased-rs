@@ -255,6 +255,23 @@ describe('BranchesPopup: scoped keyboard navigation and dismissal', () => {
     expect(close).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["Rebase 'main' onto 'topic'", 'ideagittool.branch.rebaseCurrentOnto'],
+    ["Merge 'topic' into 'main'", 'ideagittool.branch.mergeIntoCurrent'],
+  ])('C08.13/14: %s carries the branch popup snapshot for the second clone', async (label, action) => {
+    const { key } = await show();
+    rpcTransport.reply('branchesRefActions', [{ label, action }]);
+    rpcTransport.reply('branchesRunRef', null);
+    key('End');
+    await act(async () => { key('Enter'); await Promise.resolve(); });
+    fireEvent.click(await screen.findByRole('menuitem', { name: label }));
+    expect(rpcTransport.callsOf('branchesRunRef')).toHaveLength(1);
+    expect(rpcTransport.paramsOf('branchesRunRef')).toEqual({
+      root: '/beta', type: 'local', name: 'topic', action,
+      currentBranch: 'main', expectedHead: 'b'.repeat(40), expectedHash: 'a'.repeat(40),
+    });
+  });
+
   it('walks to the enclosing section and collapses only that repository’s rows', async () => {
     const { list, key, selected } = await show();
     list.focus();

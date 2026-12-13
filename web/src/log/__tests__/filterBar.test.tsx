@@ -1319,6 +1319,40 @@ describe('Log branches pane: two roots sharing branch and tag names', () => {
     expectedHead: hash(4 * repo), expectedHash: hash(4 * repo + 1),
   } });
 
+  it.each([
+    ['rebaseCurrentOnto', 'local', 'feature/x', 1, 5],
+    ['rebaseCurrentOnto', 'remote', 'origin/main', 3, 6],
+    ['mergeIntoCurrent', 'local', 'feature/x', 1, 5],
+    ['mergeIntoCurrent', 'remote', 'origin/main', 3, 6],
+    ['mergeIntoCurrent', 'tag', 'feature/x', 3, 7],
+  ] as const)('C08.13/14: %s freezes the clicked %s row and the destination branch in clone B', async (id, type, name, index, revision) => {
+    await show();
+    reply('action', undefined);
+    fireEvent.contextMenu(type === 'remote' ? tree().getAllByText('main')[index] : local(index));
+    const label = id === 'rebaseCurrentOnto' ? `Rebase 'main' onto '${name}'` : `Merge '${name}' into 'main'`;
+    const item = screen.getByRole('menuitem', { name: label });
+    store!.repos[1].head.hash = hash(91);
+    store!.refs.find(r => r.root === roots[1] && r.type === type && r.name === name)!.hash = hash(92);
+    fireEvent.click(item);
+    expect(callsOf('action')).toHaveLength(1);
+    expect(paramsOf('action')).toEqual({ command: 'branch', args: {
+      id, type, name, root: roots[1], currentBranch: 'main', expectedHead: hash(4), expectedHash: hash(revision),
+    } });
+  });
+
+  it('C08.13/14: a shared name cannot pick a destination repository', async () => {
+    await show();
+    setting('Group by Directory');
+    fireEvent.click(chip('Expand All'));
+    fireEvent.contextMenu(tree().getByText('x'));
+    for (const name of ["Rebase 'main' onto 'feature/x'", "Merge 'feature/x' into 'main'"]) {
+      const item = screen.getByRole('menuitem', { name });
+      expect(item.getAttribute('aria-disabled')).toBe('true');
+      fireEvent.click(item);
+    }
+    expect(callsOf('action')).toHaveLength(0);
+  });
+
   it.each([['Rename…', 'rename'], ['Delete', 'delete']])('C08.18/19: %s freezes clone B and its local ref before the menu opens', async (label, id) => {
     await show();
     reply('action', undefined);

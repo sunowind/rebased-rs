@@ -245,7 +245,7 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, onRunTo
     const addr = address(r);
     if (!addr.root) return onError?.(new Error(t('Select branches from one repository')));
     const repo = state?.repos.find(repo => repo.root === addr.root);
-    const comparison = { currentBranch: repo?.branch, expectedHead: repo?.headHash, expectedHash: r.ref.hash };
+    const snapshot = { currentBranch: repo?.branch, expectedHead: repo?.headHash, expectedHash: r.ref.hash };
     const items = await commands.branchesRefActions(addr).catch(() => [] as ActionItem[]);
     if (request !== menuRequest.current || !listRef.current) return;
     const entries: MenuEntry[] = items.map(it => it.separator ? { separator: true } : {
@@ -262,9 +262,9 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, onRunTo
             ...addr, action: it.action, currentBranch: repo?.branch, expectedHead: repo?.headHash,
             expectedHash: r.ref.hash, arg: r.ref.upstream,
           }).catch(error => onError?.(error));
-        } else if (it.action?.split('.').pop() === 'compare') {
+        } else if (it.action && /(^|\.)(compare|mergeIntoCurrent|rebaseCurrentOnto)$/.test(it.action)) {
           if (request !== menuRequest.current || !listRef.current) return;
-          void commands.branchesRunRef({ ...addr, action: it.action, ...comparison }).catch(error => onError?.(error));
+          void commands.branchesRunRef({ ...addr, action: it.action, ...snapshot }).catch(error => onError?.(error));
         } else if (it.action) fire(commands.branchesRunRef({ ...addr, action: it.action }));
       },
     });

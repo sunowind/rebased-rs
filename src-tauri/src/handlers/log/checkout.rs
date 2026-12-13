@@ -219,6 +219,15 @@ impl Target {
         state: &AppState,
         action: &str,
     ) -> Result<(), RpcError> {
+        self.require_clean_worktree(state, action, true).await
+    }
+
+    pub(super) async fn require_clean_worktree(
+        &self,
+        state: &AppState,
+        action: &str,
+        include_untracked: bool,
+    ) -> Result<(), RpcError> {
         let root = Some(self.repo.root());
         let exec = &state.executor;
         // Status omits assume-unchanged and skip-worktree files.
@@ -235,22 +244,27 @@ impl Target {
                 "{action} cannot verify hidden index entries. Review the working tree first."
             )));
         }
-        let status = exec
-            .run(
-                root,
-                &[
-                    "--no-optional-locks",
-                    "status",
-                    "--porcelain=v1",
-                    "-z",
-                    "--untracked-files=normal",
-                    "--ignored=matching",
-                    "--ignore-submodules=none",
-                ],
-            )
-            .await?;
-        if !status.stdout.is_empty() {
-            return Err(invalid(format!("{action} requires a clean working tree, including untracked and ignored files. Review local changes first.")));
+        let mut args = vec![
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--ignore-submodules=none",
+        ];
+        if include_untracked {
+            args.extend(["--untracked-files=normal", "--ignored=matching"]);
+        } else {
+            args.push("--untracked-files=no");
+        }
+        if !exec.run(root, &args).await?.stdout.is_empty() {
+            let scope = if include_untracked {
+                "a clean working tree, including untracked and ignored files"
+            } else {
+                "a clean index and tracked files"
+            };
+            return Err(invalid(format!(
+                "{action} requires {scope}. Review local changes first."
+            )));
         }
         Ok(())
     }

@@ -45,6 +45,7 @@ use crate::AppState;
 mod apply_commits;
 mod checkout;
 mod history_preview;
+mod integrate_ref;
 mod local_ref;
 mod remove_commits;
 mod restore_files;
@@ -727,6 +728,9 @@ pub(crate) async fn branch_action(
         }
         return Ok(Value::Null);
     }
+    if matches!(action_id, "mergeIntoCurrent" | "rebaseCurrentOnto") {
+        return integrate_ref::run(app, state, args, tab_id).await;
+    }
     if action_id == "checkout" {
         let root = str_field(args, "root").ok_or_else(|| invalid("Missing checkout repository"))?;
         let result = checkout::run_ref(state, args, tab_id).await?;
@@ -774,32 +778,6 @@ pub(crate) async fn branch_action(
             Ok(json!({ "outcome": format!("{deleted:?}") }))
         }
         "trackRemote" => open_tracked_branch_dialog(app, state, &root, &name).await,
-        "mergeIntoCurrent" => {
-            let mut saver = StashSaver::new(true);
-            let outcome = history::merge_branch(
-                exec,
-                root_path,
-                &name,
-                &history::MergeBranchOptions::default(),
-                &mut saver,
-            )
-            .await?;
-            dialog::open_conflicts_if_any(app, state, &root).await?;
-            Ok(outcome_json(&outcome))
-        }
-        "rebaseCurrentOnto" => {
-            let mut saver = StashSaver::new(true);
-            let outcome = history::rebase_branch(
-                exec,
-                root_path,
-                &name,
-                &default_rebase_options(),
-                &mut saver,
-            )
-            .await?;
-            dialog::open_conflicts_if_any(app, state, &root).await?;
-            Ok(outcome_json(&outcome))
-        }
         "checkoutAndRebase" => {
             let mut saver = StashSaver::new(true);
             let outcome = rebased_core::ops::branches::checkout_and_rebase(
@@ -3322,22 +3300,6 @@ pub fn commit_diff_request(root: &str, change: &Change, hash: &str) -> DiffWindo
     let mut request = DiffWindowRequest::diff(root, &change.path, &format!("{hash}^"), hash);
     request.old_path = change.old_path.clone();
     request
-}
-
-/// A plain non-interactive rebase (`RebaseBranchOptions` has no `Default`
-/// impl: every flag is explicit).
-fn default_rebase_options() -> history::RebaseBranchOptions {
-    history::RebaseBranchOptions {
-        onto: None,
-        switch_branch: None,
-        interactive: false,
-        update_refs: false,
-        rebase_merges: false,
-        autosquash: false,
-        root: false,
-        entries: Vec::new(),
-        sequence_editor: None,
-    }
 }
 
 // ---------------------------------------------------------------- Stage 2 typed commands
