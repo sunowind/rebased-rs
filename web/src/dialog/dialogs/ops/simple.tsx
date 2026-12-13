@@ -97,6 +97,8 @@ export interface NewBranchProps {
   checkout?: boolean;
   showCheckout?: boolean;
   showOverwrite?: boolean;
+  startHash?: string;
+  overwriteTips?: Record<string, string>;
   /** Existing local branches, remote branches. */
   locals: string[];
   remotes: string[];
@@ -165,6 +167,7 @@ registerDialog<NewBranchProps>('ops.newBranch', ({ props, submit, cancel }) => {
       }
     >
       {props.root && <Row label={t('Repository:')}><span class="mono">{props.root}</span></Row>}
+      {props.startHash && <span class="mono" style={{ marginLeft: '124px' }}>{props.startHash}</span>}
       <Row label={t('New branch name:')}>
         <input
           class={`text-field ${error && (touched || name !== props.initial) ? 'error' : ''}`}
@@ -173,12 +176,15 @@ registerDialog<NewBranchProps>('ops.newBranch', ({ props, submit, cancel }) => {
           spellcheck={false}
           onFocus={e => (e.currentTarget as HTMLInputElement).select()}
           onInput={e => {
+            setOverwrite(false);
             setName((e.currentTarget as HTMLInputElement).value.replace(/\s/g, '-'));
             setTouched(true);
           }}
         />
       </Row>
       {error && (touched || name !== props.initial) && <div class="error-text" style={{ marginLeft: '124px', marginTop: '-2px' }}>{exists && props.showOverwrite ? t('Change the name or overwrite existing branch') : error}</div>}
+      {exists && props.showOverwrite && props.overwriteTips?.[name] &&
+        <div class="mono" style={{ marginLeft: '124px' }}>{props.overwriteTips[name]}</div>}
       {(props.showCheckout || props.showOverwrite) && (
         <div style={{ display: 'flex', gap: '16px', marginLeft: '124px' }}>
           {props.showCheckout && <Checkbox checked={checkout} onChange={setCheckout} label={t('Checkout branch')} />}

@@ -580,7 +580,17 @@ pub(super) async fn capture_ref(
     args: &Value,
     tab_id: Option<&str>,
 ) -> Result<(Target, String), RpcError> {
-    use rebased_types::BranchRefKind;
+    let kind = serde_json::from_value(args["type"].clone()).map_err(|_| stale())?;
+    let name = str_field(args, "name").ok_or_else(stale)?;
+    let full = crate::handlers::branches::full_ref_name_of(&name, kind);
+    Ok((capture_point(state, args, tab_id).await?, full))
+}
+
+pub(super) async fn capture_point(
+    state: &AppState,
+    args: &Value,
+    tab_id: Option<&str>,
+) -> Result<Target, RpcError> {
     let root = str_field(args, "root").ok_or_else(stale)?;
     if ["roots", "force", "smart", "smartPolicy", "policy"]
         .iter()
@@ -590,9 +600,6 @@ pub(super) async fn capture_ref(
             "Select a single repository without forcing local changes.",
         ));
     }
-    let kind: BranchRefKind = serde_json::from_value(args["type"].clone()).map_err(|_| stale())?;
-    let name = str_field(args, "name").ok_or_else(stale)?;
-    let full = crate::handlers::branches::full_ref_name_of(&name, kind);
     let hash = str_field(args, "expectedHash").ok_or_else(stale)?;
     if !matches!(hash.len(), 40 | 64) || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(stale());
@@ -615,7 +622,7 @@ pub(super) async fn capture_ref(
         branch,
     };
     pin.verify_ref(state, tab_id).await?;
-    Ok((pin, full))
+    Ok(pin)
 }
 
 impl Target {

@@ -1231,6 +1231,55 @@ describe('Log branches pane: two roots sharing branch and tag names', () => {
     } });
   });
 
+  it.each([
+    ['C07.32', 'head', 'HEAD', 0],
+    ['C08.04', 'local', 'main', 4],
+    ['C08.05', 'local', 'feature/x', 5],
+    ['C08.06', 'tag', 'feature/x', 7],
+  ] as const)('%s: New Branch freezes the chosen %s menu source before the ref changes', async (_, type, name, revision) => {
+    await show();
+    reply('action', undefined);
+    const head = type === 'head';
+    const row = head ? tree().getByText('HEAD (Current Branch)') :
+      name === 'main' ? tree().getAllByText('main')[1] : local(type === 'tag' ? 3 : 1);
+    fireEvent.contextMenu(row);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(callsOf('action')).toEqual([]);
+    fireEvent.contextMenu(row);
+    const item = screen.getByRole('menuitem', { name: head ? 'New Branch…' : `New Branch from '${name}'…` });
+    if (head) store!.head.hash = hash(91);
+    else {
+      store!.repos[1].head.hash = hash(91);
+      store!.refs.find(r => r.root === roots[1] && r.type === type && r.name === name)!.hash = hash(92);
+    }
+    fireEvent.click(item);
+    expect(callsOf('action')).toHaveLength(1);
+    expect(paramsOf('action')).toEqual({ command: 'branch', args: {
+      id: 'newBranchFrom', root: roots[head ? 0 : 1], name, type,
+      expectedHash: hash(revision), currentBranch: 'main', expectedHead: hash(head ? 0 : 4),
+    } });
+  });
+
+  it('New Branch toolbar follows the selected tag in B, and a merged row cannot pick either repo', async () => {
+    await show();
+    reply('action', undefined);
+    fireEvent.mouseDown(local(3));
+    fireEvent.click(chip('New Branch'));
+    expect(paramsOf('action')).toEqual({ command: 'branch', args: {
+      id: 'newBranchFrom', root: roots[1], name: 'feature/x', type: 'tag',
+      expectedHash: hash(7), currentBranch: 'main', expectedHead: hash(4),
+    } });
+    setting('Group by Directory');
+    fireEvent.click(chip('Expand All'));
+    fireEvent.mouseDown(tree().getByText('x'));
+    fireEvent.click(chip('New Branch'));
+    fireEvent.contextMenu(tree().getByText('x'));
+    const item = screen.getByRole('menuitem', { name: "New Branch from 'feature/x'…" });
+    expect(item.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(item);
+    expect(callsOf('action')).toHaveLength(1);
+  });
+
   it('C08.23: Push Tag captures the exact tag and repository, not the same-named branch or current root', async () => {
     await show();
     reply('action', undefined);

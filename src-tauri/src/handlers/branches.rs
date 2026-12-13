@@ -362,7 +362,7 @@ async fn run_top(app: &AppHandle, state: &AppState, params: &Value) -> Result<Va
             Ok(Value::Null)
         }
         "createBranch" => {
-            open_new_branch_dialog(app, state, &root, "", None).await?;
+            log::new_branch::from_head(app, state, &root).await?;
             Ok(Value::Null)
         }
         other => Err(invalid(format!("unknown top action {other:?}"))),
@@ -386,84 +386,6 @@ pub(super) fn new_branch_names(
             }
             (l, r)
         })
-}
-
-/// `ops.newBranch` dialog → `git branch` / `git checkout -b` (shared by the
-/// Branches popup and general command entry points).
-pub async fn open_new_branch_dialog(
-    app: &AppHandle,
-    state: &AppState,
-    root: &str,
-    initial: &str,
-    from: Option<String>,
-) -> Result<Option<String>, RpcError> {
-    let repo = state
-        .repos
-        .get(root)
-        .ok_or_else(|| crate::errors::not_found(format!("repository is not open: {root}")))?;
-    let (locals, remotes) = new_branch_names(&repo);
-    let current_branch = repo.info().branch.unwrap_or_else(|| "HEAD".to_owned());
-    let start_label = from.as_deref().unwrap_or(&current_branch);
-    let props = json!({
-        "title": format!("New Branch from '{start_label}'"),
-        "okLabel": "Create",
-        "initial": initial,
-        "mode": "create",
-        "checkout": true,
-        "showCheckout": true,
-        "showOverwrite": true,
-        "locals": locals,
-        "remotes": remotes,
-        "renaming": Value::Null,
-    });
-    // If no start point was selected, pin HEAD now, not at submission time.
-    let from = match from {
-        Some(from) => from,
-        None => engine::rev_parse(&state.executor, repo.root(), "HEAD")
-            .await
-            .ok_or_else(|| invalid("The repository has no commit to branch from"))?,
-    };
-    let app_handle = app.clone();
-    let root_owned = root.to_string();
-    let methods: DialogMethods = Arc::new(move |_id, method, payload| {
-        let app = app_handle.clone();
-        let root = root_owned.clone();
-        let from = from.clone();
-        Box::pin(async move {
-            if method != "submit" {
-                return Ok(DialogStep::KeepOpen);
-            }
-            let name = str_field(&payload, "name")
-                .ok_or_else(|| invalid("Specify name for the new branch"))?;
-            let checkout = payload
-                .get("checkout")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
-            let overwrite = bool_field(&payload, "overwrite");
-            let state = app.state::<AppState>();
-            let root = crate::handlers::require_open_repo(&state, &root)?;
-            let options = branches::CreateBranchOptions {
-                name: &name,
-                from: Some(&from),
-                checkout,
-                overwrite,
-                track: false,
-                smart_policy: rebased_core::ops::engine::SmartPolicy::Smart,
-            };
-            let outcome = branches::create_branch(
-                &state.executor,
-                std::path::Path::new(&root),
-                &options,
-                Some(&state.store),
-            )
-            .await?;
-            crate::handlers::ops::require_outcome_ok(&outcome)?;
-            crate::handlers::ops::after_dialog_operation(&app, &state, &root).await;
-            Ok(DialogStep::Resolve(json!({ "name": name })))
-        })
-    });
-    let outcome = show_dialog(app, &state.dialogs, "ops.newBranch", props, Some(methods)).await?;
-    Ok(outcome.and_then(|v| str_field(&v, "name")))
 }
 
 /// Opens the Tag creation dialog (`ops.tag`) targeting `commit` (or `HEAD` when `None`).
@@ -724,7 +646,7 @@ async fn run_ref(app: &AppHandle, state: &AppState, params: &Value) -> Result<Va
     let action =
         str_field(params, "action").ok_or_else(|| invalid("branches.runRef requires an action"))?;
     let tracked = log::command_id(&action) == "trackRemote";
-    let checkout = log::command_id(&action) == "checkout";
+    let checkout = matches!(log::command_id(&action), "checkout" | "newBranchFrom");
     let update = log::command_id(&action) == "update";
     let compare = log::command_id(&action) == "compare";
     let integrate = matches!(

@@ -17,7 +17,7 @@ use std::sync::Arc;
 use rebased_core::log::filters::empty_filters;
 use rebased_core::log::model::default_options;
 use rebased_core::log::service::{LogTabEvent, OpenTabRequest};
-use rebased_core::ops::engine::{self, OperationOutcome, RunOptions, SmartPolicy};
+use rebased_core::ops::engine::{self, OperationOutcome, RunOptions};
 use rebased_core::ops::history;
 use rebased_core::ops::rebase_editor::{RebaseEntry, RebasePin, RebaseWorktreePin};
 use rebased_core::repo::relative_to_root;
@@ -48,6 +48,7 @@ mod compound;
 mod history_preview;
 mod integrate_ref;
 mod local_ref;
+pub(super) mod new_branch;
 #[cfg(test)]
 mod parent_preview_tests;
 mod rebase_preview;
@@ -701,6 +702,9 @@ pub(crate) async fn branch_action(
     if command_id(&id) == "update" {
         return update_ref::run(app, state, args, tab_id).await;
     }
+    if command_id(&id) == "newBranchFrom" {
+        return new_branch::open(app, state, args, tab_id).await;
+    }
     if command_id(&id) == "deleteLocals" {
         return local_ref::delete_locals(app, state, args, tab_id).await;
     }
@@ -833,25 +837,6 @@ pub(crate) async fn branch_action(
             .await?;
             dialog::open_conflicts_if_any(app, state, &root).await?;
             Ok(json!({ "commits": result.commits, "files": result.files }))
-        }
-        "newBranchFrom" => {
-            let new_name = str_field(args, "arg").unwrap_or_else(|| "new-branch".to_string());
-            let options = rebased_core::ops::branches::CreateBranchOptions {
-                name: &new_name,
-                from: Some(&name),
-                checkout: true,
-                overwrite: false,
-                track: false,
-                smart_policy: SmartPolicy::Smart,
-            };
-            let outcome = rebased_core::ops::branches::create_branch(
-                exec,
-                root_path,
-                &options,
-                Some(&state.store),
-            )
-            .await?;
-            Ok(outcome_json(&outcome))
         }
         other => Err(invalid(format!("log.action branch: unknown id {other:?}"))),
     }
@@ -1395,33 +1380,6 @@ async fn host_command(
     }
     let root = args_root(state, args)?;
     match id.as_str() {
-        "ideagittool.createBranch" => {
-            let p = args.get("args").cloned().unwrap_or(Value::Null);
-            let from = str_field(&p, "startPoint");
-            let Some(name) = str_field(&p, "name").or_else(|| from.clone()) else {
-                let root = str_field(&p, "root").unwrap_or(root);
-                let root = require_open_repo(state, &root)?;
-                crate::handlers::branches::open_new_branch_dialog(app, state, &root, "", None)
-                    .await?;
-                return Ok(Value::Null);
-            };
-            let options = rebased_core::ops::branches::CreateBranchOptions {
-                name: &name,
-                from: from.as_deref(),
-                checkout: true,
-                overwrite: false,
-                track: false,
-                smart_policy: SmartPolicy::Smart,
-            };
-            let outcome = rebased_core::ops::branches::create_branch(
-                &state.executor,
-                Path::new(&root),
-                &options,
-                Some(&state.store),
-            )
-            .await?;
-            Ok(outcome_json(&outcome))
-        }
         // `Vcs.Branches` tag submenu: repository-level diff with the
         // working tree (no single file is required).
         "ideagittool.branch.showDiffWithWorkingTree" => {

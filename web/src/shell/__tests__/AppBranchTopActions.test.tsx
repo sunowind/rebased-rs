@@ -280,7 +280,7 @@ it.each(['Delete', 'Backspace'])('C09.12: %s requires list focus and the exact l
   }]);
 });
 
-it.each([['rename', 'Rename…'], ['delete', 'Delete']])('popup %s keeps the exact selected clone and local tip', async (id, label) => {
+it.each([['rename', 'Rename…'], ['delete', 'Delete'], ['newBranchFrom', "New Branch from 'topic'…"]])('popup %s keeps the exact selected clone and local tip', async (id, label) => {
   await start();
   const action = 'ideagittool.branch.' + id;
   rpcTransport.replies({ branchesRefActions: [{ label, action }], branchesRunRef: undefined });

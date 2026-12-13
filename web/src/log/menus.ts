@@ -308,6 +308,20 @@ function oneRef(store: LogStore, r: MergedRef) {
     : undefined;
 }
 
+// The singleton HEAD row names the primary repository, even in a filtered multi-root tab.
+export function newBranchFrom(store: LogStore, ref?: MergedRef) {
+  const head = store.head;
+  const source = ref ? oneRef(store, ref) :
+    head.hash && head.operation === 'none' && (head.detached || head.branch) ? {
+      type: 'head', name: 'HEAD', root: store.root, expectedHash: head.hash, expectedHead: head.hash,
+      currentBranch: head.detached ? null : head.branch,
+    } : undefined;
+  return {
+    disabled: !source,
+    action: () => { if (source) store.sendAction('branch', { id: 'newBranchFrom', ...source }); },
+  };
+}
+
 export function compareRef(store: LogStore, ref: MergedRef | undefined) {
   const targets = (ref?.all ?? (ref ? [ref] : [])).map(row => {
     const root = row.root ?? (store.init.multi ? undefined : store.root);
@@ -388,7 +402,6 @@ export function selectedUpdate(store: LogStore, refs: MergedRef[]) {
 /** Actions of a branch / tag node (Git.Branch.Backend + branches popup), with IntelliJ texts. */
 export function refActions(store: LogStore, r: MergedRef, current: string | undefined): MenuEntry[] {
   const roots = refRoots(store, r);
-  const root = roots[0];
   if (r.all) {
     // The current branch of a merged ref: the one shared by all its repositories, if any.
     const heads = new Set(roots.map(x => store.repos.find(repo => repo.root === x)?.head.branch));
@@ -406,6 +419,7 @@ export function refActions(store: LogStore, r: MergedRef, current: string | unde
   });
   const checkout = { label: t('Checkout'), disabled: !target,
     action: () => { if (target) store.sendAction('branch', { id: 'checkout', ...target }); } };
+  const create = { label: t("New Branch from '{0}'…", r.name), ...newBranchFrom(store, r) };
   const update = selectedUpdate(store, [r]);
   const comparison = compareRef(store, r);
   const act = (id: string) => () => sendBranchAction(store, id, r);
@@ -413,7 +427,7 @@ export function refActions(store: LogStore, r: MergedRef, current: string | unde
   if (r.type === 'tag') {
     return [
       checkout,
-      { label: t("New Branch from '{0}'…", r.name), action: () => store.sendCommand('ideagittool.createBranch', roots.length > 1 ? { roots, startPoint: r.name } : { root, startPoint: r.name }) },
+      create,
       { separator: true },
       comparison,
       { label: t('Show Diff with Working Tree'), action: each('ideagittool.branch.showDiffWithWorkingTree', x => ({ root: x, name: r.name, type: 'tag' })) },
@@ -429,7 +443,7 @@ export function refActions(store: LogStore, r: MergedRef, current: string | unde
   const isCurrent = r.type === 'local' && r.name === current;
   if (isCurrent) {
     return [
-      { label: t("New Branch from '{0}'…", r.name), action: act('newBranchFrom') },
+      create,
       { separator: true },
       { label: t('Update'), icon: 'vcs/update', ...update },
       { label: t('Push…'), icon: 'vcs/push', shortcut: 'Ctrl+Shift+K', action: act('push') },
@@ -442,7 +456,7 @@ export function refActions(store: LogStore, r: MergedRef, current: string | unde
   }
   const entries: MenuEntry[] = [
     checkout,
-    { label: t("New Branch from '{0}'…", r.name), action: act('newBranchFrom') },
+    create,
     { label: t("Checkout and Rebase onto '{0}'", cur), ...integrate('checkoutAndRebase') },
     { separator: true },
     comparison,

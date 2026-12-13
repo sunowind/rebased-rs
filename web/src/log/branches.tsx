@@ -9,7 +9,7 @@ import { Icon } from '../lib/icons';
 import { isMac } from '../lib/keys';
 import { t } from '../lib/l10n';
 import { anchorAt, MenuEntry, showMenu } from '../lib/menu';
-import { compareRef, MergedRef, refActions, refRoots, selectedDelete, selectedUpdate, sendBranchAction } from './menus';
+import { compareRef, MergedRef, refActions, newBranchFrom, selectedDelete, selectedUpdate, sendBranchAction } from './menus';
 import { compareRefNames, RefIcon } from './refs';
 import { useLogStoreSlice } from './store';
 
@@ -288,12 +288,13 @@ export function BranchesPanel({ onHide }: { onHide: () => void }) {
   const remove = selectedDelete(s, selectedRows.map(n => n.data?.ref), true);
   const one = rowRefs.length === 1 ? rowRefs[0] : undefined;
   const comparison = compareRef(s, one);
+  const create = newBranchFrom(s, one);
   return (
     <div class="branches-panel">
       <Toolbar vertical class="branches-toolbar">
         <ActionButton icon="general/chevronLeft" tip={t('Hide Git Branches')} onClick={onHide} />
         <span class="toolbar-separator" style={{ width: '18px', height: '1px', margin: '4px 0' }} />
-        <ActionButton icon="general/add" tip={t('New Branch')} shortcut="Ctrl+Alt+N" onClick={() => s.sendCommand('ideagittool.createBranch', one?.all ? { roots: refRoots(s, one), startPoint: one.name } : { root: s.root, startPoint: one?.name })} />
+        <ActionButton icon="general/add" tip={t('New Branch')} shortcut="Ctrl+Alt+N" disabled={create.disabled || (selection.size > 0 && !navTarget)} onClick={create.action} />
         <ActionButton
           icon="vcs/update"
           tip={t('Update Selected')}
@@ -411,7 +412,7 @@ export function BranchesPanel({ onHide }: { onHide: () => void }) {
               const root = selected[0].data?.root ?? s.root;
               showMenu([{ label: t('Manage Remotes…'), action: () => s.sendCommand('ideagittool.remotes', { root }) }], anchorAt(e));
             } else if (selected[0]?.key === 'head') {
-              showMenu([{ label: t('Update Branch Filter'), action: () => filterBy(selected[0]) }, { label: t('New Branch…'), action: () => s.sendCommand('ideagittool.createBranch', { root: s.root }) }], anchorAt(e));
+              showMenu([{ label: t('Update Branch Filter'), action: () => filterBy(selected[0]) }, { label: t('New Branch…'), ...newBranchFrom(s) }], anchorAt(e));
             }
           }}
         />

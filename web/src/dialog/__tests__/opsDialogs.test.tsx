@@ -422,6 +422,33 @@ describe('ops.newBranch', () => {
     expect(screen.getByText('Branch name origin/main conflicts with remote branch with the same name')).toBeTruthy();
   });
 
+  it.each(['Create', 'Cancel'])('C10.02–04: changing the destination clears overwrite consent before %s', async action => {
+    const { submit, cancel } = open('ops.newBranch', { ...props, root: '/other', initial: '', startHash: hash(3), overwriteTips: { main: hash(1), 'feature/login': hash(2) } });
+    expect(screen.getByText(hash(3))).toBeTruthy();
+    const overwrite = () => screen.getByRole('checkbox', { name: 'Overwrite existing branch' }) as HTMLInputElement;
+    const edit = (value: string) => fireEvent.input(nameInput(), { target: { value } });
+    edit('main');
+    fireEvent.click(overwrite());
+    expect(overwrite().checked).toBe(true);
+    edit('feature/login');
+    expect(overwrite().checked).toBe(false);
+    expect(screen.getByText(hash(2))).toBeTruthy();
+    expect(button('Create').disabled).toBe(true);
+    fireEvent.click(overwrite());
+    edit('unique');
+    expect(overwrite().checked).toBe(false);
+    expect(overwrite().disabled).toBe(true);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Checkout branch' }));
+    fireEvent.click(button(action));
+    if (action === 'Cancel') {
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(submit).not.toHaveBeenCalled();
+    } else {
+      await waitFor(() => expect(submit).toHaveBeenCalledWith({ name: 'unique', checkout: false, overwrite: false }));
+      expect(submit).toHaveBeenCalledOnce();
+    }
+  });
+
   it('asks to overwrite an existing branch and submits the overwrite flag', async () => {
     const { submit } = open('ops.newBranch', { ...props, initial: 'main' });
     // The warning appears once the name was edited (the prefilled name is not nagged about).
