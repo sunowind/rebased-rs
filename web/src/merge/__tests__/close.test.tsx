@@ -38,7 +38,7 @@ for (const entry of ['native', 'toolbar']) {
     } else {
       fireEvent.click(screen.getByRole('button', { name: 'Save and Close' }));
       const confirmation = screen.getByRole('dialog');
-      fireEvent.click(screen.getByRole('button', { name: 'Accept Left' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Use Left File' }));
       expect(screen.getByRole('dialog')).toBe(confirmation);
       expect(view.state.doc.toString()).toBe('draft-header\nbase\nfooter');
       // An OS close request cannot bypass a toolbar confirmation already in progress.
@@ -134,8 +134,9 @@ it.each([
       lines: ['draft-header', 'base', 'footer'],
     });
     const accept = () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Accept ' + side }));
-      return within(screen.getByRole('dialog', { name: 'Accept ' + side }));
+      const whole = within(screen.getByRole('group', { name: 'Replace Entire Result' }));
+      fireEvent.click(whole.getByRole('button', { name: 'Use ' + side + ' File' }));
+      return within(screen.getByRole('dialog', { name: 'Use ' + side + ' File' }));
     };
     const keep = accept().getByRole('button', { name: 'Continue Merge' });
     expect(view.state.doc.toString()).toBe('draft-header\nbase\nfooter');
@@ -186,7 +187,9 @@ it.each([
   await act(async () => view.dispatch({ changes: { from: 0, insert: 'draft-' }, userEvent: 'input.type' }));
   const ask = () => {
     if (entry === 'footer') {
-      fireEvent.click(screen.getByRole('button', { name: 'Apply Changes' }));
+      const currentResult = within(screen.getByRole('group', { name: 'Current Result' }));
+      expect(currentResult.getByRole('button', { name: iterative ? 'Save and Close' : 'Cancel' })).toBeTruthy();
+      fireEvent.click(currentResult.getByRole('button', { name: 'Apply Result' }));
     } else {
       view.focus();
       expect(
@@ -211,7 +214,7 @@ it.each([
   await expectResolved(['draft-header', 'base-1', 'anchor', 'base-2']);
 });
 
-it.each(['Apply Changes', 'Close', 'Escape'])(
+it.each(['Apply Result', 'Close', 'Escape'])(
   'handles %s on the completion balloon without losing the mixed Result',
   async (entry) => {
     const view = mountTwoConflicts(true);
@@ -220,7 +223,7 @@ it.each(['Apply Changes', 'Close', 'Escape'])(
     const balloon = within(await screen.findByRole('status'));
     const mixed = ['header', 'left-1', 'anchor', 'right-2'];
     expect(view.state.doc.toString()).toBe(mixed.join('\n'));
-    if (entry === 'Apply Changes') {
+    if (entry === 'Apply Result') {
       fireEvent.click(balloon.getByRole('button', { name: entry }));
       await expectResolved(mixed);
       return;

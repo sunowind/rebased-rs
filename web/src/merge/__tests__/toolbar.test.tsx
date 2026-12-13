@@ -77,6 +77,9 @@ async function expectProgress(text: string, resolved: number[]) {
 it.each(actions)('toolbar $button skips hard conflicts and moves to the first remaining hunk', async (action) => {
   const result = await mount();
   const apply = button(action.button);
+  const nonConflicting = screen.getByRole('group', { name: 'Apply non-conflicting changes:' });
+  expect(nonConflicting.contains(apply)).toBe(action.button !== 'Resolve Simple Conflicts');
+  expect(within(nonConflicting).queryByRole('button', { name: 'Use Left File' })).toBeNull();
   expect(apply.disabled).toBe(false);
   fireEvent.click(apply);
   expect(result.state.doc.toString()).toBe(action.text);

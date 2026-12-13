@@ -452,16 +452,32 @@ body.ij-light {
   cursor: pointer;
 }
 
-.mg-south {
+.mg-action-group {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 10px 12px;
+  gap: 6px;
+}
+.mg-toolbar-group {
+  flex: none;
+  gap: 2px;
+}
+.mg-south {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 8px 12px;
   border-top: 1px solid var(--border-subtle);
   flex: none;
 }
-.mg-south .spacer {
-  flex: 1;
+.mg-south .mg-action-group {
+  flex-wrap: wrap;
+}
+.mg-south .mg-toolbar-label {
+  margin-inline-start: 0;
+}
+.mg-current-result {
+  margin-inline-start: auto;
 }
 
 /* The local confirmation modal (Unprocessed Changes / Accept-and-discard / Restart Merge). */

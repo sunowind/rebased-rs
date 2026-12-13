@@ -254,7 +254,7 @@ export function MergeApp({ init, winId }: { init: MergeEditorInit; winId: string
       const left = result === 'LEFT';
       if (c.contentModified) {
         const ok = await askConfirm({
-          title: left ? t('Accept Left') : t('Accept Right'),
+          title: left ? t('Use Left File') : t('Use Right File'),
           message: left
             ? t('There are unsaved changes in the result file. Discard changes and accept left anyway?')
             : t('There are unsaved changes in the result file. Discard changes and accept right anyway?'),
@@ -588,37 +588,39 @@ export function MergeApp({ init, winId }: { init: MergeEditorInit; winId: string
           />
         )}
         <Separator />
-        <span class="mg-toolbar-label">{t('Apply non-conflicting changes:')}</span>
-        <button
-          type="button"
-          class="mg-text-action"
-          disabled={!ready || !c.hasNonConflicting('left')}
-          data-tip={t('Apply Non-Conflicting Changes from the Left Side')}
-          onClick={() => c.applyNonConflicting('left')}
-        >
-          <Icon name="diff/applyNotConflictsLeft" />
-          {t('Left')}
-        </button>
-        <button
-          type="button"
-          class="mg-text-action"
-          disabled={!ready || !c.hasNonConflicting('base')}
-          data-tip={t('Apply All Non-Conflicting Changes')}
-          onClick={() => c.applyNonConflicting('base')}
-        >
-          <Icon name="diff/applyNotConflicts" />
-          {t('All')}
-        </button>
-        <button
-          type="button"
-          class="mg-text-action"
-          disabled={!ready || !c.hasNonConflicting('right')}
-          data-tip={t('Apply Non-Conflicting Changes from the Right Side')}
-          onClick={() => c.applyNonConflicting('right')}
-        >
-          <Icon name="diff/applyNotConflictsRight" />
-          {t('Right')}
-        </button>
+        <div class="mg-action-group mg-toolbar-group" role="group" aria-label={t('Apply non-conflicting changes:')}>
+          <span class="mg-toolbar-label">{t('Apply non-conflicting changes:')}</span>
+          <button
+            type="button"
+            class="mg-text-action"
+            disabled={!ready || !c.hasNonConflicting('left')}
+            data-tip={t('Apply Non-Conflicting Changes from the Left Side')}
+            onClick={() => c.applyNonConflicting('left')}
+          >
+            <Icon name="diff/applyNotConflictsLeft" />
+            {t('Left')}
+          </button>
+          <button
+            type="button"
+            class="mg-text-action"
+            disabled={!ready || !c.hasNonConflicting('base')}
+            data-tip={t('Apply All Non-Conflicting Changes')}
+            onClick={() => c.applyNonConflicting('base')}
+          >
+            <Icon name="diff/applyNotConflicts" />
+            {t('All')}
+          </button>
+          <button
+            type="button"
+            class="mg-text-action"
+            disabled={!ready || !c.hasNonConflicting('right')}
+            data-tip={t('Apply Non-Conflicting Changes from the Right Side')}
+            onClick={() => c.applyNonConflicting('right')}
+          >
+            <Icon name="diff/applyNotConflictsRight" />
+            {t('Right')}
+          </button>
+        </div>
         <Separator />
         <ActionButton
           icon="diff/magicResolveToolbar"
@@ -659,7 +661,7 @@ export function MergeApp({ init, winId }: { init: MergeEditorInit; winId: string
             <div>
               <div class="mg-balloon-title">{t('All changes have been processed')}</div>
               <button type="button" class="link" onClick={() => void finish('RESOLVED')}>
-                {t('Apply Changes')}
+                {t('Apply Result')}
               </button>
             </div>
             <button
@@ -698,13 +700,17 @@ export function MergeApp({ init, winId }: { init: MergeEditorInit; winId: string
         </div>
       )}
       <div class="mg-south">
-        <Button onClick={() => void finish('LEFT')}>{t('Accept Left')}</Button>
-        <Button onClick={() => void finish('RIGHT')}>{t('Accept Right')}</Button>
-        <Spacer />
-        <Button onClick={() => void finish('CANCEL')}>{init.iterative ? t('Save and Close') : t('Cancel')}</Button>
-        <Button primary shortcut="Ctrl+Enter" onClick={() => void finish('RESOLVED')}>
-          {t('Apply Changes')}
-        </Button>
+        <div class="mg-action-group" role="group" aria-label={t('Replace Entire Result')}>
+          <span class="mg-toolbar-label">{t('Replace Entire Result')}</span>
+          <Button onClick={() => void finish('LEFT')}>{t('Use Left File')}</Button>
+          <Button onClick={() => void finish('RIGHT')}>{t('Use Right File')}</Button>
+        </div>
+        <div class="mg-action-group mg-current-result" role="group" aria-label={t('Current Result')}>
+          <Button onClick={() => void finish('CANCEL')}>{init.iterative ? t('Save and Close') : t('Cancel')}</Button>
+          <Button primary shortcut="Ctrl+Enter" onClick={() => void finish('RESOLVED')}>
+            {t('Apply Result')}
+          </Button>
+        </div>
       </div>
       {ask && (
         <div
