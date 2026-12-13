@@ -17,6 +17,11 @@ runs:
       run: |
         pnpm install --frozen-lockfile
         pnpm --dir web install --frozen-lockfile --ignore-scripts
+    - name: Check frontend formatting and lint
+      shell: bash
+      run: |
+        pnpm --dir web format:check
+        pnpm --dir web lint
     - name: Build WASM
       shell: bash
       run: pnpm --dir web build:wasm
