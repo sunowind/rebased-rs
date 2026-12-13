@@ -340,26 +340,28 @@ export function StashTab({ state, activeRoot, onOpenFile }: StashTabProps) {
           <Button disabled={!createRoot} onClick={createStash}>
             {t('Stash Changes…')}
           </Button>
-          <Button
-            disabled={!selectedStash}
-            tip={t('Apply — apply and keep the stash in the list.')}
-            onClick={() =>
-              selectedStash &&
-              fire(commands.commitStashApply({ root: selectedStash.root, ref: selectedStash.hash, pop: false }))
-            }
-          >
-            {t('Apply')}
-          </Button>
-          <Button
-            disabled={!selectedStash}
-            tip={t('Pop — apply and remove the stash from the list.')}
-            onClick={() =>
-              selectedStash &&
-              fire(commands.commitStashApply({ root: selectedStash.root, ref: selectedStash.hash, pop: true }))
-            }
-          >
-            {t('Pop')}
-          </Button>
+          <div class="stash-restore-actions">
+            <Button
+              disabled={!selectedStash}
+              tip={t('Apply — apply and keep the stash in the list.')}
+              onClick={() =>
+                selectedStash &&
+                fire(commands.commitStashApply({ root: selectedStash.root, ref: selectedStash.hash, pop: false }))
+              }
+            >
+              {t('Apply')}
+            </Button>
+            <Button
+              disabled={!selectedStash}
+              tip={t('Pop — apply and remove the stash from the list.')}
+              onClick={() =>
+                selectedStash &&
+                fire(commands.commitStashApply({ root: selectedStash.root, ref: selectedStash.hash, pop: true }))
+              }
+            >
+              {t('Pop')}
+            </Button>
+          </div>
         </div>
       </div>
     </Split>

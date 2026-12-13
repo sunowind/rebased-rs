@@ -390,6 +390,12 @@
   padding: 8px 12px 12px;
   flex: none;
 }
+/* Apply and Pop act on the same selection, so wrap them as a pair. */
+.stash-restore-actions {
+  display: inline-flex;
+  flex: none;
+  gap: 8px;
+}
 .stash-ref {
   min-width: 14px;
   text-align: right;
