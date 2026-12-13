@@ -468,6 +468,38 @@ it.each(['merge', 'rebase', 'refused'])('C13.04/05/08/09: Update Project reviews
   expect(screen.queryByRole('dialog')).toBeNull();
 });
 
+it('C13.06: Update stays explicit across Palette and Toolbar; no silent preference is offered or submitted', async () => {
+  const target = { root: second.root, action: 'updateProject' };
+  const props = { repos: [second.root], method: 'merge', saveChanges: 'stash', canReset: true };
+  const paletteDialog = await paletteOperation('updateProject', 'ops.update', props);
+  expect(paletteDialog.queryByRole('checkbox')).toBeNull();
+  expect(paletteDialog.queryByText(/don.t show again/i)).toBeNull();
+  fireEvent.click(paletteDialog.getByRole('radio', { name: /Rebase the current/ }));
+  await act(async () => { fireEvent.click(paletteDialog.getByRole('button', { name: 'OK' })); });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  const submitted = [['updateProject', { method: 'rebase', saveChanges: 'stash' }]];
+  expect(rpcTransport.callsOf('dialogSubmit').map(c => c.args)).toEqual(submitted);
+
+  const again = deferred<void>();
+  rpcTransport.replies({
+    branchesRunTop: () => {
+      rpcTransport.emitEvent('appDialogOpenEvent', { dialogId: 'second-update', kind: 'ops.update', props });
+      return again.promise;
+    },
+    dialogCancel: () => again.resolve(),
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Update Project' }));
+  const toolbarDialog = within(await screen.findByRole('dialog', { name: 'Update Project' }));
+  expect(rpcTransport.callsOf('branchesRunTop').map(c => c.params)).toEqual([target, target]);
+  expect(toolbarDialog.getByText(second.root)).toBeTruthy();
+  expect(toolbarDialog.queryByRole('checkbox')).toBeNull();
+  expect(toolbarDialog.getByRole('radio', { name: /Merge incoming/ })).toHaveProperty('checked', true);
+  await act(async () => { fireEvent.click(toolbarDialog.getByRole('button', { name: 'Cancel' })); });
+  expect(rpcTransport.callsOf('dialogCancel').map(c => c.args)).toEqual([['second-update']]);
+  expect(rpcTransport.callsOf('dialogSubmit').map(c => c.args)).toEqual(submitted);
+  expect(rpcTransport.callsOf('appUpdateSettings')).toHaveLength(0);
+});
+
 it('C13.09: retains an actionable recovery error after the Update dialog has closed', async () => {
   const root = second.root;
   const dialog = await paletteOperation('updateProject', 'ops.update', {
