@@ -7,6 +7,7 @@ import { ActionButton } from '../lib/components';
 import { Icon } from '../lib/icons';
 import { t } from '../lib/l10n';
 import type { ConsoleLineEvent, ConsoleLineKind } from '../types/bindings';
+import './gitConsoleReadability.css';
 
 const ALL_KINDS: readonly ConsoleLineKind[] = ['cmd', 'out', 'err', 'done'];
 
@@ -91,7 +92,9 @@ export function GitConsole({
       </div>
       <div class="console-body" ref={bodyRef} onScroll={onScroll}>
         {visible.length === 0 ? (
-          <div class="empty-text">{t('The Git Console is empty.')}</div>
+          <div class="empty-text" role="status">
+            {lines.length ? t('No lines match the selected kinds.') : t('The Git Console is empty.')}
+          </div>
         ) : (
           visible.map((l, i) => (
             <div class={`console-line k-${l.kind}`} key={i}>
@@ -101,7 +104,9 @@ export function GitConsole({
                 {l.text}
               </span>
               {l.kind === 'done' && l.exitCode != null && (
-                <span class="console-exit">{t('Exit code {0}', l.exitCode)}</span>
+                <span class={`console-exit${l.exitCode !== 0 ? ' console-exit-failed' : ''}`}>
+                  {t('Exit code {0}', l.exitCode)}
+                </span>
               )}
             </div>
           ))

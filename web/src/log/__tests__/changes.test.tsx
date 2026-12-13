@@ -14,7 +14,7 @@ import type {
   RowsResult,
   RowData,
 } from '../../types/bindings';
-import { rpcTransport } from '../../test/rpcMock';
+import { deferred, rpcTransport } from '../../test/rpcMock';
 import { closePopup } from '../../lib/menu';
 import { BranchesPanel } from '../branches';
 import { installDomShims } from '../../test/dom';
@@ -225,14 +225,45 @@ describe('RightPanel / ChangesTree', () => {
     expect(screen.getByText('No commits selected')).toBeTruthy();
   });
 
-  it('hints that a commit is loading its details until the host answers', async () => {
-    const s = create();
+  it('labels both inspector sections and shows loading until the selected commit arrives', async () => {
+    const s = create({ settings: settings({ showDetails: true }) });
+    await s.start();
+    const result = deferred<DetailsResult>();
+    reply('details', () => result.promise);
+    s.selection = new Set([hash(1)]);
+    renderPanel(s);
+    const files = within(screen.getByRole('region', { name: 'Changed Files' }));
+    const info = within(screen.getByRole('region', { name: 'Commit Details' }));
+    let loading!: Promise<void>;
+    act(() => {
+      loading = s.loadDetails();
+    });
+    expect(files.getByRole('status').textContent).toBe('Loading commit details…');
+    expect(info.getByRole('status').textContent).toBe('Loading commit details…');
+    await act(async () => {
+      result.resolve(details([change('a.ts')]));
+      await loading;
+    });
+    expect(files.getByText('a.ts')).toBeTruthy();
+    expect(info.getByText('Fix the login flow')).toBeTruthy();
+    expect(screen.queryByText('Loading commit details…')).toBeNull();
+  });
+
+  it('distinguishes an unavailable commit from a confirmed empty response', async () => {
+    const s = create({ settings: settings({ showDetails: true }) });
     await s.start();
     s.selection = new Set([hash(1)]);
-    s.details = null;
-    s.detailsLoading = true;
-    const { container } = renderPanel(s);
-    expect(container.querySelector('.changes-empty')?.textContent).toBe('');
+    renderPanel(s);
+    const files = within(screen.getByRole('region', { name: 'Changed Files' }));
+    const info = within(screen.getByRole('region', { name: 'Commit Details' }));
+    reply('details', () => Promise.reject(new Error('Git read failed')));
+    await act(async () => s.loadDetails());
+    expect(files.getByRole('status').textContent).toBe('Commit details unavailable');
+    expect(info.getByRole('status').textContent).toBe('Commit details unavailable');
+    reply('details', details([], { details: [] }));
+    await act(async () => s.loadDetails());
+    expect(files.getByText('No changes')).toBeTruthy();
+    expect(info.getByRole('status').textContent).toBe('No commit details returned');
   });
 
   it('lists the changed files with their status and count', async () => {

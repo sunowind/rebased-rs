@@ -1,0 +1,32 @@
+.log-inspector-heading {
+  flex: none;
+  margin: 0;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--fg-secondary);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 600;
+}
+
+.log-inspector-details {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+
+.log-inspector-details-state {
+  color: var(--fg-secondary);
+}
+
+.log-inspector-current-branch {
+  margin-inline-start: 6px;
+  padding-inline: 4px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 3px;
+  color: var(--fg-secondary);
+  font-size: 10px;
+  white-space: nowrap;
+}

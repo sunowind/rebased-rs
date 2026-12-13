@@ -24,6 +24,7 @@ import { changedFileRange, changedFilesDiffTarget } from './changeRange';
 import { refLabels, RefLabels } from './refs';
 import { useLogStoreSlice } from './store';
 import { formatDate } from './table';
+import './logInspector.css';
 
 const onDate = (ts: number) => formatDate(ts);
 
@@ -161,8 +162,12 @@ function ChangesTree({ onOpenFile }: { onOpenFile?: OpenFile }) {
 
   if (!d) {
     return (
-      <div class="changes-empty">
-        {s.selection.size ? (s.detailsLoading ? '' : t('Select commit to view changes')) : t('No commits selected')}
+      <div class="changes-empty" role="status">
+        {!s.selection.size
+          ? t('No commits selected')
+          : s.detailsLoading || !s.detailsMatchSelection
+            ? t('Loading commit details…')
+            : t('Commit details unavailable')}
       </div>
     );
   }
@@ -253,20 +258,33 @@ function ChangesTree({ onOpenFile }: { onOpenFile?: OpenFile }) {
 function Details() {
   const s = useLogStoreSlice(['details', 'selection']);
   const d = s.detailsMatchSelection ? s.details : null;
-  if (!d || !d.details.length) return <div class="details" />;
-  const shown = d.details;
+  const shown = d?.details ?? [];
   return (
-    <div class="details">
-      {s.selection.size > shown.length && (
-        <div class="secondary">{t('(showing {0} of {1} selected commits)', shown.length, s.selection.size)}</div>
-      )}
-      {shown.map((c, i) => (
-        <div key={c.hash}>
-          {i > 0 && <div class="commit-sep" />}
-          <CommitInfo c={c} single={shown.length === 1} />
-        </div>
-      ))}
-    </div>
+    <section class="log-inspector-details" aria-label={t('Commit Details')}>
+      <h2 class="log-inspector-heading">{t('Commit Details')}</h2>
+      <div class="details">
+        {!shown.length && (
+          <div class="log-inspector-details-state" role="status">
+            {!s.selection.size
+              ? t('No commits selected')
+              : s.detailsLoading || !s.detailsMatchSelection
+                ? t('Loading commit details…')
+                : d
+                  ? t('No commit details returned')
+                  : t('Commit details unavailable')}
+          </div>
+        )}
+        {shown.length > 0 && s.selection.size > shown.length && (
+          <div class="secondary">{t('(showing {0} of {1} selected commits)', shown.length, s.selection.size)}</div>
+        )}
+        {shown.map((c, i) => (
+          <div key={c.hash}>
+            {i > 0 && <div class="commit-sep" />}
+            <CommitInfo c={c} single={shown.length === 1} />
+          </div>
+        ))}
+      </div>
+    </section>
   );
 }
 
@@ -453,7 +471,8 @@ export function RightPanel({ onOpenFile }: { onOpenFile?: OpenFile } = {}) {
     if (target) s.openDiff(target.change, target.left, target.right, target.files);
   };
   const tree = (
-    <div class="log-right" style={{ height: '100%' }}>
+    <section class="log-right" style={{ height: '100%' }} aria-label={t('Changed Files')}>
+      <h2 class="log-inspector-heading">{t('Changed Files')}</h2>
       <Toolbar>
         <ActionButton icon="vcs/diff" tip={t('Show Diff')} shortcut="Ctrl+D" disabled={!target} onClick={showDiff} />
         <ActionButton
@@ -477,7 +496,7 @@ export function RightPanel({ onOpenFile }: { onOpenFile?: OpenFile } = {}) {
         <ActionButton icon="general/collapseAll" tip={t('Collapse All')} onClick={() => s.treeCommand('collapse')} />
       </Toolbar>
       <ChangesTree onOpenFile={onOpenFile} />
-    </div>
+    </section>
   );
   if (!s.settings.showDetails) return tree;
   return (

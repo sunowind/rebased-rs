@@ -20,6 +20,7 @@ import {
 } from './menus';
 import { compareRefNames, RefIcon } from './refs';
 import { useLogStoreSlice } from './store';
+import './logInspector.css';
 
 type Node = TreeNode<{ ref?: MergedRef; group?: string; remote?: string; root?: string }>;
 
@@ -144,6 +145,7 @@ export function BranchesPanel({ onHide }: { onHide: () => void }) {
           ),
         hint: (
           <>
+            {r.current && <span class="log-inspector-current-branch">{t('Current Branch')}</span>}
             {r.ahead || r.behind ? (
               <span class="ab-counts">
                 {r.behind ? <span data-tip={t('{0} incoming commits', r.behind)}>↓{r.behind}</span> : null}
