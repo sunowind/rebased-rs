@@ -293,6 +293,11 @@ pub fn build_todo(mut entries: Vec<RebaseEntry>, msg_dir: &Path) -> Result<Strin
             {
                 last += 1;
             }
+            // Dropped entries can separate two group members but never
+            // execute the group's amend. Stop at the last retained member.
+            while last > k && entries[last].action == RebaseTodoAction::Drop {
+                last -= 1;
+            }
             if entries[last].message.is_none() {
                 entries[last].message = message;
             }
@@ -556,6 +561,39 @@ mod tests {
         assert!(lines[3].starts_with("exec git commit --amend"));
         let msg = std::fs::read_to_string(dir.path().join("msg-0.txt")).unwrap();
         assert_eq!(msg, "merged title\n\nbody");
+    }
+
+    #[test]
+    fn trailing_drop_never_swallows_the_previous_squash_message() {
+        let dir = TempDir::new("todo-squash-drop");
+        let todo = build_todo(
+            vec![
+                entry("a", RebaseTodoAction::Pick, Some("combined")),
+                entry("b", RebaseTodoAction::Drop, None),
+                entry("c", RebaseTodoAction::Squash, None),
+                entry("d", RebaseTodoAction::Drop, None),
+                entry("e", RebaseTodoAction::Reword, Some("unrelated")),
+            ],
+            dir.path(),
+        )
+        .unwrap();
+        let lines: Vec<_> = todo.lines().collect();
+        assert_eq!(lines.len(), 7, "{todo}");
+        assert_eq!(
+            lines[..3],
+            ["pick aaaa AAAA", "drop bbbb BBBB", "fixup cccc CCCC"]
+        );
+        assert!(lines[3].starts_with("exec git commit --amend") && lines[3].contains("msg-0.txt"));
+        assert_eq!(lines[4..6], ["drop dddd DDDD", "pick eeee EEEE"]);
+        assert!(lines[6].starts_with("exec git commit --amend") && lines[6].contains("msg-1.txt"));
+        assert_eq!(
+            fs::read_to_string(dir.path().join("msg-0.txt")).unwrap(),
+            "combined"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("msg-1.txt")).unwrap(),
+            "unrelated"
+        );
     }
 
     #[test]
