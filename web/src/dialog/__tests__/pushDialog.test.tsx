@@ -24,9 +24,9 @@ const change = (root: string, id: string, path: string) => ({ root, hash: commit
 const button = (name: string) => screen.getByRole('button', { name }) as HTMLButtonElement;
 const group = (i: number) => within(document.querySelectorAll<HTMLElement>('.push-row:has(.tree-check)')[i]);
 const diff = () => document.querySelector<HTMLButtonElement>('[data-tip="Show Diff"]')!;
-const open = () => {
+const open = (error?: string) => {
   const Dialog = getDialog('ops.push') as FunctionComponent<DialogProps<PushProps>>;
-  const submit = vi.fn(async () => undefined);
+  const submit = vi.fn(async () => error);
   const cancel = vi.fn();
   const props: PushProps = { title: 'Push', tagsMode: 'none', runHooks: true, forceAllowed: true, repos: [repo(a), repo(b)] };
   const view = render(<Dialog dialogId="push" props={props} submit={submit} cancel={cancel} />);
@@ -86,6 +86,58 @@ describe('Push preview owns its repository, destination and files', () => {
     expect(submit).toHaveBeenCalledExactlyOnceWith({
       repos: [{ root: b, source: 'main', remote: 'team', target: 'release', setUpstream: false, isNew: false, count: 1 }],
       force: undefined, tags: 'none', runHooks: true,
+    });
+  });
+
+  it.each(['none', 'current', 'all', 'Cancel'])('C12.13/.14 Push tags: %s preserves the only checked destination', async mode => {
+    rpcTransport.reply('dialogMethod', { commits: [commit('b')], isNew: false });
+    const { submit, cancel } = open();
+    fireEvent.click(group(0).getByRole('checkbox'));
+    chooseTeam();
+    editTarget('release');
+    await screen.findByText('outgoing b');
+    const tags = screen.getByRole('checkbox', { name: 'Push tags:' }) as HTMLInputElement;
+    const choice = screen.getByRole('combobox') as HTMLSelectElement;
+    expect(tags.checked).toBe(false);
+    expect(choice.disabled).toBe(true);
+    fireEvent.click(tags);
+    expect(choice.disabled).toBe(false);
+    expect(choice.selectedOptions[0].textContent).toBe('All');
+    fireEvent.change(choice, { target: { value: 'current' } });
+    expect(choice.selectedOptions[0].textContent).toBe('Current Branch');
+    if (mode === 'all') fireEvent.change(choice, { target: { value: 'all' } });
+    if (mode === 'none') fireEvent.click(tags);
+    expect(choice.disabled).toBe(mode === 'none');
+    expect(submit).not.toHaveBeenCalled();
+    if (mode === 'Cancel') {
+      fireEvent.click(button('Cancel'));
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(submit).not.toHaveBeenCalled();
+      return;
+    }
+    fireEvent.click(button('Push'));
+    expect(submit).toHaveBeenCalledExactlyOnceWith({
+      repos: [{ root: b, source: 'main', remote: 'team', target: 'release', setUpstream: false, isNew: false, count: 1 }],
+      tags: mode, force: undefined, runHooks: true,
+    });
+  });
+
+  it('C12.13/.14 keeps tag mode and the exact checked root on rejection without retrying on Cancel', async () => {
+    const { submit, cancel } = open('Tag update refused');
+    fireEvent.click(group(0).getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Push tags:' }));
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'current' } });
+    fireEvent.click(button('Push'));
+    expect(await screen.findByText('Tag update refused')).toBeTruthy();
+    expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('current');
+    expect((screen.getByRole('checkbox', { name: 'Push tags:' }) as HTMLInputElement).checked).toBe(true);
+    expect((group(0).getByRole('checkbox') as HTMLInputElement).checked).toBe(false);
+    expect((group(1).getByRole('checkbox') as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(button('Cancel'));
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(submit).toHaveBeenCalledExactlyOnceWith({
+      repos: [{ root: b, source: 'main', remote: 'origin', target: 'main', setUpstream: false, isNew: false, count: 2 }],
+      tags: 'current', force: undefined, runHooks: true,
     });
   });
 

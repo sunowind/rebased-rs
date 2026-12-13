@@ -6140,6 +6140,89 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn push_dialog_tags_modes_publish_only_the_checked_repository_and_intended_refs() {
+        if !test_support::isolated(
+            "handlers::ops::tests::push_dialog_tags_modes_publish_only_the_checked_repository_and_intended_refs",
+        ) {
+            return;
+        }
+        use test_support::{commit_all, git, write};
+        for (mode, expected, names) in [
+            ("none", None, ""),
+            ("current", Some(PushTags::Current), "reachable\n"),
+            ("all", Some(PushTags::All), "light\nreachable\nside-only\n"),
+        ] {
+            let f = PushPair::new().await;
+            let repo = &f.b;
+            git(&f.a, &["tag", "-a", "reachable", "-m", "not checked"]);
+            git(repo, &["tag", "-a", "reachable", "-m", "selected"]);
+            git(repo, &["tag", "light"]);
+            git(repo, &["checkout", "-b", "side", "HEAD^"]);
+            write(repo, "side.txt", "unrelated\n");
+            commit_all(repo, "private work");
+            git(repo, &["tag", "-a", "side-only", "-m", "not reachable"]);
+            git(repo, &["checkout", "main"]);
+            // An ambient true must not opt the user in; false must not prevent an explicit choice.
+            git(
+                repo,
+                &[
+                    "config",
+                    "push.followTags",
+                    if mode == "none" { "true" } else { "false" },
+                ],
+            );
+            let before = f.neighbors();
+            let local = || {
+                (
+                    git(repo, &["show-ref", "--head", "--heads", "--tags"]),
+                    std::fs::read(repo.join(".git/index")).unwrap(),
+                    std::fs::read(repo.join("local.txt")).unwrap(),
+                )
+            };
+            let snapshot = local();
+            let (props, previews) =
+                prepare_push_dialog(&f.state, &[(root_of(&f.a), None), (root_of(repo), None)])
+                    .await
+                    .unwrap();
+            assert_eq!(props["tagsMode"], "none");
+            let payload = json!({
+                "repos": [{"root": root_of(repo), "source": "main", "remote": "team",
+                    "target": "release", "count": 1, "setUpstream": false, "isNew": false}],
+                "tags": mode, "runHooks": true
+            });
+            let requests = reviewed_pushes(&previews, &payload).await.unwrap();
+            assert_eq!(requests.len(), 1);
+            let (review, spec, upstream, count) = requests.into_iter().next().unwrap();
+            assert_eq!(spec.tags, expected);
+            assert_eq!(count, 1);
+            assert!(!upstream && !spec.no_verify && spec.force.is_none());
+            let outcome = review.start(&f.state, &spec).await.unwrap();
+            assert!(outcome.is_ok(), "{}", outcome.output);
+            assert_eq!(git(&f.bare_b, &["tag", "--list"]), names);
+            for name in names.lines() {
+                let reference = format!("refs/tags/{name}");
+                assert_eq!(
+                    git(&f.bare_b, &["rev-parse", &reference]),
+                    git(repo, &["rev-parse", &reference])
+                );
+            }
+            assert_eq!(
+                git(&f.bare_b, &["rev-parse", "refs/heads/release"]),
+                git(repo, &["rev-parse", "HEAD"])
+            );
+            assert_eq!(
+                git(
+                    &f.bare_b,
+                    &["for-each-ref", "--format=%(refname)", "refs/heads"]
+                ),
+                "refs/heads/main\nrefs/heads/release\n"
+            );
+            assert_eq!(before, f.neighbors());
+            assert_eq!(snapshot, local());
+        }
+    }
+
+    #[tokio::test]
     async fn push_dialog_primary_and_lease_publish_only_the_reviewed_sha_and_ref() {
         use test_support::git;
         for force in [false, true] {
