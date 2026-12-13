@@ -260,12 +260,15 @@ impl ChangeLists {
             .iter()
             .filter_map(|k| k.split_once('\0').map(|(root, _)| root))
             .collect();
-        self.included.retain(|k| {
+        let mut next = self.snapshot();
+        next.included.retain(|k| {
             !k.split_once('\0')
                 .is_some_and(|(root, _)| roots.contains(root))
         });
-        self.included.extend(keys.iter().cloned());
-        self.save()
+        next.included.extend(keys.iter().cloned());
+        self.persist(&next)?;
+        self.included = next.included.into_iter().collect();
+        Ok(())
     }
 
     /// Creates a changelist, optionally making it active. Returns its id.

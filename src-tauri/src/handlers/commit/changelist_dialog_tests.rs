@@ -156,9 +156,11 @@ async fn new_edit_reopen_and_cancel_preserve_exact_comments_and_only_selected_as
 
 #[tokio::test]
 async fn new_rejects_mixed_or_obsolete_keys_before_changing_any_metadata() {
+    if !crate::handlers::test_support::isolated("handlers::commit::changelist_dialog_tests::new_rejects_mixed_or_obsolete_keys_before_changing_any_metadata") {return;}
     let mut cleanup = Cleanup::new();
     let state = test_state();
     let (a, b) = pair(&mut cleanup, &state).await;
+    state.set_active_root(Some(a.to_str().unwrap().to_owned()));
     let before = (snapshot(&a), snapshot(&b));
     let target = change_key(a.to_str().unwrap(), "a.txt");
     let original = stored(&state).list_of(&target);
@@ -671,4 +673,166 @@ async fn edit_and_activate_scope_only_the_clicked_list_and_refuse_stale_or_faile
     );
     assert_eq!(stored(&state).list_of(&other), peer);
     assert_eq!(git_state(), original);
+}
+
+#[tokio::test]
+async fn context_new_rechecks_the_origin_and_moves_only_the_selected_tracked_change() {
+    if !crate::handlers::test_support::isolated(
+        "handlers::commit::changelist_dialog_tests::context_new_rechecks_the_origin_and_moves_only_the_selected_tracked_change",
+    ) { return; }
+    let mut cleanup = Cleanup::new();
+    let state = Arc::new(test_state());
+    let (a, b) = pair(&mut cleanup, &state).await;
+    let root = b.to_str().unwrap();
+    let other = change_key(a.to_str().unwrap(), "a.txt");
+    let beside = change_key(root, "a.txt");
+    let path = "[x] task.txt";
+    write(&b, path, "staged content");
+    git(&b, &["--literal-pathspecs", "add", "--", path]);
+    write(&b, path, "further work");
+    state.repos.get(root).unwrap().load_status().await.unwrap();
+    state.commit.lock().await.build_state().await.unwrap();
+    let selected = change_key(root, path);
+    let original = stored(&state).list_of(&selected);
+    let git_state = || {
+        (
+            [&a, &b].map(|dir| (snapshot(dir), fs::read(dir.join(".git/index")).unwrap())),
+            fs::read(b.join(path)).unwrap(),
+        )
+    };
+    let before = git_state();
+    let baseline = metadata(&stored(&state), &selected, &other);
+    let payload = json!({"name":" New review  ","comment":"exact contents","makeActive":false});
+    let id = new_dialog(&state, &selected);
+    dialog::call_core(&state, &id, "cancel", Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(metadata(&stored(&state), &selected, &other), baseline);
+    let id = new_dialog(&state, &selected);
+    state.set_active_root(Some(a.to_str().unwrap().to_owned()));
+    assert!(dialog::call_core(&state, &id, "submit", payload.clone())
+        .await
+        .is_err());
+    assert!(state.dialogs.is_pending(&id));
+    dialog::call_core(&state, &id, "cancel", Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(metadata(&stored(&state), &selected, &other), baseline);
+    assert_eq!(git_state(), before);
+    state.set_active_root(Some(root.to_owned()));
+    let id = new_dialog(&state, &selected);
+    dialog::call_core(&state, &id, "submit", payload)
+        .await
+        .unwrap();
+    let lists = stored(&state);
+    let created = lists.list_of(&selected);
+    assert_ne!(created, original);
+    assert_eq!(
+        lists.metadata(&created),
+        Some(("New review", Some("exact contents"), false))
+    );
+    assert_eq!(lists.assigned_keys(&created), [selected]);
+    assert_eq!(lists.active_id(), original);
+    assert_eq!(lists.list_of(&other), original);
+    assert_eq!(lists.list_of(&beside), original);
+    assert_eq!(git_state(), before);
+}
+
+#[tokio::test]
+async fn commit_file_exact_checks_are_metadata_only_and_never_publish_after_refusal() {
+    if !crate::handlers::test_support::isolated(
+        "handlers::commit::changelist_dialog_tests::commit_file_exact_checks_are_metadata_only_and_never_publish_after_refusal",
+    ) { return; }
+    let mut cleanup = Cleanup::new();
+    let (state, path) = sqlite_fixture(&mut cleanup);
+    let (a, b) = pair(&mut cleanup, &state).await;
+    let root = b.to_str().unwrap();
+    let peer = change_key(a.to_str().unwrap(), "a.txt");
+    let prior = change_key(root, "a.txt");
+    let selected = change_key(root, "[x] task.txt");
+    let untracked = change_key(root, "other.txt");
+    write(&b, "[x] task.txt", "selected staged");
+    write(&b, "x task.txt", "neighbour staged");
+    git(
+        &b,
+        &[
+            "--literal-pathspecs",
+            "add",
+            "--",
+            "[x] task.txt",
+            "x task.txt",
+        ],
+    );
+    write(&b, "[x] task.txt", "working");
+    write(&b, "x task.txt", "neighbour working");
+    write(&b, ".git/info/exclude", "ignored.log\n");
+    write(&b, "ignored.log", "ignored");
+    state.repos.get(root).unwrap().load_status().await.unwrap();
+    {
+        let mut commit = state.commit.lock().await;
+        commit.build_state().await.unwrap();
+        commit
+            .set_included(&[prior.clone(), peer.clone()], true)
+            .unwrap();
+    }
+    let git_state = || {
+        (
+            [&a, &b].map(|dir| (snapshot(dir), fs::read(dir.join(".git/index")).unwrap())),
+            ["[x] task.txt", "x task.txt", "ignored.log"]
+                .map(|path| fs::read(b.join(path)).unwrap()),
+        )
+    };
+    let before = git_state();
+    let baseline = metadata(&stored(&state), &prior, &peer);
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute_batch("CREATE TRIGGER reject_write BEFORE UPDATE ON kv_settings WHEN NEW.key='changelists:rebased-tauri-test-workspace'
+        BEGIN SELECT RAISE(ABORT, 'fixture refused changelists'); END;").unwrap();
+    let keys = [selected.clone(), untracked.clone()];
+    assert!(select_commit_files(&state, &keys)
+        .await
+        .unwrap_err()
+        .message
+        .contains("fixture refused changelists"));
+    assert_eq!(metadata(&stored(&state), &prior, &peer), baseline);
+    assert_eq!(
+        metadata(state.commit.lock().await.changelists(), &prior, &peer),
+        baseline
+    );
+    assert_eq!(git_state(), before);
+    db.execute_batch("DROP TRIGGER reject_write").unwrap();
+    for invalid in [
+        vec![],
+        vec![peer.clone()],
+        vec![selected.clone(), peer.clone()],
+        vec![selected.clone(), selected.clone()],
+        vec![selected.clone(), change_key(root, "missing")],
+        vec![selected.clone(), change_key(root, "ignored.log")],
+    ] {
+        assert!(select_commit_files(&state, &invalid).await.is_err());
+        assert_eq!(metadata(&stored(&state), &prior, &peer), baseline);
+        assert_eq!(
+            metadata(state.commit.lock().await.changelists(), &prior, &peer),
+            baseline
+        );
+    }
+    for selection in [&keys[..1], &keys[..]] {
+        select_commit_files(&state, selection).await.unwrap();
+        let mut expected = selection.to_vec();
+        expected.push(peer.clone());
+        expected.sort();
+        let mut actual = stored(&state).get_included();
+        actual.sort();
+        assert_eq!(actual, expected);
+        let mut in_view = state
+            .commit
+            .lock()
+            .await
+            .build_state()
+            .await
+            .unwrap()
+            .included;
+        in_view.sort();
+        assert_eq!(in_view, expected);
+        assert_eq!(git_state(), before);
+    }
 }

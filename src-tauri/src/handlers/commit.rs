@@ -56,7 +56,10 @@ pub async fn dispatch(
         }
         "setIncludedExactly" => {
             let keys = str_list_field(&params, "keys");
-            state.commit.lock().await.set_included_exactly(&keys)?;
+            select_commit_files(state, &keys).await.map_err(|error| {
+                crate::events::emit_error_toast(app, "Commit Files", error.message.clone());
+                error
+            })?;
             Value::Null
         }
         "setSettings" => set_settings(state, &params).await?,
@@ -129,7 +132,12 @@ pub async fn dispatch(
             }
             Value::Null
         }
-        "newChangelist" => new_changelist(app, state, &params).await?,
+        "newChangelist" => {
+            if !new_changelist(app, state, &params).await? {
+                return Ok(Value::Null);
+            }
+            Value::Null
+        }
         "editChangelist" => {
             let edited = edit_changelist(app, state, &params)
                 .await
@@ -766,6 +774,29 @@ fn changelist_fields(payload: &Value) -> Result<(String, Option<&str>), RpcError
     Ok((name, comment))
 }
 
+// Both commands come from a single scoped Commit tab. Never widen a missing,
+// mixed or stale selection into a replacement for the workspace's checked set.
+async fn select_commit_files(state: &AppState, keys: &[String]) -> Result<(), RpcError> {
+    let mut commit = state.commit.lock().await;
+    let root = state
+        .active_root()
+        .ok_or_else(|| invalid("No active repository."))?;
+    let mut seen = std::collections::HashSet::new();
+    if keys.is_empty()
+        || keys.iter().any(|key| {
+            !seen.insert(key) || key.split_once('\0').map(|(r, _)| r) != Some(root.as_str())
+        })
+    {
+        return Err(invalid("Select changes from the active repository."));
+    }
+    validate_change_keys(state, keys, true).await?;
+    if state.active_root().as_deref() != Some(root.as_str()) {
+        return Err(invalid("The repository changed. Select the files again."));
+    }
+    commit.set_included_exactly(keys)?;
+    Ok(())
+}
+
 async fn submit_new_changelist(
     state: &AppState,
     keys: &[String],
@@ -794,7 +825,13 @@ async fn submit_new_changelist(
         {
             return Err(invalid("Choose changes from a single repository."));
         }
+        if state.active_root().as_deref() != Some(root) {
+            return Err(invalid("The repository changed. Reopen New Changelist."));
+        }
         validate_changelist_keys(state, keys).await?;
+        if state.active_root().as_deref() != Some(root) {
+            return Err(invalid("The repository changed. Reopen New Changelist."));
+        }
     }
     commit.new_changelist(&name, comment, make_active, Some(keys))?;
     Ok(Value::Null)
@@ -804,7 +841,7 @@ async fn new_changelist(
     app: &AppHandle,
     state: &AppState,
     params: &Value,
-) -> Result<Value, RpcError> {
+) -> Result<bool, RpcError> {
     let keys = str_list_field(params, "keys");
     let existing = changelist_names(state).await;
     let props = json!({
@@ -820,15 +857,15 @@ async fn new_changelist(
         let keys = keys.clone();
         async move { submit_new_changelist(&app.state::<AppState>(), &keys, &payload).await }
     });
-    show_dialog(
+    Ok(show_dialog(
         app,
         &state.dialogs,
         "commit.changelist",
         props,
         Some(methods),
     )
-    .await?;
-    Ok(Value::Null)
+    .await?
+    .is_some())
 }
 
 impl CommitChangelistTarget {
@@ -1059,6 +1096,14 @@ async fn move_to_changelist(state: &AppState, params: &Value) -> Result<Value, R
 }
 
 async fn validate_changelist_keys(state: &AppState, keys: &[String]) -> Result<(), RpcError> {
+    validate_change_keys(state, keys, false).await
+}
+
+async fn validate_change_keys(
+    state: &AppState,
+    keys: &[String],
+    allow_unversioned: bool,
+) -> Result<(), RpcError> {
     // A chooser or drag can outlive the selected changes. Recheck each explicit
     // repository once, and reject the entire selection before writing any assignment.
     let roots = keys
@@ -1069,22 +1114,31 @@ async fn validate_changelist_keys(state: &AppState, keys: &[String]) -> Result<(
                 .ok_or_else(|| invalid("Invalid change key."))
         })
         .collect::<Result<std::collections::HashSet<_>, _>>()?;
-    let mut tracked = std::collections::HashSet::new();
+    let mut eligible = std::collections::HashSet::new();
     for root in roots {
         let repo = state
             .repos
             .get(root)
             .ok_or_else(|| not_found("The repository is no longer open."))?;
         repo.load_status().await?;
-        tracked.extend(
-            repo.status()
+        let status = repo.status();
+        eligible.extend(
+            status
                 .changes
                 .iter()
                 .filter(|c| c.status != rebased_types::ChangeStatus::Unmerged)
                 .map(rebased_core::commit::change_key_of),
         );
+        if allow_unversioned {
+            eligible.extend(
+                status
+                    .unversioned
+                    .iter()
+                    .map(rebased_core::commit::change_key_of),
+            );
+        }
     }
-    if keys.iter().any(|k| !tracked.contains(k)) {
+    if keys.iter().any(|k| !eligible.contains(k)) {
         return Err(invalid(
             "The selected changes are no longer available. Refresh and try again.",
         ));

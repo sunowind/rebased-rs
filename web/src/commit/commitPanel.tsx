@@ -26,6 +26,7 @@ export interface CommitPanelProps {
   state: CommitViewState;
   activeRoot?: string;
   included: Set<string>;
+  savingSelection?: boolean;
   /** Increments (from a "Commit File…" action) check exactly the given files and focus the editor. */
   commitTrigger: number;
   /** Increments focus the message editor (shell "Commit" action / Ctrl+K in the changes tree). */
@@ -85,7 +86,7 @@ function enqueueOptions(patch: Partial<CommitOptionsState>, owner: OptionListene
  * The commit message panel of the Commit tool window: Amend checkbox with the commit to amend,
  * commit message history, the message editor and the Commit / Commit and Push… buttons with options.
  */
-export function CommitPanel({ state, activeRoot, included, commitTrigger, focusToken, draft, onSelectCommit, onCommitApi }: CommitPanelProps) {
+export function CommitPanel({ state, activeRoot, included, savingSelection, commitTrigger, focusToken, draft, onSelectCommit, onCommitApi }: CommitPanelProps) {
   const messageKey = activeRoot ? `message:${activeRoot}` : 'message';
   const [message, setMessage] = useState<string>(() => {
     const saved = persisted<string | undefined>(messageKey, undefined, 'commit');
@@ -242,7 +243,7 @@ export function CommitPanel({ state, activeRoot, included, commitTrigger, focusT
   }, [retry, canRetry]);
 
   const doCommit = async (push: boolean, noVerify = false) => {
-    if (committing.current || optionWrite || loadingAmend || (noVerify && (!canRetry || retry?.push !== push))) return;
+    if (committing.current || savingSelection || optionWrite || loadingAmend || (noVerify && (!canRetry || retry?.push !== push))) return;
     if (amend && (!amendTarget || amendDisabled || amendTarget.root !== amendRoot ||
         amendTarget.expectedHead !== amendRepo?.headHash || amendTarget.expectedBranch !== (amendRepo?.branch ?? undefined))) {
       setError(t('Repository changed. Choose the commit to amend again.'));
@@ -431,7 +432,7 @@ export function CommitPanel({ state, activeRoot, included, commitTrigger, focusT
           {retry && canRetry && (
             <Button
               onClick={() => void doCommit(retry.push, true)}
-              disabled={busy || savingOptions}
+              disabled={busy || savingOptions || savingSelection}
               tip={t('Retry the commit without running Git hooks (--no-verify)')}
             >
               <span class="btn-label">{t('Skip Hooks & Retry (--no-verify)')}</span>
@@ -440,10 +441,10 @@ export function CommitPanel({ state, activeRoot, included, commitTrigger, focusT
         </div>
       )}
       <div class="commit-buttons">
-        <Button primary onClick={() => doCommit(false)} disabled={busy || loadingAmend || savingOptions} tip={commitLabel} shortcut="Ctrl+Enter">
+        <Button primary onClick={() => doCommit(false)} disabled={busy || loadingAmend || savingOptions || savingSelection} tip={commitLabel} shortcut="Ctrl+Enter">
           <span class="btn-label">{commitLabel}</span>
         </Button>
-        <Button onClick={() => doCommit(true)} disabled={busy || loadingAmend || savingOptions} tip={commitAndPushLabel} shortcut="Ctrl+Shift+K">
+        <Button onClick={() => doCommit(true)} disabled={busy || loadingAmend || savingOptions || savingSelection} tip={commitAndPushLabel} shortcut="Ctrl+Shift+K">
           <span class="btn-label">{commitAndPushLabel}</span>
         </Button>
         {/* The gear doubles as the busy indicator: a separate spinner slot would squeeze the labels of a 260px panel. */}

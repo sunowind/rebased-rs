@@ -247,3 +247,154 @@ it('the shared F2 and Ctrl+Space routes retain the same selected file owner', as
     expect(rpcTransport.callsOf(method).map(c => c.params)).toEqual([reviewScope]);
   }
 });
+
+const special = '[x] task.txt';
+const specialKey = b + '\0' + special;
+const untracked = 'other.txt';
+const scopedState: CommitViewState = {
+  ...state,
+  changelists: state.changelists.map(l => l.id === target.id ? {
+    ...l, changes: [...l.changes, { root: b, path: special, status: 'A' }], files: [...l.files, specialKey],
+  } : l),
+  conflicts: [{ root: b, path: 'conflict.txt', status: 'U' }],
+  ignored: [{ root: b, path: 'ignored.log', status: '!' }],
+  unversioned: [{ root: b, path: untracked, status: '?' }],
+};
+const messageBox = () => document.querySelector<HTMLTextAreaElement>('.message-box textarea')!;
+const checked = (name: string) => item(name).querySelector<HTMLInputElement>('.tree-check')?.checked;
+async function openScope() {
+  await mount();
+  act(() => rpcTransport.emitEvent('commitStateEvent', { state: scopedState }));
+  fireEvent.click(within(document.querySelector('.commit-sidebar')!).getByRole('button', { name: 'Expand All' }));
+  expect(checked('a.txt')).toBe(true);
+  expect(checked(special)).toBe(false);
+  fireEvent.input(messageBox(), { target: { value: 'unfinished draft' } });
+}
+function selectFiles(...paths: string[]) {
+  paths.forEach((path, index) => fireEvent.mouseDown(item(path), { metaKey: index > 0 }));
+  fireEvent.contextMenu(item(paths[0]));
+}
+function gitFiles() {
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Git' }));
+  return within(screen.getAllByRole('menu')[1]).queryByRole('menuitem', { name: /^Commit Files?…/ });
+}
+function noWrites() {
+  for (const verb of ['commitCommit', 'commitAddToVcs', 'commitSetIncluded', 'commitMoveToChangelist']) {
+    expect(rpcTransport.callsOf(verb)).toHaveLength(0);
+  }
+  expect(messageBox().value).toBe('unfinished draft');
+}
+
+it.each(['Cancel', 'OK'])('B075 context New Changelist: %s acts only on selected tracked members', async answer => {
+  await openScope();
+  const pending = deferred<void>();
+  rpcTransport.replies({
+    commitNewChangelist: () => {
+      rpcTransport.emitEvent('appDialogOpenEvent', {
+        kind: 'commit.changelist', dialogId: 'new-cl', props: {
+          mode: 'new', name: '', comment: '', makeActive: true, existing: scopedState.changelists.map(l => l.name),
+        },
+      });
+      return pending.promise;
+    },
+    dialogCancel: () => pending.resolve(),
+    dialogSubmit: () => {
+      rpcTransport.emitEvent('commitStateEvent', { state: {
+        ...scopedState, changelists: [...state.changelists, {
+          id: 'created', name: 'New review', isDefault: false, files: [specialKey],
+          changes: [{ root: b, path: special, status: 'A' }],
+        }],
+      } });
+      pending.resolve();
+      return { ok: true };
+    },
+  });
+  selectFiles(special, 'ignored.log', 'conflict.txt', untracked);
+  fireEvent.click(screen.getByRole('menuitem', { name: 'New Changelist…' }));
+  expect(rpcTransport.callsOf('commitNewChangelist').map(c => c.params)).toEqual([{ keys: [specialKey] }]);
+  const dialog = within(await screen.findByRole('dialog', { name: 'New Changelist' }));
+  const [name, comment] = dialog.getAllByRole('textbox');
+  const ok = dialog.getByRole('button', { name: 'OK' }) as HTMLButtonElement;
+  expect(ok.disabled).toBe(true);
+  fireEvent.input(name, { target: { value: '  New review  ' } });
+  fireEvent.input(comment, { target: { value: 'exact contents' } });
+  fireEvent.click(dialog.getByRole('checkbox', { name: 'Set active' }));
+  await act(async () => { fireEvent.click(dialog.getByRole('button', { name: answer })); });
+  if (answer === 'OK') {
+    expect(rpcTransport.last('dialogSubmit')?.args).toEqual(['new-cl', { name: 'New review', comment: 'exact contents', makeActive: false }]);
+    expect(item('New review').textContent).toContain('1 file');
+    expect(item('Review').textContent).toContain('1 file');
+  } else {
+    expect(rpcTransport.callsOf('dialogSubmit')).toHaveLength(0);
+    expect(rpcTransport.last('dialogCancel')?.args).toEqual(['new-cl']);
+    expect(item('Review').textContent).toContain('2 files');
+  }
+  expect(checked('a.txt')).toBe(true);
+  expect(checked(special)).toBe(false);
+  noWrites();
+});
+
+it.each([false, true])('B083 Git Commit File(s): wait for exact inclusion before focusing (multi=%s)', async multi => {
+  await openScope();
+  const pending = deferred<void>();
+  rpcTransport.reply('commitSetIncludedExactly', () => pending.promise);
+  fireEvent.mouseDown(item('a.txt'));
+  if (multi) selectFiles(special, 'ignored.log', 'conflict.txt', untracked);
+  else fireEvent.contextMenu(item(special));
+  const entry = gitFiles()!;
+  expect(entry.textContent).toContain(multi ? 'Commit Files…' : 'Commit File…');
+  fireEvent.click(entry);
+  const keys = multi ? [specialKey, b + '\0' + untracked] : [specialKey];
+  expect(rpcTransport.callsOf('commitSetIncludedExactly').map(c => c.params)).toEqual([{ keys }]);
+  expect(checked('a.txt')).toBe(true);
+  expect(document.activeElement).not.toBe(messageBox());
+  const buttons = document.querySelectorAll<HTMLButtonElement>('.commit-buttons button:not(.action-button)');
+  expect(buttons.length).toBe(2);
+  buttons.forEach(button => expect(button.disabled).toBe(true));
+  fireEvent.keyDown(messageBox(), { key: 'Enter', metaKey: true });
+  noWrites();
+  await act(async () => {
+    rpcTransport.emitEvent('commitStateEvent', { state: { ...scopedState, included: [a + '\0a.txt', ...keys] } });
+    pending.resolve();
+  });
+  expect(checked('a.txt')).toBe(false);
+  expect(checked(special)).toBe(true);
+  expect(checked(untracked)).toBe(multi);
+  expect(document.activeElement).toBe(messageBox());
+  noWrites();
+});
+
+it('B083 Git Commit File(s): conflicts/ignored alone cannot clear checks, and a refusal keeps the old selection', async () => {
+  await openScope();
+  selectFiles('conflict.txt', 'ignored.log');
+  expect(gitFiles()).toBeNull();
+  closePopup();
+  expect(rpcTransport.callsOf('commitSetIncludedExactly')).toHaveLength(0);
+  rpcTransport.reply('commitSetIncludedExactly', () => Promise.reject(new Error('Fixture refused')));
+  selectFiles(special);
+  const action = gitFiles()!;
+  await act(async () => { fireEvent.click(action); });
+  expect(rpcTransport.callsOf('commitSetIncludedExactly')).toHaveLength(1);
+  expect(checked('a.txt')).toBe(true);
+  expect(checked(special)).toBe(false);
+  expect(document.activeElement).not.toBe(messageBox());
+  noWrites();
+});
+
+it('B083 Git Commit Files: a late success cannot steal focus or apply B’s checks to A', async () => {
+  await openScope();
+  const pending = deferred<void>();
+  rpcTransport.reply('commitSetIncludedExactly', () => pending.promise);
+  selectFiles(special);
+  fireEvent.click(gitFiles()!);
+  expect(rpcTransport.callsOf('commitSetIncludedExactly')).toHaveLength(1);
+  act(() => rpcTransport.emitEvent('appActiveRepoEvent', { root: a }));
+  await screen.findByText('a.txt', { selector: '.tree-row *' });
+  expect(item('Peer')).toBeTruthy();
+  const tree = item('Peer').closest<HTMLElement>('.tree')!;
+  tree.focus();
+  await act(async () => { pending.resolve(); });
+  expect(document.activeElement).toBe(tree);
+  expect(checked('a.txt')).toBe(true);
+  expect(rpcTransport.callsOf('commitCommit')).toHaveLength(0);
+});

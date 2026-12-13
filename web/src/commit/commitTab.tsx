@@ -135,6 +135,7 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(persisted<string[]>('expanded', [], 'commit')));
   const [known, setKnown] = useState<Set<string>>(() => new Set(persisted<string[]>('knownGroups', [], 'commit')));
   const [selection, setSelection] = useState<Set<string>>(new Set());
+  const [savingSelection, setSavingSelection] = useState(false);
   const [included, setIncluded] = useState<Set<string>>(new Set(state.included));
   useEffect(() => setIncluded(new Set(state.included)), [state.included]);
 
@@ -245,6 +246,7 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
   };
 
   const onCheck = (n: TreeNode<NodeData>, value: boolean) => {
+    if (savingSelection) return;
     const keys = keysOf(filesOfNodes([n]));
     const next = new Set(included);
     keys.forEach(k => (value ? next.add(k) : next.delete(k)));
@@ -356,6 +358,12 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
     const conflicts = files.filter(f => f.status === 'U');
     const unversioned = files.filter(f => f.status === '?');
     const tracked = files.filter(f => f.status !== '?' && f.status !== '!');
+    const eligible = files.filter(f => f.status !== 'U' && f.status !== '!');
+    const commitEntry = {
+      label: eligible.length > 1 ? t('Commit Files…') : t('Commit File…'),
+      disabled: savingSelection || !eligible.length,
+      action: () => void commitSelected(keysOf(eligible)),
+    };
     const lists = listActions(sel, true);
     const single = files.length === 1 ? files[0] : undefined;
     const entries: MenuEntry[] = [];
@@ -374,7 +382,7 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
     }
     entries.push(
       revertResolved,
-      { label: files.length > 1 ? t('Commit Files…') : t('Commit File…'), disabled: !files.length, action: () => commitSelected(files) },
+      commitEntry,
       { label: t('Rollback…'), icon: 'vcs/revert', shortcut: 'Ctrl+Alt+Z', disabled: !tracked.length, action: () => fire(commands.commitRollback({ keys: keysOf(tracked) })) },
       rollbackFile,
       moveEntry(tracked),
@@ -407,7 +415,9 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
       { label: t('Add to .gitignore'), disabled: !unversioned.length, action: () => fire(commands.commitIgnore({ keys: keysOf(unversioned) })) },
       { label: t('Remove from VCS'), icon: 'general/remove', disabled: !tracked.length, action: () => fire(commands.commitRemoveFromVcs({ keys: keysOf(tracked) })) },
       { separator: true },
-      { label: t('New Changelist…'), icon: 'general/add', action: () => fire(commands.commitNewChangelist({ keys: keysOf(tracked) })) },
+      { label: t('New Changelist…'), icon: 'general/add', action: () => {
+        if (moveScope.current) fire(commands.commitNewChangelist({ keys: movableKeys(files) }));
+      } },
       deleteChangelistEntry(sel),
       lists.activate,
       lists.edit,
@@ -418,7 +428,7 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
       { label: t('Refresh'), icon: 'general/refresh', action: () => fire(commands.commitRefresh()) },
     );
     const gitEntries: MenuEntry[] = [
-      { label: files.length > 1 ? t('Commit Files…') : t('Commit File…'), disabled: !files.length, action: () => commitSelected(files) },
+      commitEntry,
       { label: t('Add'), icon: 'general/add', shortcut: 'Ctrl+Alt+A', disabled: !unversioned.length, action: () => fire(commands.commitAddToVcs({ keys: keysOf(unversioned) })) },
       { label: t('Add to .gitignore'), disabled: !unversioned.length, action: () => fire(commands.commitIgnore({ keys: keysOf(unversioned) })) },
     ];
@@ -450,11 +460,21 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
   const registerCommitApi = useCallback((api: CommitPanelApi) => {
     commitApi.current = api;
   }, []);
-  const commitSelected = (files: Change[]) => {
-    const keys = keysOf(files.filter(f => f.status !== 'U' && f.status !== '!'));
-    setIncluded(new Set(keys));
-    fire(commands.commitSetIncludedExactly({ keys }));
-    setCommitTrigger(x => x + 1);
+  const commitSelected = async (keys: string[]) => {
+    if (!moveScope.current || savingSelection || !keys.length) return;
+    setSavingSelection(true);
+    try {
+      // The host publishes the exact checks. Do not focus a commit on a rejected or stale selection.
+      await commands.commitSetIncludedExactly({ keys });
+      if (moveScope.current) {
+        setIncluded(new Set(keys));
+        setCommitTrigger(x => x + 1);
+      }
+    } catch {
+      // The host displays the error and preserves the previous checked set.
+    } finally {
+      if (moveScope.current) setSavingSelection(false);
+    }
   };
 
   const onKeyDown = (e: KeyboardEvent, sel: TreeNode<NodeData>[]) => {
@@ -644,7 +664,7 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
             </>
           }
         />
-        <CommitPanel state={state} activeRoot={activeRoot} included={included} commitTrigger={commitTrigger} focusToken={focusMessageToken} draft={draft} onSelectCommit={onSelectCommit} onCommitApi={registerCommitApi} />
+        <CommitPanel state={state} activeRoot={activeRoot} included={included} savingSelection={savingSelection} commitTrigger={commitTrigger} focusToken={focusMessageToken} draft={draft} onSelectCommit={onSelectCommit} onCommitApi={registerCommitApi} />
       </Split>
     </>
   );
