@@ -2248,20 +2248,19 @@ mod tests {
             .dispatch(
                 &tab_id,
                 "setSettings",
-                json!({ "patch": { "showDetails": false, "columnWidths": { "author": 200 } } }),
+                json!({ "patch": { "showDetails": false, "compactRefs": false, "refsOnLeft": true, "columnWidths": { "author": 200 } } }),
             )
             .await
             .unwrap();
         let settings = service.settings();
         assert!(!settings.show_details);
+        assert!(!settings.compact_refs && settings.refs_on_left);
         assert_eq!(settings.column_widths.author, 200);
         assert_eq!(settings.column_widths.date, 140, "defaults kept");
-        // Persisted: a fresh service over the same store reloads it.
-        let reloaded = {
-            let raw = store.get_kv(LOG_SETTINGS_KV_KEY).unwrap().unwrap();
-            serde_json::from_value::<LogUiSettings>(raw).unwrap()
-        };
+        // The production settings loader restores these preferences on reopen.
+        let reloaded = load_settings(Some(&store));
         assert!(!reloaded.show_details);
+        assert!(!reloaded.compact_refs && reloaded.refs_on_left);
         assert_eq!(reloaded.column_widths.author, 200);
 
         // The tab received a settings event.
@@ -2272,6 +2271,7 @@ mod tests {
         match event {
             LogTabEvent::Settings { settings, .. } => {
                 assert!(!settings.show_details);
+                assert!(!settings.compact_refs && settings.refs_on_left);
                 assert_eq!(settings.column_widths.author, 200);
             }
             other => panic!("expected Settings event, got {other:?}"),

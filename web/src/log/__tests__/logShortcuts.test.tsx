@@ -77,29 +77,36 @@ const readRows = (root: string, ...range: string[]) => git(root, '--literal-path
 });
 const context = { refs: [], inHead: true, pushed: false, hasMerges: false, isHead: false, operation: 'none' };
 
-async function mount(info: unknown = context, showFiles = false) {
+type MountedLog = { rows: ReturnType<typeof readRows>; gen: number; filter: string; holdRows?: Promise<void> };
+
+function mount(info?: unknown, showFiles?: boolean): Promise<MountedLog>;
+function mount(info: unknown, showFiles: boolean, beforeOpenB: () => Promise<void>): Promise<void>;
+async function mount(info: unknown = context, showFiles = false, beforeOpenB?: () => Promise<void>): Promise<MountedLog | void> {
   const repos = [a, b].map(root => ({
     root, name: 'project', activeBranch: 'main', headShort: null, ahead: 0, behind: 0, hasTrackedChanges: true,
   }));
-  const models = new Map<string, { rows: ReturnType<typeof readRows>; gen: number; filter: string; holdRows?: Promise<void> }>();
+  const models = new Map<string, MountedLog>();
   rpcTransport.persistedValue('app', 'shell.sidebarVisible', false);
   rpcTransport.replies({
     appGetState: { repos, activeRepo: repos[0], recentRepos: [], theme: { themeClass: 'ij-light', dark: false }, settings: {} },
     appGetConsoleHistory: [], appSetActiveRepo: deferred().promise,
     logOpenTab: ({ mode, repoRoots: [root], filters, options }: { mode: string; repoRoots: string[]; filters: LogFilters; options: unknown }) => {
-      const tabId = root === a ? 'A' : models.has('B') ? 'B2' : 'B';
-      if (mode === 'history') {
-        expect(filters.branches).toEqual([target]);
-        expect(filters.paths).toEqual(['other.txt']);
-      }
-      const rows = mode === 'history' ? readRows(root, target, '--', 'other.txt') : readRows(root);
-      models.set(tabId, { rows, gen: 1, filter: filters.text });
-      const head = { hash: rows[0].h, branch: 'main', detached: false, operation: 'none' };
-      return {
-        root, options, filters, head, refs: [], mode, title: tabId, tabId, multi: false,
-        repos: [{ root, name: 'project', head, color: 1 }], me: { name: 'Fixture', email: '' },
-        settings: { columns: { hash: true }, columnWidths: { hash: 90 }, rightWidth: 400, showDetails: false },
+      const ready = () => {
+        const tabId = root === a ? 'A' : models.has('B') ? 'B2' : 'B';
+        if (mode === 'history') {
+          expect(filters.branches).toEqual([target]);
+          expect(filters.paths).toEqual(['other.txt']);
+        }
+        const rows = mode === 'history' ? readRows(root, target, '--', 'other.txt') : readRows(root);
+        models.set(tabId, { rows, gen: 1, filter: filters.text });
+        const head = { hash: rows[0].h, branch: 'main', detached: false, operation: 'none' };
+        return {
+          root, options, filters, head, refs: [], mode, title: tabId, tabId, multi: false,
+          repos: [{ root, name: 'project', head, color: 1 }], me: { name: 'Fixture', email: '' },
+          settings: { columns: { hash: true }, columnWidths: { hash: 90 }, rightWidth: 400, showDetails: false },
+        };
       };
+      return root === b && beforeOpenB ? beforeOpenB().then(ready) : ready();
     },
     logTabCall: ({ method, params }: { method: string; params: { start: number; count: number; query: string; filters: LogFilters; hashes: string[] } }, { scope }: { scope: string }) => {
       const model = models.get(scope)!;
@@ -135,6 +142,7 @@ async function mount(info: unknown = context, showFiles = false) {
   await waitFor(() => expect(selection('A')).toBe('picked tip A'));
   const tabs = within(screen.getByRole('tablist', { name: 'Open repositories' }));
   fireEvent.click(tabs.getByRole('tab', { selected: false }));
+  if (beforeOpenB) return;
   await waitFor(() => expect(selection()).toBe('picked tip B'));
   fireEvent.mouseDown(within(table()).getByText('picked ancestor'));
   table().focus();
@@ -424,4 +432,42 @@ it('C01.16: closing a still-opening tab releases its late host model without tou
   expect(view().closest('.tab-view.active')).not.toBeNull();
   expect(selection()).toBe('base');
   expect(selection('A')).toBe('picked tip A');
+});
+
+
+it('A20: the failed main Log retry stays in B, surfaces another failure, then restores that exact repository', async () => {
+  const again = deferred<void>();
+  const recovered = deferred<void>();
+  let attempts = 0;
+  await mount(context, false, () => {
+    attempts++;
+    if (attempts === 1) return Promise.reject(new Error('B history is temporarily unavailable'));
+    return attempts === 2 ? again.promise : recovered.promise;
+  });
+  const notice = (text: string) => screen.findByText(text).then(message => message.closest('.tab-notice')! as HTMLElement);
+  const retry = async (text: string) => {
+    const error = await notice(text);
+    expect(error.closest('.tab-view.active')).not.toBeNull();
+    fireEvent.click(within(error).getByRole('button', { name: 'Refresh' }));
+  };
+  await retry('B history is temporarily unavailable');
+  await act(async () => { again.reject(new Error('B history could not be reopened')); });
+  await retry('B history could not be reopened');
+
+  const tabs = within(screen.getByRole('tablist', { name: 'Open repositories' }));
+  fireEvent.click(tabs.getByRole('tab', { selected: false }));
+  await waitFor(() => expect(view('A').closest('.tab-view.active')).not.toBeNull());
+  await act(async () => { recovered.resolve(); });
+  await waitFor(() => expect(selection('B')).toBe('picked tip B'));
+  expect(view('A').closest('.tab-view.active')).not.toBeNull();
+  expect(selection('A')).toBe('picked tip A');
+  fireEvent.click(tabs.getByRole('tab', { selected: false }));
+  await waitFor(() => expect(view('B').closest('.tab-view.active')).not.toBeNull());
+  const expected = readRows(b).map(row => row.h.slice(0, 8));
+  expect([...table('B').querySelectorAll('.log-row .hash')].map(el => el.textContent)).toEqual(expected);
+  expect(rpcTransport.callsOf('logOpenTab').map(call => [call.params.mode, call.params.repoRoots])).toEqual([
+    ['log', [a]], ['log', [b]], ['log', [b]], ['log', [b]],
+  ]);
+  expect(calls('refresh')).toHaveLength(0);
+  expect(screen.queryByText(/B history (is|could)/)).toBeNull();
 });

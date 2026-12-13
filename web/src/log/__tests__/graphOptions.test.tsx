@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/preact';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { GraphEdge, LogInit, LogOptions, RowData, RowsResult } from '../../types/bindings';
+import type { GraphEdge, LogInit, LogOptions, LogUiSettings, RowData, RowsResult } from '../../types/bindings';
 import { closePopup } from '../../lib/menu';
 import { installDomShims } from '../../test/dom';
 import { rpcTransport } from '../../test/rpcMock';
@@ -71,7 +71,7 @@ const initial: LogInit = {
   me: { name: 'Fixture Author', email: 'qa@example.invalid' },
 };
 
-async function open(init: LogInit = initial, picked: Promise<{ nonPicked: string[] }> | { nonPicked: string[] } = { nonPicked: [sha(5)] }) {
+async function open(init: LogInit = initial, picked: Promise<{ nonPicked: string[] }> | { nonPicked: string[] } = { nonPicked: [sha(5)] }, persist?: (patch: Partial<LogUiSettings>) => void) {
   let order = date;
   let longEdges = true;
   let gen = 1;
@@ -84,7 +84,9 @@ async function open(init: LogInit = initial, picked: Promise<{ nonPicked: string
       return { total: order.length, done: true, gen: ++gen };
     }
     if (method === 'setSettings') {
-      longEdges = (query.patch as { showLongEdges?: boolean }).showLongEdges ?? longEdges;
+      const patch = query.patch as Partial<LogUiSettings>;
+      longEdges = patch.showLongEdges ?? longEdges;
+      persist?.(patch);
       return undefined;
     }
     if (method === 'setFilters') {
@@ -230,4 +232,47 @@ it('C03.20 cannot compare from a detached current HEAD', async () => {
   fireEvent.click(item);
   expect(screen.queryByRole('menuitem', { name: 'compare' })).toBeNull();
   expect(graphCall('cherryPicked')).toHaveLength(0);
+});
+
+
+it('C03.08/.12: toggling compact and left independently preserves refs, SHA order and persisted representation', async () => {
+  let saved = initial.settings;
+  const persist = (patch: Partial<LogUiSettings>) => { saved = { ...saved, ...patch }; };
+  let s = await open(initial, undefined, persist);
+  const row = (id: number) => screen.getByText(titles[id], { exact: true }).closest('[role=row]')!;
+  const assertsRefs = (isCompact: boolean, isLeft: boolean) => {
+    const subject = row(0).querySelector('.cell.subject')!;
+    const text = subject.querySelector('.subject-text')!;
+    expect(subject.querySelectorAll('.refs')).toHaveLength(1);
+    const refs = subject.querySelector('.refs')!;
+    expect(refs.classList.contains('left')).toBe(isLeft);
+    expect([...subject.children].indexOf(refs) < [...subject.children].indexOf(text)).toBe(isLeft);
+    const labels = [...refs.querySelectorAll('.ref-label')].map(node => [node.textContent, node.getAttribute('data-tip')]);
+    expect(labels).toEqual(isCompact
+      ? [['origin & main', 'main, origin/main'], ['v1', 'v1'], ['v2', 'v2']]
+      : [['main', 'main'], ['origin/main', 'origin/main'], ['v1', 'v1'], ['v2', 'v2']]);
+    expect(row(5).querySelector('.ref-label')?.getAttribute('data-tip')).toBe('side-tag');
+  };
+  await expectRows(date);
+  fireEvent.mouseDown(row(5));
+  assertsRefs(true, false);
+  await choose('Compact References View', 'View Options');
+  assertsRefs(false, false);
+  await choose('References on the Left', 'View Options');
+  assertsRefs(false, true);
+  await expectRows(date);
+  expect(s.selectedRows().map(r => r.h)).toEqual([sha(5)]);
+  expect(graphCall('setSettings')).toEqual([{ patch: { compactRefs: false } }, { patch: { refsOnLeft: true } }]);
+
+  s.stop();
+  cleanup();
+  s = await open({ ...initial, settings: saved }, undefined, persist);
+  assertsRefs(false, true);
+  await choose('Compact References View', 'View Options');
+  assertsRefs(true, true);
+  await choose('References on the Left', 'View Options');
+  assertsRefs(true, false);
+  await expectRows(date);
+  expect(graphCall('setSettings').slice(-2)).toEqual([{ patch: { compactRefs: true } }, { patch: { refsOnLeft: false } }]);
+  expect(graphCall('setOptions')).toEqual([]);
 });
