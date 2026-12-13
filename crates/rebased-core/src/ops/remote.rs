@@ -646,7 +646,35 @@ pub async fn pull(
     options: &PullOptions,
     opts: &RunOptions,
 ) -> Result<PullResult, CoreError> {
-    let args = pull_args(remote, branch, options);
+    run_pull(exec, root, pull_args(remote, branch, options), opts).await
+}
+
+/// The Pull dialog and explicit Push recovery authorize one checkout only.
+/// Git fetches and integrates inside one pull: we cannot inspect the incoming
+/// tree or intermediate replay trees here. Refuse before fetch/autostash if
+/// ignored local bytes are at risk, even for a requested fast-forward.
+pub async fn pull_reviewed(
+    exec: &GitExecutor,
+    root: &Path,
+    remote: &str,
+    branch: &str,
+    options: &PullOptions,
+    opts: &RunOptions,
+) -> Result<PullResult, CoreError> {
+    crate::ops::engine::ensure_no_ignored_files(exec, root).await?;
+    let mut args = pull_args(remote, branch, options);
+    if options.rebase {
+        args.splice(0..0, ["-c".into(), "rebase.updateRefs=false".into()]);
+    }
+    run_pull(exec, root, args, opts).await
+}
+
+async fn run_pull(
+    exec: &GitExecutor,
+    root: &Path,
+    args: Vec<String>,
+    opts: &RunOptions,
+) -> Result<PullResult, CoreError> {
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let before = rev_parse(exec, root, "HEAD").await;
     let outcome = run_conflict_aware(exec, root, &arg_refs, opts).await?;

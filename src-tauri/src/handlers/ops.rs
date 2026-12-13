@@ -870,7 +870,7 @@ impl ReviewedPush {
         };
         self.verify_checkout(state, &self.tip).await?;
         let path = Path::new(&self.root);
-        let pulled = remote::pull(
+        let pulled = remote::pull_reviewed(
             &state.executor,
             path,
             &self.remote,
@@ -2757,7 +2757,7 @@ async fn submit_pull(
     if PullDestination::read(state, repo_root).await? != *target {
         return Err(invalid("Pull destination changed. Reopen the dialog."));
     }
-    let result = remote::pull(
+    let result = remote::pull_reviewed(
         &state.executor,
         Path::new(repo_root),
         &remote_name,
@@ -6632,6 +6632,70 @@ mod tests {
                 git(&self.b, &["ls-files", "--stage"]),
                 git(&self.b, &["status", "--porcelain"]),
             )
+        }
+    }
+
+    #[tokio::test]
+    async fn pull_refuses_ignored_bytes_before_fetch_and_preserves_sibling_refs_when_replaying() {
+        use test_support::{commit_all, git, write};
+        for rebase in [false, true] {
+            let f = PushPair::new().await;
+            let local = git(&f.b, &["rev-parse", "HEAD"]);
+            git(&f.b, &["branch", "keep", "HEAD"]);
+            git(&f.b, &["config", "rebase.updateRefs", "true"]);
+            write(&f.writer, "local.conf", "upstream");
+            commit_all(&f.writer, "track previously ignored path");
+            let upstream = git(&f.writer, &["rev-parse", "HEAD"]);
+            git(
+                &f.bare_b,
+                &[
+                    "fetch",
+                    f.writer.to_str().unwrap(),
+                    "HEAD:refs/heads/release",
+                ],
+            );
+
+            let (target, _) = pull_dialog_props(&f.state, &root_of(&f.b)).await.unwrap();
+            let flags: &[&str] = if rebase { &["rebase"] } else { &[] };
+            let payload =
+                json!({"root":target.root,"remote":"team","branch":"release","options":flags});
+            let (review, spec) = f.plan(false).await;
+            write(&f.b, ".git/info/exclude", "local.conf\n");
+            write(&f.b, "local.conf", "only local bytes");
+            let before = f.snapshot();
+            let neighbors = f.neighbors();
+            let index = std::fs::read(f.b.join(".git/index")).unwrap();
+            let remote = git(&f.bare_b, &["show-ref", "--head"]);
+            let button = if rebase { "rebase" } else { "merge" };
+            for error in [
+                submit_pull(&f.state, &target, &payload).await.unwrap_err(),
+                review
+                    .recover(&f.state, &spec, Some(&json!({"button":button})))
+                    .await
+                    .unwrap_err(),
+            ] {
+                assert!(error.message.contains("ignored files"), "{error:?}");
+            }
+            assert_eq!(
+                std::fs::read(f.b.join("local.conf")).unwrap(),
+                b"only local bytes"
+            );
+            assert_eq!(std::fs::read(f.b.join(".git/index")).unwrap(), index);
+            assert!(!f.b.join(".git/FETCH_HEAD").exists());
+            assert_eq!(f.snapshot(), before);
+            assert_eq!(f.neighbors(), neighbors);
+
+            // A clean retry must still merge/replay the intended branch only.
+            std::fs::rename(f.b.join("local.conf"), f.b.with_file_name("saved.conf")).unwrap();
+            let result = submit_pull(&f.state, &target, &payload).await.unwrap();
+            assert!(result.outcome.is_success(), "{result:?}");
+            assert_eq!(git(&f.b, &["rev-parse", "refs/heads/keep"]), local);
+            let parent = if rebase { "HEAD^" } else { "HEAD^2" };
+            assert_eq!(git(&f.b, &["rev-parse", parent]), upstream);
+            assert_eq!(std::fs::read(f.b.join("local.conf")).unwrap(), b"upstream");
+            assert_eq!(std::fs::read(f.b.join("local.txt")).unwrap(), b"chosen");
+            assert_eq!(git(&f.bare_b, &["show-ref", "--head"]), remote);
+            assert_eq!(f.neighbors(), neighbors);
         }
     }
 

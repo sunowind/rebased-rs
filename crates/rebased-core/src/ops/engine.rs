@@ -271,7 +271,12 @@ pub async fn run_conflict_aware(
     let output = format!("{}\n{}", r.stdout_utf8(), r.stderr);
     let output = output.trim().to_string();
     if r.exit_code == 0 {
-        if (args.first() == Some(&"rebase") || args.first() == Some(&"pull"))
+        // A scoped `git -c key=value pull` can pause for editing too.
+        let mut command = args;
+        while let ["-c", _, rest @ ..] = command {
+            command = rest;
+        }
+        if matches!(command.first(), Some(&"rebase" | &"pull"))
             && detect_operation(exec, root).await == OngoingOperation::Rebase
         {
             return Ok(OperationOutcome::Stopped { output });
