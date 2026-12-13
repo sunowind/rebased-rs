@@ -806,7 +806,7 @@ fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
 pub fn test_state() -> AppState {
     let store = Arc::new(Store::open_in_memory().expect("in-memory store"));
     let shell_env = ShellEnv {
-        path: std::ffi::OsString::from("/usr/bin:/bin"),
+        path: handlers::test_support::runner_git_path(),
         ssh_auth_sock: None,
         gnupg_home: None,
     };

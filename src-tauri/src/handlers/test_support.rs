@@ -76,15 +76,18 @@ impl Drop for Cleanup {
     }
 }
 
+// The test executor and the sanitized subprocess must resolve the same Git.
+pub fn runner_git_path() -> std::ffi::OsString {
+    std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into())
+}
+
 // A test launched from a Git hook can inherit a completely different worktree,
 // index, object store and config. Allowlist the environment per child process;
 // never change the environment shared with concurrently running tests.
 pub fn clean_git_env(cmd: &mut Command) -> &mut Command {
-    // Keep the launcher's Git lookup (including the runner's newer Git).
     // Only PATH is inherited; Git hook variables and configs stay isolated.
-    let path = std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
     cmd.env_clear()
-        .env("PATH", path)
+        .env("PATH", runner_git_path())
         .env("HOME", "/dev/null")
         .env("LC_ALL", "C")
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -225,13 +228,20 @@ pub fn init_conflicted_repo(tag: &str) -> PathBuf {
 mod tests {
     use super::*;
 
-    #[test]
-    fn sanitized_fixture_uses_the_git_selected_by_the_launcher() {
+    #[tokio::test]
+    async fn sanitized_fixture_and_app_executor_use_the_launcher_git() {
         let launcher = Command::new("git").arg("--version").output().unwrap();
         let isolated = fixture_git().arg("--version").output().unwrap();
         assert!(launcher.status.success() && isolated.status.success());
         assert_eq!(
             String::from_utf8_lossy(&isolated.stdout),
+            String::from_utf8_lossy(&launcher.stdout),
+        );
+
+        let app = crate::test_state();
+        let executor = app.executor.run(None, &["--version"]).await.unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&executor.stdout),
             String::from_utf8_lossy(&launcher.stdout),
         );
     }
