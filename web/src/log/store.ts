@@ -126,6 +126,12 @@ export class LogStore {
   private viewEpoch = 0;
   private affectedRequest = 0;
   private refreshRequest = 0;
+  private modelMutationTail?: Promise<void>;
+  private modelMutationId = 0;
+  private filterMutationId = 0;
+  private modelMutationLifetime = 0;
+  private awaitingModelMutation = false;
+  private pendingModelRefresh?: { total: number; done: boolean; gen: number };
 
   constructor(tabId: string, initial: LogInit, cb: LogStoreCallbacks = {}) {
     this.init = initial;
@@ -193,13 +199,16 @@ export class LogStore {
         this.head = d.head;
         this.repos = d.repos;
         this.emit(['refs']);
+        if (this.awaitingModelMutation) {
+          if (!this.pendingModelRefresh || d.gen >= this.pendingModelRefresh.gen) this.pendingModelRefresh = d;
+          if (this.head.detached) this.cherryPick = undefined;
+          return;
+        }
         this.resetRows(d.total, d.done, d.gen);
+        this.refreshBranchOverlays();
         const { generation, selection } = this;
         const keep = [...selection];
         const stale = () => generation !== this.generation || selection !== this.selection;
-        if (this.head.detached) this.cherryPick = undefined;
-        else if (this.cherryPick) void this.loadCherryPicked(this.cherryPick.branch);
-        if (this.settings.showMyBranches) void this.loadMyBranches();
         try {
           await this.ensureRows(0, CHUNK);
           if (stale()) return;
@@ -236,6 +245,7 @@ export class LogStore {
       }),
       listenEvent(events.logLoadingEvent, p => {
         if (p.tabId !== this.tabId) return;
+        if (this.awaitingModelMutation) return;
         this.loading = p.loading;
         this.emit(['loading']);
       }),
@@ -258,7 +268,9 @@ export class LogStore {
         this.emit(['filters', 'rows']);
       }),
     );
+    const initialMutation = this.modelMutationId;
     await this.ensureRows(0, CHUNK);
+    if (initialMutation !== this.modelMutationId || this.awaitingModelMutation) return;
     this.loading = false;
     if (this.init.select) {
       const r = [...this.rows.values()].find(x => x.h.startsWith(this.init.select!));
@@ -283,6 +295,10 @@ export class LogStore {
   /** Unsubscribes the instance events (tab closed / unmounted). */
   stop() {
     this.myBranchesRequest++;
+    this.modelMutationLifetime++;
+    this.modelMutationId++;
+    this.awaitingModelMutation = false;
+    this.pendingModelRefresh = undefined;
     this.setActive(false);
     this.generation++;
     this.pending.clear();
@@ -329,6 +345,7 @@ export class LogStore {
 
   /** Loads rows [start, end) that are not cached yet, in batches of a few chunk RPCs. */
   async ensureRows(start: number, end: number) {
+    if (this.awaitingModelMutation) return;
     const gen = this.generation;
     const first = Math.floor(Math.max(0, start) / CHUNK);
     const last = Math.floor(Math.max(0, end - 1) / CHUNK);
@@ -387,24 +404,74 @@ export class LogStore {
 
   // ---------------------------------------------------------------- Host methods
 
-  /** Applies new filters (`log:<tabId>` / `setFilters`). */
-  async setFilters(filters: LogFilters) {
-    this.filters = filters;
+  /** Dispatch only the model writes in user order. Row loading must not block a later write. */
+  private mutateModel<T>(method: string, params: unknown): Promise<T | undefined> {
+    const lifetime = this.modelMutationLifetime;
+    const invoke = () => lifetime === this.modelMutationLifetime ? this.tabCall<T>(method, params) : undefined;
+    const pending = this.modelMutationTail ? this.modelMutationTail.then(invoke) : Promise.resolve(invoke());
+    const tail = pending.then(() => undefined, () => undefined);
+    this.modelMutationTail = tail;
+    void tail.then(() => { if (this.modelMutationTail === tail) this.modelMutationTail = undefined; });
+    return pending;
+  }
+
+  private beginModelMutation() {
+    const id = ++this.modelMutationId;
+    this.awaitingModelMutation = true;
     this.loading = true;
     this.resetRows(0, false);
+    return id;
+  }
+
+  private applyModelMutation(id: number, reply: { total: number; done: boolean; gen: number }) {
+    if (id !== this.modelMutationId) return;
+    const refresh = this.pendingModelRefresh;
+    this.awaitingModelMutation = false;
+    this.pendingModelRefresh = undefined;
+    const rows = refresh && refresh.gen > reply.gen ? refresh : reply;
+    this.resetRows(rows.total, rows.done, rows.gen);
+    if (refresh) this.refreshBranchOverlays();
+  }
+
+  private refreshBranchOverlays() {
+    if (this.head.detached) this.cherryPick = undefined;
+    else if (this.cherryPick) void this.loadCherryPicked(this.cherryPick.branch);
+    if (this.settings.showMyBranches) void this.loadMyBranches();
+  }
+
+  private finishModelMutation(id: number, generation?: number) {
+    if (id !== this.modelMutationId || (generation !== undefined && generation !== this.generation)) return;
+    this.awaitingModelMutation = false;
+    this.pendingModelRefresh = undefined;
+    this.loading = false;
+    this.emit(['loading']);
+  }
+
+  /** Applies new filters (`log:<tabId>` / `setFilters`). */
+  async setFilters(filters: LogFilters) {
+    const filterId = ++this.filterMutationId;
+    const lifetime = this.modelMutationLifetime;
+    this.filters = filters;
+    const request = this.beginModelMutation();
+    const { selection, viewEpoch } = this;
+    if (this.cherryPick && !(filters.branches.length === 1 && filters.branches[0] === this.cherryPick.branch)) this.cherryPick = undefined;
+    const pending = this.mutateModel<{ total: number; done: boolean; title: string; gen: number }>('setFilters', { filters });
     this.emit(['filters', 'rows', 'loading']);
+    let generation: number | undefined;
     try {
-      const res = await this.tabCall<{ total: number; done: boolean; title: string; gen: number }>('setFilters', { filters });
-      this.title = res.title;
-      this.resetRows(res.total, res.done, res.gen);
-      if (this.cherryPick && !(filters.branches.length === 1 && filters.branches[0] === this.cherryPick.branch)) this.cherryPick = undefined;
+      const res = await pending;
+      if (!res || lifetime !== this.modelMutationLifetime) return;
+      // A newer options change can own the rows while this still supplies the current filter title.
+      if (filterId === this.filterMutationId && this.filters === filters) this.title = res.title;
+      if (request !== this.modelMutationId) return;
+      this.applyModelMutation(request, res);
+      generation = this.generation;
       await this.ensureRows(0, CHUNK);
+      if (generation !== this.generation || selection !== this.selection || viewEpoch !== this.viewEpoch) return;
+      this.reselect([...selection]);
     } finally {
-      this.loading = false;
-      this.emit(['loading']);
+      this.finishModelMutation(request, generation);
     }
-    const keep = [...this.selection];
-    this.reselect(keep);
   }
 
   /** Applies new graph / sort options (`log:<tabId>` / `setOptions`). */
@@ -415,15 +482,15 @@ export class LogStore {
       ? this.rangeAnchor : undefined;
     const { selection, viewEpoch } = this;
     this.options = options;
-    this.loading = true;
-    this.resetRows(0, false);
-    let gen = this.generation;
+    const request = this.beginModelMutation();
+    let gen: number | undefined;
     const stale = () => gen !== this.generation || selection !== this.selection || viewEpoch !== this.viewEpoch;
+    const pending = this.mutateModel<{ total: number; done: boolean; gen: number }>('setOptions', { options });
     this.emit(['settings', 'rows', 'loading']);
     try {
-      const res = await this.tabCall<{ total: number; done: boolean; gen: number }>('setOptions', { options });
-      if (gen !== this.generation) return;
-      this.resetRows(res.total, res.done, res.gen);
+      const res = await pending;
+      if (!res || request !== this.modelMutationId) return;
+      this.applyModelMutation(request, res);
       gen = this.generation;
       await this.ensureRows(0, CHUNK);
       if (stale()) return;
@@ -441,10 +508,7 @@ export class LogStore {
       }
       this.reselect([...selection]);
     } finally {
-      if (gen === this.generation) {
-        this.loading = false;
-        this.emit(['loading']);
-      }
+      this.finishModelMutation(request, gen);
     }
   }
 
@@ -472,7 +536,7 @@ export class LogStore {
     const generation = this.generation;
     // On failure the host sends no refresh event. Keep the loaded rows and allow retry.
     void this.tabCall('refresh').catch(error => {
-      if (request !== this.refreshRequest || generation !== this.generation) return;
+      if (this.awaitingModelMutation || request !== this.refreshRequest || generation !== this.generation) return;
       this.loading = false;
       this.emit(['loading']);
       if (this.active) this.cb.onError?.(error);

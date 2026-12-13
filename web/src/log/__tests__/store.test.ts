@@ -573,6 +573,128 @@ describe('LogStore: host methods', () => {
     expect(s.rows.size).toBe(1);
   });
 
+  it('publishes only the latest combined model when a filter is followed by graph options', async () => {
+    const s = create();
+    const first = deferred<void>();
+    const second = deferred<void>();
+    let hostGen = 1;
+    let hostFilter = '';
+    let hostFirstParent = false;
+    reply('rows', () => rowsResult(0, [row(hostFilter === 'needle' ? hostFirstParent ? 7 : 6 : 0)], { gen: hostGen }));
+    reply('setFilters', async ({ filters }: Record<string, unknown>) => {
+      hostFilter = (filters as LogFilters).text;
+      const answer = { total: 1, done: true, gen: ++hostGen, title: 'Needle' };
+      await first.promise;
+      return answer;
+    });
+    reply('setOptions', async ({ options }: Record<string, unknown>) => {
+      hostFirstParent = (options as { firstParent: boolean }).firstParent;
+      const answer = { total: 1, done: true, gen: ++hostGen };
+      await second.promise;
+      return answer;
+    });
+    await s.start();
+    const changing = s.setFilters(filters({ text: 'needle' }));
+    const sorting = s.setOptions({ ...s.options, firstParent: true });
+    first.resolve();
+    await changing;
+    expect(s.loading).toBe(true);
+    expect(s.rows.size).toBe(0);
+    second.resolve();
+    await sorting;
+    expect([hostFilter, hostFirstParent, hostGen]).toEqual(['needle', true, 3]);
+    expect(s.modelGen).toBe(3);
+    expect(s.title).toBe('Needle');
+    expect(s.selectedRows().map(r => r.h)).toEqual([hash(7)]);
+    expect(s.loading).toBe(false);
+  });
+
+  it('orders two filter mutations even when the older host call is delayed', async () => {
+    const s = create();
+    const first = deferred<void>();
+    let hostGen = 1;
+    let hostFilter = '';
+    reply('rows', () => rowsResult(0, [row(hostFilter === 'second' ? 2 : hostFilter === 'first' ? 1 : 0)], { gen: hostGen }));
+    reply('setFilters', async ({ filters }: Record<string, unknown>) => {
+      const text = (filters as LogFilters).text;
+      if (text === 'first') await first.promise;
+      hostFilter = text;
+      return { total: 1, done: true, gen: ++hostGen, title: text };
+    });
+    await s.start();
+    const earlier = s.setFilters(filters({ text: 'first' }));
+    const newest = s.setFilters(filters({ text: 'second' }));
+    await tick();
+    const beforeRelease = callsOf('setFilters').map(c => (c.params.params as { filters: LogFilters }).filters.text);
+    first.resolve();
+    await Promise.all([earlier, newest]);
+    expect({ filter: s.filters.text, hostFilter, title: s.title }).toEqual({ filter: 'second', hostFilter: 'second', title: 'second' });
+    expect(s.selectedRows().map(r => r.h)).toEqual([hash(2)]);
+    expect(s.modelGen).toBe(3);
+    expect(s.loading).toBe(false);
+    expect(beforeRelease).toEqual(['first']);
+  });
+
+  it('keeps the newer repository refresh generation while model options are pending', async () => {
+    const s = create();
+    const answer = deferred<typeof filtersAnswer>();
+    reply('setFilters', answer.promise);
+    reply('rows', rowsResult(0, [row(0)]));
+    await s.start();
+    const changing = s.setFilters(filters({ text: 'next' }));
+    reply('rows', rowsResult(0, [row(6)], { gen: 6 }));
+    const head = { ...baseRepo.head, hash: hash(6) };
+    rpcTransport.emitEvent('logRefreshEvent', { tabId: 't1', event: {
+      refs: [], head, repos: [{ ...baseRepo, head }], total: 1, done: true, gen: 6,
+    } });
+    rpcTransport.emitEvent('logLoadingEvent', { tabId: 't1', loading: false });
+    expect(s.loading).toBe(true);
+    expect(s.rows.size).toBe(0);
+    answer.resolve(filtersAnswer);
+    await changing;
+    expect(s.modelGen).toBe(6);
+    expect(s.head.hash).toBe(hash(6));
+    expect(s.selectedRows().map(r => r.h)).toEqual([hash(6)]);
+    expect(s.loading).toBe(false);
+  });
+
+  it('does not queue model writes behind a pending first page or publish its late rows', async () => {
+    const s = create();
+    reply('rows', rowsResult(0, [row(0)]));
+    await s.start();
+    const oldRows = deferred<RowsResult>();
+    reply('rows', oldRows.promise);
+    reply('setFilters', { ...filtersAnswer, gen: 2 });
+    const changing = s.setFilters(filters({ text: 'next' }));
+    await tick();
+    expect(s.modelGen).toBe(2);
+    expect(s.loading).toBe(true);
+    reply('rows', rowsResult(0, [row(3)], { gen: 3 }));
+    reply('setOptions', { total: 1, done: true, gen: 3 });
+    await s.setOptions({ ...s.options, firstParent: true });
+    oldRows.resolve(rowsResult(0, [row(2)], { gen: 2 }));
+    await changing;
+    expect(s.modelGen).toBe(3);
+    expect(s.selectedRows().map(r => r.h)).toEqual([hash(3)]);
+    expect(s.loading).toBe(false);
+  });
+
+  it('does not dispatch queued mutations or publish a late filter reply after closing the tab', async () => {
+    const s = create();
+    const answer = deferred<typeof filtersAnswer>();
+    reply('setFilters', answer.promise);
+    await s.start();
+    const changing = s.setFilters(filters({ text: 'test' }));
+    const queued = s.setOptions({ ...s.options, firstParent: true });
+    s.stop();
+    answer.resolve(filtersAnswer);
+    await Promise.all([changing, queued]);
+    expect(callsOf('setOptions')).toHaveLength(0);
+    expect(callsOf('rows')).toHaveLength(1);
+    expect(s.title).not.toBe(filtersAnswer.title);
+    expect(s.rows.size).toBe(0);
+  });
+
   it('keeps the latest sort and finds its anchor on a later page by exact hash', async () => {
     const s = create();
     reply('rows', rowsResult(0, [row(0), row(1)]));
@@ -587,9 +709,10 @@ describe('LogStore: host methods', () => {
       ? rowsResult(0, Array.from({ length: 200 }, (_, i) => row(i + 10)), current)
       : rowsResult(200, [row(1)], current));
     reply('findCommit', { index: 200, hash: hash(1) });
-    await s.setOptions({ ...s.options, sort: 'date' });
+    const latest = s.setOptions({ ...s.options, sort: 'date' });
+    expect(callsOf('setOptions')).toHaveLength(1);
     earlier.resolve({ total: 1, done: true, gen: 2 });
-    await stale;
+    await Promise.all([stale, latest]);
     expect(s.modelGen).toBe(3);
     expect(paramsOf('findCommit')).toMatchObject({ query: hash(1) });
     expect(callsOf('findCommit')).toHaveLength(1);
