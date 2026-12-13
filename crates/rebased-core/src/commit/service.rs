@@ -1510,7 +1510,15 @@ impl CommitService {
                 if !seen.insert(id) {
                     return Err(CoreError::Invalid("Select each shelf only once.".into()));
                 }
-                self.shelf.validated_sections(id, paths)?;
+                let root = self.shelf.root_of(id).ok_or_else(|| {
+                    CoreError::NotFound(format!("Shelved changeList {id} not found"))
+                })?;
+                let repo = self.repo_for(root).await?.ok_or_else(|| {
+                    CoreError::NotFound(format!("Repository {root} is not available"))
+                })?;
+                self.shelf
+                    .preflight_unshelve(&self.exec, &repo, id, paths)
+                    .await?;
             }
         }
         for id in ids {

@@ -15,7 +15,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::commit::git_ops::{self, delete_files_only, rollback_changes};
 use crate::commit::patch::{
-    apply_patch, build_patch, read_patch_utf8, split_patch, PatchFile, PatchPurpose, PatchResult,
+    apply_patch, build_patch, read_patch_utf8, split_patch, verify_apply_paths, PatchFile,
+    PatchPurpose, PatchResult,
 };
 use crate::commit::{new_id, unix_now_secs};
 use crate::error::CoreError;
@@ -123,15 +124,129 @@ fn header_pairs(section: &str) -> impl Iterator<Item = (String, String)> + '_ {
     })
 }
 
+#[derive(Default)]
+struct SectionPaths {
+    old_marker: Option<String>,
+    new_marker: Option<String>,
+    rename_from: Option<String>,
+    rename_to: Option<String>,
+    copy_from: Option<String>,
+    copy_to: Option<String>,
+    added: bool,
+    deleted: bool,
+    text_hunk: bool,
+}
+
+impl SectionPaths {
+    fn parse(section: &str) -> Option<Self> {
+        let mut paths = Self::default();
+        for line in section.lines().skip(1) {
+            // Hunk content may itself look like path metadata. Only the
+            // preamble supplies ownership; Git also checks its parsed scope.
+            if line.starts_with("@@ ") {
+                paths.text_hunk = true;
+                break;
+            }
+            if line == "GIT binary patch" {
+                break;
+            }
+            let (slot, value, marker) = if let Some(v) = line.strip_prefix("--- ") {
+                (&mut paths.old_marker, v, true)
+            } else if let Some(v) = line.strip_prefix("+++ ") {
+                (&mut paths.new_marker, v, true)
+            } else if let Some(v) = line.strip_prefix("rename from ") {
+                (&mut paths.rename_from, v, false)
+            } else if let Some(v) = line.strip_prefix("rename to ") {
+                (&mut paths.rename_to, v, false)
+            } else if let Some(v) = line.strip_prefix("copy from ") {
+                (&mut paths.copy_from, v, false)
+            } else if let Some(v) = line.strip_prefix("copy to ") {
+                (&mut paths.copy_to, v, false)
+            } else {
+                if line.starts_with("new file mode ") {
+                    if paths.added {
+                        return None;
+                    }
+                    paths.added = true;
+                }
+                if line.starts_with("deleted file mode ") {
+                    if paths.deleted {
+                        return None;
+                    }
+                    paths.deleted = true;
+                }
+                continue;
+            };
+            if slot.is_some() {
+                return None;
+            }
+            // Git can delimit unquoted names containing spaces with a tab.
+            let value = if marker {
+                value.split('\t').next()?
+            } else {
+                value
+            };
+            *slot = Some(shelf_git_path(value)?);
+        }
+        Some(paths)
+    }
+
+    fn movement(&self) -> Option<Option<(&str, &str, ChangeStatus)>> {
+        match (
+            self.rename_from.as_deref(),
+            self.rename_to.as_deref(),
+            self.copy_from.as_deref(),
+            self.copy_to.as_deref(),
+        ) {
+            (Some(old), Some(new), None, None) => Some(Some((old, new, ChangeStatus::Renamed))),
+            (None, None, Some(old), Some(new)) => Some(Some((old, new, ChangeStatus::Copied))),
+            (None, None, None, None) => Some(None),
+            _ => None,
+        }
+    }
+
+    fn matches(&self, file: &PatchFile) -> bool {
+        let old = file.old_path.as_deref().unwrap_or(&file.path);
+        let new = file.path.as_str();
+        let added = file.status == ChangeStatus::Added;
+        let deleted = file.status == ChangeStatus::Deleted;
+        if self.added != added || self.deleted != deleted || (added && deleted) {
+            return false;
+        }
+        match self.movement() {
+            Some(Some((source, dest, kind)))
+                if source == old
+                    && dest == new
+                    && file.status == kind
+                    && file.old_path.is_some() => {}
+            Some(None)
+                if file.old_path.is_none()
+                    && !matches!(file.status, ChangeStatus::Renamed | ChangeStatus::Copied) => {}
+            _ => return false,
+        }
+        let side = |marker: &str, prefix: &str, path: &str, absent: bool| {
+            if absent {
+                marker == "/dev/null"
+            } else {
+                marker.strip_prefix(prefix) == Some(path)
+            }
+        };
+        match (&self.old_marker, &self.new_marker) {
+            (Some(before), Some(after)) => {
+                side(before, "a/", old, added) && side(after, "b/", new, deleted)
+            }
+            (None, None) => !self.text_hunk,
+            _ => false,
+        }
+    }
+}
+
 // A non-empty raw diff does not prove the patch holds every change.
 // Validate the whole shelf before even a partial apply: archiving the
 // selected paths also rewrites the remaining sections.
 fn checked_sections(patch: &str, files: &[PatchFile]) -> Result<Vec<(String, String)>, CoreError> {
     let mut sections = split_patch(patch);
-    let expected: HashMap<_, _> = files
-        .iter()
-        .map(|f| (f.path.as_str(), f.old_path.as_deref().unwrap_or(&f.path)))
-        .collect();
+    let expected: HashMap<_, _> = files.iter().map(|f| (f.path.as_str(), f)).collect();
     let invalid = || {
         CoreError::Invalid(
             "Shelf patch has missing, duplicate, or incomplete file sections. No changes applied."
@@ -144,14 +259,15 @@ fn checked_sections(patch: &str, files: &[PatchFile]) -> Result<Vec<(String, Str
     let mut seen = HashSet::new();
     for (path, section) in &mut sections {
         let mut pairs = header_pairs(section).filter_map(|(old, new)| {
-            let (key, source) = expected.get_key_value(new.as_str())?;
-            (old == *source).then_some(*key)
+            let (key, file) = expected.get_key_value(new.as_str())?;
+            (old == file.old_path.as_deref().unwrap_or(&file.path)).then_some((*key, *file))
         });
-        let key = pairs.next().ok_or_else(invalid)?;
+        let (key, file) = pairs.next().ok_or_else(invalid)?;
         if key.is_empty()
             || pairs.next().is_some()
             || !seen.insert(key)
             || !has_patch_change(section)
+            || !SectionPaths::parse(section).is_some_and(|paths| paths.matches(file))
         {
             return Err(invalid());
         }
@@ -401,6 +517,29 @@ impl Shelf {
         checked_sections(&self.read_patch(id), &item.files)
     }
 
+    pub(super) async fn preflight_unshelve(
+        &self,
+        exec: &GitExecutor,
+        repo: &Repository,
+        id: &str,
+        paths: Option<&[String]>,
+    ) -> Result<(), CoreError> {
+        let item = self
+            .get(id)
+            .ok_or_else(|| CoreError::NotFound(format!("Shelf {id} not found")))?;
+        if item.root != repo.root().to_string_lossy() {
+            return Err(CoreError::Invalid(
+                "Shelf belongs to another repository".into(),
+            ));
+        }
+        let sections = self.validated_sections(id, paths)?;
+        let (patch, files) = selected_patch(&sections, &item.files, paths);
+        if patch.is_empty() {
+            return Ok(());
+        }
+        verify_apply_paths(exec, repo, &patch, &files).await
+    }
+
     /// Applies shelved files to the work tree. `paths` limits the files
     /// (the whole shelf otherwise). Applied files are removed from the
     /// shelf when `remove_applied`; an emptied shelf goes to Recently
@@ -439,17 +578,7 @@ impl Shelf {
             ));
         }
         let sections = self.validated_sections(id, paths)?;
-        let files: Vec<PatchFile> = self.items[idx]
-            .files
-            .iter()
-            .filter(|f| paths.is_none_or(|ps| ps.contains(&f.path)))
-            .cloned()
-            .collect();
-        let patch: String = sections
-            .iter()
-            .filter(|(path, _)| paths.is_none_or(|ps| ps.contains(path)))
-            .map(|(_, section)| section.as_str())
-            .collect();
+        let (patch, files) = selected_patch(&sections, &self.items[idx].files, paths);
         if patch.trim().is_empty() {
             return Ok(ShelfApplyOutcome::default());
         }
@@ -711,39 +840,26 @@ impl Shelf {
         };
         let mut files = Vec::new();
         for (_, section) in split_patch(patch) {
-            let field = |prefix: &str| {
-                section
-                    .lines()
-                    .find_map(|l| l.strip_prefix(prefix))
-                    .map(|value| shelf_git_path(value).ok_or_else(invalid))
-                    .transpose()
-            };
-            let (path, old_path, status) = match (
-                field("rename from ")?,
-                field("rename to ")?,
-                field("copy from ")?,
-                field("copy to ")?,
-            ) {
-                (Some(old), Some(path), None, None) => (path, Some(old), ChangeStatus::Renamed),
-                (None, None, Some(old), Some(path)) => (path, Some(old), ChangeStatus::Copied),
-                (None, None, None, None) => {
-                    // Without raw index records, only the symmetric pair is
-                    // admissible when Git did not record a rename or copy.
+            let paths = SectionPaths::parse(&section).ok_or_else(invalid)?;
+            let (path, old_path, status) = match paths.movement().ok_or_else(invalid)? {
+                Some((old, path, status)) => (path.to_owned(), Some(old.to_owned()), status),
+                None => {
+                    // Without rename or copy metadata, only a unique symmetric
+                    // Git header is admissible.
                     let mut same = header_pairs(&section).filter(|(old, new)| old == new);
                     let (_, path) = same.next().ok_or_else(invalid)?;
                     if same.next().is_some() {
                         return Err(invalid());
                     }
-                    let status = if section.lines().any(|l| l.starts_with("new file mode")) {
+                    let status = if paths.added {
                         ChangeStatus::Added
-                    } else if section.lines().any(|l| l.starts_with("deleted file mode")) {
+                    } else if paths.deleted {
                         ChangeStatus::Deleted
                     } else {
                         ChangeStatus::Modified
                     };
                     (path, None, status)
                 }
-                _ => return Err(invalid()),
             };
             let (old_blob, new_blob) = section
                 .lines()
@@ -769,6 +885,25 @@ impl Shelf {
             deleted: None,
         })
     }
+}
+
+fn selected_patch(
+    sections: &[(String, String)],
+    files: &[PatchFile],
+    paths: Option<&[String]>,
+) -> (String, Vec<PatchFile>) {
+    let includes = |path: &String| paths.is_none_or(|ps| ps.contains(path));
+    let patch = sections
+        .iter()
+        .filter(|(path, _)| includes(path))
+        .map(|(_, section)| section.as_str())
+        .collect();
+    let files = files
+        .iter()
+        .filter(|file| includes(&file.path))
+        .cloned()
+        .collect();
+    (patch, files)
 }
 
 /// `index <hex>..<hex>` blob hashes (all-zero hashes → `None`).
@@ -813,6 +948,123 @@ mod tests {
         commit_all, find, init_repo, open_repo, out, test_executor, TempDir,
     };
     use std::fs;
+
+    #[test]
+    fn shelf_section_checks_all_declared_paths() {
+        let file = PatchFile {
+            path: "dir with space/界.txt".into(),
+            old_path: Some("previous.txt".into()),
+            status: ChangeStatus::Renamed,
+            old_blob: None,
+            new_blob: None,
+            binary: None,
+        };
+        let mut paths = SectionPaths {
+            old_marker: Some("a/previous.txt".into()),
+            new_marker: Some("b/dir with space/界.txt".into()),
+            rename_from: Some("previous.txt".into()),
+            rename_to: Some("dir with space/界.txt".into()),
+            text_hunk: true,
+            ..Default::default()
+        };
+        assert!(paths.matches(&file));
+        paths.new_marker = Some("b/unselected.txt".into());
+        assert!(!paths.matches(&file));
+        paths.new_marker = Some("b/dir with space/界.txt".into());
+        paths.rename_from = Some("unselected.txt".into());
+        assert!(!paths.matches(&file));
+        paths.rename_from = Some("previous.txt".into());
+        paths.old_marker = None;
+        assert!(!paths.matches(&file));
+    }
+
+    #[tokio::test]
+    async fn shelf_rejects_unbound_selection_without_writing_git_or_shelf() {
+        let exec = test_executor();
+        let fixture = TempDir::new("shelf-path-owner");
+        let storage = TempDir::new("shelf-path-owner-storage");
+        let root = fixture.path();
+        init_repo(&exec, root).await;
+        std::fs::write(root.join("selected.txt"), "baseline\n").unwrap();
+        std::fs::write(root.join("neighbor.txt"), "untouched\n").unwrap();
+        commit_all(&exec, root, "base").await;
+        std::fs::write(root.join("selected.txt"), "selected edit\n").unwrap();
+        let repo = open_repo(&exec, root);
+        repo.refresh().await.unwrap();
+        let mut shelf = Shelf::new(storage.path().to_path_buf()).unwrap();
+        let id = shelf
+            .shelve(&exec, &repo, &local_changes(&repo), "ownership", true)
+            .await
+            .unwrap()
+            .id
+            .clone();
+        let saved_patch = shelf.read_patch(&id);
+        let snapshot = || {
+            [".git/HEAD", ".git/index", "selected.txt", "neighbor.txt"]
+                .map(|p| std::fs::read(root.join(p)).unwrap())
+        };
+        let original = snapshot();
+        let meta = std::fs::read(storage.path().join("shelf.json")).unwrap();
+        let mut mismatched = shelf.get(&id).unwrap().files.clone();
+        mismatched[0].path = "neighbor.txt".into();
+        assert!(apply_patch(&exec, &repo, &saved_patch, &mismatched)
+            .await
+            .is_err());
+        assert_eq!(snapshot(), original);
+        assert_eq!(
+            std::fs::read(storage.path().join("shelf.json")).unwrap(),
+            meta
+        );
+        assert_eq!(shelf.read_patch(&id), saved_patch);
+        shelf
+            .unshelve(&exec, &repo, &id, Some(&["selected.txt".to_string()]), true)
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("selected.txt")).unwrap(),
+            "selected edit\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("neighbor.txt")).unwrap(),
+            "untouched\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn shelf_owns_paths_for_real_git_empty_add_and_delete() {
+        let exec = test_executor();
+        let temp = TempDir::new("shelf-add-delete-paths");
+        let storage = TempDir::new("shelf-add-delete-data");
+        let root = temp.path();
+        init_repo(&exec, root).await;
+        std::fs::write(root.join("remove this.txt"), b"retained baseline\n").unwrap();
+        std::fs::write(root.join("untouched.txt"), b"keep\n").unwrap();
+        commit_all(&exec, root, "base").await;
+        std::fs::remove_file(root.join("remove this.txt")).unwrap();
+        std::fs::write(root.join("空 file.txt"), b"").unwrap();
+        let repo = open_repo(&exec, root);
+        repo.refresh().await.unwrap();
+        let mut shelf = Shelf::new(storage.path().to_path_buf()).unwrap();
+        let item = shelf
+            .shelve(&exec, &repo, &local_changes(&repo), "add and delete", true)
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(root.join("remove this.txt")).unwrap(),
+            b"retained baseline\n"
+        );
+        assert!(!root.join("空 file.txt").exists());
+        assert!(!shelf
+            .unshelve(&exec, &repo, &item.id, None, true)
+            .await
+            .unwrap());
+        assert!(!root.join("remove this.txt").exists());
+        assert_eq!(std::fs::read(root.join("空 file.txt")).unwrap(), b"");
+        assert_eq!(
+            std::fs::read(root.join("untouched.txt")).unwrap(),
+            b"keep\n"
+        );
+    }
 
     /// All local changes + unversioned files of a refreshed repo.
     fn local_changes(repo: &Repository) -> Vec<Change> {

@@ -512,6 +512,66 @@ fn match_diff_header(line: &str) -> Option<(String, String)> {
     Some((a.to_string(), b.to_string()))
 }
 
+// Ask Git's own parser what it would touch, without applying anything. The
+// reverse view reports the source of a move; the forward view its destination.
+pub(super) async fn verify_apply_paths(
+    exec: &GitExecutor,
+    repo: &Repository,
+    patch: &str,
+    files: &[PatchFile],
+) -> Result<(), CoreError> {
+    let invalid = || {
+        CoreError::Invalid(
+            "Patch paths do not match the selected files. No changes applied.".into(),
+        )
+    };
+    for reverse in [false, true] {
+        let mut args = vec!["apply", "--numstat", "-z"];
+        if reverse {
+            args.push("--reverse");
+        }
+        let output = exec
+            .run_with(
+                Some(repo.root()),
+                &args,
+                ExecOptions {
+                    input: Some(patch.as_bytes().to_vec()),
+                    quiet: true,
+                    ..Default::default()
+                },
+            )
+            .await?;
+        let mut actual = output
+            .stdout
+            .strip_suffix(&[0])
+            .ok_or_else(invalid)?
+            .split(|&c| c == 0)
+            .map(|line| {
+                line.splitn(3, |&c| c == b'\t')
+                    .nth(2)
+                    .filter(|p| !p.is_empty())
+                    .ok_or_else(invalid)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut expected: Vec<_> = files
+            .iter()
+            .map(|f| {
+                if reverse {
+                    f.old_path.as_deref().unwrap_or(&f.path).as_bytes()
+                } else {
+                    f.path.as_bytes()
+                }
+            })
+            .collect();
+        actual.sort_unstable();
+        expected.sort_unstable();
+        if actual != expected {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
 /// Applies a patch to the work tree only, falling back to a 3-way merge
 /// (which leaves conflicts in the index). New files are added to git, like
 /// IntelliJ's unshelve. Returns whether applying ended with conflicts.
@@ -524,6 +584,7 @@ pub async fn apply_patch(
     if patch.trim().is_empty() {
         return Ok(false);
     }
+    verify_apply_paths(exec, repo, patch, files).await?;
     let input = Some(patch.as_bytes().to_vec());
     let plain = ExecOptions {
         input: input.clone(),
