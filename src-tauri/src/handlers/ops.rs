@@ -5314,10 +5314,13 @@ mod tests {
     #[tokio::test]
     async fn update_dialog_integrates_only_the_configured_upstream_when_names_collide() {
         use test_support::git;
-        for method in ["merge", "rebase"] {
+        for method in ["rebase", "merge"] {
             let f = PushPair::new().await;
             git(&f.b, &["tag", "main", "team/release"]);
             git(&f.b, &["branch", "team/release", "HEAD"]);
+            git(&f.b, &["config", "rebase.updateRefs", "true"]);
+            git(&f.b, &["config", "fetch.pruneTags", "true"]);
+            git(&f.b, &["config", "remote.team.followRemoteHEAD", "always"]);
             let (review, props) = update_project_preview(&f.state, &root_of(&f.b))
                 .await
                 .unwrap();
@@ -5325,6 +5328,8 @@ mod tests {
             assert_eq!(props["upstream"], "refs/remotes/team/release");
             let local = git(&f.b, &["rev-parse", "HEAD"]);
             let peer = f.diverge();
+            git(&f.bare_b, &["tag", "ambient", "refs/heads/release"]);
+            git(&f.bare_b, &["symbolic-ref", "HEAD", "refs/heads/release"]);
             let neighbors = f.neighbors();
             let remote = git(&f.bare_b, &["show-ref", "--head"]);
             let result = review
@@ -5341,6 +5346,16 @@ mod tests {
             );
             assert_eq!(git(&f.b, &["rev-parse", "refs/remotes/team/release"]), peer);
             assert_eq!(git(&f.b, &["rev-parse", "refs/heads/team/release"]), local);
+            assert_eq!(
+                git(&f.b, &["symbolic-ref", "refs/remotes/team/HEAD"]).trim(),
+                "refs/remotes/team/main"
+            );
+            assert_eq!(git(&f.b, &["tag", "--list"]).trim(), "main");
+            assert!(f.state.executor.console_history().iter().any(|line| {
+                line.text.contains(" fetch ")
+                    && line.text.contains("--no-prune-tags")
+                    && line.text.contains("remote.team.followRemoteHEAD=never")
+            }));
             let parents = git(&f.b, &["show", "-s", "--format=%P", "HEAD"]);
             if method == "merge" {
                 assert_eq!(parents.trim(), format!("{} {}", local.trim(), peer.trim()));
@@ -5385,7 +5400,7 @@ mod tests {
                 .executor
                 .console_history()
                 .iter()
-                .any(|line| line.text.contains("git fetch ")));
+                .any(|line| line.text.contains(" fetch ")));
         }
     }
 

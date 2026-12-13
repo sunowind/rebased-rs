@@ -350,7 +350,20 @@ pub async fn update_repository(
         }
         _ => None,
     };
-    integrate_update(exec, root, method, saver, up, force_pushed).await
+    integrate_update(
+        exec,
+        root,
+        method,
+        saver,
+        up,
+        Integration::Configured(force_pushed),
+    )
+    .await
+}
+
+enum Integration {
+    Configured(Option<ForcePushed>),
+    Reviewed,
 }
 
 async fn integrate_update(
@@ -359,8 +372,12 @@ async fn integrate_update(
     method: UpdateMethod,
     mut saver: Option<&mut dyn ChangesSaver>,
     up: String,
-    force_pushed: Option<ForcePushed>,
+    scope: Integration,
 ) -> Result<UpdateResult, CoreError> {
+    let (force_pushed, reviewed) = match scope {
+        Integration::Configured(force_pushed) => (force_pushed, false),
+        Integration::Reviewed => (None, true),
+    };
     let opts = RunOptions::default();
     let before = engine::rev_parse(exec, root, "HEAD").await;
     let incoming = engine::count_commits(exec, root, &format!("HEAD..{up}")).await;
@@ -388,6 +405,10 @@ async fn integrate_update(
     let args: Vec<String> = match method {
         UpdateMethod::Rebase => {
             let mut a = vec!["rebase".to_string()];
+            if reviewed {
+                // The dialog names one checkout, never every branch pointing at replayed commits.
+                a.push("--no-update-refs".into());
+            }
             a.extend(auto.iter().map(|s| s.to_string()));
             a.push(up.clone());
             a
@@ -642,7 +663,10 @@ async fn fetch_tracking(exec: &GitExecutor, preview: &ResetPreview) -> Result<()
     exec.run(
         Some(&preview.root),
         &[
+            "-c",
+            &format!("remote.{}.followRemoteHEAD=never", preview.remote),
             "fetch",
+            "--no-prune-tags",
             "--no-tags",
             "--no-prune",
             "--no-recurse-submodules",
@@ -688,9 +712,17 @@ pub async fn update_reviewed(
     // short name as either the current branch or its upstream.
     let mut result = match saver.as_mut() {
         Some(boxed) => {
-            integrate_update(exec, root, method, Some(boxed.as_mut()), target, None).await?
+            integrate_update(
+                exec,
+                root,
+                method,
+                Some(boxed.as_mut()),
+                target,
+                Integration::Reviewed,
+            )
+            .await?
         }
-        None => integrate_update(exec, root, method, None, target, None).await?,
+        None => integrate_update(exec, root, method, None, target, Integration::Reviewed).await?,
     };
     if let UpdateOutcome::Operation(OperationOutcome::Conflicts {
         output,
