@@ -257,10 +257,10 @@ pub async fn method_for(
     let branch = engine::current_branch(exec, root)
         .await
         .ok_or_else(|| CoreError::Invalid("detached HEAD".into()))?;
-    let cfg = engine::get_config(exec, root, &format!("branch.{branch}.rebase"))
-        .await
-        .or_else(|| None)
-        .or(engine::get_config(exec, root, "pull.rebase").await);
+    let cfg = match engine::get_config(exec, root, &format!("branch.{branch}.rebase")).await {
+        Some(value) => Some(value),
+        None => engine::get_config(exec, root, "pull.rebase").await,
+    };
     Ok(match cfg.as_deref() {
         Some("true") | Some("merges") | Some("interactive") => UpdateMethod::Rebase,
         _ => UpdateMethod::Merge,
@@ -2137,6 +2137,60 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("detached HEAD"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn method_for_reads_pull_rebase_only_when_branch_has_no_setting() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (repo, exec) = standalone_repo("config-read").await;
+        let probe = TempDir::new("config-read-trace");
+        let wrapper = probe.path().join("git-probe");
+        let trace = probe.path().join("git-probe.calls");
+        std::fs::write(
+            &wrapper,
+            r#"#!/bin/sh
+printf '%s\n' "$*" >> "$0.calls"
+exec git "$@"
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let branch = engine::current_branch(&exec, repo.path()).await.unwrap();
+        let branch_key = format!("branch.{branch}.rebase");
+        sh(&exec, repo.path(), &["config", "pull.rebase", "true"]).await;
+        exec.set_git_path(wrapper.to_str());
+
+        assert_eq!(
+            method_for(&exec, repo.path(), UpdateMethodChoice::BranchDefault)
+                .await
+                .unwrap(),
+            UpdateMethod::Rebase
+        );
+        assert!(std::fs::read_to_string(&trace)
+            .unwrap()
+            .lines()
+            .any(|line| line.ends_with("config --get pull.rebase")));
+
+        sh(&exec, repo.path(), &["config", &branch_key, "false"]).await;
+        std::fs::write(&trace, "").unwrap();
+        assert_eq!(
+            method_for(&exec, repo.path(), UpdateMethodChoice::BranchDefault)
+                .await
+                .unwrap(),
+            UpdateMethod::Merge
+        );
+        let commands = std::fs::read_to_string(&trace).unwrap();
+        assert!(commands
+            .lines()
+            .any(|line| line.ends_with(&format!("config --get {branch_key}"))));
+        assert!(
+            !commands
+                .lines()
+                .any(|line| line.ends_with("config --get pull.rebase")),
+            "{commands}"
+        );
     }
 
     #[tokio::test]
