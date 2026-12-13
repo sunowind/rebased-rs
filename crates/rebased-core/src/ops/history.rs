@@ -702,6 +702,43 @@ fn merge_branch_args(branch: &str, options: &MergeBranchOptions) -> Vec<String> 
     args
 }
 
+/// Saving tracked changes can put an older .gitignore back on disk.
+/// A currently visible untracked file may then become invisible to Git.
+pub async fn ensure_stable_stash_paths(exec: &GitExecutor, root: &Path) -> Result<(), CoreError> {
+    engine::ensure_no_ignored_files(exec, root).await?;
+    let status = exec
+        .run_with(
+            Some(root),
+            &[
+                "--no-optional-locks",
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--no-renames",
+                "--untracked-files=all",
+            ],
+            ExecOptions {
+                quiet: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+    let entries = status.stdout.split(|b| *b == 0);
+    let untracked = entries.clone().any(|row| row.starts_with(b"?? "));
+    if untracked
+        && entries.filter_map(|row| row.get(3..)).any(|path| {
+            path.rsplit(|b| *b == b'/')
+                .next()
+                .is_some_and(|name| name.eq_ignore_ascii_case(b".gitignore"))
+        })
+    {
+        return Err(CoreError::Invalid(
+            "Saving .gitignore changes could hide untracked files. Commit the ignore rules or move untracked files out of the worktree first.".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Merges `branch` into the current branch (Smart Merge on local changes).
 pub async fn merge_branch(
     exec: &GitExecutor,
@@ -717,7 +754,9 @@ pub async fn merge_branch(
     }
     // Non-FF merges can overwrite ignored paths despite Git's flag.
     // Smart also saves/restores work outside the merge itself.
-    if !options.ff_only || options.smart_policy == SmartPolicy::Smart {
+    if options.smart_policy == SmartPolicy::Smart {
+        ensure_stable_stash_paths(exec, root).await?;
+    } else if !options.ff_only {
         engine::ensure_no_ignored_files(exec, root).await?;
     }
     let args = merge_branch_args(branch, options);
@@ -730,7 +769,12 @@ pub async fn merge_branch(
         |_force| {
             let arg_refs = arg_refs.clone();
             let run_opts = run_opts.clone();
-            async move { run_conflict_aware(exec, root, &arg_refs, &run_opts).await }
+            async move {
+                if options.smart_policy == SmartPolicy::Smart {
+                    engine::ensure_no_ignored_files(exec, root).await?;
+                }
+                run_conflict_aware(exec, root, &arg_refs, &run_opts).await
+            }
         },
         saver,
     )
@@ -773,7 +817,7 @@ pub async fn rebase_branch(
     options: &RebaseBranchOptions,
     saver: &mut dyn engine::ChangesSaver,
 ) -> Result<OperationOutcome, CoreError> {
-    engine::ensure_no_ignored_files(exec, root).await?;
+    ensure_stable_stash_paths(exec, root).await?;
     // A different branch is checked out first (interactive mode keeps the
     // branch checked out via the todo's base args).
     if !options.interactive {
@@ -855,7 +899,11 @@ pub async fn rebase_branch(
     // staged index status when restoring after an untracked-file failure.
     let mut tracked_saver = engine::StashSaver::new(false);
     let saved = engine::ChangesSaver::save(&mut tracked_saver, exec, root, "rebase").await?;
-    let result = run_conflict_aware(exec, root, &arg_refs, &RunOptions::default()).await;
+    // Do not bypass checkpoint restoration if the post-save check fails.
+    let result = match engine::ensure_no_ignored_files(exec, root).await {
+        Ok(()) => run_conflict_aware(exec, root, &arg_refs, &RunOptions::default()).await,
+        Err(error) => Err(error),
+    };
     engine::finish_saved_operation(exec, root, &mut tracked_saver, saved, result).await
 }
 

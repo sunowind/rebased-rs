@@ -1947,7 +1947,7 @@ async fn apply_rebase_smart_policy(
 ) -> Result<Option<OperationOutcome>, RpcError> {
     match policy {
         Some(SmartPolicy::Smart) => {
-            engine::ensure_no_ignored_files(exec, repo_root).await?;
+            history::ensure_stable_stash_paths(exec, repo_root).await?;
             let mut smart_saver = StashSaver::new(true);
             let outcome = rebased_core::ops::engine::smart_operation(
                 exec,
@@ -2671,7 +2671,7 @@ where
             return Ok(Some((root, outcome)));
         };
         // Ignored paths cannot be protected by a Smart stash.
-        engine::ensure_no_ignored_files(&state.executor, path).await?;
+        history::ensure_stable_stash_paths(&state.executor, path).await?;
         (root, source, props)
     };
     // Do not hold the mutation lock while the user decides.
@@ -5982,6 +5982,80 @@ mod tests {
             b"topic\n2\n3\n4\n5\n6\ndirty\n"
         );
         assert_eq!(snapshot(&a), original);
+    }
+
+    #[tokio::test]
+    async fn reviewed_merge_and_rebase_preserve_untracked_files_when_stashing_changes_to_ignore_rules(
+    ) {
+        use test_support::{commit_all, git, isolated, write};
+        if !isolated("handlers::ops::tests::reviewed_merge_and_rebase_preserve_untracked_files_when_stashing_changes_to_ignore_rules") {
+            return;
+        }
+        let mut cleanup = test_support::Cleanup::new();
+        for action in ["direct-rebase", "smart-rebase", "smart-merge"] {
+            let repo = cleanup.repo("ignore-rules-history");
+            write(&repo, "sub/.gitignore", "private\n");
+            commit_all(&repo, "ignore private");
+            git(&repo, &["switch", "-c", "topic"]);
+            write(&repo, "sub/private", "incoming");
+            git(&repo, &["add", "-f", "sub/private"]);
+            commit_all(&repo, "upstream");
+            let oid = git(&repo, &["rev-parse", "HEAD"]);
+            git(&repo, &["switch", "main"]);
+            write(&repo, "sub/.gitignore", "!private\n");
+            write(&repo, "sub/private", "irreplaceable");
+            assert_eq!(
+                git(&repo, &["ls-files", "--others", "--exclude-standard"]),
+                "sub/private\n"
+            );
+            let state = test_state();
+            let snapshot = || {
+                (
+                    git(&repo, &["show-ref", "--head"]),
+                    git(&repo, &["ls-files", "--stage"]),
+                    git(&repo, &["stash", "list", "--format=%H"]),
+                    std::fs::read(repo.join("sub/private")).unwrap(),
+                    std::fs::read(repo.join("sub/.gitignore")).unwrap(),
+                )
+            };
+            let before = snapshot();
+            let opts = history::RebaseBranchOptions::default();
+            let result = match action {
+                "direct-rebase" => history::rebase_branch(
+                    &state.executor,
+                    &repo,
+                    oid.trim(),
+                    &opts,
+                    &mut StashSaver::new(true),
+                )
+                .await
+                .map_err(RpcError::from),
+                "smart-rebase" => apply_rebase_smart_policy(
+                    &state.executor,
+                    &repo,
+                    oid.trim(),
+                    &opts,
+                    Some(SmartPolicy::Smart),
+                )
+                .await
+                .map(Option::unwrap),
+                _ => apply_merge_smart_policy(
+                    &state.executor,
+                    &repo,
+                    oid.trim(),
+                    &[],
+                    None,
+                    Some(SmartPolicy::Smart),
+                )
+                .await
+                .map(Option::unwrap),
+            };
+            assert_eq!(snapshot(), before, "{action}");
+            assert!(
+                result.unwrap_err().message.contains(".gitignore"),
+                "{action}"
+            );
+        }
     }
 
     #[tokio::test]
