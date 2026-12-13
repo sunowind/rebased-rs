@@ -22,6 +22,9 @@ use crate::rpc::RpcError;
 use crate::windows::MAIN_WINDOW;
 use crate::AppState;
 
+mod scoped_fetch;
+pub(super) use scoped_fetch::fetch_selected;
+
 /// KV key of the persisted Branches settings.
 const SETTINGS_KEY: &str = "branches.settings";
 
@@ -256,6 +259,9 @@ async fn fetch_open_repositories(state: &AppState) -> (usize, Vec<String>) {
 async fn run_top(app: &AppHandle, state: &AppState, params: &Value) -> Result<Value, RpcError> {
     let action =
         str_field(params, "action").ok_or_else(|| invalid("branches.runTop requires an action"))?;
+    if action == "fetch" {
+        return fetch_selected(state, params, None).await;
+    }
     // The shell passes the repository of the popup; the active repository is
     // only the fallback (multi-repository workbenches).
     let root = crate::handlers::require_root(state, str_field(params, "root"))?;

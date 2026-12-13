@@ -403,7 +403,7 @@ pub async fn action(
         "commit" => commit_action(app, state, tab_id, &args).await,
         "change" => change_action(app, state, tab_id, &args).await,
         "branch" => branch_action(app, state, &args, Some(tab_id)).await,
-        "command" => host_command(app, state, &args).await,
+        "command" => host_command(app, state, tab_id, &args).await,
         other => Err(invalid(format!("log.action: unknown command {other:?}"))),
     }
 }
@@ -1375,7 +1375,12 @@ pub(super) fn banner_log_request(
     Ok(Some(target))
 }
 
-async fn host_command(app: &AppHandle, state: &AppState, args: &Value) -> Result<Value, RpcError> {
+async fn host_command(
+    app: &AppHandle,
+    state: &AppState,
+    tab_id: &str,
+    args: &Value,
+) -> Result<Value, RpcError> {
     let id = str_field(args, "id").ok_or_else(|| invalid("log.action command requires id"))?;
     if id == "ideagittool.remotes" {
         crate::handlers::ops::open_targeted_remotes_dialog(app, state, &args["args"]).await?;
@@ -1384,19 +1389,11 @@ async fn host_command(app: &AppHandle, state: &AppState, args: &Value) -> Result
     if let Some(params) = banner_log_request(state, &id, args)? {
         return super::commit::operation(app, state, &params).await;
     }
+    if id == "ideagittool.fetch" {
+        return super::branches::fetch_selected(state, args, Some(tab_id)).await;
+    }
     let root = args_root(state, args)?;
     match id.as_str() {
-        "ideagittool.fetch" => {
-            rebased_core::ops::remote::fetch(
-                &state.executor,
-                Path::new(&root),
-                &rebased_core::ops::remote::FetchRemote::All,
-                false,
-                &RunOptions::default(),
-            )
-            .await?;
-            Ok(Value::Null)
-        }
         "ideagittool.createBranch" => {
             let p = args.get("args").cloned().unwrap_or(Value::Null);
             let from = str_field(&p, "startPoint");

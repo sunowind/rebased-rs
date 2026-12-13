@@ -1224,7 +1224,6 @@ export function App() {
 
   /** Palette entries run the very handlers of the toolbar / menus / shortcuts (no host duplication). */
   const paletteHandlers = useRef({
-    fetchBranches,
     runTopAction,
     focusCommit,
     toggleBranches,
@@ -1241,7 +1240,6 @@ export function App() {
     openQuickOpen,
   });
   paletteHandlers.current = {
-    fetchBranches,
     runTopAction,
     focusCommit,
     toggleBranches,
@@ -1286,7 +1284,11 @@ export function App() {
         enTitle: 'Fetch',
         subtitle: root ?? undefined,
         keywords: ['fetch', 'pull', 'download', 'origin'],
-        run: h.fetchBranches,
+        // The palette advertises one repository, unlike the workspace-wide toolbar action.
+        run: () => {
+          if (!root || activeRootRef.current !== root) return;
+          void runToolbarAction('fetch', () => commands.branchesRunTop({ action: 'fetch', root }).catch(reportErrorRef.current));
+        },
       },
       {
         id: 'git.updateProject',
