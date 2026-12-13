@@ -250,6 +250,23 @@
   min-width: 0;
   max-width: 100%;
 }
+.commit-scope {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.commit-scope-target {
+  min-width: 0;
+  margin-inline-start: auto;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--fg-secondary);
+}
+
 .commit-buttons {
   display: flex;
   align-items: center;

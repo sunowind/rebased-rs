@@ -2,7 +2,7 @@
 // historical commit snapshot only `Diff | Preview`, and a non-previewable file keeps the diff view
 // without any switch.
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/preact';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
 import { EditorView } from '@codemirror/view';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FileDiffResult } from '../../types/bindings';
@@ -56,6 +56,29 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('DiffViewer mode switch', () => {
+  it('shows the file name and keeps both full rename paths and the two navigation scopes', async () => {
+    const previous = vi.fn();
+    render(
+      <DiffViewer
+        path="long/destination/report.ts"
+        oldPath="long/source/source.ts"
+        fetchDiff={fetchDiff}
+        onPrevFile={previous}
+        canPrevFile
+      />,
+    );
+    const name = screen.getByText('report.ts');
+    expect(name.closest('.diff-title')?.getAttribute('title')).toBe(
+      'long/source/source.ts → long/destination/report.ts',
+    );
+    const differences = screen.getByRole('group', { name: 'Difference navigation' });
+    const files = screen.getByRole('group', { name: 'File navigation' });
+    expect(within(differences).getByRole('button', { name: 'Next Difference' })).toBeTruthy();
+    fireEvent.click(within(files).getByRole('button', { name: 'Previous File' }));
+    expect(previous).toHaveBeenCalledOnce();
+    await waitFor(() => expect(screen.getByText('1 difference')).toBeTruthy());
+  });
+
   it('offers Diff | Preview | Edit for a working-tree diff', async () => {
     render(<DiffViewer path="docs/readme.md" fetchDiff={fetchDiff} repoRoot="/repo" editable />);
     await waitFor(() => expect(screen.getByRole('button', { name: 'Diff' })).toBeTruthy());
@@ -438,10 +461,12 @@ describe('DiffViewer file navigation', () => {
 
     fireEvent.click(nextDiff);
     await waitFor(() => expect(document.querySelector('.diff-row.current')?.getAttribute('data-block')).toBe('0'));
+    expect(screen.getByText('Difference 1 of 2')).toBeTruthy();
     // No block before the first one, but the second Next is still available.
     expect((screen.getByRole('button', { name: 'Previous Difference' }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'Next Difference' }));
     await waitFor(() => expect(document.querySelector('.diff-row.current')?.getAttribute('data-block')).toBe('1'));
+    expect(screen.getByText('Difference 2 of 2')).toBeTruthy();
     expect((screen.getByRole('button', { name: 'Next Difference' }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole('button', { name: 'Previous Difference' }) as HTMLButtonElement).disabled).toBe(false);
   });

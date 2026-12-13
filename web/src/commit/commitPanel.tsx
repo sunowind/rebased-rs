@@ -125,7 +125,8 @@ export function CommitPanel({
   const [amendTarget, setAmendTarget] = useState<AmendCandidate & { expectedHead: string; expectedBranch?: string }>();
   const [loadingAmend, setLoadingAmend] = useState(false);
   const [error, setError] = useState<string | undefined>();
-  const [busy, setBusy] = useState(false);
+  const [submission, setSubmission] = useState<'commit' | 'push' | null>(null);
+  const busy = submission !== null;
   const [savingOptions, setSavingOptions] = useState(Boolean(optionWrite));
   const syncOptions = useCallback((failed: boolean) => {
     setSavingOptions(Boolean(optionWrite));
@@ -320,7 +321,7 @@ export function CommitPanel({
     }
     committing.current = true;
     setRetry(undefined);
-    setBusy(true);
+    setSubmission(push ? 'push' : 'commit');
     const submittedMessage = message;
     const submittedSnapshot = snapshot();
     try {
@@ -352,7 +353,7 @@ export function CommitPanel({
       // Error notification is shown by the host.
     } finally {
       committing.current = false;
-      setBusy(false);
+      setSubmission(null);
     }
   };
 
@@ -473,6 +474,23 @@ export function CommitPanel({
 
   const commitLabel = amend ? t('Amend Commit') : t('Commit');
   const commitAndPushLabel = amend ? t('Amend Commit and Push…') : t('Commit and Push…');
+  const checkedLabel =
+    included.size === 0
+      ? amend
+        ? t('Amend message only')
+        : t('No files checked')
+      : included.size === 1
+        ? t('1 file checked')
+        : t('{0} files checked', included.size);
+  const scopeRepo = state.repos.find((repo) => repo.root === (selectedRoots[0] ?? activeRoot ?? amendRoot));
+  const scopeLabel =
+    selectedRoots.length > 1
+      ? t('{0} repositories', selectedRoots.length)
+      : scopeRepo
+        ? [scopeRepo.name, scopeRepo.branch].filter(Boolean).join(' / ')
+        : '';
+  const commitActionLabel = submission === 'commit' ? t('Committing…') : commitLabel;
+  const pushActionLabel = submission === 'push' ? t('Committing and pushing…') : commitAndPushLabel;
   const amendLabel = amendTarget
     ? `${amendRepo?.name ?? amendTarget.root} · ${amendRepo?.branch ?? 'HEAD'} · ${amendTarget.hash.slice(0, 8)}${amendTarget.subject ? ` · ${amendTarget.subject}` : ''}`
     : t('last commit');
@@ -571,30 +589,37 @@ export function CommitPanel({
           )}
         </div>
       )}
-      <div class="commit-buttons">
+      <div class="commit-scope">
+        <span>{checkedLabel}</span>
+        {scopeLabel && (
+          <span class="commit-scope-target" data-tip={scopeLabel}>
+            {scopeLabel}
+          </span>
+        )}
+      </div>
+      <div class="commit-buttons" aria-busy={busy}>
         <Button
           primary
           onClick={() => doCommit(false)}
           disabled={busy || loadingAmend || savingOptions || savingSelection}
-          tip={commitLabel}
+          tip={commitActionLabel}
           shortcut="Ctrl+Enter"
         >
-          <span class="btn-label">{commitLabel}</span>
+          <span class="btn-label">{commitActionLabel}</span>
         </Button>
         <Button
           onClick={() => doCommit(true)}
           disabled={busy || loadingAmend || savingOptions || savingSelection}
-          tip={commitAndPushLabel}
+          tip={pushActionLabel}
           shortcut="Ctrl+Shift+K"
         >
-          <span class="btn-label">{commitAndPushLabel}</span>
+          <span class="btn-label">{pushActionLabel}</span>
         </Button>
-        {/* The gear doubles as the busy indicator: a separate spinner slot would squeeze the labels of a 260px panel. */}
         <ActionButton
           icon="general/settings"
           tip={t('Show Commit Options')}
           shortcut="Ctrl+O"
-          busy={busy}
+          disabled={busy}
           onClick={(e) => showOptions(e.currentTarget as Element)}
         />
       </div>

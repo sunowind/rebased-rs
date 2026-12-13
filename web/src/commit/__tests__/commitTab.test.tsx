@@ -278,6 +278,22 @@ describe('CommitTab: changes tree', () => {
     });
   });
 
+  it('shows checked files rather than the highlighted row as the submit scope', () => {
+    const a = change('a.ts');
+    const b = change('b.ts');
+    const state = commitState({
+      included: [changeKey(a)],
+      changelists: [
+        { id: 'default', name: 'Default Changelist', isDefault: true, files: [a, b].map(changeKey), changes: [a, b] },
+      ],
+    });
+    renderTab(state, { activeRoot: repoInfo.root });
+    fireEvent.click(treeItem('b.ts'));
+    expect(screen.getByText('1 file checked')).toBeTruthy();
+    expect(screen.getByText('rebased / main')).toBeTruthy();
+    expect(rpcTransport.callsOf('commitSetIncluded')).toHaveLength(0);
+  });
+
   it('shows a mixed parent checkbox for a partially included changelist and checks the whole list', async () => {
     const first = change('a.ts');
     const second = change('b.ts');
@@ -1106,6 +1122,7 @@ describe('CommitPanel', () => {
     fireEvent.input(messageBox(), { target: { value: 'first commit' } });
     fireEvent.click(screen.getByRole('button', { name: 'Commit and Push…' }));
     await waitFor(() => expect(rpcTransport.callsOf('commitCommit')).toHaveLength(1));
+    expect(screen.getByRole('button', { name: 'Committing and pushing…' })).toHaveProperty('disabled', true);
     fireEvent.input(messageBox(), { target: { value: 'next draft' } });
     await act(async () => finish({ ok: true }));
     expect(messageBox().value).toBe('next draft');

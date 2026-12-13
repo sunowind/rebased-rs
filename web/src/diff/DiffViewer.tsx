@@ -8,7 +8,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { ComponentChildren } from 'preact';
 import type { DiffHunk, FileDiffResult } from '../types/bindings';
-import { ActionButton, Segmented, Separator, Spacer, Toolbar } from '../lib/components';
+import { ActionButton, basename, Segmented, Separator, Toolbar } from '../lib/components';
 import { FileIcon } from '../lib/icons';
 import { t } from '../lib/l10n';
 import { revealInFinder } from '../lib/externalTools';
@@ -487,7 +487,24 @@ export function DiffViewer({
 
   return (
     <div class="diff-viewer">
-      <Toolbar class="diff-toolbar">
+      <Toolbar class="diff-toolbar diff-compare-toolbar">
+        <div class="diff-heading">
+          <span class="diff-title" data-tip={title} title={title}>
+            <FileIcon path={path} />
+            <span>{basename(path)}</span>
+          </span>
+          {mode === 'diff' && view && (
+            <span class="secondary diff-count">
+              {view.blocks === 0
+                ? t('No differences')
+                : current >= 0 && current < view.blocks
+                  ? t('Difference {0} of {1}', current + 1, view.blocks)
+                  : view.blocks === 1
+                    ? t('{0} difference', 1)
+                    : t('{0} differences', view.blocks)}
+            </span>
+          )}
+        </div>
         {canPreview && (
           <Segmented
             value={mode}
@@ -502,22 +519,24 @@ export function DiffViewer({
         )}
         {mode === 'diff' && (
           <>
-            <ActionButton
-              icon="general/up"
-              tip={t('Previous Difference')}
-              shortcut="Shift+F7"
-              disabled={!view?.blocks || current <= 0}
-              onClick={() => go(-1)}
-            />
-            <ActionButton
-              icon="general/down"
-              tip={t('Next Difference')}
-              shortcut="F7"
-              disabled={!view?.blocks || current >= (view?.blocks ?? 0) - 1}
-              onClick={() => go(1)}
-            />
+            <div class="diff-nav" role="group" aria-label={t('Difference navigation')}>
+              <ActionButton
+                icon="general/up"
+                tip={t('Previous Difference')}
+                shortcut="Shift+F7"
+                disabled={!view?.blocks || current <= 0}
+                onClick={() => go(-1)}
+              />
+              <ActionButton
+                icon="general/down"
+                tip={t('Next Difference')}
+                shortcut="F7"
+                disabled={!view?.blocks || current >= (view?.blocks ?? 0) - 1}
+                onClick={() => go(1)}
+              />
+            </div>
             {(onPrevFile || onNextFile) && (
-              <>
+              <div class="diff-nav diff-nav-files" role="group" aria-label={t('File navigation')}>
                 <ActionButton
                   icon="general/left"
                   tip={t('Previous File')}
@@ -530,7 +549,7 @@ export function DiffViewer({
                   disabled={!onNextFile || !canNextFile}
                   onClick={onNextFile}
                 />
-              </>
+              </div>
             )}
             {onOpenWindow && (
               <ActionButton icon="general/openNewTab" tip={t('Open in New Window')} onClick={onOpenWindow} />
@@ -606,20 +625,6 @@ export function DiffViewer({
               onClick={() => revealInFinder({ root: repoRoot, path })}
             />
           </>
-        )}
-        <Spacer />
-        <span class="diff-title" data-tip={title}>
-          <FileIcon path={path} />
-          <span>{title}</span>
-        </span>
-        {mode === 'diff' && view && (
-          <span class="secondary diff-count">
-            {view.blocks === 0
-              ? t('No differences')
-              : view.blocks === 1
-                ? t('{0} difference', 1)
-                : t('{0} differences', view.blocks)}
-          </span>
         )}
       </Toolbar>
       <div

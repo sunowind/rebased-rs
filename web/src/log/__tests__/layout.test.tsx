@@ -221,7 +221,7 @@ it('moves the one live preview between Bottom and Right without changing selecte
   const assertPreview = (vertical: boolean) => {
     const viewer = document.querySelector<HTMLElement>('.diff-viewer')!;
     expect(document.querySelectorAll('.diff-viewer')).toHaveLength(1);
-    expect(viewer.querySelector('.diff-title')?.textContent).toContain(path);
+    expect(viewer.querySelector('.diff-title')?.getAttribute('title')).toContain(path);
     expect(viewer.textContent).toContain(`bytes of ${path} at ${fileKey(2).slice(0, 8)} in ${A}`);
     expect(fileRow().getAttribute('aria-selected')).toBe('true');
     expect(screen.getByRole('grid').querySelector('[aria-selected="true"] .hash')?.textContent).toBe(

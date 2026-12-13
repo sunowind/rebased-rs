@@ -902,6 +902,16 @@
   "Remove Worktree": "移除工作树",
   "Remove worktree “{0}”?": "要移除工作树「{0}」吗？",
   "Open Worktree": "打开此工作树",
+  "Committing…": "正在提交…",
+  "{0} repositories": "{0} 个仓库",
+  "Amend message only": "仅修改提交说明",
+  "No files checked": "未勾选文件",
+  "1 file checked": "已勾选 1 个文件",
+  "{0} files checked": "已勾选 {0} 个文件",
+  "Committing and pushing…": "正在提交并推送…",
+  "Difference navigation": "差异导航",
+  "File navigation": "文件导航",
+  "Difference {0} of {1}": "第 {0} 处差异，共 {1} 处",
   "This worktree has modified or untracked files. It was not removed.": "此工作树有已修改或未跟踪的文件，未移除。",
   "The directory is deleted from disk. The branch itself is kept.": "该目录将从磁盘删除，分支本身会保留。"
 }

@@ -59,6 +59,18 @@ body {
   min-width: 0;
 }
 
+.diff-compare-toolbar {
+  flex-wrap: wrap;
+  padding-block: 3px;
+}
+
+.diff-heading {
+  display: flex;
+  align-items: center;
+  flex: 1 0 min(10.5rem, 100%);
+  min-width: 0;
+}
+
 .diff-title {
   display: inline-flex;
   align-items: center;
@@ -70,6 +82,11 @@ body {
   white-space: nowrap;
 }
 
+.diff-heading .diff-title {
+  flex: 1 1 auto;
+  max-width: none;
+}
+
 /* The label itself must be the ellipsized box; the icon stays at its natural width. */
 .diff-title > span {
   overflow: hidden;
@@ -78,8 +95,21 @@ body {
   min-width: 0;
 }
 
+.diff-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.diff-nav-files {
+  margin-inline-start: 3px;
+  padding-inline-start: 4px;
+  border-inline-start: 1px solid var(--separator);
+}
+
 .diff-count {
-  margin-left: 10px;
+  flex: none;
+  margin-inline: 6px;
   white-space: nowrap;
 }
 
@@ -103,6 +133,11 @@ body {
   outline: none;
   user-select: text;
   position: relative;
+}
+
+.diff-body:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
 }
 
 .diff-empty {

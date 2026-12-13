@@ -450,7 +450,7 @@ describe('DiffPreview', () => {
 
     fireEvent.click(next);
     await waitFor(() => expect(s.previewChange?.path).toBe('src/b.tsx'));
-    await waitFor(() => expect(container.querySelector('.diff-title')?.textContent).toContain('src/b.tsx'));
+    await waitFor(() => expect(container.querySelector('.diff-title')?.getAttribute('title')).toContain('src/b.tsx'));
     expect(screen.getByRole('button', { name: 'Next File' }).hasAttribute('disabled')).toBe(true);
     expect(screen.getByRole('button', { name: 'Previous File' }).hasAttribute('disabled')).toBe(false);
 

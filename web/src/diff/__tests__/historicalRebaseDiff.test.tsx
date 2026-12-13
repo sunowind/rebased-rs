@@ -76,7 +76,7 @@ it('C13.47 renders the actual historical blob sides and does not offer a working
       expect(app.querySelector('.diff-body')?.textContent).toContain('B old historical name');
       expect(app.querySelector('.diff-body')?.textContent).toContain('B historical renamed name');
     });
-    expect(app.querySelector('.diff-title')?.textContent).toContain(oldPath + ' → ' + name);
+    expect(app.querySelector('.diff-title')?.getAttribute('title')).toContain(oldPath + ' → ' + name);
     expect(screen.queryByRole('button', { name: 'Edit Source' })).toBeNull();
     expect(rpcTransport.callsOf('repoWriteFile')).toHaveLength(0);
     expect(rpcTransport.callsOf('appOpenInEditor')).toHaveLength(0);
