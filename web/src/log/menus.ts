@@ -186,7 +186,12 @@ export async function commitMenu(store: LogStore, anchor: Anchor) {
     applyCommit('cherryPick'),
     { separator: true },
     one ? checkoutEntry : { label: t('Checkout'), disabled: true },
-    { label: t('Show Repository at Revision'), disabled: !one, action: a('showRepositoryAtRevision') },
+    {
+      label: t('Preview First Changed File at Revision…'), disabled: !one || !compareRoot,
+      action: () => {
+        if (one && compareRoot) store.sendAction('commit', { id: 'showRepositoryAtRevision', root: compareRoot, hashes });
+      },
+    },
     {
       label: t('Compare Versions'), icon: 'vcs/diff', disabled: rows.length !== 2 || !compareRoot,
       hint: rows.length === 2 && !compareRoot ? t('Select commits from one repository') : undefined,

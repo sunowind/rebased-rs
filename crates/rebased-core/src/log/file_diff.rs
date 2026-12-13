@@ -107,11 +107,20 @@ fn parse_counts(s: &str) -> Option<(i32, i32)> {
     }
 }
 
-/// Shelf requests explicitly type a full object ID as a blob, not a tree.
-fn is_blob_revision(rev: &str) -> bool {
-    rev.strip_suffix("^{blob}").is_some_and(|oid| {
+fn is_typed_object_revision(rev: &str, suffix: &str) -> bool {
+    rev.strip_suffix(suffix).is_some_and(|oid| {
         matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit())
     })
+}
+
+/// Shelf requests explicitly type a full object ID as a blob, not a tree.
+fn is_blob_revision(rev: &str) -> bool {
+    is_typed_object_revision(rev, "^{blob}")
+}
+
+/// Explicit full-OID tree pairs opt into raw Git bytes for readonly previews.
+fn is_raw_tree_revision(rev: &str) -> bool {
+    is_typed_object_revision(rev, "^{tree}")
 }
 
 /// Number of lines of `rev:path` (0 when missing). `WORKTREE` reads the
@@ -143,11 +152,16 @@ async fn line_count(
         .stdout
     } else {
         let spec = format!("{rev}:{path}");
+        let mut args = Vec::new();
+        if is_raw_tree_revision(rev) {
+            args.push("--no-replace-objects");
+        }
+        args.extend(["cat-file", "blob", &spec]);
         let out = exec
             .run_with(
                 Some(root),
                 // A tree at this path is not file content and must not contribute line counts.
-                &["cat-file", "blob", &spec],
+                &args,
                 ExecOptions {
                     quiet: true,
                     allow_failure: true,
@@ -208,6 +222,8 @@ pub async fn file_diff(
     };
     let blob = is_blob_revision(&diff_left);
     let blob_pair = blob && diff_right.as_deref().is_some_and(is_blob_revision);
+    let raw_tree_pair =
+        is_raw_tree_revision(&diff_left) && diff_right.as_deref().is_some_and(is_raw_tree_revision);
     let local_head = diff_right.is_none() && diff_left == "HEAD" && old_path.is_none();
     let single_file = !blob && old_path.is_none() && status.is_none();
     let mut args: Vec<String> = vec![
@@ -227,7 +243,10 @@ pub async fn file_diff(
         "-M".into(),
         format!("-U{context}"),
     ];
-    if blob {
+    if raw_tree_pair {
+        args.insert(0, "--no-replace-objects".into());
+    }
+    if blob || raw_tree_pair {
         args.push("--no-textconv".into());
     }
     args.push(diff_left);
@@ -252,7 +271,7 @@ pub async fn file_diff(
             &args.iter().map(String::as_str).collect::<Vec<_>>(),
             ExecOptions {
                 quiet: true,
-                allow_failure: !blob,
+                allow_failure: !blob && !raw_tree_pair,
                 ..Default::default()
             },
         )
@@ -405,10 +424,15 @@ pub async fn read_revision_text(
     } else {
         format!("{rev}:{path}")
     };
+    let mut args = Vec::new();
+    if is_raw_tree_revision(rev) {
+        args.push("--no-replace-objects");
+    }
+    args.extend(["cat-file", "-p", &spec]);
     let out = exec
         .run_with(
             Some(root),
-            &["cat-file", "-p", &spec],
+            &args,
             ExecOptions {
                 quiet: true,
                 allow_failure: true,

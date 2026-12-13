@@ -614,7 +614,7 @@
   "Checkout Revision '{0}'": "签出修订 '{0}'",
   "Tag '{0}'": "标签 '{0}'",
   "Branch '{0}'": "分支 '{0}'",
-  "Show Repository at Revision": "显示修订时的仓库",
+  "Preview First Changed File at Revision…": "预览此修订中的首个变更文件…",
   "Compare Versions": "比较版本",
   "Log changed. Select all again.": "提交列表已变化，请重新全选。",
   "Select consecutive commits to squash": "请选择连续的提交进行合并",

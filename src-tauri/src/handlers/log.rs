@@ -50,6 +50,7 @@ mod local_ref;
 #[cfg(test)]
 mod parent_preview_tests;
 mod remove_commits;
+mod repository_revision;
 mod restore_files;
 mod selected_changes;
 mod update_ref;
@@ -499,6 +500,11 @@ async fn commit_action(
     if matches!(id.as_str(), "checkoutBranch" | "checkoutRevision") {
         return checkout::run(app, state, tab_id, args).await;
     }
+    if id == "showRepositoryAtRevision" {
+        let request = repository_revision::request(state, tab_id, args).await?;
+        windows::open_diff_window(app, &request)?;
+        return Ok(Value::Null);
+    }
     let root = args_root(state, args)?;
     let root = require_open_repo(state, &root)?;
     let hashes = str_list_field(args, "hashes");
@@ -507,18 +513,6 @@ async fn commit_action(
         "copy" => {
             let text = str_field(args, "arg").unwrap_or_else(|| hashes.join("\n"));
             write_clipboard(app, &text)?;
-            Ok(Value::Null)
-        }
-        "showRepositoryAtRevision" => {
-            let revision = hashes
-                .first()
-                .cloned()
-                .ok_or_else(|| invalid("log.action requires a hash"))?;
-            let path = resolve_action_path(state, &root, args, &hashes).await?;
-            windows::open_diff_window(
-                app,
-                &DiffWindowRequest::diff(&root, &path, &revision, "WORKTREE"),
-            )?;
             Ok(Value::Null)
         }
         "showInLog" => {
