@@ -12,8 +12,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{AppHandle, State};
 
-use rebased_core::exec::ExecOptions;
-
 use crate::dialog_host::emit_typed_to;
 use crate::errors::{invalid, parse_value, to_json, unknown_method};
 use crate::handlers::dialog::DialogRowsEvent;
@@ -112,13 +110,14 @@ pub async fn after_merge_event(
     event: MergeEvent,
 ) -> Result<MergeFollowup, RpcError> {
     let cancelled = snapshot.finish.result == MergeResult::Cancel;
+    let version = snapshot.editor_version;
     if !state
         .conflicts
         .save_editor_progress(
             &entry.session_id,
             &entry.file_path,
             snapshot.finish,
-            snapshot.editor_version,
+            version,
             event == MergeEvent::Progress,
         )
         .await?
@@ -132,7 +131,10 @@ pub async fn after_merge_event(
     let mut session_ended = false;
     if entry.standalone_single_file && event == MergeEvent::Finish {
         if !cancelled {
-            stage_conflicted_file(state, &entry.root, &entry.file_path).await?;
+            state
+                .conflicts
+                .stage_editor_result(&entry.session_id, &entry.file_path, version)
+                .await?;
             if let Some(repo) = state.repos.get(&entry.root) {
                 let _ = repo.refresh().await;
             }
@@ -155,35 +157,6 @@ pub async fn after_merge_event(
         rows,
         session_ended,
     })
-}
-
-/// `git add -- <path>` of one merged file (the checked path is repository
-/// relative and validated).
-pub async fn stage_conflicted_file(
-    state: &AppState,
-    root: &str,
-    rel_path: &str,
-) -> Result<(), RpcError> {
-    crate::handlers::validate_repo_relative_path(root, rel_path)?;
-    let out = state
-        .executor
-        .run_with(
-            Some(std::path::Path::new(root)),
-            &["add", "--", rel_path],
-            ExecOptions {
-                quiet: true,
-                allow_failure: true,
-                ..Default::default()
-            },
-        )
-        .await?;
-    if out.exit_code != 0 {
-        return Err(invalid(format!(
-            "git add -- {rel_path} failed: {}",
-            out.stderr
-        )));
-    }
-    Ok(())
 }
 
 /// Typed Stage-2 counterpart of the `merge:<winId>` / `merge:closeRequested`
@@ -1347,6 +1320,141 @@ mod tests {
     #[tokio::test]
     async fn standalone_apply_stages_the_typed_result_instead_of_either_side() {
         check_standalone_finish(MergeResult::Resolved, "typed result\n").await;
+    }
+
+    #[tokio::test]
+    async fn standalone_finish_stages_only_the_literal_reviewed_conflict() {
+        use test_support::{commit_all, git, git_may_fail, isolated, write};
+        if !isolated(
+            "handlers::merge::tests::standalone_finish_stages_only_the_literal_reviewed_conflict",
+        ) {
+            return;
+        }
+        const FILE: &str = "selected[1].txt";
+        const NEIGHBOR: &str = "selected1.txt";
+        let mut cleanup = test_support::Cleanup::new();
+        let a = cleanup.repo("merge-exact-a");
+        let b = cleanup.repo("merge-exact-b");
+        for dir in [&a, &b] {
+            write(dir, FILE, "base conflict\n");
+            write(dir, NEIGHBOR, "neighbor HEAD\n");
+            commit_all(dir, "base");
+            write(dir, NEIGHBOR, "neighbor staged\n");
+            git(dir, &["add", "--", NEIGHBOR]);
+            write(dir, NEIGHBOR, "neighbor worktree\n");
+        }
+        git(&b, &["stash", "push", "-m", "preserve neighbor edits"]);
+        git(&b, &["switch", "-c", "side"]);
+        write(&b, FILE, "other side\n");
+        commit_all(&b, "side");
+        git(&b, &["switch", "main"]);
+        write(&b, FILE, "main side\n");
+        commit_all(&b, "main");
+        assert!(git_may_fail(&b, &["merge", "side"]).contains("CONFLICT"));
+        write(&b, NEIGHBOR, "neighbor staged\n");
+        git(&b, &["add", "--", NEIGHBOR]);
+        write(&b, NEIGHBOR, "neighbor worktree\n");
+
+        let state = test_state();
+        for dir in [&a, &b] {
+            state.repos.open(dir).await.unwrap().unwrap();
+        }
+        state.set_active_root(a.to_str().map(str::to_owned));
+        let root = b.canonicalize().unwrap().to_string_lossy().into_owned();
+        let repo = state.repos.get(&root).unwrap();
+        let session = state.conflicts.start_session(&repo, None).await.unwrap();
+        let win = entry(&session.session_id, &root, FILE, None, true);
+        state
+            .conflicts
+            .validate_manual_merge_file(&session.session_id, FILE)
+            .await
+            .unwrap();
+        let (init, editor_version) = state
+            .conflicts
+            .open_editor(&session.session_id, FILE)
+            .await
+            .unwrap();
+        let original_a = [
+            std::fs::read(a.join(".git/index")).unwrap(),
+            std::fs::read(a.join(FILE)).unwrap(),
+            std::fs::read(a.join(NEIGHBOR)).unwrap(),
+        ];
+        let heads = git(&b, &["rev-parse", "HEAD", "MERGE_HEAD"]);
+        let neighbor = git(&b, &["ls-files", "--stage", "--", NEIGHBOR]);
+        let finish = MergeEditorSnapshot {
+            editor_version,
+            finish: MergeFinish {
+                result: MergeResult::Resolved,
+                lines: vec!["reviewed result".into(), String::new()],
+                states: init.progress.unwrap().states,
+                content_modified: true,
+            },
+        };
+        // Check the write-to-stage boundary without reliance on an OS race:
+        // a later external edit or substitution is refused before staging.
+        state
+            .conflicts
+            .save_editor_progress(
+                &session.session_id,
+                FILE,
+                finish.finish.clone(),
+                editor_version,
+                false,
+            )
+            .await
+            .unwrap();
+        let index = std::fs::read(b.join(".git/index")).unwrap();
+        write(&b, FILE, "external writer\n");
+        assert!(state
+            .conflicts
+            .stage_editor_result(&session.session_id, FILE, editor_version)
+            .await
+            .is_err());
+        assert_eq!(std::fs::read(b.join(FILE)).unwrap(), b"external writer\n");
+        assert_eq!(std::fs::read(b.join(".git/index")).unwrap(), index);
+        std::fs::remove_file(b.join(FILE)).unwrap();
+        write(&b, &format!("{FILE}/child.txt"), "unrelated child\n");
+        assert!(state
+            .conflicts
+            .stage_editor_result(&session.session_id, FILE, editor_version)
+            .await
+            .is_err());
+        assert_eq!(
+            std::fs::read(b.join(FILE).join("child.txt")).unwrap(),
+            b"unrelated child\n"
+        );
+        assert_eq!(std::fs::read(b.join(".git/index")).unwrap(), index);
+        assert!(state
+            .conflicts
+            .session_snapshot(&session.session_id)
+            .await
+            .is_ok());
+        std::fs::remove_dir_all(b.join(FILE)).unwrap();
+        write(&b, FILE, "reviewed result\n");
+
+        let outcome = after_merge_event(&state, &win, finish, MergeEvent::Finish)
+            .await
+            .unwrap();
+        assert!(outcome.session_ended);
+        assert_eq!(
+            git(&b, &["show", &format!(":0:{FILE}")]),
+            "reviewed result\n"
+        );
+        assert_eq!(std::fs::read(b.join(FILE)).unwrap(), b"reviewed result\n");
+        assert_eq!(git(&b, &["ls-files", "--stage", "--", NEIGHBOR]), neighbor);
+        assert_eq!(
+            std::fs::read(b.join(NEIGHBOR)).unwrap(),
+            b"neighbor worktree\n"
+        );
+        assert_eq!(git(&b, &["rev-parse", "HEAD", "MERGE_HEAD"]), heads);
+        assert_eq!(
+            [
+                std::fs::read(a.join(".git/index")).unwrap(),
+                std::fs::read(a.join(FILE)).unwrap(),
+                std::fs::read(a.join(NEIGHBOR)).unwrap(),
+            ],
+            original_a
+        );
     }
 
     async fn check_standalone_finish(result: MergeResult, expected: &str) {

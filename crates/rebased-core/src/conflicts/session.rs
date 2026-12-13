@@ -1524,6 +1524,86 @@ impl ConflictsService {
         .await
     }
 
+    /// Stage the last result of this standalone editor, never a pathspec group.
+    pub async fn stage_editor_result(
+        &self,
+        session_id: &str,
+        path: &str,
+        version: u32,
+    ) -> Result<(), CoreError> {
+        let sess = self.session(session_id)?;
+        let expected = read_file(&sess, path, |f| {
+            if f.editor_version != version
+                || !f.saved
+                || !matches!(f.resolution, FileResolution::Resolved(_))
+            {
+                return None;
+            }
+            let progress = f.saved_progress.as_ref()?;
+            Some(join_text(&progress.lines, f.crlf).into_bytes())
+        })
+        .flatten()
+        .ok_or_else(|| stale_editor(path))?;
+        sess.source
+            .check(&self.conflict_source(&sess.repo).await?, path)?;
+        if draft_worktree(&sess.root, path)? != expected {
+            return Err(Self::preserve_worktree_error(
+                path,
+                "The result was changed outside Rebased",
+            ));
+        }
+        // The positive path is literal, and an exact directory substitution
+        // must never widen it to descendants or stage a removal. The later
+        // check also catches a successful Git no-op.
+        let only = format!(":(top,literal){path}");
+        let exclude_children = format!(":(top,exclude,literal){path}/");
+        self.exec
+            .run(
+                Some(&sess.root),
+                &[
+                    "--no-literal-pathspecs",
+                    "add",
+                    "--ignore-removal",
+                    "--",
+                    &only,
+                    &exclude_children,
+                ],
+            )
+            .await?;
+        let staged = self
+            .exec
+            .run(
+                Some(&sess.root),
+                &[
+                    "--no-literal-pathspecs",
+                    "ls-files",
+                    "--stage",
+                    "-z",
+                    "--",
+                    &only,
+                    &exclude_children,
+                ],
+            )
+            .await?;
+        let stage_zero = std::str::from_utf8(&staged.stdout)
+            .ok()
+            .and_then(|record| record.strip_suffix('\0'))
+            .and_then(|record| record.split_once('\t'))
+            .is_some_and(|(meta, selected)| {
+                selected == path
+                    && matches!(
+                        meta.split(' ').collect::<Vec<_>>().as_slice(),
+                        ["100644" | "100755", _, "0"]
+                    )
+            });
+        if !stage_zero {
+            return Err(CoreError::Invalid(format!(
+                "Could not stage the reviewed file {path}. Check Git status before retrying."
+            )));
+        }
+        Ok(())
+    }
+
     async fn save_file_progress_with_review(
         &self,
         session_id: &str,
