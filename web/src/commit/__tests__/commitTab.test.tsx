@@ -152,6 +152,45 @@ describe('CommitSidebar: source groups and view options', () => {
     expect(rpcTransport.callsOf('commitCommit')).toHaveLength(0);
   });
 
+  it('B039: standalone multi-root Repository groups retain checks and the selected same-path change', () => {
+    const source = { ...staged, root: '/a' };
+    const changes = [staged, source];
+    const state = commitState({
+      repos: [repoInfo, { ...repoInfo, root: source.root, name: 'alpha', branch: 'other' }],
+      changelists: [{ id: 'default', name: list, isDefault: true, files: changes.map(changeKey), changes }],
+      included: [changeKey(source)],
+    });
+    rpcTransport.reply('commitSetSettings', undefined);
+    const onPreviewDiff = vi.fn();
+    const tab = (groupByRepository: boolean) => <CommitTab activeRoot={repoInfo.root} onPreviewDiff={onPreviewDiff}
+      state={{ ...state, settings: { ...state.settings, groupByRepository } }} />;
+    const { rerender } = render(tab(false));
+    const leaves = () => screen.getAllByText('staged.txt').map(el => el.closest<HTMLElement>('[role="treeitem"]')!);
+    fireEvent.mouseDown(leaves()[0]); // /repo starts first, but /a sorts first when grouped.
+    for (const enabled of [true, false]) {
+      click('View Options');
+      const item = screen.getByRole('menuitem', { name: 'Repository' });
+      expect(!!item.querySelector('.menu-icon > *')).toBe(!enabled);
+      fireEvent.click(item);
+      expect(rpcTransport.paramsOf('commitSetSettings')).toEqual({ groupByRepository: enabled });
+      rerender(tab(enabled));
+      const rows = screen.getAllByRole('treeitem');
+      expect(rows.map(el => el.querySelector('.label')?.textContent)).toEqual(enabled ?
+        [list, 'alpha', 'staged.txt', 'rebased', 'staged.txt'] : [list, 'staged.txt', 'staged.txt']);
+      if (enabled) {
+        expect(checkbox('alpha').checked).toBe(true);
+        expect(checkbox('rebased').checked).toBe(false);
+      }
+      expect(leaves().map(el => el.querySelector<HTMLInputElement>('.tree-check')!.checked)).toEqual([enabled, !enabled]);
+      expect(leaves()[Number(enabled)].getAttribute('aria-selected')).toBe('true');
+      click('Show Diff');
+      expect(onPreviewDiff).toHaveBeenLastCalledWith(staged, expect.any(Array));
+    }
+    expect(rpcTransport.callsOf('appSetActiveRepo')).toHaveLength(0);
+    expect(rpcTransport.callsOf('commitSetIncluded')).toHaveLength(0);
+    expect(rpcTransport.callsOf('commitSetSettings')).toHaveLength(2);
+  });
+
   it('round-trips Directory and Ignored Files while keeping the selected nested file and root', async () => {
     const { state, onPreviewDiff } = await mount();
     fireEvent.mouseDown(treeItem('staged.txt'));

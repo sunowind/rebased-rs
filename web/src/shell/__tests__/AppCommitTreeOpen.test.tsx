@@ -127,6 +127,26 @@ function checkReads(action: 'diff' | 'source' | 'blame' | 'history' | 'none', ro
 }
 
 describe('Commit tree through the application shell', () => {
+  it('B039: active-root Commit never offers Repository grouping even with a saved multi-root setting', async () => {
+    await mount('diff');
+    const initial = calls('appSetActiveRepo');
+    for (const enabled of [false, true]) {
+      const state = workspace('diff');
+      state.settings.groupByRepository = enabled;
+      act(() => rpcTransport.emitEvent('commitStateEvent', { state }));
+      const sidebar = within(document.querySelector<HTMLElement>('.commit-sidebar')!);
+      fireEvent.click(sidebar.getByRole('button', { name: 'View Options' }));
+      expect(screen.getByRole('menuitem', { name: 'Directory' })).toBeTruthy();
+      expect(screen.queryByRole('menuitem', { name: 'Repository' })).toBeNull();
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(selectedRepo()).toBe(second.root);
+      expect(row().querySelector<HTMLInputElement>('.tree-check')!.checked).toBe(false);
+    }
+    expect(calls('appSetActiveRepo')).toEqual(initial);
+    expect(calls('commitSetSettings')).toEqual([]);
+    checkReads('none');
+  });
+
   const showPreview = (enabled: boolean) => {
     const tabs = within(document.querySelector<HTMLElement>('.commit-sidebar .tw-tabs')!);
     fireEvent.click(tabs.getByRole('button', { name: 'Options' }));

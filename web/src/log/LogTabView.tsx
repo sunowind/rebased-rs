@@ -130,8 +130,8 @@ function CompareBanner() {
       <button type="button" class="link" onClick={() => s.sendCommand('ideagittool.compareRefs', { root: s.root, ref: c.with, with: c.ref })}>
         {t('Swap Branches')}
       </button>
-      <button type="button" class="link" onClick={() => s.sendCommand('ideagittool.compareRefs.files', { root: s.root, ref: c.ref, with: c.with })}>
-        {t('Show Files Diff')}
+      <button type="button" class="link" disabled>
+        {t('Show Files Diff')} ({t('Not supported')})
       </button>
     </div>
   );

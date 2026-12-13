@@ -388,7 +388,7 @@ export function BranchesPanel({ onHide }: { onHide: () => void }) {
                   { label: t('Update Branch Filter'), action: () => filterBy(...selected) },
                   { separator: true },
                   { label: t('Compare Branches'), disabled: !pair, action: () => pair && s.sendCommand('ideagittool.compareRefs', pair) },
-                  { label: t('Show Files Diff'), disabled: !pair, action: () => pair && s.sendCommand('ideagittool.compareRefs.files', pair) },
+                  { label: t('Show Files Diff'), disabled: true, hint: t('Not supported') },
                   { label: t('Update Selected'), icon: 'vcs/update', ...selectedUpdate(s, refs) },
                   { label: t('Delete Branches'), icon: 'general/delete', ...selectedDelete(s, selected.map(n => n.data?.ref)) },
                 ],

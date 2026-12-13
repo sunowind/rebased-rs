@@ -85,10 +85,10 @@ function mockServer(delayedThird?: Promise<DetailsResult>) {
   return () => saved;
 }
 
-function view(tabId: string, initialSettings: LogUiSettings, rebase = false) {
+function view(tabId: string, initialSettings: LogUiSettings, rebase = false, compare?: LogInit['compare']) {
   const head = { branch: 'main', hash: sha(2), detached: false, operation: 'none' } as const;
   const initial: LogInit = {
-    tabId, mode: 'log', title: 'Log', multi: true, root: A, refs: [], head,
+    tabId, mode: compare ? 'compare' : 'log', compare, title: 'Log', multi: true, root: A, refs: [], head,
     repos: [A, B].map((root, color) => ({ root, name: 'project', color, head: rebase ? { ...head, detached: true, operation: 'rebase', rebaseAbortToken: 'step-' + color } : head })),
     filters: { branches: [], users: [], paths: [], text: '', regex: false, matchCase: false },
     options: { sort: 'date', firstParent: false },
@@ -96,6 +96,21 @@ function view(tabId: string, initialSettings: LogUiSettings, rebase = false) {
   };
   return render(<LogTabView tabId={tabId} initial={initial} />);
 }
+
+it('C07.26: Compare banner shows file comparison is unavailable without disabling Swap Branches', async () => {
+  const saved = mockServer();
+  view('compare', saved(), false, { ref: sha(2), with: sha(1) });
+  await screen.findByText('fixture commit 2');
+  const files = screen.getByRole('button', { name: /^Show Files Diff/ }) as HTMLButtonElement;
+  expect(files.disabled).toBe(true);
+  expect(files.textContent).toContain('Not supported');
+  fireEvent.click(files);
+  expect(rpcTransport.callsOf('logAction')).toEqual([]);
+  fireEvent.click(screen.getByRole('button', { name: 'Swap Branches' }));
+  expect(rpcTransport.paramsOf('logAction')).toEqual({ command: 'command', args: {
+    id: 'ideagittool.compareRefs', args: { root: A, ref: sha(1), with: sha(2) },
+  } });
+});
 
 const layout = async (location: 'Bottom' | 'Right') => {
   const sidebar = document.querySelector<HTMLElement>('.log-right')!;
