@@ -462,12 +462,16 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
       }
       return true;
     }
-    if (e.key === 'F2') {
-      listActions(sel).edit.action();
-      return true;
-    }
-    if (ctrl && e.key === ' ') {
-      listActions(sel).activate.action();
+    if (e.key === 'F2' || (ctrl && e.key === ' ')) {
+      // The macOS binding stays Control, not Command. Consume a blocked chord
+      // here so it cannot fall through to Tree's plain-Space inclusion toggle.
+      if (e.defaultPrevented || e.repeat || e.altKey || e.shiftKey || e.metaKey ||
+          e.ctrlKey !== (e.key === ' ') || e.target !== e.currentTarget ||
+          document.activeElement !== e.currentTarget ||
+          document.querySelector('.modal-backdrop, .palette-backdrop, .popup')) return true;
+      const actions = listActions(sel);
+      if (e.key === 'F2') actions.edit.action();
+      else actions.activate.action();
       return true;
     }
     if (ctrl && e.shiftKey && e.key.toLowerCase() === 'h') {

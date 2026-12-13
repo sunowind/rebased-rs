@@ -132,13 +132,22 @@ const editItem = () => screen.queryByRole('menuitem', { name: /^Edit Changelist/
 const setItem = () => screen.queryByRole('menuitem', { name: /^Set Active Changelist/ });
 const reviewScope = { id: 'cl-review', root: b, keys: [b + '\0a.txt'] };
 
-for (const entry of ['B050 toolbar', 'B076 context'] as const) {
+const treeAt = (name: string) => item(name).closest<HTMLElement>('.tree')!;
+const activateKey = { key: ' ', code: 'Space', ctrlKey: true };
+const editKey = { key: 'F2', code: 'F2' };
+
+for (const entry of ['B050 toolbar', 'B076 context', 'keyboard'] as const) {
   const toolbar = entry === 'B050 toolbar';
-  const editCase = toolbar ? 'B049 toolbar' : 'B078 context';
-  const activeCase = toolbar ? 'B051 toolbar' : 'B077 context';
+  const editCase = entry === 'keyboard' ? 'B034 F2' : toolbar ? 'B049 toolbar' : 'B078 context';
+  const activeCase = entry === 'keyboard' ? 'B035 Ctrl+Space' : toolbar ? 'B051 toolbar' : 'B077 context';
   function selectReview() {
-    fireEvent.mouseDown(item(toolbar ? 'Review' : 'Working'));
-    open(entry, 'Review');
+    fireEvent.mouseDown(item(entry === 'B076 context' ? 'Working' : 'Review'));
+    if (entry === 'keyboard') {
+      const tree = treeAt('Review');
+      tree.focus();
+      expect(document.activeElement).toBe(tree);
+      expect(item('Review').getAttribute('aria-selected')).toBe('true');
+    } else open(entry, 'Review');
   }
 
   it.each(['Cancel', 'OK'])(editCase + ': edit the clicked Review, not the prior selection (%s)', async answer => {
@@ -163,7 +172,8 @@ for (const entry of ['B050 toolbar', 'B076 context'] as const) {
       },
     });
     selectReview();
-    fireEvent.click(editItem()!);
+    if (entry === 'keyboard') fireEvent.keyDown(treeAt('Review'), editKey);
+    else fireEvent.click(editItem()!);
     expect(rpcTransport.callsOf('commitEditChangelist').map(c => c.params)).toEqual([reviewScope]);
     const edit = within(await screen.findByRole('dialog', { name: 'Edit Changelist' }));
     const [name, comment] = edit.getAllByRole('textbox') as HTMLInputElement[];
@@ -196,18 +206,28 @@ for (const entry of ['B050 toolbar', 'B076 context'] as const) {
       } });
     });
     selectReview();
-    await act(async () => { fireEvent.click(setItem()!); });
+    await act(async () => {
+      if (entry === 'keyboard') fireEvent.keyDown(treeAt('Review'), activateKey);
+      else fireEvent.click(setItem()!);
+    });
     expect(rpcTransport.callsOf('commitSetActiveChangelist').map(c => c.params)).toEqual([reviewScope]);
     expect(marker('Review')).toBe('600');
     expect(marker('Working')).not.toBe('600');
     expect(item('Review').textContent).toContain('1 file');
     fireEvent.mouseDown(item('Review'));
-    open(entry, 'Review');
-    if (toolbar) expect(setItem()?.getAttribute('aria-disabled')).toBe('true');
-    else expect(setItem()).toBeNull();
+    if (entry === 'keyboard') {
+      fireEvent.keyDown(treeAt('Review'), activateKey);
+      expect(item('Review').querySelector<HTMLInputElement>('.tree-check')!.checked).toBe(true);
+      expect(rpcTransport.callsOf('commitSetIncluded')).toHaveLength(0);
+    } else {
+      open(entry, 'Review');
+      if (toolbar) expect(setItem()?.getAttribute('aria-disabled')).toBe('true');
+      else expect(setItem()).toBeNull();
+    }
     expect(rpcTransport.callsOf('commitSetActiveChangelist')).toHaveLength(1);
   });
 
+  if (entry === 'keyboard') continue;
   it(editCase + '/' + activeCase + ': no ambiguous target and no stale popup after switching', async () => {
     await mount();
     if (toolbar) {
@@ -232,6 +252,55 @@ for (const entry of ['B050 toolbar', 'B076 context'] as const) {
     expect(rpcTransport.callsOf('commitEditChangelist')).toHaveLength(0);
   });
 }
+
+it.each([editKey, activateKey])('B034/035: $code ignores invalid selections, modified repeats, drafts and a replacement list', async key => {
+  await openScope();
+  rpcTransport.replies({ commitEditChangelist: undefined, commitSetActiveChangelist: undefined, commitSetIncluded: undefined });
+  const tree = treeAt('Review');
+  tree.focus();
+  const invoke = () => fireEvent.keyDown(tree, key);
+  const untouched = () => {
+    expect(rpcTransport.callsOf('commitEditChangelist')).toEqual([]);
+    expect(rpcTransport.callsOf('commitSetActiveChangelist')).toEqual([]);
+    noWrites();
+  };
+  invoke();
+  fireEvent.mouseDown(item(untracked));
+  invoke();
+  fireEvent.mouseDown(item('Review'));
+  fireEvent.mouseDown(item('Working'), { metaKey: true });
+  invoke();
+  untouched();
+  fireEvent.mouseDown(item('Review'));
+  messageBox().focus();
+  fireEvent.keyDown(messageBox(), key);
+  fireEvent.keyDown(tree, key); // synthetic stale event from the now unfocused tree
+  tree.focus();
+  for (const guard of [{ repeat: true }, { altKey: true }, { shiftKey: true }, { isComposing: true }, { keyCode: 229 }, { metaKey: true }]) {
+    fireEvent.keyDown(tree, { ...key, ...guard });
+  }
+  if (key.key === ' ') fireEvent.keyDown(tree, { key: ' ', metaKey: true });
+  else fireEvent.keyDown(tree, { ...key, ctrlKey: true });
+  untouched();
+  act(() => rpcTransport.emitEvent('commitStateEvent', { state: { ...scopedState,
+    changelists: scopedState.changelists.map(l => l.id === target.id ? { ...l, id: 'replacement' } : l),
+  } }));
+  expect(item('Review').getAttribute('aria-selected')).toBe('false');
+  invoke();
+  untouched();
+  fireEvent.mouseDown(item('Review'));
+  invoke();
+  const method = key.key === 'F2' ? 'commitEditChangelist' : 'commitSetActiveChangelist';
+  expect(rpcTransport.callsOf(method).map(c => c.params)).toEqual([{ id: 'replacement', root: b, keys: [...reviewScope.keys, specialKey] }]);
+  act(() => rpcTransport.emitEvent('appActiveRepoEvent', { root: a }));
+  expect(item('Peer')).toBeTruthy();
+  invoke();
+  const newTree = treeAt('Peer');
+  newTree.focus();
+  fireEvent.keyDown(newTree, key);
+  expect(rpcTransport.callsOf(method)).toHaveLength(1);
+  expect(rpcTransport.callsOf('commitSetIncluded')).toHaveLength(0);
+});
 
 it('the shared F2 and Ctrl+Space routes retain the same selected file owner', async () => {
   await mount();
