@@ -42,7 +42,7 @@ pnpm --dir web install --frozen-lockfile --ignore-scripts
 pnpm dev
 ```
 
-运行 `pnpm build`，ARM64 安装包会生成到 `target/aarch64-apple-darwin/release/bundle/dmg/`。使用当前版本号运行 `bash scripts/verify-dmg.sh 0.3.1` 可验证临时安装并生成校验文件。可选运行 `bash scripts/install-cli.sh` 安装启动器，之后用 `rebased .` 打开仓库。
+运行 `pnpm build`，ARM64 安装包会生成到 `target/aarch64-apple-darwin/release/bundle/dmg/`。使用当前版本号运行 `bash scripts/verify-dmg.sh 0.3.2` 可验证临时安装并生成校验文件。可选运行 `bash scripts/install-cli.sh` 安装启动器，之后用 `rebased .` 打开仓库。
 
 在根目录运行 `pnpm install` 会启用 Husky。首次检查类型前先构建 WASM。每次提交前，Husky 会检查整个工作区的 Rust 格式、TypeScript 类型和翻译。未暂存的改动也可能阻止提交，钩子不会改写文件或暂存区。推送时不运行本地检查。
 
