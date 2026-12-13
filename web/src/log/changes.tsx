@@ -11,7 +11,7 @@ import { fileIconName } from '../lib/icons';
 import { t } from '../lib/l10n';
 import { anchorAt, MenuEntry } from '../lib/menu';
 import { canRestoreHistoricalFiles, changeAction, changesMenu, layoutMenu, restoreSelectedFiles } from './menus';
-import { changedFileRange } from './changeRange';
+import { changedFileRange, changedFilesDiffTarget } from './changeRange';
 import { refLabels, RefLabels } from './refs';
 import { useLogStoreSlice } from './store';
 import { formatDate } from './table';
@@ -36,6 +36,12 @@ function fileNode(c: Change, flat: boolean, parent?: string): CNode {
   return { key: `f:${JSON.stringify([c.root, parent, c.oldPath ?? null, c.path])}`, label: name, text: name, icon: fileIconName(c.path), labelClass: `st-${c.status}`, hint, data: { change: c }, tip: `${c.path}\n${statusTip(c)}` };
 }
 
+function visibleChanges(changes: Change[], paths: string[], onlyAffected: boolean) {
+  return onlyAffected && paths.length
+    ? changes.filter(c => paths.some(p => c.path === p || c.path.startsWith(p + '/') || c.oldPath === p))
+    : changes;
+}
+
 function ChangesTree({ onOpenFile }: { onOpenFile?: OpenFile }) {
   const s = useLogStoreSlice(['details', 'settings', 'filters', 'selection', 'rows']);
   const d = s.detailsMatchSelection ? s.details : null;
@@ -43,13 +49,10 @@ function ChangesTree({ onOpenFile }: { onOpenFile?: OpenFile }) {
   const selection = s.changedFilesSelection?.details === d ? s.changedFilesSelection.keys : new Set<string>();
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
 
-  const changes = useMemo(() => {
-    let list = d?.changes ?? [];
-    if (s.settings.showOnlyAffectedChanges && s.filters.paths.length) {
-      list = list.filter(c => s.filters.paths.some(p => c.path === p || c.path.startsWith(p + '/') || c.oldPath === p));
-    }
-    return list;
-  }, [d, s.settings.showOnlyAffectedChanges, s.filters.paths]);
+  const changes = useMemo(
+    () => visibleChanges(d?.changes ?? [], s.filters.paths, s.settings.showOnlyAffectedChanges),
+    [d, s.settings.showOnlyAffectedChanges, s.filters.paths],
+  );
 
   const nodes = useMemo((): CNode[] => {
     if (!d) return [];
@@ -184,12 +187,9 @@ function ChangesTree({ onOpenFile }: { onOpenFile?: OpenFile }) {
       onKeyDown={(e, sel) => {
         const ch = selectedChanges(new Set(sel.map(n => n.key)));
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
-          if (ch.length === 1 && (!d.toParents || sel.every(node => node.data?.change))) {
-            const c = ch[0];
-            const range = changedFileRange(d, c);
-            if (range) s.openDiff(c, range.left, range.right, d.toParents ? range.files : d.changes);
-          } else if (!d.toParents) {
-            changeAction(s, 'diff', ch);
+          if (!d.toParents || sel.every(node => node.data?.change)) {
+            const target = changedFilesDiffTarget(d, ch, changes);
+            if (target) s.openDiff(target.change, target.left, target.right, target.files);
           }
           return true;
         }
@@ -378,21 +378,17 @@ export function RightPanel({ onOpenFile }: { onOpenFile?: OpenFile } = {}) {
     layoutMenu(s),
   ];
   const currentDetails = s.detailsMatchSelection ? s.details : null;
-  const allChanges = currentDetails?.changes ?? [];
-  const selectedParentFile = currentDetails?.toParents && stored?.keys.size === 1 && selectedForRestore.length === 1
-    ? selectedForRestore[0] : undefined;
-  const selectedParentRange = selectedParentFile && currentDetails && changedFileRange(currentDetails, selectedParentFile);
+  const allChanges = visibleChanges(currentDetails?.changes ?? [], s.filters.paths, s.settings.showOnlyAffectedChanges);
+  const hasSelection = stored?.details === currentDetails && !!stored.keys.size;
+  const targets = hasSelection ? selectedForRestore : currentDetails?.toParents ? [] : allChanges.slice(0, 1);
+  const target = currentDetails && changedFilesDiffTarget(currentDetails, targets, allChanges);
   const showDiff = () => {
-    if (selectedParentFile && selectedParentRange) {
-      s.openDiff(selectedParentFile, selectedParentRange.left, selectedParentRange.right, selectedParentRange.files);
-    } else if (!currentDetails?.toParents) {
-      changeAction(s, 'diff', allChanges);
-    }
+    if (target) s.openDiff(target.change, target.left, target.right, target.files);
   };
   const tree = (
     <div class="log-right" style={{ height: '100%' }}>
       <Toolbar>
-        <ActionButton icon="vcs/diff" tip={t('Show Diff')} shortcut="Ctrl+D" disabled={currentDetails?.toParents ? !selectedParentRange : !allChanges.length} onClick={showDiff} />
+        <ActionButton icon="vcs/diff" tip={t('Show Diff')} shortcut="Ctrl+D" disabled={!target} onClick={showDiff} />
         <ActionButton icon="vcs/revert" tip={t('Restore Selected Files from Parent')} disabled={!canRestoreHistoricalFiles(s, selectedForRestore)} onClick={() => restoreSelectedFiles(s, 'revertSelected', selectedForRestore)} />
         <ActionButton icon="general/history" tip={t('History Up to Here')} disabled={!history} onClick={history} />
         {s.filters.paths.length > 0 && (

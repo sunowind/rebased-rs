@@ -791,3 +791,57 @@ it('C06.23: changing Directory grouping preserves the exact selected file despit
   expect(s.selection).toEqual(new Set([hash(1)]));
   expect(paramsOf('setSettings')).toEqual({ patch: { changesGroupByDirectory: true } });
 });
+
+
+it.each(['Cmd+D', 'toolbar'])('C06.03/.05: %s opens the selected older B file and only B navigation', async entry => {
+  const a = change('a/other.txt');
+  const b = change('z/target.txt', { root: '/other' });
+  const neighbor = change('z/neighbor.txt', { root: '/other' });
+  const onOpenDiff = vi.fn();
+  const s = create({
+    multi: true,
+    repos: [init().repos[0], { ...init().repos[0], root: '/other', name: 'same-name project', color: 2 }],
+  }, { onOpenDiff });
+  await s.start();
+  s.selection = new Set([hash(1)]);
+  s.details = details([a, neighbor, b], {
+    revs: { '/repo': { left: hash(5), right: hash(6) }, '/other': { left: hash(2), right: hash(1) } },
+  });
+  renderPanel(s);
+  fireEvent.mouseDown(treeItem('target.txt'));
+  if (entry === 'Cmd+D') {
+    const tree = screen.getByRole('tree');
+    tree.focus();
+    fireEvent.keyDown(tree, { metaKey: true, key: 'd' });
+  } else fireEvent.click(screen.getByRole('button', { name: 'Show Diff' }));
+  expect(onOpenDiff).toHaveBeenCalledExactlyOnceWith(b, hash(2), hash(1), [neighbor, b]);
+  expect(callsOf('action').map(call => (call.params.args as { id: string }).id)).toEqual(['followDiff']);
+});
+
+it('C06.05 uses the first visible file if no file is selected and refuses mixed-root or stale selection', async () => {
+  const a = change('a/primary.txt');
+  const b = change('z/secondary.txt', { root: '/other' });
+  const onOpenDiff = vi.fn();
+  const head = init().repos[0].head;
+  const s = create({ multi: true,
+    repos: [init().repos[0], { head, root: '/other', name: 'same-name project', color: 2 }],
+  }, { onOpenDiff });
+  reply('details', () => details([a, b], { left: hash(2), right: hash(1), revs: { '/repo': { left: hash(2), right: hash(1) }, '/other': { left: hash(6), right: hash(7) } } }));
+  await s.start();
+  s.selection = new Set([hash(1)]);
+  await s.loadDetails();
+  renderPanel(s);
+  const button = () => screen.getByRole('button', { name: 'Show Diff' });
+  expect(button().hasAttribute('disabled')).toBe(false);
+  fireEvent.click(button());
+  expect(onOpenDiff).toHaveBeenCalledExactlyOnceWith(a, hash(2), hash(1), [a]);
+  fireEvent.mouseDown(treeItem('primary.txt'));
+  fireEvent.mouseDown(treeItem('secondary.txt'), { metaKey: true, ctrlKey: true });
+  expect(button().hasAttribute('disabled')).toBe(true);
+  fireEvent.click(button());
+  fireEvent.keyDown(screen.getByRole('tree'), { metaKey: true, key: 'd' });
+  expect(onOpenDiff).toHaveBeenCalledTimes(1);
+  expect(callsOf('action').map(call => (call.params.args as { id: string }).id)).toEqual(['followDiff']);
+  await act(async () => { s.selection = new Set([hash(0)]); s.emit(['selection']); });
+  expect(button().hasAttribute('disabled')).toBe(true);
+});
