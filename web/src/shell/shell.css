@@ -573,9 +573,21 @@
 .worktrees-confirm-title {
   font-weight: 600;
   color: var(--fg);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+}
+
+.worktrees-remove-error {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.worktrees-remove-error .worktrees-confirm-button {
+  min-height: 26px;
+  height: auto;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .worktrees-confirm-hint {

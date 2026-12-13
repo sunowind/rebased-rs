@@ -1153,10 +1153,11 @@ export function App() {
     }
   };
 
-  const openRepo = async (path: string) => {
+  const openRepo = async (path: string, showCommit = false) => {
     try {
       const repo = await commands.appOpenRepo({ path });
       setActiveRoot(repo.root);
+      if (showCommit) setSideView('commit');
     } catch (e) {
       reportError(e);
     }
@@ -2125,7 +2126,7 @@ export function App() {
                       />
                     </div>
                     <div class="side-view" style={{ display: sideView === 'worktrees' ? 'flex' : 'none' }}>
-                      <WorktreesView root={activeRepo?.root} />
+                      <WorktreesView root={activeRepo?.root} onOpenWorktree={(path) => void openRepo(path, true)} />
                     </div>
                   </div>
                 </div>

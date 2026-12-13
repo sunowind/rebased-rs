@@ -140,6 +140,43 @@ it('A92: cancelling or rejecting the native File picker preserves the current re
   expect(rpcTransport.callsOf('appSetActiveRepo')).toHaveLength(0);
 });
 
+it('opens the refused linked worktree and switches to Commit for that directory', async () => {
+  const linked = { ...repo, root: '/fixture/linked-worktree', name: 'linked-worktree', activeBranch: 'pr-11' };
+  const removeError = `fatal: '${linked.root}' contains modified or untracked files, use --force to delete it`;
+  rpcTransport.replies({
+    appGetState: state([], [repo]),
+    appGetConsoleHistory: [],
+    opsWorktrees: (params: { op: string }) =>
+      params.op === 'remove'
+        ? { status: 'error', output: removeError }
+        : [
+            { path: repo.root, branch: 'main', bare: false, detached: false },
+            { path: linked.root, branch: 'pr-11', bare: false, detached: false },
+          ],
+    appOpenRepo: () => {
+      rpcTransport.emitEvent('appReposEvent', { repos: [repo, linked] });
+      return linked;
+    },
+  });
+  await act(() => {
+    render(<App />);
+  });
+  await act(() => rpcTransport.emitEvent('appReposEvent', { repos: [repo] }));
+  fireEvent.click(screen.getByRole('button', { name: 'Worktrees', pressed: false }));
+  const row = (await screen.findByText(linked.root)).closest('.worktrees-row')!;
+  fireEvent.click(within(row as HTMLElement).getByRole('button', { name: 'Remove…' }));
+  fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Open Worktree' }));
+
+  expect(rpcTransport.callsOf('appOpenRepo')).toHaveLength(1);
+  expect(rpcTransport.paramsOf('appOpenRepo')).toEqual({ path: linked.root });
+  const tabs = within(screen.getByRole('tablist', { name: 'Open repositories' }));
+  expect(await tabs.findByRole('tab', { name: /linked-worktree/, selected: true })).toBeTruthy();
+  expect(tabs.getByRole('tab', { name: /project/, selected: false })).toBeTruthy();
+  const worktreesTab = screen.getByRole('button', { name: 'Worktrees', pressed: false });
+  expect(within(worktreesTab.parentElement!).getByRole('button', { name: 'Commit', pressed: true })).toBeTruthy();
+});
+
 it('does not apply the active repo from a recents snapshot', async () => {
   rpcTransport.replies({
     appGetState: state([], [repo, other]),

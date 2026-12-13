@@ -252,6 +252,38 @@ describe('WorktreesView', () => {
     expect(screen.queryByText('Error')).toBeNull();
   });
 
+  it.each(['outcome', 'rejection'])(
+    'keeps the list and offers to open the exact worktree after a dirty refusal (%s)',
+    async (kind) => {
+      const onOpenWorktree = vi.fn();
+      render(<WorktreesView root="/repo" onOpenWorktree={onOpenWorktree} />);
+      const linked = '/private/tmp/a-long-path/pr-11';
+      await settle('/repo', [worktree('/repo'), worktree(linked, { branch: 'pr-11' }), worktree('/other')]);
+      const row = screen.getByText(linked).closest('.worktrees-row') as HTMLElement;
+      fireEvent.click(within(row).getByRole('button', { name: 'Remove…' }));
+      const dialog = screen.getByRole('alertdialog');
+      expect(within(dialog).getByText('Remove worktree “pr-11”?')).toBeTruthy();
+      expect(within(dialog).getByText(linked)).toBeTruthy();
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }));
+      const request = pending('/repo');
+      expect(request.params).toEqual({ root: '/repo', op: 'remove', path: linked });
+      const error = `fatal: '${linked}' contains modified or untracked files, use --force to delete it`;
+      await act(async () => {
+        if (kind === 'rejection') request.reject(new Error(error));
+        else request.resolve({ status: 'error', message: 'git worktree remove failed', output: error });
+      });
+
+      expect(screen.getByText('/repo')).toBeTruthy();
+      expect(screen.getByText('/other')).toBeTruthy();
+      expect(within(row).getByRole('alert').textContent).toContain('modified or untracked');
+      expect(screen.queryByText(error)).toBeNull();
+      const recovery = within(row).getByRole('button', { name: 'Open Worktree' });
+      fireEvent.click(recovery);
+      expect(onOpenWorktree).toHaveBeenCalledExactlyOnceWith(linked);
+      expect(rpc.calls.map((c) => c.params)).toEqual([{ root: '/repo', op: 'list' }, request.params]);
+    },
+  );
+
   it('cancels the remove confirmation with Escape without calling the host', async () => {
     render(<WorktreesView root="/repo" />);
     await settle('/repo', [worktree('/repo'), worktree('/repo/build')]);

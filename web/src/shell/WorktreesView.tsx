@@ -5,8 +5,8 @@
 //
 // Besides the read-only list, the panel mutates worktrees through the same `ops.worktrees` route:
 // `remove` (never the main worktree, always behind an inline confirmation) and `prune` (drops the
-// records of worktrees whose directory is gone). Both refresh the list afterwards and report host
-// failures in the panel's error slot.
+// records of worktrees whose directory is gone). Successful mutations refresh the list; a failed
+// removal keeps the target row and its recovery action visible.
 
 import type { JSX } from 'preact';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
@@ -21,6 +21,7 @@ import type { OpsWorktreesParams, WorktreeInfo } from '../types/bindings';
 export interface WorktreesViewProps {
   /** Root of the active repository; undefined while none is open. */
   root: string | undefined;
+  onOpenWorktree?: (path: string) => void;
 }
 
 /** `{ status, message }` of an `ops.*` OperationOutcome (`status: 'success'` on success). */
@@ -39,12 +40,18 @@ function sameWorktreePath(a: string, b: string): boolean {
 /** `ops.worktrees` keeps its polymorphic outcome (`Value`); callers narrow it. */
 const worktrees = (params: OpsWorktreesParams): Promise<unknown> => commands.opsWorktrees(params);
 
-export function WorktreesView({ root }: WorktreesViewProps) {
+function worktreeName(wt: WorktreeInfo): string {
+  return wt.branch ?? (wt.detached ? t('Detached HEAD') : (wt.head ?? '').slice(0, 8) || t('Branch'));
+}
+
+export function WorktreesView({ root, onOpenWorktree }: WorktreesViewProps) {
   const [list, setList] = useState<WorktreeInfo[] | undefined>();
   const [error, setError] = useState<string | undefined>();
   // Guard for rapid clicks and stale responses across repo switches.
   const activeRoot = useRef(root);
   const reqSeqRef = useRef(0);
+  const visitRef = useRef(0);
+  const [removeError, setRemoveError] = useState<{ path: string; message: string }>();
   const closeRowMenu = useRef<(() => void) | undefined>(undefined);
   const remoteRequest = useRef(0);
   const [remoteError, setRemoteError] = useState<string>();
@@ -67,6 +74,7 @@ export function WorktreesView({ root }: WorktreesViewProps) {
       closeRowMenu.current?.();
       closeRowMenu.current = undefined;
       setRemoteError(undefined);
+      setRemoveError(undefined);
       loadingRef.current = true;
       setLoading(true);
       setList(undefined);
@@ -103,9 +111,11 @@ export function WorktreesView({ root }: WorktreesViewProps) {
     activeRoot.current = root;
     setError(undefined);
     setConfirm(undefined);
+    setRemoving(null);
     load(true);
     return () => {
       activeRoot.current = undefined;
+      visitRef.current++;
       reqSeqRef.current++;
       closeRowMenu.current?.();
       closeRowMenu.current = undefined;
@@ -141,31 +151,49 @@ export function WorktreesView({ root }: WorktreesViewProps) {
     }, 350);
   };
 
-  /** Runs one `ops.worktrees` mutation and reloads the list; a non-success outcome lands in `error`. */
+  /** A refusal leaves the row available; only a successful operation reloads the list. */
   const mutate = useCallback(
     async (params: Omit<OpsWorktreesParams, 'root'>) => {
       if (!root || activeRoot.current !== root) return;
+      const visit = visitRef.current;
+      const isCurrent = () => activeRoot.current === root && visit === visitRef.current;
+      const showFailure = (message: string, output = '') => {
+        if (!isCurrent()) return;
+        if (params.op === 'remove' && params.path) {
+          // Git executes with LC_ALL=C. Keep other failures (for example locked worktrees) distinct.
+          const dirty = [message, output].some((text) => text.includes('contains modified or untracked files'));
+          setRemoveError({
+            path: params.path,
+            message: dirty ? t('This worktree has modified or untracked files. It was not removed.') : message,
+          });
+        } else setError(message);
+      };
       try {
         const outcome = (await worktrees({ root, ...params })) as OpOutcome | null;
-        if (activeRoot.current !== root) return;
+        if (!isCurrent()) return;
         if (outcome && outcome.status && outcome.status !== 'success') {
-          setError(outcome.message ?? outcome.output ?? t('The operation failed: {0}', outcome.status));
+          showFailure(
+            outcome.message ?? outcome.output ?? t('The operation failed: {0}', outcome.status),
+            outcome.output,
+          );
           return;
         }
         setError(undefined);
         load(true);
       } catch (e) {
-        if (activeRoot.current === root) setError(e instanceof Error ? e.message : String(e));
+        showFailure(e instanceof Error ? e.message : String(e));
       }
     },
     [root, load],
   );
 
   const removeWorktree = async (wt: WorktreeInfo) => {
+    const visit = visitRef.current;
     setConfirm(undefined);
+    setRemoveError(undefined);
     setRemoving(wt.path);
     await mutate({ op: 'remove', path: wt.path });
-    setRemoving(null);
+    if (visit === visitRef.current) setRemoving(null);
   };
 
   const pruneWorktrees = async () => {
@@ -211,6 +239,15 @@ export function WorktreesView({ root }: WorktreesViewProps) {
               // A worktree is an opened-repository root of its own (the host accepts it).
               const seq = reqSeqRef.current;
               const entries = externalToolEntries({ root: wt.path }, { remote: false });
+              if (onOpenWorktree && !wt.bare && !wt.prunable) {
+                entries.unshift({
+                  label: t('Open Worktree'),
+                  icon: 'nodes/folder',
+                  action: () => {
+                    if (seq === reqSeqRef.current) onOpenWorktree(wt.path);
+                  },
+                });
+              }
               entries.push({
                 label: t('Open Remote in Browser'),
                 icon: 'toolwindows/web',
@@ -221,10 +258,20 @@ export function WorktreesView({ root }: WorktreesViewProps) {
           >
             <Icon name="nodes/folder" size={14} />
             <div class="worktrees-text">
-              <div class="worktrees-branch">
-                {wt.branch ?? (wt.detached ? t('Detached HEAD') : (wt.head ?? '').slice(0, 8) || t('Branch'))}
-              </div>
+              <div class="worktrees-branch">{worktreeName(wt)}</div>
               <div class="worktrees-path mono">{wt.path}</div>
+              {removeError?.path === wt.path && (
+                <div class="worktrees-remove-error">
+                  <div class="worktrees-error-message" role="alert">
+                    {removeError.message}
+                  </div>
+                  {onOpenWorktree && !wt.bare && !wt.prunable && (
+                    <button type="button" class="worktrees-confirm-button" onClick={() => onOpenWorktree(wt.path)}>
+                      {t('Open Worktree')}
+                    </button>
+                  )}
+                </div>
+              )}
               {remoteError === wt.path && (
                 <div class="worktrees-error-message" role="alert">
                   {t('Could not open the browser. Check that this repository has a web remote.')}
@@ -287,9 +334,8 @@ export function WorktreesView({ root }: WorktreesViewProps) {
       </Toolbar>
       {confirm && (
         <div class="worktrees-confirm" role="alertdialog" aria-label={t('Remove Worktree')}>
-          <div class="worktrees-confirm-title" data-tip={confirm.path}>
-            {t('Remove the worktree at {0}?', confirm.path)}
-          </div>
+          <div class="worktrees-confirm-title">{t('Remove worktree “{0}”?', worktreeName(confirm))}</div>
+          <div class="worktrees-path mono">{confirm.path}</div>
           <div class="worktrees-confirm-hint">
             {t('The directory is deleted from disk. The branch itself is kept.')}
           </div>
