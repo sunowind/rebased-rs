@@ -96,7 +96,7 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, onRunTo
   const [fetching, setFetching] = useState(false);
   const [query, setQuery] = useState('');
   const [expanded, setExpanded] = useState<Record<string, boolean>>(() => persisted('expanded', {}, 'branches'));
-  const [selected, setSelected] = useState<string | undefined>();
+  const [selected, setSelected] = useState<BranchRow>();
   const [hover, setHover] = useState<string | undefined>();
   const [scrollTop, setScrollTop] = useState(0);
   const [height, setHeight] = useState(400);
@@ -108,9 +108,9 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, onRunTo
     window.clearTimeout(clickTimer.current);
     menuRequest.current++;
   };
-  const choose = (id: string | undefined) => {
+  const choose = (row: BranchRow | undefined) => {
     cancelPendingMenu();
-    setSelected(id);
+    setSelected(row);
   };
 
   useEffect(() => {
@@ -167,10 +167,15 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, onRunTo
   useEffect(() => {
     if (!query) return;
     const first = rows.find(r => r.kind === 'branch') ?? rows.find(r => selectable(r));
-    choose(first && selectable(first) ? first.id : undefined);
-  }, [query, state]);
+    choose(first && selectable(first) ? first : undefined);
+    // A refresh is not a new search: never move selection to a namesake in another clone.
+  }, [query]);
 
-  const index = rows.findIndex(r => r.id === selected);
+  const index = rows.findIndex(r => r.id === selected?.id && (selected.kind !== 'branch' ||
+    (r.kind === 'branch' && r.root === selected.root && r.ref.hash === selected.ref.hash)));
+  useLayoutEffect(() => {
+    if (selected && index < 0) choose(undefined);
+  }, [rows]);
 
   const scrollTo = (i: number) => {
     const el = listRef.current;
@@ -185,7 +190,7 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, onRunTo
   const select = (i: number) => {
     const r = rows[i];
     if (!r || !selectable(r)) return;
-    choose(r.id);
+    choose(r);
     scrollTo(i);
   };
 
@@ -220,7 +225,7 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, onRunTo
   };
 
   const openRefMenu = async (r: Extract<BranchRow, { kind: 'branch' }>, anchor: Anchor) => {
-    choose(r.id);
+    choose(r);
     const request = menuRequest.current;
     const addr = address(r);
     const items = await commands.branchesRefActions(addr).catch(() => [] as ActionItem[]);
@@ -288,10 +293,11 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, onRunTo
     // Delete / ⌫ runs the Delete action of the selected ref, like the context menu (hidden for the
     // current branch); while the search field has the key, it edits the query.
     if (
-      e.target !== searchRef.current &&
+      e.target === listRef.current &&
       r?.kind === 'branch' && !r.ref.current &&
       (e.key === 'Delete' || (isMac && e.key === 'Backspace')) && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey
     ) {
+      cancelPendingMenu();
       if (r.ref.type === 'local') {
         if (!e.repeat) editLocal(r, 'delete');
       } else fire(commands.branchesRunRef({ ...address(r), action: 'delete' }));
@@ -450,7 +456,7 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, onRunTo
                   {ROW_LABELS[r.label] ?? r.label}
                 </div>
               );
-            const sel = r.id === selected;
+            const sel = i === index;
             const cls = `branches-row ${sel ? 'selected' : ''}`;
             const common = {
               key: r.id,
@@ -464,7 +470,7 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, onRunTo
             };
             if (r.kind === 'action') {
               return (
-                <div {...common} class={`${cls} action`} onClick={() => (choose(r.id), runAction(r.item))}>
+                <div {...common} class={`${cls} action`} onClick={() => (choose(r), runAction(r.item))}>
                   <span class="branches-icon">{r.item.icon && <Icon name={r.item.icon} />}</span>
                   <span class="branches-label">
                     <Highlighted text={r.item.label} match={r.match} />
@@ -476,7 +482,7 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, onRunTo
             const pad = { paddingLeft: `${12 + r.depth * INDENT}px` };
             if (r.kind === 'section' || r.kind === 'folder' || r.kind === 'repo') {
               return (
-                <div {...common} style={{ ...style, ...pad }} onClick={() => (choose(r.id), setOpen(r.id, !r.expanded))}>
+                <div {...common} style={{ ...style, ...pad }} onClick={() => (choose(r), setOpen(r.id, !r.expanded))}>
                   <span class="branches-chevron">
                     <Icon name={r.expanded ? 'general/chevronDown' : 'general/chevronRight'} />
                   </span>
@@ -495,7 +501,7 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, onRunTo
                 style={{ ...style, ...pad }}
                 class={`${cls} branch ${ref.current ? 'current' : ''}`}
                 onClick={e => {
-                  choose(r.id);
+                  choose(r);
                   const anchor = rowAnchor(r.id);
                   if (e.detail > 1) return;
                   clickTimer.current = window.setTimeout(() => void openRefMenu(r, anchor), 220);

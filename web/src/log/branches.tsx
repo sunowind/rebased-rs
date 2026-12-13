@@ -94,7 +94,8 @@ export function BranchesPanel({ onHide }: { onHide: () => void }) {
       const kinds = r.current ? (['head'] as const) : r.type === 'remote' ? (['remote'] as const) : r.type === 'tag' ? (['tag'] as const) : (['local'] as const);
       const repoNames = merged ? (r.all ?? [r]).map(x => repoName(x.root ?? undefined)).join(', ') : undefined;
       return {
-        key: `ref:${merged ? '*' : (r.root ?? '')}:${r.fullName}`,
+        // A branch recreated or advanced while selected must be explicitly reselected.
+        key: JSON.stringify(['ref', merged ? '*' : r.root, r.fullName, r.type === 'local' ? r.hash : null]),
         label,
         text: r.name,
         prefix: (
@@ -297,7 +298,7 @@ export function BranchesPanel({ onHide }: { onHide: () => void }) {
           disabled={update.disabled}
           onClick={update.action}
         />
-        <ActionButton icon="general/delete" tip={sel.length > 1 ? t('Delete Branches') : t('Delete Branch')} disabled={!sel.length || sel.some(r => r.current)} onClick={() => sel.forEach(r => sendBranchAction(s, 'delete', r))} />
+        <ActionButton icon="general/delete" tip={sel.length > 1 ? t('Delete Branches') : t('Delete Branch')} disabled={!sel.length || sel.some(r => r.current) || rowRefs.some(r => r.type === 'local' && (r.all?.length ?? 1) !== 1)} onClick={() => sel.forEach(r => sendBranchAction(s, 'delete', r))} />
         <ActionButton icon="vcs/diff" tip={t('Compare with Current')} shortcut="Ctrl+D" disabled={!one || !!one.current} onClick={() => one && sendBranchAction(s, 'compare', one)} />
         <ActionButton
           icon="general/search"
@@ -350,9 +351,10 @@ export function BranchesPanel({ onHide }: { onHide: () => void }) {
           }}
           onOpen={n => filterBy(n)}
           onKeyDown={(e, selected) => {
-            if (selected.length !== 1 || e.isComposing || e.keyCode === 229 || e.repeat) return;
+            if (selected.length !== 1 || e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.repeat ||
+              e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
             const r = selected[0]?.data?.ref;
-            if ((e.key === 'Delete' || (isMac && e.key === 'Backspace' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey)) && r) {
+            if ((e.key === 'Delete' || (isMac && e.key === 'Backspace')) && r) {
               sendBranchAction(s, 'delete', r);
               return true;
             }

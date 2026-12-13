@@ -14,6 +14,8 @@ import { BranchesPanel } from '../branches';
 import { LogTable } from '../table';
 import { createLogStore, LogStoreContext, type LogStore, type LogStoreCallbacks } from '../store';
 
+// Exercise the macOS Backspace alias in the rendered component, not physical keyboard input.
+vi.mock('../../lib/keys', async () => ({ ...await vi.importActual<typeof import('../../lib/keys')>('../../lib/keys'), isMac: true }));
 vi.mock('../../lib/rpc', async () => (await import('../../test/rpcMock')).rpcModule());
 
 // `commands.logTabCall` is the single typed bridge for the dynamic LogService methods; keep the
@@ -1119,17 +1121,64 @@ describe('Log branches pane: two roots sharing branch and tag names', () => {
     expect(paramsOf('action')).toEqual(edit(id));
   });
 
-  it.each([['F2', 'rename'], ['Delete', 'delete']])('tree %s is scoped and leaves the search field alone', async (key, id) => {
+  it.each([['F2', 'rename'], ['Delete', 'delete'], ['Backspace', 'delete']])('C07.20/21: plain tree %s only targets the highlighted local branch', async (key, id) => {
     await show();
     reply('action', undefined);
+    const list = screen.getByRole('tree');
+    const search = screen.getByPlaceholderText('Search');
     fireEvent.mouseDown(tree().getAllByText('main')[1]);
-    if (key === 'Delete') fireEvent.keyDown(screen.getByRole('tree'), { key });
+    if (id === 'delete') fireEvent.keyDown(list, { key });
     fireEvent.mouseDown(local(1));
-    fireEvent.keyDown(screen.getByPlaceholderText('Search'), { key });
+    search.focus();
+    expect(fireEvent.keyDown(search, { key })).toBe(true);
+    list.focus();
+    expect(document.activeElement).toBe(list);
+    for (const guard of [{ metaKey: true }, { shiftKey: true }, { repeat: true }, { isComposing: true }, { keyCode: 229 }]) {
+      fireEvent.keyDown(list, { key, ...guard });
+    }
+    if (key === 'Backspace') {
+      // Tree speed-search consumes the first Backspace; it is not a delete.
+      fireEvent.keyDown(list, { key: 'f' });
+      expect(fireEvent.keyDown(list, { key })).toBe(false);
+    }
     expect(callsOf('action')).toEqual([]);
-    fireEvent.keyDown(screen.getByRole('tree'), { key });
+    expect(fireEvent.keyDown(list, { key })).toBe(false);
     expect(callsOf('action')).toHaveLength(1);
     expect(paramsOf('action')).toEqual(edit(id));
+  });
+
+  it('C07.15: toolbar cannot silently delete both clones of a merged local row', async () => {
+    await show();
+    reply('action', undefined);
+    setting('Group by Directory');
+    fireEvent.click(chip('Expand All'));
+    fireEvent.mouseDown(tree().getByText('x'));
+    const button = document.querySelector<HTMLButtonElement>('.branches-toolbar [data-tip^="Delete Branch"]')!;
+    button.click();
+    expect(callsOf('action')).toEqual([]);
+    expect(button.disabled).toBe(true);
+  });
+
+  it('C07.15/20/21: a replacement tip requires reselection before editing or deleting', async () => {
+    const onError = await show();
+    const error = new Error('The selected local branch changed.');
+    reply('action', () => Promise.reject(error));
+    fireEvent.mouseDown(local(1));
+    act(() => {
+      store!.refs = store!.refs.map(r => r.root === roots[1] && r.fullName === branch ? { ...r, hash: hash(88) } : r);
+      store!.emit(['refs']);
+    });
+    const list = screen.getByRole('tree');
+    list.focus();
+    for (const key of ['F2', 'Delete', 'Backspace']) fireEvent.keyDown(list, { key });
+    chip('Delete Branch').click();
+    expect(callsOf('action')).toEqual([]);
+    fireEvent.mouseDown(local(1));
+    fireEvent.click(chip('Delete Branch'));
+    await waitFor(() => expect(onError).toHaveBeenCalledWith(error));
+    expect(onError).toHaveBeenCalledOnce();
+    expect(callsOf('action')).toHaveLength(1);
+    expect(paramsOf('action')).toEqual({ command: 'branch', args: { ...edit('delete').args, expectedHash: hash(88) } });
   });
 
   it('never edits the first copy of a merged local row', async () => {
