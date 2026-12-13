@@ -130,6 +130,12 @@ export async function commitMenu(store: LogStore, anchor: Anchor) {
     action: () => { if (rebase && noMergesEditable) store.sendAction('commit', { ...rebase, id }); },
   });
 
+  const tagTarget = one && capturedReplay && !info.mixedRoots && info.operation === 'none' &&
+    (store.init.mode !== 'history' || annotateTarget) ? capturedReplay : undefined;
+  const newTag: MenuEntry = {
+    label: t('New Tag…'), disabled: !tagTarget,
+    action: () => { if (tagTarget) store.sendAction('commit', { id: 'newTag', ...tagTarget }); },
+  };
   const replay = info.mixedRoots || info.operation !== 'none' || info.hasMerges ? undefined : capturedReplay;
   const applyCommit = (id: 'cherryPick' | 'revert'): MenuEntry => ({
     label: id === 'cherryPick' ? t('Cherry-Pick') : rows.length > 1 ? t('Revert Commits') : t('Revert Commit'),
@@ -229,7 +235,7 @@ export async function commitMenu(store: LogStore, anchor: Anchor) {
     { separator: true },
     ...branchGroups,
     { label: t('New Branch…'), disabled: !canCheckout, action: rowDialog('newBranch') },
-    { label: t('New Tag…'), disabled: !one, action: a('newTag') },
+    newTag,
     { separator: true },
     { label: t('Go to Child Commit'), shortcut: '←', disabled: !one, action: () => void goToRelative(store, 'child', row) },
     { label: t('Go to Parent Commit'), shortcut: '→', disabled: !one, action: () => void goToRelative(store, 'parent', row) },
@@ -242,11 +248,11 @@ export async function commitMenu(store: LogStore, anchor: Anchor) {
     { separator: true },
     ...externalToolEntries({ root: repoRootOf(store, rows[0]), hash: one ? hashes[0] : undefined }),
   );
-  showMenu(store.init.mode === 'history' ? historyMenu(store, info, hashes, a, stagedRewrite, applyCommit, historyTarget, annotateTarget) : entries, anchor);
+  showMenu(store.init.mode === 'history' ? historyMenu(store, info, hashes, a, stagedRewrite, applyCommit, newTag, historyTarget, annotateTarget) : entries, anchor);
 }
 
 /** Vcs.FileHistory.ContextMenu */
-function historyMenu(store: LogStore, info: ContextInfo, hashes: string[], a: (id: string) => () => void, stagedRewrite: (id: 'fixup' | 'squashInto') => MenuEntry, applyCommit: (id: 'cherryPick' | 'revert') => MenuEntry, historyTarget?: ReturnType<typeof historyPreviewTarget>, annotateTarget?: ReturnType<typeof historyPreviewTarget>): MenuEntry[] {
+function historyMenu(store: LogStore, info: ContextInfo, hashes: string[], a: (id: string) => () => void, stagedRewrite: (id: 'fixup' | 'squashInto') => MenuEntry, applyCommit: (id: 'cherryPick' | 'revert') => MenuEntry, newTag: MenuEntry, historyTarget?: ReturnType<typeof historyPreviewTarget>, annotateTarget?: ReturnType<typeof historyPreviewTarget>): MenuEntry[] {
   const count = hashes.length;
   const one = count === 1;
   const getHash = one ? hashes[0] : undefined;
@@ -281,7 +287,7 @@ function historyMenu(store: LogStore, info: ContextInfo, hashes: string[], a: (i
     stagedRewrite('fixup'),
     stagedRewrite('squashInto'),
     { separator: true },
-    { label: t('New Tag…'), disabled: !one, action: a('newTag') },
+    newTag,
   ];
   if (info.webUrl) entries.push({ separator: true }, webEntry(info.webUrl, store));
   return entries;

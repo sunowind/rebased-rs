@@ -56,6 +56,7 @@ mod remove_commits;
 mod repository_revision;
 mod restore_files;
 mod selected_changes;
+mod tags;
 mod update_ref;
 pub(crate) use checkout::Target as LogResetTarget;
 
@@ -425,6 +426,9 @@ async fn commit_action(
     if id == "pushUpTo" {
         return open_push_up_to_dialog(app, state, args).await;
     }
+    if id == "newTag" {
+        return tags::open(app, state, tab_id, args).await;
+    }
     if id == "historyGet" {
         return history_get(state, tab_id, args).await;
     }
@@ -563,28 +567,6 @@ async fn commit_action(
             .await?;
             dialog::open_conflicts_if_any(app, state, &root).await?;
             Ok(outcome_json(&outcome))
-        }
-        "newTag" => {
-            let commit = hashes.first().cloned();
-            match str_field(args, "arg").filter(|s| !s.trim().is_empty()) {
-                Some(name) => {
-                    history::create_tag(
-                        exec,
-                        Path::new(&root),
-                        &name,
-                        None,
-                        commit.as_deref(),
-                        false,
-                    )
-                    .await?;
-                    Ok(Value::Null)
-                }
-                None => {
-                    crate::handlers::branches::open_new_tag_dialog(app, state, &root, commit)
-                        .await?;
-                    Ok(Value::Null)
-                }
-            }
         }
         "compareVersionsFiles" => {
             let revision = hashes.first().cloned().unwrap_or_else(|| "HEAD".into());

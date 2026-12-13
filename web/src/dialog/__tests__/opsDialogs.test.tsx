@@ -259,6 +259,27 @@ describe('ops.tag', () => {
     await waitFor(() => expect(submit).toHaveBeenCalledWith({ name: 'v2.0', force: false, commit: 'HEAD~2', message: 'Release notes' }));
   });
 
+  it('C10.09: Force consent is limited to the displayed object and commit', async () => {
+    const { submit } = open('ops.tag', { ...props, commit: hash(3), tags: ['one', 'two'], tagObjects: { one: hash(1), two: hash(2) } });
+    const [name, commit] = document.querySelectorAll<HTMLInputElement>('input.text-field');
+    const force = screen.getByRole('checkbox', { name: 'Force' }) as HTMLInputElement;
+    fireEvent.input(name, { target: { value: 'one' } });
+    fireEvent.click(force);
+    fireEvent.input(name, { target: { value: 'two' } });
+    expect(force.checked).toBe(false);
+    expect(screen.getByText(hash(2))).toBeTruthy();
+    expect(button('Create Tag').disabled).toBe(true);
+    fireEvent.click(force);
+    fireEvent.input(commit, { target: { value: 'HEAD~1' } });
+    expect(force.checked).toBe(false);
+    fireEvent.click(button('Create Tag'));
+    expect(submit).not.toHaveBeenCalled();
+    fireEvent.input(name, { target: { value: 'fresh' } });
+    expect(force.disabled).toBe(true);
+    fireEvent.click(button('Create Tag'));
+    await waitFor(() => expect(submit).toHaveBeenCalledWith({ name: 'fresh', commit: 'HEAD~1', force: false, message: '' }));
+  });
+
   it('warns about an existing tag and requires Force to overwrite it', async () => {
     const { submit } = open('ops.tag', props);
     // The first text field is the tag name; the second one is the commit.

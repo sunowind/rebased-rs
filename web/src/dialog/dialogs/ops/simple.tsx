@@ -197,7 +197,7 @@ registerDialog<NewBranchProps>('ops.newBranch', ({ props, submit, cancel }) => {
 
 // ------------------------------------------------------------------ Tag (GitTagDialog)
 
-registerDialog<{ root: string; repoName: string; currentBranch: string; commit?: string; tags: string[] }>('ops.tag', ({ props, submit, cancel }) => {
+registerDialog<{ root: string; repoName: string; currentBranch: string; commit?: string; tags: string[]; tagObjects?: Record<string, string> }>('ops.tag', ({ props, submit, cancel }) => {
   const [name, setName] = useState('');
   const [force, setForce] = useState(false);
   const [commit, setCommit] = useState(props.commit ?? '');
@@ -232,18 +232,19 @@ registerDialog<{ root: string; repoName: string; currentBranch: string; commit?:
       }
     >
       <Row label={t('Git root:')}>
-        <span>{props.repoName}</span>
+        <span>{props.repoName}</span><span class="mono">{props.root}</span>
       </Row>
       <Row label={t('Current branch:')}>
         <span>{props.currentBranch}</span>
       </Row>
       <Row label={t('Tag name:')}>
-        <input class={`text-field ${exists && !force ? 'error' : ''}`} value={name} autofocus spellcheck={false} onInput={e => setName((e.currentTarget as HTMLInputElement).value.trim())} data-tip={t('Enter the new tag name here.')} />
-        <Checkbox checked={force} onChange={setForce} label={t('Force')} tip={t('Force creation of the tag even if another tag with such name already exists.')} />
+        <input class={`text-field ${exists && !force ? 'error' : ''}`} value={name} autofocus spellcheck={false} onInput={e => { setForce(false); setName((e.currentTarget as HTMLInputElement).value.trim()); }} data-tip={t('Enter the new tag name here.')} />
+        <Checkbox disabled={!exists} checked={force} onChange={setForce} label={t('Force')} tip={t('Force creation of the tag even if another tag with such name already exists.')} />
       </Row>
+      {exists && props.tagObjects?.[name] && <div class="mono" style={{ marginLeft: '98px' }}>{props.tagObjects[name]}</div>}
       {exists && !force && <div class="error-text" style={{ marginLeft: '98px' }}>{t('The tag with the same name exists.')}</div>}
       <Row label={t('Commit:')}>
-        <input class="text-field mono" value={commit} placeholder="HEAD" spellcheck={false} onInput={e => setCommit((e.currentTarget as HTMLInputElement).value)} data-tip={t('Enter name of commit or object to tag or leave blank to use HEAD.')} />
+        <input class="text-field mono" value={commit} placeholder="HEAD" spellcheck={false} onInput={e => { setForce(false); setCommit((e.currentTarget as HTMLInputElement).value); }} data-tip={t('Enter name of commit or object to tag or leave blank to use HEAD.')} />
       </Row>
       <Row label={t('Message:')} top>
         <textarea class="text-area mono" rows={5} value={message} onInput={e => setMessage((e.currentTarget as HTMLTextAreaElement).value)} data-tip={t('If the message is not empty, an annotated tag is created.')} />

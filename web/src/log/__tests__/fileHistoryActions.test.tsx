@@ -311,6 +311,36 @@ it.each([
   }
 });
 
+it.each(['history-B', 'log-B'])('C05.14/C10.07: %s tags the clicked revision even after selection changes, and Cancel writes nothing', async scope => {
+  const { hash } = await mount();
+  if (scope === 'log-B') fireEvent.mouseDown(within(document.querySelector<HTMLElement>('.tabs')!).getByText('log'));
+  const original = within(log(scope)).getByText('both paths');
+  fireEvent.mouseDown(original);
+  fireEvent.contextMenu(original);
+  const create = await item('New Tag…');
+  const head = git(roots[1], 'rev-parse', 'HEAD');
+  act(() => rpcTransport.emitEvent('logSelectCommitEvent', { tabId: scope, hash: head, index: 0, total: 3 }));
+  await waitFor(() => expect(selected(scope)).toBe('tip B'));
+  fireEvent.click(create);
+  const target = { id: 'newTag', root: roots[1], expectedBranch: 'main', expectedHead: head, hashes: [hash] };
+  expect(rpcTransport.callsOf('logAction').map(c => [c.scope, c.params])).toEqual([
+    [scope, { command: 'commit', args: scope === 'history-B' ? { ...target, path } : target }],
+  ]);
+  rpcTransport.reply('dialogCancel', undefined);
+  act(() => rpcTransport.emitEvent('appDialogOpenEvent', {
+    dialogId: 'tag', kind: 'ops.tag', props: {
+      root: roots[1], repoName: 'project', currentBranch: 'main', commit: hash, tags: [],
+    },
+  }));
+  const dialog = screen.getByRole('dialog', { name: 'Tag' });
+  expect(within(dialog).getByText(roots[1])).toBeTruthy();
+  expect(within(dialog).getByDisplayValue(hash)).toBeTruthy();
+  fireEvent.input(dialog.querySelector('input.text-field')!, { target: { value: 'candidate' } });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+  expect(rpcTransport.last('dialogCancel')?.args).toEqual(['tag']);
+  expect(rpcTransport.callsOf('dialogSubmit')).toEqual([]);
+});
+
 it('Annotate pins the real File History path, root and selected commit before the popup can go stale', async () => {
   const { row, hash } = await mount();
   fireEvent.contextMenu(row);
