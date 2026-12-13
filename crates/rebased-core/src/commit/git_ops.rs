@@ -258,16 +258,13 @@ pub async fn commit_changes(
 }
 
 fn commit_output_id(output: &str) -> Option<String> {
-    output
-        .lines()
-        .filter_map(|line| {
-            let header = line.strip_prefix('[')?.split_once(']')?.0;
-            let hash = header.split_whitespace().last()?;
-            ((hash.len() == 40 || hash.len() == 64)
-                && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
-            .then(|| hash.to_ascii_lowercase())
-        })
-        .last()
+    output.lines().rev().find_map(|line| {
+        let header = line.strip_prefix('[')?.split_once(']')?.0;
+        let hash = header.split_whitespace().last()?;
+        ((hash.len() == 40 || hash.len() == 64)
+            && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then(|| hash.to_ascii_lowercase())
+    })
 }
 
 /// Commits only the file movements (old content at the new path), so that
@@ -668,8 +665,7 @@ pub async fn rollback_changes(
             || (c.status == ChangeStatus::Unmerged
                 && (c.index.as_deref() == Some("A") || c.work_tree.as_deref() == Some("A"))
                 && c.index.as_deref() != Some("U"));
-        if c.status == ChangeStatus::Renamed && c.old_path.is_some() {
-            let old = c.old_path.as_ref().expect("checked above");
+        if let (ChangeStatus::Renamed, Some(old)) = (&c.status, &c.old_path) {
             restore.push(old.clone());
             unstage.push(c.path.clone());
             remove.push(c.path.clone());
@@ -1248,6 +1244,17 @@ mod tests {
         } else {
             Some(text)
         }
+    }
+
+    #[test]
+    fn commit_output_id_uses_final_valid_header_and_ignores_other_lines() {
+        let earlier = "a".repeat(40);
+        let final_id = "B".repeat(64);
+        let output = format!(
+            "[topic {earlier}] move file\n[topic {final_id}] remaining edits\n[topic too-short] note\nsummary\n"
+        );
+        assert_eq!(commit_output_id(&output), Some("b".repeat(64)));
+        assert_eq!(commit_output_id("[topic short] note\nsummary"), None);
     }
 
     #[tokio::test]

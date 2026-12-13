@@ -452,7 +452,7 @@ mod tests {
 
     #[test]
     fn parse_log_record_fields_and_special_subject() {
-        let rec = "\nabc123\0def456 789abc\0Jörn <j@x>\0j@x\01700000000\0C Name\0c@x\01700000001\0HEAD -> refs/heads/main, tag: refs/tags/v1\0fix: \"quoted\" & 中文 subject";
+        let rec = "\nabc123\0def456 789abc\0Jörn <j@x>\0j@x\x001700000000\0C Name\0c@x\x001700000001\0HEAD -> refs/heads/main, tag: refs/tags/v1\0fix: \"quoted\" & 中文 subject";
         let c = parse_log_record("/repo", rec).unwrap();
         assert_eq!(c.hash, "abc123");
         assert_eq!(c.parents, vec!["def456", "789abc"]);
@@ -473,7 +473,7 @@ mod tests {
         // Fewer than 10 fields.
         assert_eq!(parse_log_record("/r", "h\0p\0a\0b\0c\0d\0e\0f\0g"), None);
         // Root commit: empty parents field.
-        let c = parse_log_record("/r", "h\0\0a\0a@x\01\0c\0c@x\01\0\0s").unwrap();
+        let c = parse_log_record("/r", "h\0\0a\0a@x\x001\0c\0c@x\x001\0\0s").unwrap();
         assert!(c.parents.is_empty());
     }
 
@@ -593,18 +593,21 @@ mod tests {
             Some(console),
         )
         .unwrap();
-        let lines = lines.lock().unwrap();
-        assert_eq!(lines.len(), 1, "events: {lines:?}");
-        assert_eq!(lines[0].kind, ConsoleLineKind::Cmd);
-        assert!(lines[0].text.starts_with(&format!("[{root_str}] git log")));
-        assert!(lines[0].text.contains("--format="));
-        assert!(lines[0].text.contains("--decorate=full"));
-        assert!(lines[0].text.ends_with("HEAD"));
-        assert_eq!(lines[0].repo_root, Some(root_str));
-        assert!(lines[0].ts > 0);
-        drop(lines);
+        {
+            let lines = lines.lock().unwrap();
+            assert_eq!(lines.len(), 1, "events: {lines:?}");
+            assert_eq!(lines[0].kind, ConsoleLineKind::Cmd);
+            assert!(lines[0].text.starts_with(&format!("[{root_str}] git log")));
+            assert!(lines[0].text.contains("--format="));
+            assert!(lines[0].text.contains("--decorate=full"));
+            assert!(lines[0].text.ends_with("HEAD"));
+            assert_eq!(lines[0].repo_root, Some(root_str));
+            assert!(lines[0].ts > 0);
+        }
         // Drain so the test leaves no dangling child.
-        let _ = s.next(1000).await;
+        let (commits, done) = s.next(1000).await.unwrap();
+        assert!(done);
+        assert_eq!(commits.len(), 1);
         let _ = fs::remove_dir_all(&dir);
     }
 
