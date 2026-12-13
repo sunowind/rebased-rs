@@ -46,6 +46,7 @@ mod apply_commits;
 mod checkout;
 mod local_ref;
 mod remove_commits;
+mod restore_files;
 mod selected_changes;
 mod update_ref;
 pub(crate) use checkout::Target as LogResetTarget;
@@ -652,6 +653,10 @@ async fn change_action(
     if matches!(id.as_str(), "dropSelected" | "extractSelected") {
         return selected_changes::open(app, state, tab_id, args, changes).await;
     }
+    // Snapshot restoration has no active-repository or arbitrary revision fallback.
+    if matches!(id.as_str(), "revertSelected" | "applySelected") {
+        return restore_files::open(app, state, tab_id, args, &changes, &id).await;
+    }
     if id == "createPatch" {
         let patch = changed_files_patch(state, args, &changes).await?;
         write_clipboard(app, &patch)?;
@@ -701,23 +706,6 @@ async fn change_action(
                 open_external_path(&root, &change.path)?;
             }
             Ok(Value::Null)
-        }
-        // Snapshot restoration is not a reverse patch or a cherry-pick.
-        "revertSelected" | "applySelected" => {
-            if str_list_field(args, "hashes").len() != 1
-                || changes.iter().any(|change| change.root != root)
-            {
-                return Err(invalid("Select files from a single commit and repository"));
-            }
-            let side = if id == "revertSelected" {
-                "left"
-            } else {
-                "right"
-            };
-            let revision = str_field(args, side)
-                .ok_or_else(|| invalid("Restore requires a source revision"))?;
-            let paths = change_paths(&changes)?;
-            restore_selected_files(app, state, &root, &revision, &paths).await
         }
         "copyPath" | "copyAbsolutePath" => {
             let kind = str_field(args, "arg");
@@ -2251,53 +2239,6 @@ fn validate_revision_arg(revision: &str) -> Result<(), RpcError> {
         return Err(invalid(format!("invalid revision: {revision:?}")));
     }
     Ok(())
-}
-
-/// Asks before replacing selected worktree paths with a fixed Git tree.
-async fn restore_selected_files(
-    app: &AppHandle,
-    state: &AppState,
-    root: &str,
-    revision: &str,
-    paths: &[String],
-) -> Result<Value, RpcError> {
-    validate_revision_arg(revision)?;
-    let tree = state
-        .executor
-        .run(
-            Some(Path::new(root)),
-            &["rev-parse", "--verify", &format!("{revision}^{{tree}}")],
-        )
-        .await?
-        .stdout_utf8()
-        .trim()
-        .to_string();
-    ensure_restorable_paths(&state.executor, root, &tree, paths).await?;
-    let details = format!(
-        "Repository: {root}\nSource: {revision} ({tree})\n\n{}",
-        paths.join("\n")
-    );
-    let title = "Restore Selected Files";
-    let props = dialog::confirm_props(
-        title,
-        "Replace these working-tree files with the selected version? A file absent from that version will be removed. The index stays unchanged.",
-        &[("Cancel", true), ("Restore", false)],
-        Some(&details),
-    );
-    if show_dialog(app, &state.dialogs, "confirm", props, None)
-        .await?
-        .as_ref()
-        .and_then(dialog::chosen_button)
-        .as_deref()
-        != Some("Restore")
-    {
-        return Ok(Value::Null);
-    }
-    require_open_repo(state, root)?;
-    restore_clean_paths_from(&state.executor, root, &tree, paths).await?;
-    refresh_repo(state, root).await;
-    events::emit_info_toast(app, title, format!("Restored {} file(s).", paths.len()));
-    Ok(Value::Null)
 }
 
 /// Refuse all changes if any selected path is dirty or denotes a directory.

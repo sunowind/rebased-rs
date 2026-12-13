@@ -421,8 +421,13 @@ export function canRestoreSelectedFiles(store: LogStore, files: Change[]): boole
     && commit.root === root && files.every(file => file.root === root);
 }
 
+export function canRestoreHistoricalFiles(store: LogStore, files: Change[]): boolean {
+  return canRestoreSelectedFiles(store, files) && files.every(file =>
+    !file.oldPath && ['M', 'A', 'D'].includes(file.status));
+}
+
 export function restoreSelectedFiles(store: LogStore, id: 'revertSelected' | 'applySelected', files: Change[]) {
-  if (!canRestoreSelectedFiles(store, files)) return;
+  if (!canRestoreHistoricalFiles(store, files)) return;
   const details = store.details!;
   store.sendAction('change', { id, root: files[0].root, changes: files, left: details.left, right: details.right, hashes: [...store.selection] });
 }
@@ -516,8 +521,8 @@ export async function changesMenu(store: LogStore, anchor: Anchor, changes: Chan
       },
       { label: t('Open Repository Version'), disabled: !previewable, action: openFileDiff('openRepositoryVersion') },
       { separator: true },
-      { label: t('Restore Selected Files from Parent'), icon: 'vcs/revert', disabled: !canRestoreSelectedFiles(store, selectedFiles), action: restore('revertSelected') },
-      { label: t('Restore Selected Files from Commit'), disabled: !canRestoreSelectedFiles(store, selectedFiles), action: restore('applySelected') },
+      { label: t('Restore Selected Files from Parent'), icon: 'vcs/revert', disabled: !canRestoreHistoricalFiles(store, selectedFiles), action: restore('revertSelected') },
+      { label: t('Restore Selected Files from Commit'), disabled: !canRestoreHistoricalFiles(store, selectedFiles), action: restore('applySelected') },
       { label: t('Drop Selected Changes'), disabled: !editable, action: edit('dropSelected') },
       { label: t('Extract Selected Changes to Separate Commit…'), disabled: !editable || all, action: edit('extractSelected') },
       { label: t('Create Patch…'), icon: 'vcs/patch', disabled: !patch,

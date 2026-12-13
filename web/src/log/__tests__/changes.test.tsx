@@ -662,3 +662,41 @@ describe('Changed Files scoped history edit', () => {
     expect(edits()).toHaveLength(0);
   });
 });
+
+it.each([
+  ['C06.11', 'Parent', 'revertSelected'],
+  ['C06.12', 'Commit', 'applySelected'],
+])('%s: context menu is pinned to the explicit file and %s/commit pair', async (_row, side, id) => {
+  const s = create();
+  await s.start();
+  s.selection = new Set([hash(1)]);
+  const explicit = change('right/[target].txt');
+  const sibling = change('left/neighbor.txt');
+  s.details = details([sibling, explicit], { left: hash(0), right: hash(1) });
+  reply('context', null);
+  reply('action', null);
+  renderPanel(s);
+  fireEvent.mouseDown(treeItem('neighbor.txt'));
+  fireEvent.contextMenu(treeItem('[target].txt'));
+  const menu = await screen.findByRole('menuitem', { name: 'Restore Selected Files from ' + side });
+  fireEvent.mouseDown(treeItem('neighbor.txt'));
+  fireEvent.click(menu);
+  expect(paramsOf('action')).toMatchObject({
+    command: 'change', args: { id, root: '/repo', changes: [explicit], left: hash(0), right: hash(1), hashes: [hash(1)] },
+  });
+});
+
+it('does not offer historic restores for a renamed file under one-sided leaf semantics', async () => {
+  const s = create();
+  await s.start();
+  s.selection = new Set([hash(1)]);
+  s.details = details([change('right/new.txt', { status: 'R', oldPath: 'left/old.txt' }), change('left/neighbor.txt')]);
+  reply('context', null);
+  reply('action', null);
+  renderPanel(s);
+  fireEvent.contextMenu(treeItem('new.txt'));
+  for (const side of ['Parent', 'Commit']) {
+    const item = await screen.findByRole('menuitem', { name: 'Restore Selected Files from ' + side });
+    expect(item.getAttribute('aria-disabled')).toBe('true');
+  }
+});

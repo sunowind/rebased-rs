@@ -10,7 +10,7 @@ import { DiffViewer } from '../diff/DiffViewer';
 import { fileIconName } from '../lib/icons';
 import { t } from '../lib/l10n';
 import { anchorAt, MenuEntry } from '../lib/menu';
-import { canRestoreSelectedFiles, changeAction, changesMenu, layoutMenu, restoreSelectedFiles } from './menus';
+import { canRestoreHistoricalFiles, changeAction, changesMenu, layoutMenu, restoreSelectedFiles } from './menus';
 import { refLabels, RefLabels } from './refs';
 import { useLogStoreSlice } from './store';
 import { formatDate } from './table';
@@ -382,7 +382,7 @@ export function RightPanel({ onOpenFile }: { onOpenFile?: OpenFile } = {}) {
     <div class="log-right" style={{ height: '100%' }}>
       <Toolbar>
         <ActionButton icon="vcs/diff" tip={t('Show Diff')} shortcut="Ctrl+D" disabled={!allChanges.length} onClick={() => changeAction(s, 'diff', allChanges)} />
-        <ActionButton icon="vcs/revert" tip={t('Restore Selected Files from Parent')} disabled={!canRestoreSelectedFiles(s, selectedForRestore)} onClick={() => restoreSelectedFiles(s, 'revertSelected', selectedForRestore)} />
+        <ActionButton icon="vcs/revert" tip={t('Restore Selected Files from Parent')} disabled={!canRestoreHistoricalFiles(s, selectedForRestore)} onClick={() => restoreSelectedFiles(s, 'revertSelected', selectedForRestore)} />
         <ActionButton icon="general/history" tip={t('History Up to Here')} disabled={!history} onClick={history} />
         {s.filters.paths.length > 0 && (
           <ActionButton icon="nodes/folder" tip={t('Show Only Affected Changes')} toggled={s.settings.showOnlyAffectedChanges} onClick={() => s.updateSettings({ showOnlyAffectedChanges: !s.settings.showOnlyAffectedChanges })} />
