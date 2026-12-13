@@ -390,7 +390,13 @@ async fn recent_users_and_paths_preserve_log_primary_and_other_filters() {
             std::fs::write(root.join(file), &title).unwrap();
             std::fs::write(root.join(extras[j]), &title).unwrap();
             run(&["--literal-pathspecs", "add", "--", file, extras[j]]);
-            let author = format!("{name} <author@example.invalid>");
+            let email = match (i, j) {
+                (0, 0) => "jane+dev@example.invalid",
+                (1, 0) => "jane+dev@exampleXinvalid",
+                (_, 2 | 3) => "john@example.invalid",
+                _ => "other@example.invalid",
+            };
+            let author = format!("{name} <{email}>");
             git(
                 root,
                 &["commit", "-qm", &title, "--author", &author],
@@ -492,6 +498,68 @@ async fn recent_users_and_paths_preserve_log_primary_and_other_filters() {
             expected
                 .into_iter()
                 .map(|i: usize| commits[i].clone())
+                .collect::<Vec<_>>(),
+            "{f:?}"
+        );
+    }
+    let jane = "<jane+dev@example.invalid>".to_string();
+    let john = "<john@example.invalid>".to_string();
+    // Match the actual quick and custom UI tokens. Dot and plus are literal
+    // in BRE, ERE and fixed-string text modes; the same-name alias in B
+    // differs by one character that a raw regex could accidentally include.
+    for (text, regex, identities, paths, scope, expected) in [
+        ("", false, vec![jane.clone()], vec![], vec![], vec![0]),
+        ("audit", false, vec![jane.clone()], vec![], vec![], vec![0]),
+        (
+            "audit [01]/[0-3]",
+            true,
+            vec![jane.clone()],
+            vec![],
+            vec![],
+            vec![0],
+        ),
+        (
+            "audit",
+            false,
+            vec![jane.clone(), john.clone()],
+            vec![pick(a), pick(b)],
+            vec![],
+            vec![7, 3, 0],
+        ),
+        (
+            "audit",
+            false,
+            vec![jane, john],
+            vec![pick(a), pick(b)],
+            vec![b.to_string_lossy().into_owned()],
+            vec![7],
+        ),
+        (
+            "audit",
+            false,
+            vec![],
+            vec![relative(a, extras[0]), relative(b, extras[0])],
+            vec![b.to_string_lossy().into_owned()],
+            vec![4],
+        ),
+    ] {
+        f.users = identities;
+        f.paths = paths;
+        f.roots = Some(scope);
+        f.text = text.into();
+        f.regex = regex;
+        f.until = Some(1_700_000_013);
+        let result = tab.set_filters(f.clone()).await.unwrap();
+        let page = tab.rows(0, 100).await;
+        assert_eq!(page.gen, result.gen);
+        assert_eq!(
+            page.rows
+                .into_iter()
+                .map(|r| (r.r, r.h))
+                .collect::<Vec<_>>(),
+            expected
+                .into_iter()
+                .map(|i| commits[i].clone())
                 .collect::<Vec<_>>(),
             "{f:?}"
         );

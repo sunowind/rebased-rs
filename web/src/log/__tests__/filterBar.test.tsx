@@ -452,7 +452,39 @@ describe('FilterBar: user chip', () => {
     await act(async () => { fireEvent.click(chip('User')); });
     await waitFor(() => expect(screen.getByRole('menuitem', { name: /John Roe/ })).toBeTruthy());
     await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: /John Roe/ })); });
-    await waitFor(() => expect(applied().users).toEqual(['John Roe']));
+    await waitFor(() => expect(applied().users).toEqual(['<john@example.com>']));
+  });
+
+  it('C02.14 selects the displayed email when two authors have the same name', async () => {
+    const older = filters({ ...filtered, text: 'audit', since: 1_700_000_000, roots: ['/repo'] });
+    const s = create({ filters: older });
+    reply('authors', ['Jane Doe <jane+dev@example.invalid>', 'Jane Doe <jane+dev@exampleXinvalid>']);
+    renderBar(s);
+    fireEvent.click(screen.getByRole('button', { name: /^User:/ }));
+    const chosen = await screen.findByRole('menuitem', { name: /Jane Doe.*jane\+dev@example\.invalid/ });
+    await act(async () => { fireEvent.click(chosen); });
+    expect(applied()).toEqual({ ...older, users: ['<jane+dev@example.invalid>'] });
+    expect(s.persisted('recent:user', [])).toEqual([['<jane+dev@example.invalid>']]);
+  });
+
+  it('C02.17 applies explicit author identities only on OK and keeps every other predicate', async () => {
+    const before = filters({ ...filtered, since: 1_690_000_000, until: 1_700_000_011, roots: ['/repo'], text: 'audit' });
+    const s = create({ filters: before });
+    renderBar(s);
+    const open = async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^User:/ }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Select…' }));
+      return screen.getByPlaceholderText('me, Jane Doe');
+    };
+    const expected = ['<jane+dev@example.invalid>', '<john@example.invalid>'];
+    fireEvent.input(await open(), { target: { value: '<other@example.invalid>' } });
+    fireEvent.click(chip('Cancel'));
+    expect(s.filters).toEqual(before);
+    expect(callsOf('setFilters')).toHaveLength(0);
+    fireEvent.input(await open(), { target: { value: `  ${expected.join(',  ')}, ` } });
+    await act(async () => { fireEvent.click(chip('OK')); });
+    expect(applied()).toEqual({ ...before, users: expected });
+    expect(s.persisted('recent:user', [])).toEqual([expected]);
   });
 
   it('accepts a comma separated list in the popover', async () => {
@@ -632,6 +664,27 @@ describe('FilterBar: User and Paths history in a multi-root log', () => {
     expect(callsOf('setFilters')).toHaveLength(0);
     expect(s.persisted('recent:paths', [])).toEqual([outside]);
     expect(s.filters).toEqual(filters({ ...base, users }));
+  });
+
+  it('C02.26/.28 selects the literal B path, toggles exact roots, and ignores chooser Cancel', async () => {
+    const s = setup({ users });
+    const literal = '/other/dir/[x].txt';
+    reply('pickPaths', [literal]);
+    await select(/^Paths/, 'Select…');
+    expect(last('pickPaths')?.args).toEqual(['t1', { root: '/repo' }]);
+    expect(applied()).toEqual(filters({ ...base, users, paths: [literal] }));
+
+    // The menu uses hints with full roots; label spelling alone does not scope a repository.
+    const openRoots = () => fireEvent.click(screen.getByRole('button', { name: /^Paths:/ }));
+    openRoots();
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: /alpha\/repo/ })); });
+    expect(applied()).toEqual(filters({ ...base, users, paths: [literal], roots: ['/other'] }));
+
+    reply('pickPaths', null);
+    await select(/^Paths:/, 'Select…');
+    expect(callsOf('setFilters')).toHaveLength(2);
+    expect(s.filters).toEqual(filters({ ...base, users, paths: [literal], roots: ['/other'] }));
+    expect(s.persisted('recent:paths', [])).toEqual([[literal]]);
   });
 
   it('uses tab primary to normalize paths, replays the first same-named file and clears both path predicates', async () => {

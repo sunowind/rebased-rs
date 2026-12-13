@@ -421,8 +421,10 @@ async function userMenu(store: LogStore, anchor: Anchor): Promise<MenuEntry[]> {
   entries.push({ separator: true });
   const lim = limit(authors);
   for (const a of lim.items) {
-    const name = a.replace(/\s*<.*>$/, '');
-    entries.push({ label: name, hint: /<(.*)>/.exec(a)?.[1], action: pick([name]) });
+    const identity = /^(.*?)\s*<([^<>]+)>$/.exec(a);
+    const name = identity?.[1] || a;
+    const email = identity?.[2];
+    entries.push({ label: name, hint: email, action: pick([email ? `<${email}>` : name]) });
   }
   if (lim.hidden) entries.push(moreEntry(lim.hidden));
   return entries;

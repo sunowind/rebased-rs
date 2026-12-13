@@ -32,6 +32,36 @@ pub fn is_structure_broken(f: &LogFilters) -> bool {
     !f.text.is_empty() || !f.users.is_empty() || f.since.is_some() || f.until.is_some()
 }
 
+fn exact_author_identity(user: &str) -> bool {
+    user.strip_prefix('<')
+        .and_then(|s| s.strip_suffix('>'))
+        .is_some_and(|email| email.contains('@') && !email.contains(['<', '>']))
+}
+
+/// An explicit <email> is a selected identity, not a free-form author regex.
+fn author_pattern(user: &str, filters: &LogFilters) -> String {
+    if !exact_author_identity(user) {
+        return user.to_owned();
+    }
+    let grep_is_fixed = !filters.text.is_empty() && !filters.regex;
+    if grep_is_fixed {
+        return user.to_owned();
+    }
+    // Git applies the text filter's regex dialect to author predicates too.
+    // Quote for BRE by default, and for ERE when text explicitly chose ERE.
+    let grep_is_extended = !filters.text.is_empty() && filters.regex;
+    let mut result = String::new();
+    for ch in user.chars() {
+        if matches!(ch, '\\' | '.' | '[' | '*' | '^' | '$')
+            || (grep_is_extended && matches!(ch, '+' | '?' | '(' | ')' | '{' | '}' | '|'))
+        {
+            result.push('\\');
+        }
+        result.push(ch);
+    }
+    result
+}
+
 /// Translates the filters and options into `git log` arguments (without the
 /// leading `log` subcommand).
 pub fn log_args(f: &LogFilters, o: &LogOptions) -> Vec<String> {
@@ -50,8 +80,13 @@ pub fn log_args(f: &LogFilters, o: &LogOptions) -> Vec<String> {
     if o.no_merges == Some(true) {
         args.push("--no-merges".into());
     }
+    // Pin the author dialect when there is no explicit text-search mode;
+    // ambient grep.patternType could otherwise reinterpret a literal identity.
+    if f.text.is_empty() && f.users.iter().any(|user| exact_author_identity(user)) {
+        args.push("--basic-regexp".into());
+    }
     for u in &f.users {
-        args.push(format!("--author={u}"));
+        args.push(format!("--author={}", author_pattern(u, f)));
     }
     if let Some(since) = f.since {
         args.push(format!("--since={since}"));
