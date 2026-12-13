@@ -49,6 +49,7 @@ export function StashTab({ state, activeRoot, onOpenFile }: StashTabProps) {
   const [loaded, setLoaded] = useState<{ key: string; list: StashFile[] }>();
   const inFlight = useRef(new Map<string, Promise<StashFile[]>>());
   const openDiffRequest = useRef(0);
+  const [readError, setReadError] = useState<string>();
   const currentStashes = useRef(state.stashes);
   currentStashes.current = state.stashes;
   const multi = state.repos.length > 1;
@@ -72,14 +73,19 @@ export function StashTab({ state, activeRoot, onOpenFile }: StashTabProps) {
 
   useEffect(() => {
     setFileSelection(new Set());
+    setReadError(undefined);
     if (!selectedStash || !selectedKey) return;
     let cancelled = false;
     void loadFiles(selectedStash).then(list => {
       if (!cancelled) setLoaded({ key: selectedKey, list });
-    }, () => undefined);
+    }, () => {
+      if (cancelled) return;
+      setLoaded(undefined);
+      setReadError(selectedKey);
+    });
     return () => { cancelled = true; };
   }, [selectedKey, loadFiles]);
-  useEffect(() => () => { openDiffRequest.current++; }, []);
+  useEffect(() => () => { currentStashes.current = []; openDiffRequest.current++; }, []);
 
   const canOpen = (stash: StashInfo) => currentStashes.current.some(item => stashKey(item) === stashKey(stash));
   const openFileDiff = (stash: StashInfo | undefined, file: StashFile | undefined, withLocal?: 'after' | 'before') => {
@@ -131,7 +137,7 @@ export function StashTab({ state, activeRoot, onOpenFile }: StashTabProps) {
   );
   useEffect(() => setFileExpanded(new Set(allGroupKeys(fileNodes))), [fileNodes]);
 
-  const stashMenu = (s: StashInfo | undefined): MenuEntry[] => [
+  const stashMenu = (s: StashInfo | undefined, single: boolean): MenuEntry[] => [
     { label: t('Pop'), disabled: !s, action: () => s && fire(commands.commitStashApply({ root: s.root, ref: s.hash, pop: true })) },
     { label: t('Apply'), disabled: !s, action: () => s && fire(commands.commitStashApply({ root: s.root, ref: s.hash, pop: false })) },
     { label: t('Unstash…'), disabled: !s, action: () => s && fire(commands.commitUnstashAs({ root: s.root, ref: s.hash })) },
@@ -139,15 +145,25 @@ export function StashTab({ state, activeRoot, onOpenFile }: StashTabProps) {
     { label: multi && s ? t('Clear Stashes in {0}', String(state.repos.find(r => r.root === s.root)?.name)) : t('Clear'), disabled: !s, action: () => s && fire(commands.commitStashClear({ root: s.root })) },
     { separator: true },
     { label: t('Show Diff'), icon: 'vcs/diff', shortcut: 'Ctrl+D', disabled: !canOpenFirst(s), action: () => openFirstDiff(s) },
-    { label: t('Compare with Local'), disabled: !canOpenFirst(s), action: () => openFirstDiff(s, 'after') },
+    { label: t('Compare with Local'), disabled: !single || !canOpenFirst(s), action: () => openFirstDiff(s, 'after') },
   ];
 
   /** Edit Source (F4): the built-in viewer first, the host's `openSource` as the fallback. */
   const editSource = (f: StashFile | undefined) => {
-    // A file deleted by the stash has no content to show in the viewer.
-    if (!f || f.status === 'D') return;
-    if (onOpenFile) onOpenFile(f.root ?? state.repos[0]?.root ?? '', f.path);
-    else fire(commands.commitOpenSource({ keys: [changeKey(f)] }));
+    if (!f || f.status === 'D' || !selectedStash || f.root !== selectedStash.root || !canOpen(selectedStash)) return;
+    // The menu can stay open across an external stash drop. Recheck the
+    // immutable row and path, never a reflog ordinal or a replacement row.
+    const request = ++openDiffRequest.current;
+    const current = () => request === openDiffRequest.current && canOpen(selectedStash);
+    const stale = () => { if (current()) setReadError(stashKey(selectedStash)); };
+    void commands.commitStashFiles({ root: selectedStash.root, ref: selectedStash.hash }).then(list => {
+      if (!current()) return;
+      if (!list.some(item => item.root === f.root && item.path === f.path && item.status === f.status &&
+        item.oldPath === f.oldPath && item.left === f.left && item.right === f.right)) return stale();
+      setReadError(undefined);
+      if (onOpenFile) onOpenFile(selectedStash.root, f.path);
+      else fire(commands.commitOpenSource({ keys: [changeKey(f)] }));
+    }, stale);
   };
 
   const selectedFile = (sel?: TreeNode<NodeData>[]) => {
@@ -163,7 +179,7 @@ export function StashTab({ state, activeRoot, onOpenFile }: StashTabProps) {
         { label: t('Show Diff'), icon: 'vcs/diff', shortcut: 'Ctrl+D', disabled: !f, action: () => openFileDiff(selectedStash, f) },
         { label: t('Compare with Local'), disabled: !f, action: () => openFileDiff(selectedStash, f, 'after') },
         { label: t('Compare Before with Local'), disabled: !f, action: () => openFileDiff(selectedStash, f, 'before') },
-        { label: t('Edit Source'), icon: 'general/edit', shortcut: 'F4', disabled: !f || f.status === 'D', action: () => editSource(f) },
+        { label: t('Edit Source'), icon: 'general/edit', shortcut: 'F4', disabled: sel.length !== 1 || !f || f.status === 'D', action: () => editSource(f) },
         // The external-editor entries stay the second option next to the built-in viewer.
         ...(f
           ? [{ separator: true } as MenuEntry, ...externalToolEntries({ root: f.root ?? state.repos[0]?.root ?? '', path: f.path })]
@@ -195,7 +211,7 @@ export function StashTab({ state, activeRoot, onOpenFile }: StashTabProps) {
         selection={selectedStash && selection.size === 0 ? new Set([stashKey(selectedStash)]) : selection}
         onSelectionChange={setSelection}
         onOpen={n => openFirstDiff(stashOf(n.key))}
-        onContextMenu={(e, sel) => showMenu(stashMenu(sel.map(n => stashOf(n.key)).find(Boolean)), anchorAt(e))}
+        onContextMenu={(e, sel) => showMenu(stashMenu(sel.map(n => stashOf(n.key)).find(Boolean), sel.length === 1), anchorAt(e))}
         onKeyDown={(e, sel) => {
           const s = sel.map(n => stashOf(n.key)).find(Boolean);
           if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && s) return void openFirstDiff(s), true;
@@ -220,8 +236,9 @@ export function StashTab({ state, activeRoot, onOpenFile }: StashTabProps) {
             if (e.key === 'F4' && f) return void editSource(f), true;
             return false;
           }}
-          emptyText={files ? t('No changes') : <span class="spinner" style={{ display: 'inline-block' }} />}
+          emptyText={readError && readError === selectedKey ? '' : files ? t('No changes') : <span class="spinner" style={{ display: 'inline-block' }} />}
         />
+        {readError && readError === selectedKey && <div role="alert">{t('Could not verify the selected stash. Refresh and try again.')}</div>}
         <div class="stash-buttons">
           <Button disabled={!createRoot} onClick={createStash}>{t('Stash Changes…')}</Button>
           <Button

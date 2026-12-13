@@ -23,6 +23,7 @@
   "Unversioned": "未进行版本控制",
   "Ignored": "已忽略",
   "Stash": "储藏",
+  "Could not verify the selected stash. Refresh and try again.": "无法核对所选储藏，请刷新后重试。",
   "Unstash Changes": "取消储藏更改",
   "Left": "左侧",
   "Right": "右侧",

@@ -264,12 +264,14 @@ pub async fn dispatch(
         "shelfCopyPatch" => shelf_patch(app, state, &params, true).await?,
         "stashChanges" => stash_changes(app, state, &params).await?,
         "stashFiles" => {
-            let root = str_field(&params, "root")
+            let root = params["root"]
+                .as_str()
                 .ok_or_else(|| invalid("commit.stashFiles requires a root"))?;
-            let hash = str_field(&params, "hash")
-                .or_else(|| str_field(&params, "ref"))
+            let hash = params["hash"]
+                .as_str()
+                .or_else(|| params["ref"].as_str())
                 .ok_or_else(|| invalid("commit.stashFiles requires a hash"))?;
-            let files = state.commit.lock().await.stash_files(&root, &hash).await?;
+            let files = unstash_view_files(state, root, hash).await?;
             to_json(&files)?
         }
         "stashApply" => {
@@ -2069,16 +2071,16 @@ async fn unstash_view_files(
     root: &str,
     hash: &str,
 ) -> Result<Vec<StashFile>, RpcError> {
-    if !matches!(hash.len(), 40 | 64) || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(invalid("Select a stash by its full commit hash"));
-    }
+    require_stash_oid(hash)?;
     let root = require_open_repo(state, root)?;
     let commit = state.commit.lock().await;
     let repo = state
         .repos
         .get(&root)
         .ok_or_else(|| not_found("repository is not open"))?;
-    repo.refresh_checked().await?;
+    // Only the reflog is relevant. A read-only stash action must not
+    // refresh the index or rely on the last background refresh.
+    repo.load_stashes().await?;
     if !repo.stashes().iter().any(|stash| stash.hash == hash) {
         return Err(not_found(
             "The selected stash is no longer available in this repository",
@@ -2429,6 +2431,17 @@ async fn stash_diff_request(
     let path = crate::handlers::validate_repo_content_path(&root, &file.path)?;
     let with_local = str_field(params, "withLocal");
     let request = stash_file_diff_request(&root, &file, with_local.as_deref())?;
+    if with_local.as_deref() == Some("after") {
+        // A dropped stash can still resolve as a dangling Git object. Require
+        // the current row and exact file, including the -u third-parent case.
+        let hash = file.right.strip_suffix("^3").unwrap_or(&file.right);
+        if !unstash_view_files(state, &root, hash)
+            .await?
+            .contains(&file)
+        {
+            return Err(invalid("The selected file is not in this stash."));
+        }
+    }
     let local_exists = if with_local.is_some() {
         match std::fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.is_file() => true,
@@ -5856,6 +5869,9 @@ mod tests {
             );
             fixture::write(dir, "z-shared.txt", &format!("{label}-NEWER-STASH\n"));
             fixture::git(dir, &["stash", "push", "-q", "-m", "same label"]);
+            fixture::write(dir, "a.txt", &format!("{label}-INDEX-FIRST\n"));
+            fixture::git(dir, &["add", "--", "a.txt"]);
+            fixture::write(dir, "a.txt", &format!("{label}-WORKTREE-FIRST\n"));
             fixture::write(dir, "z-shared.txt", &format!("{label}-CURRENT-INDEX\n"));
             fixture::git(dir, &["add", "--", "z-shared.txt"]);
             fixture::write(dir, "z-shared.txt", &format!("{label}-CURRENT-WORKTREE\n"));
@@ -5895,10 +5911,44 @@ mod tests {
             assert!(files.iter().all(|file| file.root == roots[i]
                 && file.left == format!("{}^1", old[i])
                 && file.right == old[i]));
+            // B191 uses the first path of the captured stash, not the stash
+            // currently occupying its ordinal, selected file, or staged blob.
+            let first = &files[0];
+            let params = json!({"file":first, "withLocal":"after"});
+            let request = stash_diff_request(&state, &params).await.unwrap();
+            assert_eq!(request.repo_root, roots[i]);
+            assert_eq!(request.path, "a.txt");
+            let diff = state
+                .log
+                .get_diff(
+                    &request.repo_root,
+                    &request.path,
+                    request.before.as_deref().unwrap(),
+                    request.after.as_deref().unwrap(),
+                    3,
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                diff.hunks
+                    .iter()
+                    .flat_map(|h| &h.lines)
+                    .map(|line| line.s.clone())
+                    .collect::<Vec<_>>(),
+                [
+                    format!("{label}-OLDER-FIRST"),
+                    format!("{label}-WORKTREE-FIRST")
+                ]
+            );
             let selected = files
                 .iter()
                 .find(|file| file.path == "z-shared.txt")
                 .unwrap();
+            let source =
+                crate::handlers::repo::read_file_at(&state, &selected.root, &selected.path, None)
+                    .await
+                    .unwrap();
+            assert_eq!(source.content, Some(format!("{label}-CURRENT-WORKTREE\n")));
             for (side, left, right) in [
                 (None, "BASE-SELECTED", "OLDER-SELECTED"),
                 (Some("after"), "OLDER-SELECTED", "CURRENT-WORKTREE"),
@@ -5935,6 +5985,47 @@ mod tests {
             }
         }
         assert_eq!([snapshot(&a), snapshot(&b)], before);
+
+        let original = state
+            .commit
+            .lock()
+            .await
+            .stash_files(&roots[1], &old[1])
+            .await
+            .unwrap()
+            .remove(0);
+        for (root, path) in [
+            (&roots[0], "a.txt"),
+            (&roots[1], "unrelated.txt"),
+            (&roots[1], "../outside"),
+        ] {
+            let mut wrong = original.clone();
+            wrong.root = root.clone();
+            wrong.path = path.to_owned();
+            assert!(
+                stash_diff_request(&state, &json!({"file":wrong, "withLocal":"after"}))
+                    .await
+                    .is_err()
+            );
+        }
+        assert_eq!([snapshot(&a), snapshot(&b)], before);
+        // Simulate an independent removal: Git still resolves the object but
+        // no current stash row in B authorizes the open menu.
+        fixture::git(&b, &["stash", "drop", "-q", "stash@{1}"]);
+        assert_eq!(
+            fixture::git(&b, &["rev-parse", "--verify", &old[1]]).trim(),
+            old[1]
+        );
+        let removed = [snapshot(&a), snapshot(&b)];
+        let params = json!({"file":original, "withLocal":"after"});
+        assert!(
+            stash_diff_request(&state, &params).await.is_err(),
+            "a dropped stash must not be opened"
+        );
+        assert!(unstash_view_files(&state, &roots[1], &old[1])
+            .await
+            .is_err());
+        assert_eq!([snapshot(&a), snapshot(&b)], removed);
     }
 
     #[tokio::test]
@@ -6135,6 +6226,10 @@ mod tests {
                 "{error:?}"
             );
         }
+        let source = crate::handlers::repo::read_file_at(&state, &root, &file.path, None)
+            .await
+            .unwrap();
+        assert_eq!(source.content.as_deref(), Some("CURRENT-NEW-PATH\n"));
         let request = stash_diff_request(&state, &json!({ "file": file, "withLocal": "after" }))
             .await
             .unwrap();
