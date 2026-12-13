@@ -539,6 +539,10 @@ pub async fn checkout(
     let mut args: Vec<String> = vec!["checkout".into()];
     if spec.force {
         args.push("--force".into());
+    } else {
+        // Checkout otherwise overwrites ignored files, and even Smart's
+        // --include-untracked checkpoint does not contain those bytes.
+        args.push("--no-overwrite-ignore".into());
     }
     if spec.ignore_other_worktrees {
         args.push("--ignore-other-worktrees".into());

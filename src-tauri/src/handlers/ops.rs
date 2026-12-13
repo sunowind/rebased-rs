@@ -1788,7 +1788,7 @@ async fn checkout_reviewed_revision(
     refuse_unsafe_checkout_force(policy)?;
     let (root, revision, _) = reviewed;
     let mut saver = StashSaver::new(true);
-    branches::checkout_tag_or_revision(
+    let outcome = branches::checkout_tag_or_revision(
         &state.executor,
         Path::new(root),
         revision,
@@ -1796,7 +1796,15 @@ async fn checkout_reviewed_revision(
         &mut saver,
     )
     .await?
-    .ok_or_else(|| invalid(format!("ops.checkoutRevision: unknown revision {revision}")))
+    .ok_or_else(|| invalid(format!("ops.checkoutRevision: unknown revision {revision}")))?;
+    // A retry can expose a second, ignored blocker. Keep the exact path
+    // and Smart's checkpoint/recovery note instead of a generic failure.
+    if policy == SmartPolicy::Smart {
+        if let OperationOutcome::LocalChanges { output, .. } = &outcome {
+            return Err(invalid(output.clone()));
+        }
+    }
+    Ok(outcome)
 }
 
 fn refuse_unsafe_checkout_force(policy: SmartPolicy) -> Result<(), RpcError> {
@@ -5401,6 +5409,132 @@ mod tests {
         ));
         assert_eq!(snapshot(b), b_before);
         assert_eq!(snapshot(a), a_before);
+    }
+
+    #[tokio::test]
+    async fn checkout_revision_keeps_ignored_files_on_first_attempt_and_smart_retry() {
+        use test_support::{commit_all, git, isolated, write, Cleanup};
+        if !isolated("handlers::ops::tests::checkout_revision_keeps_ignored_files_on_first_attempt_and_smart_retry") {
+            return;
+        }
+        const LOCAL: &str = "cache/local.txt";
+        const OTHER: &str = "cache/other.txt";
+        let mut cleanup = Cleanup::new();
+        let fixture = |cleanup: &mut Cleanup, identity: &str| {
+            let root = cleanup.repo(identity).canonicalize().unwrap();
+            write(&root, ".gitignore", "cache/\n");
+            commit_all(&root, "ignore local cache");
+            git(&root, &["switch", "-c", "incoming"]);
+            write(&root, LOCAL, &format!("{identity} tracked by target"));
+            git(&root, &["add", "-f", "--", LOCAL]);
+            write(&root, "a.txt", &format!("{identity} target"));
+            commit_all(&root, "incoming");
+            git(&root, &["tag", "-a", "-m", "target", "topic"]);
+            git(&root, &["switch", "main"]);
+            git(&root, &["branch", "topic"]);
+            write(&root, LOCAL, &format!("{identity} local-only"));
+            write(&root, OTHER, &format!("{identity} unrelated"));
+            root
+        };
+        let a = fixture(&mut cleanup, "peer");
+        let b = fixture(&mut cleanup, "selected");
+        write(&a, "a.txt", "peer staged");
+        git(&a, &["add", "a.txt"]);
+        write(&a, "a.txt", "peer worktree");
+        let state = test_state();
+        for repo in [&a, &b] {
+            state.repos.open(repo).await.unwrap().unwrap();
+        }
+        state.set_active_root(Some(root_of(&a)));
+        let snapshot = |dir: &Path| {
+            (
+                git(dir, &["show-ref", "--head"]),
+                [".git/HEAD", ".git/index", "a.txt", LOCAL, OTHER]
+                    .map(|name| std::fs::read(dir.join(name)).unwrap()),
+            )
+        };
+        let peer = snapshot(&a);
+        let before = snapshot(&b);
+        let root = root_of(&b);
+        let (pin, _) = checkout_revision_preview(&state, &root).unwrap();
+        let payload = json!({"ref":"refs/tags/topic"});
+        let target = checkout_revision_input(&state, &pin, &payload)
+            .await
+            .unwrap();
+        let tip = git(&b, &["rev-parse", "refs/tags/topic^{commit}"])
+            .trim()
+            .to_owned();
+        assert_eq!(target.2, tip);
+        let result = checkout_reviewed_revision(&state, &target, SmartPolicy::Fail)
+            .await
+            .unwrap();
+        assert!(
+            !result.is_success(),
+            "ignored file was replaced by {:?}",
+            std::fs::read_to_string(b.join(LOCAL))
+        );
+        let blocked = smart_operation_props(&root, "checkout", &result, Some(&tip)).unwrap();
+        assert_eq!(blocked["files"], json!([LOCAL]));
+        assert_eq!(blocked["untracked"], true);
+        assert_eq!(snapshot(&b), before);
+        assert_eq!(snapshot(&a), peer);
+
+        // Real Smart retry: stash -u saves the tracked blocker but leaves ignored local files.
+        write(&b, "a.txt", "selected local changes");
+        let index = git(&b, &["ls-files", "--stage"]);
+        let error = checkout_reviewed_revision(&state, &target, SmartPolicy::Smart)
+            .await
+            .unwrap_err();
+        let checkpoint = git(&b, &["rev-parse", "refs/stash"]);
+        assert!(
+            error.message.contains(LOCAL) && error.message.contains(checkpoint.trim()),
+            "{error:?}"
+        );
+        assert_eq!(git(&b, &["symbolic-ref", "HEAD"]).trim(), "refs/heads/main");
+        assert_eq!(
+            git(&b, &["rev-parse", "HEAD"]),
+            git(&b, &["rev-parse", "refs/heads/topic"])
+        );
+        assert_eq!(git(&b, &["ls-files", "--stage"]), index);
+        assert_eq!(
+            std::fs::read(b.join("a.txt")).unwrap(),
+            b"selected local changes"
+        );
+        assert_eq!(
+            std::fs::read(b.join(LOCAL)).unwrap(),
+            b"selected local-only"
+        );
+        assert_eq!(std::fs::read(b.join(OTHER)).unwrap(), b"selected unrelated");
+        assert_eq!(
+            git(&b, &["show", "refs/stash:a.txt"]),
+            "selected local changes"
+        );
+        assert_eq!(snapshot(&a), peer);
+
+        // Move aside the colliding fixture. An unrelated ignored file is fine.
+        std::fs::rename(b.join(LOCAL), b.join("cache/aside.txt")).unwrap();
+        write(&b, "a.txt", "hello\n");
+        let target = checkout_revision_input(&state, &pin, &payload)
+            .await
+            .unwrap();
+        let result = checkout_reviewed_revision(&state, &target, SmartPolicy::Fail)
+            .await
+            .unwrap();
+        assert!(result.is_success(), "{result:?}");
+        assert_eq!(
+            std::fs::read_to_string(b.join(".git/HEAD")).unwrap().trim(),
+            tip
+        );
+        assert_eq!(
+            std::fs::read(b.join(LOCAL)).unwrap(),
+            b"selected tracked by target"
+        );
+        assert_eq!(
+            std::fs::read(b.join("cache/aside.txt")).unwrap(),
+            b"selected local-only"
+        );
+        assert_eq!(std::fs::read(b.join(OTHER)).unwrap(), b"selected unrelated");
+        assert_eq!(snapshot(&a), peer);
     }
 
     #[tokio::test]
