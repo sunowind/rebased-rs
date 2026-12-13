@@ -7,9 +7,9 @@
 //!   (`rebased_core::ops::branches`); the item ids below keep the vendor
 //!   command ids of `ops/mainMenu.ts`.
 //!
-//! Menu items either run host actions directly (Open Repository, Fetch,
-//! Update Project, Resolve Conflicts, Interactive Rebase) or forward to the
-//! shell via typed `AppMenuEvent` (`openSettings`, `openCommandPalette`,
+//! Menu items either run host actions directly (Fetch, Update Project,
+//! Resolve Conflicts, Interactive Rebase) or forward to the shell via typed
+//! `AppMenuEvent` (`openRepository`, `openSettings`, `openCommandPalette`,
 //! `toggleConsole`, `closeTab`, `commit`, `push`, `branches`).
 //! The Edit menu uses the predefined native items so webview inputs get
 //! working Cmd+Z/X/C/V/A.
@@ -19,7 +19,6 @@
 //! `on_menu_event` branches are testable without a native `AppHandle`.
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use tauri::menu::{AboutMetadataBuilder, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Manager};
 
@@ -317,8 +316,6 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 pub(crate) enum MenuRoute {
     /// Application Quit (including the native shortcut).
     Quit,
-    /// `File > Open Repository…`: the `app.pickAndOpenRepo` flow.
-    OpenRepository,
     /// `Git > Fetch`: every open repository.
     Fetch,
     /// Opens one of the host-driven `ops.*` dialogs.
@@ -340,7 +337,7 @@ pub(crate) enum MenuRoute {
 /// The click routing table: every id of [`MENU_ITEMS`] has exactly one entry.
 pub(crate) const MENU_ROUTES: &[(&str, MenuRoute)] = &[
     ("quit", MenuRoute::Quit),
-    ("openRepo", MenuRoute::OpenRepository),
+    ("openRepo", MenuRoute::Emit("menu:openRepository")),
     ("settings", MenuRoute::Emit("menu:openSettings")),
     ("commandPalette", MenuRoute::Emit("menu:openCommandPalette")),
     ("toggleConsole", MenuRoute::Emit("menu:toggleConsole")),
@@ -401,7 +398,6 @@ pub(crate) fn menu_route(id: &str) -> Option<MenuRoute> {
 pub fn on_menu_event(app: &AppHandle, event: MenuEvent) {
     match menu_route(event.id().as_ref()) {
         Some(MenuRoute::Quit) => crate::quit::request(app),
-        Some(MenuRoute::OpenRepository) => spawn_open_repository(app),
         Some(MenuRoute::Emit(name)) => emit_menu(app, name),
         Some(MenuRoute::Shortcut { key, shift, ctrl }) => forward_shortcut(app, key, shift, ctrl),
         Some(MenuRoute::Fetch) => spawn_fetch(app),
@@ -420,20 +416,6 @@ fn emit_menu(app: &AppHandle, name: &str) {
             name: name.to_string(),
         },
     );
-}
-
-/// File > Open Repository… — the `app.pickAndOpenRepo` flow (the blocking
-/// folder dialog must not run on the main thread).
-fn spawn_open_repository(app: &AppHandle) {
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let state = app.state::<AppState>();
-        match handlers::app::pick_and_open_repo(&app, state.inner()).await {
-            Ok(Value::Null) => {} // cancelled
-            Ok(_) => handlers::app::broadcast_repos(&app, &state),
-            Err(e) => events::emit_error_toast(&app, "Open Repository", e.message),
-        }
-    });
 }
 
 /// Git menu entries that open one of the host-driven `ops.*` dialogs.
@@ -671,7 +653,6 @@ mod tests {
     #[test]
     fn menu_routes_map_onto_the_host_actions() {
         assert_eq!(menu_route("quit"), Some(MenuRoute::Quit));
-        assert_eq!(menu_route("openRepo"), Some(MenuRoute::OpenRepository));
         assert_eq!(menu_route("reload"), Some(MenuRoute::Emit("menu:reload")));
         assert_eq!(menu_route("gitFetch"), Some(MenuRoute::Fetch));
         assert_eq!(
@@ -683,6 +664,7 @@ mod tests {
             Some(MenuRoute::InteractiveRebase)
         );
         for (id, name) in [
+            ("openRepo", "menu:openRepository"),
             ("settings", "menu:openSettings"),
             ("commandPalette", "menu:openCommandPalette"),
             ("toggleConsole", "menu:toggleConsole"),
