@@ -1,5 +1,6 @@
 //! Update Selected is a fast-forward of explicit local refs, not Update Project.
 use super::*;
+use rebased_core::exec::ExecOptions;
 
 fn changed() -> RpcError {
     invalid("Branch or tracking configuration changed. Refresh the branch list and retry.")
@@ -8,6 +9,8 @@ fn changed() -> RpcError {
 #[derive(PartialEq, Eq)]
 struct Tracking {
     remote: String,
+    // Compare only. Effective URLs may contain credentials and must stay out of logs.
+    fetch_url: Vec<u8>,
     source: String,
     destination: String,
     current: bool,
@@ -81,6 +84,23 @@ async fn tracking(
     if configured != *remote || format!("refs/heads/{branch}") != *source {
         return Err(changed());
     }
+    let urls = state
+        .executor
+        .run_with(
+            Some(root),
+            &["remote", "get-url", "--all", "--", remote],
+            ExecOptions {
+                quiet: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(|_| changed())?;
+    let fetch_url = urls
+        .stdout
+        .strip_suffix(b"\n")
+        .filter(|url| !url.is_empty() && !url.iter().any(u8::is_ascii_control))
+        .ok_or_else(|| invalid("Update Selected requires exactly one fetch URL."))?;
     let tip = state
         .executor
         .run(
@@ -104,6 +124,7 @@ async fn tracking(
     Ok((
         Tracking {
             remote: (*remote).into(),
+            fetch_url: fetch_url.into(),
             source: (*source).into(),
             destination: (*destination).into(),
             current,
@@ -125,9 +146,10 @@ async fn apply(state: &AppState, args: &Value, tab_id: Option<&str>) -> Result<S
     let root = Path::new(&pin.root);
     let exec = &state.executor;
     let (before, _) = tracking(state, root, &full, &pin.hash, &upstream).await?;
+    pin.verify_ref(state, tab_id).await?;
     // Clear the configured refmap for this invocation. Even an explicit
     // refspec alone can otherwise fetch extra tags or write sibling refs.
-    exec.run(
+    exec.run_with(
         Some(root),
         &[
             "-c",
@@ -143,8 +165,14 @@ async fn apply(state: &AppState, args: &Value, tab_id: Option<&str>) -> Result<S
             &before.remote,
             &format!("{}:{}", before.source, before.destination),
         ],
+        // Git can include the resolved URL in stderr on failure.
+        ExecOptions {
+            quiet: true,
+            ..Default::default()
+        },
     )
-    .await?;
+    .await
+    .map_err(|_| invalid("Fetch failed. Check the remote, branch and access before retrying."))?;
 
     // Don't hold the Commit lock over the network. Check both ends again
     // before touching a worktree or moving the selected local ref.
@@ -311,6 +339,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn update_rechecks_source_and_the_effective_fetch_destination() {
+        if !isolated("handlers::log::update_ref::tests::update_rechecks_source_and_the_effective_fetch_destination") { return; }
+        let mut cleanup = Cleanup::new();
+        let root = fixture(&mut cleanup, "reviewed");
+        let other = fixture(&mut cleanup, "replacement");
+        let state = crate::test_state();
+        state.repos.open(&root).await.unwrap().unwrap();
+        let run = |args: &[&str]| git(&root, args).trim().to_owned();
+        let head = run(&["rev-parse", "HEAD"]);
+        let tip = run(&["rev-parse", "incoming"]);
+        let request = json!({"root":root,"name":"topic","type":"local","currentBranch":"main",
+            "expectedHead":head,"expectedHash":head,"arg":"origin/topic"});
+        let original = run(&["remote", "get-url", "origin"]);
+        let alternate = git(&other, &["remote", "get-url", "origin"])
+            .trim()
+            .to_owned();
+
+        // Same HEAD on another branch is not the reviewed source. Even
+        // the selected tracking ref must still be behind the bare remote.
+        run(&["switch", "-c", "other"]);
+        let switched = (refs(&root), work(&root));
+        assert!(apply(&state, &request, None).await.is_err());
+        assert_eq!((refs(&root), work(&root)), switched);
+        run(&["switch", "main"]);
+
+        // Block only the final local write, not the actual local-file fetch.
+        // Change the effective URL, without changing remote.origin.url.
+        let mut expected = refs(&root);
+        let lock = state.commit.lock().await;
+        let change = async {
+            while engine::rev_parse(&state.executor, &root, "refs/remotes/origin/topic")
+                .await
+                .as_ref()
+                != Some(&tip)
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            run(&["config", &format!("url.{alternate}.insteadOf"), &original]);
+            assert!(run(&["config", "remote.origin.url"]) == original);
+            assert!(run(&["remote", "get-url", "origin"]) == alternate);
+            drop(lock);
+        };
+        let result = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            tokio::join!(apply(&state, &request, None), change).0
+        })
+        .await
+        .unwrap()
+        .unwrap_err();
+        assert!(result.message.contains("configuration changed"));
+        expected.insert("refs/remotes/origin/topic".into(), tip);
+        assert_eq!(refs(&root), expected);
+        assert_eq!(run(&["show", ":a.txt"]), "reviewed base");
+        assert_eq!(std::fs::read(root.join("a.txt")).unwrap(), b"reviewed base");
+
+        run(&["config", "--add", "remote.origin.url", &alternate]);
+        let error = apply(&state, &request, None).await.unwrap_err();
+        assert!(error.message.contains("one fetch URL"));
+        assert_eq!(refs(&root), expected);
+        assert!(state
+            .executor
+            .console_history()
+            .iter()
+            .all(|line| !line.text.contains(&original) && !line.text.contains(&alternate)));
+    }
+    #[tokio::test]
     async fn selected_updates_only_reviewed_fast_forwards_and_keeps_worktrees_untouched() {
         if !isolated("handlers::log::update_ref::tests::selected_updates_only_reviewed_fast_forwards_and_keeps_worktrees_untouched") { return; }
         let mut cleanup = Cleanup::new();
@@ -386,7 +479,14 @@ mod tests {
         let remote = run(&["remote", "get-url", "origin"]);
         let missing = cleanup.dir("not-a-repository");
         run(&["remote", "set-url", "origin", missing.to_str().unwrap()]);
-        assert!(apply(&state, &main, tab).await.is_err());
+        let failure = apply(&state, &main, tab).await.unwrap_err();
+        let path = missing.to_str().unwrap();
+        assert!(failure.message.contains("Fetch failed") && !failure.message.contains(path));
+        assert!(state
+            .executor
+            .console_history()
+            .iter()
+            .all(|line| !line.text.contains(path)));
         run(&["remote", "set-url", "origin", remote.trim()]);
         assert_eq!(refs(&b), expected);
         assert_eq!(work(&b), clean);
