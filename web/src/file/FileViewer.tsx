@@ -311,15 +311,17 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, ini
   // ---------------------------------------------------------------- silent reload
 
   /** Re-reads an un-dirty view (no-op for raster images and while editing with unsaved changes). */
-  const silentReload = useCallback(async () => {
+  const silentReload = useCallback(async (trigger: 'focus' | 'activation') => {
     // A raster image has no text document: its bytes belong to <ImagePreview />, which reads them
     // on mount, so a focus / activation must not fire a `repo.readFile` here.
     if (raster || !activeRef.current || dirtyRef.current || savingRef.current) return;
     const now = Date.now();
-    if (now - lastReload.current < RELOAD_THROTTLE_MS) return;
+    // A real tab switch may follow a focus event immediately after another program wrote the file.
+    if (trigger === 'focus' && now - lastReload.current < RELOAD_THROTTLE_MS) return;
     lastReload.current = now;
     const gen = generation.current;
-    const reloadGen = reloadGeneration.current;
+    // Supersede older reads even when this response leaves the document byte-for-byte unchanged.
+    const reloadGen = ++reloadGeneration.current;
     try {
       const file = await commands.repoReadFile({ root, path });
       // A stale answer (tab closed, file switched or refreshed meanwhile) must not touch this view.
@@ -348,7 +350,7 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, ini
   // Window focus (the common case: an external tool rewrote the file).
   useEffect(() => {
     if (!active) return;
-    const onFocus = () => void silentReload();
+    const onFocus = () => void silentReload('focus');
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
   }, [active, silentReload]);
@@ -358,7 +360,7 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, ini
   useEffect(() => {
     const became = active && !wasActive.current;
     wasActive.current = active;
-    if (became) void silentReload();
+    if (became) void silentReload('activation');
   }, [active, silentReload]);
 
   /** "Reload from Disk" of the conflict banner: drops the local edits on purpose. */
