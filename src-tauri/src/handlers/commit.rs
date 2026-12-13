@@ -257,7 +257,31 @@ pub async fn dispatch(
             write_clipboard(app, &patch)?;
             Value::Null
         }
-        "importPatches" => import_patches(app, state, &params).await?,
+        "importPatches" => {
+            let dialog_app = app.clone();
+            let imported = import_patches(state, &params, move |root| async move {
+                tauri::async_runtime::spawn_blocking(move || {
+                    use tauri_plugin_dialog::DialogExt;
+                    dialog_app
+                        .dialog()
+                        .file()
+                        .set_title(format!("Import Patches into {root}"))
+                        .set_directory(root)
+                        .blocking_pick_files()
+                })
+                .await
+                .map_err(|e| RpcError::new("unknown", format!("file picker task failed: {e}")))
+            })
+            .await
+            .map_err(|error| {
+                crate::events::emit_error_toast(app, "Import Patches", error.message.clone());
+                error
+            })?;
+            if !imported {
+                return Ok(Value::Null);
+            }
+            Value::Null
+        }
         "shelfDiff" => shelf_diff(app, state, &params, false).await?,
         "shelfCompareWithLocal" => shelf_diff(app, state, &params, true).await?,
         "shelfCreatePatch" => shelf_patch(app, state, &params, false).await?,
@@ -1836,38 +1860,51 @@ fn encode_patch(patch: &str, encoding: Option<&Value>) -> Result<Vec<u8>, RpcErr
     Ok(bytes)
 }
 
-async fn import_patches(
-    app: &AppHandle,
+// Bind both sides of the picker to the explicit Shelf target. A repository
+// switch cannot redirect the import, and reopening the same path is a new instance.
+async fn import_patches<F>(
     state: &AppState,
     params: &Value,
-) -> Result<Value, RpcError> {
-    let (root, _) = crate::handlers::require_repo(state, str_field(params, "root"))?;
-    let dialog_app = app.clone();
-    let picked = tauri::async_runtime::spawn_blocking(move || {
-        use tauri_plugin_dialog::DialogExt;
-        dialog_app.dialog().file().blocking_pick_files()
-    })
-    .await
-    .map_err(|e| RpcError::new("unknown", format!("file picker task failed: {e}")))?;
-    let Some(files) = picked else {
-        return Ok(Value::Null);
+    pick: impl FnOnce(String) -> F,
+) -> Result<bool, RpcError>
+where
+    F: std::future::Future<Output = Result<Option<Vec<tauri_plugin_dialog::FilePath>>, RpcError>>,
+{
+    let stale = || invalid("The repository changed. Reopen Import Patches and try again.");
+    let root = params["root"]
+        .as_str()
+        .filter(|r| !r.trim().is_empty())
+        .ok_or_else(stale)?;
+    let repo = state
+        .repos
+        .get(root)
+        .filter(|r| r.root().to_str() == Some(root))
+        .ok_or_else(stale)?;
+    let Some(files) = pick(root.to_owned()).await? else {
+        return Ok(false);
     };
-    let mut paths: Vec<PathBuf> = Vec::new();
-    for file in files {
-        if let Ok(path) = file.into_path() {
-            paths.push(path);
-        }
+    if files.is_empty() {
+        return Ok(false);
     }
-    if paths.is_empty() {
-        return Ok(Value::Null);
+    let paths = files
+        .into_iter()
+        .map(|file| {
+            file.into_path()
+                .ok()
+                .filter(|p| p.is_absolute() && p.is_file())
+                .ok_or_else(|| invalid("Select readable local patch files."))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut commit = state.commit.lock().await;
+    if !state
+        .repos
+        .get(root)
+        .is_some_and(|live| Arc::ptr_eq(&repo, &live))
+    {
+        return Err(stale());
     }
-    state
-        .commit
-        .lock()
-        .await
-        .import_patches(&root, &paths, None)
-        .await?;
-    Ok(Value::Null)
+    commit.import_patches(root, &paths, None).await?;
+    Ok(true)
 }
 
 // ---------------------------------------------------------------- stash
@@ -5441,6 +5478,93 @@ mod tests {
         let ascii = path.with_file_name("new-ascii.patch");
         write_patch_file(&ascii, "+A\n", Some(&json!("ascii")), &[]).unwrap();
         assert_eq!(std::fs::read(&ascii).unwrap(), b"+A\n");
+    }
+
+    #[tokio::test]
+    async fn shelf_picker_cancel_reopen_and_confirm_only_import_to_the_reviewed_clone() {
+        use crate::handlers::test_support::{git, write, Cleanup};
+        use rebased_core::commit::shelf::Shelf;
+        use std::fs;
+        use tauri_plugin_dialog::FilePath;
+
+        let mut cleanup = Cleanup::new();
+        let state = test_state();
+        let mut clone = |tag| {
+            let root = cleanup.dir(tag).join("project");
+            fs::rename(cleanup.repo(tag), &root).unwrap();
+            write(&root, "a.txt", tag);
+            git(&root, &["add", "a.txt"]);
+            write(&root, "a.txt", "unstaged\n");
+            root.canonicalize().unwrap()
+        };
+        let a = clone("shelf-picker-a");
+        let b = clone("shelf-picker-b");
+        for root in [&b, &a] {
+            crate::handlers::app::open_repo(&state, root.to_str().unwrap())
+                .await
+                .unwrap();
+        }
+        let selected = b.to_str().unwrap();
+        assert_eq!(state.active_root().as_deref(), a.to_str());
+        let dir = cleanup.dir("selected");
+        let literal = dir.join("补丁 [1].patch");
+        let diff = git(&b, &["diff", "--binary", "--", "a.txt"]);
+        fs::write(&literal, format!("\u{feff}{diff}")).unwrap();
+        fs::write(dir.join("补丁 1.patch"), "not this one").unwrap();
+        write(&b, "a.txt", "different local content\n");
+        let snapshot = || {
+            [&a, &b].map(|repo| {
+                (
+                    git(repo, &["rev-parse", "HEAD"]),
+                    git(repo, &["ls-files", "--stage"]),
+                    fs::read(repo.join(".git/index")).unwrap(),
+                    fs::read(repo.join("a.txt")).unwrap(),
+                )
+            })
+        };
+        let before = snapshot();
+        let stored = || Shelf::new(state.data_dir.clone()).unwrap();
+        let params = json!({ "root": selected });
+        for bad in [json!({}), json!({"root":""}), json!({"root":dir})] {
+            assert!(
+                import_patches(&state, &bad, |_| async { panic!("no implicit picker") })
+                    .await
+                    .is_err()
+            );
+        }
+        assert!(!import_patches(&state, &params, |root| async move {
+            assert_eq!(root, selected);
+            Ok(None)
+        })
+        .await
+        .unwrap());
+        assert_eq!(snapshot(), before);
+        let picked = || Some(vec![FilePath::Path(literal.clone())]);
+        assert!(import_patches(&state, &params, |_| async {
+            assert!(state.repos.close(selected));
+            state.repos.open(&b).await.unwrap().unwrap();
+            Ok(picked())
+        })
+        .await
+        .unwrap_err()
+        .message
+        .contains("changed"));
+        assert!(stored().list().is_empty());
+        assert_eq!(snapshot(), before);
+        assert!(import_patches(&state, &params, |root| async move {
+            assert_eq!(root, selected);
+            Ok(picked())
+        })
+        .await
+        .unwrap());
+        let saved = stored();
+        let rows = saved.list();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "补丁 [1]");
+        assert_eq!(rows[0].root, selected);
+        assert_eq!(rows[0].files[0].path, "a.txt");
+        assert_eq!(saved.read_patch(&rows[0].id), diff);
+        assert_eq!(snapshot(), before);
     }
 
     #[tokio::test]

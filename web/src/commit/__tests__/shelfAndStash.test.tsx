@@ -616,6 +616,31 @@ describe('CommitSidebar repository switches', () => {
     expect(message().value).toBe('draft A');
   });
 
+  it('B165: Shelf Import follows the displayed clone, closing stale menus when switching roots', async () => {
+    const [a, b] = ['/fixtures/a/project', '/fixtures/b/project'];
+    const state = commitState({
+      repos: [repoInfo(a, 'project'), repoInfo(b, 'project')],
+      shelves: [a, b].map(root => shelf({ id: root, root, name: 'same shelf', files: [{ root, path: 'target.txt', status: 'M' }] })),
+    });
+    rpcTransport.replies({ commitReady: { state, draft: '' }, commitImportPatches: null });
+    const panel = (activeRoot: string) => <CommitSidebar activeRoot={activeRoot} initialTab="shelf" />;
+    const { rerender } = render(panel(a));
+    await waitFor(() => expect(treeItem('same shelf')).toBeTruthy());
+    const open = () => {
+      fireEvent.contextMenu(treeItem('same shelf'));
+      return screen.getByRole('menuitem', { name: 'Import Patches…' });
+    };
+    const old = open();
+    rerender(panel(b));
+    expect(old.isConnected).toBe(false);
+    expect(rpcTransport.callsOf('commitImportPatches')).toHaveLength(0);
+    await act(async () => { fireEvent.click(open()); });
+    expect(rpcTransport.callsOf('commitImportPatches').map(c => c.params)).toEqual([{ root: b }]);
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(treeItem('same shelf')).toBeTruthy();
+    expect(rpcTransport.callsOf('commitUnshelve')).toHaveLength(0);
+  });
+
   it('scopes stash content and offers stash creation whether or not the current repo has stashes', async () => {
     const state = commitState({
       repos: [repoInfo(), repoInfo('/other', 'other')],

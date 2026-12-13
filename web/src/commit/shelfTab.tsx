@@ -148,6 +148,11 @@ export function ShelfTab({ state, activeRoot }: ShelfTabProps) {
   const renameTarget = (sel: TreeNode<NodeData>[]) =>
     sel.length === 1 && sel[0].data?.kind === 'shelf' ? sel[0].data.id : undefined;
 
+  // The menu lives outside the sidebar. A previously opened repository
+  // must not remain an actionable import destination after switching tabs.
+  const menu = useRef<() => void>();
+  useLayoutEffect(() => () => menu.current?.(), [activeRoot]);
+
   const contextMenu = (e: MouseEvent, sel: TreeNode<NodeData>[]) => {
     const { shelves, files } = selected(sel);
     const ids = [...new Set([...shelves, ...files.keys()])];
@@ -165,14 +170,14 @@ export function ShelfTab({ state, activeRoot }: ShelfTabProps) {
       { label: t('Compare with Local'), disabled: !f, action: () => f && fire(commands.commitShelfCompareWithLocal(f)) },
       { label: t('Create Patch…'), icon: 'vcs/patch', disabled: !one, action: () => fire(commands.commitShelfCreatePatch({ id: one!, paths })) },
       { label: t('Copy as Patch to Clipboard'), disabled: !one, action: () => fire(commands.commitShelfCopyPatch({ id: one!, paths })) },
-      { label: t('Import Patches…'), action: () => fire(commands.commitImportPatches({ root: activeRoot })) },
+      { label: t('Import Patches…'), disabled: !activeRoot, action: () => activeRoot && fire(commands.commitImportPatches({ root: activeRoot })) },
       { separator: true },
       { label: t('Rename…'), shortcut: 'F2', disabled: !renameId, action: () => renameId && fire(commands.commitRenameShelf({ id: renameId })) },
       { label: t('Delete'), shortcut: 'Delete', disabled: !ids.length, action: () => del(sel) },
       { separator: true },
       { label: t('Clean Already Unshelved…'), disabled: !activeRoot || !state.shelves.some(s => s.root === activeRoot && s.deleted), action: () => activeRoot && fire(commands.commitCleanShelves({ root: activeRoot })) },
     ];
-    showMenu(entries, anchorAt(e));
+    menu.current = showMenu(entries, anchorAt(e));
   };
 
   const onKeyDown = (e: KeyboardEvent, sel: TreeNode<NodeData>[]) => {

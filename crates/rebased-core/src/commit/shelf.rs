@@ -527,6 +527,46 @@ impl Shelf {
 
     /// Imports a patch file into the shelf as a new shelved changelist.
     pub fn import_patch(&mut self, root: &str, name: &str, patch: &str) -> Result<(), CoreError> {
+        self.import_selection(root, [Ok((name.to_string(), patch.to_string()))])
+    }
+
+    // The picker is one decision. Stream and validate one file at a time,
+    // publish metadata once, and clean up only the files this call created.
+    fn import_selection(
+        &mut self,
+        root: &str,
+        patches: impl IntoIterator<Item = Result<(String, String), CoreError>>,
+    ) -> Result<(), CoreError> {
+        let mut created = Vec::new();
+        let result = (|| {
+            let mut candidate = self.items.clone();
+            for selected in patches {
+                let (name, patch) = selected?;
+                let row = Self::import_entry(root, &name, &patch)?;
+                let path = self.patch_path(&row.id)?;
+                let mut output = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&path)?;
+                created.push(path);
+                output.write_all(patch.as_bytes())?;
+                output.sync_all()?;
+                candidate.push(row);
+            }
+            if !created.is_empty() {
+                self.replace_metadata(candidate)?;
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            for path in created {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+        result
+    }
+
+    fn import_entry(root: &str, name: &str, patch: &str) -> Result<StoredShelf, CoreError> {
         let sections = split_patch(patch);
         if sections.is_empty()
             || sections
@@ -569,17 +609,14 @@ impl Shelf {
                 binary: None,
             });
         }
-        let id = new_id("shelf");
-        std::fs::write(self.patch_path(&id)?, patch)?;
-        self.items.push(StoredShelf {
-            id,
+        Ok(StoredShelf {
+            id: new_id("shelf"),
             root: root.to_string(),
             name: name.to_string(),
             date: unix_now_secs(),
             files,
             deleted: None,
-        });
-        self.save()
+        })
     }
 }
 
@@ -605,15 +642,16 @@ pub async fn import_patch_files(
     root: &str,
     files: &[PathBuf],
 ) -> Result<(), CoreError> {
-    for file in files {
-        let name = file
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "imported".into());
-        let patch = read_patch_utf8(file)?;
-        shelf.import_patch(root, &name, &patch)?;
-    }
-    Ok(())
+    shelf.import_selection(
+        root,
+        files.iter().map(|file| {
+            let name = file
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "imported".into());
+            Ok((name, read_patch_utf8(file)?))
+        }),
+    )
 }
 
 #[cfg(test)]
@@ -825,6 +863,37 @@ mod tests {
             assert!(shelf.list().is_empty());
             assert_eq!(fs::read_dir(&shelf_dir).unwrap().count(), entries);
         }
+    }
+
+    #[tokio::test]
+    async fn shelf_import_rejects_the_whole_file_selection_without_leaking_partial_shelves() {
+        let storage = TempDir::new("shelf-batch");
+        let dir = storage.path().join("shelf");
+        let mut shelf = Shelf::new(dir.clone()).unwrap();
+        let valid = storage.path().join("literal [1].patch");
+        let bad = storage.path().join("other.patch");
+        let patch =
+            "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n";
+        fs::write(&valid, patch).unwrap();
+        for malformed in [&[0xffu8][..], b"plain text"] {
+            fs::write(&bad, malformed).unwrap();
+            assert!(
+                import_patch_files(&mut shelf, "/b", &[valid.clone(), bad.clone()])
+                    .await
+                    .is_err()
+            );
+            assert!(shelf.list().is_empty());
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        }
+
+        // Failure to publish metadata must not surface a ghost shelf or leave patches behind.
+        fs::create_dir(dir.join("shelf.json")).unwrap();
+        fs::write(&bad, patch).unwrap();
+        assert!(import_patch_files(&mut shelf, "/b", &[valid, bad])
+            .await
+            .is_err());
+        assert!(shelf.list().is_empty());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
     }
 
     #[test]
