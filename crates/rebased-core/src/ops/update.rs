@@ -901,7 +901,7 @@ pub async fn update_force_pushed_branch(
         return Ok(ForcePushedUpdateResult {
             status: ForcePushedStatus::Error,
             backup,
-            error: Some(CoreError::Git(
+            error: Some(CoreError::from(
                 f.error.unwrap_or_else(|| git_error("fetch", &f.output)),
             )),
             update: None,
@@ -931,7 +931,7 @@ pub async fn update_force_pushed_branch(
         return Ok(ForcePushedUpdateResult {
             status: ForcePushedStatus::Error,
             backup,
-            error: Some(CoreError::Git(crate::error::GitError {
+            error: Some(CoreError::from(crate::error::GitError {
                 repo_root: Some(root.to_string_lossy().into_owned()),
                 args: vec!["reset".into(), "--hard".into(), up.clone()],
                 exit_code: Some(reset.exit_code),

@@ -726,7 +726,7 @@ impl ChangesSaver for StashSaver {
             let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
             let r = run_args(exec, root, &arg_refs, &RunOptions::default()).await?;
             if r.exit_code != 0 {
-                return Err(CoreError::Git(GitError {
+                return Err(CoreError::from(GitError {
                     repo_root: Some(root.to_string_lossy().into_owned()),
                     args,
                     exit_code: Some(r.exit_code),
@@ -853,7 +853,7 @@ where
         Err(CoreError::Git(err)) => {
             return Ok(OperationOutcome::Error {
                 output: err.stderr.clone(),
-                error: err,
+                error: *err,
             });
         }
         Err(e) => return Err(e),

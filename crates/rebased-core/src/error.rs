@@ -54,8 +54,9 @@ impl std::error::Error for GitError {}
 /// Top-level error of the business core.
 #[derive(Debug, thiserror::Error)]
 pub enum CoreError {
+    /// Keep the large payload out of otherwise successful results.
     #[error("{}", .0.message)]
-    Git(#[from] GitError),
+    Git(#[source] Box<GitError>),
     #[error("Move commit {oid} was created, but the remaining changes were not committed. Review them before retrying: {source}")]
     MovementCommitted { oid: String, source: Box<CoreError> },
     #[error("{0}")]
@@ -70,6 +71,12 @@ pub enum CoreError {
     NotFound(String),
     #[error("{0}")]
     Other(String),
+}
+
+impl From<GitError> for CoreError {
+    fn from(error: GitError) -> Self {
+        Self::Git(Box::new(error))
+    }
 }
 
 impl CoreError {
@@ -120,12 +127,52 @@ mod tests {
     }
 
     #[test]
+    fn core_error_is_smaller_than_inline_git_error() {
+        let git = std::mem::size_of::<GitError>();
+        let core = std::mem::size_of::<CoreError>();
+        let result = std::mem::size_of::<Result<(), CoreError>>();
+        eprintln!(
+            "GitError: {git} bytes; CoreError: {core} bytes; Result<(), CoreError>: {result} bytes"
+        );
+        assert!(
+            core < git,
+            "CoreError must not store its largest payload inline"
+        );
+    }
+
+    #[test]
     fn rpc_error_git() {
-        let err = CoreError::Git(git_error());
+        let err = CoreError::from(git_error());
         let rpc = err.to_rpc_error();
         assert_eq!(rpc.code, "git.failed");
         assert_eq!(rpc.message, "git rev-parse failed with exit code 128");
         assert_eq!(rpc.cancelled, None);
+        assert_eq!(
+            std::error::Error::source(&err).unwrap().to_string(),
+            "git rev-parse failed with exit code 128"
+        );
+        assert_eq!(
+            serde_json::to_value(&err).unwrap(),
+            serde_json::json!({
+                "code": "git.failed",
+                "message": "git rev-parse failed with exit code 128",
+            })
+        );
+    }
+
+    #[test]
+    fn movement_committed_preserves_nested_git_message_on_wire() {
+        let err = CoreError::MovementCommitted {
+            oid: "abc123".into(),
+            source: Box::new(git_error().into()),
+        };
+        assert_eq!(
+            serde_json::to_value(&err).unwrap(),
+            serde_json::json!({
+                "code": "git.failed",
+                "message": "Move commit abc123 was created, but the remaining changes were not committed. Review them before retrying: git rev-parse failed with exit code 128",
+            })
+        );
     }
 
     #[test]

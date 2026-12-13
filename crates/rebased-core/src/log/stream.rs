@@ -166,7 +166,7 @@ impl LogStream {
             cmd.env("GNUPGHOME", home);
         }
         let mut child = cmd.spawn().map_err(|e| {
-            CoreError::Git(GitError {
+            CoreError::from(GitError {
                 repo_root: Some(root_str.clone()),
                 args: visible_args.clone(),
                 exit_code: None,
@@ -306,7 +306,7 @@ impl LogStream {
             }
         }
         if let Some(e) = &self.error {
-            return Err(CoreError::Git(e.clone()));
+            return Err(e.clone().into());
         }
         let take = n.min(self.queue.len());
         let mut commits = Vec::with_capacity(take);
