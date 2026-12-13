@@ -8,7 +8,7 @@
 //! [`dialog::open_conflicts_if_any`] afterwards, so the iterative Conflicts
 //! dialog pops up automatically (docs/CONTRACTS.md §6 flow).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use rebased_core::exec::ExecOptions;
@@ -3073,6 +3073,7 @@ mod tests {
     use super::*;
     use crate::handlers::test_support;
     use crate::test_state;
+    use std::path::PathBuf;
 
     #[test]
     fn outcome_payloads_cover_every_variant() {
