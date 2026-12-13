@@ -467,8 +467,10 @@ export class LogStore {
       this.applyModelMutation(request, res);
       generation = this.generation;
       await this.ensureRows(0, CHUNK);
-      if (generation !== this.generation || selection !== this.selection || viewEpoch !== this.viewEpoch) return;
-      this.reselect([...selection]);
+      if (generation !== this.generation || selection !== this.selection) return;
+      // A hidden/reopened view still needs to drop filtered-out SHAs and refresh
+      // retained details. Do not auto-select the first row or search/scroll off page.
+      this.reselect([...selection], this.active && viewEpoch === this.viewEpoch);
     } finally {
       this.finishModelMutation(request, generation);
     }
@@ -635,6 +637,7 @@ export class LogStore {
     const hashes = [...this.selection];
     const gen = ++this.detailsGen;
     if (!hashes.length) {
+      this.detailsLoading = false;
       this.setDetails(null);
       this.emit(['details']);
       return;

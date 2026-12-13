@@ -695,6 +695,42 @@ describe('LogStore: host methods', () => {
     expect(s.rows.size).toBe(0);
   });
 
+  it.each(['filtered out', 'retained'])('reconciles a %s selected commit after switching tabs during a pending filter without jumping', async visibility => {
+    const s = create();
+    const replyPage = deferred<RowsResult>();
+    const lateDetails = deferred<DetailsResult>();
+    reply('rows', rowsResult(0, [row(0), row(1)]));
+    reply('details', details([change('old.txt')]));
+    await s.start();
+    await s.selectIndex(1);
+    await s.loadDetails();
+    expect(s.details?.changes[0].path).toBe('old.txt');
+    expect(s.detailsMatchSelection).toBe(true);
+    reply('details', lateDetails.promise);
+    const staleDetails = s.loadDetails();
+    reply('rows', replyPage.promise);
+    reply('setFilters', { ...filtersAnswer, total: 2, gen: 2 });
+    s.scrollTo = undefined;
+    const refilter = s.setFilters(filters({ text: 'new' }));
+    await tick();
+    s.setActive(false);
+    s.setActive(true);
+    const gone = visibility === 'filtered out';
+    if (!gone) reply('details', details([change('kept-current-details.txt')]));
+    replyPage.resolve(rowsResult(0, [row(2), row(gone ? 3 : 1)], { gen: 2 }));
+    await refilter;
+    lateDetails.resolve(details([change('late-stale.txt')]));
+    await staleDetails;
+    await tick();
+    expect(s.selectedRows().map(row => row.h)).toEqual(gone ? [] : [hash(1)]);
+    expect([...s.selection]).toEqual(gone ? [] : [hash(1)]);
+    expect(s.details?.changes[0].path).toBe(gone ? undefined : 'kept-current-details.txt');
+    expect(s.detailsLoading).toBe(false);
+    expect(s.scrollTo).toBeUndefined();
+    expect(callsOf('findCommit')).toHaveLength(0);
+    expect(s.loading).toBe(false);
+  });
+
   it('keeps the latest sort and finds its anchor on a later page by exact hash', async () => {
     const s = create();
     reply('rows', rowsResult(0, [row(0), row(1)]));
