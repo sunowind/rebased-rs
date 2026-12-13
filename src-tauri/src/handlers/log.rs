@@ -581,6 +581,49 @@ async fn commit_action(
     }
 }
 
+/// Build the entire selection before writing once. A multi-root Log may have
+/// several identical relative paths, none belonging to the active repository.
+async fn changed_paths_text(
+    state: &AppState,
+    tab_id: &str,
+    changes: &[Change],
+    absolute: bool,
+) -> Result<String, RpcError> {
+    if changes.is_empty() {
+        return Err(invalid("copy path requires a selected change"));
+    }
+    let tab = state
+        .log
+        .tab(tab_id)
+        .ok_or_else(|| not_found(format!("no log tab: {tab_id}")))?;
+    let mut checked = std::collections::HashSet::new();
+    let mut lines = Vec::with_capacity(changes.len());
+    for change in changes {
+        let root = &change.root;
+        if checked.insert(root) {
+            let repo = state
+                .repos
+                .get(root)
+                .ok_or_else(|| not_found(format!("repository is not open: {root}")))?;
+            if repo.root().to_str() != Some(root.as_str())
+                || root.chars().any(char::is_control)
+                || !tab.contains_repository(&repo).await
+            {
+                return Err(invalid(
+                    "copy path requires an exact repository in this log tab",
+                ));
+            }
+        }
+        let path = validate_repo_relative_path(root, &change.path)?;
+        lines.push(if absolute {
+            path.to_string_lossy().into_owned()
+        } else {
+            change.path.clone()
+        });
+    }
+    Ok(lines.join("\n"))
+}
+
 async fn change_action(
     app: &AppHandle,
     state: &AppState,
@@ -601,6 +644,13 @@ async fn change_action(
     // Snapshot restoration has no active-repository or arbitrary revision fallback.
     if matches!(id.as_str(), "revertSelected" | "applySelected") {
         return restore_files::open(app, state, tab_id, args, &changes, &id).await;
+    }
+    if matches!(id.as_str(), "copyPath" | "copyAbsolutePath") {
+        let absolute =
+            id == "copyAbsolutePath" || str_field(args, "arg").as_deref() == Some("absolute");
+        let text = changed_paths_text(state, tab_id, &changes, absolute).await?;
+        write_clipboard(app, &text)?;
+        return Ok(Value::Null);
     }
     if id == "createPatch" {
         let patch = changed_files_patch(state, args, &changes).await?;
@@ -650,23 +700,6 @@ async fn change_action(
             for change in &changes {
                 open_external_path(&root, &change.path)?;
             }
-            Ok(Value::Null)
-        }
-        "copyPath" | "copyAbsolutePath" => {
-            let kind = str_field(args, "arg");
-            let lines: Vec<String> = changes
-                .iter()
-                .map(|c| {
-                    if id == "copyAbsolutePath" || kind.as_deref() == Some("absolute") {
-                        crate::handlers::abs_path(&root, &c.path)
-                            .to_string_lossy()
-                            .into_owned()
-                    } else {
-                        c.path.clone()
-                    }
-                })
-                .collect();
-            write_clipboard(app, &lines.join("\n"))?;
             Ok(Value::Null)
         }
         "followDiff" => Ok(Value::Null),
@@ -4140,6 +4173,79 @@ mod tests {
             deletions: None,
             binary: None,
         }
+    }
+
+    #[tokio::test]
+    async fn changed_paths_use_each_selected_repository_without_touching_the_clipboard() {
+        use rebased_types::ChangeStatus::Modified;
+        use test_support::{commit_all, git, write, Cleanup};
+        let mut cleanup = Cleanup::new();
+        let dirs = ["copy-a", "copy-b"].map(|tag| cleanup.repo(tag).canonicalize().unwrap());
+        let [a, b] = dirs.each_ref().map(|p| p.to_string_lossy().into_owned());
+        let path = "src/[x] 文件 .txt";
+        let state = test_state();
+        for root in [&a, &b] {
+            write(Path::new(root), path, root);
+            commit_all(Path::new(root), "literal path");
+            crate::handlers::app::open_repo(&state, root).await.unwrap();
+        }
+        let tab = open_tab(&state, json!({"repoRoots":[a,b], "multi":true}))
+            .await
+            .unwrap();
+        let id = tab["tabId"].as_str().unwrap();
+        crate::handlers::app::set_active_repo(&state, &a).unwrap();
+        let snapshot = || {
+            dirs.each_ref().map(|dir| {
+                (
+                    git(dir, &["rev-parse", "HEAD"]),
+                    std::fs::read(dir.join(".git/index")).unwrap(),
+                    std::fs::read(dir.join(path)).unwrap(),
+                )
+            })
+        };
+        let before = snapshot();
+        let selected = [
+            change_at(&b, path, Modified),
+            change_at(&a, "a.txt", Modified),
+            change_at(&a, path, Modified),
+        ];
+        assert_eq!(
+            changed_paths_text(&state, id, &selected[..1], true)
+                .await
+                .unwrap(),
+            format!("{b}/{path}")
+        );
+        assert_eq!(
+            changed_paths_text(&state, id, &selected, true)
+                .await
+                .unwrap(),
+            format!("{b}/{path}\n{a}/a.txt\n{a}/{path}")
+        );
+        assert_eq!(
+            changed_paths_text(&state, id, &selected, false)
+                .await
+                .unwrap(),
+            format!("{path}\na.txt\n{path}")
+        );
+        let only_a = open_tab(&state, json!({"repoRoots":[a]})).await.unwrap();
+        let only_a = only_a["tabId"].as_str().unwrap();
+        assert!(changed_paths_text(&state, only_a, &selected, true)
+            .await
+            .is_err());
+        assert!(changed_paths_text(&state, id, &[], false).await.is_err());
+        for bad in [
+            change_at("", path, Modified),
+            change_at(&format!("{a}/."), path, Modified),
+            change_at(&b, "../a.txt", Modified),
+            change_at(&b, "x\ny", Modified),
+        ] {
+            assert!(
+                changed_paths_text(&state, id, &[selected[0].clone(), bad], false)
+                    .await
+                    .is_err()
+            );
+        }
+        assert_eq!(snapshot(), before);
     }
 
     /// File History actions carry no `path`: the commit's first changed file

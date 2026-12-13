@@ -490,6 +490,36 @@ const sameNameRoots = ['/fixtures/a/project', '/fixtures/b/project'];
 const sharedHead = { branch: 'main', detached: false, operation: 'none' } as const;
 const duplicateRepos = sameNameRoots.map((root, color) => ({ root, name: 'project', head: sharedHead, color }));
 
+it('copies the clicked repository and keeps both identical relative paths in tree order', async () => {
+  const [a, b] = sameNameRoots;
+  reply('action', undefined);
+  const s = create({ root: a, repos: duplicateRepos, multi: true, settings: settings({ changesGroupByRepository: true }) });
+  await s.start();
+  const path = 'src/[x] 文件 .txt';
+  const first = change(path, { root: a });
+  const second = change(path, { root: b });
+  s.selection = new Set([hash(0), hash(1)]);
+  s.details = details([first, change('src/other.txt', { root: b }), second]);
+  renderPanel(s);
+  const files = () => screen.getAllByRole('treeitem').filter(n => n.getAttribute('data-tip')?.startsWith(path + '\n'));
+  const copy = async (label: string) => {
+    fireEvent.contextMenu(files()[1]);
+    fireEvent.click(await screen.findByRole('menuitem', { name: label }));
+  };
+  expect(files()).toHaveLength(2);
+  await copy('Copy Absolute Path');
+  expect(paramsOf('action')).toMatchObject({ command: 'change', args: { id: 'copyAbsolutePath', changes: [second] } });
+  fireEvent.mouseDown(files()[1]);
+  fireEvent.mouseDown(files()[0], { metaKey: true });
+  const start = callsOf('action').length;
+  await copy('Copy Path');
+  await copy('Copy Absolute Path');
+  fireEvent.keyDown(screen.getByRole('tree'), { key: 'c', metaKey: true });
+  expect(callsOf('action').slice(start).map(c => c.params)).toMatchObject(
+    ['copyPath', 'copyAbsolutePath', 'copyPath'].map(id => ({ command: 'change', args: { id, changes: [first, second] } })),
+  );
+});
+
 it('groups duplicate paths by repository and captures a single Changed Files popup target and its own historical range', async () => {
   const [a, b] = sameNameRoots;
   const onOpenDiff = vi.fn();
