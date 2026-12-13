@@ -8,18 +8,26 @@
 import { GitOperationBanner } from '../lib/gitOperationBanner';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { commands, fire, persist, persisted } from '../lib/rpc';
-import { ActionButton, Separator, Split, Toolbar, Tree, TreeNode } from '../lib/components';
+import { ActionButton, Separator, Split, Toolbar, Tree, type TreeNode } from '../lib/components';
 import { externalToolEntries } from '../lib/externalTools';
 import { shortcutKey, isMac } from '../lib/keys';
-import { anchorAt, anchorBelow, MenuEntry, showMenu } from '../lib/menu';
+import { anchorAt, anchorBelow, type MenuEntry, showMenu } from '../lib/menu';
 import { t } from '../lib/l10n';
 import type { Change, CommitRepoInfo, CommitViewState } from '../types/bindings';
-import { allGroupKeys, countText, changeKey, filesOfNodes, groupFiles, makeCheckState, NodeData } from './changesTree';
-import { CommitPanel, CommitPanelApi, commitShortcut } from './commitPanel';
+import {
+  allGroupKeys,
+  countText,
+  changeKey,
+  filesOfNodes,
+  groupFiles,
+  makeCheckState,
+  type NodeData,
+} from './changesTree';
+import { CommitPanel, type CommitPanelApi, commitShortcut } from './commitPanel';
 import { diffPreviewKey } from './diffPreview';
 
 const keysOf = (changes: Change[]) => changes.map(changeKey);
-const movableKeys = (files: Change[]) => keysOf(files.filter(f => !['?', '!', 'U'].includes(f.status)));
+const movableKeys = (files: Change[]) => keysOf(files.filter((f) => !['?', '!', 'U'].includes(f.status)));
 
 export function operationText(r: CommitRepoInfo, multi: boolean): string {
   const where = (text: string) => (multi ? t('{0} in {1}', text, r.name) : text);
@@ -28,10 +36,18 @@ export function operationText(r: CommitRepoInfo, multi: boolean): string {
   switch (r.operation) {
     case 'rebase':
       return where(
-        head && target ? t('Rebasing {0} onto {1}', head, target) : head ? t('Rebasing {0}', head) : target ? t('Rebasing onto {0}', target) : t('Rebasing'),
+        head && target
+          ? t('Rebasing {0} onto {1}', head, target)
+          : head
+            ? t('Rebasing {0}', head)
+            : target
+              ? t('Rebasing onto {0}', target)
+              : t('Rebasing'),
       );
     case 'merge':
-      return where(target ? t('Merging {0} into {1}', target, r.branch ?? 'HEAD') : t('Merging into {0}', r.branch ?? 'HEAD'));
+      return where(
+        target ? t('Merging {0} into {1}', target, r.branch ?? 'HEAD') : t('Merging into {0}', r.branch ?? 'HEAD'),
+      );
     case 'cherry-pick':
       return where(target ? t('Cherry-picking {0}', target) : t('Cherry-picking'));
     case 'revert':
@@ -67,7 +83,17 @@ export interface CommitTabProps {
   onSelectCommit?: (root: string, hash: string) => void;
 }
 
-export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onShowFileHistory, onOpenFile, focusMessageToken, draft, onSelectCommit }: CommitTabProps) {
+export function CommitTab({
+  state,
+  activeRoot,
+  onPreviewDiff,
+  onOpenBlame,
+  onShowFileHistory,
+  onOpenFile,
+  focusMessageToken,
+  draft,
+  onSelectCommit,
+}: CommitTabProps) {
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(persisted<string[]>('expanded', [], 'commit')));
   const [known, setKnown] = useState<Set<string>>(() => new Set(persisted<string[]>('knownGroups', [], 'commit')));
   const [selection, setSelection] = useState<Set<string>>(new Set());
@@ -77,7 +103,11 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
 
   const { settings, repos } = state;
   const multiRepo = repos.length > 1;
-  const groupOpts = { groupByDirectory: settings.groupByDirectory, groupByRepository: settings.groupByRepository, repos };
+  const groupOpts = {
+    groupByDirectory: settings.groupByDirectory,
+    groupByRepository: settings.groupByRepository,
+    repos,
+  };
 
   const nodes = useMemo(() => {
     const out: TreeNode<NodeData>[] = [];
@@ -91,7 +121,11 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
         hint: (
           <>
             {countText(state.conflicts.length)}
-            <button type="button" class="conflict-link" onClick={e => (e.stopPropagation(), fire(commands.commitResolveConflicts({ root: activeRoot })))}>
+            <button
+              type="button"
+              class="conflict-link"
+              onClick={(e) => (e.stopPropagation(), fire(commands.commitResolveConflicts({ root: activeRoot })))}
+            >
               {t('Resolve')}
             </button>
           </>
@@ -167,17 +201,18 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
 
   const allNodes = useMemo(() => {
     const m = new Map<string, TreeNode<NodeData>>();
-    const visit = (list: TreeNode<NodeData>[]) => list.forEach(n => (m.set(n.key, n), n.children && visit(n.children)));
+    const visit = (list: TreeNode<NodeData>[]) =>
+      list.forEach((n) => (m.set(n.key, n), n.children && visit(n.children)));
     visit(nodes);
     return m;
   }, [nodes]);
 
-  const selectedNodes = () => [...selection].map(k => allNodes.get(k)).filter((n): n is TreeNode<NodeData> => !!n);
+  const selectedNodes = () => [...selection].map((k) => allNodes.get(k)).filter((n): n is TreeNode<NodeData> => !!n);
   const selectedFiles = () => filesOfNodes(selectedNodes());
   const selectedChangelist = (sel: TreeNode<NodeData>[]) => {
     const row = sel.length === 1 ? sel[0]?.data : undefined;
-    if (row?.kind === 'changelist') return state.changelists.find(l => l.id === row.id);
-    if (row?.kind === 'file') return state.changelists.find(l => l.files.includes(changeKey(row.change)));
+    if (row?.kind === 'changelist') return state.changelists.find((l) => l.id === row.id);
+    if (row?.kind === 'file') return state.changelists.find((l) => l.files.includes(changeKey(row.change)));
     return undefined;
   };
 
@@ -185,7 +220,7 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
     if (savingSelection) return;
     const keys = keysOf(filesOfNodes([n]));
     const next = new Set(included);
-    keys.forEach(k => (value ? next.add(k) : next.delete(k)));
+    keys.forEach((k) => (value ? next.add(k) : next.delete(k)));
     setIncluded(next);
     fire(commands.commitSetIncluded({ keys, value }));
   };
@@ -199,7 +234,7 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
   // fallback for shells that do not embed <FileViewer/>. Deleted files have nothing to show.
   const openSource = (files = selectedFiles()) => {
     if (!files.length) return;
-    const target = files.find(f => f.status !== 'D');
+    const target = files.find((f) => f.status !== 'D');
     if (onOpenFile) {
       if (target) onOpenFile(target.root, target.path);
       return;
@@ -224,7 +259,7 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
   }, [previewKey]);
 
   const rollback = () => {
-    const keys = keysOf(selectedFiles().filter(f => f.status !== '?' && f.status !== '!'));
+    const keys = keysOf(selectedFiles().filter((f) => f.status !== '?' && f.status !== '!'));
     if (keys.length) fire(commands.commitRollback({ keys }));
   };
 
@@ -241,8 +276,8 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
   const moveTargets = (files: Change[]): MenuEntry[] => {
     const keys = movableKeys(files);
     return state.changelists
-      .filter(list => keys.some(key => !list.files.includes(key)))
-      .map(list => ({
+      .filter((list) => keys.some((key) => !list.files.includes(key)))
+      .map((list) => ({
         label: list.name,
         action: () => {
           if (moveScope.current) fire(commands.commitMoveToChangelist({ keys, listId: list.id }));
@@ -268,18 +303,31 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
     };
     return {
       edit: { label: t('Edit Changelist…'), icon: 'general/edit', shortcut: 'F2', disabled: !editable, action: edit },
-      activate: { label: t('Set Active Changelist'), icon: 'actions/selectAll', shortcut: 'Ctrl+Space', disabled: !canActivate, action: activate },
+      activate: {
+        label: t('Set Active Changelist'),
+        icon: 'actions/selectAll',
+        shortcut: 'Ctrl+Space',
+        disabled: !canActivate,
+        action: activate,
+      },
     };
   };
 
   const deleteChangelistEntry = (sel: TreeNode<NodeData>[]): MenuEntry => {
     const row = sel.length === 1 ? sel[0]?.data : undefined;
-    const list = row?.kind === 'changelist' ? state.changelists.find(l => l.id === row.id) : undefined;
-    const hint = list?.id === 'default' ? t('The default changelist cannot be deleted.')
-      : list?.isDefault ? t('Set another changelist active first.') : undefined;
+    const list = row?.kind === 'changelist' ? state.changelists.find((l) => l.id === row.id) : undefined;
+    const hint =
+      list?.id === 'default'
+        ? t('The default changelist cannot be deleted.')
+        : list?.isDefault
+          ? t('Set another changelist active first.')
+          : undefined;
     const disabled = !list || !activeRoot || state.changelists.length <= 1 || !!hint;
     return {
-      label: t('Delete Changelist'), icon: 'general/remove', disabled, hint,
+      label: t('Delete Changelist'),
+      icon: 'general/remove',
+      disabled,
+      hint,
       action: () => {
         if (moveScope.current && !disabled && list && activeRoot) {
           fire(commands.commitRemoveChangelist({ id: list.id, root: activeRoot, keys: list.files }));
@@ -291,10 +339,10 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
   const contextMenu = (e: MouseEvent, sel: TreeNode<NodeData>[]) => {
     const files = filesOfNodes(sel);
     const keys = keysOf(files);
-    const conflicts = files.filter(f => f.status === 'U');
-    const unversioned = files.filter(f => f.status === '?');
-    const tracked = files.filter(f => f.status !== '?' && f.status !== '!');
-    const eligible = files.filter(f => f.status !== 'U' && f.status !== '!');
+    const conflicts = files.filter((f) => f.status === 'U');
+    const unversioned = files.filter((f) => f.status === '?');
+    const tracked = files.filter((f) => f.status !== '?' && f.status !== '!');
+    const eligible = files.filter((f) => f.status !== 'U' && f.status !== '!');
     const commitEntry = {
       label: eligible.length > 1 ? t('Commit Files…') : t('Commit File…'),
       disabled: savingSelection || !eligible.length,
@@ -303,14 +351,33 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
     const lists = listActions(sel, true);
     const single = files.length === 1 ? files[0] : undefined;
     const entries: MenuEntry[] = [];
-    const canRevert = tracked.length > 0 && tracked.every(f =>
-      f.status !== 'U' && f.workTree === '.' && state.repos.some(r => r.root === f.root && r.operation !== 'none'),
-    );
-    const revertResolved: MenuEntry = { label: t('Revert Resolved'), icon: 'vcs/revert', disabled: !canRevert, action: () => fire(commands.commitRevertResolved({ keys: keysOf(tracked) })) };
-    const rollbackFile: MenuEntry = { label: t('Rollback File…'), disabled: !tracked.length, action: () => fire(commands.commitRollback({ keys: keysOf(tracked) })) };
+    const canRevert =
+      tracked.length > 0 &&
+      tracked.every(
+        (f) =>
+          f.status !== 'U' &&
+          f.workTree === '.' &&
+          state.repos.some((r) => r.root === f.root && r.operation !== 'none'),
+      );
+    const revertResolved: MenuEntry = {
+      label: t('Revert Resolved'),
+      icon: 'vcs/revert',
+      disabled: !canRevert,
+      action: () => fire(commands.commitRevertResolved({ keys: keysOf(tracked) })),
+    };
+    const rollbackFile: MenuEntry = {
+      label: t('Rollback File…'),
+      disabled: !tracked.length,
+      action: () => fire(commands.commitRollback({ keys: keysOf(tracked) })),
+    };
     if (conflicts.length) {
       entries.push(
-        { label: t('Merge…'), icon: 'vcs/merge', disabled: conflicts.length !== 1, action: () => fire(commands.commitMergeConflict({ key: changeKey(conflicts[0]) })) },
+        {
+          label: t('Merge…'),
+          icon: 'vcs/merge',
+          disabled: conflicts.length !== 1,
+          action: () => fire(commands.commitMergeConflict({ key: changeKey(conflicts[0]) })),
+        },
         { label: t('Accept Theirs'), action: () => fire(commands.commitAcceptTheirs({ keys: keysOf(conflicts) })) },
         { label: t('Accept Yours'), action: () => fire(commands.commitAcceptYours({ keys: keysOf(conflicts) })) },
         { separator: true },
@@ -319,17 +386,31 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
     entries.push(
       revertResolved,
       commitEntry,
-      { label: t('Rollback…'), icon: 'vcs/revert', shortcut: 'Ctrl+Alt+Z', disabled: !tracked.length, action: () => fire(commands.commitRollback({ keys: keysOf(tracked) })) },
+      {
+        label: t('Rollback…'),
+        icon: 'vcs/revert',
+        shortcut: 'Ctrl+Alt+Z',
+        disabled: !tracked.length,
+        action: () => fire(commands.commitRollback({ keys: keysOf(tracked) })),
+      },
       rollbackFile,
       moveEntry(tracked),
-      { label: t('Show Diff'), icon: 'vcs/diff', shortcut: 'Ctrl+D', disabled: !files.length, action: () => showDiff(files) },
-      { label: t('Jump to Source'), shortcut: 'F4', disabled: !files.some(f => f.status !== 'D'), action: () => openSource(files) },
+      {
+        label: t('Show Diff'),
+        icon: 'vcs/diff',
+        shortcut: 'Ctrl+D',
+        disabled: !files.length,
+        action: () => showDiff(files),
+      },
+      {
+        label: t('Jump to Source'),
+        shortcut: 'F4',
+        disabled: !files.some((f) => f.status !== 'D'),
+        action: () => openSource(files),
+      },
       // External tools of the selected change(s): the host validates the path against the open repos.
       ...(files.length
-        ? [
-            { separator: true } as MenuEntry,
-            ...externalToolEntries({ root: files[0].root, path: single?.path }),
-          ]
+        ? [{ separator: true } as MenuEntry, ...externalToolEntries({ root: files[0].root, path: single?.path })]
         : []),
       {
         label: t('Copy Path/Reference…'),
@@ -338,55 +419,133 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
           { label: t('Absolute Path'), action: () => fire(commands.commitCopyPath({ keys, kind: 'absolute' })) },
           { label: t('File Name'), action: () => fire(commands.commitCopyPath({ keys, kind: 'name' })) },
           { separator: true },
-          { label: t('Path with Line Number'), action: () => fire(commands.commitCopyPath({ keys, kind: 'lineNumber' })) },
-          { label: t('Path from Content Root'), action: () => fire(commands.commitCopyPath({ keys, kind: 'contentRoot' })) },
-          { label: t('Path From Repository Root'), action: () => fire(commands.commitCopyPath({ keys, kind: 'repo' })) },
+          {
+            label: t('Path with Line Number'),
+            action: () => fire(commands.commitCopyPath({ keys, kind: 'lineNumber' })),
+          },
+          {
+            label: t('Path from Content Root'),
+            action: () => fire(commands.commitCopyPath({ keys, kind: 'contentRoot' })),
+          },
+          {
+            label: t('Path From Repository Root'),
+            action: () => fire(commands.commitCopyPath({ keys, kind: 'repo' })),
+          },
           { separator: true },
           { label: t('Copy Reference'), action: () => fire(commands.commitCopyPath({ keys, kind: 'reference' })) },
         ],
       },
       { separator: true },
-      { label: t('Delete'), shortcut: 'Delete', disabled: !files.some(f => f.status !== 'D'), action: () => fire(commands.commitDeleteFiles({ keys })) },
-      { label: t('Add to VCS'), shortcut: 'Ctrl+Alt+A', disabled: !unversioned.length, action: () => fire(commands.commitAddToVcs({ keys: keysOf(unversioned) })) },
-      { label: t('Add to .gitignore'), disabled: !unversioned.length, action: () => fire(commands.commitIgnore({ keys: keysOf(unversioned) })) },
-      { label: t('Remove from VCS'), icon: 'general/remove', disabled: !tracked.length, action: () => fire(commands.commitRemoveFromVcs({ keys: keysOf(tracked) })) },
+      {
+        label: t('Delete'),
+        shortcut: 'Delete',
+        disabled: !files.some((f) => f.status !== 'D'),
+        action: () => fire(commands.commitDeleteFiles({ keys })),
+      },
+      {
+        label: t('Add to VCS'),
+        shortcut: 'Ctrl+Alt+A',
+        disabled: !unversioned.length,
+        action: () => fire(commands.commitAddToVcs({ keys: keysOf(unversioned) })),
+      },
+      {
+        label: t('Add to .gitignore'),
+        disabled: !unversioned.length,
+        action: () => fire(commands.commitIgnore({ keys: keysOf(unversioned) })),
+      },
+      {
+        label: t('Remove from VCS'),
+        icon: 'general/remove',
+        disabled: !tracked.length,
+        action: () => fire(commands.commitRemoveFromVcs({ keys: keysOf(tracked) })),
+      },
       { separator: true },
-      { label: t('New Changelist…'), icon: 'general/add', action: () => {
-        if (moveScope.current) fire(commands.commitNewChangelist({ keys: movableKeys(files) }));
-      } },
+      {
+        label: t('New Changelist…'),
+        icon: 'general/add',
+        action: () => {
+          if (moveScope.current) fire(commands.commitNewChangelist({ keys: movableKeys(files) }));
+        },
+      },
       deleteChangelistEntry(sel),
       lists.activate,
       lists.edit,
-      { label: t('Create Patch from Local Changes…'), icon: 'vcs/patch', disabled: !files.length, action: () => fire(commands.commitCreatePatch({ keys })) },
-      { label: t('Copy as Patch to Clipboard'), disabled: !files.length, action: () => fire(commands.commitCopyPatch({ keys })) },
-      { label: t('Shelve Changes…'), icon: 'vcsimpl/stash', disabled: !files.length, action: () => fire(commands.commitShelve({ keys })) },
+      {
+        label: t('Create Patch from Local Changes…'),
+        icon: 'vcs/patch',
+        disabled: !files.length,
+        action: () => fire(commands.commitCreatePatch({ keys })),
+      },
+      {
+        label: t('Copy as Patch to Clipboard'),
+        disabled: !files.length,
+        action: () => fire(commands.commitCopyPatch({ keys })),
+      },
+      {
+        label: t('Shelve Changes…'),
+        icon: 'vcsimpl/stash',
+        disabled: !files.length,
+        action: () => fire(commands.commitShelve({ keys })),
+      },
       { separator: true },
       { label: t('Refresh'), icon: 'general/refresh', action: () => fire(commands.commitRefresh()) },
     );
     const gitEntries: MenuEntry[] = [
       commitEntry,
-      { label: t('Add'), icon: 'general/add', shortcut: 'Ctrl+Alt+A', disabled: !unversioned.length, action: () => fire(commands.commitAddToVcs({ keys: keysOf(unversioned) })) },
-      { label: t('Add to .gitignore'), disabled: !unversioned.length, action: () => fire(commands.commitIgnore({ keys: keysOf(unversioned) })) },
+      {
+        label: t('Add'),
+        icon: 'general/add',
+        shortcut: 'Ctrl+Alt+A',
+        disabled: !unversioned.length,
+        action: () => fire(commands.commitAddToVcs({ keys: keysOf(unversioned) })),
+      },
+      {
+        label: t('Add to .gitignore'),
+        disabled: !unversioned.length,
+        action: () => fire(commands.commitIgnore({ keys: keysOf(unversioned) })),
+      },
     ];
     if (onOpenBlame && single && single.status !== '?' && single.status !== 'A') {
       gitEntries.push({ label: t('Annotate with Git Blame'), action: () => onOpenBlame(single.root, single.path) });
     }
     if (onShowFileHistory && single && single.status !== '?') {
-      gitEntries.push({ label: t('Show History'), icon: 'general/history', action: () => onShowFileHistory(single.root, single.path) });
+      gitEntries.push({
+        label: t('Show History'),
+        icon: 'general/history',
+        action: () => onShowFileHistory(single.root, single.path),
+      });
     }
     gitEntries.push(
       { separator: true },
-      { label: t('Compare with Same Repository Version'), icon: 'vcs/diff', shortcut: 'Ctrl+D', disabled: !single, action: () => showDiff([single!]) },
-      { label: t('Rollback…'), icon: 'vcs/revert', shortcut: 'Ctrl+Alt+Z', disabled: !tracked.length, action: () => fire(commands.commitRollback({ keys: keysOf(tracked) })) },
+      {
+        label: t('Compare with Same Repository Version'),
+        icon: 'vcs/diff',
+        shortcut: 'Ctrl+D',
+        disabled: !single,
+        action: () => showDiff([single!]),
+      },
+      {
+        label: t('Rollback…'),
+        icon: 'vcs/revert',
+        shortcut: 'Ctrl+Alt+Z',
+        disabled: !tracked.length,
+        action: () => fire(commands.commitRollback({ keys: keysOf(tracked) })),
+      },
       rollbackFile,
       { separator: true },
-      { label: t('Resolve Conflicts…'), disabled: !state.conflicts.length, action: () => fire(commands.commitResolveConflicts({ root: activeRoot })) },
+      {
+        label: t('Resolve Conflicts…'),
+        disabled: !state.conflicts.length,
+        action: () => fire(commands.commitResolveConflicts({ root: activeRoot })),
+      },
       revertResolved,
     );
     entries.push({ label: 'Git', children: gitEntries });
     // Like IntelliJ popups, actions that are not applicable are hidden.
     moveScope.close = showMenu(hideDisabled(entries), anchorAt(e), {
-      onClose: () => { moveScope.close = undefined; },
+      onClose: () => {
+        moveScope.close = undefined;
+      },
     });
   };
 
@@ -404,7 +563,7 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
       await commands.commitSetIncludedExactly({ keys });
       if (moveScope.current) {
         setIncluded(new Set(keys));
-        setCommitTrigger(x => x + 1);
+        setCommitTrigger((x) => x + 1);
       }
     } catch {
       // The host displays the error and preserves the previous checked set.
@@ -416,8 +575,8 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
   const onKeyDown = (e: KeyboardEvent, sel: TreeNode<NodeData>[]) => {
     const files = filesOfNodes(sel);
     const ctrl = e.ctrlKey || e.metaKey;
-    if (ctrl && e.key.toLowerCase() === 'd') return void showDiff(files), true;
-    if (e.key === 'F4') return void openSource(files), true;
+    if (ctrl && e.key.toLowerCase() === 'd') return (void showDiff(files), true);
+    if (e.key === 'F4') return (void openSource(files), true);
     const action = commitShortcut(e, 'tree');
     if (action) {
       e.stopPropagation();
@@ -431,14 +590,16 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
       else showDiff(files);
       return true;
     }
-    if (e.key === 'Delete' || (isMac && e.key === 'Backspace' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey)) return void fire(commands.commitDeleteFiles({ keys: keysOf(files) })), true;
+    if (e.key === 'Delete' || (isMac && e.key === 'Backspace' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey))
+      return (void fire(commands.commitDeleteFiles({ keys: keysOf(files) })), true);
     if (e.ctrlKey !== e.metaKey && e.altKey && !e.shiftKey) {
       const letter = shortcutKey(e);
       if (letter === 'a' || letter === 'z') {
-        if (e.defaultPrevented || e.repeat || document.querySelector('.modal-backdrop, .palette-backdrop, .popup')) return true;
+        if (e.defaultPrevented || e.repeat || document.querySelector('.modal-backdrop, .palette-backdrop, .popup'))
+          return true;
         if (letter === 'z') rollback();
         else {
-          const keys = keysOf(files.filter(f => f.status === '?'));
+          const keys = keysOf(files.filter((f) => f.status === '?'));
           if (keys.length) fire(commands.commitAddToVcs({ keys }));
         }
         return true;
@@ -465,10 +626,18 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
     if (e.key === 'F2' || (ctrl && e.key === ' ')) {
       // The macOS binding stays Control, not Command. Consume a blocked chord
       // here so it cannot fall through to Tree's plain-Space inclusion toggle.
-      if (e.defaultPrevented || e.repeat || e.altKey || e.shiftKey || e.metaKey ||
-          e.ctrlKey !== (e.key === ' ') || e.target !== e.currentTarget ||
-          document.activeElement !== e.currentTarget ||
-          document.querySelector('.modal-backdrop, .palette-backdrop, .popup')) return true;
+      if (
+        e.defaultPrevented ||
+        e.repeat ||
+        e.altKey ||
+        e.shiftKey ||
+        e.metaKey ||
+        e.ctrlKey !== (e.key === ' ') ||
+        e.target !== e.currentTarget ||
+        document.activeElement !== e.currentTarget ||
+        document.querySelector('.modal-backdrop, .palette-backdrop, .popup')
+      )
+        return true;
       const actions = listActions(sel);
       if (e.key === 'F2') actions.edit.action();
       else actions.activate.action();
@@ -483,17 +652,38 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
 
   const viewOptions = (): MenuEntry[] => [
     { separator: true, label: t('Group By') },
-    { label: t('Directory'), checked: settings.groupByDirectory, action: () => fire(commands.commitSetSettings({ groupByDirectory: !settings.groupByDirectory })) },
-    ...(multiRepo ? [{ label: t('Repository'), checked: settings.groupByRepository, action: () => fire(commands.commitSetSettings({ groupByRepository: !settings.groupByRepository })) }] : []),
+    {
+      label: t('Directory'),
+      checked: settings.groupByDirectory,
+      action: () => fire(commands.commitSetSettings({ groupByDirectory: !settings.groupByDirectory })),
+    },
+    ...(multiRepo
+      ? [
+          {
+            label: t('Repository'),
+            checked: settings.groupByRepository,
+            action: () => fire(commands.commitSetSettings({ groupByRepository: !settings.groupByRepository })),
+          },
+        ]
+      : []),
     { separator: true, label: t('Show') },
-    { label: t('Ignored Files'), icon: settings.showIgnored ? undefined : 'actions/toggleVisibility', checked: settings.showIgnored, action: () => fire(commands.commitSetSettings({ showIgnored: !settings.showIgnored })) },
+    {
+      label: t('Ignored Files'),
+      icon: settings.showIgnored ? undefined : 'actions/toggleVisibility',
+      checked: settings.showIgnored,
+      action: () => fire(commands.commitSetSettings({ showIgnored: !settings.showIgnored })),
+    },
   ];
 
   const changelistMenu = (): MenuEntry[] => {
     const lists = listActions(selectedNodes());
-    const tracked = selectedFiles().filter(f => f.status !== '?' && f.status !== '!' && f.status !== 'U');
+    const tracked = selectedFiles().filter((f) => f.status !== '?' && f.status !== '!' && f.status !== 'U');
     return [
-      { label: t('New Changelist…'), icon: 'general/add', action: () => fire(commands.commitNewChangelist({ keys: keysOf(tracked) })) },
+      {
+        label: t('New Changelist…'),
+        icon: 'general/add',
+        action: () => fire(commands.commitNewChangelist({ keys: keysOf(tracked) })),
+      },
       lists.edit,
       deleteChangelistEntry(selectedNodes()),
       lists.activate,
@@ -501,19 +691,37 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
     ];
   };
 
-  const ops = repos.filter(r => r.operation !== 'none');
+  const ops = repos.filter((r) => r.operation !== 'none');
   // Nothing selected: the toolbar entries that need a change (rollback / shelve / diff) are disabled, like IntelliJ.
   const selectedChanges = selectedFiles();
-  const selectedTracked = selectedChanges.filter(f => f.status !== '?' && f.status !== '!');
+  const selectedTracked = selectedChanges.filter((f) => f.status !== '?' && f.status !== '!');
 
   return (
     <>
       <Toolbar class="changes-toolbar">
         <ActionButton icon="general/refresh" tip={t('Refresh')} onClick={() => fire(commands.commitRefresh())} />
-        <ActionButton icon="vcs/revert" tip={t('Rollback…')} shortcut="Ctrl+Alt+Z" disabled={!selectedTracked.length} onClick={rollback} />
-        <ActionButton icon="vcs/diff" tip={t('Show Diff')} shortcut="Ctrl+D" disabled={!selectedChanges.length} onClick={() => showDiff()} />
+        <ActionButton
+          icon="vcs/revert"
+          tip={t('Rollback…')}
+          shortcut="Ctrl+Alt+Z"
+          disabled={!selectedTracked.length}
+          onClick={rollback}
+        />
+        <ActionButton
+          icon="vcs/diff"
+          tip={t('Show Diff')}
+          shortcut="Ctrl+D"
+          disabled={!selectedChanges.length}
+          onClick={() => showDiff()}
+        />
         <ActionButton icon="vcs/changelist" tip={t('Changelists')} menu={changelistMenu} />
-        <ActionButton icon="vcs/shelve" tip={t('Shelve Silently')} shortcut="Ctrl+Shift+H" disabled={!selectedChanges.length} onClick={() => fire(commands.commitShelveSilently({ keys: keysOf(selectedChanges) }))} />
+        <ActionButton
+          icon="vcs/shelve"
+          tip={t('Shelve Silently')}
+          shortcut="Ctrl+Shift+H"
+          disabled={!selectedChanges.length}
+          onClick={() => fire(commands.commitShelveSilently({ keys: keysOf(selectedChanges) }))}
+        />
         <ActionButton icon="general/show" tip={t('View Options')} menu={viewOptions} />
         <Separator />
         <ActionButton
@@ -534,16 +742,33 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
           }}
         />
       </Toolbar>
-      {ops.map(r => (
+      {ops.map((r) => (
         // A confirmation belongs to this exact displayed operation, not to the next one after a refresh.
-        <GitOperationBanner key={JSON.stringify([activeRoot, r.root, r.operation, r.headHash, r.branch, r.rebaseHeadName, r.operationTarget, r.rebaseAbortToken])}
-          repo={r} text={operationText(r, multiRepo)} conflicts={state.conflicts.some(c => c.root === r.root)} />
+        <GitOperationBanner
+          key={JSON.stringify([
+            activeRoot,
+            r.root,
+            r.operation,
+            r.headHash,
+            r.branch,
+            r.rebaseHeadName,
+            r.operationTarget,
+            r.rebaseAbortToken,
+          ])}
+          repo={r}
+          text={operationText(r, multiRepo)}
+          conflicts={state.conflicts.some((c) => c.root === r.root)}
+        />
       ))}
       {state.conflicts.length > 0 && ops.length === 0 && (
         <div class="banner warning">
           <span>{t('Cannot proceed due to merge conflicts')}</span>
           <span class="spacer" />
-          <button type="button" class="link" onClick={() => fire(commands.commitResolveConflicts({ root: activeRoot }))}>
+          <button
+            type="button"
+            class="link"
+            onClick={() => fire(commands.commitResolveConflicts({ root: activeRoot }))}
+          >
             {t('Resolve…')}
           </button>
         </div>
@@ -553,7 +778,7 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
           class="changes-tree"
           nodes={nodes}
           expanded={expanded}
-          onExpandedChange={e => {
+          onExpandedChange={(e) => {
             setExpanded(e);
             persist('expanded', [...e], 'commit');
           }}
@@ -561,7 +786,7 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
           onSelectionChange={setSelection}
           checkState={checkState}
           onCheck={onCheck}
-          onOpen={n => {
+          onOpen={(n) => {
             if (n.data?.kind !== 'file') return;
             if (settings.doubleClick === 'source') openSource([n.data.change]);
             else showDiff([n.data.change]);
@@ -571,9 +796,13 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
           draggable
           onDrop={(target, keys) => {
             const listNode = target.data?.kind === 'changelist' ? target : undefined;
-            const id = listNode ? (listNode.data as { id: string }).id : state.changelists.find(l => target.data?.kind === 'file' && l.files.includes(changeKey(target.data.change)))?.id;
+            const id = listNode
+              ? (listNode.data as { id: string }).id
+              : state.changelists.find(
+                  (l) => target.data?.kind === 'file' && l.files.includes(changeKey(target.data.change)),
+                )?.id;
             if (!id) return;
-            const selected = filesOfNodes(keys.map(k => allNodes.get(k)).filter((n): n is TreeNode<NodeData> => !!n));
+            const selected = filesOfNodes(keys.map((k) => allNodes.get(k)).filter((n): n is TreeNode<NodeData> => !!n));
             const tracked = movableKeys(selected);
             if (tracked.length) fire(commands.commitMoveToChangelist({ keys: tracked, listId: id }));
           }}
@@ -586,12 +815,24 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
             </>
           }
         />
-        <CommitPanel state={state} activeRoot={activeRoot} included={included} savingSelection={savingSelection} commitTrigger={commitTrigger} focusToken={focusMessageToken} draft={draft} onSelectCommit={onSelectCommit} onCommitApi={registerCommitApi} />
+        <CommitPanel
+          state={state}
+          activeRoot={activeRoot}
+          included={included}
+          savingSelection={savingSelection}
+          commitTrigger={commitTrigger}
+          focusToken={focusMessageToken}
+          draft={draft}
+          onSelectCommit={onSelectCommit}
+          onCommitApi={registerCommitApi}
+        />
       </Split>
     </>
   );
 }
 
 function hideDisabled(entries: MenuEntry[]): MenuEntry[] {
-  return entries.filter(e => e.separator || !e.disabled).map(e => (!e.separator && e.children ? { ...e, children: hideDisabled(e.children) } : e));
+  return entries
+    .filter((e) => e.separator || !e.disabled)
+    .map((e) => (!e.separator && e.children ? { ...e, children: hideDisabled(e.children) } : e));
 }

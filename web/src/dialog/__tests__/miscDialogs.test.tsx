@@ -78,14 +78,21 @@ describe('confirm', () => {
   });
 
   it('renders without checkbox or details', () => {
-    open('confirm', { title: 'Notice', message: 'Nothing to see', buttons: [{ id: 'ok', label: 'OK', primary: true }] });
+    open('confirm', {
+      title: 'Notice',
+      message: 'Nothing to see',
+      buttons: [{ id: 'ok', label: 'OK', primary: true }],
+    });
     expect(screen.queryByRole('checkbox')).toBeNull();
     expect(document.querySelector('pre')).toBeNull();
   });
 });
 
 describe('log.newCommitMessage', () => {
-  const props = { label: 'Changes extracted from commit abc12345 by Jane', message: 'Original subject\n\nOriginal body' };
+  const props = {
+    label: 'Changes extracted from commit abc12345 by Jane',
+    message: 'Original subject\n\nOriginal body',
+  };
 
   it('prefills the editor and submits the edited message', async () => {
     const { submit } = open('log.newCommitMessage', props);
@@ -134,10 +141,12 @@ describe('Squash Commits review', () => {
     message: 'Original combined message',
   };
 
-  it.each(['Escape', 'default', 'explicit'])('uses %s without submitting a rewrite', key => {
+  it.each(['Escape', 'default', 'explicit'])('uses %s without submitting a rewrite', (key) => {
     const { submit, cancel } = open('log.newCommitMessage', props);
     const editor = screen.getByRole('textbox');
-    expect(screen.getByRole('dialog', { name: 'Squash Commits…' }).querySelector('pre')?.textContent).toBe(props.details);
+    expect(screen.getByRole('dialog', { name: 'Squash Commits…' }).querySelector('pre')?.textContent).toBe(
+      props.details,
+    );
     if (key === 'Escape') fireEvent.keyDown(editor, { key: 'Escape' });
     else if (key === 'default') fireEvent.keyDown(editor, { key: 'Enter', metaKey: true });
     else fireEvent.click(button('Cancel'));
@@ -152,7 +161,9 @@ describe('Squash Commits review', () => {
     expect(button('Squash Commits…').disabled).toBe(true);
     fireEvent.input(editor, { target: { value: 'edited\n\nbody' } });
     fireEvent.click(button('Squash Commits…'));
-    await waitFor(() => expect(submit).toHaveBeenCalledExactlyOnceWith({ button: 'Squash Commits', message: 'edited\n\nbody' }));
+    await waitFor(() =>
+      expect(submit).toHaveBeenCalledExactlyOnceWith({ button: 'Squash Commits', message: 'edited\n\nbody' }),
+    );
     expect(cancel).not.toHaveBeenCalled();
   });
 });
@@ -169,8 +180,11 @@ describe('dialog registry', () => {
 
 it('C06.15 shows the reviewed paths and only explicit Extract returns a message to the rewrite', async () => {
   const props = {
-    extract: true, label: 'Split this commit?', details: 'Repository: /B\nSelected files:\ntask[1].txt',
-    okText: 'Extract Selected Changes', message: 'Extracted changes',
+    extract: true,
+    label: 'Split this commit?',
+    details: 'Repository: /B\nSelected files:\ntask[1].txt',
+    okText: 'Extract Selected Changes',
+    message: 'Extracted changes',
   };
   const first = open('log.newCommitMessage', props);
   expect(screen.getByText(/task\[1\].txt/).textContent).toBe(props.details);
@@ -184,5 +198,7 @@ it('C06.15 shows the reviewed paths and only explicit Extract returns a message 
   expect(button(props.okText).disabled).toBe(true);
   fireEvent.input(area, { target: { value: 'Only selected' } });
   fireEvent.click(button(props.okText));
-  await waitFor(() => expect(second.submit).toHaveBeenCalledExactlyOnceWith({ button: props.okText, message: 'Only selected' }));
+  await waitFor(() =>
+    expect(second.submit).toHaveBeenCalledExactlyOnceWith({ button: props.okText, message: 'Only selected' }),
+  );
 });

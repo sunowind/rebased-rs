@@ -11,8 +11,18 @@
 import { defaultKeymap, history, historyKeymap, redo, undo } from '@codemirror/commands';
 import { LanguageDescription } from '@codemirror/language';
 import { languages } from '@codemirror/language-data';
-import { Compartment, EditorState, Extension, RangeSetBuilder, Text } from '@codemirror/state';
-import { drawSelection, EditorView, gutter, gutterLineClass, GutterMarker, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers } from '@codemirror/view';
+import { Compartment, EditorState, type Extension, RangeSetBuilder, Text } from '@codemirror/state';
+import {
+  drawSelection,
+  EditorView,
+  gutter,
+  gutterLineClass,
+  GutterMarker,
+  highlightActiveLine,
+  highlightActiveLineGutter,
+  keymap,
+  lineNumbers,
+} from '@codemirror/view';
 import { editorTheme, syntaxTheme } from '../diff/cmTheme';
 import { iconUrl } from '../lib/icons';
 import { formatHint } from '../lib/keys';
@@ -25,16 +35,16 @@ import {
   buildDecorations,
   buildFolds,
   decorationField,
-  Fold,
+  type Fold,
   foldField,
   gutterClasses,
   gutterClassField,
   modelExtension,
   modelValue,
-  Operation,
+  type Operation,
   OperationsMarker,
   operationsField,
-  Region,
+  type Region,
   runCommand,
   setDecorations,
   setFolds,
@@ -124,7 +134,7 @@ export class MergeController {
   }
 
   private emit() {
-    this.listeners.forEach(f => f());
+    this.listeners.forEach((f) => f());
   }
 
   mount(hosts: Record<Pane, HTMLElement>, dividers: [SVGSVGElement, SVGSVGElement], progress = this.init.progress) {
@@ -138,7 +148,7 @@ export class MergeController {
       lineNumbers(),
       gutter({
         class: 'mg-ops-gutter',
-        markers: v => v.state.field(operationsField),
+        markers: (v) => v.state.field(operationsField),
         initialSpacer: () => new SpacerMarker(pane === 'result' ? 1 : 2),
       }),
       gutterLineClass.from(gutterClassField),
@@ -154,29 +164,41 @@ export class MergeController {
       foldField,
       // Side editors stay focusable (caret, selection, Copy) and only reject edits, like IntelliJ's viewers.
       editable ? this.resultReadOnly.of(EditorState.readOnly.of(this.resultLocked)) : EditorState.readOnly.of(true),
-      EditorView.updateListener.of(u => {
+      EditorView.updateListener.of((u) => {
         if (u.geometryChanged || u.viewportChanged) this.schedule();
       }),
       EditorView.domEventHandlers({
-        focusin: () => { if (pane !== 'result') this.clipboardEpoch++; },
+        focusin: () => {
+          if (pane !== 'result') this.clipboardEpoch++;
+        },
       }),
       keymap.of(this.mergeKeymap(pane)),
     ];
     const doc = (lines: string[]) => Text.of(lines);
     this.views = {
-      left: new EditorView({ parent: hosts.left, state: EditorState.create({ doc: doc(this.sides.left), extensions: common('left', false) }) }),
-      right: new EditorView({ parent: hosts.right, state: EditorState.create({ doc: doc(this.sides.right), extensions: common('right', false) }) }),
+      left: new EditorView({
+        parent: hosts.left,
+        state: EditorState.create({ doc: doc(this.sides.left), extensions: common('left', false) }),
+      }),
+      right: new EditorView({
+        parent: hosts.right,
+        state: EditorState.create({ doc: doc(this.sides.right), extensions: common('right', false) }),
+      }),
       result: new EditorView({
         parent: hosts.result,
         state: EditorState.create({
           doc: doc(startLines),
           extensions: [
-            modelExtension(this.changes, { states: startStates, contentModified: progress?.contentModified ?? false }, this.sides),
+            modelExtension(
+              this.changes,
+              { states: startStates, contentModified: progress?.contentModified ?? false },
+              this.sides,
+            ),
             ...common('result', true),
-            EditorState.transactionFilter.of(tr => this.resultLocked && tr.docChanged ? [] : tr),
+            EditorState.transactionFilter.of((tr) => (this.resultLocked && tr.docChanged ? [] : tr)),
             history(),
             keymap.of([...defaultKeymap, ...historyKeymap]),
-            EditorView.updateListener.of(u => {
+            EditorView.updateListener.of((u) => {
               // Navigation and reconfiguration can carry effects without changing the merge.
               const changed = u.docChanged || modelValue(u.startState) !== modelValue(u.state);
               if (changed || !u.startState.selection.eq(u.state.selection)) this.clipboardEpoch++;
@@ -306,7 +328,10 @@ export class MergeController {
   private isChangeRangeModified(i: number): boolean {
     const c = this.changes[i];
     const s = this.states[i];
-    return linesContent(this.sides.base, c.base) !== this.resultRangeText(s.start, s.end) || c.base[1] - c.base[0] !== s.end - s.start;
+    return (
+      linesContent(this.sides.base, c.base) !== this.resultRangeText(s.start, s.end) ||
+      c.base[1] - c.base[0] !== s.end - s.start
+    );
   }
 
   /**
@@ -316,7 +341,8 @@ export class MergeController {
   canResolveAutomatically(i: number, side: ThreeSide): boolean {
     const c = this.changes[i];
     const s = this.states[i];
-    if (c.kind === 'conflict') return side === 'base' && c.canResolve && !s.resolvedLeft && !s.resolvedRight && !this.isChangeRangeModified(i);
+    if (c.kind === 'conflict')
+      return side === 'base' && c.canResolve && !s.resolvedLeft && !s.resolvedRight && !this.isChangeRangeModified(i);
     const isChangeSide = side === 'base' ? true : isChange(c, side);
     return !isResolved(s) && isChangeSide && !this.isChangeRangeModified(i);
   }
@@ -343,7 +369,7 @@ export class MergeController {
   }
 
   hasNonConflicting(side: ThreeSide) {
-    return this.changes.some(c => c.kind !== 'conflict' && this.canResolveAutomatically(c.index, side));
+    return this.changes.some((c) => c.kind !== 'conflict' && this.canResolveAutomatically(c.index, side));
   }
 
   /** Apply Non-Conflicting Changes (Left / All / Right). */
@@ -353,7 +379,7 @@ export class MergeController {
   }
 
   hasResolvable() {
-    return this.changes.some(c => this.canResolveAutomatically(c.index, 'base'));
+    return this.changes.some((c) => this.canResolveAutomatically(c.index, 'base'));
   }
 
   /** Resolve Simple Conflicts (applyResolvableConflictedChanges) */
@@ -419,66 +445,106 @@ export class MergeController {
     const lines = this.selectedLines(pane);
     const states = this.states;
     return this.changes
-      .filter(c => enabled(c, states[c.index]))
-      .filter(c => {
+      .filter((c) => enabled(c, states[c.index]))
+      .filter((c) => {
         const [l1, l2] = this.range(c.index, pane);
         if (l1 === l2) return lines.has(l1);
         for (let l = l1; l < l2; l++) if (lines.has(l)) return true;
         return false;
       })
-      .map(c => c.index);
+      .map((c) => c.index);
   }
 
   /** Accept (Diff.ApplyLeftSide / Diff.ApplyRightSide) and "Resolve using Left / Right" on the selected changes. */
   applySelected(pane: Pane, side: Side, resolve: boolean) {
     const ids = this.selectedChanges(pane, (_c, s) => !isSideResolved(s, side));
-    if (ids.length) this.command(ids.map(i => ({ kind: 'replaceChange', index: i, side, append: resolve } as wasm.MergeCommand)));
+    if (ids.length)
+      this.command(ids.map((i) => ({ kind: 'replaceChange', index: i, side, append: resolve }) as wasm.MergeCommand));
   }
 
   ignoreSelectedSide(pane: Pane, side: Side) {
     const ids = this.selectedChanges(pane, (_c, s) => !isSideResolved(s, side));
-    if (ids.length) this.command(ids.map(i => ({ kind: 'ignoreChange', index: i, side, resolve: false } as wasm.MergeCommand)));
+    if (ids.length)
+      this.command(ids.map((i) => ({ kind: 'ignoreChange', index: i, side, resolve: false }) as wasm.MergeCommand));
   }
 
   ignoreSelected() {
     const ids = this.selectedChanges('result', (_c, s) => !isResolved(s));
-    if (ids.length) this.command(ids.map(i => ({ kind: 'markResolved', index: i } as wasm.MergeCommand)));
+    if (ids.length) this.command(ids.map((i) => ({ kind: 'markResolved', index: i }) as wasm.MergeCommand));
   }
 
   resolveSelected() {
-    const ids = this.selectedChanges('result', c => this.canResolveAutomatically(c.index, 'base'));
-    if (ids.length) this.command(ids.map(i => ({ kind: 'resolveChangeAuto', index: i } as wasm.MergeCommand)));
+    const ids = this.selectedChanges('result', (c) => this.canResolveAutomatically(c.index, 'base'));
+    if (ids.length) this.command(ids.map((i) => ({ kind: 'resolveChangeAuto', index: i }) as wasm.MergeCommand));
   }
 
   /** The editor context menu (MergeThreesideViewer.createEditorPopupActions); hidden actions are left out like IntelliJ. */
   contextMenu(
     pane: Pane,
-    toggles: { clipboard: { cut: MenuEntry; copy: MenuEntry; paste: MenuEntry }; toggleCollapse: () => void; toggleSync: () => void },
+    toggles: {
+      clipboard: { cut: MenuEntry; copy: MenuEntry; paste: MenuEntry };
+      toggleCollapse: () => void;
+      toggleSync: () => void;
+    },
   ): MenuEntry[] {
-    const has = (enabled: (c: MergeChange, s: ChangeState) => boolean) => this.selectedChanges(pane, enabled).length > 0;
+    const has = (enabled: (c: MergeChange, s: ChangeState) => boolean) =>
+      this.selectedChanges(pane, enabled).length > 0;
     const sideOpen = (side: Side) => (_c: MergeChange, s: ChangeState) => !isSideResolved(s, side);
     const items: MenuEntry[] = [];
     if (pane === 'left' || pane === 'result') {
       if (has(sideOpen('left')))
-        items.push({ label: pane === 'result' ? t('Accept Left Side') : t('Accept'), icon: 'diff/arrowRight@14x14', shortcut: 'Ctrl+Alt+R', action: () => this.applySelected(pane, 'left', false) });
+        items.push({
+          label: pane === 'result' ? t('Accept Left Side') : t('Accept'),
+          icon: 'diff/arrowRight@14x14',
+          shortcut: 'Ctrl+Alt+R',
+          action: () => this.applySelected(pane, 'left', false),
+        });
     }
     if (pane === 'right' || pane === 'result') {
       if (has(sideOpen('right')))
-        items.push({ label: pane === 'result' ? t('Accept Right Side') : t('Accept'), icon: 'diff/arrow@14x14', shortcut: 'Ctrl+Alt+A', action: () => this.applySelected(pane, 'right', false) });
+        items.push({
+          label: pane === 'result' ? t('Accept Right Side') : t('Accept'),
+          icon: 'diff/arrow@14x14',
+          shortcut: 'Ctrl+Alt+A',
+          action: () => this.applySelected(pane, 'right', false),
+        });
     }
-    if ((pane === 'left' || pane === 'result') && has(sideOpen('left'))) items.push({ label: t('Resolve using Left'), action: () => this.applySelected(pane, 'left', true) });
-    if ((pane === 'right' || pane === 'result') && has(sideOpen('right'))) items.push({ label: t('Resolve using Right'), action: () => this.applySelected(pane, 'right', true) });
-    if (pane === 'left' && has(sideOpen('left'))) items.push({ label: t('Ignore'), icon: 'diff/remove@14x14', action: () => this.ignoreSelectedSide(pane, 'left') });
-    if (pane === 'right' && has(sideOpen('right'))) items.push({ label: t('Ignore'), icon: 'diff/remove@14x14', action: () => this.ignoreSelectedSide(pane, 'right') });
+    if ((pane === 'left' || pane === 'result') && has(sideOpen('left')))
+      items.push({ label: t('Resolve using Left'), action: () => this.applySelected(pane, 'left', true) });
+    if ((pane === 'right' || pane === 'result') && has(sideOpen('right')))
+      items.push({ label: t('Resolve using Right'), action: () => this.applySelected(pane, 'right', true) });
+    if (pane === 'left' && has(sideOpen('left')))
+      items.push({
+        label: t('Ignore'),
+        icon: 'diff/remove@14x14',
+        action: () => this.ignoreSelectedSide(pane, 'left'),
+      });
+    if (pane === 'right' && has(sideOpen('right')))
+      items.push({
+        label: t('Ignore'),
+        icon: 'diff/remove@14x14',
+        action: () => this.ignoreSelectedSide(pane, 'right'),
+      });
     if (pane === 'result') {
-      if (has(c => this.canResolveAutomatically(c.index, 'base'))) items.push({ label: t('Resolve Automatically'), icon: 'diff/magicResolve@14x14', action: () => this.resolveSelected() });
-      if (has((_c, s) => !isResolved(s))) items.push({ label: t('Ignore'), icon: 'diff/remove@14x14', action: () => this.ignoreSelected() });
+      if (has((c) => this.canResolveAutomatically(c.index, 'base')))
+        items.push({
+          label: t('Resolve Automatically'),
+          icon: 'diff/magicResolve@14x14',
+          action: () => this.resolveSelected(),
+        });
+      if (has((_c, s) => !isResolved(s)))
+        items.push({ label: t('Ignore'), icon: 'diff/remove@14x14', action: () => this.ignoreSelected() });
     }
     items.push({ separator: true });
     if (pane === 'result') items.push(toggles.clipboard.cut, toggles.clipboard.copy, toggles.clipboard.paste);
     else items.push(toggles.clipboard.copy);
     items.push({ separator: true });
-    if (this.init.contextLines !== -1) items.push({ label: t('Collapse Unchanged Fragments'), checked: this.settings.collapseUnchanged, action: toggles.toggleCollapse });
+    if (this.init.contextLines !== -1)
+      items.push({
+        label: t('Collapse Unchanged Fragments'),
+        checked: this.settings.collapseUnchanged,
+        action: toggles.toggleCollapse,
+      });
     items.push({ label: t('Synchronize Scrolling'), checked: this.settings.syncScroll, action: toggles.toggleSync });
     return items;
   }
@@ -498,12 +564,12 @@ export class MergeController {
    */
   private clipboardRanges(pane: Pane): { from: number; to: number }[] {
     const s = this.views[pane].state;
-    const selected = s.selection.ranges.filter(r => !r.empty);
-    if (selected.length) return selected.map(r => ({ from: r.from, to: r.to }));
+    const selected = s.selection.ranges.filter((r) => !r.empty);
+    if (selected.length) return selected.map((r) => ({ from: r.from, to: r.to }));
     const lines: { from: number; to: number }[] = [];
     for (const r of s.selection.ranges) {
       const line = s.doc.lineAt(r.head);
-      if (lines.some(l => l.from === line.from)) continue;
+      if (lines.some((l) => l.from === line.from)) continue;
       lines.push({ from: line.from, to: Math.min(line.to + 1, s.doc.length) });
     }
     return lines;
@@ -512,14 +578,18 @@ export class MergeController {
   copyText(pane: Pane): string {
     const s = this.views[pane].state;
     const ranges = this.clipboardRanges(pane);
-    const linewise = s.selection.ranges.every(r => r.empty);
-    return ranges.map(r => s.sliceDoc(r.from, r.to)).join(linewise ? '' : s.lineBreak);
+    const linewise = s.selection.ranges.every((r) => r.empty);
+    return ranges.map((r) => s.sliceDoc(r.from, r.to)).join(linewise ? '' : s.lineBreak);
   }
 
   /** Only after the clipboard write succeeded and the original selection is still active. */
   deleteCutSelection() {
     if (this.resultLocked) return;
-    this.views.result.dispatch({ changes: this.clipboardRanges('result'), userEvent: 'delete.cut', scrollIntoView: true });
+    this.views.result.dispatch({
+      changes: this.clipboardRanges('result'),
+      userEvent: 'delete.cut',
+      scrollIntoView: true,
+    });
   }
 
   paste(text: string) {
@@ -540,25 +610,29 @@ export class MergeController {
 
   firstUnresolved(): number {
     const states = this.states;
-    return this.changes.findIndex(c => !isResolved(states[c.index]));
+    return this.changes.findIndex((c) => !isResolved(states[c.index]));
   }
 
   canNavigate(dir: 1 | -1): boolean {
     const states = this.states;
     const line = this.views.result.state.doc.lineAt(this.views.result.state.selection.main.head).number - 1;
-    const open = this.changes.filter(c => !isResolved(states[c.index]));
-    return dir > 0 ? open.some(c => states[c.index].start > line) || open.length > 0 : open.some(c => states[c.index].start < line) || open.length > 0;
+    const open = this.changes.filter((c) => !isResolved(states[c.index]));
+    return dir > 0
+      ? open.some((c) => states[c.index].start > line) || open.length > 0
+      : open.some((c) => states[c.index].start < line) || open.length > 0;
   }
 
   /** Previous / Next Difference (F7 / Shift+F7). */
   navigate(dir: 1 | -1) {
     const states = this.states;
     const line = this.views.result.state.doc.lineAt(this.views.result.state.selection.main.head).number - 1;
-    const open = this.changes.filter(c => !isResolved(states[c.index])).map(c => c.index);
+    const open = this.changes.filter((c) => !isResolved(states[c.index])).map((c) => c.index);
     if (!open.length) return;
     let target: number;
-    if (dir > 0) target = open.find(i => states[i].start > line) ?? open[0];
-    else target = [...open].reverse().find(i => states[i].end <= line && states[i].start < line) ?? open[open.length - 1];
+    if (dir > 0) target = open.find((i) => states[i].start > line) ?? open[0];
+    else
+      target =
+        [...open].reverse().find((i) => states[i].end <= line && states[i].start < line) ?? open[open.length - 1];
     this.goTo(target, true);
   }
 
@@ -620,22 +694,45 @@ export class MergeController {
       for (const side of ['left', 'right'] as Side[]) {
         if (!isChange(c, side)) continue;
         const sideResolved = isSideResolved(st, side);
-        regions[side].push({ l0: c[side][0], l1: c[side][1], kind: c.kind, resolved: sideResolved, inner: inner?.[side] });
+        regions[side].push({
+          l0: c[side][0],
+          l1: c[side][1],
+          kind: c.kind,
+          resolved: sideResolved,
+          inner: inner?.[side],
+        });
         if (!sideResolved) {
-          const tip = (text: string) => (c.kind === 'conflict' ? formatHint(t('{0}\nCtrl+click to resolve conflict', text)) : text);
+          const tip = (text: string) =>
+            c.kind === 'conflict' ? formatHint(t('{0}\nCtrl+click to resolve conflict', text)) : text;
           const apply: Operation = {
             i: c.index,
             action: 'apply',
             side,
-            icon: side === 'left' ? (st.oneside ? ICONS.appendLeft : ICONS.applyLeft) : st.oneside ? ICONS.appendRight : ICONS.applyRight,
+            icon:
+              side === 'left'
+                ? st.oneside
+                  ? ICONS.appendLeft
+                  : ICONS.applyLeft
+                : st.oneside
+                  ? ICONS.appendRight
+                  : ICONS.applyRight,
             tooltip: tip(t('Accept')),
           };
-          const ignore: Operation = { i: c.index, action: 'ignore', side, icon: ICONS.ignore, tooltip: tip(t('Ignore')) };
+          const ignore: Operation = {
+            i: c.index,
+            action: 'ignore',
+            side,
+            icon: ICONS.ignore,
+            tooltip: tip(t('Ignore')),
+          };
           ops[side].push({ line: c[side][0], ops: [apply, ignore] });
         }
       }
       if (c.kind === 'conflict' && this.canResolveAutomatically(c.index, 'base')) {
-        ops.result.push({ line: st.start, ops: [{ i: c.index, action: 'resolve', side: 'result', icon: ICONS.resolve, tooltip: t('Resolve') }] });
+        ops.result.push({
+          line: st.start,
+          ops: [{ i: c.index, action: 'resolve', side: 'result', icon: ICONS.resolve, tooltip: t('Resolve') }],
+        });
       }
     }
     const h = this.settings.highlight;
@@ -681,9 +778,9 @@ export class MergeController {
     if (!this.settings.collapseUnchanged || ctx < 0) return out;
     const states = this.states;
     const ranges: Record<Pane, [number, number][]> = {
-      left: this.changes.map(c => c.left),
-      right: this.changes.map(c => c.right),
-      result: this.changes.map(c => [states[c.index].start, states[c.index].end] as [number, number]),
+      left: this.changes.map((c) => c.left),
+      right: this.changes.map((c) => c.right),
+      result: this.changes.map((c) => [states[c.index].start, states[c.index].end] as [number, number]),
     };
     for (const p of ['left', 'result', 'right'] as Pane[]) {
       const lineCount = this.views[p].state.doc.lines;
@@ -881,7 +978,15 @@ const W = 30;
  * IntelliJ's curved divider polygon between a side range and the result range: filled while unresolved
  * (with 1px border strokes), a dotted outline once resolved (DiffDividerDrawUtil.ResolvablePainter).
  */
-function connectorSpecs(side: Side, sy0: number, sy1: number, ry0: number, ry1: number, kind: string, resolved: boolean): { cls: string; d: string }[] {
+function connectorSpecs(
+  side: Side,
+  sy0: number,
+  sy1: number,
+  ry0: number,
+  ry1: number,
+  kind: string,
+  resolved: boolean,
+): { cls: string; d: string }[] {
   // Left divider: side on x=0, result on x=W. Right divider: result on x=0, side on x=W.
   const [x0, y00, y01, x1, y10, y11] = side === 'left' ? [0, sy0, sy1, W, ry0, ry1] : [0, ry0, ry1, W, sy0, sy1];
   const mx = (x0 + x1) / 2;
@@ -911,7 +1016,8 @@ function connectorSpecs(side: Side, sy0: number, sy1: number, ry0: number, ry1: 
 /** merge.differences.status.text: "2 changes, 1 conflict" / "No changes, No conflicts". */
 export function statusText(s: { changes: number; conflicts: number }): string {
   const ch = s.changes === 0 ? t('No changes') : s.changes === 1 ? t('1 change') : t('{0} changes', s.changes);
-  const co = s.conflicts === 0 ? t('No conflicts') : s.conflicts === 1 ? t('1 conflict') : t('{0} conflicts', s.conflicts);
+  const co =
+    s.conflicts === 0 ? t('No conflicts') : s.conflicts === 1 ? t('1 conflict') : t('{0} conflicts', s.conflicts);
   return t('{0}, {1}', ch, co);
 }
 
@@ -928,7 +1034,8 @@ export function unprocessedMessage(s: { changes: number; conflicts: number }): s
 
 /** iterative.merge.dialog.apply.partially.resolved.changes.confirmation.message */
 export function iterativeUnprocessedMessage(conflicts: number, changes: number): string {
-  const co = conflicts === 0 ? '' : conflicts === 1 ? t('1 unresolved conflict') : t('{0} unresolved conflicts', conflicts);
+  const co =
+    conflicts === 0 ? '' : conflicts === 1 ? t('1 unresolved conflict') : t('{0} unresolved conflicts', conflicts);
   const ch = changes === 0 ? '' : changes === 1 ? t('1 unprocessed change') : t('{0} unprocessed changes', changes);
   const what = co && ch ? t('{0} and {1}', co, ch) : co || ch;
   return conflicts + changes === 1

@@ -5,7 +5,7 @@ import { t } from '../../../lib/l10n';
 import { DialogFrame, Row } from '../../frame';
 import { commands } from '../../../lib/rpc';
 import { registerDialog } from '../../registry';
-import { ComboField, ComboItem, Hint } from './widgets';
+import { ComboField, type ComboItem, Hint } from './widgets';
 
 interface RepoData {
   root: string;
@@ -30,7 +30,7 @@ interface Props {
  */
 registerDialog<Props>('ops.newWorktree', ({ props, submit, cancel, dialogId }) => {
   const [root, setRoot] = useState(props.root);
-  const repo = props.repos.find(r => r.root === root) ?? props.repos[0];
+  const repo = props.repos.find((r) => r.root === root) ?? props.repos[0];
   const [ref, setRef] = useState(props.ref);
   const [newBranchOn, setNewBranchOn] = useState(false);
   const [newBranch, setNewBranch] = useState('');
@@ -43,20 +43,29 @@ registerDialog<Props>('ops.newWorktree', ({ props, submit, cancel, dialogId }) =
   const items = useMemo<ComboItem[]>(
     () => [
       ...repo.refs
-        .filter(r => r.type === 'local')
-        .map(r => ({ value: r.name, icon: 'general/vcs', group: t('Local'), hint: r.worktree ? r.worktree : undefined })),
-      ...repo.refs.filter(r => r.type === 'remote').map(r => ({ value: r.name, icon: 'general/vcs', group: t('Remote') })),
-      ...repo.tags.map(tag => ({ value: tag, icon: 'nodes/tag', group: t('Tags') })),
+        .filter((r) => r.type === 'local')
+        .map((r) => ({
+          value: r.name,
+          icon: 'general/vcs',
+          group: t('Local'),
+          hint: r.worktree ? r.worktree : undefined,
+        })),
+      ...repo.refs
+        .filter((r) => r.type === 'remote')
+        .map((r) => ({ value: r.name, icon: 'general/vcs', group: t('Remote') })),
+      ...repo.tags.map((tag) => ({ value: tag, icon: 'nodes/tag', group: t('Tags') })),
     ],
     [repo],
   );
-  const checkedOutElsewhere = repo.refs.find(r => r.type === 'local' && r.name === ref && r.worktree);
+  const checkedOutElsewhere = repo.refs.find((r) => r.type === 'local' && r.name === ref && r.worktree);
   const isTag = repo.tags.includes(ref);
 
   // The project name follows the branch until the user edits it (suggestProjectName).
   useEffect(() => {
     if (nameTouched) return;
-    const base = (newBranchOn && newBranch.trim() ? newBranch : ref).replace(/^.*\//, '').replace(/[^A-Za-z0-9 _.-]/g, '-');
+    const base = (newBranchOn && newBranch.trim() ? newBranch : ref)
+      .replace(/^.*\//, '')
+      .replace(/[^A-Za-z0-9 _.-]/g, '-');
     setName(base ? `${repo.name}-${base}` : '');
   }, [ref, newBranch, newBranchOn, root, repo.name]);
   // A tag or a branch checked out in another worktree needs a new branch.
@@ -67,7 +76,15 @@ registerDialog<Props>('ops.newWorktree', ({ props, submit, cancel, dialogId }) =
   const target = parent && name ? joinPath(parent, name) : '';
   const ok = async () => {
     setBusy(true);
-    setError(await submit({ root, ref, newBranch: newBranchOn ? newBranch.trim() : undefined, name: name.trim(), parent: parent.trim() }));
+    setError(
+      await submit({
+        root,
+        ref,
+        newBranch: newBranchOn ? newBranch.trim() : undefined,
+        name: name.trim(),
+        parent: parent.trim(),
+      }),
+    );
     setBusy(false);
   };
   return (
@@ -92,43 +109,65 @@ registerDialog<Props>('ops.newWorktree', ({ props, submit, cancel, dialogId }) =
           <select
             class="combo"
             value={root}
-            onChange={e => {
+            onChange={(e) => {
               const r = (e.currentTarget as HTMLSelectElement).value;
               setRoot(r);
-              setRef(props.repos.find(x => x.root === r)?.current ?? '');
+              setRef(props.repos.find((x) => x.root === r)?.current ?? '');
             }}
           >
-            {props.repos.map(r => (
+            {props.repos.map((r) => (
               <option value={r.root}>{r.root}</option>
             ))}
           </select>
         </Row>
       )}
       <Row label={t('From branch:')}>
-        <ComboField value={ref} onChange={setRef} items={items} placeholder={t('Select branch')} autofocus error={!ref && !!error} />
+        <ComboField
+          value={ref}
+          onChange={setRef}
+          items={items}
+          placeholder={t('Select branch')}
+          autofocus
+          error={!ref && !!error}
+        />
       </Row>
-      {checkedOutElsewhere && !newBranchOn && <Hint>{t('Selected branch is already checked out in another worktree')}</Hint>}
+      {checkedOutElsewhere && !newBranchOn && (
+        <Hint>{t('Selected branch is already checked out in another worktree')}</Hint>
+      )}
       <Row label={<Checkbox checked={newBranchOn} onChange={setNewBranchOn} label={t('New branch:')} />}>
-        <input class="text-field" value={newBranch} disabled={!newBranchOn} spellcheck={false} onInput={e => setNewBranch((e.currentTarget as HTMLInputElement).value)} />
+        <input
+          class="text-field"
+          value={newBranch}
+          disabled={!newBranchOn}
+          spellcheck={false}
+          onInput={(e) => setNewBranch((e.currentTarget as HTMLInputElement).value)}
+        />
       </Row>
       <Row label={t('Project name:')}>
         <input
           class="text-field"
           value={name}
           spellcheck={false}
-          onInput={e => {
+          onInput={(e) => {
             setName((e.currentTarget as HTMLInputElement).value);
             setNameTouched(true);
           }}
         />
       </Row>
       <Row label={t('Location:')}>
-        <input class="text-field" value={parent} spellcheck={false} onInput={e => setParent((e.currentTarget as HTMLInputElement).value)} />
+        <input
+          class="text-field"
+          value={parent}
+          spellcheck={false}
+          onInput={(e) => setParent((e.currentTarget as HTMLInputElement).value)}
+        />
         <button
           class="action-button"
           data-tip={t('Worktree Location')}
           onClick={async () => {
-            const p = (await commands.dialogMethod(dialogId, 'browse', { current: parent })) as unknown as string | null;
+            const p = (await commands.dialogMethod(dialogId, 'browse', { current: parent })) as unknown as
+              | string
+              | null;
             if (p) setParent(p);
           }}
         >

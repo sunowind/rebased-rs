@@ -4,7 +4,7 @@
 // but hidden and inert while that specific prompt is on top. This handles both backend dialogs
 // opened over `dialog:open` and the shell’s own settings window.
 
-import { ComponentChildren } from 'preact';
+import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 
 export interface ModalEntry {
@@ -20,7 +20,7 @@ function trapTab(e: KeyboardEvent, frame: HTMLElement): void {
   const items = Array.from(
     frame.querySelectorAll<HTMLElement>('input, select, textarea, button, a[href], [tabindex]:not([tabindex="-1"])'),
   ).filter(
-    el =>
+    (el) =>
       !el.hasAttribute('disabled') &&
       // Hidden / inert / zero-sized widgets must not become the wrap point of the trap.
       !el.closest('[hidden], [inert], [aria-hidden="true"]') &&
@@ -40,7 +40,15 @@ function trapTab(e: KeyboardEvent, frame: HTMLElement): void {
   ((e.shiftKey ? last : first) ?? frame).focus();
 }
 
-export function ModalHost({ modals, close, closeTop }: { modals: ModalEntry[]; close: (key: string) => void; closeTop: () => void }) {
+export function ModalHost({
+  modals,
+  close,
+  closeTop,
+}: {
+  modals: ModalEntry[];
+  close: (key: string) => void;
+  closeTop: () => void;
+}) {
   const topRef = useRef<HTMLDivElement>(null);
   const top = modals[modals.length - 1];
   const open = modals.length > 0;
@@ -59,7 +67,11 @@ export function ModalHost({ modals, close, closeTop }: { modals: ModalEntry[]; c
       const current = activeTab();
       // A host-side repository switch can remove the opener while its dialog is open.
       // Return to the active repository, not a same-named action in a different clone.
-      if (current === owner && previous.isConnected && !previous.closest('[hidden], [inert], [aria-hidden="true"], :disabled')) {
+      if (
+        current === owner &&
+        previous.isConnected &&
+        !previous.closest('[hidden], [inert], [aria-hidden="true"], :disabled')
+      ) {
         previous.focus({ preventScroll: true });
         if (document.activeElement === previous) return;
       }
@@ -91,12 +103,20 @@ export function ModalHost({ modals, close, closeTop }: { modals: ModalEntry[]; c
   if (!top) return null;
   return (
     <div class="modal-backdrop">
-      {modals.map(entry => {
+      {modals.map((entry) => {
         const active = entry === top;
         if (!active && (!top.kind || entry.keepMountedUnder !== top.kind)) return null;
         return (
-          <div key={entry.key} class={active ? 'modal-frame' : undefined} ref={active ? topRef : undefined}
-            tabIndex={-1} role="dialog" aria-modal={active} hidden={!active} inert={!active}>
+          <div
+            key={entry.key}
+            class={active ? 'modal-frame' : undefined}
+            ref={active ? topRef : undefined}
+            tabIndex={-1}
+            role="dialog"
+            aria-modal={active}
+            hidden={!active}
+            inert={!active}
+          >
             {entry.render(() => close(entry.key))}
           </div>
         );

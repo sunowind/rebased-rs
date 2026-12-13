@@ -43,13 +43,13 @@ export interface ToolbarBusy {
 
 export function TopToolbar(props: TopToolbarProps) {
   const { repos, activeRoot } = props;
-  const active = repos.find(r => r.root === activeRoot) ?? null;
+  const active = repos.find((r) => r.root === activeRoot) ?? null;
   return (
     <div class="top-toolbar" data-tauri-drag-region>
       {/* macOS traffic-light safe area (titleBarStyle: Overlay). */}
       <div class="titlebar-safe" data-tauri-drag-region />
       <div class="repo-tabs" role="tablist" aria-label={t('Open repositories')}>
-        {repos.map(repo => (
+        {repos.map((repo) => (
           <div
             key={repo.root}
             role="tab"
@@ -58,7 +58,7 @@ export function TopToolbar(props: TopToolbarProps) {
             class={`repo-tab ${repo.root === activeRoot ? 'active' : ''}`}
             data-tip={repo.root}
             onClick={() => props.onSelectRepo(repo.root)}
-            onKeyDown={e => {
+            onKeyDown={(e) => {
               if (e.target !== e.currentTarget) return;
               if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();
@@ -72,7 +72,7 @@ export function TopToolbar(props: TopToolbarProps) {
               class="close"
               aria-label={t('Close {0}', repo.name)}
               data-tip={t('Close {0}', repo.name)}
-              onClick={e => {
+              onClick={(e) => {
                 e.stopPropagation();
                 props.onCloseRepo(repo.root);
               }}
@@ -107,12 +107,38 @@ export function TopToolbar(props: TopToolbarProps) {
         </button>
       )}
       <div class="drag-fill" data-tauri-drag-region />
-      <ActionButton icon="vcs/fetch" tip={t('Fetch')} busy={props.busy?.fetch} disabled={!active} onClick={props.onFetch} />
-      <ActionButton icon="vcs/update" tip={t('Update Project')} shortcut="Ctrl+T" busy={props.busy?.update} disabled={!active} onClick={props.onUpdateProject} />
+      <ActionButton
+        icon="vcs/fetch"
+        tip={t('Fetch')}
+        busy={props.busy?.fetch}
+        disabled={!active}
+        onClick={props.onFetch}
+      />
+      <ActionButton
+        icon="vcs/update"
+        tip={t('Update Project')}
+        shortcut="Ctrl+T"
+        busy={props.busy?.update}
+        disabled={!active}
+        onClick={props.onUpdateProject}
+      />
       <ActionButton icon="vcs/commit" tip={t('Commit')} shortcut="Ctrl+K" disabled={!active} onClick={props.onCommit} />
-      <ActionButton icon="vcs/push" tip={t('Push')} shortcut="Ctrl+Shift+K" busy={props.busy?.push} disabled={!active} onClick={props.onPush} />
+      <ActionButton
+        icon="vcs/push"
+        tip={t('Push')}
+        shortcut="Ctrl+Shift+K"
+        busy={props.busy?.push}
+        disabled={!active}
+        onClick={props.onPush}
+      />
       <Separator />
-      <ActionButton icon="general/listFiles" tip={t('Git Console')} shortcut="Ctrl+Shift+C" toggled={props.consoleVisible} onClick={props.onToggleConsole} />
+      <ActionButton
+        icon="general/listFiles"
+        tip={t('Git Console')}
+        shortcut="Ctrl+Shift+C"
+        toggled={props.consoleVisible}
+        onClick={props.onToggleConsole}
+      />
       <ActionButton icon="general/settings" tip={t('Settings…')} shortcut="Cmd+," onClick={props.onOpenSettings} />
     </div>
   );

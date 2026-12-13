@@ -16,8 +16,13 @@ const line = (text: string): ConsoleLineEvent => ({ kind: 'out', text, ts: 1, re
 async function mount(history: ConsoleLineEvent[] | Promise<ConsoleLineEvent[]> = []) {
   rpcTransport.persistedValue('app', 'shell.consoleVisible', true);
   let settings: AppSettings = {
-    gitPath: null, themeMode: 'auto', consoleLineLimit: 3,
-    externalEditor: 'auto', externalTerminal: 'auto', customEditorCommand: null, customTerminalCommand: null,
+    gitPath: null,
+    themeMode: 'auto',
+    consoleLineLimit: 3,
+    externalEditor: 'auto',
+    externalTerminal: 'auto',
+    customEditorCommand: null,
+    customTerminalCommand: null,
   };
   rpcTransport.replies({
     appUpdateSettings: (patch: Partial<AppSettings>) => {
@@ -25,13 +30,18 @@ async function mount(history: ConsoleLineEvent[] | Promise<ConsoleLineEvent[]> =
       return settings;
     },
     appGetState: {
-      repos: [], activeRepo: null, recentRepos: [],
-      theme: { themeClass: 'ij-light', dark: false }, settings,
+      repos: [],
+      activeRepo: null,
+      recentRepos: [],
+      theme: { themeClass: 'ij-light', dark: false },
+      settings,
     },
     appGetConsoleHistory: history,
     appClearConsole: undefined,
   });
-  await act(() => { render(<App />); });
+  await act(() => {
+    render(<App />);
+  });
 }
 
 afterEach(() => {
@@ -41,7 +51,8 @@ afterEach(() => {
 });
 
 const consoleView = () => within(document.querySelector<HTMLElement>('.git-console')!);
-const visible = () => [...document.querySelectorAll('.git-console .console-text')].map(element => element.textContent);
+const visible = () =>
+  [...document.querySelectorAll('.git-console .console-text')].map((element) => element.textContent);
 const emit = (text: string) => rpcTransport.emitEvent('appConsoleEvent', { line: line(text) });
 
 it('A58 clears existing output and keeps only the newest events within the configured cap', async () => {
@@ -50,7 +61,9 @@ it('A58 clears existing output and keeps only the newest events within the confi
   fireEvent.click(consoleView().getByRole('button', { name: 'Clear' }));
   expect(rpcTransport.callsOf('appClearConsole')).toHaveLength(1);
   expect(visible()).toEqual([]);
-  act(() => { for (const n of [1, 2, 3, 4, 5]) emit('new ' + n); });
+  act(() => {
+    for (const n of [1, 2, 3, 4, 5]) emit('new ' + n);
+  });
   expect(visible()).toEqual(['new 3', 'new 4', 'new 5']);
 });
 
@@ -68,8 +81,12 @@ it('does not resurrect output cleared while the opening snapshot is still pendin
 it('A73 dismisses only the chosen toast with a separate mounted sibling', async () => {
   await mount();
   act(() => {
-    rpcTransport.emitEvent('appToastEvent', { toast: { id: 'notice-a', level: 'info', title: 'First notice', durationMs: 60_000 } });
-    rpcTransport.emitEvent('appToastEvent', { toast: { id: 'notice-b', level: 'error', title: 'Second notice', durationMs: 60_000 } });
+    rpcTransport.emitEvent('appToastEvent', {
+      toast: { id: 'notice-a', level: 'info', title: 'First notice', durationMs: 60_000 },
+    });
+    rpcTransport.emitEvent('appToastEvent', {
+      toast: { id: 'notice-b', level: 'error', title: 'Second notice', durationMs: 60_000 },
+    });
   });
   const first = screen.getByText('First notice').closest<HTMLElement>('.toast')!;
   const second = screen.getByText('Second notice').closest<HTMLElement>('.toast')!;
@@ -82,7 +99,9 @@ it('A73 dismisses only the chosen toast with a separate mounted sibling', async 
 
 const openSettings = () => act(() => rpcTransport.emitEvent('appMenuEvent', { name: 'menu:openSettings' }));
 const saveSettings = async () => {
-  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save' })); });
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  });
   await waitFor(() => expect(screen.queryByLabelText('Git executable path')).toBeNull());
 };
 
@@ -93,8 +112,12 @@ it('A27: surfaces a missing Git executable on Open and allows clearing the overr
   fireEvent.input(git(), { target: { value: '  /fixture/no-git  ' } });
   await saveSettings();
   expect(rpcTransport.paramsOf('appUpdateSettings').gitPath).toBe('/fixture/no-git');
-  rpcTransport.reply('appPickAndOpenRepo', () => { throw new Error('Cannot run git: No such file or directory'); });
-  fireEvent.click(within(document.querySelector<HTMLElement>('.welcome')!).getByRole('button', { name: 'Open Repository…' }));
+  rpcTransport.reply('appPickAndOpenRepo', () => {
+    throw new Error('Cannot run git: No such file or directory');
+  });
+  fireEvent.click(
+    within(document.querySelector<HTMLElement>('.welcome')!).getByRole('button', { name: 'Open Repository…' }),
+  );
   expect((await screen.findByText('Cannot run git: No such file or directory')).closest('.toast')).not.toBeNull();
   openSettings();
   expect(git().value).toBe('/fixture/no-git');
@@ -133,7 +156,9 @@ it('A31: a late startup history cannot undo a smaller limit saved while it loade
 it('A31: a rejected settings write does not discard any console history', async () => {
   await mount([line('old'), line('middle'), line('new')]);
   await waitFor(() => expect(visible()).toEqual(['old', 'middle', 'new']));
-  rpcTransport.reply('appUpdateSettings', () => { throw new Error('Save refused'); });
+  rpcTransport.reply('appUpdateSettings', () => {
+    throw new Error('Save refused');
+  });
   openSettings();
   fireEvent.input(screen.getByLabelText('Console line limit'), { target: { value: '1' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));

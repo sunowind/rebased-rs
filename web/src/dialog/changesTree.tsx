@@ -2,7 +2,7 @@
 // the checkable changes tree of webview/commit/changesTree (vendor), kept here because the Commit
 // tool window (P2-C) owns its own copy and the dialogs must not reach into another feature.
 
-import { buildDirectoryTree, CheckState, TreeNode, walkTree } from '../lib/components';
+import { buildDirectoryTree, type CheckState, type TreeNode, walkTree } from '../lib/components';
 import { FileIcon } from '../lib/icons';
 import { t } from '../lib/l10n';
 import type { Change } from '../types/bindings';
@@ -71,18 +71,30 @@ export function fileNode(c: Change, o: FileNodeOptions): TreeNode<NodeData> {
 export function groupFiles(
   files: Change[],
   keyPrefix: string,
-  opts: { groupByDirectory: boolean; groupByRepository: boolean; repos: { root: string; name: string; branch?: string }[]; checkable: boolean; fileKey?: (c: Change) => string },
+  opts: {
+    groupByDirectory: boolean;
+    groupByRepository: boolean;
+    repos: { root: string; name: string; branch?: string }[];
+    checkable: boolean;
+    fileKey?: (c: Change) => string;
+  },
 ): TreeNode<NodeData>[] {
-  const repoName = (root: string) => opts.repos.find(r => r.root === root)?.name ?? root.slice(root.lastIndexOf('/') + 1);
+  const repoName = (root: string) =>
+    opts.repos.find((r) => r.root === root)?.name ?? root.slice(root.lastIndexOf('/') + 1);
   const make = (list: Change[], prefix: string): TreeNode<NodeData>[] =>
-    buildDirectoryTree(list, c => fileNode(c, { key: opts.fileKey, checkable: opts.checkable, repoName, flat: !opts.groupByDirectory }), prefix, {
-      flat: !opts.groupByDirectory,
-    }).map(n => markCheckable(n as TreeNode<NodeData>, opts.checkable));
-  const roots = [...new Set(files.map(f => f.root))];
+    buildDirectoryTree(
+      list,
+      (c) => fileNode(c, { key: opts.fileKey, checkable: opts.checkable, repoName, flat: !opts.groupByDirectory }),
+      prefix,
+      {
+        flat: !opts.groupByDirectory,
+      },
+    ).map((n) => markCheckable(n as TreeNode<NodeData>, opts.checkable));
+  const roots = [...new Set(files.map((f) => f.root))];
   if (opts.groupByRepository && opts.repos.length > 1 && roots.length > 0) {
-    return roots.sort().map(root => {
-      const list = files.filter(f => f.root === root);
-      const repo = opts.repos.find(r => r.root === root);
+    return roots.sort().map((root) => {
+      const list = files.filter((f) => f.root === root);
+      const repo = opts.repos.find((r) => r.root === root);
       return {
         key: `${keyPrefix}repo:${root}`,
         label: repoName(root),
@@ -100,7 +112,7 @@ export function groupFiles(
 
 function markCheckable(n: TreeNode<NodeData>, checkable: boolean): TreeNode<NodeData> {
   n.checkable = checkable;
-  if (n.children) n.children.forEach(c => markCheckable(c, checkable));
+  if (n.children) n.children.forEach((c) => markCheckable(c, checkable));
   return n;
 }
 
@@ -109,7 +121,7 @@ export function filesOf(n: TreeNode<NodeData>): Change[] {
   if (n.data?.kind === 'file') return [n.data.change];
   const out: Change[] = [];
   if (n.children) {
-    walkTree(n.children, c => {
+    walkTree(n.children, (c) => {
       if (c.data?.kind === 'file') out.push(c.data.change);
     });
   }
@@ -151,7 +163,7 @@ export function makeCheckState(included: Set<string>, keyOf: (c: Change) => stri
 /** Keys of all expandable nodes, used for "Expand All". */
 export function allGroupKeys(nodes: TreeNode[]): string[] {
   const out: string[] = [];
-  walkTree(nodes, n => {
+  walkTree(nodes, (n) => {
     if (n.children) out.push(n.key);
   });
   return out;

@@ -9,7 +9,14 @@ export interface Rect {
 
 /** Pure placement math for `placeSubmenu` in menu.tsx: beside the parent menu when either side fits, else overlapping it
  * without covering the hovered row (see there). */
-export function submenuPlacement(w: number, h: number, row: Rect, parent: Rect, vw: number, vh: number): { left: number; top: number; maxHeight?: number } {
+export function submenuPlacement(
+  w: number,
+  h: number,
+  row: Rect,
+  parent: Rect,
+  vw: number,
+  vh: number,
+): { left: number; top: number; maxHeight?: number } {
   const roomRight = vw - EDGE - parent.right;
   const roomLeft = parent.left - EDGE;
   if (w <= roomRight || w <= roomLeft) {

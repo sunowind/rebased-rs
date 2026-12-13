@@ -58,7 +58,10 @@ describe('RepoHealthBanner', () => {
     expect(onRefresh).toHaveBeenCalledWith('/repo/rebased');
 
     rerender(
-      <RepoHealthBanner repo={repoSummary({ watchError: 'FSEvents failed', refreshError: null })} onRefresh={onRefresh} />,
+      <RepoHealthBanner
+        repo={repoSummary({ watchError: 'FSEvents failed', refreshError: null })}
+        onRefresh={onRefresh}
+      />,
     );
     expect(screen.getByRole('alert').textContent).toContain('File watching failed.');
   });

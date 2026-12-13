@@ -25,12 +25,27 @@ const pane = (name: string) => document.querySelector<HTMLElement>('.shell-' + n
 async function mount() {
   cleanup();
   rpcTransport.reset();
-  const repo = { name: 'layout', root: '/fixture/layout', activeBranch: 'main', ahead: 0, behind: 0, hasTrackedChanges: false };
+  const repo = {
+    name: 'layout',
+    root: '/fixture/layout',
+    activeBranch: 'main',
+    ahead: 0,
+    behind: 0,
+    hasTrackedChanges: false,
+  };
   rpcTransport.replies({
-    appGetState: { repos: [repo], activeRepo: repo, recentRepos: [], theme: { themeClass: 'ij-light', dark: false }, settings: {} },
+    appGetState: {
+      repos: [repo],
+      activeRepo: repo,
+      recentRepos: [],
+      theme: { themeClass: 'ij-light', dark: false },
+      settings: {},
+    },
     appGetConsoleHistory: [],
   });
-  await act(async () => { render(<App />); });
+  await act(async () => {
+    render(<App />);
+  });
 }
 
 function drag(splitter: string, start: MouseEventInit, end: MouseEventInit) {
@@ -48,7 +63,11 @@ it('A60 console height follows the pointer delta, clamps at both ends and surviv
   act(() => rpcTransport.emitEvent('appMenuEvent', { name: 'menu:toggleConsole' }));
   const height = () => pane('console').style.height;
   expect(height()).toBe('220px');
-  for (const [from, to, expected] of [[500, 435, 285], [435, -100, 682], [38, 850, 120]]) {
+  for (const [from, to, expected] of [
+    [500, 435, 285],
+    [435, -100, 682],
+    [38, 850, 120],
+  ]) {
     drag('console-resizer', { clientY: from }, { clientY: to });
     expect(height()).toBe(expected + 'px');
     expect(localStorage.getItem('rebased:app:shell.consoleHeight')).toBe(String(expected));
@@ -62,7 +81,12 @@ it('A61 sidebar width obeys the viewport and absolute bounds across remounts', a
   await mount();
   const width = () => pane('sidebar').style.width;
   expect(width()).toBe('280px');
-  for (const [viewport, to, expected] of [[1000, 337, 337], [1000, 990, 400], [1600, 980, 480], [1600, 10, 180]]) {
+  for (const [viewport, to, expected] of [
+    [1000, 337, 337],
+    [1000, 990, 400],
+    [1600, 980, 480],
+    [1600, 10, 180],
+  ]) {
     vi.stubGlobal('innerWidth', viewport);
     drag('side-resizer', { clientX: 280 }, { clientX: to });
     expect(width()).toBe(expected + 'px');

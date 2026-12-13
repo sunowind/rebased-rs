@@ -9,7 +9,7 @@ import { ActionButton, Button, Checkbox } from '../lib/components';
 import { Icon } from '../lib/icons';
 import { formatHint, shortcutKey } from '../lib/keys';
 import { t } from '../lib/l10n';
-import { anchorBelow, MenuEntry, showMenu, showPopup } from '../lib/menu';
+import { anchorBelow, type MenuEntry, showMenu, showPopup } from '../lib/menu';
 import { commands, fire, persist, persisted } from '../lib/rpc';
 import type { CommitIdentity, CommitOptionsState, CommitViewState } from '../types/bindings';
 import { changeKey } from './changesTree';
@@ -51,9 +51,16 @@ export function commitShortcut(e: KeyboardEvent, source: 'tree' | 'editor') {
   if (!e.ctrlKey && !e.metaKey) return;
   const enter = e.key === 'Enter';
   if (!enter && shortcutKey(e) !== 'k') return;
-  if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.repeat ||
-      (e.ctrlKey && e.metaKey) || (e.shiftKey && e.altKey) ||
-      document.querySelector('.modal-backdrop, .palette-backdrop, .popup')) return 'blocked';
+  if (
+    e.defaultPrevented ||
+    e.isComposing ||
+    e.keyCode === 229 ||
+    e.repeat ||
+    (e.ctrlKey && e.metaKey) ||
+    (e.shiftKey && e.altKey) ||
+    document.querySelector('.modal-backdrop, .palette-backdrop, .popup')
+  )
+    return 'blocked';
   if (enter) return e.altKey || e.shiftKey ? 'blocked' : 'commit';
   // In the tree Shift+K with Ctrl/Cmd still belongs to the shell's Push shortcut.
   if (source === 'tree') return e.shiftKey || e.altKey ? undefined : 'focus';
@@ -69,10 +76,13 @@ const optionListeners = new Set<OptionListener>();
 function enqueueOptions(patch: Partial<CommitOptionsState>, owner: OptionListener) {
   const pending = (optionWrite ?? Promise.resolve())
     .then(() => commands.commitSetOptions(patch))
-    .then(() => undefined, () => {
-      // Busy is shared; an old popup's failed edit does not belong to its successor.
-      if (optionListeners.has(owner)) owner(true);
-    });
+    .then(
+      () => undefined,
+      () => {
+        // Busy is shared; an old popup's failed edit does not belong to its successor.
+        if (optionListeners.has(owner)) owner(true);
+      },
+    );
   optionWrite = pending;
   for (const listener of optionListeners) listener(false);
   void pending.then(() => {
@@ -86,7 +96,17 @@ function enqueueOptions(patch: Partial<CommitOptionsState>, owner: OptionListene
  * The commit message panel of the Commit tool window: Amend checkbox with the commit to amend,
  * commit message history, the message editor and the Commit / Commit and Push… buttons with options.
  */
-export function CommitPanel({ state, activeRoot, included, savingSelection, commitTrigger, focusToken, draft, onSelectCommit, onCommitApi }: CommitPanelProps) {
+export function CommitPanel({
+  state,
+  activeRoot,
+  included,
+  savingSelection,
+  commitTrigger,
+  focusToken,
+  draft,
+  onSelectCommit,
+  onCommitApi,
+}: CommitPanelProps) {
   const messageKey = activeRoot ? `message:${activeRoot}` : 'message';
   const [message, setMessage] = useState<string>(() => {
     const saved = persisted<string | undefined>(messageKey, undefined, 'commit');
@@ -102,7 +122,7 @@ export function CommitPanel({ state, activeRoot, included, savingSelection, comm
   }, [messageKey]);
   const messageRef = useRef(message);
   const [amend, setAmend] = useState(false);
-  const [amendTarget, setAmendTarget] = useState<(AmendCandidate & { expectedHead: string; expectedBranch?: string })>();
+  const [amendTarget, setAmendTarget] = useState<AmendCandidate & { expectedHead: string; expectedBranch?: string }>();
   const [loadingAmend, setLoadingAmend] = useState(false);
   const [error, setError] = useState<string | undefined>();
   const [busy, setBusy] = useState(false);
@@ -113,24 +133,42 @@ export function CommitPanel({ state, activeRoot, included, savingSelection, comm
   }, []);
   useLayoutEffect(() => {
     optionListeners.add(syncOptions);
-    return () => { optionListeners.delete(syncOptions); };
+    return () => {
+      optionListeners.delete(syncOptions);
+    };
   }, [syncOptions]);
   const [retry, setRetry] = useState<{ snapshot: string; push: boolean; token: string }>();
   // Identity / signing configuration of the open repositories (shown above the editor).
   const [identity, setIdentity] = useState<CommitIdentity>();
-  const repoKey = state.repos.map(r => r.root).join('\n');
-  const changes = [...state.changelists.flatMap(list => list.changes), ...state.unversioned, ...state.conflicts];
-  const selectedRoots = [...new Set(changes.filter(change => included.has(changeKey(change))).map(change => change.root))];
-  const amendRoot = selectedRoots.length > 1 ? undefined
-    : selectedRoots[0] ?? activeRoot ?? (state.repos.length === 1 ? state.repos[0].root : undefined);
-  const amendRepo = state.repos.find(r => r.root === amendRoot && (!activeRoot || r.root === activeRoot));
+  const repoKey = state.repos.map((r) => r.root).join('\n');
+  const changes = [...state.changelists.flatMap((list) => list.changes), ...state.unversioned, ...state.conflicts];
+  const selectedRoots = [
+    ...new Set(changes.filter((change) => included.has(changeKey(change))).map((change) => change.root)),
+  ];
+  const amendRoot =
+    selectedRoots.length > 1
+      ? undefined
+      : (selectedRoots[0] ?? activeRoot ?? (state.repos.length === 1 ? state.repos[0].root : undefined));
+  const amendRepo = state.repos.find((r) => r.root === amendRoot && (!activeRoot || r.root === activeRoot));
   const amendDisabled = busy || !amendRepo?.headHash || amendRepo.operation !== 'none';
-  const amendScope = JSON.stringify([activeRoot, amendRoot, amendRepo?.headHash, amendRepo?.branch, amendRepo?.operation]);
+  const amendScope = JSON.stringify([
+    activeRoot,
+    amendRoot,
+    amendRepo?.headHash,
+    amendRepo?.branch,
+    amendRepo?.operation,
+  ]);
   const previewScope = useRef<string>();
   const previewVisible = useRef(false);
   const menuRequest = useRef(0);
   const closeMenu = useRef<() => void>();
-  const identityRoot = amendTarget?.root ?? (selectedRoots.length === 1 ? selectedRoots[0] : selectedRoots.length > 1 ? undefined : activeRoot ?? state.repos[0]?.root);
+  const identityRoot =
+    amendTarget?.root ??
+    (selectedRoots.length === 1
+      ? selectedRoots[0]
+      : selectedRoots.length > 1
+        ? undefined
+        : (activeRoot ?? state.repos[0]?.root));
   // Guards against a second commit before `busy` re-renders (e.g. a shell shortcut handled here too).
   const committing = useRef(false);
   const draftBeforeAmend = useRef('');
@@ -157,10 +195,15 @@ export function CommitPanel({ state, activeRoot, included, savingSelection, comm
     let cancelled = false;
     setIdentity(undefined);
     if (!identityRoot) return;
-    commands.commitIdentity({ root: identityRoot })
-      .then(i => { if (!cancelled) setIdentity(i); })
+    commands
+      .commitIdentity({ root: identityRoot })
+      .then((i) => {
+        if (!cancelled) setIdentity(i);
+      })
       .catch(() => undefined);
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+    };
   }, [repoKey, identityRoot]);
 
   useEffect(() => {
@@ -171,16 +214,22 @@ export function CommitPanel({ state, activeRoot, included, savingSelection, comm
   useEffect(() => {
     if (focusToken) textRef.current?.focus();
   }, [focusToken]);
-  useLayoutEffect(() => () => {
-    ++amendRequestGen.current;
-    clearTimeout(saveTimer.current);
-  }, []);
+  useLayoutEffect(
+    () => () => {
+      ++amendRequestGen.current;
+      clearTimeout(saveTimer.current);
+    },
+    [],
+  );
 
   // A menu lives outside the sidebar's DOM; retire only this panel's own popup.
-  useLayoutEffect(() => () => {
-    ++menuRequest.current;
-    closeMenu.current?.();
-  }, [amendScope]);
+  useLayoutEffect(
+    () => () => {
+      ++menuRequest.current;
+      closeMenu.current?.();
+    },
+    [amendScope],
+  );
 
   const cancelPreview = (reason: string) => {
     ++amendRequestGen.current;
@@ -230,10 +279,17 @@ export function CommitPanel({ state, activeRoot, included, savingSelection, comm
   };
 
   // The skip-hooks offer belongs to the rejected request, not a later selection, draft or HEAD.
-  const snapshot = () => JSON.stringify([
-    activeRoot, state.repos.map(r => [r.root, r.branch, r.headHash, r.operation]),
-    [...included], message, amend, amendTarget?.root, amendTarget?.hash, state.options,
-  ]);
+  const snapshot = () =>
+    JSON.stringify([
+      activeRoot,
+      state.repos.map((r) => [r.root, r.branch, r.headHash, r.operation]),
+      [...included],
+      message,
+      amend,
+      amendTarget?.root,
+      amendTarget?.hash,
+      state.options,
+    ]);
   const canRetry = retry && retry.snapshot === snapshot();
   useEffect(() => {
     if (retry && !canRetry) {
@@ -243,9 +299,22 @@ export function CommitPanel({ state, activeRoot, included, savingSelection, comm
   }, [retry, canRetry]);
 
   const doCommit = async (push: boolean, noVerify = false) => {
-    if (committing.current || savingSelection || optionWrite || loadingAmend || (noVerify && (!canRetry || retry?.push !== push))) return;
-    if (amend && (!amendTarget || amendDisabled || amendTarget.root !== amendRoot ||
-        amendTarget.expectedHead !== amendRepo?.headHash || amendTarget.expectedBranch !== (amendRepo?.branch ?? undefined))) {
+    if (
+      committing.current ||
+      savingSelection ||
+      optionWrite ||
+      loadingAmend ||
+      (noVerify && (!canRetry || retry?.push !== push))
+    )
+      return;
+    if (
+      amend &&
+      (!amendTarget ||
+        amendDisabled ||
+        amendTarget.root !== amendRoot ||
+        amendTarget.expectedHead !== amendRepo?.headHash ||
+        amendTarget.expectedBranch !== (amendRepo?.branch ?? undefined))
+    ) {
       setError(t('Repository changed. Choose the commit to amend again.'));
       return;
     }
@@ -260,7 +329,10 @@ export function CommitPanel({ state, activeRoot, included, savingSelection, comm
         amend,
         amendHash: amendTarget?.hash,
         amendRoot: amendTarget?.root,
-        ...(amendTarget && { expectedAmendHead: amendTarget.expectedHead, expectedAmendBranch: amendTarget.expectedBranch }),
+        ...(amendTarget && {
+          expectedAmendHead: amendTarget.expectedHead,
+          expectedAmendBranch: amendTarget.expectedBranch,
+        }),
         push,
         noVerify,
         ...(noVerify && retry ? { retryToken: retry.token } : {}),
@@ -272,7 +344,8 @@ export function CommitPanel({ state, activeRoot, included, savingSelection, comm
         draftBeforeAmend.current = '';
         if (messageRef.current === submittedMessage) updateMessage('');
       } else {
-        if (r.hookFailed && !noVerify && r.retryToken) setRetry({ snapshot: submittedSnapshot, push, token: r.retryToken });
+        if (r.hookFailed && !noVerify && r.retryToken)
+          setRetry({ snapshot: submittedSnapshot, push, token: r.retryToken });
         if (r.error) setError(t(r.error));
       }
     } catch {
@@ -285,18 +358,25 @@ export function CommitPanel({ state, activeRoot, included, savingSelection, comm
 
   // Keep the latest handler in a ref: the parent gets a stable api and never calls a stale closure.
   const commitRef = useRef<(push: boolean) => void>(() => undefined);
-  commitRef.current = push => void doCommit(push);
+  commitRef.current = (push) => void doCommit(push);
   useEffect(() => {
-    onCommitApi?.({ commit: push => commitRef.current(push), focusMessage: () => textRef.current?.focus() });
+    onCommitApi?.({ commit: (push) => commitRef.current(push), focusMessage: () => textRef.current?.focus() });
   }, [onCommitApi]);
 
   const showHistory = (anchor: Element) => {
     ++menuRequest.current;
     const history = state.messageHistory;
     const entries: MenuEntry[] = history.length
-      ? history.map(m => ({ label: m.split('\n')[0], hint: m.includes('\n') ? '…' : undefined, action: () => updateMessage(m) }))
+      ? history.map((m) => ({
+          label: m.split('\n')[0],
+          hint: m.includes('\n') ? '…' : undefined,
+          action: () => updateMessage(m),
+        }))
       : [{ label: t('No messages'), disabled: true }];
-    closeMenu.current = showMenu(entries, anchorBelow(anchor), { title: t('Commit Message History'), class: 'history-popup' });
+    closeMenu.current = showMenu(entries, anchorBelow(anchor), {
+      title: t('Commit Message History'),
+      class: 'history-popup',
+    });
   };
 
   const chooseAmendTarget = async (anchor: Element) => {
@@ -308,13 +388,21 @@ export function CommitPanel({ state, activeRoot, included, savingSelection, comm
       setError(t('Could not load commits. Try again.'));
       return;
     }
-    const entries: MenuEntry[] = list.filter(c => c.root === amendRepo.root).map(c => ({
-      label: c.subject,
-      hint: `${c.root} · ${c.hash.slice(0, 8)} ${c.author}`,
-      checked: amend && amendTarget?.hash === c.hash && amendTarget.root === c.root,
-      action: () => { if (request === menuRequest.current) void toggleAmend(true, c); },
-    }));
-    closeMenu.current = showMenu(entries.length ? entries : [{ label: t('No commits'), disabled: true }], anchorBelow(anchor), { title: t('Commit to Amend') });
+    const entries: MenuEntry[] = list
+      .filter((c) => c.root === amendRepo.root)
+      .map((c) => ({
+        label: c.subject,
+        hint: `${c.root} · ${c.hash.slice(0, 8)} ${c.author}`,
+        checked: amend && amendTarget?.hash === c.hash && amendTarget.root === c.root,
+        action: () => {
+          if (request === menuRequest.current) void toggleAmend(true, c);
+        },
+      }));
+    closeMenu.current = showMenu(
+      entries.length ? entries : [{ label: t('No commits'), disabled: true }],
+      anchorBelow(anchor),
+      { title: t('Commit to Amend') },
+    );
   };
 
   const saveOptions = (patch: Partial<CommitOptionsState>) => {
@@ -328,11 +416,15 @@ export function CommitPanel({ state, activeRoot, included, savingSelection, comm
     // Console open, a popup hanging below would cover the button bar and the message editor.
     const r = anchor.getBoundingClientRect();
     closeMenu.current = showPopup(
-      close => <OptionsPopup options={state.options} root={identityRoot} save={saveOptions} close={close} />,
+      (close) => <OptionsPopup options={state.options} root={identityRoot} save={saveOptions} close={close} />,
       { x: r.right, y: r.bottom, alignRight: true, flipHeight: r.height },
-      { class: 'options-container', onClose: () => {
-        if (request === menuRequest.current && opener.isConnected && document.activeElement === document.body) opener.focus();
-      } },
+      {
+        class: 'options-container',
+        onClose: () => {
+          if (request === menuRequest.current && opener.isConnected && document.activeElement === document.body)
+            opener.focus();
+        },
+      },
     );
   };
 
@@ -350,13 +442,28 @@ export function CommitPanel({ state, activeRoot, included, savingSelection, comm
       e.stopPropagation();
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       e.preventDefault();
-      if (busy || e.altKey || e.shiftKey || (e.ctrlKey && e.metaKey) || e.repeat ||
-          document.querySelector('.modal-backdrop, .palette-backdrop, .popup')) return;
+      if (
+        busy ||
+        e.altKey ||
+        e.shiftKey ||
+        (e.ctrlKey && e.metaKey) ||
+        e.repeat ||
+        document.querySelector('.modal-backdrop, .palette-backdrop, .popup')
+      )
+        return;
       const gear = (e.currentTarget as HTMLElement).querySelector<HTMLButtonElement>('.commit-buttons .action-button');
       if (gear && !gear.disabled) showOptions(gear, e.target as HTMLElement);
     } else if (e.altKey && (key === 'm' || key === 'h')) {
-      if (ctrl || e.shiftKey || e.repeat || e.isComposing || e.keyCode === 229 || e.defaultPrevented ||
-          document.querySelector('.modal-backdrop, .palette-backdrop, .popup')) return;
+      if (
+        ctrl ||
+        e.shiftKey ||
+        e.repeat ||
+        e.isComposing ||
+        e.keyCode === 229 ||
+        e.defaultPrevented ||
+        document.querySelector('.modal-backdrop, .palette-backdrop, .popup')
+      )
+        return;
       e.preventDefault();
       e.stopPropagation();
       if (key === 'm') void toggleAmend(!amend);
@@ -366,12 +473,17 @@ export function CommitPanel({ state, activeRoot, included, savingSelection, comm
 
   const commitLabel = amend ? t('Amend Commit') : t('Commit');
   const commitAndPushLabel = amend ? t('Amend Commit and Push…') : t('Commit and Push…');
-  const amendLabel = amendTarget ? `${amendRepo?.name ?? amendTarget.root} · ${amendRepo?.branch ?? 'HEAD'} · ${amendTarget.hash.slice(0, 8)}${amendTarget.subject ? ` · ${amendTarget.subject}` : ''}` : t('last commit');
+  const amendLabel = amendTarget
+    ? `${amendRepo?.name ?? amendTarget.root} · ${amendRepo?.branch ?? 'HEAD'} · ${amendTarget.hash.slice(0, 8)}${amendTarget.subject ? ` · ${amendTarget.subject}` : ''}`
+    : t('last commit');
 
   // Effective identity of the next commit: the Author option wins over the configured `user.name`. A missing
   // `user.name` / `user.email` is warned about here instead of failing the commit.
   const authorOverride = state.options.author.trim();
-  const configuredName = [identity?.name, identity?.email ? `<${identity.email}>` : ''].filter(Boolean).join(' ').trim();
+  const configuredName = [identity?.name, identity?.email ? `<${identity.email}>` : '']
+    .filter(Boolean)
+    .join(' ')
+    .trim();
   const authorConfigured = Boolean(authorOverride || configuredName);
   const authorLabel = authorOverride || configuredName || t('Git identity not configured');
   // `gpg.format` (`openpgp` / `ssh` / `x509`) — the tooltip names the format and the tail of the signing key.
@@ -386,25 +498,44 @@ export function CommitPanel({ state, activeRoot, included, savingSelection, comm
   return (
     <div class="commit-panel" onKeyDown={onKeyDown}>
       <div class="amend-row">
-        <Checkbox checked={amend} disabled={busy || (!amend && amendDisabled)} onChange={v => void toggleAmend(v)} label={t('Amend')} tip={formatHint(t('Merge this commit with the previous one (Alt+M)'))} />
+        <Checkbox
+          checked={amend}
+          disabled={busy || (!amend && amendDisabled)}
+          onChange={(v) => void toggleAmend(v)}
+          label={t('Amend')}
+          tip={formatHint(t('Merge this commit with the previous one (Alt+M)'))}
+        />
         <button
           type="button"
           class={`amend-target ${amendDisabled ? 'disabled' : ''}`}
           data-tip={t('Choose the commit to amend')}
           aria-label={t('Choose the commit to amend')}
           disabled={amendDisabled}
-          onClick={e => void chooseAmendTarget(e.currentTarget as Element)}
+          onClick={(e) => void chooseAmendTarget(e.currentTarget as Element)}
         >
           <span class="amend-target-label">{amendLabel}</span>
           <Icon name="general/chevronDown" size={14} />
         </button>
-        <ActionButton icon="general/history" tip={t('Commit Message History')} shortcut="Alt+H" onClick={e => showHistory(e.currentTarget as Element)} />
+        <ActionButton
+          icon="general/history"
+          tip={t('Commit Message History')}
+          shortcut="Alt+H"
+          onClick={(e) => showHistory(e.currentTarget as Element)}
+        />
       </div>
       {state.repos.length > 0 && (
         <div class="identity-row">
           <span
             class={`identity-author ${authorConfigured ? '' : 'identity-unknown'}`}
-            data-tip={authorOverride ? t('The Author option overrides the configured Git identity ({0} <{1}>)', identity?.name ?? '', identity?.email ?? '') : t('Author of the next commit (user.name / user.email)')}
+            data-tip={
+              authorOverride
+                ? t(
+                    'The Author option overrides the configured Git identity ({0} <{1}>)',
+                    identity?.name ?? '',
+                    identity?.email ?? '',
+                  )
+                : t('Author of the next commit (user.name / user.email)')
+            }
           >
             {authorLabel}
           </span>
@@ -423,7 +554,7 @@ export function CommitPanel({ state, activeRoot, included, savingSelection, comm
           aria-invalid={error ? true : undefined}
           spellcheck={false}
           value={message}
-          onInput={e => updateMessage((e.currentTarget as HTMLTextAreaElement).value)}
+          onInput={(e) => updateMessage((e.currentTarget as HTMLTextAreaElement).value)}
         />
       </div>
       {error && (
@@ -441,35 +572,65 @@ export function CommitPanel({ state, activeRoot, included, savingSelection, comm
         </div>
       )}
       <div class="commit-buttons">
-        <Button primary onClick={() => doCommit(false)} disabled={busy || loadingAmend || savingOptions || savingSelection} tip={commitLabel} shortcut="Ctrl+Enter">
+        <Button
+          primary
+          onClick={() => doCommit(false)}
+          disabled={busy || loadingAmend || savingOptions || savingSelection}
+          tip={commitLabel}
+          shortcut="Ctrl+Enter"
+        >
           <span class="btn-label">{commitLabel}</span>
         </Button>
-        <Button onClick={() => doCommit(true)} disabled={busy || loadingAmend || savingOptions || savingSelection} tip={commitAndPushLabel} shortcut="Ctrl+Shift+K">
+        <Button
+          onClick={() => doCommit(true)}
+          disabled={busy || loadingAmend || savingOptions || savingSelection}
+          tip={commitAndPushLabel}
+          shortcut="Ctrl+Shift+K"
+        >
           <span class="btn-label">{commitAndPushLabel}</span>
         </Button>
         {/* The gear doubles as the busy indicator: a separate spinner slot would squeeze the labels of a 260px panel. */}
-        <ActionButton icon="general/settings" tip={t('Show Commit Options')} shortcut="Ctrl+O" busy={busy} onClick={e => showOptions(e.currentTarget as Element)} />
+        <ActionButton
+          icon="general/settings"
+          tip={t('Show Commit Options')}
+          shortcut="Ctrl+O"
+          busy={busy}
+          onClick={(e) => showOptions(e.currentTarget as Element)}
+        />
       </div>
     </div>
   );
 }
 
-function OptionsPopup({ options, root, save, close }: {
-  options: CommitOptionsState; root?: string; save: (patch: Partial<CommitOptionsState>) => void; close: () => void;
+function OptionsPopup({
+  options,
+  root,
+  save,
+  close,
+}: {
+  options: CommitOptionsState;
+  root?: string;
+  save: (patch: Partial<CommitOptionsState>) => void;
+  close: () => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
-  useLayoutEffect(() => { input.current?.focus(); }, []);
+  useLayoutEffect(() => {
+    input.current?.focus();
+  }, []);
   const [o, setO] = useState(options);
   const [defaultAuthor, setDefaultAuthor] = useState('');
   useEffect(() => {
     if (!root) return;
     let cancelled = false;
-    commands.commitIdentity({ root })
+    commands
+      .commitIdentity({ root })
       .then(({ name, email }) => {
         if (!cancelled) setDefaultAuthor([name, email ? `<${email}>` : ''].filter(Boolean).join(' '));
       })
       .catch(() => undefined);
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+    };
   }, [root]);
   const update = (p: Partial<CommitOptionsState>) => {
     const next = { ...o, ...p };
@@ -477,13 +638,16 @@ function OptionsPopup({ options, root, save, close }: {
     save(p);
   };
   return (
-    <div class="options-popup" onKeyDown={e => {
-      if (e.key !== 'Enter') return;
-      e.stopPropagation();
-      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
-      e.preventDefault();
-      if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !e.repeat) close();
-    }}>
+    <div
+      class="options-popup"
+      onKeyDown={(e) => {
+        if (e.key !== 'Enter') return;
+        e.stopPropagation();
+        if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+        e.preventDefault();
+        if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !e.repeat) close();
+      }}
+    >
       <div class="section">{t('Git options shared across repositories')}</div>
       <div class="row">
         <label for="commit-author">{t('Author:')}</label>
@@ -496,11 +660,20 @@ function OptionsPopup({ options, root, save, close }: {
           autocomplete="off"
           spellcheck={false}
           value={o.author}
-          onInput={e => update({ author: (e.currentTarget as HTMLInputElement).value })}
+          onInput={(e) => update({ author: (e.currentTarget as HTMLInputElement).value })}
         />
       </div>
-      <Checkbox checked={o.signOff} onChange={v => update({ signOff: v })} label={t('Sign-off commit')} tip={t('Adds the following line at the end of the commit message:\nSigned-off-by: {0}', defaultAuthor)} />
-      <Checkbox checked={o.extraMoveCommit} onChange={v => update({ extraMoveCommit: v })} label={t('Create extra commit with file movements')} />
+      <Checkbox
+        checked={o.signOff}
+        onChange={(v) => update({ signOff: v })}
+        label={t('Sign-off commit')}
+        tip={t('Adds the following line at the end of the commit message:\nSigned-off-by: {0}', defaultAuthor)}
+      />
+      <Checkbox
+        checked={o.extraMoveCommit}
+        onChange={(v) => update({ extraMoveCommit: v })}
+        label={t('Create extra commit with file movements')}
+      />
     </div>
   );
 }

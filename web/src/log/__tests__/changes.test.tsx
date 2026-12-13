@@ -5,7 +5,15 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Change, DetailsResult, FileDiffResult, LogInit, LogUiSettings, RowsResult, RowData } from '../../types/bindings';
+import type {
+  Change,
+  DetailsResult,
+  FileDiffResult,
+  LogInit,
+  LogUiSettings,
+  RowsResult,
+  RowData,
+} from '../../types/bindings';
 import { rpcTransport } from '../../test/rpcMock';
 import { closePopup } from '../../lib/menu';
 import { BranchesPanel } from '../branches';
@@ -18,7 +26,12 @@ vi.mock('../../lib/rpc', async () => (await import('../../test/rpcMock')).rpcMod
 // `commands.logTabCall` is the single typed bridge for the dynamic LogService methods; keep the
 // original method names in the tests by dispatching on `params.method`. Dedicated commands are
 // asserted under their camelCase command names.
-const dedicated: Record<string, string> = { action: 'logAction', openDiff: 'logOpenDiff', openBlame: 'logOpenBlame', pickPaths: 'logPickPaths' };
+const dedicated: Record<string, string> = {
+  action: 'logAction',
+  openDiff: 'logOpenDiff',
+  openBlame: 'logOpenBlame',
+  pickPaths: 'logPickPaths',
+};
 const methodReplies = new Map<string, (p: Record<string, unknown>) => unknown>();
 const reply = (method: string, value: unknown | ((p: Record<string, unknown>) => unknown)) => {
   const handler = typeof value === 'function' ? (value as (p: Record<string, unknown>) => unknown) : () => value;
@@ -26,7 +39,9 @@ const reply = (method: string, value: unknown | ((p: Record<string, unknown>) =>
   else methodReplies.set(method, handler);
 };
 const callsOf = (method: string) =>
-  dedicated[method] ? rpcTransport.callsOf(dedicated[method]) : rpcTransport.callsOf('logTabCall').filter(c => c.params.method === method);
+  dedicated[method]
+    ? rpcTransport.callsOf(dedicated[method])
+    : rpcTransport.callsOf('logTabCall').filter((c) => c.params.method === method);
 const last = (method: string) => callsOf(method).pop();
 const paramsOf = (method: string) => {
   const c = last(method);
@@ -41,7 +56,6 @@ const installTabCall = () => {
     return h((p.params ?? {}) as Record<string, unknown>);
   });
 };
-
 
 installDomShims();
 
@@ -139,13 +153,24 @@ const details = (changes: Change[], extra: Partial<DetailsResult> = {}): Details
 const diff: FileDiffResult = {
   path: 'a.ts',
   binary: false,
-  hunks: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: [{ t: '-', s: 'old' }, { t: '+', s: 'new' }] }],
+  hunks: [
+    {
+      oldStart: 1,
+      oldLines: 1,
+      newStart: 1,
+      newLines: 1,
+      lines: [
+        { t: '-', s: 'old' },
+        { t: '+', s: 'new' },
+      ],
+    },
+  ],
   oldTotal: 1,
   newTotal: 1,
 };
 
 const treeItem = (label: string) => {
-  const item = screen.getAllByRole('treeitem').find(el => el.textContent?.includes(label));
+  const item = screen.getAllByRole('treeitem').find((el) => el.textContent?.includes(label));
   if (!item) throw new Error(`no tree row for "${label}"`);
   return item;
 };
@@ -174,7 +199,7 @@ const create = (patch: Partial<LogInit> = {}, cb: LogStoreCallbacks = {}) => {
 beforeEach(() => {
   rpcTransport.reset();
   installTabCall();
-  reply('rows', () => ({ start: 0, rows: [row(0), row(1)], total: 2, done: true, gen: 1 } satisfies RowsResult));
+  reply('rows', () => ({ start: 0, rows: [row(0), row(1)], total: 2, done: true, gen: 1 }) satisfies RowsResult);
   reply('fileDiff', diff);
   reply('containingBranches', []);
   reply('setSettings', undefined);
@@ -214,7 +239,11 @@ describe('RightPanel / ChangesTree', () => {
     const s = create();
     await s.start();
     s.selection = new Set([hash(1)]);
-    s.details = details([change('a.ts'), change('src/b.tsx', { status: 'A' }), change('src/deep/c.css', { status: 'D' })]);
+    s.details = details([
+      change('a.ts'),
+      change('src/b.tsx', { status: 'A' }),
+      change('src/deep/c.css', { status: 'D' }),
+    ]);
     renderPanel(s);
 
     expect(screen.getByText('3 files')).toBeTruthy();
@@ -246,7 +275,9 @@ describe('RightPanel / ChangesTree', () => {
   });
 
   it('hides the files that do not affect the filtered paths when the setting is on', async () => {
-    const s = create({ filters: { branches: [], users: [], paths: ['src'], text: '', regex: false, matchCase: false } });
+    const s = create({
+      filters: { branches: [], users: [], paths: ['src'], text: '', regex: false, matchCase: false },
+    });
     await s.start();
     s.settings = settings({ showOnlyAffectedChanges: true });
     s.selection = new Set([hash(1)]);
@@ -268,7 +299,13 @@ describe('RightPanel / ChangesTree', () => {
     expect(s.previewChange?.path).toBe('a.ts');
     expect(paramsOf('action')).toEqual({
       command: 'change',
-      args: { id: 'followDiff', changes: [expect.objectContaining({ path: 'a.ts' })], left: 'left-tree', right: 'right-tree', hashes: [hash(1)] },
+      args: {
+        id: 'followDiff',
+        changes: [expect.objectContaining({ path: 'a.ts' })],
+        left: 'left-tree',
+        right: 'right-tree',
+        hashes: [hash(1)],
+      },
     });
   });
 
@@ -287,7 +324,9 @@ describe('RightPanel / ChangesTree', () => {
   });
 
   it('offers to show all paths when the path filter hides every change', async () => {
-    const s = create({ filters: { branches: [], users: [], paths: ['docs'], text: '', regex: false, matchCase: false } });
+    const s = create({
+      filters: { branches: [], users: [], paths: ['docs'], text: '', regex: false, matchCase: false },
+    });
     await s.start();
     s.settings = settings({ showOnlyAffectedChanges: true });
     s.selection = new Set([hash(1)]);
@@ -382,7 +421,13 @@ describe('RightPanel / ChangesTree', () => {
     expect(callsOf('action')).toHaveLength(1);
     expect(paramsOf('action')).toMatchObject({
       command: 'change',
-      args: { id: 'followDiff', changes: [change('src/b.tsx')], left: 'left-tree', right: 'right-tree', hashes: [hash(1)] },
+      args: {
+        id: 'followDiff',
+        changes: [change('src/b.tsx')],
+        left: 'left-tree',
+        right: 'right-tree',
+        hashes: [hash(1)],
+      },
     });
   });
 });
@@ -420,7 +465,14 @@ describe('DiffPreview', () => {
     s.details = details([change('a.ts')], { revs: {} });
     renderPreview(s);
     await waitFor(() => expect(callsOf('fileDiff').length).toBeGreaterThan(0));
-    expect(paramsOf('fileDiff')).toEqual({ root: '/repo', path: 'a.ts', oldPath: undefined, left: 'left-tree', right: 'right-tree', context: 3 });
+    expect(paramsOf('fileDiff')).toEqual({
+      root: '/repo',
+      path: 'a.ts',
+      oldPath: undefined,
+      left: 'left-tree',
+      right: 'right-tree',
+      context: 3,
+    });
   });
 
   it('says "No file selected" when the commit has no changes', () => {
@@ -438,7 +490,13 @@ describe('DiffPreview', () => {
     renderPreview(s);
     await waitFor(() => expect(screen.getByRole('button', { name: 'Open in New Window' })).toBeTruthy());
     fireEvent.click(screen.getByRole('button', { name: 'Open in New Window' }));
-    expect(paramsOf('openDiff')).toEqual({ root: '/repo', path: 'a.ts', oldPath: undefined, left: 'left-tree', right: 'right-tree' });
+    expect(paramsOf('openDiff')).toEqual({
+      root: '/repo',
+      path: 'a.ts',
+      oldPath: undefined,
+      left: 'left-tree',
+      right: 'right-tree',
+    });
   });
 });
 
@@ -493,7 +551,12 @@ const duplicateRepos = sameNameRoots.map((root, color) => ({ root, name: 'projec
 it('copies the clicked repository and keeps both identical relative paths in tree order', async () => {
   const [a, b] = sameNameRoots;
   reply('action', undefined);
-  const s = create({ root: a, repos: duplicateRepos, multi: true, settings: settings({ changesGroupByRepository: true }) });
+  const s = create({
+    root: a,
+    repos: duplicateRepos,
+    multi: true,
+    settings: settings({ changesGroupByRepository: true }),
+  });
   await s.start();
   const path = 'src/[x] 文件 .txt';
   const first = change(path, { root: a });
@@ -501,7 +564,8 @@ it('copies the clicked repository and keeps both identical relative paths in tre
   s.selection = new Set([hash(0), hash(1)]);
   s.details = details([first, change('src/other.txt', { root: b }), second]);
   renderPanel(s);
-  const files = () => screen.getAllByRole('treeitem').filter(n => n.getAttribute('data-tip')?.startsWith(path + '\n'));
+  const files = () =>
+    screen.getAllByRole('treeitem').filter((n) => n.getAttribute('data-tip')?.startsWith(path + '\n'));
   const copy = async (label: string) => {
     fireEvent.contextMenu(files()[1]);
     fireEvent.click(await screen.findByRole('menuitem', { name: label }));
@@ -515,8 +579,15 @@ it('copies the clicked repository and keeps both identical relative paths in tre
   await copy('Copy Path');
   await copy('Copy Absolute Path');
   fireEvent.keyDown(screen.getByRole('tree'), { key: 'c', metaKey: true });
-  expect(callsOf('action').slice(start).map(c => c.params)).toMatchObject(
-    ['copyPath', 'copyAbsolutePath', 'copyPath'].map(id => ({ command: 'change', args: { id, changes: [first, second] } })),
+  expect(
+    callsOf('action')
+      .slice(start)
+      .map((c) => c.params),
+  ).toMatchObject(
+    ['copyPath', 'copyAbsolutePath', 'copyPath'].map((id) => ({
+      command: 'change',
+      args: { id, changes: [first, second] },
+    })),
   );
 });
 
@@ -526,7 +597,10 @@ it('groups duplicate paths by repository and captures a single Changed Files pop
   const onFileHistory = vi.fn();
   reply('context', null);
   reply('action', undefined);
-  const s = create({ root: a, repos: duplicateRepos, multi: true, settings: settings({ changesGroupByRepository: false }) }, { onOpenDiff, onFileHistory });
+  const s = create(
+    { root: a, repos: duplicateRepos, multi: true, settings: settings({ changesGroupByRepository: false }) },
+    { onOpenDiff, onFileHistory },
+  );
   await s.start();
   const target = change('z/same.txt', { root: b });
   const sibling = change('a/b-first.txt', { root: b });
@@ -540,20 +614,29 @@ it('groups duplicate paths by repository and captures a single Changed Files pop
 
   fireEvent.click(screen.getByRole('button', { name: 'View Options' }));
   fireEvent.click(screen.getByRole('menuitem', { name: 'Group By' }));
-  await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'Repository' })); });
+  await act(async () => {
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Repository' }));
+  });
   expect(paramsOf('setSettings')).toEqual({ patch: { changesGroupByRepository: true } });
-  const group = (root: string) => screen.getAllByRole('treeitem').find(n => n.getAttribute('data-tip') === root)!;
+  const group = (root: string) => screen.getAllByRole('treeitem').find((n) => n.getAttribute('data-tip') === root)!;
   for (const root of sameNameRoots) expect(group(root).textContent).toContain('project');
-  const files = () => screen.getAllByRole('treeitem').filter(n => n.getAttribute('data-tip')?.startsWith('z/same.txt\n'));
+  const files = () =>
+    screen.getAllByRole('treeitem').filter((n) => n.getAttribute('data-tip')?.startsWith('z/same.txt\n'));
   expect(files()).toHaveLength(2);
   fireEvent.click(group(a).querySelector('.chevron')!);
   expect(files()).toHaveLength(1);
   fireEvent.mouseDown(files()[0]);
   fireEvent.click(group(a).querySelector('.chevron')!);
-  expect(files().map(f => f.getAttribute('aria-selected'))).toEqual(['false', 'true']);
+  expect(files().map((f) => f.getAttribute('aria-selected'))).toEqual(['false', 'true']);
 
   const menuCalls = callsOf('action').length;
-  for (const label of ['Show Diff', 'Compare with Local', 'Open Repository Version', 'History Up to Here', 'Get \\(Preview Only\\)']) {
+  for (const label of [
+    'Show Diff',
+    'Compare with Local',
+    'Open Repository Version',
+    'History Up to Here',
+    'Get \\(Preview Only\\)',
+  ]) {
     act(() => {
       s.selection = new Set([aRange.right, bRange.right]);
       s.details = initialDetails;
@@ -570,7 +653,11 @@ it('groups duplicate paths by repository and captures a single Changed Files pop
   }
   expect(onFileHistory).toHaveBeenCalledExactlyOnceWith(b, target.path, bRange.right);
   expect(onOpenDiff).toHaveBeenCalledExactlyOnceWith(target, bRange.left, bRange.right, [sibling, target]);
-  expect(callsOf('action').slice(menuCalls).map(c => c.params)).toEqual([
+  expect(
+    callsOf('action')
+      .slice(menuCalls)
+      .map((c) => c.params),
+  ).toEqual([
     { command: 'change', args: { id: 'compareWithLocal', root: b, changes: [target], right: bRange.right } },
     { command: 'change', args: { id: 'openRepositoryVersion', root: b, changes: [target], right: bRange.right } },
     { command: 'change', args: { id: 'get', root: b, changes: [target], right: bRange.right } },
@@ -579,15 +666,25 @@ it('groups duplicate paths by repository and captures a single Changed Files pop
 
 it('takes independent Branches tree local and tag popup routes for the same short name in the selected repository', async () => {
   reply('action', undefined);
-  const refs = duplicateRepos.flatMap(({ root }, i) => (['local', 'tag'] as const).map((type, kind) => ({
-    root, type, name: 'shared', fullName: type === 'local' ? 'refs/heads/shared' : 'refs/tags/shared', hash: hash(10 * i + kind + 1),
-  })));
+  const refs = duplicateRepos.flatMap(({ root }, i) =>
+    (['local', 'tag'] as const).map((type, kind) => ({
+      root,
+      type,
+      name: 'shared',
+      fullName: type === 'local' ? 'refs/heads/shared' : 'refs/tags/shared',
+      hash: hash(10 * i + kind + 1),
+    })),
+  );
   const s = create({ root: sameNameRoots[0], repos: duplicateRepos, multi: true, refs });
   await s.start();
-  render(<LogStoreContext.Provider value={s}><BranchesPanel onHide={() => {}} /></LogStoreContext.Provider>);
+  render(
+    <LogStoreContext.Provider value={s}>
+      <BranchesPanel onHide={() => {}} />
+    </LogStoreContext.Provider>,
+  );
   const toggle = (node: Element) => fireEvent.click(node.querySelector('.chevron')!);
   toggle(treeItem('Tags'));
-  const groups = screen.getAllByRole('treeitem').filter(n => n.getAttribute('data-tip') === sameNameRoots[1]);
+  const groups = screen.getAllByRole('treeitem').filter((n) => n.getAttribute('data-tip') === sameNameRoots[1]);
   expect(groups).toHaveLength(2);
   for (const group of groups) toggle(group);
   const names = screen.getAllByText('shared');
@@ -597,9 +694,12 @@ it('takes independent Branches tree local and tag popup routes for the same shor
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Show Diff with Working Tree' }));
   }
   const root = sameNameRoots[1];
-  expect(callsOf('action').map(c => c.params)).toEqual([
+  expect(callsOf('action').map((c) => c.params)).toEqual([
     { command: 'branch', args: { id: 'showDiffWithWorkingTree', root, name: 'shared', type: 'local' } },
-    { command: 'command', args: { id: 'ideagittool.branch.showDiffWithWorkingTree', args: { root, name: 'shared', type: 'tag' } } },
+    {
+      command: 'command',
+      args: { id: 'ideagittool.branch.showDiffWithWorkingTree', args: { root, name: 'shared', type: 'tag' } },
+    },
   ]);
 });
 
@@ -621,8 +721,9 @@ it('C06.08 Edit Source menu only opens the exact live B file and never dispatche
     fireEvent.contextMenu(item);
     return screen.findByRole('menuitem', { name: /^Edit Source/ });
   };
-  const same = () => screen.getAllByRole('treeitem').filter(n => n.getAttribute('data-tip')?.startsWith('z/same.txt\n'))[1];
-  const rpcCount = () => callsOf('action').filter(c => (c.params.args as { id: string }).id === 'editSource').length;
+  const same = () =>
+    screen.getAllByRole('treeitem').filter((n) => n.getAttribute('data-tip')?.startsWith('z/same.txt\n'))[1];
+  const rpcCount = () => callsOf('action').filter((c) => (c.params.args as { id: string }).id === 'editSource').length;
 
   fireEvent.click(await popup(same()));
   expect(onOpenFile).toHaveBeenCalledExactlyOnceWith(b, edit.path);
@@ -668,15 +769,23 @@ describe('Changed Files scoped history edit', () => {
   const neighbor = change('x task', { root: '/B/project' });
   const labels = ['Drop Selected Changes', 'Extract Selected Changes to Separate Commit…'];
   const enabled = { refs: [], inHead: true, pushed: false, hasMerges: false, operation: 'none', isHead: false };
-  const edits = () => callsOf('action').map(c => c.params).filter(p =>
-    ['extractSelected', 'dropSelected'].includes((p.args as { id: string }).id));
+  const edits = () =>
+    callsOf('action')
+      .map((c) => c.params)
+      .filter((p) => ['extractSelected', 'dropSelected'].includes((p.args as { id: string }).id));
   async function open() {
     reply('action', null);
     reply('context', enabled);
     reply('rows', { start: 0, rows: [row(2, { r: 0 }), row(1, { r: 1 })], total: 2, done: true, gen: 1 });
     const s = create({
-      root: '/A/project', multi: true, repos: ['/A/project', '/B/project'].map((root, i) =>
-        ({ root, name: 'project', color: i, head: { branch: 'main', hash: hash(8 + i), detached: false, operation: 'none' } })),
+      root: '/A/project',
+      multi: true,
+      repos: ['/A/project', '/B/project'].map((root, i) => ({
+        root,
+        name: 'project',
+        color: i,
+        head: { branch: 'main', hash: hash(8 + i), detached: false, operation: 'none' },
+      })),
     });
     await s.start();
     s.selection = new Set([hash(1)]);
@@ -686,21 +795,31 @@ describe('Changed Files scoped history edit', () => {
     return s;
   }
 
-  it.each(labels)('C06.14/15 %s pins B and only its clicked file, not the previously selected row', async name => {
+  it.each(labels)('C06.14/15 %s pins B and only its clicked file, not the previously selected row', async (name) => {
     await open();
     fireEvent.mouseDown(treeItem(neighbor.path));
     fireEvent.contextMenu(treeItem(selected.path));
     const item = await screen.findByRole('menuitem', { name });
     expect(item.getAttribute('aria-disabled')).not.toBe('true');
     fireEvent.click(item);
-    expect(edits()).toEqual([{ command: 'change', args: {
-      id: name === labels[0] ? 'dropSelected' : 'extractSelected',
-      root: selected.root, hashes: [hash(1)], left: hash(0), right: hash(1),
-      expectedHead: hash(9), expectedBranch: 'main', changes: [selected],
-    } }]);
+    expect(edits()).toEqual([
+      {
+        command: 'change',
+        args: {
+          id: name === labels[0] ? 'dropSelected' : 'extractSelected',
+          root: selected.root,
+          hashes: [hash(1)],
+          left: hash(0),
+          right: hash(1),
+          expectedHead: hash(9),
+          expectedBranch: 'main',
+          changes: [selected],
+        },
+      },
+    ]);
   });
 
-  it.each(labels)('C06.14/15 %s never combines stale B paths with a new selected hash', async name => {
+  it.each(labels)('C06.14/15 %s never combines stale B paths with a new selected hash', async (name) => {
     const s = await open();
     fireEvent.contextMenu(treeItem(selected.path));
     const item = await screen.findByRole('menuitem', { name });
@@ -721,12 +840,14 @@ describe('Changed Files scoped history edit', () => {
     expect((await screen.findByRole('menuitem', { name: labels[1] })).getAttribute('aria-disabled')).toBe('true');
     closePopup();
     fireEvent.contextMenu(treeItem('2 files'));
-    for (const name of labels) expect((await screen.findByRole('menuitem', { name })).getAttribute('aria-disabled')).toBe('true');
+    for (const name of labels)
+      expect((await screen.findByRole('menuitem', { name })).getAttribute('aria-disabled')).toBe('true');
     closePopup();
     for (const extra of [{ operation: 'merge' }, { hasMerges: true }, { inHead: false }, { mixedRoots: true }]) {
       reply('context', { ...enabled, ...extra });
       fireEvent.contextMenu(treeItem(selected.path));
-      for (const name of labels) expect((await screen.findByRole('menuitem', { name })).getAttribute('aria-disabled')).toBe('true');
+      for (const name of labels)
+        expect((await screen.findByRole('menuitem', { name })).getAttribute('aria-disabled')).toBe('true');
       closePopup();
     }
     expect(edits()).toHaveLength(0);
@@ -752,7 +873,8 @@ it.each([
   fireEvent.mouseDown(treeItem('neighbor.txt'));
   fireEvent.click(menu);
   expect(paramsOf('action')).toMatchObject({
-    command: 'change', args: { id, root: '/repo', changes: [explicit], left: hash(0), right: hash(1), hashes: [hash(1)] },
+    command: 'change',
+    args: { id, root: '/repo', changes: [explicit], left: hash(0), right: hash(1), hashes: [hash(1)] },
   });
 });
 
@@ -771,7 +893,6 @@ it('does not offer historic restores for a renamed file under one-sided leaf sem
   }
 });
 
-
 it('C06.22: the context toggle and each same-path leaf compare its actual merge parent', async () => {
   const b = '/other';
   const commit = hash(3);
@@ -779,20 +900,41 @@ it('C06.22: the context toggle and each same-path leaf compare its actual merge 
   const right = hash(2);
   const pick = change('z/sub/same.txt', { root: b });
   const sibling = change('a/neighbor.txt', { root: b });
-  const expected = [left, right].map(parent => ({ parent, changes: [{ ...sibling }, { ...pick }] }));
+  const expected = [left, right].map((parent) => ({ parent, changes: [{ ...sibling }, { ...pick }] }));
   const commitData = { ...details([]).details[0], hash: commit, parents: [left, right], root: b };
   const merged = details([sibling, pick], { details: [commitData], left, right: commit });
   const onOpenDiff = vi.fn();
-  const s = create({ multi: true, repos: [init().repos[0], { ...init().repos[0], root: b, color: 2 }] }, { onOpenDiff });
+  const s = create(
+    { multi: true, repos: [init().repos[0], { ...init().repos[0], root: b, color: 2 }] },
+    { onOpenDiff },
+  );
   reply('context', null);
   reply('rows', { start: 0, rows: [row(3, { r: 1, p: [left, right] })], total: 1, done: true, gen: 1 });
-  reply('details', ({ toParents }: Record<string, unknown>) => toParents ? { ...merged, toParents: expected } : merged);
-  reply('fileDiff', ({ left: parent, path }: Record<string, unknown>) => ({ ...diff, path, hunks: [{ ...diff.hunks[0],
-    lines: [{ t: '-', s: `bytes from ${parent}` }, { t: '+', s: 'merge result' }] }] }));
+  reply('details', ({ toParents }: Record<string, unknown>) =>
+    toParents ? { ...merged, toParents: expected } : merged,
+  );
+  reply('fileDiff', ({ left: parent, path }: Record<string, unknown>) => ({
+    ...diff,
+    path,
+    hunks: [
+      {
+        ...diff.hunks[0],
+        lines: [
+          { t: '-', s: `bytes from ${parent}` },
+          { t: '+', s: 'merge result' },
+        ],
+      },
+    ],
+  }));
   await s.start();
   s.selection = new Set([commit]);
   await s.loadDetails();
-  render(<LogStoreContext.Provider value={s}><RightPanel /><DiffPreview /></LogStoreContext.Provider>);
+  render(
+    <LogStoreContext.Provider value={s}>
+      <RightPanel />
+      <DiffPreview />
+    </LogStoreContext.Provider>,
+  );
   fireEvent.contextMenu(treeItem('same.txt'));
   fireEvent.click(await screen.findByRole('menuitem', { name: 'Show Changes to Parents' }));
   await waitFor(() => expect(screen.getAllByText('same.txt')).toHaveLength(2));
@@ -802,7 +944,9 @@ it('C06.22: the context toggle and each same-path leaf compare its actual merge 
   for (const [i, parent] of [left, right].entries()) {
     const leaf = leaves[i].closest('[role=treeitem]')!;
     fireEvent.mouseDown(leaf);
-    await waitFor(() => expect(paramsOf('fileDiff')).toMatchObject({ root: b, path: pick.path, left: parent, right: commit }));
+    await waitFor(() =>
+      expect(paramsOf('fileDiff')).toMatchObject({ root: b, path: pick.path, left: parent, right: commit }),
+    );
     expect(screen.getByText(`bytes from ${parent}`)).toBeTruthy();
     fireEvent.dblClick(leaf);
     expect(onOpenDiff).toHaveBeenCalledTimes(i + 1);
@@ -848,7 +992,9 @@ it('C06.23: changing Directory grouping preserves the exact selected file despit
   const toggle = async () => {
     fireEvent.click(screen.getByRole('button', { name: 'View Options' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Group By' }));
-    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'Directory' })); });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Directory' }));
+    });
   };
   await toggle();
   expect(tree.queryByText('z/beta', { selector: '.label' })).toBeNull();
@@ -862,42 +1008,54 @@ it('C06.23: changing Directory grouping preserves the exact selected file despit
   expect(paramsOf('setSettings')).toEqual({ patch: { changesGroupByDirectory: true } });
 });
 
-
-it.each(['Cmd+D', 'toolbar', 'double click'])('C06 historical rename: %s opens the selected older B file and only B navigation', async entry => {
-  const a = change('a/other.txt');
-  const b = change('z/target.txt', { root: '/other', oldPath: 'z/original.txt', status: 'R' });
-  const neighbor = change('z/neighbor.txt', { root: '/other' });
-  const onOpenDiff = vi.fn();
-  const s = create({
-    multi: true,
-    repos: [init().repos[0], { ...init().repos[0], root: '/other', name: 'same-name project', color: 2 }],
-  }, { onOpenDiff });
-  await s.start();
-  s.selection = new Set([hash(1)]);
-  s.details = details([a, neighbor, b], {
-    revs: { '/repo': { left: hash(5), right: hash(6) }, '/other': { left: hash(2), right: hash(1) } },
-  });
-  renderPanel(s);
-  fireEvent.mouseDown(treeItem('target.txt'));
-  if (entry === 'Cmd+D') {
-    const tree = screen.getByRole('tree');
-    tree.focus();
-    fireEvent.keyDown(tree, { metaKey: true, key: 'd' });
-  } else if (entry === 'double click') fireEvent.dblClick(treeItem('target.txt'));
-  else fireEvent.click(screen.getByRole('button', { name: 'Show Diff' }));
-  expect(onOpenDiff).toHaveBeenCalledExactlyOnceWith(b, hash(2), hash(1), [neighbor, b]);
-  expect(callsOf('action').map(call => (call.params.args as { id: string }).id)).toEqual(['followDiff']);
-});
+it.each(['Cmd+D', 'toolbar', 'double click'])(
+  'C06 historical rename: %s opens the selected older B file and only B navigation',
+  async (entry) => {
+    const a = change('a/other.txt');
+    const b = change('z/target.txt', { root: '/other', oldPath: 'z/original.txt', status: 'R' });
+    const neighbor = change('z/neighbor.txt', { root: '/other' });
+    const onOpenDiff = vi.fn();
+    const s = create(
+      {
+        multi: true,
+        repos: [init().repos[0], { ...init().repos[0], root: '/other', name: 'same-name project', color: 2 }],
+      },
+      { onOpenDiff },
+    );
+    await s.start();
+    s.selection = new Set([hash(1)]);
+    s.details = details([a, neighbor, b], {
+      revs: { '/repo': { left: hash(5), right: hash(6) }, '/other': { left: hash(2), right: hash(1) } },
+    });
+    renderPanel(s);
+    fireEvent.mouseDown(treeItem('target.txt'));
+    if (entry === 'Cmd+D') {
+      const tree = screen.getByRole('tree');
+      tree.focus();
+      fireEvent.keyDown(tree, { metaKey: true, key: 'd' });
+    } else if (entry === 'double click') fireEvent.dblClick(treeItem('target.txt'));
+    else fireEvent.click(screen.getByRole('button', { name: 'Show Diff' }));
+    expect(onOpenDiff).toHaveBeenCalledExactlyOnceWith(b, hash(2), hash(1), [neighbor, b]);
+    expect(callsOf('action').map((call) => (call.params.args as { id: string }).id)).toEqual(['followDiff']);
+  },
+);
 
 it('C06.05 uses the first visible file if no file is selected and refuses mixed-root or stale selection', async () => {
   const a = change('a/primary.txt');
   const b = change('z/secondary.txt', { root: '/other' });
   const onOpenDiff = vi.fn();
   const head = init().repos[0].head;
-  const s = create({ multi: true,
-    repos: [init().repos[0], { head, root: '/other', name: 'same-name project', color: 2 }],
-  }, { onOpenDiff });
-  reply('details', () => details([a, b], { left: hash(2), right: hash(1), revs: { '/repo': { left: hash(2), right: hash(1) }, '/other': { left: hash(6), right: hash(7) } } }));
+  const s = create(
+    { multi: true, repos: [init().repos[0], { head, root: '/other', name: 'same-name project', color: 2 }] },
+    { onOpenDiff },
+  );
+  reply('details', () =>
+    details([a, b], {
+      left: hash(2),
+      right: hash(1),
+      revs: { '/repo': { left: hash(2), right: hash(1) }, '/other': { left: hash(6), right: hash(7) } },
+    }),
+  );
   await s.start();
   s.selection = new Set([hash(1)]);
   await s.loadDetails();
@@ -912,7 +1070,10 @@ it('C06.05 uses the first visible file if no file is selected and refuses mixed-
   fireEvent.click(button());
   fireEvent.keyDown(screen.getByRole('tree'), { metaKey: true, key: 'd' });
   expect(onOpenDiff).toHaveBeenCalledTimes(1);
-  expect(callsOf('action').map(call => (call.params.args as { id: string }).id)).toEqual(['followDiff']);
-  await act(async () => { s.selection = new Set([hash(0)]); s.emit(['selection']); });
+  expect(callsOf('action').map((call) => (call.params.args as { id: string }).id)).toEqual(['followDiff']);
+  await act(async () => {
+    s.selection = new Set([hash(0)]);
+    s.emit(['selection']);
+  });
   expect(button().hasAttribute('disabled')).toBe(true);
 });

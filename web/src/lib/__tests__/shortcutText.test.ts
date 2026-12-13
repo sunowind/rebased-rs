@@ -55,7 +55,10 @@ describe('formatHintFor', () => {
 });
 
 describe('speedSearchBackspace', () => {
-  const key = (k: string, mods: Partial<Record<'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey', boolean>> = {}) => ({ key: k, ...mods });
+  const key = (k: string, mods: Partial<Record<'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey', boolean>> = {}) => ({
+    key: k,
+    ...mods,
+  });
 
   it('claims a plain Backspace while a query is typed, and only then', () => {
     expect(speedSearchBackspace(key('Backspace'), 'feat')).toBe(true);

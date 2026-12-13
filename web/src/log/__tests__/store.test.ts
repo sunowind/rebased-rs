@@ -4,7 +4,17 @@
 // and the shell callbacks with their RPC fallbacks. The transport is the shared rpcMock double.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Change, DetailsResult, LogFilters, LogInit, LogRepo, LogUiSettings, Ref, RowsResult, RowData } from '../../types/bindings';
+import type {
+  Change,
+  DetailsResult,
+  LogFilters,
+  LogInit,
+  LogRepo,
+  LogUiSettings,
+  Ref,
+  RowsResult,
+  RowData,
+} from '../../types/bindings';
 import { deferred, rpcTransport } from '../../test/rpcMock';
 import { createLogStore, type LogStore, type LogStoreCallbacks } from '../store';
 
@@ -13,7 +23,12 @@ vi.mock('../../lib/rpc', async () => (await import('../../test/rpcMock')).rpcMod
 // `commands.logTabCall` is the single typed bridge for the dynamic LogService methods; keep the
 // original method names in the tests by dispatching on `params.method`. Dedicated commands are
 // asserted under their camelCase command names.
-const dedicated: Record<string, string> = { action: 'logAction', openDiff: 'logOpenDiff', openBlame: 'logOpenBlame', pickPaths: 'logPickPaths' };
+const dedicated: Record<string, string> = {
+  action: 'logAction',
+  openDiff: 'logOpenDiff',
+  openBlame: 'logOpenBlame',
+  pickPaths: 'logPickPaths',
+};
 const methodReplies = new Map<string, (p: Record<string, unknown>) => unknown>();
 const reply = (method: string, value: unknown | ((p: Record<string, unknown>) => unknown)) => {
   const handler = typeof value === 'function' ? (value as (p: Record<string, unknown>) => unknown) : () => value;
@@ -21,7 +36,9 @@ const reply = (method: string, value: unknown | ((p: Record<string, unknown>) =>
   else methodReplies.set(method, handler);
 };
 const callsOf = (method: string) =>
-  dedicated[method] ? rpcTransport.callsOf(dedicated[method]) : rpcTransport.callsOf('logTabCall').filter(c => c.params.method === method);
+  dedicated[method]
+    ? rpcTransport.callsOf(dedicated[method])
+    : rpcTransport.callsOf('logTabCall').filter((c) => c.params.method === method);
 const last = (method: string) => callsOf(method).pop();
 const paramsOf = (method: string) => {
   const c = last(method);
@@ -36,7 +53,6 @@ const installTabCall = () => {
     return h((p.params ?? {}) as Record<string, unknown>);
   });
 };
-
 
 // Distinct prefixes, so a hash prefix lookup (LogInit.select) picks exactly one row.
 const hash = (i: number) => `${i.toString(16).padStart(4, '0')}${'f'.repeat(36)}`;
@@ -65,7 +81,12 @@ const rowsResult = (start: number, list: RowData[], extra: Partial<RowsResult> =
   ...extra,
 });
 
-const baseRepo: LogRepo = { root: '/repo', name: 'rebased', head: { branch: 'main', detached: false, operation: 'none' }, color: 1 };
+const baseRepo: LogRepo = {
+  root: '/repo',
+  name: 'rebased',
+  head: { branch: 'main', detached: false, operation: 'none' },
+  color: 1,
+};
 
 const baseRef: Ref = { fullName: 'refs/heads/main', name: 'main', type: 'local', hash: hash(0), current: true };
 
@@ -137,7 +158,7 @@ const details = (changes: Change[] = [change('a.ts')]): DetailsResult => ({
   right: 'right-tree',
 });
 
-const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 let store: LogStore | undefined;
 
@@ -212,7 +233,15 @@ describe('LogStore: start()', () => {
     reply('rows', () => rowsResult(0, [row(0)]));
     const s = create();
     await s.start();
-    for (const name of ['logRefreshEvent', 'logSelectCommitEvent', 'logSettingsEvent', 'logLoadingEvent', 'logSignatureEvent', 'logOptionsChangedEvent', 'logFiltersResetEvent']) {
+    for (const name of [
+      'logRefreshEvent',
+      'logSelectCommitEvent',
+      'logSettingsEvent',
+      'logLoadingEvent',
+      'logSignatureEvent',
+      'logOptionsChangedEvent',
+      'logFiltersResetEvent',
+    ]) {
       expect(rpcTransport.listenerCount('events', name)).toBe(1);
     }
   });
@@ -297,7 +326,15 @@ describe('LogStore: start()', () => {
     const s = create();
     await s.start();
     s.stop();
-    for (const name of ['logRefreshEvent', 'logSelectCommitEvent', 'logSettingsEvent', 'logLoadingEvent', 'logSignatureEvent', 'logOptionsChangedEvent', 'logFiltersResetEvent']) {
+    for (const name of [
+      'logRefreshEvent',
+      'logSelectCommitEvent',
+      'logSettingsEvent',
+      'logLoadingEvent',
+      'logSignatureEvent',
+      'logOptionsChangedEvent',
+      'logFiltersResetEvent',
+    ]) {
       expect(rpcTransport.listenerCount('events', name)).toBe(0);
     }
     const before = rpcTransport.calls.length;
@@ -309,7 +346,7 @@ describe('LogStore: start()', () => {
 describe('LogStore: row cache', () => {
   it('de-duplicates the chunk requests that are already in flight', async () => {
     let release!: (r: RowsResult) => void;
-    reply('rows', () => new Promise<RowsResult>(resolve => (release = resolve)));
+    reply('rows', () => new Promise<RowsResult>((resolve) => (release = resolve)));
     const s = create();
     const first = s.ensureRows(0, 200);
     const second = s.ensureRows(0, 200);
@@ -321,7 +358,13 @@ describe('LogStore: row cache', () => {
 
   it('keeps at most four chunk RPCs in flight and continues with the next batch', async () => {
     const pending: ((r: RowsResult) => void)[] = [];
-    reply('rows', ({ start }: Record<string, unknown>) => new Promise<RowsResult>(resolve => pending.push(() => resolve(rowsResult(Number(start), [row(Number(start))], { total: 2000, done: false })))));
+    reply(
+      'rows',
+      ({ start }: Record<string, unknown>) =>
+        new Promise<RowsResult>((resolve) =>
+          pending.push(() => resolve(rowsResult(Number(start), [row(Number(start))], { total: 2000, done: false }))),
+        ),
+    );
     const s = create();
     const done = s.ensureRows(0, 2000);
     expect(pending).toHaveLength(4);
@@ -330,7 +373,7 @@ describe('LogStore: row cache', () => {
     let released = 0;
     while (released < pending.length) {
       sent = pending.length;
-      pending.slice(released).forEach(r => r(rowsResult(0, [row(0)])));
+      pending.slice(released).forEach((r) => r(rowsResult(0, [row(0)])));
       released = pending.length;
       await tick();
       if (pending.length === sent) break;
@@ -351,7 +394,7 @@ describe('LogStore: row cache', () => {
 
   it('drops chunk results of a cleared cache (generation mismatch)', async () => {
     let release!: (r: RowsResult) => void;
-    reply('rows', () => new Promise<RowsResult>(resolve => (release = resolve)));
+    reply('rows', () => new Promise<RowsResult>((resolve) => (release = resolve)));
     const s = create();
     const pending = s.ensureRows(0, 200);
     s.resetRows(5, false, 3);
@@ -381,7 +424,9 @@ describe('LogStore: row cache', () => {
   });
 
   it('tracks graph width and whether any loaded row is outside the current branch', async () => {
-    reply('rows', () => rowsResult(0, [row(0, { g: { lane: 0, color: 0, edges: [], width: 4 } }), row(1, { b: false })]));
+    reply('rows', () =>
+      rowsResult(0, [row(0, { g: { lane: 0, color: 0, edges: [], width: 4 } }), row(1, { b: false })]),
+    );
     const s = create();
     await s.ensureRows(0, 200);
     expect(s.maxLanes).toBe(4);
@@ -389,7 +434,13 @@ describe('LogStore: row cache', () => {
   });
 
   it('looks up row indexes and the repository root in O(1)', async () => {
-    const s = create({ multi: true, repos: [{ ...baseRepo, root: '/a', name: 'alpha' }, { ...baseRepo, root: '/b', name: 'beta' }] });
+    const s = create({
+      multi: true,
+      repos: [
+        { ...baseRepo, root: '/a', name: 'alpha' },
+        { ...baseRepo, root: '/b', name: 'beta' },
+      ],
+    });
     // indexOfHash reads the hash index, which the chunk loader fills.
     reply('rows', () => rowsResult(0, [row(0), row(1, { r: 1 })]));
     await s.ensureRows(0, 200);
@@ -409,11 +460,11 @@ describe('LogStore: row cache', () => {
     await s.ensureRows(0, 200);
     s.selection = new Set([hash(2), hash(0)]);
     const selected = s.selectedRows();
-    expect(selected.map(r => r.h)).toEqual([hash(0), hash(2)]);
+    expect(selected.map((r) => r.h)).toEqual([hash(0), hash(2)]);
     expect(s.selectedRows()).toBe(selected);
     // Changing the selection invalidates the cache.
     s.selection = new Set([hash(1)]);
-    expect(s.selectedRows().map(r => r.h)).toEqual([hash(1)]);
+    expect(s.selectedRows().map((r) => r.h)).toEqual([hash(1)]);
   });
 });
 
@@ -439,7 +490,7 @@ describe('LogStore: selection and details', () => {
     expect(s.scrollTo).toBe(scrolled);
   });
 
-  it.each(['refresh', 'click'])('ignores a late initial target after a %s', async change => {
+  it.each(['refresh', 'click'])('ignores a late initial target after a %s', async (change) => {
     const page = deferred<RowsResult>();
     const s = create();
     reply('rows', () => rowsResult(0, [row(0), row(1)], { total: 201 }));
@@ -458,7 +509,14 @@ describe('LogStore: selection and details', () => {
 
   it('does not publish a partial Shift selection after a missing middle page', async () => {
     const s = create();
-    reply('rows', rowsResult(0, Array.from({ length: 200 }, (_, i) => row(i)), { total: 401 }));
+    reply(
+      'rows',
+      rowsResult(
+        0,
+        Array.from({ length: 200 }, (_, i) => row(i)),
+        { total: 401 },
+      ),
+    );
     await s.start();
     await s.selectIndex(199);
     reply('rows', rowsResult(400, [row(400)], { total: 401 }));
@@ -484,7 +542,7 @@ describe('LogStore: selection and details', () => {
     s.selection = new Set([hash(1), hash(2)]);
     await s.loadDetails();
     expect(paramsOf('details')).toEqual({ hashes: [hash(1), hash(2)], toParents: false });
-    expect(s.details?.changes.map(c => c.path)).toEqual(['a.ts', 'b.ts']);
+    expect(s.details?.changes.map((c) => c.path)).toEqual(['a.ts', 'b.ts']);
     expect(s.detailsLoading).toBe(false);
 
     s.selection = new Set();
@@ -504,7 +562,7 @@ describe('LogStore: selection and details', () => {
 
   it('drops a details answer that a newer request superseded', async () => {
     const pending: ((d: DetailsResult) => void)[] = [];
-    reply('details', () => new Promise<DetailsResult>(resolve => pending.push(resolve)));
+    reply('details', () => new Promise<DetailsResult>((resolve) => pending.push(resolve)));
     const s = create();
     await s.start();
     s.selection = new Set([hash(1)]);
@@ -515,7 +573,7 @@ describe('LogStore: selection and details', () => {
     await second;
     pending[0](details([change('old.ts')]));
     await first;
-    expect(s.details?.changes.map(c => c.path)).toEqual(['new.ts']);
+    expect(s.details?.changes.map((c) => c.path)).toEqual(['new.ts']);
   });
 });
 
@@ -580,7 +638,9 @@ describe('LogStore: host methods', () => {
     let hostGen = 1;
     let hostFilter = '';
     let hostFirstParent = false;
-    reply('rows', () => rowsResult(0, [row(hostFilter === 'needle' ? hostFirstParent ? 7 : 6 : 0)], { gen: hostGen }));
+    reply('rows', () =>
+      rowsResult(0, [row(hostFilter === 'needle' ? (hostFirstParent ? 7 : 6) : 0)], { gen: hostGen }),
+    );
     reply('setFilters', async ({ filters }: Record<string, unknown>) => {
       hostFilter = (filters as LogFilters).text;
       const answer = { total: 1, done: true, gen: ++hostGen, title: 'Needle' };
@@ -605,7 +665,7 @@ describe('LogStore: host methods', () => {
     expect([hostFilter, hostFirstParent, hostGen]).toEqual(['needle', true, 3]);
     expect(s.modelGen).toBe(3);
     expect(s.title).toBe('Needle');
-    expect(s.selectedRows().map(r => r.h)).toEqual([hash(7)]);
+    expect(s.selectedRows().map((r) => r.h)).toEqual([hash(7)]);
     expect(s.loading).toBe(false);
   });
 
@@ -614,7 +674,9 @@ describe('LogStore: host methods', () => {
     const first = deferred<void>();
     let hostGen = 1;
     let hostFilter = '';
-    reply('rows', () => rowsResult(0, [row(hostFilter === 'second' ? 2 : hostFilter === 'first' ? 1 : 0)], { gen: hostGen }));
+    reply('rows', () =>
+      rowsResult(0, [row(hostFilter === 'second' ? 2 : hostFilter === 'first' ? 1 : 0)], { gen: hostGen }),
+    );
     reply('setFilters', async ({ filters }: Record<string, unknown>) => {
       const text = (filters as LogFilters).text;
       if (text === 'first') await first.promise;
@@ -625,11 +687,15 @@ describe('LogStore: host methods', () => {
     const earlier = s.setFilters(filters({ text: 'first' }));
     const newest = s.setFilters(filters({ text: 'second' }));
     await tick();
-    const beforeRelease = callsOf('setFilters').map(c => (c.params.params as { filters: LogFilters }).filters.text);
+    const beforeRelease = callsOf('setFilters').map((c) => (c.params.params as { filters: LogFilters }).filters.text);
     first.resolve();
     await Promise.all([earlier, newest]);
-    expect({ filter: s.filters.text, hostFilter, title: s.title }).toEqual({ filter: 'second', hostFilter: 'second', title: 'second' });
-    expect(s.selectedRows().map(r => r.h)).toEqual([hash(2)]);
+    expect({ filter: s.filters.text, hostFilter, title: s.title }).toEqual({
+      filter: 'second',
+      hostFilter: 'second',
+      title: 'second',
+    });
+    expect(s.selectedRows().map((r) => r.h)).toEqual([hash(2)]);
     expect(s.modelGen).toBe(3);
     expect(s.loading).toBe(false);
     expect(beforeRelease).toEqual(['first']);
@@ -644,9 +710,17 @@ describe('LogStore: host methods', () => {
     const changing = s.setFilters(filters({ text: 'next' }));
     reply('rows', rowsResult(0, [row(6)], { gen: 6 }));
     const head = { ...baseRepo.head, hash: hash(6) };
-    rpcTransport.emitEvent('logRefreshEvent', { tabId: 't1', event: {
-      refs: [], head, repos: [{ ...baseRepo, head }], total: 1, done: true, gen: 6,
-    } });
+    rpcTransport.emitEvent('logRefreshEvent', {
+      tabId: 't1',
+      event: {
+        refs: [],
+        head,
+        repos: [{ ...baseRepo, head }],
+        total: 1,
+        done: true,
+        gen: 6,
+      },
+    });
     rpcTransport.emitEvent('logLoadingEvent', { tabId: 't1', loading: false });
     expect(s.loading).toBe(true);
     expect(s.rows.size).toBe(0);
@@ -654,7 +728,7 @@ describe('LogStore: host methods', () => {
     await changing;
     expect(s.modelGen).toBe(6);
     expect(s.head.hash).toBe(hash(6));
-    expect(s.selectedRows().map(r => r.h)).toEqual([hash(6)]);
+    expect(s.selectedRows().map((r) => r.h)).toEqual([hash(6)]);
     expect(s.loading).toBe(false);
   });
 
@@ -675,7 +749,7 @@ describe('LogStore: host methods', () => {
     oldRows.resolve(rowsResult(0, [row(2)], { gen: 2 }));
     await changing;
     expect(s.modelGen).toBe(3);
-    expect(s.selectedRows().map(r => r.h)).toEqual([hash(3)]);
+    expect(s.selectedRows().map((r) => r.h)).toEqual([hash(3)]);
     expect(s.loading).toBe(false);
   });
 
@@ -695,41 +769,44 @@ describe('LogStore: host methods', () => {
     expect(s.rows.size).toBe(0);
   });
 
-  it.each(['filtered out', 'retained'])('reconciles a %s selected commit after switching tabs during a pending filter without jumping', async visibility => {
-    const s = create();
-    const replyPage = deferred<RowsResult>();
-    const lateDetails = deferred<DetailsResult>();
-    reply('rows', rowsResult(0, [row(0), row(1)]));
-    reply('details', details([change('old.txt')]));
-    await s.start();
-    await s.selectIndex(1);
-    await s.loadDetails();
-    expect(s.details?.changes[0].path).toBe('old.txt');
-    expect(s.detailsMatchSelection).toBe(true);
-    reply('details', lateDetails.promise);
-    const staleDetails = s.loadDetails();
-    reply('rows', replyPage.promise);
-    reply('setFilters', { ...filtersAnswer, total: 2, gen: 2 });
-    s.scrollTo = undefined;
-    const refilter = s.setFilters(filters({ text: 'new' }));
-    await tick();
-    s.setActive(false);
-    s.setActive(true);
-    const gone = visibility === 'filtered out';
-    if (!gone) reply('details', details([change('kept-current-details.txt')]));
-    replyPage.resolve(rowsResult(0, [row(2), row(gone ? 3 : 1)], { gen: 2 }));
-    await refilter;
-    lateDetails.resolve(details([change('late-stale.txt')]));
-    await staleDetails;
-    await tick();
-    expect(s.selectedRows().map(row => row.h)).toEqual(gone ? [] : [hash(1)]);
-    expect([...s.selection]).toEqual(gone ? [] : [hash(1)]);
-    expect(s.details?.changes[0].path).toBe(gone ? undefined : 'kept-current-details.txt');
-    expect(s.detailsLoading).toBe(false);
-    expect(s.scrollTo).toBeUndefined();
-    expect(callsOf('findCommit')).toHaveLength(0);
-    expect(s.loading).toBe(false);
-  });
+  it.each(['filtered out', 'retained'])(
+    'reconciles a %s selected commit after switching tabs during a pending filter without jumping',
+    async (visibility) => {
+      const s = create();
+      const replyPage = deferred<RowsResult>();
+      const lateDetails = deferred<DetailsResult>();
+      reply('rows', rowsResult(0, [row(0), row(1)]));
+      reply('details', details([change('old.txt')]));
+      await s.start();
+      await s.selectIndex(1);
+      await s.loadDetails();
+      expect(s.details?.changes[0].path).toBe('old.txt');
+      expect(s.detailsMatchSelection).toBe(true);
+      reply('details', lateDetails.promise);
+      const staleDetails = s.loadDetails();
+      reply('rows', replyPage.promise);
+      reply('setFilters', { ...filtersAnswer, total: 2, gen: 2 });
+      s.scrollTo = undefined;
+      const refilter = s.setFilters(filters({ text: 'new' }));
+      await tick();
+      s.setActive(false);
+      s.setActive(true);
+      const gone = visibility === 'filtered out';
+      if (!gone) reply('details', details([change('kept-current-details.txt')]));
+      replyPage.resolve(rowsResult(0, [row(2), row(gone ? 3 : 1)], { gen: 2 }));
+      await refilter;
+      lateDetails.resolve(details([change('late-stale.txt')]));
+      await staleDetails;
+      await tick();
+      expect(s.selectedRows().map((row) => row.h)).toEqual(gone ? [] : [hash(1)]);
+      expect([...s.selection]).toEqual(gone ? [] : [hash(1)]);
+      expect(s.details?.changes[0].path).toBe(gone ? undefined : 'kept-current-details.txt');
+      expect(s.detailsLoading).toBe(false);
+      expect(s.scrollTo).toBeUndefined();
+      expect(callsOf('findCommit')).toHaveLength(0);
+      expect(s.loading).toBe(false);
+    },
+  );
 
   it('keeps the latest sort and finds its anchor on a later page by exact hash', async () => {
     const s = create();
@@ -741,9 +818,15 @@ describe('LogStore: host methods', () => {
     const stale = s.setOptions({ ...s.options, sort: 'topo' });
     const current = { total: 201, done: true, gen: 3 };
     reply('setOptions', current);
-    reply('rows', ({ start }: Record<string, unknown>) => start === 0
-      ? rowsResult(0, Array.from({ length: 200 }, (_, i) => row(i + 10)), current)
-      : rowsResult(200, [row(1)], current));
+    reply('rows', ({ start }: Record<string, unknown>) =>
+      start === 0
+        ? rowsResult(
+            0,
+            Array.from({ length: 200 }, (_, i) => row(i + 10)),
+            current,
+          )
+        : rowsResult(200, [row(1)], current),
+    );
     reply('findCommit', { index: 200, hash: hash(1) });
     const latest = s.setOptions({ ...s.options, sort: 'date' });
     expect(callsOf('setOptions')).toHaveLength(1);
@@ -757,30 +840,38 @@ describe('LogStore: host methods', () => {
     expect([...s.selection]).toEqual([hash(208), hash(209), hash(1)]);
   });
 
-  it.each(['hidden', 'new selection', 'not found', 'different root', 'collapsed'])('does not retarget a sorted anchor: %s', async scenario => {
-    const s = create({ multi: true, repos: [baseRepo, { ...baseRepo, root: '/other' }] });
-    reply('rows', rowsResult(0, [row(0, { r: 0 })]));
-    await s.start();
-    s.scrollTo = undefined;
-    const current = { total: 201, done: true, gen: 2 };
-    reply('setOptions', current);
-    reply('rows', ({ start }: Record<string, unknown>) => start === 0
-      ? rowsResult(0, [row(10, { r: 0 }), row(11, { r: 0 })], current)
-      : rowsResult(200, [row(0, { r: 1 })], current));
-    const hit = deferred<{ index: number; hash: string } | undefined>();
-    reply('findCommit', hit.promise);
-    const sorting = s.setOptions({ ...s.options, sort: 'topo', collapseLinear: scenario === 'collapsed' });
-    await tick();
-    expect(callsOf('findCommit')).toHaveLength(scenario === 'collapsed' ? 0 : 1);
-    if (scenario === 'hidden') { s.setActive(false); s.setActive(true); }
-    if (scenario === 'new selection') await s.selectIndex(1);
-    hit.resolve(scenario === 'not found' ? undefined : { index: 200, hash: hash(0) });
-    await sorting;
-    expect(s.selectedRows().map(r => r.h)).toEqual(scenario === 'new selection' ? [hash(11)] : []);
-    expect(s.scrollTo).toBe(scenario === 'new selection' ? 1 : undefined);
-    expect(callsOf('rows')).toHaveLength(scenario === 'different root' ? 3 : 2);
-    expect(callsOf('setFilters')).toHaveLength(0);
-  });
+  it.each(['hidden', 'new selection', 'not found', 'different root', 'collapsed'])(
+    'does not retarget a sorted anchor: %s',
+    async (scenario) => {
+      const s = create({ multi: true, repos: [baseRepo, { ...baseRepo, root: '/other' }] });
+      reply('rows', rowsResult(0, [row(0, { r: 0 })]));
+      await s.start();
+      s.scrollTo = undefined;
+      const current = { total: 201, done: true, gen: 2 };
+      reply('setOptions', current);
+      reply('rows', ({ start }: Record<string, unknown>) =>
+        start === 0
+          ? rowsResult(0, [row(10, { r: 0 }), row(11, { r: 0 })], current)
+          : rowsResult(200, [row(0, { r: 1 })], current),
+      );
+      const hit = deferred<{ index: number; hash: string } | undefined>();
+      reply('findCommit', hit.promise);
+      const sorting = s.setOptions({ ...s.options, sort: 'topo', collapseLinear: scenario === 'collapsed' });
+      await tick();
+      expect(callsOf('findCommit')).toHaveLength(scenario === 'collapsed' ? 0 : 1);
+      if (scenario === 'hidden') {
+        s.setActive(false);
+        s.setActive(true);
+      }
+      if (scenario === 'new selection') await s.selectIndex(1);
+      hit.resolve(scenario === 'not found' ? undefined : { index: 200, hash: hash(0) });
+      await sorting;
+      expect(s.selectedRows().map((r) => r.h)).toEqual(scenario === 'new selection' ? [hash(11)] : []);
+      expect(s.scrollTo).toBe(scenario === 'new selection' ? 1 : undefined);
+      expect(callsOf('rows')).toHaveLength(scenario === 'different root' ? 3 : 2);
+      expect(callsOf('setFilters')).toHaveLength(0);
+    },
+  );
 
   it('merges a settings patch, persists it and reloads the rows after a long-edge change', async () => {
     reply('rows', () => rowsResult(0, [row(0), row(1)]));
@@ -832,7 +923,7 @@ describe('LogStore: host methods', () => {
     const old = deferred<{ nonPicked: string[] }>();
     const newer = deferred<{ nonPicked: string[] }>();
     let call = 0;
-    reply('cherryPicked', () => ++call === 1 ? old.promise : newer.promise);
+    reply('cherryPicked', () => (++call === 1 ? old.promise : newer.promise));
     const first = single.loadCherryPicked('refs/heads/compare');
     const second = single.loadCherryPicked('refs/heads/compare');
     old.resolve({ nonPicked: [hash(1)] });
@@ -859,7 +950,13 @@ describe('LogStore: host methods', () => {
     reply('containingBranches', ['main']);
     reply('findCommit', { index: 1, hash: hash(1) });
     reply('fileDiff', { path: 'a.ts', binary: false, hunks: [], oldTotal: 0, newTotal: 0 });
-    const s = create({ multi: true, repos: [{ ...baseRepo, root: '/a' }, { ...baseRepo, root: '/b' }] });
+    const s = create({
+      multi: true,
+      repos: [
+        { ...baseRepo, root: '/a' },
+        { ...baseRepo, root: '/b' },
+      ],
+    });
     await s.ensureRows(0, 200);
 
     expect(await s.contextInfo([hash(0)])).toEqual({ inHead: true });
@@ -869,7 +966,14 @@ describe('LogStore: host methods', () => {
     expect(await s.findCommit('main', 'Branch')).toEqual({ index: 1, hash: hash(1) });
     expect(paramsOf('findCommit')).toEqual({ query: 'main', label: 'Branch' });
     await s.fileDiff(change('a.ts'), 'L', 'R', 3);
-    expect(paramsOf('fileDiff')).toEqual({ root: '/repo', path: 'a.ts', oldPath: undefined, left: 'L', right: 'R', context: 3 });
+    expect(paramsOf('fileDiff')).toEqual({
+      root: '/repo',
+      path: 'a.ts',
+      oldPath: undefined,
+      left: 'L',
+      right: 'R',
+      context: 3,
+    });
   });
 });
 
@@ -880,7 +984,7 @@ describe('LogStore: actions and callbacks', () => {
     s.sendCommand('ideagittool.fetch');
     s.copyText('abc');
     s.openUrl('https://example.com');
-    expect(callsOf('action').map(c => c.params)).toEqual([
+    expect(callsOf('action').map((c) => c.params)).toEqual([
       { command: 'change', args: { id: 'diff' } },
       { command: 'command', args: { id: 'ideagittool.fetch', args: undefined } },
       { command: 'copy', args: { text: 'abc' } },
@@ -903,7 +1007,9 @@ describe('LogStore: actions and callbacks', () => {
     const onOpenDiff = vi.fn();
     const s = create({}, { onOpenDiff });
     s.openDiff(change('a.ts'), 'L', 'R', [change('a.ts')]);
-    expect(onOpenDiff).toHaveBeenCalledWith(expect.objectContaining({ path: 'a.ts' }), 'L', 'R', [expect.objectContaining({ path: 'a.ts' })]);
+    expect(onOpenDiff).toHaveBeenCalledWith(expect.objectContaining({ path: 'a.ts' }), 'L', 'R', [
+      expect.objectContaining({ path: 'a.ts' }),
+    ]);
 
     const plain = create();
     plain.openDiff(change('b.ts', { oldPath: 'old.ts' }), 'L', 'R');

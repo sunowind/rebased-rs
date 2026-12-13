@@ -90,7 +90,7 @@ export function BlameView({ path, lines, content, onSelectCommit, repoRoot, onOp
       return;
     }
     let live = true;
-    void loadLanguageParser(path).then(parser => {
+    void loadLanguageParser(path).then((parser) => {
       if (!live) return;
       setSegs(parser ? highlightLines(parser, contentLines) : null);
     });
@@ -109,8 +109,9 @@ export function BlameView({ path, lines, content, onSelectCommit, repoRoot, onOp
   const ageRank = useMemo(() => {
     const m = new Map<number, number>();
     if (colors !== 'order') return m;
-    const times = [...new Set(lines.map(l => l.authorTime))].sort((a, b) => b - a);
-    for (let i = 0; i < times.length; i++) m.set(times[i], times.length <= 1 ? 0 : Math.floor((i * BUCKETS) / times.length));
+    const times = [...new Set(lines.map((l) => l.authorTime))].sort((a, b) => b - a);
+    for (let i = 0; i < times.length; i++)
+      m.set(times[i], times.length <= 1 ? 0 : Math.floor((i * BUCKETS) / times.length));
     return m;
   }, [lines, colors]);
 
@@ -131,15 +132,24 @@ export function BlameView({ path, lines, content, onSelectCommit, repoRoot, onOp
     closeRowMenu.current = showMenu(
       [
         // Annotate → the built-in viewer, positioned on the clicked line.
-        ...(onOpenFile ? [{ label: t('Edit Source'), icon: 'general/edit', action: () => onOpenFile(repoRoot, path, line) }] : []),
+        ...(onOpenFile
+          ? [{ label: t('Edit Source'), icon: 'general/edit', action: () => onOpenFile(repoRoot, path, line) }]
+          : []),
         { separator: true },
-        ...externalToolEntries({ root: repoRoot, path, line, hash: zero ? undefined : l.hash }, {
-          remote: !zero,
-          remoteLocation: { path: l.filename || path, line: (l.originalLine ?? l.line) + 1 },
-        }),
+        ...externalToolEntries(
+          { root: repoRoot, path, line, hash: zero ? undefined : l.hash },
+          {
+            remote: !zero,
+            remoteLocation: { path: l.filename || path, line: (l.originalLine ?? l.line) + 1 },
+          },
+        ),
       ],
       anchorAt(e),
-      { onClose: () => { closeRowMenu.current = undefined; } },
+      {
+        onClose: () => {
+          closeRowMenu.current = undefined;
+        },
+      },
     );
   };
 
@@ -160,11 +170,12 @@ export function BlameView({ path, lines, content, onSelectCommit, repoRoot, onOp
       const zero = ZERO_HASH.test(l.hash);
       const linked = !!onSelectCommit && !zero;
       const startOfCommit = i === 0 || lines[i - 1].hash !== l.hash;
-      const text = startOfCommit && !zero ? `${shortDate(l.authorTime)}  ${firstName(l.author)}  ${l.hash.slice(0, 8)}` : '';
+      const text =
+        startOfCommit && !zero ? `${shortDate(l.authorTime)}  ${firstName(l.author)}  ${l.hash.slice(0, 8)}` : '';
       const tip = zero ? undefined : `${l.summary} (${l.author}, ${l.hash.slice(0, 8)})`;
       const annotate = `annotate ${linked ? 'linked' : ''} ${colors !== 'hide' && !zero ? `age-${bucketOf(l)}` : ''}`;
       rows.push(
-        <div key={i} class={`blame-row ${zero ? 'uncommitted' : ''}`} onContextMenu={e => rowMenu(e, l)}>
+        <div key={i} class={`blame-row ${zero ? 'uncommitted' : ''}`} onContextMenu={(e) => rowMenu(e, l)}>
           {linked ? (
             <button type="button" class={annotate} data-tip={tip} onClick={() => onSelectCommit!(l.hash)}>
               {text || '\u00a0'}
@@ -184,7 +195,10 @@ export function BlameView({ path, lines, content, onSelectCommit, repoRoot, onOp
     contentView = (
       <div
         class="blame-canvas"
-        style={cssVars({ '--diff-code-ch': `${codeColumns + 4}ch`, '--diff-ln': `max(60px, calc(${lineDigits}ch + 20px))` })}
+        style={cssVars({
+          '--diff-code-ch': `${codeColumns + 4}ch`,
+          '--diff-ln': `max(60px, calc(${lineDigits}ch + 20px))`,
+        })}
       >
         {padTop > 0 && <div style={{ height: `${padTop}px` }} />}
         {rows}
@@ -201,15 +215,38 @@ export function BlameView({ path, lines, content, onSelectCommit, repoRoot, onOp
           <span>{path}</span>
         </span>
         <Spacer />
-        {repoRoot && onOpenFile && <ActionButton icon="general/edit" tip={t('Edit Source')} onClick={() => onOpenFile(repoRoot, path)} />}
+        {repoRoot && onOpenFile && (
+          <ActionButton icon="general/edit" tip={t('Edit Source')} onClick={() => onOpenFile(repoRoot, path)} />
+        )}
         <ActionButton
           icon="general/settings"
           tip={t('View Options…')}
           menu={() => [
             { separator: true, label: t('Colors') },
-            { label: t('Order'), checked: colors === 'order', action: () => { setColors('order'); persist('diff.blameColors', 'order'); } },
-            { label: t('Author'), checked: colors === 'author', action: () => { setColors('author'); persist('diff.blameColors', 'author'); } },
-            { label: t('Hide'), checked: colors === 'hide', action: () => { setColors('hide'); persist('diff.blameColors', 'hide'); } },
+            {
+              label: t('Order'),
+              checked: colors === 'order',
+              action: () => {
+                setColors('order');
+                persist('diff.blameColors', 'order');
+              },
+            },
+            {
+              label: t('Author'),
+              checked: colors === 'author',
+              action: () => {
+                setColors('author');
+                persist('diff.blameColors', 'author');
+              },
+            },
+            {
+              label: t('Hide'),
+              checked: colors === 'hide',
+              action: () => {
+                setColors('hide');
+                persist('diff.blameColors', 'hide');
+              },
+            },
           ]}
         />
       </Toolbar>

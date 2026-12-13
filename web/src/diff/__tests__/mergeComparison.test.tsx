@@ -20,8 +20,22 @@ it('opens a standalone Merge snapshot read-only and keeps the same panes when ex
   try {
     history.replaceState(null, '', '/diff.html?' + new URLSearchParams(params));
     rpcTransport.reply('diffGetDiff', {
-      path: params.path, binary: false, oldTotal: 1, newTotal: 1,
-      hunks: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: [{ t: '-', s: 'pinned-left' }, { t: '+', s: 'live-result' }] }],
+      path: params.path,
+      binary: false,
+      oldTotal: 1,
+      newTotal: 1,
+      hunks: [
+        {
+          oldStart: 1,
+          oldLines: 1,
+          newStart: 1,
+          newLines: 1,
+          lines: [
+            { t: '-', s: 'pinned-left' },
+            { t: '+', s: 'live-result' },
+          ],
+        },
+      ],
     });
     await import('../main');
     await waitFor(() => expect(host.querySelector('.diff-body')?.textContent).toContain('live-result'));

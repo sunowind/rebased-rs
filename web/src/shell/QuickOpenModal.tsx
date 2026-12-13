@@ -113,7 +113,7 @@ export function QuickOpenModal({ root, onOpenFile, onClose }: QuickOpenModalProp
     setFiles(undefined);
     setError(undefined);
     commands.repoListFiles({ root }).then(
-      res => {
+      (res) => {
         if (live) setFiles(res?.files ?? []);
       },
       (e: unknown) => {
@@ -130,7 +130,7 @@ export function QuickOpenModal({ root, onOpenFile, onClose }: QuickOpenModalProp
     const focusPath = pendingFocusDirRef.current;
     if (mode === 'directory' && focusPath) {
       pendingFocusDirRef.current = null;
-      const idx = dirResults.findIndex(item => item.kind === 'dir' && item.path === focusPath);
+      const idx = dirResults.findIndex((item) => item.kind === 'dir' && item.path === focusPath);
       setActive(idx >= 0 ? idx : 0);
       return;
     }
@@ -205,7 +205,7 @@ export function QuickOpenModal({ root, onOpenFile, onClose }: QuickOpenModalProp
     const count = rowCount;
     const step = (dir: 1 | -1) => {
       if (!count) return;
-      setActive(i => (i + dir + count) % count);
+      setActive((i) => (i + dir + count) % count);
     };
     // macOS Emacs/IntelliJ list keys (Ctrl+N / Ctrl+P); elsewhere Ctrl+P is the Quick Open chord.
     if (navigator.platform.startsWith('Mac') && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
@@ -360,7 +360,7 @@ export function QuickOpenModal({ root, onOpenFile, onClose }: QuickOpenModalProp
   return (
     <div
       class="palette-backdrop"
-      onMouseDown={e => {
+      onMouseDown={(e) => {
         // Only the backdrop itself closes: a click inside the dialog must not.
         if (e.target === e.currentTarget) onClose();
       }}
@@ -381,15 +381,25 @@ export function QuickOpenModal({ root, onOpenFile, onClose }: QuickOpenModalProp
             spellcheck={false}
             autocomplete="off"
             value={value}
-            onInput={e => onInput((e.target as HTMLInputElement).value)}
+            onInput={(e) => onInput((e.target as HTMLInputElement).value)}
             onKeyDown={onKeyDown}
           />
         </div>
         <div class="palette-modes" role="group" aria-label={t('Browse mode')}>
-          <button type="button" class={`palette-chip ${mode === 'search' ? 'selected' : ''}`} aria-pressed={mode === 'search'} onClick={() => switchMode('search')}>
+          <button
+            type="button"
+            class={`palette-chip ${mode === 'search' ? 'selected' : ''}`}
+            aria-pressed={mode === 'search'}
+            onClick={() => switchMode('search')}
+          >
             {t('All Files')}
           </button>
-          <button type="button" class={`palette-chip ${mode === 'directory' ? 'selected' : ''}`} aria-pressed={mode === 'directory'} onClick={() => switchMode('directory')}>
+          <button
+            type="button"
+            class={`palette-chip ${mode === 'directory' ? 'selected' : ''}`}
+            aria-pressed={mode === 'directory'}
+            onClick={() => switchMode('directory')}
+          >
             <span class="palette-prefix">/</span> {t('By Directory')}
           </button>
         </div>
@@ -421,7 +431,13 @@ export function QuickOpenModal({ root, onOpenFile, onClose }: QuickOpenModalProp
               ))}
             </div>
             {currentDir !== '' && (
-              <button type="button" class="quick-open-up" title={t('Parent directory')} aria-label={t('Parent directory')} onClick={goParentDirectory}>
+              <button
+                type="button"
+                class="quick-open-up"
+                title={t('Parent directory')}
+                aria-label={t('Parent directory')}
+                onClick={goParentDirectory}
+              >
                 ..
               </button>
             )}
@@ -430,7 +446,9 @@ export function QuickOpenModal({ root, onOpenFile, onClose }: QuickOpenModalProp
         {body}
         <div class="palette-footer">
           <span class="palette-hint">
-            {mode === 'search' ? t('Enter to open · Esc to close') : t('Enter to open · Backspace to go up · Esc to close')}
+            {mode === 'search'
+              ? t('Enter to open · Esc to close')
+              : t('Enter to open · Backspace to go up · Esc to close')}
           </span>
           {files && (
             <span class="palette-count">

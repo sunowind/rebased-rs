@@ -105,15 +105,30 @@ export function SettingsModal({ settings, onSave, close }: SettingsModalProps) {
             class="text-field"
             placeholder={t('Auto-detected')}
             value={gitPath}
-            onInput={e => setGitPath((e.currentTarget as HTMLInputElement).value)}
+            onInput={(e) => setGitPath((e.currentTarget as HTMLInputElement).value)}
           />
         </div>
         <div class="form-row">
           <label>{t('Theme')}</label>
           <div class="form-controls">
-            <Radio name="settings-theme" checked={themeMode === 'auto'} onChange={() => setThemeMode('auto')} label={t('Auto (follow system)')} />
-            <Radio name="settings-theme" checked={themeMode === 'light'} onChange={() => setThemeMode('light')} label={t('Light')} />
-            <Radio name="settings-theme" checked={themeMode === 'dark'} onChange={() => setThemeMode('dark')} label={t('Dark')} />
+            <Radio
+              name="settings-theme"
+              checked={themeMode === 'auto'}
+              onChange={() => setThemeMode('auto')}
+              label={t('Auto (follow system)')}
+            />
+            <Radio
+              name="settings-theme"
+              checked={themeMode === 'light'}
+              onChange={() => setThemeMode('light')}
+              label={t('Light')}
+            />
+            <Radio
+              name="settings-theme"
+              checked={themeMode === 'dark'}
+              onChange={() => setThemeMode('dark')}
+              label={t('Dark')}
+            />
           </div>
         </div>
         <div class="form-row">
@@ -128,11 +143,13 @@ export function SettingsModal({ settings, onSave, close }: SettingsModalProps) {
             value={limit}
             aria-invalid={!limitValid}
             aria-describedby={limitValid ? undefined : 'settings-line-limit-error'}
-            onInput={e => setLimit((e.currentTarget as HTMLInputElement).value)}
+            onInput={(e) => setLimit((e.currentTarget as HTMLInputElement).value)}
           />
           {!limitValid && (
             <span id="settings-line-limit-error" class="form-error" role="alert">
-              {exceedsHostLimit ? t('Console line limit cannot exceed 4294967295') : t('Console line limit must be a positive integer')}
+              {exceedsHostLimit
+                ? t('Console line limit cannot exceed 4294967295')
+                : t('Console line limit must be a positive integer')}
             </span>
           )}
         </div>
@@ -142,9 +159,9 @@ export function SettingsModal({ settings, onSave, close }: SettingsModalProps) {
             id="settings-external-editor"
             class="text-field select-field"
             value={editor}
-            onChange={e => setEditor((e.currentTarget as HTMLSelectElement).value as ExternalEditor)}
+            onChange={(e) => setEditor((e.currentTarget as HTMLSelectElement).value as ExternalEditor)}
           >
-            {EDITORS.map(o => (
+            {EDITORS.map((o) => (
               <option value={o.value}>{o.label}</option>
             ))}
           </select>
@@ -157,7 +174,7 @@ export function SettingsModal({ settings, onSave, close }: SettingsModalProps) {
               class="text-field mono"
               placeholder="code --goto {path}:{line}"
               value={editorCommand}
-              onInput={e => setEditorCommand((e.currentTarget as HTMLInputElement).value)}
+              onInput={(e) => setEditorCommand((e.currentTarget as HTMLInputElement).value)}
             />
           </div>
         )}
@@ -167,9 +184,9 @@ export function SettingsModal({ settings, onSave, close }: SettingsModalProps) {
             id="settings-external-terminal"
             class="text-field select-field"
             value={terminal}
-            onChange={e => setTerminal((e.currentTarget as HTMLSelectElement).value as ExternalTerminal)}
+            onChange={(e) => setTerminal((e.currentTarget as HTMLSelectElement).value as ExternalTerminal)}
           >
-            {TERMINALS.map(o => (
+            {TERMINALS.map((o) => (
               <option value={o.value}>{o.label}</option>
             ))}
           </select>
@@ -182,7 +199,7 @@ export function SettingsModal({ settings, onSave, close }: SettingsModalProps) {
               class="text-field mono"
               placeholder="ghostty --working-directory={dir}"
               value={terminalCommand}
-              onInput={e => setTerminalCommand((e.currentTarget as HTMLInputElement).value)}
+              onInput={(e) => setTerminalCommand((e.currentTarget as HTMLInputElement).value)}
             />
           </div>
         )}

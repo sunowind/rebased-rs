@@ -52,14 +52,18 @@ describe('alignHunks', () => {
   });
 
   it('keeps the longer side and leaves the shorter side without a filler entry', () => {
-    const { items } = alignHunks([hunk(1, 3, 1, 2, [line('-', 'a'), line('-', 'b'), line('-', 'c'), line('+', 'x')])], 3, 1);
+    const { items } = alignHunks(
+      [hunk(1, 3, 1, 2, [line('-', 'a'), line('-', 'b'), line('-', 'c'), line('+', 'x')])],
+      3,
+      1,
+    );
     const rows = sideRows(items);
-    expect(rows.map(r => [r.left?.s, r.right?.s])).toEqual([
+    expect(rows.map((r) => [r.left?.s, r.right?.s])).toEqual([
       ['a', 'x'],
       ['b', undefined],
       ['c', undefined],
     ]);
-    expect(rows.every(r => r.kind === 'modified')).toBe(true);
+    expect(rows.every((r) => r.kind === 'modified')).toBe(true);
   });
 
   it('numbers a pure insertion as inserted rows with no left side, and a deletion as deleted rows', () => {
@@ -74,10 +78,7 @@ describe('alignHunks', () => {
 
   it('emits the gaps between hunks and after the last one, measured on both sides', () => {
     const items = alignHunks(
-      [
-        hunk(3, 1, 3, 1, [line(' ', 'same')]),
-        hunk(8, 1, 9, 1, [line(' ', 'other')]),
-      ],
+      [hunk(3, 1, 3, 1, [line(' ', 'same')]), hunk(8, 1, 9, 1, [line(' ', 'other')])],
       10,
       11,
     ).items;
@@ -94,7 +95,11 @@ describe('alignHunks', () => {
 
   it('counts the change blocks so Previous / Next Difference can stop at the edges', () => {
     const { blocks } = alignHunks(
-      [hunk(1, 1, 1, 1, [line('-', 'a'), line('+', 'b')]), hunk(5, 1, 5, 1, [line('-', 'c'), line('+', 'd')]), hunk(9, 0, 9, 1, [line('+', 'e')])],
+      [
+        hunk(1, 1, 1, 1, [line('-', 'a'), line('+', 'b')]),
+        hunk(5, 1, 5, 1, [line('-', 'c'), line('+', 'd')]),
+        hunk(9, 0, 9, 1, [line('+', 'e')]),
+      ],
       10,
       10,
     );
@@ -105,7 +110,7 @@ describe('alignHunks', () => {
     const items = alignHunks([hunk(1, 1, 1, 1, [line(' ', 'a')]), hunk(2, 1, 2, 1, [line(' ', 'b')])], 2, 2).items;
     // A zero-length gap is never emitted, and the tail is empty too.
     expect(gaps(items)).toEqual([]);
-    expect(sideRows(items).map(r => r.left?.s)).toEqual(['a', 'b']);
+    expect(sideRows(items).map((r) => r.left?.s)).toEqual(['a', 'b']);
   });
 });
 

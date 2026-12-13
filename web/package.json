@@ -10,6 +10,9 @@
     "build:wasm:dev": "bash ../scripts/build-wasm.sh --dev",
     "dev": "bash ../scripts/build-wasm.sh --dev && vite",
     "build": "bash ../scripts/build-wasm.sh && vite build",
+    "format": "biome format --write .",
+    "format:check": "biome format .",
+    "lint": "biome lint --error-on-warnings .",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
@@ -29,6 +32,7 @@
     "preact": "^10.26.0"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.10",
     "@preact/preset-vite": "^2.10.0",
     "@testing-library/preact": "^3.2.6",
     "@types/node": "^22",

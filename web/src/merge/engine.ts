@@ -5,11 +5,27 @@
 // `invertedEffects`. The decorations / gutter / folding builders are the vendor code unchanged.
 
 import { invertedEffects } from '@codemirror/commands';
-import { ChangeSet, EditorState, Extension, RangeSet, RangeSetBuilder, StateEffect, StateField, Text } from '@codemirror/state';
-import { Decoration, DecorationSet, EditorView, GutterMarker, WidgetType } from '@codemirror/view';
+import {
+  ChangeSet,
+  type EditorState,
+  type Extension,
+  RangeSet,
+  RangeSetBuilder,
+  StateEffect,
+  StateField,
+  type Text,
+} from '@codemirror/state';
+import { Decoration, type DecorationSet, EditorView, GutterMarker, WidgetType } from '@codemirror/view';
 import { t } from '../lib/l10n';
 import type { ChangeState, LineEdit, MergeChange } from '../types/bindings';
-import { applyUserEdits, MergeCommand, MergeSides, MergeSnapshot, runMergeCommand, UserEdit } from './wasmBridge';
+import {
+  applyUserEdits,
+  type MergeCommand,
+  type MergeSides,
+  type MergeSnapshot,
+  runMergeCommand,
+  type UserEdit,
+} from './wasmBridge';
 
 // ---------------------------------------------------------------- model state in the result editor
 
@@ -56,7 +72,7 @@ export function modelExtension(changes: MergeChange[], initial: ModelValue, side
     },
   });
   modelFieldRef = field;
-  const invert = invertedEffects.of(tr => {
+  const invert = invertedEffects.of((tr) => {
     const before = tr.startState.field(field, false);
     const after = tr.state.field(field, false);
     return before && before !== after ? [setModel.of(before)] : [];
@@ -114,10 +130,15 @@ function lineEditToChange(lines: string[], e: LineEdit): { from: number; to: num
  * the resulting text edits and state to the result editor in one undoable transaction
  * (MergeThreesideViewer.executeMergeCommand).
  */
-export function runCommand(view: EditorView, changes: MergeChange[], sides: MergeSides, cmd: MergeCommand | MergeCommand[]): void {
+export function runCommand(
+  view: EditorView,
+  changes: MergeChange[],
+  sides: MergeSides,
+  cmd: MergeCommand | MergeCommand[],
+): void {
   const batch = Array.isArray(cmd) ? cmd : [cmd];
   const snapshot = modelSnapshot(view, changes, sides);
-  let lines = snapshot.lines.slice();
+  const lines = snapshot.lines.slice();
   let states = snapshot.states;
   let contentModified = snapshot.contentModified;
   let cs = ChangeSet.empty(view.state.doc.length);
@@ -152,7 +173,7 @@ export const decorationField = StateField.define<DecorationSet>({
     for (const e of tr.effects) if (e.is(setDecorations)) return e.value;
     return tr.docChanged ? value.map(tr.changes) : value;
   },
-  provide: f => EditorView.decorations.from(f),
+  provide: (f) => EditorView.decorations.from(f),
 });
 
 export type Kind = 'inserted' | 'deleted' | 'modified' | 'conflict';
@@ -238,7 +259,10 @@ export function gutterClasses(doc: Text, regions: Region[]): RangeSet<GutterMark
   for (const r of regions) {
     if (r.l0 === r.l1 || r.resolved) continue;
     for (let n = r.l0; n < r.l1 && n < doc.lines; n++) {
-      items.push({ pos: doc.line(n + 1).from, cls: `mg-g-${r.kind}${n === r.l0 ? ' mg-g-first' : ''}${n === r.l1 - 1 ? ' mg-g-last' : ''}` });
+      items.push({
+        pos: doc.line(n + 1).from,
+        cls: `mg-g-${r.kind}${n === r.l0 ? ' mg-g-first' : ''}${n === r.l1 - 1 ? ' mg-g-last' : ''}`,
+      });
     }
   }
   items.sort((a, b) => a.pos - b.pos);
@@ -269,11 +293,13 @@ export class OperationsMarker extends GutterMarker {
     super();
   }
   override eq(other: GutterMarker) {
-    if (!(other instanceof OperationsMarker) || other.iconUrl !== this.iconUrl || other.ops.length !== this.ops.length) return false;
+    if (!(other instanceof OperationsMarker) || other.iconUrl !== this.iconUrl || other.ops.length !== this.ops.length)
+      return false;
     for (let k = 0; k < this.ops.length; k++) {
       const a = this.ops[k];
       const b = other.ops[k];
-      if (a.i !== b.i || a.action !== b.action || a.side !== b.side || a.icon !== b.icon || a.tooltip !== b.tooltip) return false;
+      if (a.i !== b.i || a.action !== b.action || a.side !== b.side || a.icon !== b.icon || a.tooltip !== b.tooltip)
+        return false;
     }
     return true;
   }
@@ -358,7 +384,7 @@ export const foldField = StateField.define<DecorationSet>({
     for (const e of tr.effects) if (e.is(setFolds)) return e.value;
     return tr.docChanged ? value.map(tr.changes) : value;
   },
-  provide: f => EditorView.decorations.from(f),
+  provide: (f) => EditorView.decorations.from(f),
 });
 
 export function buildFolds(doc: Text, folds: Fold[]): DecorationSet {

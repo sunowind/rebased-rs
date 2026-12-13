@@ -27,7 +27,9 @@ beforeEach(() => {
   invokeMock.mockReset();
   mermaidApi.initialize.mockReset();
   mermaidApi.render.mockReset();
-  mermaidApi.render.mockImplementation(async (id: string, code: string) => ({ svg: `<svg data-id="${id}" data-code="${code}"></svg>` }));
+  mermaidApi.render.mockImplementation(async (id: string, code: string) => ({
+    svg: `<svg data-id="${id}" data-code="${code}"></svg>`,
+  }));
   let n = 0;
   urlApi.create.mockReset();
   urlApi.revoke.mockReset();
@@ -42,7 +44,26 @@ const md = (content: string) => render(<MarkdownPreview content={content} root="
 
 describe('MarkdownPreview blocks', () => {
   it('renders headings, paragraphs, lists, quotes, rules and GFM task lists', () => {
-    md(['# Title', '', '## Sub', '', 'Some **bold** and *em* and `code`.', '', '> quoted', '', '- [x] done', '- [ ] todo', '', '1. one', '2. two', '', '---', ''].join('\n'));
+    md(
+      [
+        '# Title',
+        '',
+        '## Sub',
+        '',
+        'Some **bold** and *em* and `code`.',
+        '',
+        '> quoted',
+        '',
+        '- [x] done',
+        '- [ ] todo',
+        '',
+        '1. one',
+        '2. two',
+        '',
+        '---',
+        '',
+      ].join('\n'),
+    );
 
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Title');
     expect(screen.getByRole('heading', { level: 2 }).textContent).toBe('Sub');
@@ -108,8 +129,10 @@ describe('MarkdownPreview safety', () => {
 
   it('D-F20: routes only the permitted destinations without leaving the preview', () => {
     const destinations: string[][] = [];
-    const { container } = md('[jump](#chapter) [site](https://docs.invalid/a?x=1#part) [file](notes.md) [unsafe](data:text/plain,test)');
-    container.addEventListener('click', e => {
+    const { container } = md(
+      '[jump](#chapter) [site](https://docs.invalid/a?x=1#part) [file](notes.md) [unsafe](data:text/plain,test)',
+    );
+    container.addEventListener('click', (e) => {
       e.preventDefault();
       const anchor = (e.target as Element).closest('a');
       if (anchor) destinations.push([anchor.getAttribute('href')!, anchor.target, anchor.rel]);
@@ -132,11 +155,22 @@ describe('MarkdownPreview safety', () => {
 
 describe('MarkdownPreview images', () => {
   it('loads a relative image through repo.readFileBytes and revokes its URL on unmount', async () => {
-    invokeMock.mockResolvedValue({ root: '/repo', path: 'docs/img/pic.png', base64: 'aGk=', size: 2, mime: 'image/png', tooLarge: false });
+    invokeMock.mockResolvedValue({
+      root: '/repo',
+      path: 'docs/img/pic.png',
+      base64: 'aGk=',
+      size: 2,
+      mime: 'image/png',
+      tooLarge: false,
+    });
     const { unmount } = md('![a picture](img/pic.png)');
 
     await waitFor(() => expect(document.querySelector('img.preview-image-inline')).not.toBeNull());
-    expect(invokeMock).toHaveBeenCalledWith('repoReadFileBytes', { root: '/repo', path: 'docs/img/pic.png', rev: undefined });
+    expect(invokeMock).toHaveBeenCalledWith('repoReadFileBytes', {
+      root: '/repo',
+      path: 'docs/img/pic.png',
+      rev: undefined,
+    });
     const img = document.querySelector<HTMLImageElement>('img.preview-image-inline')!;
     expect(img.getAttribute('src')).toBe('blob:mock-1');
     expect(img.getAttribute('alt')).toBe('a picture');
@@ -146,18 +180,29 @@ describe('MarkdownPreview images', () => {
   });
 
   it('shows a placeholder for a missing repository image', async () => {
-    invokeMock.mockRejectedValue(Object.assign(new Error('file not found: docs/missing.png'), { code: 'file.notFound' }));
+    invokeMock.mockRejectedValue(
+      Object.assign(new Error('file not found: docs/missing.png'), { code: 'file.notFound' }),
+    );
     md('![gone](missing.png)');
     await waitFor(() => expect(document.querySelector('.preview-image-placeholder.missing')).not.toBeNull());
     expect(invokeMock).toHaveBeenCalledTimes(1);
   });
 
   it('explains an oversized repository image instead of rendering it', async () => {
-    invokeMock.mockResolvedValue({ root: '/repo', path: 'docs/img/huge.png', base64: null, size: 12 * 1024 * 1024, mime: 'image/png', tooLarge: true });
+    invokeMock.mockResolvedValue({
+      root: '/repo',
+      path: 'docs/img/huge.png',
+      base64: null,
+      size: 12 * 1024 * 1024,
+      mime: 'image/png',
+      tooLarge: true,
+    });
     md('![huge](img/huge.png)');
 
     await waitFor(() => expect(document.querySelector('.preview-image-placeholder.too-large')).not.toBeNull());
-    expect(document.querySelector('.preview-image-placeholder')?.textContent).toBe('This image is too large to preview.');
+    expect(document.querySelector('.preview-image-placeholder')?.textContent).toBe(
+      'This image is too large to preview.',
+    );
     // No payload means no Blob URL: nothing to render and nothing to revoke.
     expect(document.querySelector('img')).toBeNull();
     expect(urlApi.create).not.toHaveBeenCalled();
@@ -183,7 +228,9 @@ describe('MarkdownPreview mermaid', () => {
   it('falls back to the source when the diagram cannot be rendered', async () => {
     mermaidApi.render.mockRejectedValue(new Error('Parse error on line 1'));
     md(['```mermaid', 'not a diagram', '```', ''].join('\n'));
-    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('The Mermaid diagram could not be rendered.'));
+    await waitFor(() =>
+      expect(screen.getByRole('alert').textContent).toContain('The Mermaid diagram could not be rendered.'),
+    );
     expect(document.querySelector('.preview-mermaid-source')?.textContent).toContain('not a diagram');
     expect(document.querySelector('.preview-mermaid-canvas')).toBeNull();
   });

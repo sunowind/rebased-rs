@@ -18,14 +18,21 @@ async function mount() {
   rpcTransport.replies({ mergeSaveSettings: undefined });
   const { container } = render(<MergeApp init={fixture} winId="merge-view" />);
   // jsdom reports zero line height during CodeMirror's first measurement.
-  container.querySelectorAll<HTMLElement>('.cm-line').forEach(line => {
+  container.querySelectorAll<HTMLElement>('.cm-line').forEach((line) => {
     line.getBoundingClientRect = () => new DOMRect(0, 0, 320, 14);
   });
-  const pane = (name: string) => EditorView.findFromDOM(container.querySelector<HTMLElement>('.mg-' + name + ' .cm-editor')!)!;
-  const left = pane('left'), result = pane('result'), right = pane('right');
+  const pane = (name: string) =>
+    EditorView.findFromDOM(container.querySelector<HTMLElement>('.mg-' + name + ' .cm-editor')!)!;
+  const left = pane('left'),
+    result = pane('result'),
+    right = pane('right');
   await waitFor(() => expect(result.state.doc.lineAt(result.state.selection.main.head).text).toBe('base-1'));
   const unchanged = () => {
-    expect([left, result, right].map(v => v.state.doc.toString())).toEqual([fixture.left, fixture.base, fixture.right]);
+    expect([left, result, right].map((v) => v.state.doc.toString())).toEqual([
+      fixture.left,
+      fixture.base,
+      fixture.right,
+    ]);
     expect(modelValue(result.state).contentModified).toBe(false);
     expect(rpcTransport.callsOf('mergeProgress')).toHaveLength(0);
     expect(rpcTransport.callsOf('mergeFlushAndClose')).toHaveLength(0);
@@ -43,9 +50,13 @@ function context(view: EditorView) {
   }
 }
 
-const saved = (settings: Partial<typeof init.settings>) => waitFor(() => {
-  expect(rpcTransport.last('mergeSaveSettings')?.args).toEqual(['merge-view', { ...init.settings, ...settings, editorVersion: init.editorVersion }]);
-});
+const saved = (settings: Partial<typeof init.settings>) =>
+  waitFor(() => {
+    expect(rpcTransport.last('mergeSaveSettings')?.args).toEqual([
+      'merge-view',
+      { ...init.settings, ...settings, editorVersion: init.editorVersion },
+    ]);
+  });
 
 function foldedLines(view: EditorView) {
   const doc = view.state.doc;
@@ -56,45 +67,60 @@ function foldedLines(view: EditorView) {
   return ranges;
 }
 
-it.each(['toolbar', 'context'])('folds the three exact unchanged regions from the %s, then expands only the clicked region', async entry => {
-  const { left, result, right, unchanged } = await mount();
-  const name = 'Collapse Unchanged Fragments';
-  const button = screen.getByRole('button', { name });
-  const toggle = () => {
-    if (entry === 'toolbar') fireEvent.click(button);
-    else {
-      context(result);
-      fireEvent.click(screen.getByRole('menuitem', { name }));
-    }
-  };
-  const check = (ranges: number[][]) => {
-    for (const view of [left, result, right]) expect(foldedLines(view)).toEqual(ranges);
-    unchanged();
-  };
-  check([]);
-  toggle();
-  await saved({ collapseUnchanged: true });
-  expect(button.getAttribute('aria-pressed')).toBe('true');
-  check([[1, 7], [11, 16], [20, 26]]);
-  fireEvent.click(right.contentDOM.querySelector('.mg-fold[data-group="1"]')!);
-  check([[1, 7], [20, 26]]);
-  expect(rpcTransport.callsOf('mergeSaveSettings')).toHaveLength(1);
-  toggle();
-  await saved({ collapseUnchanged: false });
-  expect(button.getAttribute('aria-pressed')).toBe('false');
-  check([]);
-});
+it.each(['toolbar', 'context'])(
+  'folds the three exact unchanged regions from the %s, then expands only the clicked region',
+  async (entry) => {
+    const { left, result, right, unchanged } = await mount();
+    const name = 'Collapse Unchanged Fragments';
+    const button = screen.getByRole('button', { name });
+    const toggle = () => {
+      if (entry === 'toolbar') fireEvent.click(button);
+      else {
+        context(result);
+        fireEvent.click(screen.getByRole('menuitem', { name }));
+      }
+    };
+    const check = (ranges: number[][]) => {
+      for (const view of [left, result, right]) expect(foldedLines(view)).toEqual(ranges);
+      unchanged();
+    };
+    check([]);
+    toggle();
+    await saved({ collapseUnchanged: true });
+    expect(button.getAttribute('aria-pressed')).toBe('true');
+    check([
+      [1, 7],
+      [11, 16],
+      [20, 26],
+    ]);
+    fireEvent.click(right.contentDOM.querySelector('.mg-fold[data-group="1"]')!);
+    check([
+      [1, 7],
+      [20, 26],
+    ]);
+    expect(rpcTransport.callsOf('mergeSaveSettings')).toHaveLength(1);
+    toggle();
+    await saved({ collapseUnchanged: false });
+    expect(button.getAttribute('aria-pressed')).toBe('false');
+    check([]);
+  },
+);
 
-it.each(['settings', 'context'])('syncs a left pane scroll only while enabled from %s', async entry => {
+it.each(['settings', 'context'])('syncs a left pane scroll only while enabled from %s', async (entry) => {
   const { left, result, right, unchanged } = await mount();
   // Let the initial goTo finish synchronizing and release its scroll feedback guard.
-  await act(async () => { await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))); });
+  await act(async () => {
+    await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+  });
   // jsdom has no viewport. Provide three different extents, not a scroll handler.
   const views = [left, result, right];
-  views.forEach((view, i) => Object.defineProperties(view.scrollDOM, {
-    clientHeight: { value: 80 - 20 * i }, scrollHeight: { value: view.state.doc.lines * 14 },
-  }));
-  const positions = () => views.map(view => view.scrollDOM.scrollTop);
+  views.forEach((view, i) =>
+    Object.defineProperties(view.scrollDOM, {
+      clientHeight: { value: 80 - 20 * i },
+      scrollHeight: { value: view.state.doc.lines * 14 },
+    }),
+  );
+  const positions = () => views.map((view) => view.scrollDOM.scrollTop);
   const scrollLeftTo = (top: number) => {
     left.scrollDOM.scrollTop = top;
     fireEvent.scroll(left.scrollDOM);

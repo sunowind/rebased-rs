@@ -30,7 +30,7 @@ const renderModal = () => {
 
 const input = () => screen.getByRole('combobox') as HTMLInputElement;
 const options = () => screen.getAllByRole('option');
-const activePath = () => options().find(o => o.getAttribute('aria-selected') === 'true')?.textContent;
+const activePath = () => options().find((o) => o.getAttribute('aria-selected') === 'true')?.textContent;
 
 beforeEach(() => {
   rpcTransport.reset();
@@ -63,7 +63,7 @@ describe('QuickOpenModal', () => {
     await waitFor(() => expect(options()).toHaveLength(1));
     expect(options()[0].textContent).toContain('QuickOpenModal.tsx');
     // A case-insensitive subsequence match: the whole prefix of the basename is highlighted.
-    const marks = [...options()[0].querySelectorAll('mark')].map(m => m.textContent);
+    const marks = [...options()[0].querySelectorAll('mark')].map((m) => m.textContent);
     expect(marks.join('')).toBe('QuickOpenM');
     expect(screen.getByText('1 results')).toBeTruthy();
   });
@@ -156,19 +156,24 @@ describe('QuickOpenModal', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['MacIntel', 'Win32'])('A165/A166: Ctrl+N and Ctrl+P navigate only on macOS (%s)', async platform => {
+  it.each(['MacIntel', 'Win32'])('A165/A166: Ctrl+N and Ctrl+P navigate only on macOS (%s)', async (platform) => {
     const spy = vi.spyOn(navigator, 'platform', 'get').mockReturnValue(platform);
     try {
       const { onOpenFile, onClose } = renderModal();
       await waitFor(() => expect(options()).toHaveLength(FILES.length));
       expect(document.activeElement).toBe(input());
       const mac = platform === 'MacIntel';
-      for (const [key, file] of [['n', 'DiffViewer.tsx'], ['p', 'README.md'], ['p', 'QuickOpenModal.tsx']]) {
+      for (const [key, file] of [
+        ['n', 'DiffViewer.tsx'],
+        ['p', 'README.md'],
+        ['p', 'QuickOpenModal.tsx'],
+      ]) {
         expect(fireEvent.keyDown(document.activeElement!, { key, ctrlKey: true })).toBe(!mac);
         expect(activePath()).toContain(mac ? file : 'README.md');
       }
       fireEvent.input(input(), { target: { value: 'zzzz' } });
-      for (const key of ['n', 'p', 'Enter']) fireEvent.keyDown(document.activeElement!, { key, ctrlKey: key !== 'Enter' });
+      for (const key of ['n', 'p', 'Enter'])
+        fireEvent.keyDown(document.activeElement!, { key, ctrlKey: key !== 'Enter' });
       expect(screen.queryByRole('option')).toBeNull();
       expect(onOpenFile).not.toHaveBeenCalled();
       expect(onClose).not.toHaveBeenCalled();
@@ -217,7 +222,7 @@ describe('QuickOpenModal', () => {
     fireEvent.click(parent);
     expect(document.activeElement).toBe(input());
     expect(input().value).toBe('');
-    expect(options().map(o => o.textContent)).toEqual(['diff1', 'lib1', 'shell1']);
+    expect(options().map((o) => o.textContent)).toEqual(['diff1', 'lib1', 'shell1']);
     expect(activePath()).toContain('diff');
     expect(screen.queryByRole('button', { name: 'shell' })).toBeNull();
     expect(onOpenFile).not.toHaveBeenCalled();
@@ -261,7 +266,7 @@ describe('QuickOpenModal', () => {
     await waitFor(() => expect(options()[0].textContent).toContain('src'));
     fireEvent.keyDown(input(), { key: 'ArrowRight' });
     await waitFor(() => expect(options()).toHaveLength(3));
-    expect(options().map(o => o.textContent)).toEqual(['diff1', 'lib1', 'shell1']);
+    expect(options().map((o) => o.textContent)).toEqual(['diff1', 'lib1', 'shell1']);
 
     // Drill into `shell` and open `QuickOpenModal.tsx`.
     fireEvent.keyDown(input(), { key: 'ArrowDown' });

@@ -39,7 +39,7 @@ export function ToastHost({ toasts, progress, onDismiss, onPause, onResume }: To
   return (
     // `aria-live="polite"` announces balloons without interrupting the workbench (screen readers).
     <div class="toast-host" aria-live="polite" aria-relevant="additions text">
-      {progress.map(p => (
+      {progress.map((p) => (
         <div class="toast progress" key={p.id}>
           {p.done ? <Icon name="general/greenCheckmark" /> : <span class="spinner" />}
           <div class="toast-body">
@@ -51,7 +51,7 @@ export function ToastHost({ toasts, progress, onDismiss, onPause, onResume }: To
           </div>
         </div>
       ))}
-      {toasts.map(x => (
+      {toasts.map((x) => (
         <div
           class={`toast ${x.level}`}
           key={x.id}
@@ -66,7 +66,13 @@ export function ToastHost({ toasts, progress, onDismiss, onPause, onResume }: To
             {x.message && <div class="toast-message">{x.message}</div>}
           </div>
           {onDismiss && (
-            <button type="button" class="toast-close" aria-label={t('Dismiss')} data-tip={t('Dismiss')} onClick={() => onDismiss(x.id)}>
+            <button
+              type="button"
+              class="toast-close"
+              aria-label={t('Dismiss')}
+              data-tip={t('Dismiss')}
+              onClick={() => onDismiss(x.id)}
+            >
               <Icon name="general/closeSmall" size={12} />
             </button>
           )}

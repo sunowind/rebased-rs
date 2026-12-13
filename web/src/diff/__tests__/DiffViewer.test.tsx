@@ -38,7 +38,16 @@ const fetchDiff = () => Promise.resolve(diff);
 
 beforeEach(() => {
   invokeMock.mockReset();
-  invokeMock.mockResolvedValue({ root: '/repo', path: 'docs/readme.md', kind: 'text', content: '# readme\n\nhello\n', size: 17, mtimeMs: 1, mime: 'text/markdown', readonly: false });
+  invokeMock.mockResolvedValue({
+    root: '/repo',
+    path: 'docs/readme.md',
+    kind: 'text',
+    content: '# readme\n\nhello\n',
+    size: 17,
+    mtimeMs: 1,
+    mime: 'text/markdown',
+    readonly: false,
+  });
   let n = 0;
   URL.createObjectURL = vi.fn(() => `blob:mock-${++n}`) as unknown as typeof URL.createObjectURL;
   URL.revokeObjectURL = vi.fn() as unknown as typeof URL.revokeObjectURL;
@@ -64,7 +73,9 @@ describe('DiffViewer mode switch', () => {
   });
 
   it('B161: raw shelf blobs do not expose a broken revision preview or the local editor', async () => {
-    render(<DiffViewer path="docs/readme.md" fetchDiff={fetchDiff} repoRoot="/repo" rev={'a'.repeat(40) + '^{blob}'} />);
+    render(
+      <DiffViewer path="docs/readme.md" fetchDiff={fetchDiff} repoRoot="/repo" rev={'a'.repeat(40) + '^{blob}'} />,
+    );
     await waitFor(() => expect(document.querySelector('.diff-body')).not.toBeNull());
     expect(screen.queryByRole('button', { name: 'Preview' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Edit Source' })).toBeNull();
@@ -94,7 +105,10 @@ describe('DiffViewer mode switch', () => {
     const root = '/B/project';
     const path = 'docs/readme.md';
     const revision = 'b'.repeat(40);
-    const fetch = vi.fn(async () => ({ ...diff, hunks: [{ ...diff.hunks[0], lines: [{ t: '+' as const, s: 'B historical hunk' }] }] }));
+    const fetch = vi.fn(async () => ({
+      ...diff,
+      hunks: [{ ...diff.hunks[0], lines: [{ t: '+' as const, s: 'B historical hunk' }] }],
+    }));
     invokeMock.mockResolvedValue({ root, path, kind: 'text', content: '# B historical blob\n', readonly: true });
     const onOpenFile = vi.fn();
     render(<DiffViewer path={path} fetchDiff={fetch} repoRoot={root} rev={revision} onOpenFile={onOpenFile} />);
@@ -119,11 +133,22 @@ describe('DiffViewer mode switch', () => {
     const fetch = vi.fn(fetchDiff);
     const dirty = vi.fn();
     const onOpenFile = vi.fn();
-    render(<DiffViewer path={path} fetchDiff={fetch} repoRoot={root} editable onDirtyChange={dirty} onOpenFile={onOpenFile} />);
+    render(
+      <DiffViewer
+        path={path}
+        fetchDiff={fetch}
+        repoRoot={root}
+        editable
+        onDirtyChange={dirty}
+        onOpenFile={onOpenFile}
+      />,
+    );
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
     await waitFor(() => expect(document.querySelector('.cm-editor')).not.toBeNull());
     const view = EditorView.findFromDOM(document.querySelector<HTMLElement>('.cm-editor')!)!;
-    act(() => { view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: '# only B dirty draft\n' } }); });
+    act(() => {
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: '# only B dirty draft\n' } });
+    });
     expect(dirty).toHaveBeenLastCalledWith(true);
     const dirtyCalls = dirty.mock.calls.length;
     fireEvent.click(screen.getByRole('button', { name: 'Diff' }));
@@ -146,7 +171,15 @@ describe('DiffViewer mode switch', () => {
     const register = vi.fn();
     const replacement = { ...diff, hunks: [{ ...diff.hunks[0], lines: [{ t: '+' as const, s: 'untracked bytes' }] }] };
     const fetch = vi.fn(fetchDiff).mockResolvedValueOnce(diff).mockResolvedValue(replacement);
-    const props = { repoRoot: root, path, editable: true, onOpenFile: vi.fn(), fetchDiff: fetch, onDirtyChange: dirty, onRegisterSave: register };
+    const props = {
+      repoRoot: root,
+      path,
+      editable: true,
+      onOpenFile: vi.fn(),
+      fetchDiff: fetch,
+      onDirtyChange: dirty,
+      onRegisterSave: register,
+    };
     const { rerender } = render(<DiffViewer {...props} oldPath="before.md" />);
     await waitFor(() => expect(document.querySelector('.diff-body')?.textContent).toContain('hello'));
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
@@ -157,7 +190,9 @@ describe('DiffViewer mode switch', () => {
     const save = register.mock.calls.at(-1)![0];
     expect(save).toBeTypeOf('function');
 
-    await act(async () => { rerender(<DiffViewer {...props} />); });
+    await act(async () => {
+      rerender(<DiffViewer {...props} />);
+    });
     expect(fetch).toHaveBeenCalledTimes(2);
     await waitFor(() => expect(document.querySelector('.diff-body')?.textContent).toContain('untracked bytes'));
     expect(document.querySelector('.cm-editor')).toBe(view.dom);
@@ -166,22 +201,54 @@ describe('DiffViewer mode switch', () => {
     expect(register).toHaveBeenLastCalledWith(save);
     expect(invokeMock.mock.calls).toEqual([['repoReadFile', { root, path }]]);
     invokeMock.mockResolvedValueOnce({ root, path, size: 17, mtimeMs: 22 });
-    await act(async () => { expect(await save()).toBe(true); });
-    expect(invokeMock).toHaveBeenLastCalledWith('repoWriteFile', { root, path, content: '# keep this draft', expectedMtimeMs: 1 });
+    await act(async () => {
+      expect(await save()).toBe(true);
+    });
+    expect(invokeMock).toHaveBeenLastCalledWith('repoWriteFile', {
+      root,
+      path,
+      content: '# keep this draft',
+      expectedMtimeMs: 1,
+    });
     expect(dirty).toHaveBeenLastCalledWith(false);
   });
 
   it('D-D01.1: Next File with the same path in another repository hides the stale hunk', async () => {
     const path = 'docs/readme.md';
     const rev = 'b'.repeat(40);
-    const inRepo = (label: string): FileDiffResult => ({ ...diff, hunks: [{ ...diff.hunks[0], lines: [{ t: '+', s: label }] }] });
+    const inRepo = (label: string): FileDiffResult => ({
+      ...diff,
+      hunks: [{ ...diff.hunks[0], lines: [{ t: '+', s: label }] }],
+    });
     let resolveB!: (value: FileDiffResult) => void;
     const fetchA = vi.fn(async () => inRepo('ONLY A HUNK'));
-    const fetchB = vi.fn(() => new Promise<FileDiffResult>(resolve => { resolveB = resolve; }));
-    invokeMock.mockImplementation(async (_method, { root }) => ({ root, path, kind: 'text', content: `# ${root} preview\n`, readonly: true }));
+    const fetchB = vi.fn(
+      () =>
+        new Promise<FileDiffResult>((resolve) => {
+          resolveB = resolve;
+        }),
+    );
+    invokeMock.mockImplementation(async (_method, { root }) => ({
+      root,
+      path,
+      kind: 'text',
+      content: `# ${root} preview\n`,
+      readonly: true,
+    }));
     const onOpenFile = vi.fn();
-    const advance = () => rerender(<DiffViewer path={path} fetchDiff={fetchB} repoRoot="/B/project" rev={rev} onOpenFile={onOpenFile} />);
-    const { rerender } = render(<DiffViewer path={path} fetchDiff={fetchA} repoRoot="/A/project" rev={rev} onOpenFile={onOpenFile} onNextFile={advance} canNextFile />);
+    const advance = () =>
+      rerender(<DiffViewer path={path} fetchDiff={fetchB} repoRoot="/B/project" rev={rev} onOpenFile={onOpenFile} />);
+    const { rerender } = render(
+      <DiffViewer
+        path={path}
+        fetchDiff={fetchA}
+        repoRoot="/A/project"
+        rev={rev}
+        onOpenFile={onOpenFile}
+        onNextFile={advance}
+        canNextFile
+      />,
+    );
     const body = () => document.querySelector('.diff-body');
     await waitFor(() => expect(body()?.textContent).toContain('ONLY A HUNK'));
     fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
@@ -193,7 +260,9 @@ describe('DiffViewer mode switch', () => {
     expect(document.querySelector('.preview-markdown')).toBeNull();
     expect(body()?.textContent).not.toContain('ONLY A HUNK');
     expect(body()?.textContent).toContain('Loading');
-    await act(async () => { resolveB(inRepo('ONLY B HUNK')); });
+    await act(async () => {
+      resolveB(inRepo('ONLY B HUNK'));
+    });
     expect(body()?.textContent).toContain('ONLY B HUNK');
     fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
     await waitFor(() => expect(document.querySelector('.preview-markdown h1')?.textContent).toBe('/B/project preview'));
@@ -209,8 +278,18 @@ describe('DiffViewer mode switch', () => {
   it('recomputes the diff after a save in the embedded editor', async () => {
     const fetch = vi.fn(fetchDiff);
     invokeMock.mockImplementation((method: string) => {
-      if (method === 'repoWriteFile') return Promise.resolve({ root: '/repo', path: 'docs/readme.md', size: 9, mtimeMs: 2 });
-      return Promise.resolve({ root: '/repo', path: 'docs/readme.md', kind: 'text', content: '# readme\n', size: 9, mtimeMs: 1, mime: 'text/markdown', readonly: false });
+      if (method === 'repoWriteFile')
+        return Promise.resolve({ root: '/repo', path: 'docs/readme.md', size: 9, mtimeMs: 2 });
+      return Promise.resolve({
+        root: '/repo',
+        path: 'docs/readme.md',
+        kind: 'text',
+        content: '# readme\n',
+        size: 9,
+        mtimeMs: 1,
+        mime: 'text/markdown',
+        readonly: false,
+      });
     });
     render(<DiffViewer path="docs/readme.md" fetchDiff={fetch} repoRoot="/repo" editable />);
     await waitFor(() => expect(screen.getByRole('button', { name: 'Edit' })).toBeTruthy());
@@ -268,8 +347,26 @@ const twoBlocks: FileDiffResult = {
   path: 'a.ts',
   binary: false,
   hunks: [
-    { oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: [{ t: '-', s: 'old one' }, { t: '+', s: 'new one' }] },
-    { oldStart: 3, oldLines: 1, newStart: 3, newLines: 1, lines: [{ t: '-', s: 'old two' }, { t: '+', s: 'new two' }] },
+    {
+      oldStart: 1,
+      oldLines: 1,
+      newStart: 1,
+      newLines: 1,
+      lines: [
+        { t: '-', s: 'old one' },
+        { t: '+', s: 'new one' },
+      ],
+    },
+    {
+      oldStart: 3,
+      oldLines: 1,
+      newStart: 3,
+      newLines: 1,
+      lines: [
+        { t: '-', s: 'old two' },
+        { t: '+', s: 'new two' },
+      ],
+    },
   ],
   oldTotal: 3,
   newTotal: 3,
@@ -279,7 +376,17 @@ describe('DiffViewer file navigation', () => {
   it('renders Previous / Next File with the boundary states and routes the clicks', async () => {
     const onPrevFile = vi.fn();
     const onNextFile = vi.fn();
-    render(<DiffViewer path="a.ts" fetchDiff={() => Promise.resolve(twoBlocks)} repoRoot="/repo" onPrevFile={onPrevFile} onNextFile={onNextFile} canPrevFile={false} canNextFile />);
+    render(
+      <DiffViewer
+        path="a.ts"
+        fetchDiff={() => Promise.resolve(twoBlocks)}
+        repoRoot="/repo"
+        onPrevFile={onPrevFile}
+        onNextFile={onNextFile}
+        canPrevFile={false}
+        canNextFile
+      />,
+    );
     await waitFor(() => expect(document.querySelector('.diff-row')).not.toBeNull());
 
     const prev = screen.getByRole('button', { name: 'Previous File' });
@@ -315,7 +422,7 @@ describe('DiffViewer file navigation', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Viewer' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Unified viewer' }));
     await waitFor(() => expect(document.querySelector('.diff-body')?.classList.contains('unified')).toBe(true));
-    const signs = [...document.querySelectorAll('.diff-row .sign')].map(s => s.textContent);
+    const signs = [...document.querySelectorAll('.diff-row .sign')].map((s) => s.textContent);
     // The unchanged line between the two blocks is a collapsed gap row, not a code row.
     expect(signs).toEqual(['-', '+', '-', '+']);
     expect(document.querySelector('.diff-gap')).not.toBeNull();
@@ -343,15 +450,48 @@ describe('DiffViewer file navigation', () => {
     const fetch = vi.fn((context: number) =>
       Promise.resolve<FileDiffResult>(
         context > 100
-          ? { ...twoBlocks, hunks: [{ oldStart: 1, oldLines: 3, newStart: 1, newLines: 3, lines: [{ t: '-', s: 'old one' }, { t: '+', s: 'new one' }, { t: ' ', s: 'filler' }] }], oldTotal: 3, newTotal: 3 }
-          : { ...twoBlocks, hunks: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: [{ t: '-', s: 'old one' }, { t: '+', s: 'new one' }] }], oldTotal: 40, newTotal: 40 },
+          ? {
+              ...twoBlocks,
+              hunks: [
+                {
+                  oldStart: 1,
+                  oldLines: 3,
+                  newStart: 1,
+                  newLines: 3,
+                  lines: [
+                    { t: '-', s: 'old one' },
+                    { t: '+', s: 'new one' },
+                    { t: ' ', s: 'filler' },
+                  ],
+                },
+              ],
+              oldTotal: 3,
+              newTotal: 3,
+            }
+          : {
+              ...twoBlocks,
+              hunks: [
+                {
+                  oldStart: 1,
+                  oldLines: 1,
+                  newStart: 1,
+                  newLines: 1,
+                  lines: [
+                    { t: '-', s: 'old one' },
+                    { t: '+', s: 'new one' },
+                  ],
+                },
+              ],
+              oldTotal: 40,
+              newTotal: 40,
+            },
       ),
     );
     render(<DiffViewer path="a.ts" fetchDiff={fetch} repoRoot="/repo" />);
     await waitFor(() => expect(document.querySelector('.diff-gap')).not.toBeNull());
     expect(fetch.mock.calls[0][0]).toBe(3);
     fireEvent.click(document.querySelector<HTMLElement>('.diff-gap')!);
-    await waitFor(() => expect(fetch.mock.calls.some(c => c[0] > 1000)).toBe(true));
+    await waitFor(() => expect(fetch.mock.calls.some((c) => c[0] > 1000)).toBe(true));
   });
 
   it('shows the diff error instead of the rows when the host refuses', async () => {
@@ -361,10 +501,14 @@ describe('DiffViewer file navigation', () => {
   });
 
   it('renders the binary and too-large placeholders', async () => {
-    const { unmount } = render(<DiffViewer path="a.bin" fetchDiff={() => Promise.resolve({ ...twoBlocks, binary: true })} repoRoot="/repo" />);
+    const { unmount } = render(
+      <DiffViewer path="a.bin" fetchDiff={() => Promise.resolve({ ...twoBlocks, binary: true })} repoRoot="/repo" />,
+    );
     await waitFor(() => expect(screen.getByText('Binary files differ')).toBeTruthy());
     unmount();
-    render(<DiffViewer path="big.ts" fetchDiff={() => Promise.resolve({ ...twoBlocks, tooLarge: true })} repoRoot="/repo" />);
+    render(
+      <DiffViewer path="big.ts" fetchDiff={() => Promise.resolve({ ...twoBlocks, tooLarge: true })} repoRoot="/repo" />,
+    );
     await waitFor(() => expect(screen.getByText('File is too large to show the difference.')).toBeTruthy());
   });
 });

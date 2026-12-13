@@ -4,12 +4,12 @@
 
 import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { commands, fire, persist, persisted } from '../lib/rpc';
-import { ActionButton, Toolbar, Tree, TreeNode } from '../lib/components';
+import { ActionButton, Toolbar, Tree, type TreeNode } from '../lib/components';
 import { shortcutKey, isMac } from '../lib/keys';
-import { anchorAt, MenuEntry, showMenu } from '../lib/menu';
+import { anchorAt, type MenuEntry, showMenu } from '../lib/menu';
 import { t } from '../lib/l10n';
 import type { CommitViewState, ShelfInfo } from '../types/bindings';
-import { allGroupKeys, countText, groupFiles, NodeData } from './changesTree';
+import { allGroupKeys, countText, groupFiles, type NodeData } from './changesTree';
 import { formatDate } from './format';
 
 export interface ShelfTabProps {
@@ -19,7 +19,9 @@ export interface ShelfTabProps {
 
 /** The Shelf tab: shelved changelists, their files, and "Recently Deleted". */
 export function ShelfTab({ state, activeRoot }: ShelfTabProps) {
-  const [expanded, setExpanded] = useState<Set<string>>(() => new Set(persisted<string[]>('shelfExpanded', ['recycled'], 'commit')));
+  const [expanded, setExpanded] = useState<Set<string>>(
+    () => new Set(persisted<string[]>('shelfExpanded', ['recycled'], 'commit')),
+  );
   const [selection, setSelection] = useState<Set<string>>(new Set());
   const { settings } = state;
 
@@ -37,11 +39,11 @@ export function ShelfTab({ state, activeRoot }: ShelfTabProps) {
         groupByRepository: false,
         repos: state.repos,
         checkable: false,
-        fileKey: c => `shelf:${s.id}\u0000${c.path}`,
+        fileKey: (c) => `shelf:${s.id}\u0000${c.path}`,
       }),
     });
-    const active = state.shelves.filter(s => !s.deleted).map(make);
-    const deleted = state.shelves.filter(s => s.deleted);
+    const active = state.shelves.filter((s) => !s.deleted).map(make);
+    const deleted = state.shelves.filter((s) => s.deleted);
     if (deleted.length && settings.showRecycledShelves) {
       active.push({
         key: 'recycled',
@@ -58,7 +60,7 @@ export function ShelfTab({ state, activeRoot }: ShelfTabProps) {
   const byKey = useMemo(() => {
     const m = new Map<string, TreeNode<NodeData>>();
     const visit = (l: TreeNode<NodeData>[], shelfId?: string) =>
-      l.forEach(n => {
+      l.forEach((n) => {
         const id = n.data?.kind === 'shelf' ? (n.data as { id: string }).id : shelfId;
         (n as TreeNode<NodeData> & { shelfId?: string }).shelfId = id;
         m.set(n.key, n);
@@ -85,7 +87,7 @@ export function ShelfTab({ state, activeRoot }: ShelfTabProps) {
     const previous = previousGrouping.current;
     previousGrouping.current = {
       grouped: settings.groupByDirectory,
-      visibleFiles: new Set(visibleSelection.filter(n => n.data?.kind === 'file').map(n => n.key)),
+      visibleFiles: new Set(visibleSelection.filter((n) => n.data?.kind === 'file').map((n) => n.key)),
     };
     if (previous.grouped === settings.groupByDirectory || !previous.visibleFiles.size) return;
     const next = new Set(expanded);
@@ -106,7 +108,7 @@ export function ShelfTab({ state, activeRoot }: ShelfTabProps) {
 
   /** Selected shelves and files grouped by shelf. */
   const selected = (sel?: TreeNode<NodeData>[]) => {
-    const list = sel ?? [...selection].map(k => byKey.get(k)).filter((n): n is TreeNode<NodeData> => !!n);
+    const list = sel ?? [...selection].map((k) => byKey.get(k)).filter((n): n is TreeNode<NodeData> => !!n);
     const shelves = new Set<string>();
     const files = new Map<string, string[]>();
     const collect = (n: TreeNode<NodeData>) => {
@@ -123,8 +125,8 @@ export function ShelfTab({ state, activeRoot }: ShelfTabProps) {
   const firstFile = (sel?: TreeNode<NodeData>[], storedDiff = false) => {
     const { files, shelves } = selected(sel);
     for (const [id, paths] of files) return { id, path: paths[0] };
-    const s = state.shelves.find(x => x.id === shelves[0]);
-    const file = storedDiff ? s?.files.find(f => !!f.oldBlob && !!f.newBlob) : s?.files[0];
+    const s = state.shelves.find((x) => x.id === shelves[0]);
+    const file = storedDiff ? s?.files.find((f) => !!f.oldBlob && !!f.newBlob) : s?.files[0];
     return s && file ? { id: s.id, path: file.path } : undefined;
   };
 
@@ -136,7 +138,8 @@ export function ShelfTab({ state, activeRoot }: ShelfTabProps) {
   const unshelveSilently = (sel?: TreeNode<NodeData>[]) => {
     const { shelves, files } = selected(sel);
     if (shelves.length) fire(commands.commitUnshelveSilently({ ids: shelves }));
-    for (const [id, paths] of files) if (!shelves.includes(id)) fire(commands.commitUnshelveSilently({ ids: [id], paths }));
+    for (const [id, paths] of files)
+      if (!shelves.includes(id)) fire(commands.commitUnshelveSilently({ ids: [id], paths }));
   };
 
   const del = (sel?: TreeNode<NodeData>[]) => {
@@ -158,33 +161,80 @@ export function ShelfTab({ state, activeRoot }: ShelfTabProps) {
     const ids = [...new Set([...shelves, ...files.keys()])];
     const one = ids.length === 1 ? ids[0] : undefined;
     // Restore operates on whole shelves. A recycled file alone cannot authorize its siblings.
-    const restoreIds = shelves.filter(id => state.shelves.some(s => s.id === id && s.deleted));
+    const restoreIds = shelves.filter((id) => state.shelves.some((s) => s.id === id && s.deleted));
     const paths = one && !shelves.length ? files.get(one) : undefined;
     const f = firstFile(sel);
     const renameId = renameTarget(sel);
     const entries: MenuEntry[] = [
-      { label: t('Unshelve…'), icon: 'vcs/unshelve', shortcut: 'Ctrl+Shift+U', disabled: !one, action: () => fire(commands.commitUnshelve({ id: one!, paths })) },
-      { label: t('Unshelve Silently'), icon: 'vcs/unshelve', shortcut: 'Ctrl+Alt+U', disabled: !ids.length, action: () => unshelveSilently(sel) },
-      ...(restoreIds.length ? [{ label: t('Restore'), action: () => fire(commands.commitRestoreShelves({ ids: restoreIds })) }] : []),
-      { label: t('Show Diff'), icon: 'vcs/diff', shortcut: 'Ctrl+D', disabled: !firstFile(sel, true), action: () => showDiff(sel) },
-      { label: t('Compare with Local'), disabled: !f, action: () => f && fire(commands.commitShelfCompareWithLocal(f)) },
-      { label: t('Create Patch…'), icon: 'vcs/patch', disabled: !one, action: () => fire(commands.commitShelfCreatePatch({ id: one!, paths })) },
-      { label: t('Copy as Patch to Clipboard'), disabled: !one, action: () => fire(commands.commitShelfCopyPatch({ id: one!, paths })) },
-      { label: t('Import Patches…'), disabled: !activeRoot, action: () => activeRoot && fire(commands.commitImportPatches({ root: activeRoot })) },
+      {
+        label: t('Unshelve…'),
+        icon: 'vcs/unshelve',
+        shortcut: 'Ctrl+Shift+U',
+        disabled: !one,
+        action: () => fire(commands.commitUnshelve({ id: one!, paths })),
+      },
+      {
+        label: t('Unshelve Silently'),
+        icon: 'vcs/unshelve',
+        shortcut: 'Ctrl+Alt+U',
+        disabled: !ids.length,
+        action: () => unshelveSilently(sel),
+      },
+      ...(restoreIds.length
+        ? [{ label: t('Restore'), action: () => fire(commands.commitRestoreShelves({ ids: restoreIds })) }]
+        : []),
+      {
+        label: t('Show Diff'),
+        icon: 'vcs/diff',
+        shortcut: 'Ctrl+D',
+        disabled: !firstFile(sel, true),
+        action: () => showDiff(sel),
+      },
+      {
+        label: t('Compare with Local'),
+        disabled: !f,
+        action: () => f && fire(commands.commitShelfCompareWithLocal(f)),
+      },
+      {
+        label: t('Create Patch…'),
+        icon: 'vcs/patch',
+        disabled: !one,
+        action: () => fire(commands.commitShelfCreatePatch({ id: one!, paths })),
+      },
+      {
+        label: t('Copy as Patch to Clipboard'),
+        disabled: !one,
+        action: () => fire(commands.commitShelfCopyPatch({ id: one!, paths })),
+      },
+      {
+        label: t('Import Patches…'),
+        disabled: !activeRoot,
+        action: () => activeRoot && fire(commands.commitImportPatches({ root: activeRoot })),
+      },
       { separator: true },
-      { label: t('Rename…'), shortcut: 'F2', disabled: !renameId, action: () => renameId && fire(commands.commitRenameShelf({ id: renameId })) },
+      {
+        label: t('Rename…'),
+        shortcut: 'F2',
+        disabled: !renameId,
+        action: () => renameId && fire(commands.commitRenameShelf({ id: renameId })),
+      },
       { label: t('Delete'), shortcut: 'Delete', disabled: !ids.length, action: () => del(sel) },
       { separator: true },
-      { label: t('Clean Already Unshelved…'), disabled: !activeRoot || !state.shelves.some(s => s.root === activeRoot && s.deleted), action: () => activeRoot && fire(commands.commitCleanShelves({ root: activeRoot })) },
+      {
+        label: t('Clean Already Unshelved…'),
+        disabled: !activeRoot || !state.shelves.some((s) => s.root === activeRoot && s.deleted),
+        action: () => activeRoot && fire(commands.commitCleanShelves({ root: activeRoot })),
+      },
     ];
     menu.current = showMenu(entries, anchorAt(e));
   };
 
   const onKeyDown = (e: KeyboardEvent, sel: TreeNode<NodeData>[]) => {
     const ctrl = e.ctrlKey || e.metaKey;
-    if (ctrl && e.key.toLowerCase() === 'd') return void showDiff(sel), true;
-    if (e.key === 'Delete' || (isMac && e.key === 'Backspace' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey)) return void del(sel), true;
-    if (ctrl && e.altKey && shortcutKey(e) === 'u') return void unshelveSilently(sel), true;
+    if (ctrl && e.key.toLowerCase() === 'd') return (void showDiff(sel), true);
+    if (e.key === 'Delete' || (isMac && e.key === 'Backspace' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey))
+      return (void del(sel), true);
+    if (ctrl && e.altKey && shortcutKey(e) === 'u') return (void unshelveSilently(sel), true);
     if (ctrl && e.shiftKey && e.key.toLowerCase() === 'u') {
       const { shelves, files } = selected(sel);
       const ids = [...new Set([...shelves, ...files.keys()])];
@@ -204,16 +254,36 @@ export function ShelfTab({ state, activeRoot }: ShelfTabProps) {
 
   const viewOptions = (): MenuEntry[] => [
     { separator: true, label: t('Group By') },
-    { label: t('Directory'), checked: settings.groupByDirectory, action: () => fire(commands.commitSetSettings({ groupByDirectory: !settings.groupByDirectory })) },
+    {
+      label: t('Directory'),
+      checked: settings.groupByDirectory,
+      action: () => fire(commands.commitSetSettings({ groupByDirectory: !settings.groupByDirectory })),
+    },
     { separator: true, label: t('Show') },
-    { label: t('Already Unshelved'), checked: settings.showRecycledShelves, action: () => fire(commands.commitSetSettings({ showRecycledShelves: !settings.showRecycledShelves })) },
+    {
+      label: t('Already Unshelved'),
+      checked: settings.showRecycledShelves,
+      action: () => fire(commands.commitSetSettings({ showRecycledShelves: !settings.showRecycledShelves })),
+    },
   ];
 
   return (
     <>
       <Toolbar class="changes-toolbar">
-        <ActionButton icon="vcs/unshelve" tip={t('Unshelve Silently')} shortcut="Ctrl+Alt+U" disabled={!selection.size} onClick={() => unshelveSilently()} />
-        <ActionButton icon="vcs/diff" tip={t('Show Diff')} shortcut="Ctrl+D" disabled={!firstFile(visibleSelection, true)} onClick={() => showDiff(visibleSelection)} />
+        <ActionButton
+          icon="vcs/unshelve"
+          tip={t('Unshelve Silently')}
+          shortcut="Ctrl+Alt+U"
+          disabled={!selection.size}
+          onClick={() => unshelveSilently()}
+        />
+        <ActionButton
+          icon="vcs/diff"
+          tip={t('Show Diff')}
+          shortcut="Ctrl+D"
+          disabled={!firstFile(visibleSelection, true)}
+          onClick={() => showDiff(visibleSelection)}
+        />
         <ActionButton icon="general/show" tip={t('View Options')} menu={viewOptions} />
         <ActionButton
           icon="general/expandAll"
@@ -237,13 +307,13 @@ export function ShelfTab({ state, activeRoot }: ShelfTabProps) {
         class="changes-tree"
         nodes={nodes}
         expanded={expanded}
-        onExpandedChange={e => {
+        onExpandedChange={(e) => {
           setExpanded(e);
           persist('shelfExpanded', [...e], 'commit');
         }}
         selection={selection}
         onSelectionChange={setSelection}
-        onOpen={n => n.data?.kind === 'file' && showDiff([n])}
+        onOpen={(n) => n.data?.kind === 'file' && showDiff([n])}
         onContextMenu={contextMenu}
         onKeyDown={onKeyDown}
         emptyText={

@@ -40,16 +40,24 @@ export function refLabels(refs: string[], o: RefLabelOptions): RefLabel[] {
     } else if (r.startsWith('refs/tags/')) tags.push(r.slice(10));
   }
   const out: RefLabel[] = [];
-  if (head && !(o.currentBranch && locals.includes(o.currentBranch))) out.push({ text: 'HEAD', kinds: ['head'], tip: 'HEAD', names: ['HEAD'] });
+  if (head && !(o.currentBranch && locals.includes(o.currentBranch)))
+    out.push({ text: 'HEAD', kinds: ['head'], tip: 'HEAD', names: ['HEAD'] });
   const usedRemotes = new Set<string>();
-  const sortedLocals = [...locals].sort((a, b) => (a === o.currentBranch ? -1 : b === o.currentBranch ? 1 : compareRefNames(a, b)));
+  const sortedLocals = [...locals].sort((a, b) =>
+    a === o.currentBranch ? -1 : b === o.currentBranch ? 1 : compareRefNames(a, b),
+  );
   for (const l of sortedLocals) {
     const kind: RefKind = l === o.currentBranch ? 'head' : 'local';
-    const tracking = o.compact ? remotes.filter(r => r.slice(r.indexOf('/') + 1) === l) : [];
-    tracking.forEach(r => usedRemotes.add(r));
+    const tracking = o.compact ? remotes.filter((r) => r.slice(r.indexOf('/') + 1) === l) : [];
+    tracking.forEach((r) => usedRemotes.add(r));
     if (tracking.length) {
-      const remoteNames = tracking.map(r => r.slice(0, r.indexOf('/')));
-      out.push({ text: `${remoteNames.join(' & ')} & ${l}`, kinds: [kind, 'remote'], tip: [l, ...tracking].join(', '), names: [l, ...tracking] });
+      const remoteNames = tracking.map((r) => r.slice(0, r.indexOf('/')));
+      out.push({
+        text: `${remoteNames.join(' & ')} & ${l}`,
+        kinds: [kind, 'remote'],
+        tip: [l, ...tracking].join(', '),
+        names: [l, ...tracking],
+      });
     } else out.push({ text: l, kinds: [kind], tip: l, names: [l] });
   }
   for (const r of remotes) if (!usedRemotes.has(r)) out.push({ text: r, kinds: ['remote'], tip: r, names: [r] });
@@ -81,9 +89,15 @@ export function RefLabels({ labels, left }: { labels: RefLabel[]; left?: boolean
   const sorted = sortRefLabels(labels);
   return (
     <span class={`refs ${left ? 'left' : ''}`}>
-      {sorted.map(l => (
+      {sorted.map((l) => (
         // The ref type is part of the key: a branch and a tag of the same name are distinct labels.
-        <span class="ref-label" data-tip={l.tip} role={l.text ? undefined : 'img'} aria-label={l.text ? undefined : l.tip} key={`${l.kinds.join('+')}:${l.tip}`}>
+        <span
+          class="ref-label"
+          data-tip={l.tip}
+          role={l.text ? undefined : 'img'}
+          aria-label={l.text ? undefined : l.tip}
+          key={`${l.kinds.join('+')}:${l.tip}`}
+        >
           <RefIcon kinds={l.kinds} />
           {l.text && <span>{l.text}</span>}
         </span>

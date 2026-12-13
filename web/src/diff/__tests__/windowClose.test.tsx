@@ -30,16 +30,18 @@ function Harness({ save }: { save?: () => Promise<boolean> }) {
     });
     return () => onRegisterSave(null);
   }, [onDirtyChange, onError, onRegisterSave, save]);
-  return <>
-    <textarea aria-label="Working copy" onInput={() => onDirtyChange(true)} />
-    {notice}
-    {confirmation}
-  </>;
+  return (
+    <>
+      <textarea aria-label="Working copy" onInput={() => onDirtyChange(true)} />
+      {notice}
+      {confirmation}
+    </>
+  );
 }
 
 const editor = () => screen.getByRole('textbox') as HTMLTextAreaElement;
 const edit = () => fireEvent.input(editor(), { target: { value: 'unsaved work' } });
-const escape = () => fireEvent.keyDown(editor(), { key: 'Escape' });
+const pressEscape = () => fireEvent.keyDown(editor(), { key: 'Escape' });
 const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
 const dialog = () => screen.queryByRole('dialog');
 
@@ -54,8 +56,18 @@ const dialogPrototype = HTMLDialogElement.prototype;
 const nativeModalMethods = Object.getOwnPropertyDescriptors(dialogPrototype);
 beforeAll(() => {
   Object.defineProperties(dialogPrototype, {
-    showModal: { configurable: true, value(this: HTMLDialogElement) { this.open = true; } },
-    close: { configurable: true, value(this: HTMLDialogElement) { this.open = false; } },
+    showModal: {
+      configurable: true,
+      value(this: HTMLDialogElement) {
+        this.open = true;
+      },
+    },
+    close: {
+      configurable: true,
+      value(this: HTMLDialogElement) {
+        this.open = false;
+      },
+    },
   });
 });
 afterAll(() => {
@@ -70,7 +82,7 @@ beforeEach(() => {
   requestNative = undefined;
   desktop.destroy.mockReset().mockResolvedValue(undefined);
   desktop.unlisten.mockClear();
-  desktop.subscribe.mockReset().mockImplementation(async callback => {
+  desktop.subscribe.mockReset().mockImplementation(async (callback) => {
     requestNative = callback;
     return desktop.unlisten;
   });
@@ -82,7 +94,7 @@ describe('standalone Diff window close', () => {
     render(<Harness />);
     expect(nativeClose()).not.toHaveBeenCalled();
     expect(dialog()).toBeNull();
-    escape();
+    pressEscape();
     expect(desktop.destroy).toHaveBeenCalledTimes(1);
   });
 
@@ -93,7 +105,7 @@ describe('standalone Diff window close', () => {
     expect(desktop.destroy).not.toHaveBeenCalled();
     click('Cancel');
     expect(editor().value).toBe('unsaved work');
-    escape();
+    pressEscape();
     expect(screen.getByRole('dialog', { name: 'Unsaved changes in a.txt' })).not.toBeNull();
     click('Discard & Close');
     expect(desktop.destroy).toHaveBeenCalledTimes(1);
@@ -101,16 +113,19 @@ describe('standalone Diff window close', () => {
   });
 
   it('leaves the draft open when saving fails, then only closes after a verified save', async () => {
-    const save = vi.fn<() => Promise<boolean>>().mockRejectedValueOnce(new Error('Permission denied')).mockResolvedValueOnce(true);
+    const save = vi
+      .fn<() => Promise<boolean>>()
+      .mockRejectedValueOnce(new Error('Permission denied'))
+      .mockResolvedValueOnce(true);
     render(<Harness save={save} />);
     edit();
-    escape();
+    pressEscape();
     click('Save and Close');
     await waitFor(() => expect(dialog()).toBeNull());
     expect(screen.getByRole('alert').textContent).toContain('Permission denied');
     expect(desktop.destroy).not.toHaveBeenCalled();
     expect(editor().value).toBe('unsaved work');
-    escape();
+    pressEscape();
     click('Save and Close');
     await waitFor(() => expect(desktop.destroy).toHaveBeenCalledTimes(1));
     expect(save).toHaveBeenCalledTimes(2);
@@ -120,7 +135,7 @@ describe('standalone Diff window close', () => {
     const save = vi.fn(async () => false);
     render(<Harness save={save} />);
     edit();
-    escape();
+    pressEscape();
     click('Save and Close');
     await waitFor(() => expect(dialog()).toBeNull());
     expect(desktop.destroy).not.toHaveBeenCalled();

@@ -145,16 +145,21 @@ const mruBoost = (rank: number) => Math.max(0, 4 - rank);
  * - Empty query: MRU order first, then registration order, capped at `limit`.
  * - Non-empty query: only matching items, best score first (with a small MRU boost on close ties).
  */
-export function filterPaletteItems(items: PaletteItem[], rawQuery: string, mruIds: string[], limit = 50): PaletteMatch[] {
+export function filterPaletteItems(
+  items: PaletteItem[],
+  rawQuery: string,
+  mruIds: string[],
+  limit = 50,
+): PaletteMatch[] {
   const { mode, query } = parsePaletteQuery(rawQuery);
   const mruRank = new Map<string, number>();
   mruIds.forEach((id, rank) => {
     if (!mruRank.has(id)) mruRank.set(id, rank);
   });
-  const pool = items.filter(item => inMode(item.category, mode));
+  const pool = items.filter((item) => inMode(item.category, mode));
 
   if (!query) {
-    const byId = new Map(pool.map(item => [item.id, item]));
+    const byId = new Map(pool.map((item) => [item.id, item]));
     const ordered: PaletteItem[] = [];
     for (const id of mruIds) {
       const item = byId.get(id);
@@ -164,10 +169,11 @@ export function filterPaletteItems(items: PaletteItem[], rawQuery: string, mruId
       }
     }
     for (const item of pool) if (byId.has(item.id)) ordered.push(item);
-    return ordered.slice(0, limit).map(item => ({ item, score: 0, titleRanges: [] }));
+    return ordered.slice(0, limit).map((item) => ({ item, score: 0, titleRanges: [] }));
   }
 
-  const scored: { item: PaletteItem; score: number; titleRanges: [number, number][]; index: number; rank: number }[] = [];
+  const scored: { item: PaletteItem; score: number; titleRanges: [number, number][]; index: number; rank: number }[] =
+    [];
   pool.forEach((item, index) => {
     const m = matchItem(item, query);
     if (!m) return;
@@ -224,7 +230,7 @@ export function loadPaletteMru(storage?: PaletteStorage | null): string[] {
 /** Moves `id` to the front of the MRU list (deduplicated, capped) and returns the new list. */
 export function recordPaletteMru(id: string, storage?: PaletteStorage | null): string[] {
   const store = storage === undefined ? defaultStorage() : storage;
-  const next = [id, ...loadPaletteMru(store).filter(x => x !== id)].slice(0, PALETTE_MRU_LIMIT);
+  const next = [id, ...loadPaletteMru(store).filter((x) => x !== id)].slice(0, PALETTE_MRU_LIMIT);
   if (store) {
     try {
       store.setItem(PALETTE_MRU_KEY, JSON.stringify(next));

@@ -1,6 +1,6 @@
-import { resolve } from "node:path";
-import { defineConfig } from "vite";
-import preact from "@preact/preset-vite";
+import { resolve } from 'node:path';
+import { defineConfig } from 'vite';
+import preact from '@preact/preset-vite';
 
 export default defineConfig({
   plugins: [preact()],
@@ -10,12 +10,12 @@ export default defineConfig({
     strictPort: true,
   },
   build: {
-    target: "esnext",
+    target: 'esnext',
     rollupOptions: {
       input: {
-        main: resolve(__dirname, "index.html"),
-        merge: resolve(__dirname, "merge.html"),
-        diff: resolve(__dirname, "diff.html"),
+        main: resolve(__dirname, 'index.html'),
+        merge: resolve(__dirname, 'merge.html'),
+        diff: resolve(__dirname, 'diff.html'),
       },
     },
   },

@@ -62,8 +62,9 @@ export function ImagePreview({ root, path, rev, contentOverride, mimeOverride }:
         if (urlRef.current === url) urlRef.current = undefined;
       };
     }
-    void commands.repoReadFileBytes({ root, path, rev: rev || undefined })
-      .then(res => {
+    void commands
+      .repoReadFileBytes({ root, path, rev: rev || undefined })
+      .then((res) => {
         if (!live) return;
         if (res.tooLarge) {
           apply({ status: 'tooLarge', size: res.size, mime: res.mime });
@@ -101,7 +102,7 @@ export function ImagePreview({ root, path, rev, contentOverride, mimeOverride }:
     const width = img.naturalWidth;
     const height = img.naturalHeight;
     if (!width || !height) return;
-    setState(prev => (prev.status === 'ready' ? { ...prev, width, height } : prev));
+    setState((prev) => (prev.status === 'ready' ? { ...prev, width, height } : prev));
   };
 
   if (state.status === 'loading') {
@@ -151,16 +152,30 @@ export function ImagePreview({ root, path, rev, contentOverride, mimeOverride }:
   return (
     <div class="preview-image">
       <div class="preview-image-meta">
-        {meta.map(part => (
+        {meta.map((part) => (
           <span class="preview-meta-item" key={part}>
             {part}
           </span>
         ))}
       </div>
-      <button type="button" class="preview-image-canvas" onClick={event => setZoomTrigger(event.currentTarget)} data-tip={t('Zoom')} aria-label={t('Zoom')}>
+      <button
+        type="button"
+        class="preview-image-canvas"
+        onClick={(event) => setZoomTrigger(event.currentTarget)}
+        data-tip={t('Zoom')}
+        aria-label={t('Zoom')}
+      >
         <img src={state.url} alt={caption} draggable={false} onLoad={onLoad} />
       </button>
-      {zoomTrigger && <Lightbox trigger={zoomTrigger} src={state.url} alt={caption} caption={caption} onClose={() => setZoomTrigger(null)} />}
+      {zoomTrigger && (
+        <Lightbox
+          trigger={zoomTrigger}
+          src={state.url}
+          alt={caption}
+          caption={caption}
+          onClose={() => setZoomTrigger(null)}
+        />
+      )}
     </div>
   );
 }

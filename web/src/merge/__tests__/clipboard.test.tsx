@@ -17,7 +17,8 @@ beforeEach(() => {
 async function mount() {
   rpcTransport.replies({ mergeProgress: undefined, mergeFlushAndClose: undefined });
   const { container } = render(<MergeApp init={twoConflicts} winId="merge-clipboard" />);
-  const editor = (pane: string) => EditorView.findFromDOM(container.querySelector<HTMLElement>('.mg-' + pane + ' .cm-editor')!)!;
+  const editor = (pane: string) =>
+    EditorView.findFromDOM(container.querySelector<HTMLElement>('.mg-' + pane + ' .cm-editor')!)!;
   const result = editor('result');
   await waitFor(() => expect(result.state.doc.lineAt(result.state.selection.main.head).text).toBe('base-1'));
   return { editor, result };
@@ -49,8 +50,11 @@ it.each([
   fireEvent.click(popup.getByText('Copy'));
   expect(writeText).toHaveBeenCalledExactlyOnceWith(marker);
   expect(readText).not.toHaveBeenCalled();
-  expect([editor('left'), result, editor('right')].map(v => v.state.doc.toString()))
-    .toEqual([twoConflicts.left, twoConflicts.base, twoConflicts.right]);
+  expect([editor('left'), result, editor('right')].map((v) => v.state.doc.toString())).toEqual([
+    twoConflicts.left,
+    twoConflicts.base,
+    twoConflicts.right,
+  ]);
   expect(modelValue(result.state).contentModified).toBe(false);
 });
 
@@ -75,9 +79,12 @@ for (const action of ['Cut', 'Paste'] as const) {
     expect(result.state.doc.toString()).toBe(expected);
     expect(editor('left').state.doc.toString()).toBe(twoConflicts.left);
     expect(editor('right').state.doc.toString()).toBe(twoConflicts.right);
-    await waitFor(() => expect(rpcTransport.paramsOf('mergeProgress')).toMatchObject({
-      contentModified: true, lines: expected.split('\n'),
-    }));
+    await waitFor(() =>
+      expect(rpcTransport.paramsOf('mergeProgress')).toMatchObject({
+        contentModified: true,
+        lines: expected.split('\n'),
+      }),
+    );
     expect(rpcTransport.callsOf('mergeFlushAndClose')).toHaveLength(0);
   });
 
@@ -123,35 +130,42 @@ for (const action of ['Cut', 'Paste'] as const) {
     expect(modelValue(result.state).contentModified).toBe(false);
   });
 
-  it.each(['selection change', 'selection round trip', 'document edit', 'failed close'])(action + ' ignores a late transfer after a %s', async change => {
-    const { result } = await mount();
-    const transfer = pending();
-    fireEvent.click(menu(result).getByText(action));
-    if (change === 'selection change' || change === 'selection round trip') {
-      const original = result.state.selection;
-      const line = result.state.doc.line(2);
-      result.dispatch({ selection: { anchor: line.from, head: line.to } });
-      if (change === 'selection round trip') result.dispatch({ selection: original });
-    } else if (change === 'document edit') {
-      act(() => result.dispatch({ changes: { from: 0, to: 1, insert: 'H' }, userEvent: 'input.type' }));
-    } else {
-      rpcTransport.reply('mergeFlushAndClose', () => Promise.reject(new Error('save denied')));
-      await act(async () => rpcTransport.emitEvent('mergeCloseRequestedEvent', { sessionId: 'merge-clipboard' }));
-      expect((await screen.findByRole('alert')).textContent).toBe('save denied');
-      expect(rpcTransport.paramsOf('mergeFlushAndClose').lines).toEqual(twoConflicts.base.split('\n'));
-    }
-    const before = result.state.selection;
-    await act(async () => transfer.resolve('fixture'));
-    expect(result.state.doc.toString()).toBe(change === 'document edit' ? 'H' + twoConflicts.base.slice(1) : twoConflicts.base);
-    expect(result.state.selection.eq(before)).toBe(true);
-    expect(modelValue(result.state).contentModified).toBe(change === 'document edit');
-  });
+  it.each(['selection change', 'selection round trip', 'document edit', 'failed close'])(
+    action + ' ignores a late transfer after a %s',
+    async (change) => {
+      const { result } = await mount();
+      const transfer = pending();
+      fireEvent.click(menu(result).getByText(action));
+      if (change === 'selection change' || change === 'selection round trip') {
+        const original = result.state.selection;
+        const line = result.state.doc.line(2);
+        result.dispatch({ selection: { anchor: line.from, head: line.to } });
+        if (change === 'selection round trip') result.dispatch({ selection: original });
+      } else if (change === 'document edit') {
+        act(() => result.dispatch({ changes: { from: 0, to: 1, insert: 'H' }, userEvent: 'input.type' }));
+      } else {
+        rpcTransport.reply('mergeFlushAndClose', () => Promise.reject(new Error('save denied')));
+        await act(async () => rpcTransport.emitEvent('mergeCloseRequestedEvent', { sessionId: 'merge-clipboard' }));
+        expect((await screen.findByRole('alert')).textContent).toBe('save denied');
+        expect(rpcTransport.paramsOf('mergeFlushAndClose').lines).toEqual(twoConflicts.base.split('\n'));
+      }
+      const before = result.state.selection;
+      await act(async () => transfer.resolve('fixture'));
+      expect(result.state.doc.toString()).toBe(
+        change === 'document edit' ? 'H' + twoConflicts.base.slice(1) : twoConflicts.base,
+      );
+      expect(result.state.selection.eq(before)).toBe(true);
+      expect(modelValue(result.state).contentModified).toBe(change === 'document edit');
+    },
+  );
 }
 
 it('does not delete the Result selection when Paste reads an empty clipboard', async () => {
   const { result } = await mount();
   vi.mocked(readText).mockResolvedValueOnce('');
-  await act(async () => { fireEvent.click(menu(result).getByText('Paste')); });
+  await act(async () => {
+    fireEvent.click(menu(result).getByText('Paste'));
+  });
   expect(result.state.doc.toString()).toBe(twoConflicts.base);
   expect(modelValue(result.state).contentModified).toBe(false);
 });
@@ -160,23 +174,27 @@ it.each([
   { firstSettles: 'older', latest: 'new' },
   { firstSettles: 'newer', latest: 'new' },
   { firstSettles: 'newer', latest: '' },
-])('only the newest Paste can write (first settled: $firstSettles, newest value: "$latest")', async ({ firstSettles, latest }) => {
-  const { result } = await mount();
-  const oldRead = deferred<string>(), newRead = deferred<string>();
-  vi.mocked(readText).mockReturnValueOnce(oldRead.promise).mockReturnValueOnce(newRead.promise);
-  fireEvent.click(menu(result).getByText('Paste'));
-  fireEvent.click(menu(result).getByText('Paste'));
-  expect(readText).toHaveBeenCalledTimes(2);
-  const expected = latest ? 'header\nbase-1\nanchor\nbnew' : twoConflicts.base;
-  if (firstSettles === 'older') {
-    await act(async () => oldRead.resolve('stale'));
-    expect(result.state.doc.toString()).toBe(twoConflicts.base);
-    await act(async () => newRead.resolve(latest));
-  } else {
-    await act(async () => newRead.resolve(latest));
+])(
+  'only the newest Paste can write (first settled: $firstSettles, newest value: "$latest")',
+  async ({ firstSettles, latest }) => {
+    const { result } = await mount();
+    const oldRead = deferred<string>(),
+      newRead = deferred<string>();
+    vi.mocked(readText).mockReturnValueOnce(oldRead.promise).mockReturnValueOnce(newRead.promise);
+    fireEvent.click(menu(result).getByText('Paste'));
+    fireEvent.click(menu(result).getByText('Paste'));
+    expect(readText).toHaveBeenCalledTimes(2);
+    const expected = latest ? 'header\nbase-1\nanchor\nbnew' : twoConflicts.base;
+    if (firstSettles === 'older') {
+      await act(async () => oldRead.resolve('stale'));
+      expect(result.state.doc.toString()).toBe(twoConflicts.base);
+      await act(async () => newRead.resolve(latest));
+    } else {
+      await act(async () => newRead.resolve(latest));
+      expect(result.state.doc.toString()).toBe(expected);
+      await act(async () => oldRead.resolve('stale'));
+    }
     expect(result.state.doc.toString()).toBe(expected);
-    await act(async () => oldRead.resolve('stale'));
-  }
-  expect(result.state.doc.toString()).toBe(expected);
-  expect(modelValue(result.state).contentModified).toBe(!!latest);
-});
+    expect(modelValue(result.state).contentModified).toBe(!!latest);
+  },
+);

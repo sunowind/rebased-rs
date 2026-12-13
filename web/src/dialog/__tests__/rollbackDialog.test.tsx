@@ -22,13 +22,24 @@ function open(result: Promise<string | undefined> = Promise.resolve(undefined)) 
   const Dialog = getDialog('commit.rollback')!;
   const cancel = vi.fn();
   const submit = vi.fn(() => result);
-  render(<Dialog dialogId="rollback" props={{ files, selected: files.map(changeKey), groupByDirectory: true }} cancel={cancel} submit={submit} />);
+  render(
+    <Dialog
+      dialogId="rollback"
+      props={{ files, selected: files.map(changeKey), groupByDirectory: true }}
+      cancel={cancel}
+      submit={submit}
+    />,
+  );
   return { submit, cancel };
 }
 
 const button = (name: string) => screen.getByRole('button', { name }) as HTMLButtonElement;
 const remove = () => screen.getByRole('checkbox', { name: 'Delete local copies of added files' }) as HTMLInputElement;
-const check = (name: string) => screen.getAllByRole('treeitem').find(row => row.textContent?.includes(name))!.querySelector<HTMLInputElement>('input.tree-check')!;
+const check = (name: string) =>
+  screen
+    .getAllByRole('treeitem')
+    .find((row) => row.textContent?.includes(name))!
+    .querySelector<HTMLInputElement>('input.tree-check')!;
 const enter = () => fireEvent.keyDown(document.activeElement!, { key: 'Enter' });
 
 describe('Rollback selection', () => {
@@ -50,7 +61,7 @@ describe('Rollback selection', () => {
     expect(submit).toHaveBeenCalledExactlyOnceWith({ keys: [changeKey(files[0])], deleteAdded: false });
   });
 
-  it.each([2, 3])('B119/B121: Enter confirms only file %i and its explicit delete opt-in', index => {
+  it.each([2, 3])('B119/B121: Enter confirms only file %i and its explicit delete opt-in', (index) => {
     const { submit } = open();
     fireEvent.click(check('Changes'));
     fireEvent.click(check(index === 2 ? 'added.txt' : 'copied.txt'));
@@ -72,7 +83,10 @@ describe('Rollback selection', () => {
     fireEvent.click(check('copied.txt'));
     expect(remove().checked).toBe(false);
     fireEvent.click(button('Rollback'));
-    expect(submit).toHaveBeenCalledExactlyOnceWith({ keys: [0, 1, 3].map(i => changeKey(files[i])), deleteAdded: false });
+    expect(submit).toHaveBeenCalledExactlyOnceWith({
+      keys: [0, 1, 3].map((i) => changeKey(files[i])),
+      deleteAdded: false,
+    });
   });
 
   it('B120: Cancel after changing selection and opting into deletion never submits', () => {

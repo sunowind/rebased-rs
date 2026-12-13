@@ -16,18 +16,26 @@ export function useDiffWindowClose(enabled: boolean, path: string | undefined) {
   const [failure, setFailure] = useState<string>();
   const prompt = useRef<HTMLDialogElement>(null);
 
-  const onDirtyChange = useCallback((value: boolean) => { dirty.current = value; }, []);
-  const onRegisterSave = useCallback((value: Save | null) => { save.current = value; }, []);
-  const onError = useCallback((error: unknown) => { setFailure(errorText(error)); }, []);
+  const onDirtyChange = useCallback((value: boolean) => {
+    dirty.current = value;
+  }, []);
+  const onRegisterSave = useCallback((value: Save | null) => {
+    save.current = value;
+  }, []);
+  const onError = useCallback((error: unknown) => {
+    setFailure(errorText(error));
+  }, []);
   const closeApprovedWindow = useCallback(() => {
     if (!enabled || closing.current) return;
     closing.current = true;
     // This guard has already approved the close. Destroy directly using the existing Tauri
     // capability; close() requires a separate permission and would run the guard again.
-    void getCurrentWindow().destroy().catch(error => {
-      closing.current = false;
-      onError(error);
-    });
+    void getCurrentWindow()
+      .destroy()
+      .catch((error) => {
+        closing.current = false;
+        onError(error);
+      });
   }, [enabled, onError]);
 
   const requestClose = useCallback(() => {
@@ -40,21 +48,30 @@ export function useDiffWindowClose(enabled: boolean, path: string | undefined) {
     if (!enabled) return;
     let live = true;
     let unlisten: (() => void) | undefined;
-    void getCurrentWindow().onCloseRequested(event => {
-      if (closing.current || !dirty.current) return;
-      event.preventDefault();
-      requestClose();
-    }).then(off => {
-      if (live) unlisten = off;
-      else off();
-    }).catch(error => { if (live) onError(error); });
-    return () => { live = false; unlisten?.(); };
+    void getCurrentWindow()
+      .onCloseRequested((event) => {
+        if (closing.current || !dirty.current) return;
+        event.preventDefault();
+        requestClose();
+      })
+      .then((off) => {
+        if (live) unlisten = off;
+        else off();
+      })
+      .catch((error) => {
+        if (live) onError(error);
+      });
+    return () => {
+      live = false;
+      unlisten?.();
+    };
   }, [enabled, onError, requestClose]);
 
   useEffect(() => {
     if (!enabled) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || prompt.current?.open || document.querySelector('.popup')) return;
+      if (event.key !== 'Escape' || event.defaultPrevented || prompt.current?.open || document.querySelector('.popup'))
+        return;
       event.preventDefault();
       requestClose();
     };
@@ -66,10 +83,14 @@ export function useDiffWindowClose(enabled: boolean, path: string | undefined) {
     if (!confirming || !prompt.current) return;
     const dialog = prompt.current;
     dialog.showModal();
-    return () => { if (dialog.open) dialog.close(); };
+    return () => {
+      if (dialog.open) dialog.close();
+    };
   }, [confirming]);
 
-  const cancel = () => { if (!saving.current) setConfirming(false); };
+  const cancel = () => {
+    if (!saving.current) setConfirming(false);
+  };
   const discard = () => {
     if (saving.current) return;
     setConfirming(false);
@@ -82,7 +103,7 @@ export function useDiffWindowClose(enabled: boolean, path: string | undefined) {
     setFailure(undefined);
     try {
       // FileViewer also checks for edits made while the write was in flight.
-      if (save.current && await save.current() && !dirty.current) closeApprovedWindow();
+      if (save.current && (await save.current()) && !dirty.current) closeApprovedWindow();
     } catch (error) {
       onError(error);
     } finally {
@@ -98,19 +119,38 @@ export function useDiffWindowClose(enabled: boolean, path: string | undefined) {
     onDirtyChange,
     onRegisterSave,
     onError,
-    notice: failure ? <div class="diff-close-notice" role="alert">
-      <span>{t('Error')}: {failure}</span>
-      <button type="button" class="btn" onClick={() => setFailure(undefined)}>{t('Dismiss')}</button>
-    </div> : null,
+    notice: failure ? (
+      <div class="diff-close-notice" role="alert">
+        <span>
+          {t('Error')}: {failure}
+        </span>
+        <button type="button" class="btn" onClick={() => setFailure(undefined)}>
+          {t('Dismiss')}
+        </button>
+      </div>
+    ) : null,
     confirmation: confirming ? (
-      <dialog class="diff-close-confirm" ref={prompt} aria-labelledby="diff-close-title"
-        onCancel={event => { event.preventDefault(); cancel(); }}>
+      <dialog
+        class="diff-close-confirm"
+        ref={prompt}
+        aria-labelledby="diff-close-title"
+        onCancel={(event) => {
+          event.preventDefault();
+          cancel();
+        }}
+      >
         <h2 id="diff-close-title">{t('Unsaved changes in {0}', path ?? '')}</h2>
         <p>{t('The editor has changes that are not saved to disk yet.')}</p>
         <div class="diff-close-actions">
-          <button type="button" class="btn" autofocus disabled={busy} onClick={cancel}>{t('Cancel')}</button>
-          <button type="button" class="btn" disabled={busy} onClick={discard}>{t('Discard & Close')}</button>
-          <button type="button" class="btn primary" disabled={busy} onClick={() => void saveAndClose()}>{t('Save and Close')}</button>
+          <button type="button" class="btn" autofocus disabled={busy} onClick={cancel}>
+            {t('Cancel')}
+          </button>
+          <button type="button" class="btn" disabled={busy} onClick={discard}>
+            {t('Discard & Close')}
+          </button>
+          <button type="button" class="btn primary" disabled={busy} onClick={() => void saveAndClose()}>
+            {t('Save and Close')}
+          </button>
         </div>
       </dialog>
     ) : null,

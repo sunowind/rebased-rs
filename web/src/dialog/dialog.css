@@ -126,7 +126,7 @@
   margin-bottom: 4px;
 }
 .dialog .form-group-title::after {
-  content: '';
+  content: "";
   flex: 1;
   height: 1px;
   background: var(--separator);

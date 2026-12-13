@@ -7,7 +7,7 @@
 // characters and the listbox keyboard model. Escape / a backdrop click close it; the focus of the
 // element that had it when the palette opened is restored on unmount.
 
-import { ComponentChildren } from 'preact';
+import type { ComponentChildren } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { PaletteCategory, PaletteItem } from '../lib/commandPalette';
 import { filterPaletteItems, parsePaletteQuery } from '../lib/commandPalette';
@@ -67,7 +67,15 @@ export interface CommandPaletteProps {
   onError?: (err: unknown) => void;
 }
 
-export function CommandPalette({ items, initialPrefix = '', mruIds = [], loadingBranches = false, onClose, onExecuted, onError }: CommandPaletteProps) {
+export function CommandPalette({
+  items,
+  initialPrefix = '',
+  mruIds = [],
+  loadingBranches = false,
+  onClose,
+  onExecuted,
+  onError,
+}: CommandPaletteProps) {
   const [value, setValue] = useState(initialPrefix);
   const [active, setActive] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -150,7 +158,7 @@ export function CommandPalette({ items, initialPrefix = '', mruIds = [], loading
     const count = results.length;
     const step = (dir: 1 | -1) => {
       if (!count) return;
-      setActive(i => (i + dir + count) % count);
+      setActive((i) => (i + dir + count) % count);
     };
     // macOS Emacs/IntelliJ list keys (Ctrl+N / Ctrl+P): on Windows/Linux Ctrl+P is the palette toggle chord.
     const mac = navigator.platform.startsWith('Mac');
@@ -199,7 +207,7 @@ export function CommandPalette({ items, initialPrefix = '', mruIds = [], loading
   return (
     <div
       class="palette-backdrop"
-      onMouseDown={e => {
+      onMouseDown={(e) => {
         // Only the backdrop itself closes: a click inside the dialog must not.
         if (e.target === e.currentTarget) onClose();
       }}
@@ -220,18 +228,33 @@ export function CommandPalette({ items, initialPrefix = '', mruIds = [], loading
             spellcheck={false}
             autocomplete="off"
             value={value}
-            onInput={e => setValue((e.target as HTMLInputElement).value)}
+            onInput={(e) => setValue((e.target as HTMLInputElement).value)}
             onKeyDown={onKeyDown}
           />
         </div>
         <div class="palette-modes" role="group" aria-label={t('Search scope')}>
-          <button type="button" class={`palette-chip ${mode === 'action' ? 'selected' : ''}`} aria-pressed={mode === 'action'} onClick={() => switchMode('action')}>
+          <button
+            type="button"
+            class={`palette-chip ${mode === 'action' ? 'selected' : ''}`}
+            aria-pressed={mode === 'action'}
+            onClick={() => switchMode('action')}
+          >
             <span class="palette-prefix">&gt;</span> {t('Actions')}
           </button>
-          <button type="button" class={`palette-chip ${mode === 'branch' ? 'selected' : ''}`} aria-pressed={mode === 'branch'} onClick={() => switchMode('branch')}>
+          <button
+            type="button"
+            class={`palette-chip ${mode === 'branch' ? 'selected' : ''}`}
+            aria-pressed={mode === 'branch'}
+            onClick={() => switchMode('branch')}
+          >
             <span class="palette-prefix">@</span> {t('Branches')}
           </button>
-          <button type="button" class={`palette-chip ${mode === 'repo' ? 'selected' : ''}`} aria-pressed={mode === 'repo'} onClick={() => switchMode('repo')}>
+          <button
+            type="button"
+            class={`palette-chip ${mode === 'repo' ? 'selected' : ''}`}
+            aria-pressed={mode === 'repo'}
+            onClick={() => switchMode('repo')}
+          >
             <span class="palette-prefix">#</span> {t('Repositories')}
           </button>
           {loadingBranches && <span class="palette-loading">{t('Loading…')}</span>}
@@ -253,7 +276,9 @@ export function CommandPalette({ items, initialPrefix = '', mruIds = [], loading
                 onMouseMove={() => setActive(index)}
                 onClick={() => void execute(match.item)}
               >
-                <span class={`palette-category cat-${match.item.category.toLowerCase()}`}>{categoryLabel(match.item.category)}</span>
+                <span class={`palette-category cat-${match.item.category.toLowerCase()}`}>
+                  {categoryLabel(match.item.category)}
+                </span>
                 <span class="palette-text">
                   <span class="palette-title">
                     <Highlighted text={match.item.title} ranges={match.titleRanges} />

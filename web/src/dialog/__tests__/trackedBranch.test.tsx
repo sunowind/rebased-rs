@@ -15,7 +15,10 @@ const props = {
   branch: 'feature',
   current: 'origin/main',
   initial: first,
-  choices: [{ value: first, label: 'origin/main' }, { value: second, label: 'origin/develop' }],
+  choices: [
+    { value: first, label: 'origin/main' },
+    { value: second, label: 'origin/develop' },
+  ],
 };
 
 function open(overrides: Partial<typeof props> = {}) {

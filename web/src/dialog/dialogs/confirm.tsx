@@ -18,14 +18,14 @@ export interface ConfirmProps {
 /** Generic message dialog (Messages.showYesNoDialog and friends). Submits { button, checked }. */
 registerDialog<ConfirmProps>('confirm', ({ props, submit, cancel }) => {
   const [checked, setChecked] = useState(false);
-  const primary = props.buttons.find(b => b.primary) ?? props.buttons[0];
+  const primary = props.buttons.find((b) => b.primary) ?? props.buttons[0];
   return (
     <DialogFrame
       title={props.title}
       width={480}
       onCancel={cancel}
       onOk={() => void submit({ button: primary.id, checked })}
-      buttons={props.buttons.map(b => (
+      buttons={props.buttons.map((b) => (
         <Button key={b.id} primary={b.primary} onClick={() => void submit({ button: b.id, checked })}>
           {b.label}
         </Button>
@@ -36,7 +36,14 @@ registerDialog<ConfirmProps>('confirm', ({ props, submit, cancel }) => {
         <Icon name={`general/${props.icon ?? 'question'}Dialog`} size={20} />
         <div style={{ whiteSpace: 'pre-wrap', userSelect: 'text', lineHeight: '20px' }}>{props.message}</div>
       </div>
-      {props.details && <pre class="mono secondary" style={{ whiteSpace: 'pre-wrap', margin: 0, maxHeight: '240px', overflow: 'auto', userSelect: 'text' }}>{props.details}</pre>}
+      {props.details && (
+        <pre
+          class="mono secondary"
+          style={{ whiteSpace: 'pre-wrap', margin: 0, maxHeight: '240px', overflow: 'auto', userSelect: 'text' }}
+        >
+          {props.details}
+        </pre>
+      )}
     </DialogFrame>
   );
 });

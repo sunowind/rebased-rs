@@ -32,7 +32,15 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
-const bytes = (extra: Record<string, unknown> = {}) => ({ root: '/repo', path: 'assets/logo.png', base64: 'aGk=', size: 2048, mime: 'image/png', tooLarge: false, ...extra });
+const bytes = (extra: Record<string, unknown> = {}) => ({
+  root: '/repo',
+  path: 'assets/logo.png',
+  base64: 'aGk=',
+  size: 2048,
+  mime: 'image/png',
+  tooLarge: false,
+  ...extra,
+});
 
 describe('ImagePreview', () => {
   it('renders the raw bytes as a Blob URL image and revokes it on unmount', async () => {
@@ -40,7 +48,11 @@ describe('ImagePreview', () => {
     const { unmount } = render(<ImagePreview root="/repo" path="assets/logo.png" />);
 
     await waitFor(() => expect(document.querySelector('.preview-image-canvas img')).not.toBeNull());
-    expect(invokeMock).toHaveBeenCalledWith('repoReadFileBytes', { root: '/repo', path: 'assets/logo.png', rev: undefined });
+    expect(invokeMock).toHaveBeenCalledWith('repoReadFileBytes', {
+      root: '/repo',
+      path: 'assets/logo.png',
+      rev: undefined,
+    });
     const img = document.querySelector<HTMLImageElement>('.preview-image-canvas img')!;
     expect(img.getAttribute('src')).toBe('blob:mock-1');
     expect(img.getAttribute('alt')).toBe('assets/logo.png');
@@ -88,14 +100,27 @@ describe('ImagePreview', () => {
     render(<ImagePreview root="/repo" path="assets/logo.png" rev="abc1234" />);
     await waitFor(() => expect(screen.getByText('This image is too large to preview.')).toBeTruthy());
     expect(screen.queryByRole('button', { name: 'Open in Editor' })).toBeNull();
-    expect(invokeMock).toHaveBeenCalledWith('repoReadFileBytes', { root: '/repo', path: 'assets/logo.png', rev: 'abc1234' });
+    expect(invokeMock).toHaveBeenCalledWith('repoReadFileBytes', {
+      root: '/repo',
+      path: 'assets/logo.png',
+      rev: 'abc1234',
+    });
   });
 
   it('renders an edited SVG buffer without a host round trip', async () => {
-    render(<ImagePreview root="/repo" path="assets/icon.svg" contentOverride={'<svg xmlns="http://www.w3.org/2000/svg"/>'} rev="HEAD" />);
+    render(
+      <ImagePreview
+        root="/repo"
+        path="assets/icon.svg"
+        contentOverride={'<svg xmlns="http://www.w3.org/2000/svg"/>'}
+        rev="HEAD"
+      />,
+    );
     await waitFor(() => expect(document.querySelector('.preview-image-canvas img')).not.toBeNull());
     expect(invokeMock).not.toHaveBeenCalled();
-    expect(document.querySelector<HTMLImageElement>('.preview-image-canvas img')!.getAttribute('src')).toBe('blob:mock-1');
+    expect(document.querySelector<HTMLImageElement>('.preview-image-canvas img')!.getAttribute('src')).toBe(
+      'blob:mock-1',
+    );
   });
 
   it('reports a read error instead of an empty canvas', async () => {

@@ -56,7 +56,7 @@ describe('New/Edit Changelist', () => {
     expect(edit.submit).toHaveBeenCalledExactlyOnceWith({ name: 'Review', comment: '', makeActive: true });
   });
 
-  it.each([draft, saved])('B129: $mode Cancel discards all three fields', props => {
+  it.each([draft, saved])('B129: $mode Cancel discards all three fields', (props) => {
     const view = open(props);
     type(view.name, 'Discard this');
     type(view.comment, 'Unpublished text');
@@ -66,8 +66,11 @@ describe('New/Edit Changelist', () => {
     expect(view.submit).not.toHaveBeenCalled();
     view.unmount();
     const reopened = open(props);
-    expect([reopened.name.value, reopened.comment.value, reopened.active.checked])
-      .toEqual([props.name, props.comment, props.makeActive]);
+    expect([reopened.name.value, reopened.comment.value, reopened.active.checked]).toEqual([
+      props.name,
+      props.comment,
+      props.makeActive,
+    ]);
   });
 
   it('B127/B129: Enter during composition is not confirmation; pending requests cannot be repeated or falsely cancelled', async () => {

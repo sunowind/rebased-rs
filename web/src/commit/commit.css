@@ -213,7 +213,7 @@
 .message-box textarea {
   flex: 1;
   height: 100%;
-  font-family: 'JetBrains Mono', 'SF Mono', Menlo, monospace;
+  font-family: "JetBrains Mono", "SF Mono", Menlo, monospace;
   font-size: 13px;
   line-height: 18px;
   /* Layer 2 canvas on a Layer 1 sidebar: the editor is the only "writing surface" of the panel. */
@@ -292,7 +292,7 @@
   gap: 8px;
 }
 .options-popup .section::after {
-  content: '';
+  content: "";
   flex: 1;
   height: 1px;
   background: var(--separator);
@@ -509,7 +509,7 @@
   height: 9px;
 }
 .branches-sep::after {
-  content: '';
+  content: "";
   position: absolute;
   left: 0;
   right: 0;

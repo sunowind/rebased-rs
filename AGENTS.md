@@ -9,6 +9,7 @@
 - During Rust development, use `cargo check --locked -p <package>` for the affected package. Finish focused changes with `cargo test --locked -p <package>`, selecting the relevant test target or filter when appropriate. Do not run `check` just before a test that already compiles the same code.
 - For high-risk or cross-layer code changes and the final code delivery, retain the CI gates: `cargo fmt --all -- --check`, `cargo test --locked --workspace`, and `cargo clippy --locked --workspace --all-targets`.
 - After regenerating bindings for contract changes, verify drift with `pnpm gen-types --check` or a passing workspace test with `REBASED_TYPES_WRITE` unset; do not run both for the same revision.
+- Frontend style: run `pnpm --dir web format` to apply Biome, and `pnpm --dir web format:check` and `pnpm --dir web lint` to verify. The gate covers hand-written TS, TSX and CSS (including tests and Vite config), not generated bindings/WASM, vendored assets or data fixtures. Keep type checking separate.
 - Keep the frontend checks: `pnpm typecheck`, `node scripts/l10n-check.mjs`, and `pnpm --dir web test`. For runner changes, also run `python3 scripts/test_ui_fixture.py` and `python3 scripts/test_ui_runner.py`.
 - If `src-tauri/tauri.conf.json`, `src-tauri/capabilities/*`, or `src-tauri/src/windows.rs` changed, also run `cargo check --workspace --all-targets`.
 - Any edit under `web/src/**`, `src-tauri/tauri.conf.json`, or `src-tauri/src/windows.rs` must pass `.agents/skills/ui-verify/SKILL.md`.

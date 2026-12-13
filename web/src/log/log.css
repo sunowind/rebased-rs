@@ -38,7 +38,9 @@
   padding: 6px 2px;
   border-radius: 5px;
   cursor: pointer;
-  transition: background-color 120ms ease-out, color 120ms ease-out;
+  transition:
+    background-color 120ms ease-out,
+    color 120ms ease-out;
   /* A <button> for keyboard / AT support: the native chrome is reset here. */
   appearance: none;
   background: none;
@@ -58,7 +60,9 @@
   justify-content: center;
   border-radius: 5px;
   color: var(--fg-secondary);
-  transition: background-color 120ms ease, color 120ms ease;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
   appearance: none;
   background: none;
   border: none;
@@ -186,7 +190,9 @@
   flex: none;
   max-width: 220px;
   cursor: pointer;
-  transition: background-color 120ms ease-out, color 120ms ease-out;
+  transition:
+    background-color 120ms ease-out,
+    color 120ms ease-out;
 }
 .filter-chip:hover {
   background: var(--bg-action-hover);
@@ -524,7 +530,7 @@ button.link {
   color: var(--fg-secondary);
 }
 .cell.hash {
-  font-family: 'JetBrains Mono', 'SF Mono', Menlo, monospace;
+  font-family: "JetBrains Mono", "SF Mono", Menlo, monospace;
   font-size: 12px;
   letter-spacing: 0.01em;
 }
@@ -612,14 +618,14 @@ button.link:focus-visible {
   min-height: 0;
 }
 .details .subject-line {
-  font-family: 'JetBrains Mono', 'SF Mono', Menlo, monospace;
+  font-family: "JetBrains Mono", "SF Mono", Menlo, monospace;
   font-weight: 600;
   white-space: pre-wrap;
   word-break: break-word;
   margin-bottom: 12px;
 }
 .details .body {
-  font-family: 'JetBrains Mono', 'SF Mono', Menlo, monospace;
+  font-family: "JetBrains Mono", "SF Mono", Menlo, monospace;
   white-space: pre-wrap;
   word-break: break-word;
   margin: -6px 0 14px;
@@ -629,7 +635,7 @@ button.link:focus-visible {
 }
 .details .meta .hash {
   cursor: pointer;
-  font-family: 'JetBrains Mono', 'SF Mono', Menlo, monospace;
+  font-family: "JetBrains Mono", "SF Mono", Menlo, monospace;
   font-variant-numeric: tabular-nums;
 }
 .details .meta .committer {

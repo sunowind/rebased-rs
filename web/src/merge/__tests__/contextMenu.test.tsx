@@ -43,10 +43,17 @@ const acceptedRight = { resolvedLeft: false, resolvedRight: true, oneside: true 
 async function expectDraft(result: EditorView, first: string, second: string, flags: typeof open) {
   const lines = ['draft', 'header', first, 'anchor', second];
   expect(result.state.doc.toString()).toBe(lines.join('\n'));
-  await waitFor(() => expect(rpcTransport.paramsOf('mergeProgress')).toMatchObject({
-    result: 'CANCEL', contentModified: true, lines,
-    states: [{ start: 2, end: 3, ...open }, { start: 4, end: 5, ...flags }],
-  }));
+  await waitFor(() =>
+    expect(rpcTransport.paramsOf('mergeProgress')).toMatchObject({
+      result: 'CANCEL',
+      contentModified: true,
+      lines,
+      states: [
+        { start: 2, end: 3, ...open },
+        { start: 4, end: 5, ...flags },
+      ],
+    }),
+  );
   expect(rpcTransport.callsOf('mergeFlushAndClose')).toHaveLength(0);
 }
 
@@ -60,21 +67,24 @@ it.each([
   { pane: 'left', action: 'Ignore', text: 'base-2', flags: { ...open, resolvedLeft: true } },
   { pane: 'right', action: 'Ignore', text: 'base-2', flags: { ...open, resolvedRight: true } },
   { pane: 'result', action: 'Ignore', text: 'base-2', flags: resolved },
-])('$pane menu: $action affects the right-clicked conflict, not the old selection', async ({ pane, action, text, flags }) => {
-  const result = await openDraft();
-  const view = editor(pane);
-  const first = view.state.doc.line(pane === 'result' ? 3 : 2);
-  view.dispatch({ selection: { anchor: first.from, head: first.to } });
-  const second = pane === 'result' ? 5 : 4;
-  const hit = context(view, second);
-  expect(view.state.selection.main).toMatchObject({ from: hit, to: hit });
-  expect(screen.queryByRole('menuitem', { name: 'Resolve Automatically' })).toBeNull();
-  fireEvent.click(within(screen.getByRole('menu')).getByText(action));
-  expect(screen.queryByRole('menu')).toBeNull();
-  await expectDraft(result, 'base-1', text, flags);
-  context(view, second);
-  expect(within(screen.getByRole('menu')).queryByText(action)).toBeNull();
-});
+])(
+  '$pane menu: $action affects the right-clicked conflict, not the old selection',
+  async ({ pane, action, text, flags }) => {
+    const result = await openDraft();
+    const view = editor(pane);
+    const first = view.state.doc.line(pane === 'result' ? 3 : 2);
+    view.dispatch({ selection: { anchor: first.from, head: first.to } });
+    const second = pane === 'result' ? 5 : 4;
+    const hit = context(view, second);
+    expect(view.state.selection.main).toMatchObject({ from: hit, to: hit });
+    expect(screen.queryByRole('menuitem', { name: 'Resolve Automatically' })).toBeNull();
+    fireEvent.click(within(screen.getByRole('menu')).getByText(action));
+    expect(screen.queryByRole('menu')).toBeNull();
+    await expectDraft(result, 'base-1', text, flags);
+    context(view, second);
+    expect(within(screen.getByRole('menu')).queryByText(action)).toBeNull();
+  },
+);
 
 it('auto-resolves only the chosen eligible conflict and excludes a manually edited Result', async () => {
   const first = 'const a = 1, b = 2;';
@@ -93,26 +103,34 @@ it('auto-resolves only the chosen eligible conflict and excludes a manually edit
   context(result, 5);
   expect(screen.queryByRole('menuitem', auto)).toBeNull();
   expect(screen.queryByRole('menuitem', { name: 'Ignore' })).toBeNull();
-  act(() => result.dispatch({ changes: { from: result.state.doc.line(3).from, insert: '// ' }, userEvent: 'input.type' }));
+  act(() =>
+    result.dispatch({ changes: { from: result.state.doc.line(3).from, insert: '// ' }, userEvent: 'input.type' }),
+  );
   context(result, 3);
   expect(screen.queryByRole('menuitem', auto)).toBeNull();
   expect(screen.getByRole('menuitem', { name: 'Ignore' })).toBeTruthy();
   await expectDraft(result, '// ' + first, 'const x = 30, y = 40;', resolved);
 });
 
-it.each([false, true])('keeps an existing Result selection on right click (includes second line: %s)', async includeSecond => {
-  const result = await openDraft();
-  const anchor = result.state.doc.line(3).from;
-  const second = result.state.doc.line(5);
-  const head = includeSecond ? second.to : second.from;
-  result.dispatch({ selection: { anchor, head } });
-  context(result, 4); // unchanged line inside the selection; not a conflict by itself
-  expect(result.state.selection.main).toMatchObject({ anchor, head });
-  fireEvent.click(within(screen.getByRole('menu')).getByText('Accept Left Side'));
-  const lines = ['draft', 'header', 'left-1', 'anchor', includeSecond ? 'left-2' : 'base-2'];
-  expect(result.state.doc.toString()).toBe(lines.join('\n'));
-  await waitFor(() => expect(rpcTransport.paramsOf('mergeProgress')).toMatchObject({
-    lines, states: [acceptedLeft, includeSecond ? acceptedLeft : open],
-  }));
-  expect(rpcTransport.callsOf('mergeFlushAndClose')).toHaveLength(0);
-});
+it.each([false, true])(
+  'keeps an existing Result selection on right click (includes second line: %s)',
+  async (includeSecond) => {
+    const result = await openDraft();
+    const anchor = result.state.doc.line(3).from;
+    const second = result.state.doc.line(5);
+    const head = includeSecond ? second.to : second.from;
+    result.dispatch({ selection: { anchor, head } });
+    context(result, 4); // unchanged line inside the selection; not a conflict by itself
+    expect(result.state.selection.main).toMatchObject({ anchor, head });
+    fireEvent.click(within(screen.getByRole('menu')).getByText('Accept Left Side'));
+    const lines = ['draft', 'header', 'left-1', 'anchor', includeSecond ? 'left-2' : 'base-2'];
+    expect(result.state.doc.toString()).toBe(lines.join('\n'));
+    await waitFor(() =>
+      expect(rpcTransport.paramsOf('mergeProgress')).toMatchObject({
+        lines,
+        states: [acceptedLeft, includeSecond ? acceptedLeft : open],
+      }),
+    );
+    expect(rpcTransport.callsOf('mergeFlushAndClose')).toHaveLength(0);
+  },
+);

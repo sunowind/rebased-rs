@@ -27,18 +27,34 @@ function open(kind: string, props: unknown) {
   return { submit, cancel };
 }
 
-const enter = (target: Element, init: KeyboardEventInit = {}) => fireEvent.keyDown(target, { key: 'Enter', cancelable: true, ...init });
+const enter = (target: Element, init: KeyboardEventInit = {}) =>
+  fireEvent.keyDown(target, { key: 'Enter', cancelable: true, ...init });
 const button = (name: string) => screen.getByRole('button', { name }) as HTMLButtonElement;
 const conflicts = (resolved = false) => ({
-  rows: ['a', 'b'].map(key => ({
-    key, root: '/repo', repoName: 'repo', path: key + '.txt', kind: 'text',
-    yours: 'Yours', theirs: 'Theirs', resolved, reviewed: resolved, mergeable: true,
+  rows: ['a', 'b'].map((key) => ({
+    key,
+    root: '/repo',
+    repoName: 'repo',
+    path: key + '.txt',
+    kind: 'text',
+    yours: 'Yours',
+    theirs: 'Theirs',
+    resolved,
+    reviewed: resolved,
+    mergeable: true,
   })),
-  text: 'Conflicts', yours: 'Yours', theirs: 'Theirs', showResolvedGroup: true,
-  status: 'Review selection', allResolvedAndReviewed: resolved, canFinish: resolved,
-  canResolveAutomatically: false, busy: false,
+  text: 'Conflicts',
+  yours: 'Yours',
+  theirs: 'Theirs',
+  showResolvedGroup: true,
+  status: 'Review selection',
+  allResolvedAndReviewed: resolved,
+  canFinish: resolved,
+  canResolveAutomatically: false,
+  busy: false,
 });
-const selected = () => Array.from(document.querySelectorAll('.conflicts-file.selected'), row => row.getAttribute('data-key'));
+const selected = () =>
+  Array.from(document.querySelectorAll('.conflicts-file.selected'), (row) => row.getAttribute('data-key'));
 
 describe('DialogFrame Enter', () => {
   it('D-C02.1/D-C04.1: clicking the other text row changes the exact Enter target, once', async () => {
@@ -53,7 +69,9 @@ describe('DialogFrame Enter', () => {
     expect(enter(target, { keyCode: 229 })).toBe(true);
     enter(target, { repeat: true });
     expect(rpcTransport.callsOf('dialogConflictsOpen')).toHaveLength(0);
-    await act(async () => { expect(enter(target)).toBe(false); });
+    await act(async () => {
+      expect(enter(target)).toBe(false);
+    });
     enter(target, { repeat: true });
     expect(rpcTransport.callsOf('dialogConflictsOpen')).toHaveLength(1);
     expect(rpcTransport.last('dialogConflictsOpen')?.args).toEqual(['active', { keys: ['b'] }]);
@@ -86,7 +104,9 @@ describe('DialogFrame Enter', () => {
     expect(enter(finish, { keyCode: 229 })).toBe(false);
     expect(enter(finish, { repeat: true })).toBe(false);
     expect(rpcTransport.callsOf('dialogConflictsAcceptAndFinish')).toHaveLength(0);
-    await act(async () => { expect(enter(finish)).toBe(false); });
+    await act(async () => {
+      expect(enter(finish)).toBe(false);
+    });
     expect(rpcTransport.callsOf('dialogConflictsAcceptAndFinish')).toHaveLength(1);
     expect(rpcTransport.last('dialogConflictsAcceptAndFinish')?.args).toEqual(['active']);
     expect(rpcTransport.callsOf('dialogConflictsOpen')).toHaveLength(0);
@@ -115,23 +135,31 @@ describe('DialogFrame Enter', () => {
     expect(ok).toHaveBeenCalledOnce();
   });
 
-  it.each(['ctrlKey', 'metaKey'])('keeps ordinary Enter in the textarea and accepts only deliberate %s+Enter', modifier => {
-    const { submit } = open('log.newCommitMessage', { label: 'Message', message: 'preserve me' });
-    const field = screen.getByRole('textbox');
-    expect(document.activeElement).toBe(field);
-    expect(enter(field)).toBe(true);
-    expect(enter(field, { repeat: true })).toBe(true);
-    for (const extra of [{ isComposing: true }, { keyCode: 229 }, { repeat: true }]) {
-      expect(enter(field, { [modifier]: true, ...extra })).toBe(true);
-    }
-    expect(submit).not.toHaveBeenCalled();
-    expect(enter(field, { [modifier]: true })).toBe(false);
-    expect(submit).toHaveBeenCalledExactlyOnceWith({ message: 'preserve me' });
-  });
+  it.each(['ctrlKey', 'metaKey'])(
+    'keeps ordinary Enter in the textarea and accepts only deliberate %s+Enter',
+    (modifier) => {
+      const { submit } = open('log.newCommitMessage', { label: 'Message', message: 'preserve me' });
+      const field = screen.getByRole('textbox');
+      expect(document.activeElement).toBe(field);
+      expect(enter(field)).toBe(true);
+      expect(enter(field, { repeat: true })).toBe(true);
+      for (const extra of [{ isComposing: true }, { keyCode: 229 }, { repeat: true }]) {
+        expect(enter(field, { [modifier]: true, ...extra })).toBe(true);
+      }
+      expect(submit).not.toHaveBeenCalled();
+      expect(enter(field, { [modifier]: true })).toBe(false);
+      expect(submit).toHaveBeenCalledExactlyOnceWith({ message: 'preserve me' });
+    },
+  );
 
   it('leaves popup selection, secondary activation and Escape with their existing owners', () => {
     const { submit, cancel } = open('confirm', {
-      title: 'Preview', message: 'Proceed?', buttons: [{ id: 'no', label: 'Cancel' }, { id: 'ok', label: 'OK', primary: true }],
+      title: 'Preview',
+      message: 'Proceed?',
+      buttons: [
+        { id: 'no', label: 'Cancel' },
+        { id: 'ok', label: 'OK', primary: true },
+      ],
     });
     const secondary = button('Cancel');
     secondary.focus();

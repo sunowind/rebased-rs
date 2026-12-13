@@ -65,7 +65,8 @@ function sideLabel(column: string, fallback: string) {
 registerDialog<Payload>('commit.conflicts', ({ props, cancel, dialogId }) => {
   const [data, setData] = useState<Payload>(props);
   /** The first file row of the tree: unresolved files come first. */
-  const firstFile = (p: Payload) => [...p.rows].sort((a, b) => Number(a.resolved) - Number(b.resolved) || order(a, b))[0]?.key;
+  const firstFile = (p: Payload) =>
+    [...p.rows].sort((a, b) => Number(a.resolved) - Number(b.resolved) || order(a, b))[0]?.key;
   const [selected, setSelected] = useState<Set<string>>(new Set(firstFile(props) ? [firstFile(props)!] : []));
   const rangeAnchor = useRef<string | undefined>(selected.values().next().value);
   const [groupByDir, setGroupByDir] = useState(false);
@@ -76,27 +77,39 @@ registerDialog<Payload>('commit.conflicts', ({ props, cancel, dialogId }) => {
   const actionPending = useRef(false);
   useEffect(
     () =>
-      listenEvent(events.dialogRowsEvent, p => {
+      listenEvent(events.dialogRowsEvent, (p) => {
         if (p.dialogId !== dialogId) return;
         const snapshot = p.rows as unknown as Payload;
         setData(snapshot);
-        setSelected(sel => {
-          const keep = new Set([...sel].filter(k => snapshot.rows.some(r => r.key === k)));
+        setSelected((sel) => {
+          const keep = new Set([...sel].filter((k) => snapshot.rows.some((r) => r.key === k)));
           if (!keep.size && firstFile(snapshot)) keep.add(firstFile(snapshot)!);
           return keep;
         });
       }),
     [dialogId],
   );
-  useEffect(() => listenEvent(events.appDialogCloseEvent, p => { if (p.dialogId === dialogId) cancel(); }), [dialogId, cancel]);
-  useEffect(() => listenEvent(events.appDialogOpenEvent, p => { if (p.dialogId === dialogId) window.focus(); }), [dialogId]);
+  useEffect(
+    () =>
+      listenEvent(events.appDialogCloseEvent, (p) => {
+        if (p.dialogId === dialogId) cancel();
+      }),
+    [dialogId, cancel],
+  );
+  useEffect(
+    () =>
+      listenEvent(events.appDialogOpenEvent, (p) => {
+        if (p.dialogId === dialogId) window.focus();
+      }),
+    [dialogId],
+  );
 
   const lines = useMemo(() => {
     const out: Line[] = [];
     const add = (rows: ConflictRow[], group: string) => {
       const sorted = [...rows].sort(order);
       if (!groupByDir) {
-        sorted.forEach(row => out.push({ type: 'file', row, depth: 1 }));
+        sorted.forEach((row) => out.push({ type: 'file', row, depth: 1 }));
         return;
       }
       let lastDir: string | undefined;
@@ -109,8 +122,8 @@ registerDialog<Payload>('commit.conflicts', ({ props, cancel, dialogId }) => {
         out.push({ type: 'file', row, depth: dir ? 2 : 1 });
       }
     };
-    const unresolved = data.rows.filter(r => !r.resolved);
-    const resolved = data.rows.filter(r => r.resolved);
+    const unresolved = data.rows.filter((r) => !r.resolved);
+    const resolved = data.rows.filter((r) => r.resolved);
     if (unresolved.length) {
       out.push({ type: 'group', resolved: false, files: unresolved.length, key: 'g:unresolved' });
       if (!collapsed.has('g:unresolved')) add(unresolved, 'u');
@@ -123,13 +136,15 @@ registerDialog<Payload>('commit.conflicts', ({ props, cancel, dialogId }) => {
   }, [data, groupByDir, collapsed]);
 
   // Hidden selections survive re-expansion but cannot authorize an action.
-  const sel = data.rows.filter(r => selected.has(r.key) && !collapsed.has(r.resolved ? 'g:resolved' : 'g:unresolved'));
+  const sel = data.rows.filter(
+    (r) => selected.has(r.key) && !collapsed.has(r.resolved ? 'g:resolved' : 'g:unresolved'),
+  );
   const completeSelection = sel.length > 0 && sel.length === selected.size;
   const disabled = data.busy || opening;
-  const resolvedSelected = sel.some(r => r.resolved);
-  const allSelectedResolved = sel.length > 0 && sel.every(r => r.resolved);
+  const resolvedSelected = sel.some((r) => r.resolved);
+  const allSelectedResolved = sel.length > 0 && sel.every((r) => r.resolved);
   const canResolveManually = completeSelection && sel.every(canOpenManually);
-  const onlyRevertable = completeSelection && sel.every(r => (r.badge?.resolved ?? 0) > 0);
+  const onlyRevertable = completeSelection && sel.every((r) => (r.badge?.resolved ?? 0) > 0);
   const yoursLabel = sideLabel(data.yours, t('Yours'));
   const theirsLabel = sideLabel(data.theirs, t('Theirs'));
 
@@ -149,9 +164,10 @@ registerDialog<Payload>('commit.conflicts', ({ props, cancel, dialogId }) => {
   };
   const resolveManually = (rows: ConflictRow[]) => {
     if (!rows.length || !rows.every(canOpenManually)) return;
-    return runProtected(() => commands.dialogConflictsOpen(dialogId, { keys: rows.map(row => row.key) }));
+    return runProtected(() => commands.dialogConflictsOpen(dialogId, { keys: rows.map((row) => row.key) }));
   };
-  const accept = (keys: string[], yours: boolean) => void runProtected(() => commands.dialogConflictsAccept(dialogId, { keys, yours }));
+  const accept = (keys: string[], yours: boolean) =>
+    void runProtected(() => commands.dialogConflictsAccept(dialogId, { keys, yours }));
   const close = () => {
     if (!disabled && !actionPending.current) void commands.dialogClose(dialogId, null);
   };
@@ -167,11 +183,11 @@ registerDialog<Payload>('commit.conflicts', ({ props, cancel, dialogId }) => {
       rangeAnchor.current = next.has(key) ? key : next.values().next().value;
       setSelected(next);
     } else if (e.shiftKey && selected.size) {
-      const files = lines.filter((l): l is Extract<Line, { type: 'file' }> => l.type === 'file').map(l => l.row.key);
+      const files = lines.filter((l): l is Extract<Line, { type: 'file' }> => l.type === 'file').map((l) => l.row.key);
       // Keep the origin while extending back and forth. A collapsed origin starts a new range.
       const anchor = rangeAnchor.current;
       const origin = anchor && selected.has(anchor) ? anchor : selected.values().next().value;
-      const a = files.findIndex(k => k === origin);
+      const a = files.findIndex((k) => k === origin);
       const b = files.indexOf(key);
       rangeAnchor.current = a < 0 ? key : origin;
       setSelected(new Set(a < 0 ? [key] : files.slice(Math.min(a, b), Math.max(a, b) + 1)));
@@ -185,10 +201,23 @@ registerDialog<Payload>('commit.conflicts', ({ props, cancel, dialogId }) => {
     e.preventDefault();
     showMenu(
       [
-        { label: t('Accept ‘{0}’', yoursLabel), disabled: disabled || resolvedSelected || !completeSelection, action: () => accept([...selected], true) },
-        { label: t('Accept ‘{0}’', theirsLabel), disabled: disabled || resolvedSelected || !completeSelection, action: () => accept([...selected], false) },
+        {
+          label: t('Accept ‘{0}’', yoursLabel),
+          disabled: disabled || resolvedSelected || !completeSelection,
+          action: () => accept([...selected], true),
+        },
+        {
+          label: t('Accept ‘{0}’', theirsLabel),
+          disabled: disabled || resolvedSelected || !completeSelection,
+          action: () => accept([...selected], false),
+        },
         { separator: true },
-        { label: t('Revert Conflict Resolution'), icon: 'vcs/revert', disabled: disabled || !onlyRevertable, action: () => void runProtected(() => commands.dialogConflictsRevert(dialogId, { keys: [...selected] })) },
+        {
+          label: t('Revert Conflict Resolution'),
+          icon: 'vcs/revert',
+          disabled: disabled || !onlyRevertable,
+          action: () => void runProtected(() => commands.dialogConflictsRevert(dialogId, { keys: [...selected] })),
+        },
       ],
       anchorAt(e),
     );
@@ -196,7 +225,8 @@ registerDialog<Payload>('commit.conflicts', ({ props, cancel, dialogId }) => {
 
   /** InlineButtonRenderer: the column label with an "Accept" button on the hovered row (or the only selected one). */
   const sideCell = (row: ConflictRow, yours: boolean) => {
-    const show = !row.resolved && (hovered !== undefined ? hovered === row.key : sel.length === 1 && sel[0].key === row.key);
+    const show =
+      !row.resolved && (hovered !== undefined ? hovered === row.key : sel.length === 1 && sel[0].key === row.key);
     return (
       <td class="conflicts-side">
         <span class="conflicts-side-label">{yours ? row.yours : row.theirs}</span>
@@ -204,7 +234,7 @@ registerDialog<Payload>('commit.conflicts', ({ props, cancel, dialogId }) => {
           <button
             class="btn conflicts-accept"
             disabled={disabled}
-            onClick={e => {
+            onClick={(e) => {
               e.stopPropagation();
               accept([row.key], yours);
             }}
@@ -251,8 +281,10 @@ registerDialog<Payload>('commit.conflicts', ({ props, cancel, dialogId }) => {
           data.text
         )}
       </div>
-      {sel.some(row => !canOpenManually(row)) && (
-        <div class="conflicts-description secondary">{t('Accept a side to resolve binary or deleted/modified files.')}</div>
+      {sel.some((row) => !canOpenManually(row)) && (
+        <div class="conflicts-description secondary">
+          {t('Accept a side to resolve binary or deleted/modified files.')}
+        </div>
       )}
       <div class="conflicts-actions">
         <Button
@@ -261,7 +293,9 @@ registerDialog<Payload>('commit.conflicts', ({ props, cancel, dialogId }) => {
             data.busy
               ? undefined
               : data.canResolveAutomatically
-                ? t('Apply all non-conflicting changes and resolve simple conflicts (ones that can be resolved through static analysis) across all files')
+                ? t(
+                    'Apply all non-conflicting changes and resolve simple conflicts (ones that can be resolved through static analysis) across all files',
+                  )
                 : t('There are no simple conflicts to resolve')
           }
           onClick={() => void runProtected(() => commands.dialogConflictsResolveAutomatically(dialogId))}
@@ -275,10 +309,21 @@ registerDialog<Payload>('commit.conflicts', ({ props, cancel, dialogId }) => {
         <ActionButton
           icon="general/show"
           tip={t('View Options')}
-          menu={() => [{ label: t('Group by directory'), icon: 'actions/toggleVisibility', checked: groupByDir, action: () => setGroupByDir(!groupByDir) }]}
+          menu={() => [
+            {
+              label: t('Group by directory'),
+              icon: 'actions/toggleVisibility',
+              checked: groupByDir,
+              action: () => setGroupByDir(!groupByDir),
+            },
+          ]}
         />
       </div>
-      <div class={`panel-box conflicts-box ${disabled ? 'disabled' : ''}`} tabIndex={0} onMouseLeave={() => setHovered(undefined)}>
+      <div
+        class={`panel-box conflicts-box ${disabled ? 'disabled' : ''}`}
+        tabIndex={0}
+        onMouseLeave={() => setHovered(undefined)}
+      >
         <table class="table conflicts-table">
           <thead>
             <tr>
@@ -288,7 +333,7 @@ registerDialog<Payload>('commit.conflicts', ({ props, cancel, dialogId }) => {
             </tr>
           </thead>
           <tbody onContextMenu={contextMenu}>
-            {lines.map(l =>
+            {lines.map((l) =>
               l.type === 'group' ? (
                 <tr key={l.key} class="conflicts-group" onMouseEnter={() => setHovered(undefined)}>
                   <td colSpan={3}>
@@ -320,7 +365,7 @@ registerDialog<Payload>('commit.conflicts', ({ props, cancel, dialogId }) => {
                   key={l.row.key}
                   data-key={l.row.key}
                   class={`conflicts-file ${selected.has(l.row.key) ? 'selected' : ''}`}
-                  onMouseDown={e => !disabled && click(e, l.row.key)}
+                  onMouseDown={(e) => !disabled && click(e, l.row.key)}
                   onMouseEnter={() => setHovered(l.row.key)}
                   onDblClick={canOpenManually(l.row) ? () => void resolveManually([l.row]) : undefined}
                   title={l.row.badge ? badgeTip(l.row.badge) : undefined}

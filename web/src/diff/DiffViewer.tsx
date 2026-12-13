@@ -17,7 +17,16 @@ import { useDark } from '../lib/theme';
 import { FileViewer } from '../file/FileViewer';
 import { FilePreview } from '../preview/FilePreview';
 import { getPreviewKind, isBinaryImage } from '../preview/mediaKind';
-import { alignHunks, hunkSideLines, innerRangeCached, isGap, type Gap, type Item, type Kind, type SideRow } from './diffAlign';
+import {
+  alignHunks,
+  hunkSideLines,
+  innerRangeCached,
+  isGap,
+  type Gap,
+  type Item,
+  type Kind,
+  type SideRow,
+} from './diffAlign';
 import { highlightLines, loadLanguageParser, syncSyntaxVars, type CmParser, type SyntaxSegment } from './cmTheme';
 import { GAP_H, ROW_H, cssVars, rowOffsets, rowTop, useScrollMetrics, visibleRange, widestColumns } from './virtual';
 import './diff.css';
@@ -88,9 +97,15 @@ function computeSyntax(hunks: DiffHunk[], parser: CmParser): SyntaxMaps {
   const maps: SyntaxMaps = { old: new Map(), new: new Map() };
   for (const h of hunks) {
     const sides = hunkSideLines(h);
-    const oldSegs = highlightLines(parser, sides.old.map(l => l.s));
+    const oldSegs = highlightLines(
+      parser,
+      sides.old.map((l) => l.s),
+    );
     sides.old.forEach((l, i) => maps.old.set(l.n, oldSegs[i]));
-    const newSegs = highlightLines(parser, sides.new.map(l => l.s));
+    const newSegs = highlightLines(
+      parser,
+      sides.new.map((l) => l.s),
+    );
     sides.new.forEach((l, i) => maps.new.set(l.n, newSegs[i]));
   }
   return maps;
@@ -139,7 +154,8 @@ function buildView(items: Item[], blocks: number, unified: boolean): View {
     }
     // Changed block: all removed lines first, then all added lines (IntelliJ UnifiedDiffViewer).
     const block_: SideRow[] = [];
-    while (i < items.length && !isGap(items[i]) && (items[i] as SideRow).block === it.block) block_.push(items[i++] as SideRow);
+    while (i < items.length && !isGap(items[i]) && (items[i] as SideRow).block === it.block)
+      block_.push(items[i++] as SideRow);
     i--;
     for (const r of block_) if (r.left) rows.push({ kind: 'deleted', block: it.block, left: r.left, sign: '-' });
     for (const r of block_) if (r.right) rows.push({ kind: 'inserted', block: it.block, right: r.right, sign: '+' });
@@ -157,7 +173,17 @@ function* codeLines(rows: ViewItem[]): Generator<string> {
 }
 
 /** One code cell: syntax-colored spans with the word-level `inner` range on top. */
-function CodeText({ s, segs, innerFrom, innerTo }: { s: string; segs?: SyntaxSegment[]; innerFrom?: number; innerTo?: number }) {
+function CodeText({
+  s,
+  segs,
+  innerFrom,
+  innerTo,
+}: {
+  s: string;
+  segs?: SyntaxSegment[];
+  innerFrom?: number;
+  innerTo?: number;
+}) {
   if (!s) return <>{'\u00a0'}</>;
   const hasInner = innerFrom !== undefined && innerTo !== undefined && innerTo > innerFrom;
   if (!segs?.length && !hasInner) return <>{s}</>;
@@ -223,7 +249,8 @@ function SideBySide({ rows, from, to, syntax, current, onExpand }: RowsProps) {
       out.push(<GapRow key={i} gap={it.gap} onExpand={onExpand} />);
       continue;
     }
-    const [la, lb, ra, rb] = it.kind === 'modified' && it.left && it.right ? innerRangeCached(it.left.s, it.right.s) : [];
+    const [la, lb, ra, rb] =
+      it.kind === 'modified' && it.left && it.right ? innerRangeCached(it.left.s, it.right.s) : [];
     out.push(
       <div key={i} class={rowClass(it.kind, it.block, current)} data-block={it.block}>
         <span class="ln">{it.left?.n ?? ''}</span>
@@ -264,7 +291,23 @@ function Unified({ rows, from, to, syntax, current, onExpand }: RowsProps) {
 }
 
 /** Side-by-side / unified diff viewer (SimpleDiffViewer / UnifiedDiffViewer). */
-export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot, onOpenFile, rev, editable = false, onPrevFile, onNextFile, canPrevFile, canNextFile, onDirtyChange, onRegisterSave, onError }: DiffViewerProps) {
+export function DiffViewer({
+  path,
+  oldPath,
+  fetchDiff,
+  onOpenWindow,
+  repoRoot,
+  onOpenFile,
+  rev,
+  editable = false,
+  onPrevFile,
+  onNextFile,
+  canPrevFile,
+  canNextFile,
+  onDirtyChange,
+  onRegisterSave,
+  onError,
+}: DiffViewerProps) {
   const dark = useDark();
   const previewKind = getPreviewKind(path);
   /** Rich media preview is offered for a previewable file of a known repository. */
@@ -327,9 +370,10 @@ export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot, o
     let live = true;
     setFetching(true);
     setFailure(undefined);
-    request.fetchDiff(collapse ? COLLAPSED_CONTEXT : FULL_CONTEXT)
-      .then(diff => live && setLoaded({ request, diff }))
-      .catch(e => {
+    request
+      .fetchDiff(collapse ? COLLAPSED_CONTEXT : FULL_CONTEXT)
+      .then((diff) => live && setLoaded({ request, diff }))
+      .catch((e) => {
         if (!live) return;
         setLoaded(undefined);
         setFailure({ request, message: e instanceof Error ? e.message : String(e) });
@@ -344,7 +388,10 @@ export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot, o
     () => (diff && !diff.binary && !diff.tooLarge ? alignHunks(diff.hunks, diff.oldTotal, diff.newTotal) : undefined),
     [diff],
   );
-  const view = useMemo(() => (aligned ? buildView(aligned.items, aligned.blocks, unified) : undefined), [aligned, unified]);
+  const view = useMemo(
+    () => (aligned ? buildView(aligned.items, aligned.blocks, unified) : undefined),
+    [aligned, unified],
+  );
   useEffect(() => setCurrent(-1), [view]);
 
   // Syntax highlight of the changed hunks, by file extension (lazy, size-capped, theme independent).
@@ -360,7 +407,7 @@ export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot, o
       return;
     }
     let live = true;
-    void loadLanguageParser(diff.path).then(parser => {
+    void loadLanguageParser(diff.path).then((parser) => {
       if (!live) return;
       setSyntax(parser ? computeSyntax(diff.hunks, parser) : null);
     });
@@ -371,7 +418,10 @@ export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot, o
 
   // Row geometry (gaps are taller than code rows) and the widest line of the diff, which sizes
   // the horizontally scrolled canvas.
-  const offsets = useMemo(() => (view ? rowOffsets(view.rows.map(it => (isGap(it) ? GAP_H : ROW_H))) : undefined), [view]);
+  const offsets = useMemo(
+    () => (view ? rowOffsets(view.rows.map((it) => (isGap(it) ? GAP_H : ROW_H))) : undefined),
+    [view],
+  );
   const codeColumns = useMemo(() => (view ? widestColumns(codeLines(view.rows)) : 0), [view]);
   // The line-number column grows with the largest line number of the diff (5+ digits never clip).
   const lineDigits = useMemo(() => String(Math.max(9, diff?.oldTotal ?? 0, diff?.newTotal ?? 0)).length, [diff]);
@@ -406,7 +456,15 @@ export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot, o
   const title = oldPath && oldPath !== path ? `${oldPath} → ${path}` : path;
 
   let content: ComponentChildren;
-  if (!diff) content = loading ? t('Loading…') : <>{t('Cannot show diff')}{error && <span class="secondary diff-error">{error}</span>}</>;
+  if (!diff)
+    content = loading ? (
+      t('Loading…')
+    ) : (
+      <>
+        {t('Cannot show diff')}
+        {error && <span class="secondary diff-error">{error}</span>}
+      </>
+    );
   else if (diff.binary) content = t('Binary files differ');
   else if (diff.tooLarge) content = t('File is too large to show the difference.');
   else if (!view?.rows.length) content = t('Contents are identical');
@@ -415,7 +473,10 @@ export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot, o
     content = (
       <div
         class="diff-canvas"
-        style={cssVars({ '--diff-code-ch': `${codeColumns + 4}ch`, '--diff-ln': `max(60px, calc(${lineDigits}ch + 20px))` })}
+        style={cssVars({
+          '--diff-code-ch': `${codeColumns + 4}ch`,
+          '--diff-ln': `max(60px, calc(${lineDigits}ch + 20px))`,
+        })}
       >
         {padTop > 0 && <div style={{ height: `${padTop}px` }} />}
         {unified ? <Unified {...rows} /> : <SideBySide {...rows} />}
@@ -441,28 +502,62 @@ export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot, o
         )}
         {mode === 'diff' && (
           <>
-            <ActionButton icon="general/up" tip={t('Previous Difference')} shortcut="Shift+F7" disabled={!view?.blocks || current <= 0} onClick={() => go(-1)} />
-            <ActionButton icon="general/down" tip={t('Next Difference')} shortcut="F7" disabled={!view?.blocks || current >= (view?.blocks ?? 0) - 1} onClick={() => go(1)} />
+            <ActionButton
+              icon="general/up"
+              tip={t('Previous Difference')}
+              shortcut="Shift+F7"
+              disabled={!view?.blocks || current <= 0}
+              onClick={() => go(-1)}
+            />
+            <ActionButton
+              icon="general/down"
+              tip={t('Next Difference')}
+              shortcut="F7"
+              disabled={!view?.blocks || current >= (view?.blocks ?? 0) - 1}
+              onClick={() => go(1)}
+            />
             {(onPrevFile || onNextFile) && (
               <>
-                <ActionButton icon="general/left" tip={t('Previous File')} disabled={!onPrevFile || !canPrevFile} onClick={onPrevFile} />
-                <ActionButton icon="general/right" tip={t('Next File')} disabled={!onNextFile || !canNextFile} onClick={onNextFile} />
+                <ActionButton
+                  icon="general/left"
+                  tip={t('Previous File')}
+                  disabled={!onPrevFile || !canPrevFile}
+                  onClick={onPrevFile}
+                />
+                <ActionButton
+                  icon="general/right"
+                  tip={t('Next File')}
+                  disabled={!onNextFile || !canNextFile}
+                  onClick={onNextFile}
+                />
               </>
             )}
-            {onOpenWindow && <ActionButton icon="general/openNewTab" tip={t('Open in New Window')} onClick={onOpenWindow} />}
+            {onOpenWindow && (
+              <ActionButton icon="general/openNewTab" tip={t('Open in New Window')} onClick={onOpenWindow} />
+            )}
             <Separator />
             <ActionButton
               icon={unified ? 'diff/unified' : 'diff/sideBySide'}
               tip={t('Viewer')}
               menu={() => [
-                { label: t('Side-by-side viewer'), icon: 'diff/sideBySide', checked: !unified, action: () => {
-                  setUnified(false);
-                  persist('diff.unified', false);
-                } },
-                { label: t('Unified viewer'), icon: 'diff/unified', checked: unified, action: () => {
-                  setUnified(true);
-                  persist('diff.unified', true);
-                } },
+                {
+                  label: t('Side-by-side viewer'),
+                  icon: 'diff/sideBySide',
+                  checked: !unified,
+                  action: () => {
+                    setUnified(false);
+                    persist('diff.unified', false);
+                  },
+                },
+                {
+                  label: t('Unified viewer'),
+                  icon: 'diff/unified',
+                  checked: unified,
+                  action: () => {
+                    setUnified(true);
+                    persist('diff.unified', true);
+                  },
+                },
               ]}
             />
             <ActionButton
@@ -489,16 +584,27 @@ export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot, o
         )}
         {repoRoot && (
           <>
-            {onOpenFile && <ActionButton icon="general/edit" tip={t('Edit Source')} shortcut="F4" onClick={() => onOpenFile(repoRoot, path)} />}
+            {onOpenFile && (
+              <ActionButton
+                icon="general/edit"
+                tip={t('Edit Source')}
+                shortcut="F4"
+                onClick={() => onOpenFile(repoRoot, path)}
+              />
+            )}
             {!onOpenFile && canInlineEdit && !canEdit && (
               <ActionButton
                 icon="general/edit"
                 tip={t('Edit Source')}
                 toggled={mode === 'edit'}
-                onClick={() => setMode(m => (m === 'edit' ? 'diff' : 'edit'))}
+                onClick={() => setMode((m) => (m === 'edit' ? 'diff' : 'edit'))}
               />
             )}
-            <ActionButton icon="nodes/folder" tip={t('Reveal in Finder')} onClick={() => revealInFinder({ root: repoRoot, path })} />
+            <ActionButton
+              icon="nodes/folder"
+              tip={t('Reveal in Finder')}
+              onClick={() => revealInFinder({ root: repoRoot, path })}
+            />
           </>
         )}
         <Spacer />
@@ -508,21 +614,43 @@ export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot, o
         </span>
         {mode === 'diff' && view && (
           <span class="secondary diff-count">
-            {view.blocks === 0 ? t('No differences') : view.blocks === 1 ? t('{0} difference', 1) : t('{0} differences', view.blocks)}
+            {view.blocks === 0
+              ? t('No differences')
+              : view.blocks === 1
+                ? t('{0} difference', 1)
+                : t('{0} differences', view.blocks)}
           </span>
         )}
       </Toolbar>
-      <div class={`diff-body mono ${unified ? 'unified' : 'side'} ${wrap ? 'wrap' : ''} ${mode === 'diff' ? '' : 'hidden'}`} ref={body} tabIndex={0}
-        onKeyDown={e => {
+      <div
+        class={`diff-body mono ${unified ? 'unified' : 'side'} ${wrap ? 'wrap' : ''} ${mode === 'diff' ? '' : 'hidden'}`}
+        ref={body}
+        tabIndex={0}
+        onKeyDown={(e) => {
           // F4 belongs to this focused preview only, never a log tree or hidden tab.
-          if (!onOpenFile || !repoRoot || mode !== 'diff' || e.key !== 'F4' || e.defaultPrevented ||
-              e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.repeat || e.isComposing || e.keyCode === 229 ||
-              !e.currentTarget.contains(document.activeElement) || e.currentTarget.closest('.tab-view:not(.active), [inert]') ||
-              document.querySelector('.popup, [role="dialog"], dialog[open]')) return;
+          if (
+            !onOpenFile ||
+            !repoRoot ||
+            mode !== 'diff' ||
+            e.key !== 'F4' ||
+            e.defaultPrevented ||
+            e.ctrlKey ||
+            e.metaKey ||
+            e.altKey ||
+            e.shiftKey ||
+            e.repeat ||
+            e.isComposing ||
+            e.keyCode === 229 ||
+            !e.currentTarget.contains(document.activeElement) ||
+            e.currentTarget.closest('.tab-view:not(.active), [inert]') ||
+            document.querySelector('.popup, [role="dialog"], dialog[open]')
+          )
+            return;
           e.preventDefault();
           e.stopPropagation();
           onOpenFile(repoRoot, path);
-        }}>
+        }}
+      >
         {typeof content === 'string' ? <div class="diff-empty">{content}</div> : content}
       </div>
       {canPreview && mode === 'preview' && (
@@ -534,7 +662,17 @@ export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot, o
           never be lost by switching back to the diff or the preview. */}
       {(canEdit || canInlineEdit) && editMounted && (
         <div class={`diff-embedded ${mode === 'edit' ? '' : 'hidden'}`}>
-          <FileViewer root={repoRoot!} path={path} initialEdit embedded active={mode === 'edit'} onSaved={() => setDiffToken(n => n + 1)} onDirtyChange={onDirtyChange} onRegisterSave={onRegisterSave} onError={onError} />
+          <FileViewer
+            root={repoRoot!}
+            path={path}
+            initialEdit
+            embedded
+            active={mode === 'edit'}
+            onSaved={() => setDiffToken((n) => n + 1)}
+            onDirtyChange={onDirtyChange}
+            onRegisterSave={onRegisterSave}
+            onError={onError}
+          />
         </div>
       )}
     </div>

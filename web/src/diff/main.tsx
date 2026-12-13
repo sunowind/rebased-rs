@@ -82,26 +82,53 @@ function isRawTreeRevision(revision: string) {
 }
 
 /** Diff window: `diff.getDiff` with the context the viewer asks for (3 collapsed / huge expanded). */
-function DiffWindow({ repoRoot, path, oldPath, before, after, onDirtyChange, onRegisterSave, onError }: {
-  repoRoot: string; path: string; oldPath?: string; before: string; after: string;
+function DiffWindow({
+  repoRoot,
+  path,
+  oldPath,
+  before,
+  after,
+  onDirtyChange,
+  onRegisterSave,
+  onError,
+}: {
+  repoRoot: string;
+  path: string;
+  oldPath?: string;
+  before: string;
+  after: string;
   onDirtyChange: (dirty: boolean) => void;
   onRegisterSave: (save: (() => Promise<boolean>) | null) => void;
   onError: (error: unknown) => void;
 }) {
   const sourcePath = historicalRenameOldPath(path, oldPath, before, after);
   const fetchDiff = useCallback(
-    (context: number) => commands.diffGetDiff({ repoRoot, path, before, after, context, ...(sourcePath ? { oldPath: sourcePath } : {}) }),
+    (context: number) =>
+      commands.diffGetDiff({ repoRoot, path, before, after, context, ...(sourcePath ? { oldPath: sourcePath } : {}) }),
     [repoRoot, path, sourcePath, before, after],
   );
   // Immutable snapshots must not expose the local file in an editor or Finder.
   // Keep the root for the diff request but omit it from the viewer's source controls.
-  const comparison = !!sourcePath || before.startsWith('MERGE:') || after.startsWith('MERGE:')
-    || (isRawTreeRevision(before) && isRawTreeRevision(after));
+  const comparison =
+    !!sourcePath ||
+    before.startsWith('MERGE:') ||
+    after.startsWith('MERGE:') ||
+    (isRawTreeRevision(before) && isRawTreeRevision(after));
   // Mirror the host's working-tree sentinels; historical previews keep their own revision.
   const editable = ['', 'LOCAL', 'local', 'WORKTREE', 'worktree'].includes(after.trim());
-  return <DiffViewer path={path} oldPath={oldPath} fetchDiff={fetchDiff} repoRoot={comparison ? undefined : repoRoot}
-    rev={editable ? undefined : after} editable={editable}
-    onDirtyChange={onDirtyChange} onRegisterSave={onRegisterSave} onError={onError} />;
+  return (
+    <DiffViewer
+      path={path}
+      oldPath={oldPath}
+      fetchDiff={fetchDiff}
+      repoRoot={comparison ? undefined : repoRoot}
+      rev={editable ? undefined : after}
+      editable={editable}
+      onDirtyChange={onDirtyChange}
+      onRegisterSave={onRegisterSave}
+      onError={onError}
+    />
+  );
 }
 
 /** Blame window: `blame.blameFile` for the annotation, `blame.fileContent` for the code lines. */
@@ -112,12 +139,14 @@ function BlameWindow({ repoRoot, path, revision }: { repoRoot: string; path: str
 
   useEffect(() => {
     let live = true;
-    void commands.blameBlameFile({ repoRoot, path, revision })
-      .then(r => live && setLines(r))
-      .catch(e => live && setError(e instanceof Error ? e.message : String(e)));
+    void commands
+      .blameBlameFile({ repoRoot, path, revision })
+      .then((r) => live && setLines(r))
+      .catch((e) => live && setError(e instanceof Error ? e.message : String(e)));
     // The code column is optional: an older host without `fileContent` degrades to the hint.
-    void commands.blameFileContent({ repoRoot, path, revision })
-      .then(c => live && setContent(c))
+    void commands
+      .blameFileContent({ repoRoot, path, revision })
+      .then((c) => live && setContent(c))
       .catch(() => live && setContent(null));
     return () => {
       live = false;
@@ -131,16 +160,20 @@ function BlameWindow({ repoRoot, path, revision }: { repoRoot: string; path: str
 
 function App() {
   const { params, missing } = readParams();
-  const { onDirtyChange, onRegisterSave, onError, notice, confirmation } = useDiffWindowClose(inTauriShell, params?.path);
+  const { onDirtyChange, onRegisterSave, onError, notice, confirmation } = useDiffWindowClose(
+    inTauriShell,
+    params?.path,
+  );
 
   // Theme: start from the persisted system appearance, then follow the host's theme state
   // (boot snapshot + live `theme` events; the rpc dispatcher applies them to <body>).
   useEffect(() => {
     if (!inTauriShell) return;
-    void commands.appGetState()
-      .then(s => applyTheme(s.theme))
+    void commands
+      .appGetState()
+      .then((s) => applyTheme(s.theme))
       .catch(() => undefined);
-    return listenEvent(events.appThemeEvent, p => applyTheme(p.theme));
+    return listenEvent(events.appThemeEvent, (p) => applyTheme(p.theme));
   }, []);
 
   useEffect(() => {
@@ -161,7 +194,14 @@ function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  if (!inTauriShell) return <div class="diff-empty">{t('Browser preview: the desktop backend is not connected. Run the Rebased desktop app for full functionality.')}</div>;
+  if (!inTauriShell)
+    return (
+      <div class="diff-empty">
+        {t(
+          'Browser preview: the desktop backend is not connected. Run the Rebased desktop app for full functionality.',
+        )}
+      </div>
+    );
   if (!params) return <div class="diff-empty">{t('Missing URL parameters: {0}', missing.join(', '))}</div>;
 
   return (
@@ -171,8 +211,16 @@ function App() {
       {params.mode === 'blame' ? (
         <BlameWindow repoRoot={params.repoRoot} path={params.path} revision={params.revision} />
       ) : (
-        <DiffWindow repoRoot={params.repoRoot} path={params.path} oldPath={params.oldPath} before={params.before!} after={params.after!}
-          onDirtyChange={onDirtyChange} onRegisterSave={onRegisterSave} onError={onError} />
+        <DiffWindow
+          repoRoot={params.repoRoot}
+          path={params.path}
+          oldPath={params.oldPath}
+          before={params.before!}
+          after={params.after!}
+          onDirtyChange={onDirtyChange}
+          onRegisterSave={onRegisterSave}
+          onError={onError}
+        />
       )}
     </div>
   );

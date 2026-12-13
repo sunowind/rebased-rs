@@ -11,7 +11,8 @@ export function formatDate(unixSeconds: number): string {
   const now = new Date();
   // IntelliJ lower-cases the meridiem ("6:56 pm"); zh-cn and 24h locales are unaffected.
   const time = timeFormat.format(d).toLowerCase();
-  const sameDay = (a: Date, b: Date) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+  const sameDay = (a: Date, b: Date) =>
+    a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
   if (sameDay(d, now)) return t('Today {0}', time);
   const y = new Date(now);
   y.setDate(now.getDate() - 1);

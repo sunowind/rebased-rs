@@ -129,7 +129,7 @@ function CodeBlock({ code, lang }: { code: string; lang?: string }) {
     const ext = lang ? LANG_ALIAS[lang.toLowerCase()] : undefined;
     if (!ext || lines.length > MAX_FENCE_LINES) return;
     let live = true;
-    void loadLanguageParser(`snippet.${ext}`).then(parser => {
+    void loadLanguageParser(`snippet.${ext}`).then((parser) => {
       if (live && parser) setSegs(highlightLines(parser, lines));
     });
     return () => {
@@ -159,14 +159,17 @@ function CodeBlock({ code, lang }: { code: string; lang?: string }) {
 
 /** Relative image of the document, fetched from the repository as raw bytes. */
 function RepoImage({ ctx, src, alt }: { ctx: Ctx; src: string; alt: string }) {
-  const [state, setState] = useState<{ status: 'loading' | 'ready' | 'missing' | 'tooLarge'; url?: string }>({ status: 'loading' });
+  const [state, setState] = useState<{ status: 'loading' | 'ready' | 'missing' | 'tooLarge'; url?: string }>({
+    status: 'loading',
+  });
 
   useEffect(() => {
     let live = true;
     let created: string | undefined;
     setState({ status: 'loading' });
-    void commands.repoReadFileBytes({ root: ctx.root, path: src, rev: ctx.rev || undefined })
-      .then(res => {
+    void commands
+      .repoReadFileBytes({ root: ctx.root, path: src, rev: ctx.rev || undefined })
+      .then((res) => {
         if (!live) return;
         // An oversized blob has no payload: the placeholder explains it instead of a broken image.
         if (res.tooLarge) {
@@ -286,9 +289,9 @@ function renderList(token: MdToken, ctx: Ctx, key: string): ComponentChildren {
   const children = items.map((item, i) => {
     const itemKey = `${key}.${i}`;
     const tokens = item.tokens ?? [];
-    const task = item.task === true || tokens.some(tok => tok.type === 'checkbox');
+    const task = item.task === true || tokens.some((tok) => tok.type === 'checkbox');
     const checked = item.checked === true;
-    const body = tokens.filter(tok => tok.type !== 'checkbox');
+    const body = tokens.filter((tok) => tok.type !== 'checkbox');
     return (
       <li key={itemKey} class={task ? 'preview-task-item' : undefined}>
         {task && (
@@ -381,7 +384,8 @@ function renderBlocks(tokens: MdToken[], ctx: Ctx, keyPrefix: string): Component
         break;
       case 'code': {
         const code = token.text ?? '';
-        if ((token.lang ?? '').toLowerCase() === 'mermaid') out.push(<MermaidBlock key={key} code={code} class="preview-mermaid-block" />);
+        if ((token.lang ?? '').toLowerCase() === 'mermaid')
+          out.push(<MermaidBlock key={key} code={code} class="preview-mermaid-block" />);
         else out.push(<CodeBlock key={key} code={code} lang={token.lang || undefined} />);
         break;
       }

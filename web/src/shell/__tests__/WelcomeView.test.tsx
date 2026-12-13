@@ -6,7 +6,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RecentRepo } from '../../types/bindings';
 import { WelcomeView } from '../WelcomeView';
 
-const recent = (patch: Partial<RecentRepo> = {}): RecentRepo => ({ root: '/repo/rebased', name: 'rebased', ...patch } as RecentRepo);
+const recent = (patch: Partial<RecentRepo> = {}): RecentRepo =>
+  ({ root: '/repo/rebased', name: 'rebased', ...patch }) as RecentRepo;
 
 const renderWelcome = (props: Partial<Parameters<typeof WelcomeView>[0]> = {}) => {
   const handlers = { onPick: vi.fn(), onOpen: vi.fn(), onClone: vi.fn(), onCreate: vi.fn() };
@@ -50,7 +51,7 @@ describe('WelcomeView', () => {
     expect(screen.getByText('/repo/other')).toBeTruthy();
     expect(screen.queryByText('No recent repositories')).toBeNull();
 
-    const row = screen.getAllByRole('button').find(b => b.textContent?.includes('/repo/other'))!;
+    const row = screen.getAllByRole('button').find((b) => b.textContent?.includes('/repo/other'))!;
     expect(row.getAttribute('data-tip')).toBe('/repo/other');
     fireEvent.click(row);
     expect(handlers.onOpen).toHaveBeenCalledWith('/repo/other');

@@ -15,12 +15,23 @@ vi.mock('@tauri-apps/api/window', () => ({
 }));
 
 installDomShims();
-afterEach(() => { closePopup(); cleanup(); rpcTransport.reset(); });
+afterEach(() => {
+  closePopup();
+  cleanup();
+  rpcTransport.reset();
+});
 
 const params = { repoRoot: '/owner', path: 'three.txt', before: 'HEAD', after: 'WORKTREE' };
 const button = (name: string) => screen.getByRole<HTMLButtonElement>('button', { name });
 function threeChanges(context: number): FileDiffResult {
-  const spans = context === 3 ? [[1, 4], [10, 16], [22, 25]] : [[1, 25]];
+  const spans =
+    context === 3
+      ? [
+          [1, 4],
+          [10, 16],
+          [22, 25],
+        ]
+      : [[1, 25]];
   const hunks = spans.map(([start, end]) => {
     const lines: DiffLine[] = [];
     for (let i = start; i <= end; i++) {
@@ -44,7 +55,9 @@ it('routes one F7 per step across three differences and lets the Viewer popup ow
   try {
     history.replaceState(null, '', '/diff.html?' + new URLSearchParams(params));
     rpcTransport.reply('diffGetDiff', (p: Record<string, unknown>) => threeChanges(Number(p.context)));
-    await act(async () => { await import('../main'); });
+    await act(async () => {
+      await import('../main');
+    });
     await screen.findByText('3 differences');
     expect(rpcTransport.paramsOf('diffGetDiff')).toEqual({ ...params, context: 3 });
     const body = host.querySelector('.diff-body')!;
@@ -56,7 +69,11 @@ it('routes one F7 per step across three differences and lets the Viewer popup ow
       nav.mockClear();
       expect(fireEvent.keyDown(body, { key: 'F7', shiftKey })).toBe(false);
       expect(nav).toHaveBeenCalledTimes(1);
-      await waitFor(() => expect(host.querySelector<HTMLElement>('.diff-row.current')?.dataset.block).toBe(String([1, 13, 25].indexOf(line))));
+      await waitFor(() =>
+        expect(host.querySelector<HTMLElement>('.diff-row.current')?.dataset.block).toBe(
+          String([1, 13, 25].indexOf(line)),
+        ),
+      );
       expect(host.querySelectorAll('.diff-row.current')).toHaveLength(1);
       expect(host.querySelector('.diff-row.current')?.textContent).toContain('new-' + line);
       expect(prev.disabled).toBe(line === 1);
@@ -79,7 +96,7 @@ it('routes one F7 per step across three differences and lets the Viewer popup ow
     expect(host.querySelector<HTMLElement>('.diff-row.current')?.dataset.block).toBe('0');
     fireEvent.keyDown(body, { key: 'Escape' });
     expect(destroy).toHaveBeenCalledTimes(1);
-    expect(rpcTransport.methods().filter(m => m !== 'appGetState')).toEqual(['diffGetDiff']);
+    expect(rpcTransport.methods().filter((m) => m !== 'appGetState')).toEqual(['diffGetDiff']);
   } finally {
     window.removeEventListener(HUNK_NAV_EVENT, nav);
     mount(null, host);

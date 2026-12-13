@@ -49,11 +49,15 @@ export function GitOperationBanner({ repo, text, conflicts, logCommand }: Props)
     setConfirming(undefined);
     const target = { root: repo.root, expectedOperation: repo.operation, rebaseAbortToken: repo.rebaseAbortToken };
     const id = { continue: 'continueOperation', skip: 'skipCommit', abort: 'abortOperation' }[action];
-    const request = logCommand ? logCommand('ideagittool.' + id, target) : commands.commitOperation({ action, ...target });
-    fire(request.finally(() => {
-      submitting.current = false;
-      setPending(false);
-    }));
+    const request = logCommand
+      ? logCommand('ideagittool.' + id, target)
+      : commands.commitOperation({ action, ...target });
+    fire(
+      request.finally(() => {
+        submitting.current = false;
+        setPending(false);
+      }),
+    );
   };
   const blocked = pending || unverifiable;
   if (!confirming) {
@@ -62,17 +66,42 @@ export function GitOperationBanner({ repo, text, conflicts, logCommand }: Props)
         <span>{text}</span>
         <span class="spacer" />
         {conflicts ? (
-          <button type="button" class="link" disabled={pending} onClick={() => fire(commands.commitResolveConflicts({ root: repo.root }))}>{t('Resolve…')}</button>
-        ) : repo.operation !== 'bisect' && (
-          <button type="button" class="link" disabled={blocked} onClick={() => submit('continue')}>{logCommand ? t('Continue') : labels.continue}</button>
+          <button
+            type="button"
+            class="link"
+            disabled={pending}
+            onClick={() => fire(commands.commitResolveConflicts({ root: repo.root }))}
+          >
+            {t('Resolve…')}
+          </button>
+        ) : (
+          repo.operation !== 'bisect' && (
+            <button type="button" class="link" disabled={blocked} onClick={() => submit('continue')}>
+              {logCommand ? t('Continue') : labels.continue}
+            </button>
+          )
         )}
         {(rebase || (!logCommand && (repo.operation === 'cherry-pick' || repo.operation === 'revert'))) && (
-          <button ref={skip} type="button" class="link" disabled={blocked}
-            onClick={rebase ? () => setConfirming('skip') : () => submit('skip')}>{logCommand ? t('Skip') : t('Skip Commit')}</button>
+          <button
+            ref={skip}
+            type="button"
+            class="link"
+            disabled={blocked}
+            onClick={rebase ? () => setConfirming('skip') : () => submit('skip')}
+          >
+            {logCommand ? t('Skip') : t('Skip Commit')}
+          </button>
         )}
         {(!logCommand || repo.operation !== 'bisect') && (
-          <button ref={abort} type="button" class="link" disabled={blocked}
-            onClick={rebase ? () => setConfirming('abort') : () => submit('abort')}>{logCommand ? t('Abort') : labels.abort}</button>
+          <button
+            ref={abort}
+            type="button"
+            class="link"
+            disabled={blocked}
+            onClick={rebase ? () => setConfirming('abort') : () => submit('abort')}
+          >
+            {logCommand ? t('Abort') : labels.abort}
+          </button>
         )}
         {unverifiable && <span role="status">{t('Cannot verify this rebase. Refresh before proceeding.')}</span>}
       </div>
@@ -80,17 +109,29 @@ export function GitOperationBanner({ repo, text, conflicts, logCommand }: Props)
   }
   const skipping = confirming === 'skip';
   return (
-    <div class="banner warning operation-banner" role="alertdialog" aria-label={skipping ? t('Skip Commit') : labels.abort} aria-describedby={warningId} onKeyDown={e => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      e.stopPropagation();
-      setConfirming(undefined);
-    }}>
-      <span id={warningId} class="commit-abort-warning">{skipping
-        ? t('Drop the current commit from the rebase in {0}? Local changes may be lost.', repo.root)
-        : t('{0} in {1}? Local changes may be lost.', labels.abort, repo.root)}</span>
-      <button ref={cancel} type="button" class="link" onClick={() => setConfirming(undefined)}>{t('Cancel')}</button>
-      <button type="button" class="link" onClick={() => submit(confirming)}>{skipping ? t('Skip') : t('Abort')}</button>
+    <div
+      class="banner warning operation-banner"
+      role="alertdialog"
+      aria-label={skipping ? t('Skip Commit') : labels.abort}
+      aria-describedby={warningId}
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape') return;
+        e.preventDefault();
+        e.stopPropagation();
+        setConfirming(undefined);
+      }}
+    >
+      <span id={warningId} class="commit-abort-warning">
+        {skipping
+          ? t('Drop the current commit from the rebase in {0}? Local changes may be lost.', repo.root)
+          : t('{0} in {1}? Local changes may be lost.', labels.abort, repo.root)}
+      </span>
+      <button ref={cancel} type="button" class="link" onClick={() => setConfirming(undefined)}>
+        {t('Cancel')}
+      </button>
+      <button type="button" class="link" onClick={() => submit(confirming)}>
+        {skipping ? t('Skip') : t('Abort')}
+      </button>
     </div>
   );
 }

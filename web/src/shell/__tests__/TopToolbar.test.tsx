@@ -6,13 +6,15 @@ import { TopToolbar } from '../TopToolbar';
 afterEach(cleanup);
 
 describe('repository tab keyboard activation', () => {
-  it.each(['Enter', ' '])('does not consume %j from the nested close button', key => {
+  it.each(['Enter', ' '])('does not consume %j from the nested close button', (key) => {
     const onSelectRepo = vi.fn();
     const onCloseRepo = vi.fn();
     const root = '/repo/alpha';
     render(
       <TopToolbar
-        repos={[{ root, name: 'alpha', activeBranch: 'main', headShort: null, ahead: 0, behind: 0, hasTrackedChanges: false }]}
+        repos={[
+          { root, name: 'alpha', activeBranch: 'main', headShort: null, ahead: 0, behind: 0, hasTrackedChanges: false },
+        ]}
         activeRoot={root}
         consoleVisible={false}
         branchesOpen={false}

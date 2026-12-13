@@ -55,9 +55,12 @@ it('rebuilds edge, internal and hard hunks independently for all three whitespac
     const previous = editor('result');
     choose(label);
     await waitFor(() => expect(editor('result')).not.toBe(previous));
-    expect(rpcTransport.last('mergeSaveSettings')?.args).toEqual(['merge-policy', { ...init.settings, ignore, editorVersion: editorVersion++ }]);
+    expect(rpcTransport.last('mergeSaveSettings')?.args).toEqual([
+      'merge-policy',
+      { ...init.settings, ignore, editorVersion: editorVersion++ },
+    ]);
     const result = editor('result');
-    expect(modelValue(result.state).states.map(s => s.start)).toEqual(starts);
+    expect(modelValue(result.state).states.map((s) => s.start)).toEqual(starts);
     expect(result.state.doc.toString()).toBe(fixture.base);
     expect(modelValue(result.state).contentModified).toBe(false);
     expect(screen.queryByRole('dialog')).toBeNull();
@@ -87,8 +90,14 @@ it('keeps a restored draft on Continue and never replays it after confirmed rest
   expect(status()).toBe('1 change, 1 conflict');
   await waitFor(() => expect(rpcTransport.callsOf('mergeProgress')).toHaveLength(2));
   expect(rpcTransport.paramsOf('mergeProgress')).toMatchObject({
-    editorVersion: 42, result: 'CANCEL', lines: fixture.base.split('\n'), contentModified: false,
-    states: [{ start: 3, end: 4 }, { start: 5, end: 6, resolvedLeft: false, resolvedRight: false }],
+    editorVersion: 42,
+    result: 'CANCEL',
+    lines: fixture.base.split('\n'),
+    contentModified: false,
+    states: [
+      { start: 3, end: 4 },
+      { start: 5, end: 6, resolvedLeft: false, resolvedRight: false },
+    ],
   });
   expect(rpcTransport.callsOf('mergeFlushAndClose')).toHaveLength(0);
   await act(async () => rpcTransport.emitEvent('mergeCloseRequestedEvent', { sessionId: 'merge-policy' }));
@@ -131,7 +140,8 @@ it('changes word and line decorations, not the draft or the conflict markers', a
       const conflict = view.contentDOM.querySelector('.mg-line.mg-conflict');
       expect(conflict).not.toBeNull();
       const words = conflict!.querySelector('.mg-inner-conflict');
-      if (highlight === 'words' && side !== 'left') expect(words?.textContent).toContain(side === 'result' ? 'base' : side);
+      if (highlight === 'words' && side !== 'left')
+        expect(words?.textContent).toContain(side === 'result' ? 'base' : side);
       else expect(words).toBeNull();
     }
     expect(result.contentDOM.querySelectorAll('.mg-line.mg-modified')).toHaveLength(highlight === 'none' ? 0 : 2);

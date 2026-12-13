@@ -14,9 +14,10 @@ export function RepoHealthBanner({ repo, onRefresh }: RepoHealthBannerProps) {
     <div class="shell-health-warning" role="alert">
       {repo.watchError
         ? t('File watching failed. Repository status may be out of date; reopen the repository to restart watching.')
-        : t('Repository refresh failed. Displayed status may be out of date.')}
-      {' '}
-      <button type="button" onClick={() => onRefresh(repo.root)}>{t('Refresh')}</button>
+        : t('Repository refresh failed. Displayed status may be out of date.')}{' '}
+      <button type="button" onClick={() => onRefresh(repo.root)}>
+        {t('Refresh')}
+      </button>
     </div>
   );
 }

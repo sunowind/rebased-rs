@@ -95,7 +95,15 @@ export function BranchesPopup({ anchor, onClose, onRunTop, root, onOperation, on
       aria-label={t('Branches')}
       style={{ left: `${anchor.left}px`, top: `${anchor.bottom + GAP}px` }}
     >
-      <BranchesPopupContent autoFocus popup root={root} onOperation={onOperation} onCloseRequest={onClose} onRunTop={onRunTop} onError={onError} />
+      <BranchesPopupContent
+        autoFocus
+        popup
+        root={root}
+        onOperation={onOperation}
+        onCloseRequest={onClose}
+        onRunTop={onRunTop}
+        onError={onError}
+      />
     </div>
   );
 }

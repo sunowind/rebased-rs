@@ -14,40 +14,57 @@ afterEach(() => {
 
 const root = '/B/project';
 const click = async (name: string) => {
-  await act(async () => { fireEvent.click(screen.getByRole('button', { name })); });
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name }));
+  });
 };
 
-it.each(['Soft', 'Mixed', 'Hard', 'Keep'])('C13.21 shows the checkout, commits only the typed target and %s mode', async mode => {
-  const submit = vi.fn(async (_value: unknown) => undefined);
-  render(<DialogView kind="ops.reset" dialogId="reset-b" props={{ root, branch: 'topic', editable: true, commits: [] }}
-    onSubmit={submit} onCancel={vi.fn()} />);
-  expect(screen.getByText(root)).toBeTruthy();
-  expect(screen.getByText('topic')).toBeTruthy();
-  const input = screen.getByRole('textbox');
-  expect(input).toHaveProperty('value', 'HEAD');
-  expect(screen.getByRole('radio', { name: 'Mixed' })).toHaveProperty('checked', true);
-  fireEvent.input(input, { target: { value: '  ' } });
-  fireEvent.click(screen.getByRole('radio', { name: mode }));
-  const action = mode === 'Hard' ? 'Hard Reset' : 'Reset';
-  expect(screen.getByRole('button', { name: action })).toHaveProperty('disabled', true);
-  fireEvent.keyDown(input, { key: 'Enter' });
-  const target = 'bc'.repeat(20);
-  fireEvent.input(input, { target: { value: target } });
-  expect(input).toHaveProperty('value', target);
-  expect(screen.getByRole('radio', { name: mode })).toHaveProperty('checked', true);
-  if (mode === 'Hard') fireEvent.keyDown(input, { key: 'Enter' });
-  expect(submit).not.toHaveBeenCalled();
-  await click(action);
-  expect(submit.mock.calls).toEqual([[{ target, mode: mode.toLowerCase() }]]);
-});
+it.each(['Soft', 'Mixed', 'Hard', 'Keep'])(
+  'C13.21 shows the checkout, commits only the typed target and %s mode',
+  async (mode) => {
+    const submit = vi.fn(async (_value: unknown) => undefined);
+    render(
+      <DialogView
+        kind="ops.reset"
+        dialogId="reset-b"
+        props={{ root, branch: 'topic', editable: true, commits: [] }}
+        onSubmit={submit}
+        onCancel={vi.fn()}
+      />,
+    );
+    expect(screen.getByText(root)).toBeTruthy();
+    expect(screen.getByText('topic')).toBeTruthy();
+    const input = screen.getByRole('textbox');
+    expect(input).toHaveProperty('value', 'HEAD');
+    expect(screen.getByRole('radio', { name: 'Mixed' })).toHaveProperty('checked', true);
+    fireEvent.input(input, { target: { value: '  ' } });
+    fireEvent.click(screen.getByRole('radio', { name: mode }));
+    const action = mode === 'Hard' ? 'Hard Reset' : 'Reset';
+    expect(screen.getByRole('button', { name: action })).toHaveProperty('disabled', true);
+    fireEvent.keyDown(input, { key: 'Enter' });
+    const target = 'bc'.repeat(20);
+    fireEvent.input(input, { target: { value: target } });
+    expect(input).toHaveProperty('value', target);
+    expect(screen.getByRole('radio', { name: mode })).toHaveProperty('checked', true);
+    if (mode === 'Hard') fireEvent.keyDown(input, { key: 'Enter' });
+    expect(submit).not.toHaveBeenCalled();
+    await click(action);
+    expect(submit.mock.calls).toEqual([[{ target, mode: mode.toLowerCase() }]]);
+  },
+);
 
 const head = 'refs/heads/topic';
 function openHistory(kind: 'merge' | 'rebase') {
   const submit = vi.fn(async (_value: unknown) => undefined);
   const refs = { [root]: [{ value: head }] };
   const props = {
-    root, repos: [{ root, name: 'project', branch: 'main' }],
-    branches: refs, refs, locals: refs, initialBranch: head, initialUpstream: head,
+    root,
+    repos: [{ root, name: 'project', branch: 'main' }],
+    branches: refs,
+    refs,
+    locals: refs,
+    initialBranch: head,
+    initialUpstream: head,
   };
   render(<DialogView kind={'ops.' + kind} dialogId={kind + '-b'} props={props} onSubmit={submit} onCancel={vi.fn()} />);
   expect(screen.getByText(root)).toBeTruthy();
@@ -56,7 +73,8 @@ function openHistory(kind: 'merge' | 'rebase') {
 
 async function choose(flag: string, blocked: string[] = []) {
   fireEvent.click(screen.getByText('Modify options'));
-  const row = async (label: string) => (await screen.findByText(label, { selector: '.menu-text' })).closest('[role=menuitem]')!;
+  const row = async (label: string) =>
+    (await screen.findByText(label, { selector: '.menu-text' })).closest('[role=menuitem]')!;
   for (const item of blocked) expect((await row(item)).getAttribute('aria-disabled')).toBe('true');
   const option = await row(flag);
   expect(option.getAttribute('aria-disabled')).toBeNull();
@@ -74,17 +92,25 @@ it.each([
   const message = flags.includes('-m') ? 'B merge' : '';
   if (message) fireEvent.input(screen.getByPlaceholderText('Commit message'), { target: { value: message } });
   if (flags.includes('--squash')) {
-    expect(screen.getByRole('button', { name: 'Remove --squash' }).parentElement?.getAttribute('data-tip')).toMatch(/without committing/i);
+    expect(screen.getByRole('button', { name: 'Remove --squash' }).parentElement?.getAttribute('data-tip')).toMatch(
+      /without committing/i,
+    );
   }
   await click('Merge');
-  const options = flags.map(flag => flag === '-m' ? 'commit-msg' : flag.slice(2));
+  const options = flags.map((flag) => (flag === '-m' ? 'commit-msg' : flag.slice(2)));
   expect(submit.mock.calls).toEqual([[{ root, branch: head, message, options }]]);
 });
 
 it('C13.29 interactive rebase excludes ordinary-only options and --root omits the displayed upstream', async () => {
   const submit = openHistory('rebase');
   await choose('--interactive');
-  await choose('--root', ['--onto', '--update-refs', '--rebase-merges', '--keep-empty', 'Select another branch to rebase']);
+  await choose('--root', [
+    '--onto',
+    '--update-refs',
+    '--rebase-merges',
+    '--keep-empty',
+    'Select another branch to rebase',
+  ]);
   expect(screen.queryByRole('textbox')).toBeNull();
   await click('Rebase');
   expect(submit.mock.calls).toEqual([[{ root, upstream: '', onto: '', branch: '', options: ['interactive', 'root'] }]]);
@@ -98,5 +124,7 @@ it('C13.29 ordinary rebase retains selected flags only and cannot accidentally t
   await choose('--update-refs', ['--interactive', '--onto']);
   await click('Remove --update-refs');
   await click('Rebase');
-  expect(submit.mock.calls).toEqual([[{ root, upstream: '', onto: '', branch: '', options: ['keep-empty', 'rebase-merges', 'root'] }]]);
+  expect(submit.mock.calls).toEqual([
+    [{ root, upstream: '', onto: '', branch: '', options: ['keep-empty', 'rebase-merges', 'root'] }],
+  ]);
 });

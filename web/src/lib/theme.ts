@@ -8,8 +8,10 @@ export type ThemeListener = (dark: boolean) => void;
 const listeners = new Set<ThemeListener>();
 
 function initialDark(): boolean {
-  if (document.documentElement.classList.contains('ij-light') || document.body.classList.contains('ij-light')) return false;
-  if (document.documentElement.classList.contains('ij-dark') || document.body.classList.contains('ij-dark')) return true;
+  if (document.documentElement.classList.contains('ij-light') || document.body.classList.contains('ij-light'))
+    return false;
+  if (document.documentElement.classList.contains('ij-dark') || document.body.classList.contains('ij-dark'))
+    return true;
   // Until the shell applies an explicit theme, follow the system appearance.
   return window.matchMedia?.('(prefers-color-scheme: dark)')?.matches ?? false;
 }
@@ -23,7 +25,7 @@ function updateThemeColorMeta(dark: boolean) {
   let meta = document.querySelector('meta[name="theme-color"][data-rebased-active]') as HTMLMetaElement | null;
   if (!meta) {
     // Remove media-scoped initial tags once JS takes over so the active color always wins.
-    document.querySelectorAll('meta[name="theme-color"]').forEach(el => el.remove());
+    document.querySelectorAll('meta[name="theme-color"]').forEach((el) => el.remove());
     meta = document.createElement('meta');
     meta.name = 'theme-color';
     meta.setAttribute('data-rebased-active', '1');
@@ -41,7 +43,7 @@ export function applyTheme({ themeClass, dark }: { themeClass: ThemeClass; dark:
   document.body.classList.add(themeClass);
   updateThemeColorMeta(dark);
   theme.dark = dark;
-  listeners.forEach(l => l(dark));
+  listeners.forEach((l) => l(dark));
 }
 
 /** Subscribes to theme changes. Returns an unsubscribe function. */

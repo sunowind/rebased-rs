@@ -82,7 +82,7 @@ export class RpcTransport {
 
   /** The recorded calls of `method` (any scope). */
   callsOf(method: string): RecordedCall[] {
-    return this.calls.filter(c => c.method === method);
+    return this.calls.filter((c) => c.method === method);
   }
 
   /** The last recorded call of `method`, if any. */
@@ -100,12 +100,12 @@ export class RpcTransport {
 
   /** Methods in call order (handy for "nothing else happened" assertions). */
   methods(): string[] {
-    return this.calls.map(c => c.method);
+    return this.calls.map((c) => c.method);
   }
 
   /** Emits a host event to the subscribers of `scope:name` (`log:<tabId>` / `refresh`, ...). */
   emit(scope: string, name: string, data?: unknown): void {
-    this.listeners.get(`${scope}\u0000${name}`)?.forEach(l => l(data));
+    this.listeners.get(`${scope}\u0000${name}`)?.forEach((l) => l(data));
   }
 
   /** Subscribers currently registered for `scope:name`. */
@@ -160,7 +160,10 @@ export class RpcTransport {
     );
   }
 
-  private eventsProxy(): Record<string, { listen: (cb: (event: { payload: unknown }) => void) => Promise<() => void> }> {
+  private eventsProxy(): Record<
+    string,
+    { listen: (cb: (event: { payload: unknown }) => void) => Promise<() => void> }
+  > {
     return new Proxy(
       {},
       {
@@ -168,7 +171,7 @@ export class RpcTransport {
           if (typeof prop !== 'string') return undefined;
           return {
             listen: (cb: (event: { payload: unknown }) => void) => {
-              const unsub = this.subscribe('events', prop, data => cb({ payload: data }));
+              const unsub = this.subscribe('events', prop, (data) => cb({ payload: data }));
               return Promise.resolve(unsub);
             },
           };
@@ -184,15 +187,20 @@ export class RpcTransport {
     return {
       commands,
       events,
-      listenEvent: <T,>(ev: { listen: (cb: (e: { payload: T }) => void) => Promise<() => void> }, cb: (payload: T) => void) => {
+      listenEvent: <T>(
+        ev: { listen: (cb: (e: { payload: T }) => void) => Promise<() => void> },
+        cb: (payload: T) => void,
+      ) => {
         let unlisten: (() => void) | undefined;
         let cancelled = false;
-        void ev.listen(e => {
-          if (!cancelled) cb(e.payload);
-        }).then(fn => {
-          if (cancelled) fn();
-          else unlisten = fn;
-        });
+        void ev
+          .listen((e) => {
+            if (!cancelled) cb(e.payload);
+          })
+          .then((fn) => {
+            if (cancelled) fn();
+            else unlisten = fn;
+          });
         return () => {
           cancelled = true;
           unlisten?.();

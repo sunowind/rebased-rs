@@ -23,10 +23,17 @@ import './merge.css';
 import { ActionButton, Button, Separator, Spacer, Toolbar } from '../lib/components';
 import { Icon } from '../lib/icons';
 import { t } from '../lib/l10n';
-import { anchorAt, MenuEntry, showMenu } from '../lib/menu';
+import { anchorAt, type MenuEntry, showMenu } from '../lib/menu';
 import { applyTheme, onThemeChange, theme } from '../lib/theme';
-import type { CompareMode, MergeEditorInit, MergeEditorSnapshot, MergeResult, MergeSettings, TitlePart } from '../types/bindings';
-import { iterativeUnprocessedMessage, MergeController, Pane, statusText, unprocessedMessage } from './controller';
+import type {
+  CompareMode,
+  MergeEditorInit,
+  MergeEditorSnapshot,
+  MergeResult,
+  MergeSettings,
+  TitlePart,
+} from '../types/bindings';
+import { iterativeUnprocessedMessage, MergeController, type Pane, statusText, unprocessedMessage } from './controller';
 import { initMergeWasm } from './wasmBridge';
 
 /** Dev sandbox (`?mock=1`): the session the window opens without a `?session=` parameter. */
@@ -40,7 +47,7 @@ if (import.meta.env.DEV) {
 const { commands, events, listenEvent, inTauriShell } = await import('../lib/rpc');
 
 function titlePlainText(parts: TitlePart[]): string {
-  return parts.map(p => p.text).join('');
+  return parts.map((p) => p.text).join('');
 }
 
 function Title({ parts }: { parts: TitlePart[] }) {
@@ -68,7 +75,11 @@ export function MergeApp({ init, winId }: { init: MergeEditorInit; winId: string
   const [settings, setSettings] = useState<MergeSettings>(init.settings);
   const [balloon, setBalloon] = useState(false);
   const [ask, setAsk] = useState<{ a: Ask; answer: (v: boolean) => void } | undefined>();
-  const hosts = { left: useRef<HTMLDivElement>(null), result: useRef<HTMLDivElement>(null), right: useRef<HTMLDivElement>(null) };
+  const hosts = {
+    left: useRef<HTMLDivElement>(null),
+    result: useRef<HTMLDivElement>(null),
+    right: useRef<HTMLDivElement>(null),
+  };
   const d1 = useRef<SVGSVGElement>(null);
   const d2 = useRef<SVGSVGElement>(null);
   const askRef = useRef<HTMLDivElement>(null);
@@ -90,9 +101,18 @@ export function MergeApp({ init, winId }: { init: MergeEditorInit; winId: string
   const flushClose = async (result: MergeResult, discard = false) => {
     try {
       await pendingProgress.current;
-      await commands.mergeFlushAndClose(winId, discard
-        ? { editorVersion: editorVersion.current, result: 'CANCEL', lines: [], states: [], contentModified: false }
-        : { editorVersion: editorVersion.current, result, lines: c.resultLines(), states: c.states, contentModified: c.contentModified });
+      await commands.mergeFlushAndClose(
+        winId,
+        discard
+          ? { editorVersion: editorVersion.current, result: 'CANCEL', lines: [], states: [], contentModified: false }
+          : {
+              editorVersion: editorVersion.current,
+              result,
+              lines: c.resultLines(),
+              states: c.states,
+              contentModified: c.contentModified,
+            },
+      );
     } catch (error) {
       c.setResultLocked(false);
       finished.current = false;
@@ -105,7 +125,7 @@ export function MergeApp({ init, winId }: { init: MergeEditorInit; winId: string
 
   /** Local confirmation modal (DialogWrapper.MessengerProvider.ask of the reference). */
   const askConfirm = (a: Ask): Promise<boolean> =>
-    new Promise<boolean>(resolve => {
+    new Promise<boolean>((resolve) => {
       if (confirming.current || finished.current) {
         resolve(false);
         return;
@@ -114,7 +134,7 @@ export function MergeApp({ init, winId }: { init: MergeEditorInit; winId: string
       prevFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setAsk({
         a,
-        answer: v => {
+        answer: (v) => {
           confirming.current = false;
           resolve(v);
           setAsk(undefined);
@@ -126,14 +146,14 @@ export function MergeApp({ init, winId }: { init: MergeEditorInit; winId: string
     });
 
   // Live theme updates arrive as the typed `appThemeEvent`; initial theme is applied in boot().
-  useEffect(() => onThemeChange(dark => c.setDark(dark)), [c]);
-  useEffect(() => listenEvent(events.appThemeEvent, p => applyTheme(p.theme)), []);
+  useEffect(() => onThemeChange((dark) => c.setDark(dark)), [c]);
+  useEffect(() => listenEvent(events.appThemeEvent, (p) => applyTheme(p.theme)), []);
 
   // The window-close handshake (docs/CONTRACTS.md §6): flush the current result and let the host
   // persist it ("Save and Close" semantics) and destroy the window.
   useEffect(
     () =>
-      listenEvent(events.mergeCloseRequestedEvent, p => {
+      listenEvent(events.mergeCloseRequestedEvent, (p) => {
         if (p.sessionId !== winId || !startClose()) return;
         // The native close gesture saves the current draft directly.
         void flushClose('CANCEL');
@@ -142,18 +162,27 @@ export function MergeApp({ init, winId }: { init: MergeEditorInit; winId: string
   );
 
   useLayoutEffect(() => {
-    c.mount({ left: hosts.left.current!, result: hosts.result.current!, right: hosts.right.current! }, [d1.current!, d2.current!]);
+    c.mount({ left: hosts.left.current!, result: hosts.result.current!, right: hosts.right.current! }, [
+      d1.current!,
+      d2.current!,
+    ]);
     wasDone.current = c.stats.changes === 0 && c.stats.conflicts === 0;
     // Mount precedes the edit subscription: render the loaded model without checkpointing it.
-    setTick(n => n + 1);
+    setTick((n) => n + 1);
     let progressTimer = 0;
     const off = c.onChange(() => {
-      setTick(n => n + 1);
+      setTick((n) => n + 1);
       // The host keeps the latest progress: closing the tab acts as "Cancel" / "Save and Close".
       clearTimeout(progressTimer);
       progressTimer = window.setTimeout(() => {
         if (finished.current || changingIgnore.current) return;
-        const snapshot: MergeEditorSnapshot = { editorVersion: editorVersion.current, result: 'CANCEL', lines: c.resultLines(), states: c.states, contentModified: c.contentModified };
+        const snapshot: MergeEditorSnapshot = {
+          editorVersion: editorVersion.current,
+          result: 'CANCEL',
+          lines: c.resultLines(),
+          states: c.states,
+          contentModified: c.contentModified,
+        };
         pendingProgress.current = pendingProgress.current.then(() => {
           if (finished.current || changingIgnore.current) return;
           return commands.mergeProgress(winId, snapshot).catch(showSaveError);
@@ -178,12 +207,15 @@ export function MergeApp({ init, winId }: { init: MergeEditorInit; winId: string
 
   const discardAfterSaveError = async () => {
     if (finished.current || changingIgnore.current) return;
-    if (!await askConfirm({
-      title: t('Discard & Close'),
-      message: t('Close without saving your changes?'),
-      yes: t('Discard & Close'),
-      no: t('Continue Merge'),
-    })) return;
+    if (
+      !(await askConfirm({
+        title: t('Discard & Close'),
+        message: t('Close without saving your changes?'),
+        yes: t('Discard & Close'),
+        no: t('Continue Merge'),
+      }))
+    )
+      return;
     if (startClose()) await flushClose('CANCEL', true);
   };
 
@@ -202,8 +234,19 @@ export function MergeApp({ init, winId }: { init: MergeEditorInit; winId: string
       const st = c.stats;
       if (st.changes > 0 || st.conflicts > 0) {
         const ok = init.iterative
-          ? await askConfirm({ title: t('Unprocessed Changes'), message: iterativeUnprocessedMessage(st.conflicts, st.changes), yes: t('Save Current Result'), no: t('Back to Resolving'), icon: 'warning' })
-          : await askConfirm({ title: t('Apply Changes'), message: unprocessedMessage(st), yes: t('Apply Changes and Mark Resolved'), no: t('Continue Merge') });
+          ? await askConfirm({
+              title: t('Unprocessed Changes'),
+              message: iterativeUnprocessedMessage(st.conflicts, st.changes),
+              yes: t('Save Current Result'),
+              no: t('Back to Resolving'),
+              icon: 'warning',
+            })
+          : await askConfirm({
+              title: t('Apply Changes'),
+              message: unprocessedMessage(st),
+              yes: t('Apply Changes and Mark Resolved'),
+              no: t('Continue Merge'),
+            });
         if (!ok || finished.current || changingIgnore.current) return;
         c.markAllResolved();
       }
@@ -245,10 +288,13 @@ export function MergeApp({ init, winId }: { init: MergeEditorInit; winId: string
     if (finished.current || confirming.current || changingIgnore.current) return;
     const usesResult = mode === 'left-result' || mode === 'result-right' || mode === 'base-result';
     setActionError(undefined);
-    void commands.mergeCompare(winId, {
-      mode, editorVersion: editorVersion.current,
-      ...(usesResult ? { result: c.views.result.state.doc.toString() } : {}),
-    }).catch(() => setActionError(t('Cannot show diff')));
+    void commands
+      .mergeCompare(winId, {
+        mode,
+        editorVersion: editorVersion.current,
+        ...(usesResult ? { result: c.views.result.state.doc.toString() } : {}),
+      })
+      .catch(() => setActionError(t('Cannot show diff')));
   };
 
   const compareMenu = (): MenuEntry[] => [
@@ -266,7 +312,9 @@ export function MergeApp({ init, winId }: { init: MergeEditorInit; winId: string
     if (c.contentModified) {
       const ok = await askConfirm({
         title: t('Restart Merge'),
-        message: t('Changing highlighting requires the file merge restart. Discard unsaved changes and restart merge anyway?'),
+        message: t(
+          'Changing highlighting requires the file merge restart. Discard unsaved changes and restart merge anyway?',
+        ),
         yes: t('Discard Changes and Restart Merge'),
         no: t('Continue Merge'),
       });
@@ -280,7 +328,10 @@ export function MergeApp({ init, winId }: { init: MergeEditorInit; winId: string
       // Drain earlier progress and block pending callbacks while binding the
       // new editor model to its host-side whitespace setting.
       await pendingProgress.current;
-      editorVersion.current = await commands.mergeSaveSettings(winId, { ...next, editorVersion: editorVersion.current });
+      editorVersion.current = await commands.mergeSaveSettings(winId, {
+        ...next,
+        editorVersion: editorVersion.current,
+      });
       // The remount is synchronous; unlock before it can auto-apply non-conflicting hunks.
       c.setResultLocked(false);
       setSettings(next);
@@ -291,7 +342,7 @@ export function MergeApp({ init, winId }: { init: MergeEditorInit; winId: string
     } finally {
       changingIgnore.current = false;
     }
-    setTick(n => n + 1);
+    setTick((n) => n + 1);
   };
 
   const toggleCollapse = () => {
@@ -303,7 +354,12 @@ export function MergeApp({ init, winId }: { init: MergeEditorInit; winId: string
 
   /** The gear: editor settings and the diff settings (ignore / highlighting policy). */
   const settingsMenu = (): MenuEntry[] => [
-    { label: t('Synchronize Scrolling'), icon: 'actions/synchronizeScrolling', checked: settings.syncScroll, action: toggleSync },
+    {
+      label: t('Synchronize Scrolling'),
+      icon: 'actions/synchronizeScrolling',
+      checked: settings.syncScroll,
+      action: toggleSync,
+    },
     {
       label: t('Automatically Apply Non-Conflicting Changes'),
       checked: settings.autoApply,
@@ -370,8 +426,18 @@ export function MergeApp({ init, winId }: { init: MergeEditorInit; winId: string
   };
   const clipboardItems = (pane: Pane) => ({
     cut: { label: t('Cut'), icon: 'general/cut', shortcut: 'Ctrl+X', action: () => void clipboardAction(pane, 'cut') },
-    copy: { label: t('Copy'), icon: 'general/copy', shortcut: 'Ctrl+C', action: () => void clipboardAction(pane, 'copy') },
-    paste: { label: t('Paste'), icon: 'general/paste', shortcut: 'Cmd+V', action: () => void clipboardAction(pane, 'paste') },
+    copy: {
+      label: t('Copy'),
+      icon: 'general/copy',
+      shortcut: 'Ctrl+C',
+      action: () => void clipboardAction(pane, 'copy'),
+    },
+    paste: {
+      label: t('Paste'),
+      icon: 'general/paste',
+      shortcut: 'Cmd+V',
+      action: () => void clipboardAction(pane, 'paste'),
+    },
   });
 
   // Move focus into the confirmation dialog when opened (safe/cancel button first).
@@ -427,7 +493,8 @@ export function MergeApp({ init, winId }: { init: MergeEditorInit; winId: string
       const v = c.views[pane];
       // Like IntelliJ, a right click outside the selection moves the caret first.
       const pos = v.posAtCoords({ x: e.clientX, y: e.clientY });
-      if (pos !== null && !v.state.selection.ranges.some(r => pos >= r.from && pos <= r.to)) v.dispatch({ selection: { anchor: pos } });
+      if (pos !== null && !v.state.selection.ranges.some((r) => pos >= r.from && pos <= r.to))
+        v.dispatch({ selection: { anchor: pos } });
       const { clipboardItems: getClipboard, toggleCollapse: doCollapse, toggleSync: doSync } = latestRef.current;
       showMenu(
         c.contextMenu(pane, {
@@ -458,7 +525,9 @@ export function MergeApp({ init, winId }: { init: MergeEditorInit; winId: string
           e.preventDefault();
           currentAsk.answer(false);
         } else if (e.key === 'Tab' && askRef.current) {
-          const focusable = Array.from(askRef.current.querySelectorAll<HTMLElement>('button:not(:disabled), [tabindex]:not([tabindex="-1"])'));
+          const focusable = Array.from(
+            askRef.current.querySelectorAll<HTMLElement>('button:not(:disabled), [tabindex]:not([tabindex="-1"])'),
+          );
           if (focusable.length) {
             const first = focusable[0];
             const last = focusable[focusable.length - 1];
@@ -494,28 +563,75 @@ export function MergeApp({ init, winId }: { init: MergeEditorInit; winId: string
   return (
     <div class="mg-root">
       <Toolbar class="mg-toolbar">
-        <ActionButton icon="general/up" tip={t('Previous Difference')} shortcut="Shift+F7" disabled={!ready || done} onClick={() => c.navigate(-1)} />
-        <ActionButton icon="general/down" tip={t('Next Difference')} shortcut="F7" disabled={!ready || done} onClick={() => c.navigate(1)} />
+        <ActionButton
+          icon="general/up"
+          tip={t('Previous Difference')}
+          shortcut="Shift+F7"
+          disabled={!ready || done}
+          onClick={() => c.navigate(-1)}
+        />
+        <ActionButton
+          icon="general/down"
+          tip={t('Next Difference')}
+          shortcut="F7"
+          disabled={!ready || done}
+          onClick={() => c.navigate(1)}
+        />
         <Separator />
         <ActionButton icon="vcs/diff" tip={t('Compare Contents')} disabled={!ready} menu={compareMenu} />
-        {init.contextLines !== -1 && <ActionButton icon="general/collapseAll" tip={t('Collapse Unchanged Fragments')} toggled={settings.collapseUnchanged} onClick={toggleCollapse} />}
+        {init.contextLines !== -1 && (
+          <ActionButton
+            icon="general/collapseAll"
+            tip={t('Collapse Unchanged Fragments')}
+            toggled={settings.collapseUnchanged}
+            onClick={toggleCollapse}
+          />
+        )}
         <Separator />
         <span class="mg-toolbar-label">{t('Apply non-conflicting changes:')}</span>
-        <button type="button" class="mg-text-action" disabled={!ready || !c.hasNonConflicting('left')} data-tip={t('Apply Non-Conflicting Changes from the Left Side')} onClick={() => c.applyNonConflicting('left')}>
+        <button
+          type="button"
+          class="mg-text-action"
+          disabled={!ready || !c.hasNonConflicting('left')}
+          data-tip={t('Apply Non-Conflicting Changes from the Left Side')}
+          onClick={() => c.applyNonConflicting('left')}
+        >
           <Icon name="diff/applyNotConflictsLeft" />
           {t('Left')}
         </button>
-        <button type="button" class="mg-text-action" disabled={!ready || !c.hasNonConflicting('base')} data-tip={t('Apply All Non-Conflicting Changes')} onClick={() => c.applyNonConflicting('base')}>
+        <button
+          type="button"
+          class="mg-text-action"
+          disabled={!ready || !c.hasNonConflicting('base')}
+          data-tip={t('Apply All Non-Conflicting Changes')}
+          onClick={() => c.applyNonConflicting('base')}
+        >
           <Icon name="diff/applyNotConflicts" />
           {t('All')}
         </button>
-        <button type="button" class="mg-text-action" disabled={!ready || !c.hasNonConflicting('right')} data-tip={t('Apply Non-Conflicting Changes from the Right Side')} onClick={() => c.applyNonConflicting('right')}>
+        <button
+          type="button"
+          class="mg-text-action"
+          disabled={!ready || !c.hasNonConflicting('right')}
+          data-tip={t('Apply Non-Conflicting Changes from the Right Side')}
+          onClick={() => c.applyNonConflicting('right')}
+        >
           <Icon name="diff/applyNotConflictsRight" />
           {t('Right')}
         </button>
         <Separator />
-        <ActionButton icon="diff/magicResolveToolbar" tip={t('Resolve Simple Conflicts')} disabled={!ready || !c.hasResolvable()} onClick={() => c.resolveSimpleConflicts()} />
-        <ActionButton icon="diff/revert@14x14" tip={t('Revert Conflict Resolution')} disabled={!ready || !c.contentModified} onClick={() => void revert()} />
+        <ActionButton
+          icon="diff/magicResolveToolbar"
+          tip={t('Resolve Simple Conflicts')}
+          disabled={!ready || !c.hasResolvable()}
+          onClick={() => c.resolveSimpleConflicts()}
+        />
+        <ActionButton
+          icon="diff/revert@14x14"
+          tip={t('Revert Conflict Resolution')}
+          disabled={!ready || !c.contentModified}
+          onClick={() => void revert()}
+        />
         <Spacer />
         <span class={`mg-status ${done ? 'done' : s.conflicts > 0 ? 'has-conflicts' : ''}`} aria-live="polite">
           {done && <Icon name="general/greenCheckmark" />}
@@ -546,7 +662,13 @@ export function MergeApp({ init, winId }: { init: MergeEditorInit; winId: string
                 {t('Apply Changes')}
               </button>
             </div>
-            <button type="button" class="action-button" data-tip={t('Close')} aria-label={t('Close')} onClick={() => setBalloon(false)}>
+            <button
+              type="button"
+              class="action-button"
+              data-tip={t('Close')}
+              aria-label={t('Close')}
+              onClick={() => setBalloon(false)}
+            >
               <Icon name="general/closeSmall" />
             </button>
           </div>
@@ -563,14 +685,18 @@ export function MergeApp({ init, winId }: { init: MergeEditorInit; winId: string
           <div class="mg-host" ref={hosts.right} />
         </div>
       </div>
-      {!saveError && actionError && <div class="mg-save-error">
-        <span role="alert">{actionError}</span>
-        <Button onClick={() => setActionError(undefined)}>{t('Close')}</Button>
-      </div>}
-      {saveError && <div class="mg-save-error">
-        <span role="alert">{saveError}</span>
-        <Button onClick={() => void discardAfterSaveError()}>{t('Discard & Close')}</Button>
-      </div>}
+      {!saveError && actionError && (
+        <div class="mg-save-error">
+          <span role="alert">{actionError}</span>
+          <Button onClick={() => setActionError(undefined)}>{t('Close')}</Button>
+        </div>
+      )}
+      {saveError && (
+        <div class="mg-save-error">
+          <span role="alert">{saveError}</span>
+          <Button onClick={() => void discardAfterSaveError()}>{t('Discard & Close')}</Button>
+        </div>
+      )}
       <div class="mg-south">
         <Button onClick={() => void finish('LEFT')}>{t('Accept Left')}</Button>
         <Button onClick={() => void finish('RIGHT')}>{t('Accept Right')}</Button>
@@ -583,16 +709,25 @@ export function MergeApp({ init, winId }: { init: MergeEditorInit; winId: string
       {ask && (
         <div
           class="mg-ask-overlay"
-          onMouseDown={e => {
+          onMouseDown={(e) => {
             if (e.target === e.currentTarget) ask.answer(false);
           }}
         >
-          <div ref={askRef} class="mg-ask" role="dialog" aria-modal="true" aria-labelledby="mg-ask-title" aria-describedby="mg-ask-message">
+          <div
+            ref={askRef}
+            class="mg-ask"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="mg-ask-title"
+            aria-describedby="mg-ask-message"
+          >
             <div id="mg-ask-title" class="mg-ask-title">
               <Icon name={ask.a.icon === 'question' ? 'general/questionDialog' : 'general/warningDialog'} />
               <span>{ask.a.title}</span>
             </div>
-            <div id="mg-ask-message" class="mg-ask-message">{ask.a.message}</div>
+            <div id="mg-ask-message" class="mg-ask-message">
+              {ask.a.message}
+            </div>
             <div class="mg-ask-buttons">
               <Button onClick={() => ask.answer(false)}>{ask.a.no}</Button>
               <Button primary onClick={() => ask.answer(true)}>
@@ -612,11 +747,19 @@ export function MergeApp({ init, winId }: { init: MergeEditorInit; winId: string
 async function boot(): Promise<void> {
   const root = document.getElementById('app')!;
   if (!inTauriShell) {
-    render(<div class="mg-empty">{t('Browser preview: the desktop backend is not connected. Run the Rebased desktop app for full functionality.')}</div>, root);
+    render(
+      <div class="mg-empty">
+        {t(
+          'Browser preview: the desktop backend is not connected. Run the Rebased desktop app for full functionality.',
+        )}
+      </div>,
+      root,
+    );
     return;
   }
-  const appStatePromise = commands.appGetState()
-    .then(s => {
+  const appStatePromise = commands
+    .appGetState()
+    .then((s) => {
       applyTheme(s.theme);
       return s;
     })
@@ -633,7 +776,12 @@ async function boot(): Promise<void> {
     render(<MergeApp init={init} winId={sessionId} />, root);
   } catch (e) {
     await appStatePromise;
-    render(<div class="mg-empty">{t('Error')}: {e instanceof Error ? e.message : String(e)}</div>, root);
+    render(
+      <div class="mg-empty">
+        {t('Error')}: {e instanceof Error ? e.message : String(e)}
+      </div>,
+      root,
+    );
   }
 }
 

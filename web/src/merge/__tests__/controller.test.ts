@@ -34,7 +34,16 @@ const createModel = (base: string, left: string, right: string): FakeModel => {
     if (l[i] === b[i] && r[i] === b[i]) continue;
     const index = changes.length;
     const conflict = l[i] !== b[i] && r[i] !== b[i] && l[i] !== r[i];
-    changes.push({ index, base: [i, i + 1], left: [i, i + 1], right: [i, i + 1], kind: conflict ? 'conflict' : 'modified', leftChange: l[i] !== b[i], rightChange: r[i] !== b[i], canResolve: conflict });
+    changes.push({
+      index,
+      base: [i, i + 1],
+      left: [i, i + 1],
+      right: [i, i + 1],
+      kind: conflict ? 'conflict' : 'modified',
+      leftChange: l[i] !== b[i],
+      rightChange: r[i] !== b[i],
+      canResolve: conflict,
+    });
     states.push({ start: i, end: i + 1, resolvedLeft: false, resolvedRight: false, oneside: false });
   }
   return { sides: { base: b, left: l, right: r }, changes, lines: b.slice(), states };
@@ -42,9 +51,9 @@ const createModel = (base: string, left: string, right: string): FakeModel => {
 
 const runFakeCommand = (snapshot: MergeSnapshot, cmd: MergeCommand): CommandResult => {
   const lines = snapshot.lines.slice();
-  const states = snapshot.states.map(s => ({ ...s }));
+  const states = snapshot.states.map((s) => ({ ...s }));
   const edits: CommandResult['edits'] = [];
-  const change = (index: number) => snapshot.changes.find(c => c.index === index)!;
+  const change = (index: number) => snapshot.changes.find((c) => c.index === index)!;
   const put = (index: number, side: 'left' | 'right' | 'base') => {
     const c = change(index);
     const st = states[index];
@@ -80,10 +89,10 @@ const runFakeCommand = (snapshot: MergeSnapshot, cmd: MergeCommand): CommandResu
       resolveBoth(cmd.index);
       break;
     case 'markAllResolved':
-      snapshot.changes.forEach(c => resolveBoth(c.index));
+      snapshot.changes.forEach((c) => resolveBoth(c.index));
       break;
     case 'resolveAllAuto':
-      snapshot.changes.forEach(c => resolveBoth(c.index));
+      snapshot.changes.forEach((c) => resolveBoth(c.index));
       break;
     case 'resetAll':
       for (const c of [...snapshot.changes].reverse()) put(c.index, 'base');
@@ -108,7 +117,7 @@ const runFakeCommand = (snapshot: MergeSnapshot, cmd: MergeCommand): CommandResu
     default:
       break;
   }
-  const resolvedCount = states.filter(s => s.resolvedLeft && s.resolvedRight).length;
+  const resolvedCount = states.filter((s) => s.resolvedLeft && s.resolvedRight).length;
   return { edits, lines, states, contentModified: false, resolvedCount };
 };
 
@@ -120,9 +129,11 @@ const engine = vi.hoisted(() => ({
 }));
 
 vi.mock('../wasmBridge', () => ({
-  createMergeModel: (base: string, left: string, right: string, ignore: IgnorePolicy) => engine.createMergeModel(base, left, right, ignore),
+  createMergeModel: (base: string, left: string, right: string, ignore: IgnorePolicy) =>
+    engine.createMergeModel(base, left, right, ignore),
   runMergeCommand: (snapshot: MergeSnapshot, cmd: MergeCommand) => engine.runMergeCommand(snapshot, cmd),
-  applyUserEdits: (changes: MergeChange[], sides: MergeSides, states: ChangeState[]) => engine.applyUserEdits(changes, sides, states),
+  applyUserEdits: (changes: MergeChange[], sides: MergeSides, states: ChangeState[]) =>
+    engine.applyUserEdits(changes, sides, states),
   computeInnerDifferences: () => engine.computeInnerDifferences(),
 }));
 
@@ -174,7 +185,10 @@ const buildHosts = (): Hosts => {
     return inner;
   };
   const hosts = { left: pane('left'), result: pane('result'), right: pane('right') };
-  const dividers: [SVGSVGElement, SVGSVGElement] = [document.createElementNS('http://www.w3.org/2000/svg', 'svg'), document.createElementNS('http://www.w3.org/2000/svg', 'svg')];
+  const dividers: [SVGSVGElement, SVGSVGElement] = [
+    document.createElementNS('http://www.w3.org/2000/svg', 'svg'),
+    document.createElementNS('http://www.w3.org/2000/svg', 'svg'),
+  ];
   return { hosts, dividers, root };
 };
 
@@ -183,7 +197,11 @@ let mounted: Hosts | undefined;
 
 const mountController = (patch: Partial<MergeInit> = {}, s: Partial<MergeSettings> = {}) => {
   const model = createModel(patch.base ?? BASE, patch.left ?? LEFT, patch.right ?? RIGHT);
-  engine.createMergeModel.mockReturnValue({ ...model, crlf: false, contentModified: false } satisfies CreateModelResult);
+  engine.createMergeModel.mockReturnValue({
+    ...model,
+    crlf: false,
+    contentModified: false,
+  } satisfies CreateModelResult);
   engine.runMergeCommand.mockImplementation(runFakeCommand);
   engine.applyUserEdits.mockImplementation((_c, _s, states: ChangeState[]) => states);
   controller = new MergeController(init({ ...patch, settings: settings(s) }), settings(s), false);

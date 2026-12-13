@@ -1,7 +1,15 @@
 import { useMemo, useState } from 'preact/hooks';
-import { ActionButton, Toolbar, Tree, TreeNode } from '../../../lib/components';
+import { ActionButton, Toolbar, Tree, type TreeNode } from '../../../lib/components';
 import { t } from '../../../lib/l10n';
-import { allGroupKeys, changeKey, countText, filesOfNodes, groupFiles, makeCheckState, NodeData } from '../../changesTree';
+import {
+  allGroupKeys,
+  changeKey,
+  countText,
+  filesOfNodes,
+  groupFiles,
+  makeCheckState,
+  type NodeData,
+} from '../../changesTree';
 import type { Change } from '../../../types/bindings';
 
 /**
@@ -23,9 +31,22 @@ export function ChangesSelector({
   rootLabel?: string;
 }) {
   const [groupByDirectory, setGroupByDirectory] = useState(!!initialGroup);
-  const repos = useMemo(() => [...new Set(files.map(f => f.root))].map(root => ({ root, name: root.slice(root.replace(/[\\/]+$/, '').search(/[^\\/]*$/)) })), [files]);
+  const repos = useMemo(
+    () =>
+      [...new Set(files.map((f) => f.root))].map((root) => ({
+        root,
+        name: root.slice(root.replace(/[\\/]+$/, '').search(/[^\\/]*$/)),
+      })),
+    [files],
+  );
   const nodes = useMemo(() => {
-    const children = groupFiles(files, 'sel/', { groupByDirectory, groupByRepository: true, repos, checkable: true, fileKey: keyOf });
+    const children = groupFiles(files, 'sel/', {
+      groupByDirectory,
+      groupByRepository: true,
+      repos,
+      checkable: true,
+      fileKey: keyOf,
+    });
     return [
       {
         key: 'root',
@@ -44,7 +65,11 @@ export function ChangesSelector({
   return (
     <div class="panel-box" style={{ flex: 1, minHeight: '180px' }}>
       <Toolbar style={{ minHeight: '30px' }}>
-        <ActionButton icon="general/expandAll" tip={t('Expand All')} onClick={() => setExpanded(new Set(['root', ...allGroupKeys(nodes)]))} />
+        <ActionButton
+          icon="general/expandAll"
+          tip={t('Expand All')}
+          onClick={() => setExpanded(new Set(['root', ...allGroupKeys(nodes)]))}
+        />
         <ActionButton icon="general/collapseAll" tip={t('Collapse All')} onClick={() => setExpanded(new Set())} />
         <ActionButton
           icon="actions/groupByPackage"
@@ -52,7 +77,7 @@ export function ChangesSelector({
           toggled={groupByDirectory}
           onClick={() => {
             setGroupByDirectory(!groupByDirectory);
-            setTimeout(() => setExpanded(e => new Set([...e, ...allGroupKeys(nodes)])));
+            setTimeout(() => setExpanded((e) => new Set([...e, ...allGroupKeys(nodes)])));
           }}
         />
         <span class="spacer" style={{ flex: 1 }} />

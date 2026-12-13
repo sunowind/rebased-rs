@@ -8,6 +8,7 @@
 // records of worktrees whose directory is gone). Both refresh the list afterwards and report host
 // failures in the panel's error slot.
 
+import type { JSX } from 'preact';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { ActionButton, Toolbar } from '../lib/components';
 import { externalToolEntries, openInEditor, openInTerminal, revealInFinder } from '../lib/externalTools';
@@ -77,13 +78,13 @@ export function WorktreesView({ root }: WorktreesViewProps) {
       }
       worktrees({ root, op: 'list' })
         .then(
-          rows => {
+          (rows) => {
             if (seq !== reqSeqRef.current) return;
             // Keep the previous failure readable during a retry, until this root has a result.
             setError(undefined);
             setList(rows as WorktreeInfo[]);
           },
-          e => {
+          (e) => {
             if (seq === reqSeqRef.current) setError(e instanceof Error ? e.message : String(e));
           },
         )
@@ -187,7 +188,7 @@ export function WorktreesView({ root }: WorktreesViewProps) {
     });
   };
 
-  let body;
+  let body: JSX.Element;
   if (error)
     body = (
       <div class="worktrees-empty worktrees-error">
@@ -201,16 +202,20 @@ export function WorktreesView({ root }: WorktreesViewProps) {
   else
     body = (
       <div class="worktrees-list">
-        {list.map(wt => (
+        {list.map((wt) => (
           <div
             class="worktrees-row"
             key={wt.path}
-            onContextMenu={e => {
+            onContextMenu={(e) => {
               e.preventDefault();
               // A worktree is an opened-repository root of its own (the host accepts it).
               const seq = reqSeqRef.current;
               const entries = externalToolEntries({ root: wt.path }, { remote: false });
-              entries.push({ label: t('Open Remote in Browser'), icon: 'toolwindows/web', action: () => openRemote(wt, seq) });
+              entries.push({
+                label: t('Open Remote in Browser'),
+                icon: 'toolwindows/web',
+                action: () => openRemote(wt, seq),
+              });
               closeRowMenu.current = showMenu(entries, anchorAt(e));
             }}
           >
@@ -265,17 +270,36 @@ export function WorktreesView({ root }: WorktreesViewProps) {
       <Toolbar class="worktrees-toolbar">
         <span class="title">{t('Worktrees')}</span>
         <span class="spacer" />
-        <ActionButton icon="actions/clearCash" tip={t('Prune Stale Worktrees')} busy={pruning} disabled={!root || loading} onClick={() => void pruneWorktrees()} />
-        <ActionButton icon="general/refresh" tip={t('Refresh')} busy={loading} disabled={!root} onClick={() => load(false)} />
+        <ActionButton
+          icon="actions/clearCash"
+          tip={t('Prune Stale Worktrees')}
+          busy={pruning}
+          disabled={!root || loading}
+          onClick={() => void pruneWorktrees()}
+        />
+        <ActionButton
+          icon="general/refresh"
+          tip={t('Refresh')}
+          busy={loading}
+          disabled={!root}
+          onClick={() => load(false)}
+        />
       </Toolbar>
       {confirm && (
         <div class="worktrees-confirm" role="alertdialog" aria-label={t('Remove Worktree')}>
           <div class="worktrees-confirm-title" data-tip={confirm.path}>
             {t('Remove the worktree at {0}?', confirm.path)}
           </div>
-          <div class="worktrees-confirm-hint">{t('The directory is deleted from disk. The branch itself is kept.')}</div>
+          <div class="worktrees-confirm-hint">
+            {t('The directory is deleted from disk. The branch itself is kept.')}
+          </div>
           <div class="worktrees-confirm-actions">
-            <button ref={confirmCancelRef} type="button" class="worktrees-confirm-button" onClick={() => setConfirm(undefined)}>
+            <button
+              ref={confirmCancelRef}
+              type="button"
+              class="worktrees-confirm-button"
+              onClick={() => setConfirm(undefined)}
+            >
               {t('Cancel')}
             </button>
             <button type="button" class="worktrees-confirm-button danger" onClick={() => void removeWorktree(confirm)}>

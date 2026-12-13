@@ -15,15 +15,25 @@ beforeAll(async () => {
   installDomShims();
   // jsdom has no Range geometry for CodeMirror's asynchronous measurements.
   if (!Range.prototype.getClientRects) Object.defineProperty(Range.prototype, 'getClientRects', { value: () => [] });
-  if (!Range.prototype.getBoundingClientRect) Object.defineProperty(Range.prototype, 'getBoundingClientRect', { value: () => new DOMRect() });
+  if (!Range.prototype.getBoundingClientRect)
+    Object.defineProperty(Range.prototype, 'getBoundingClientRect', { value: () => new DOMRect() });
 });
-afterEach(() => { closePopup(); cleanup(); rpcTransport.reset(); });
+afterEach(() => {
+  closePopup();
+  cleanup();
+  rpcTransport.reset();
+});
 
 export const init: MergeEditorInit = {
-  editorVersion: 1, path: 'conflict.txt', fileName: 'conflict.txt',
+  editorVersion: 1,
+  path: 'conflict.txt',
+  fileName: 'conflict.txt',
   titles: { left: [], result: [], right: [] },
-  base: 'header\nbase\nfooter', left: 'header\nleft\nfooter', right: 'header\nright\nfooter',
-  contextLines: -1, iterative: true,
+  base: 'header\nbase\nfooter',
+  left: 'header\nleft\nfooter',
+  right: 'header\nright\nfooter',
+  contextLines: -1,
+  iterative: true,
   settings: { highlight: 'lines', ignore: 'none', syncScroll: false, autoApply: false, collapseUnchanged: false },
 };
 

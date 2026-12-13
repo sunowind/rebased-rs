@@ -43,8 +43,14 @@ export function WelcomeView({ recent, onPick, onOpen, onClone, onCreate }: Welco
         {recent.length === 0 ? (
           <div class="empty-text">{t('No recent repositories')}</div>
         ) : (
-          recent.map(r => (
-            <button key={r.root} type="button" class="welcome-recent-item" data-tip={r.root} onClick={() => onOpen(r.root)}>
+          recent.map((r) => (
+            <button
+              key={r.root}
+              type="button"
+              class="welcome-recent-item"
+              data-tip={r.root}
+              onClick={() => onOpen(r.root)}
+            >
               <Icon name="nodes/folder" size={20} />
               <span class="welcome-recent-text">
                 <span class="name">{r.name}</span>

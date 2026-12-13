@@ -25,7 +25,7 @@ interface Deferred<T> {
 /** A promise the test settles by hand, so the in-flight window of a dialog can be inspected. */
 function deferred<T>(): Deferred<T> {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>(res => {
+  const promise = new Promise<T>((res) => {
     resolve = res;
   });
   return { promise, resolve };
@@ -41,7 +41,14 @@ function open<P>(kind: string, props: P, submit: DialogProps<P>['submit']) {
 const button = (name: string) => screen.getByRole('button', { name }) as HTMLButtonElement;
 
 const resetProps = {
-  commits: [{ hash: '0123456789abcdef0123456789abcdef01234567', subject: 'Drop the debug print', author: 'Jane', repo: 'rebased' }],
+  commits: [
+    {
+      hash: '0123456789abcdef0123456789abcdef01234567',
+      subject: 'Drop the debug print',
+      author: 'Jane',
+      repo: 'rebased',
+    },
+  ],
   branch: 'main',
 };
 

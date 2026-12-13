@@ -55,7 +55,7 @@ function GoTo({ onClose }: { onClose: () => void }) {
   const go = async () => {
     const q = value.trim();
     if (!q) return;
-    const local = s.refs.find(r => r.name === q)?.hash ?? q;
+    const local = s.refs.find((r) => r.name === q)?.hash ?? q;
     const i = s.indexOfHash(local);
     if (i >= 0) {
       await s.selectIndex(i);
@@ -72,7 +72,9 @@ function GoTo({ onClose }: { onClose: () => void }) {
   };
   // The datalist only renders the refs matching the typed text (capped), not every ref of a huge repository.
   const query = value.trim().toLowerCase();
-  const matches = (query ? s.refs.filter(r => r.name.toLowerCase().includes(query) || r.hash.startsWith(query)) : s.refs).slice(0, 200);
+  const matches = (
+    query ? s.refs.filter((r) => r.name.toLowerCase().includes(query) || r.hash.startsWith(query)) : s.refs
+  ).slice(0, 200);
   return (
     <div class="go-to">
       <input
@@ -81,11 +83,11 @@ function GoTo({ onClose }: { onClose: () => void }) {
         placeholder={t('Enter hash or branch/tag name')}
         value={value}
         list={`go-to-refs-${s.init.tabId}`}
-        onInput={e => {
+        onInput={(e) => {
           setValue((e.currentTarget as HTMLInputElement).value);
           setError(false);
         }}
-        onKeyDown={e => {
+        onKeyDown={(e) => {
           if (e.key === 'Enter') void go();
           if (e.key === 'Escape') {
             onClose();
@@ -95,7 +97,7 @@ function GoTo({ onClose }: { onClose: () => void }) {
         onBlur={() => setTimeout(onClose, 150)}
       />
       <datalist id={`go-to-refs-${s.init.tabId}`}>
-        {matches.map(r => (
+        {matches.map((r) => (
           <option key={r.fullName} value={r.name} />
         ))}
       </datalist>
@@ -112,7 +114,8 @@ function commitsNotIn(ref: string, other: string) {
 
 /** "Rebasing 'main' is in progress [in repo]". */
 function operationText(op: string, branch: string | undefined, repo: string | undefined) {
-  if (repo !== undefined) return branch ? t("{0} '{1}' is in progress in {2}", op, branch, repo) : t('{0} is in progress in {1}', op, repo);
+  if (repo !== undefined)
+    return branch ? t("{0} '{1}' is in progress in {2}", op, branch, repo) : t('{0} is in progress in {1}', op, repo);
   return branch ? t("{0} '{1}' is in progress", op, branch) : t('{0} is in progress', op);
 }
 
@@ -123,11 +126,13 @@ function CompareBanner() {
   return (
     <div class="banner compare-banner">
       <Icon name="vcs/diff" />
-      <span>
-        {commitsNotIn(c.ref, c.with)}
-      </span>
+      <span>{commitsNotIn(c.ref, c.with)}</span>
       <span class="spacer" />
-      <button type="button" class="link" onClick={() => s.sendCommand('ideagittool.compareRefs', { root: s.root, ref: c.with, with: c.ref })}>
+      <button
+        type="button"
+        class="link"
+        onClick={() => s.sendCommand('ideagittool.compareRefs', { root: s.root, ref: c.with, with: c.ref })}
+      >
         {t('Swap Branches')}
       </button>
       <button type="button" class="link" disabled>
@@ -141,19 +146,32 @@ function OperationBanner() {
   const s = useLogStoreSlice(['refs']);
   if (s.init.mode !== 'log') return null;
   // In a multi-root log every repository with an ongoing operation gets a banner.
-  const repos = s.init.multi ? s.repos.filter(r => r.head.operation !== 'none') : s.head.operation !== 'none' ? [{ root: s.root, name: '', head: s.head }] : [];
-  const names: Record<string, string> = { rebase: t('Rebasing'), merge: t('Merging'), 'cherry-pick': t('Cherry-picking'), revert: t('Reverting'), bisect: t('Bisecting'), am: t('Applying patches') };
+  const repos = s.init.multi
+    ? s.repos.filter((r) => r.head.operation !== 'none')
+    : s.head.operation !== 'none'
+      ? [{ root: s.root, name: '', head: s.head }]
+      : [];
+  const names: Record<string, string> = {
+    rebase: t('Rebasing'),
+    merge: t('Merging'),
+    'cherry-pick': t('Cherry-picking'),
+    revert: t('Reverting'),
+    bisect: t('Bisecting'),
+    am: t('Applying patches'),
+  };
   return (
     <>
-      {repos.map(r => {
+      {repos.map((r) => {
         const op = r.head.operation;
         const branch = r.head.detached ? undefined : (r.head.branch ?? undefined);
-        const label = s.repos.some(other => other.root !== r.root && other.name === r.name) ? r.root : r.name;
+        const label = s.repos.some((other) => other.root !== r.root && other.name === r.name) ? r.root : r.name;
         return (
-          <GitOperationBanner key={JSON.stringify([r.root, op, r.head.hash, r.head.rebaseAbortToken])}
+          <GitOperationBanner
+            key={JSON.stringify([r.root, op, r.head.hash, r.head.rebaseAbortToken])}
             repo={{ root: r.root, operation: op, rebaseAbortToken: r.head.rebaseAbortToken }}
             text={operationText(names[op] ?? op, branch, s.init.multi ? label : undefined)}
-            logCommand={(id, target) => s.sendCommand(id, target)} />
+            logCommand={(id, target) => s.sendCommand(id, target)}
+          />
         );
       })}
     </>
@@ -185,7 +203,8 @@ function LogTabBody({ onOpenFile }: { onOpenFile?: (root: string, path: string, 
       const el = document.getElementById(`log-tab-${tabId}`);
       if (!el) return;
       if (!el.contains(e.target as Node)) {
-        if (document.querySelector('.modal-backdrop') || isEditable(e.target) || el.getClientRects().length === 0) return;
+        if (document.querySelector('.modal-backdrop') || isEditable(e.target) || el.getClientRects().length === 0)
+          return;
       }
       const ctrl = e.ctrlKey || e.metaKey;
       if (ctrl && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f') {
@@ -198,7 +217,14 @@ function LogTabBody({ onOpenFile }: { onOpenFile?: (root: string, path: string, 
         e.preventDefault();
         s.refresh();
       } else if (e.altKey && !ctrl && !e.shiftKey && shortcutKey(e) === 'g') {
-        if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.repeat || document.querySelector('.palette-backdrop')) return;
+        if (
+          e.defaultPrevented ||
+          e.isComposing ||
+          e.keyCode === 229 ||
+          e.repeat ||
+          document.querySelector('.palette-backdrop')
+        )
+          return;
         e.preventDefault();
         s.newTab();
       } else if (e.key === 'F5' && !ctrl && !e.altKey && !e.shiftKey) {
@@ -284,13 +310,26 @@ function LogTabBody({ onOpenFile }: { onOpenFile?: (root: string, path: string, 
 }
 
 /** One Git log tab. Mount any number of instances; each owns its LogStore and `log:<tabId>` scope. */
-export function LogTabView({ tabId, active = true, initial, onNewTab, onShowInLog, onFileHistory, onOpenBlame, onOpenFile, onOpenDiff, onError }: LogTabViewProps) {
+export function LogTabView({
+  tabId,
+  active = true,
+  initial,
+  onNewTab,
+  onShowInLog,
+  onFileHistory,
+  onOpenBlame,
+  onOpenFile,
+  onOpenDiff,
+  onError,
+}: LogTabViewProps) {
   const [store] = useState(() => createLogStore(tabId, initial));
 
   useLayoutEffect(() => {
     store.setActive(active);
     // Re-activating a hidden log must not invalidate a pending selectCommit page.
-    return () => { if (active) store.setActive(false); };
+    return () => {
+      if (active) store.setActive(false);
+    };
   }, [store, active]);
 
   // Keep the shell callbacks current without re-creating the store.

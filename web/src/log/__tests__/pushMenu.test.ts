@@ -22,9 +22,15 @@ describe('Log historical push menu', () => {
       { root: '/requested', head: { branch: 'feature', detached: false } },
     ];
     const store = {
-      init: { mode: 'log', repos }, root: '/other', repos, head: repos[0].head,
+      init: { mode: 'log', repos },
+      root: '/other',
+      repos,
+      head: repos[0].head,
       selectedRows: () => selection,
-      contextInfo: () => new Promise<ContextInfo>(resolve => { finishContext = resolve; }),
+      contextInfo: () =>
+        new Promise<ContextInfo>((resolve) => {
+          finishContext = resolve;
+        }),
       sendAction,
     } as unknown as LogStore;
 
@@ -34,12 +40,16 @@ describe('Log historical push menu', () => {
     finishContext({ refs: [], inHead: true, pushed: false, hasMerges: false, isHead: false, operation: 'none' });
     await opened;
 
-    const item = [...document.querySelectorAll<HTMLElement>('[role=menuitem]')]
-      .find(node => node.textContent?.includes('Push All up to Here…'));
+    const item = [...document.querySelectorAll<HTMLElement>('[role=menuitem]')].find((node) =>
+      node.textContent?.includes('Push All up to Here…'),
+    );
     expect(item).toBeDefined();
     item!.click();
     expect(sendAction).toHaveBeenCalledExactlyOnceWith('commit', {
-      id: 'pushUpTo', root: '/requested', branch: 'feature', hashes: [old],
+      id: 'pushUpTo',
+      root: '/requested',
+      branch: 'feature',
+      hashes: [old],
     });
   });
 });
@@ -52,10 +62,18 @@ describe('File History Get menu', () => {
     let selection = [{ h: original, r: 0 }] as RowData[];
     let finishContext!: (info: ContextInfo) => void;
     const sendAction = vi.fn();
-    const contextInfo = vi.fn(() => new Promise<ContextInfo>(resolve => { finishContext = resolve; }));
+    const contextInfo = vi.fn(
+      () =>
+        new Promise<ContextInfo>((resolve) => {
+          finishContext = resolve;
+        }),
+    );
     const repos = [{ root: '/history', head: { branch: 'main', detached: false } }];
     const store = {
-      init: { mode: 'history', repos }, root: '/history', repos, head: repos[0].head,
+      init: { mode: 'history', repos },
+      root: '/history',
+      repos,
+      head: repos[0].head,
       selectedRows: () => selection,
       contextInfo,
       sendAction,
@@ -67,13 +85,15 @@ describe('File History Get menu', () => {
     finishContext({ refs: [], inHead: true, pushed: false, hasMerges: false, isHead: false, operation: 'none' });
     await opened;
 
-    const item = [...document.querySelectorAll<HTMLElement>('[role=menuitem]')]
-      .find(node => node.textContent?.trim() === 'Get');
+    const item = [...document.querySelectorAll<HTMLElement>('[role=menuitem]')].find(
+      (node) => node.textContent?.trim() === 'Get',
+    );
     expect(item).toBeDefined();
     selection = [{ h: later, r: 0 }] as RowData[];
     item!.click();
     expect(sendAction).toHaveBeenCalledExactlyOnceWith('commit', {
-      id: 'historyGet', hashes: [original],
+      id: 'historyGet',
+      hashes: [original],
     });
   });
 });
@@ -91,9 +111,15 @@ describe('Log Interactive Rebase from Here', () => {
       { root: '/selected', head: { branch: 'main', hash: tip, detached: false } },
     ];
     const store = {
-      init: { mode: 'log', repos }, root: '/active', repos, head: repos[0].head,
+      init: { mode: 'log', repos },
+      root: '/active',
+      repos,
+      head: repos[0].head,
       selectedRows: () => selection,
-      contextInfo: () => new Promise<ContextInfo>(resolve => { ready = resolve; }),
+      contextInfo: () =>
+        new Promise<ContextInfo>((resolve) => {
+          ready = resolve;
+        }),
       sendAction,
     } as unknown as LogStore;
     const menu = commitMenu(store, { x: 0, y: 0 });
@@ -101,12 +127,17 @@ describe('Log Interactive Rebase from Here', () => {
     repos[1].head.hash = other;
     ready({ refs: [], inHead: true, pushed: false, hasMerges: false, isHead: false, operation: 'none' });
     await menu;
-    const item = [...document.querySelectorAll<HTMLElement>('[role=menuitem]')]
-      .find(node => node.textContent?.trim() === 'Interactively Rebase from Here…');
+    const item = [...document.querySelectorAll<HTMLElement>('[role=menuitem]')].find(
+      (node) => node.textContent?.trim() === 'Interactively Rebase from Here…',
+    );
     expect(item).toBeDefined();
     item!.click();
     expect(sendAction).toHaveBeenCalledExactlyOnceWith('commit', {
-      id: 'interactiveRebase', root: '/selected', hashes: [selected], expectedBranch: 'main', expectedHead: tip,
+      id: 'interactiveRebase',
+      root: '/selected',
+      hashes: [selected],
+      expectedBranch: 'main',
+      expectedHead: tip,
     });
   });
 });

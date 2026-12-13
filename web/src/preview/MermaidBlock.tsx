@@ -13,7 +13,7 @@ import { t } from '../lib/l10n';
 import { useDark } from '../lib/theme';
 import { Lightbox } from './Lightbox';
 
-type MermaidApi = (typeof import('mermaid'))['default'];
+type MermaidApi = typeof import('mermaid')['default'];
 
 let loadPromise: Promise<MermaidApi> | undefined;
 
@@ -21,7 +21,7 @@ let loadPromise: Promise<MermaidApi> | undefined;
 function loadMermaid(): Promise<MermaidApi> {
   if (!loadPromise) {
     loadPromise = import('mermaid')
-      .then(mod => mod.default)
+      .then((mod) => mod.default)
       .catch((e: unknown) => {
         loadPromise = undefined;
         throw e;
@@ -48,7 +48,10 @@ let diagramSeq = 0;
 function svgIntrinsicSize(svg: string): { width: number; height: number } | undefined {
   const match = /\bviewBox\s*=\s*"([^"]+)"/i.exec(svg);
   if (!match) return undefined;
-  const parts = match[1].trim().split(/[\s,]+/).map(Number);
+  const parts = match[1]
+    .trim()
+    .split(/[\s,]+/)
+    .map(Number);
   if (parts.length !== 4 || !parts.every(Number.isFinite)) return undefined;
   const width = parts[2];
   const height = parts[3];
@@ -154,10 +157,25 @@ export function MermaidBlock({ code, class: cls }: MermaidBlockProps) {
       )}
       {url && (
         <>
-          <button type="button" class="preview-mermaid-canvas" onClick={event => setZoomTrigger(event.currentTarget)} data-tip={t('Zoom')} aria-label={t('Mermaid diagram')}>
+          <button
+            type="button"
+            class="preview-mermaid-canvas"
+            onClick={(event) => setZoomTrigger(event.currentTarget)}
+            data-tip={t('Zoom')}
+            aria-label={t('Mermaid diagram')}
+          >
             <img src={url} alt={t('Mermaid diagram')} width={size?.width} height={size?.height} draggable={false} />
           </button>
-          {zoomTrigger && <Lightbox trigger={zoomTrigger} src={url} alt={t('Mermaid diagram')} caption={t('Mermaid diagram')} vector onClose={() => setZoomTrigger(null)} />}
+          {zoomTrigger && (
+            <Lightbox
+              trigger={zoomTrigger}
+              src={url}
+              alt={t('Mermaid diagram')}
+              caption={t('Mermaid diagram')}
+              vector
+              onClose={() => setZoomTrigger(null)}
+            />
+          )}
         </>
       )}
     </div>

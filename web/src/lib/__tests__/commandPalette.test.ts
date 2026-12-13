@@ -5,8 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   PALETTE_MRU_KEY,
   PALETTE_MRU_LIMIT,
-  PaletteItem,
-  PaletteStorage,
+  type PaletteItem,
+  type PaletteStorage,
   filterPaletteItems,
   fuzzyMatch,
   loadPaletteMru,
@@ -15,7 +15,10 @@ import {
 } from '../commandPalette';
 
 /** In-memory `localStorage` stand-in; `failGet` / `failSet` make it throw like a locked-down sandbox. */
-function memoryStorage(seed?: Record<string, string>, opts: { failGet?: boolean; failSet?: boolean } = {}): PaletteStorage & { data: Map<string, string> } {
+function memoryStorage(
+  seed?: Record<string, string>,
+  opts: { failGet?: boolean; failSet?: boolean } = {},
+): PaletteStorage & { data: Map<string, string> } {
   const data = new Map(Object.entries(seed ?? {}));
   return {
     data,
@@ -38,7 +41,7 @@ const item = (id: string, extra: Partial<PaletteItem> = {}): PaletteItem => ({
   ...extra,
 });
 
-const ids = (matches: { item: PaletteItem }[]) => matches.map(m => m.item.id);
+const ids = (matches: { item: PaletteItem }[]) => matches.map((m) => m.item.id);
 
 describe('parsePaletteQuery', () => {
   it('reads the mode prefix and drops the blanks after it', () => {
@@ -63,7 +66,10 @@ describe('fuzzyMatch', () => {
   it('matches case-insensitively and reports the merged ranges', () => {
     expect(fuzzyMatch('fetch', 'FETCH')).toEqual({ score: expect.any(Number), ranges: [[0, 5]] });
     // Non-adjacent hits stay separate marks: 'abc' in 'a-bc' -> [0,1) and [2,4).
-    expect(fuzzyMatch('abc', 'a-bc')?.ranges).toEqual([[0, 1], [2, 4]]);
+    expect(fuzzyMatch('abc', 'a-bc')?.ranges).toEqual([
+      [0, 1],
+      [2, 4],
+    ]);
     expect(fuzzyMatch('', 'anything')).toEqual({ score: 0, ranges: [] });
   });
 
@@ -99,7 +105,12 @@ describe('filterPaletteItems', () => {
   ];
 
   it('filters by the mode of the prefix', () => {
-    expect(ids(filterPaletteItems(items, '>', []))).toEqual(['git.fetch', 'git.push', 'view.console', 'settings.theme']);
+    expect(ids(filterPaletteItems(items, '>', []))).toEqual([
+      'git.fetch',
+      'git.push',
+      'view.console',
+      'settings.theme',
+    ]);
     expect(ids(filterPaletteItems(items, '@', []))).toEqual(['branch.main', 'branch.feature']);
     expect(ids(filterPaletteItems(items, '#', []))).toEqual(['repo.one']);
     expect(filterPaletteItems(items, '', [])).toHaveLength(items.length);
@@ -141,7 +152,10 @@ describe('filterPaletteItems', () => {
     const tie: PaletteItem[] = [item('a', { title: 'Fetch' }), item('b', { title: 'Fetch' })];
     expect(ids(filterPaletteItems(tie, 'fetch', ['b']))[0]).toBe('b');
     // A much better (prefix, shorter) match still wins over the MRU entry.
-    const mixed: PaletteItem[] = [item('long', { title: 'Update the Project from the Remote' }), item('short', { title: 'Push' })];
+    const mixed: PaletteItem[] = [
+      item('long', { title: 'Update the Project from the Remote' }),
+      item('short', { title: 'Push' }),
+    ];
     expect(ids(filterPaletteItems(mixed, 'push', ['long']))[0]).toBe('short');
   });
 });

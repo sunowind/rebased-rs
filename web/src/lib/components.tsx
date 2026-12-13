@@ -1,10 +1,10 @@
-import { ComponentChildren, JSX } from 'preact';
+import type { ComponentChildren, JSX } from 'preact';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { speedSearchBackspace } from './shortcutText';
 import { Icon } from './icons';
 import { formatShortcut } from './keys';
 import { t } from './l10n';
-import { anchorBelow, MenuEntry, showMenu } from './menu';
+import { anchorBelow, type MenuEntry, showMenu } from './menu';
 
 // ---------------------------------------------------------------- Local UI-state persistence
 
@@ -43,7 +43,7 @@ function hideTooltip() {
 
 /** Global tooltip for elements with `data-tip` (and optional `data-shortcut`), like IntelliJ's HelpTooltip. */
 function installTooltips() {
-  document.addEventListener('mouseover', e => {
+  document.addEventListener('mouseover', (e) => {
     const target = (e.target as Element).closest?.('[data-tip]') as HTMLElement | null;
     if (target && target === tooltipTarget) return;
     hideTooltip();
@@ -111,7 +111,7 @@ export function ActionButton({ icon, tip, shortcut, onClick, disabled, busy, tog
       aria-pressed={toggled !== undefined ? toggled : undefined}
       aria-haspopup={menu ? 'menu' : undefined}
       aria-expanded={menu ? pressed : undefined}
-      onClick={e => {
+      onClick={(e) => {
         if (menu) {
           setPressed(true);
           showMenu(menu(), anchorBelow(ref.current!), { onClose: () => setPressed(false) });
@@ -124,7 +124,17 @@ export function ActionButton({ icon, tip, shortcut, onClick, disabled, busy, tog
   );
 }
 
-export function Toolbar({ children, vertical, class: cls, style }: { children: ComponentChildren; vertical?: boolean; class?: string; style?: JSX.CSSProperties }) {
+export function Toolbar({
+  children,
+  vertical,
+  class: cls,
+  style,
+}: {
+  children: ComponentChildren;
+  vertical?: boolean;
+  class?: string;
+  style?: JSX.CSSProperties;
+}) {
   return (
     <div class={`toolbar ${vertical ? 'vertical' : ''} ${cls ?? ''}`} style={style}>
       {children}
@@ -142,16 +152,45 @@ export function Spacer() {
 
 // ---------------------------------------------------------------- Inputs
 
-export function Checkbox({ checked, onChange, label, disabled, tip }: { checked: boolean; onChange: (v: boolean) => void; label: ComponentChildren; disabled?: boolean; tip?: string }) {
+export function Checkbox({
+  checked,
+  onChange,
+  label,
+  disabled,
+  tip,
+}: {
+  checked: boolean;
+  onChange: (v: boolean) => void;
+  label: ComponentChildren;
+  disabled?: boolean;
+  tip?: string;
+}) {
   return (
     <label class={`checkbox ${disabled ? 'disabled' : ''}`} data-tip={tip}>
-      <input type="checkbox" checked={checked} disabled={disabled} onChange={e => onChange((e.currentTarget as HTMLInputElement).checked)} />
+      <input
+        type="checkbox"
+        checked={checked}
+        disabled={disabled}
+        onChange={(e) => onChange((e.currentTarget as HTMLInputElement).checked)}
+      />
       <span>{label}</span>
     </label>
   );
 }
 
-export function Radio({ checked, onChange, label, name, disabled }: { checked: boolean; onChange: () => void; label: ComponentChildren; name: string; disabled?: boolean }) {
+export function Radio({
+  checked,
+  onChange,
+  label,
+  name,
+  disabled,
+}: {
+  checked: boolean;
+  onChange: () => void;
+  label: ComponentChildren;
+  name: string;
+  disabled?: boolean;
+}) {
   return (
     <label class="radio">
       <input type="radio" name={name} checked={checked} disabled={disabled} onChange={() => onChange()} />
@@ -160,9 +199,33 @@ export function Radio({ checked, onChange, label, name, disabled }: { checked: b
   );
 }
 
-export function Button({ children, primary, onClick, disabled, tip, shortcut, style }: { children: ComponentChildren; primary?: boolean; onClick?: () => void; disabled?: boolean; tip?: string; shortcut?: string; style?: JSX.CSSProperties }) {
+export function Button({
+  children,
+  primary,
+  onClick,
+  disabled,
+  tip,
+  shortcut,
+  style,
+}: {
+  children: ComponentChildren;
+  primary?: boolean;
+  onClick?: () => void;
+  disabled?: boolean;
+  tip?: string;
+  shortcut?: string;
+  style?: JSX.CSSProperties;
+}) {
   return (
-    <button type="button" class={`btn ${primary ? 'primary' : ''}`} onClick={onClick} disabled={disabled} data-tip={tip} data-shortcut={shortcut} style={style}>
+    <button
+      type="button"
+      class={`btn ${primary ? 'primary' : ''}`}
+      onClick={onClick}
+      disabled={disabled}
+      data-tip={tip}
+      data-shortcut={shortcut}
+      style={style}
+    >
       {children}
     </button>
   );
@@ -181,10 +244,22 @@ export interface SegmentedOption<T extends string> {
  * Compact segmented control for the small exclusive mode switches of a toolbar (Diff | Preview |
  * Edit): one row of adjacent buttons with a single selected state.
  */
-export function Segmented<T extends string>({ value, options, onChange, class: cls, ariaLabel }: { value: T; options: SegmentedOption<T>[]; onChange: (value: T) => void; class?: string; ariaLabel?: string }) {
+export function Segmented<T extends string>({
+  value,
+  options,
+  onChange,
+  class: cls,
+  ariaLabel,
+}: {
+  value: T;
+  options: SegmentedOption<T>[];
+  onChange: (value: T) => void;
+  class?: string;
+  ariaLabel?: string;
+}) {
   return (
     <span class={`segmented ${cls ?? ''}`} role="group" aria-label={ariaLabel}>
-      {options.map(o => (
+      {options.map((o) => (
         <button
           key={o.value}
           type="button"
@@ -201,7 +276,19 @@ export function Segmented<T extends string>({ value, options, onChange, class: c
   );
 }
 
-/** Button with a dropdown arrow part, like IntelliJ's JBOptionButton ("Commit ▾", "Push ▾"). */export function SplitButton({ children, primary, onClick, disabled, menu }: { children: ComponentChildren; primary?: boolean; onClick: () => void; disabled?: boolean; menu: () => MenuEntry[] }) {
+/** Button with a dropdown arrow part, like IntelliJ's JBOptionButton ("Commit ▾", "Push ▾"). */ export function SplitButton({
+  children,
+  primary,
+  onClick,
+  disabled,
+  menu,
+}: {
+  children: ComponentChildren;
+  primary?: boolean;
+  onClick: () => void;
+  disabled?: boolean;
+  menu: () => MenuEntry[];
+}) {
   const ref = useRef<HTMLButtonElement>(null);
   return (
     <span class="btn-split">
@@ -277,7 +364,9 @@ export function Split({
     document.addEventListener('mousemove', move);
     document.addEventListener('mouseup', up);
   };
-  const fixed: JSX.CSSProperties = vertical ? { height: `${effectiveSize}px`, flex: 'none' } : { width: `${effectiveSize}px`, flex: 'none' };
+  const fixed: JSX.CSSProperties = vertical
+    ? { height: `${effectiveSize}px`, flex: 'none' }
+    : { width: `${effectiveSize}px`, flex: 'none' };
   const fill: JSX.CSSProperties = { flex: 1 };
   return (
     <div class={`split ${vertical ? 'vertical' : ''}`} ref={ref}>
@@ -376,7 +465,10 @@ export function Tree<T>(props: TreeProps<T>) {
     return out;
   }, [nodes, expanded]);
 
-  const indexOf = useCallback((key?: string) => (key === undefined ? -1 : rows.findIndex(r => r.node.key === key)), [rows]);
+  const indexOf = useCallback(
+    (key?: string) => (key === undefined ? -1 : rows.findIndex((r) => r.node.key === key)),
+    [rows],
+  );
 
   useLayoutEffect(() => {
     const el = ref.current!;
@@ -427,7 +519,7 @@ export function Tree<T>(props: TreeProps<T>) {
     props.onExpandedChange(next);
   };
 
-  const selectedNodes = () => rows.filter(r => selection.has(r.node.key)).map(r => r.node);
+  const selectedNodes = () => rows.filter((r) => selection.has(r.node.key)).map((r) => r.node);
 
   // Types the key into the speed-search query and jumps to the first row matching it (from the current row).
   const typeToSearch = (ev: KeyboardEvent, from: number) => {
@@ -437,7 +529,8 @@ export function Tree<T>(props: TreeProps<T>) {
       const start = Math.max(0, from);
       for (let n = 0; n < rows.length; n++) {
         const j = (start + n) % rows.length;
-        const text = rows[j].node.text ?? (typeof rows[j].node.label === 'string' ? (rows[j].node.label as string) : '');
+        const text =
+          rows[j].node.text ?? (typeof rows[j].node.label === 'string' ? (rows[j].node.label as string) : '');
         if (text.toLowerCase().includes(s.toLowerCase())) {
           selectIndex(j);
           break;
@@ -521,10 +614,10 @@ export function Tree<T>(props: TreeProps<T>) {
       case ' ':
         if (props.onCheck && props.checkState) {
           e.preventDefault();
-          const sel = selectedNodes().filter(n => n.checkable);
+          const sel = selectedNodes().filter((n) => n.checkable);
           if (sel.length) {
             const value = props.checkState(sel[0]) !== 'on';
-            sel.forEach(n => props.onCheck!(n, value));
+            sel.forEach((n) => props.onCheck!(n, value));
           }
         }
         break;
@@ -534,7 +627,7 @@ export function Tree<T>(props: TreeProps<T>) {
       case 'a':
         if (e.ctrlKey || e.metaKey) {
           e.preventDefault();
-          props.onSelectionChange(new Set(rows.map(r => r.node.key)));
+          props.onSelectionChange(new Set(rows.map((r) => r.node.key)));
         } else {
           // Not a select-all: the "a" goes into the speed search.
           typeToSearch(e, i);
@@ -561,9 +654,9 @@ export function Tree<T>(props: TreeProps<T>) {
       role="tree"
       aria-multiselectable="true"
       tabIndex={0}
-      onScroll={e => setScrollTop((e.currentTarget as HTMLElement).scrollTop)}
+      onScroll={(e) => setScrollTop((e.currentTarget as HTMLElement).scrollTop)}
       onKeyDown={onKeyDown}
-      onContextMenu={e => {
+      onContextMenu={(e) => {
         if (e.target === ref.current) {
           e.preventDefault();
           props.onContextMenu?.(e, []);
@@ -583,38 +676,44 @@ export function Tree<T>(props: TreeProps<T>) {
               aria-selected={selection.has(n.key)}
               aria-expanded={n.children && n.children.length > 0 ? expanded.has(n.key) : undefined}
               class={`tree-row ${selection.has(n.key) ? 'selected' : ''} ${dropKey === n.key ? 'drop-target' : ''}`}
-              style={{ position: 'absolute', top: `${i * ROW + 2}px`, left: 0, right: 0, paddingLeft: `${r.depth * indent + 2}px` }}
+              style={{
+                position: 'absolute',
+                top: `${i * ROW + 2}px`,
+                left: 0,
+                right: 0,
+                paddingLeft: `${r.depth * indent + 2}px`,
+              }}
               data-tip={n.tip}
               draggable={props.draggable}
-              onDragStart={e => {
+              onDragStart={(e) => {
                 const keys = selection.has(n.key) ? [...selection] : [n.key];
                 e.dataTransfer!.setData('application/x-tree-keys', JSON.stringify(keys));
               }}
-              onDragOver={e => {
+              onDragOver={(e) => {
                 if (props.onDrop) {
                   e.preventDefault();
                   setDropKey(n.key);
                 }
               }}
               onDragLeave={() => setDropKey(undefined)}
-              onDrop={e => {
+              onDrop={(e) => {
                 e.preventDefault();
                 setDropKey(undefined);
                 const data = e.dataTransfer?.getData('application/x-tree-keys');
                 if (data) props.onDrop?.(n, JSON.parse(data));
               }}
-              onMouseDown={e => {
+              onMouseDown={(e) => {
                 if (e.button === 2 && selection.has(n.key)) return;
                 if ((e.target as Element).closest('.chevron,.tree-check')) return;
                 selectIndex(i, e);
               }}
-              onDblClick={e => {
+              onDblClick={(e) => {
                 if ((e.target as Element).closest('.chevron,.tree-check')) return;
                 if (props.onOpen && !n.children) props.onOpen(n);
                 else if (n.children) toggle(n);
                 else props.onOpen?.(n);
               }}
-              onContextMenu={e => {
+              onContextMenu={(e) => {
                 e.preventDefault();
                 const sel = selection.has(n.key) ? selectedNodes() : [n];
                 if (!selection.has(n.key)) selectIndex(i);
@@ -622,7 +721,9 @@ export function Tree<T>(props: TreeProps<T>) {
               }}
             >
               <span class="chevron" onClick={() => n.children && toggle(n)}>
-                {n.children && n.children.length > 0 && <Icon name={expanded.has(n.key) ? 'general/chevronDown' : 'general/chevronRight'} />}
+                {n.children && n.children.length > 0 && (
+                  <Icon name={expanded.has(n.key) ? 'general/chevronDown' : 'general/chevronRight'} />
+                )}
               </span>
               {check !== undefined && (
                 <input
@@ -630,11 +731,11 @@ export function Tree<T>(props: TreeProps<T>) {
                   class={`tree-check ${check === 'mixed' ? 'indeterminate' : ''}`}
                   checked={check === 'on'}
                   aria-checked={check === 'mixed' ? 'mixed' : check === 'on'}
-                  ref={el => {
+                  ref={(el) => {
                     if (el) el.indeterminate = check === 'mixed';
                   }}
                   tabIndex={-1}
-                  onClick={e => e.stopPropagation()}
+                  onClick={(e) => e.stopPropagation()}
                   onChange={() => props.onCheck!(n, check !== 'on')}
                 />
               )}
