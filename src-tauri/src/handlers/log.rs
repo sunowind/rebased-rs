@@ -47,6 +47,8 @@ mod checkout;
 mod history_preview;
 mod integrate_ref;
 mod local_ref;
+#[cfg(test)]
+mod parent_preview_tests;
 mod remove_commits;
 mod restore_files;
 mod selected_changes;

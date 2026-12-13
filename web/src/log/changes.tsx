@@ -11,6 +11,7 @@ import { fileIconName } from '../lib/icons';
 import { t } from '../lib/l10n';
 import { anchorAt, MenuEntry } from '../lib/menu';
 import { canRestoreHistoricalFiles, changeAction, changesMenu, layoutMenu, restoreSelectedFiles } from './menus';
+import { changedFileRange } from './changeRange';
 import { refLabels, RefLabels } from './refs';
 import { useLogStoreSlice } from './store';
 import { formatDate } from './table';
@@ -171,24 +172,23 @@ function ChangesTree({ onOpenFile }: { onOpenFile?: OpenFile }) {
         const follows = change && s.previewChange !== change;
         if (follows) s.previewChange = change;
         s.emit(['details']);
-        if (follows && sel.size === 1) changeAction(s, 'followDiff', [change]);
+        if (follows && sel.size === 1 && !d.toParents) changeAction(s, 'followDiff', [change]);
       }}
       onOpen={n => {
         const c = n.data?.change;
         if (!c) return;
         // Double click opens the diff in a shell tab (falling back to a standalone window).
-        const revs = s.details ? (s.details.revs?.[c.root ?? ''] ?? { left: s.details.left, right: s.details.right }) : undefined;
-        if (revs) s.openDiff(c, revs.left, revs.right, s.details?.changes);
-        else changeAction(s, 'diff', [c]);
+        const range = changedFileRange(d, c);
+        if (range) s.openDiff(c, range.left, range.right, d.toParents ? range.files : d.changes);
       }}
       onKeyDown={(e, sel) => {
         const ch = selectedChanges(new Set(sel.map(n => n.key)));
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
-          if (ch.length === 1 && s.details) {
+          if (ch.length === 1 && (!d.toParents || sel.every(node => node.data?.change))) {
             const c = ch[0];
-            const revs = s.details.revs?.[c.root ?? ''] ?? { left: s.details.left, right: s.details.right };
-            s.openDiff(c, revs.left, revs.right, s.details.changes);
-          } else {
+            const range = changedFileRange(d, c);
+            if (range) s.openDiff(c, range.left, range.right, d.toParents ? range.files : d.changes);
+          } else if (!d.toParents) {
             changeAction(s, 'diff', ch);
           }
           return true;
@@ -322,8 +322,8 @@ function CommitInfo({ c, single }: { c: CommitDetails; single: boolean }) {
 export function DiffPreview({ onOpenFile }: { onOpenFile?: OpenFile } = {}) {
   const s = useLogStoreSlice(['details', 'selection']);
   const d = s.detailsMatchSelection ? s.details : null;
-  const change = d && (s.previewChange ?? d.changes[0]);
-  const revs = change && d ? (d.revs?.[change.root ?? s.root] ?? { left: d.left, right: d.right }) : undefined;
+  const change = d && (s.previewChange ?? (d.toParents ? d.toParents.find(group => group.changes.length)?.changes[0] : d.changes[0]));
+  const revs = change && d ? changedFileRange(d, change) : undefined;
   const root = change?.root;
   const path = change?.path;
   const oldPath = change?.oldPath;
@@ -331,7 +331,7 @@ export function DiffPreview({ onOpenFile }: { onOpenFile?: OpenFile } = {}) {
   const right = revs?.right;
   const fetchDiff = useCallback((context: number) => s.fileDiff(change!, left!, right!, context), [root, path, oldPath, left, right]);
   if (!change || !revs) return <div class="changes-empty">{t('No file selected')}</div>;
-  const files = d?.changes ?? [];
+  const files = d?.toParents ? revs.files : d?.changes ?? [];
   const fileIndex = files.findIndex(c => c === change || (c.path === change.path && (c.root ?? s.root) === (change.root ?? s.root)));
   const selectFile = (index: number) => {
     const next = files[index];
@@ -377,11 +377,22 @@ export function RightPanel({ onOpenFile }: { onOpenFile?: OpenFile } = {}) {
     },
     layoutMenu(s),
   ];
-  const allChanges = s.detailsMatchSelection ? s.details?.changes ?? [] : [];
+  const currentDetails = s.detailsMatchSelection ? s.details : null;
+  const allChanges = currentDetails?.changes ?? [];
+  const selectedParentFile = currentDetails?.toParents && stored?.keys.size === 1 && selectedForRestore.length === 1
+    ? selectedForRestore[0] : undefined;
+  const selectedParentRange = selectedParentFile && currentDetails && changedFileRange(currentDetails, selectedParentFile);
+  const showDiff = () => {
+    if (selectedParentFile && selectedParentRange) {
+      s.openDiff(selectedParentFile, selectedParentRange.left, selectedParentRange.right, selectedParentRange.files);
+    } else if (!currentDetails?.toParents) {
+      changeAction(s, 'diff', allChanges);
+    }
+  };
   const tree = (
     <div class="log-right" style={{ height: '100%' }}>
       <Toolbar>
-        <ActionButton icon="vcs/diff" tip={t('Show Diff')} shortcut="Ctrl+D" disabled={!allChanges.length} onClick={() => changeAction(s, 'diff', allChanges)} />
+        <ActionButton icon="vcs/diff" tip={t('Show Diff')} shortcut="Ctrl+D" disabled={currentDetails?.toParents ? !selectedParentRange : !allChanges.length} onClick={showDiff} />
         <ActionButton icon="vcs/revert" tip={t('Restore Selected Files from Parent')} disabled={!canRestoreHistoricalFiles(s, selectedForRestore)} onClick={() => restoreSelectedFiles(s, 'revertSelected', selectedForRestore)} />
         <ActionButton icon="general/history" tip={t('History Up to Here')} disabled={!history} onClick={history} />
         {s.filters.paths.length > 0 && (

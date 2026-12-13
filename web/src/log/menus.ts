@@ -7,6 +7,7 @@ import type { ContextInfo, Change, Ref, RowData } from '../types/bindings';
 import { Anchor, MenuEntry, showMenu } from '../lib/menu';
 import { externalToolEntries } from '../lib/externalTools';
 import { t } from '../lib/l10n';
+import { changedFileRange } from './changeRange';
 import type { LogStore } from './store';
 import { goToRelative } from './table';
 
@@ -499,18 +500,14 @@ export function restoreSelectedFiles(store: LogStore, id: 'revertSelected' | 'ap
 export async function changesMenu(store: LogStore, anchor: Anchor, changes: Change[], onOpenFile?: (root: string, path: string, line?: number) => void, selectedFiles: Change[] = changes) {
   const snapshot = store.detailsMatchSelection ? store.details : null;
   const file = selectedFiles.length === 1 && changes.length === 1 ? selectedFiles[0] : undefined;
-  const fileRange = file && snapshot && !snapshot.toParents
-    ? (snapshot.revs ? snapshot.revs[file.root] : snapshot)
-    : undefined;
+  const range = file && snapshot && (snapshot.toParents || !snapshot.revs || snapshot.revs[file.root])
+    ? changedFileRange(snapshot, file) : undefined;
   // Capture the target before loading context and before the popup can outlive the selection.
-  const fileDiff = file && fileRange && snapshot ? {
-    file, left: fileRange.left, right: fileRange.right,
-    files: snapshot.changes.filter(change => change.root === file.root),
-  } : undefined;
+  const fileDiff = file && range ? { file, ...range } : undefined;
   const history = file ? store.fileHistoryAction([file]) : undefined;
-  const previewable = !!fileDiff && fileDiff.file.status !== 'D';
+  const previewable = !!fileDiff && !snapshot?.toParents && fileDiff.file.status !== 'D';
   const openFileDiff = (id: 'compareWithLocal' | 'openRepositoryVersion' | 'get') => () => {
-    if (!fileDiff) return;
+    if (!fileDiff || snapshot?.toParents) return;
     store.sendAction('change', { id, root: fileDiff.file.root, changes: [fileDiff.file], right: fileDiff.right });
   };
   const restoreDetails = store.details;
@@ -560,12 +557,12 @@ export async function changesMenu(store: LogStore, anchor: Anchor, changes: Chan
         label: t('Show Diff'),
         icon: 'vcs/diff',
         shortcut: 'Ctrl+D',
-        disabled: file ? !fileDiff : none,
+        disabled: file ? !fileDiff : none || !!snapshot?.toParents,
         action: fileDiff
           ? () => store.openDiff(fileDiff.file, fileDiff.left, fileDiff.right, fileDiff.files)
-          : file ? undefined : c('diff'),
+          : file || snapshot?.toParents ? undefined : c('diff'),
       },
-      { label: t('Compare with Local'), disabled: !fileDiff, action: openFileDiff('compareWithLocal') },
+      { label: t('Compare with Local'), disabled: !fileDiff || !!snapshot?.toParents, action: openFileDiff('compareWithLocal') },
       { label: t('Compare Before with Local'), disabled: !compareBefore,
         action: () => { if (compareBefore) store.sendAction('change', compareBefore); } },
       {
@@ -601,6 +598,8 @@ export async function changesMenu(store: LogStore, anchor: Anchor, changes: Chan
         checked: store.showChangesToParents,
         disabled: !merge,
         action: () => {
+          if (!snapshot || store.details !== snapshot || !store.detailsMatchSelection ||
+              store.selection.size !== 1 || snapshot.right !== store.selectedRows()[0]?.h) return;
           store.showChangesToParents = !store.showChangesToParents;
           void store.loadDetails();
         },

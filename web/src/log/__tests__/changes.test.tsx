@@ -3,7 +3,7 @@
 // changed files, double click / Ctrl+D opening the diff with the whole file list, F4 opening the
 // built-in viewer, and the "Show changes to parents" / "Show changes for all paths" empty states.
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/preact';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Change, DetailsResult, FileDiffResult, LogInit, LogUiSettings, RowsResult, RowData } from '../../types/bindings';
 import { rpcTransport } from '../../test/rpcMock';
@@ -699,4 +699,95 @@ it('does not offer historic restores for a renamed file under one-sided leaf sem
     const item = await screen.findByRole('menuitem', { name: 'Restore Selected Files from ' + side });
     expect(item.getAttribute('aria-disabled')).toBe('true');
   }
+});
+
+
+it('C06.22: the context toggle and each same-path leaf compare its actual merge parent', async () => {
+  const b = '/other';
+  const commit = hash(3);
+  const left = hash(1);
+  const right = hash(2);
+  const pick = change('z/sub/same.txt', { root: b });
+  const sibling = change('a/neighbor.txt', { root: b });
+  const expected = [left, right].map(parent => ({ parent, changes: [{ ...sibling }, { ...pick }] }));
+  const commitData = { ...details([]).details[0], hash: commit, parents: [left, right], root: b };
+  const merged = details([sibling, pick], { details: [commitData], left, right: commit });
+  const onOpenDiff = vi.fn();
+  const s = create({ multi: true, repos: [init().repos[0], { ...init().repos[0], root: b, color: 2 }] }, { onOpenDiff });
+  reply('context', null);
+  reply('rows', { start: 0, rows: [row(3, { r: 1, p: [left, right] })], total: 1, done: true, gen: 1 });
+  reply('details', ({ toParents }: Record<string, unknown>) => toParents ? { ...merged, toParents: expected } : merged);
+  reply('fileDiff', ({ left: parent, path }: Record<string, unknown>) => ({ ...diff, path, hunks: [{ ...diff.hunks[0],
+    lines: [{ t: '-', s: `bytes from ${parent}` }, { t: '+', s: 'merge result' }] }] }));
+  await s.start();
+  s.selection = new Set([commit]);
+  await s.loadDetails();
+  render(<LogStoreContext.Provider value={s}><RightPanel /><DiffPreview /></LogStoreContext.Provider>);
+  fireEvent.contextMenu(treeItem('same.txt'));
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Show Changes to Parents' }));
+  await waitFor(() => expect(screen.getAllByText('same.txt')).toHaveLength(2));
+  expect(paramsOf('details')).toEqual({ hashes: [commit], toParents: true });
+  const tree = within(screen.getByRole('tree'));
+  const leaves = tree.getAllByText('same.txt');
+  for (const [i, parent] of [left, right].entries()) {
+    const leaf = leaves[i].closest('[role=treeitem]')!;
+    fireEvent.mouseDown(leaf);
+    await waitFor(() => expect(paramsOf('fileDiff')).toMatchObject({ root: b, path: pick.path, left: parent, right: commit }));
+    expect(screen.getByText(`bytes from ${parent}`)).toBeTruthy();
+    fireEvent.dblClick(leaf);
+    expect(onOpenDiff).toHaveBeenCalledTimes(i + 1);
+    expect(onOpenDiff).toHaveBeenLastCalledWith(expected[i].changes[1], parent, commit, expected[i].changes);
+  }
+  fireEvent.contextMenu(leaves[1]);
+  const show = await screen.findByRole('menuitem', { name: /^Show Diff/ });
+  expect(show.getAttribute('aria-disabled')).not.toBe('true');
+  fireEvent.click(show);
+  expect(onOpenDiff).toHaveBeenCalledTimes(3);
+  expect(onOpenDiff).toHaveBeenLastCalledWith(expected[1].changes[1], right, commit, expected[1].changes);
+  fireEvent.keyDown(screen.getByRole('tree'), { key: 'd', ctrlKey: true });
+  expect(onOpenDiff).toHaveBeenCalledTimes(4);
+  expect(onOpenDiff).toHaveBeenLastCalledWith(expected[1].changes[1], right, commit, expected[1].changes);
+  fireEvent.click(screen.getByRole('button', { name: 'Show Diff' }));
+  expect(onOpenDiff).toHaveBeenCalledTimes(5);
+  expect(onOpenDiff).toHaveBeenLastCalledWith(expected[1].changes[1], right, commit, expected[1].changes);
+  const opened = onOpenDiff.mock.calls.length;
+  fireEvent.mouseDown(leaves[0], { ctrlKey: true, metaKey: true });
+  expect(screen.getByRole('button', { name: 'Show Diff' }).hasAttribute('disabled')).toBe(true);
+  fireEvent.keyDown(screen.getByRole('tree'), { key: 'd', ctrlKey: true });
+  expect(onOpenDiff).toHaveBeenCalledTimes(opened);
+  fireEvent.mouseDown(leaves[1]);
+  fireEvent.contextMenu(leaves[1]);
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Show Changes to Parents' }));
+  await waitFor(() => expect(tree.getAllByText('same.txt')).toHaveLength(1));
+  expect(paramsOf('details')).toEqual({ hashes: [commit], toParents: false });
+});
+
+it('C06.23: changing Directory grouping preserves the exact selected file despite an identical basename', async () => {
+  const b = '/other';
+  const s = create({}, {});
+  await s.start();
+  s.selection = new Set([hash(1)]);
+  s.details = details([change('alpha/same.txt', { root: b }), change('z/beta/same.txt', { root: b })]);
+  reply('setSettings', null);
+  renderPanel(s);
+  const tree = within(screen.getByRole('tree'));
+  const wanted = () => tree.getAllByText('same.txt')[1].closest('[role=treeitem]')!;
+  fireEvent.mouseDown(wanted());
+  expect(wanted().getAttribute('aria-selected')).toBe('true');
+  expect(tree.getByText('z/beta', { selector: '.label' })).toBeTruthy();
+  const toggle = async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'View Options' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Group By' }));
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'Directory' })); });
+  };
+  await toggle();
+  expect(tree.queryByText('z/beta', { selector: '.label' })).toBeNull();
+  expect(wanted().textContent).toContain('z/beta');
+  expect(wanted().getAttribute('aria-selected')).toBe('true');
+  expect(s.previewChange).toMatchObject({ root: b, path: 'z/beta/same.txt' });
+  await toggle();
+  expect(tree.getByText('z/beta', { selector: '.label' })).toBeTruthy();
+  expect(wanted().getAttribute('aria-selected')).toBe('true');
+  expect(s.selection).toEqual(new Set([hash(1)]));
+  expect(paramsOf('setSettings')).toEqual({ patch: { changesGroupByDirectory: true } });
 });
