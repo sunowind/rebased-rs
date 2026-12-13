@@ -338,7 +338,7 @@ fn parse_diff_header_path(header: &str) -> String {
 }
 
 /// Decodes a git-quoted path (`"…"` with C-style and octal escapes).
-fn unquote(s: &str) -> String {
+pub(crate) fn unquote(s: &str) -> String {
     String::from_utf8_lossy(&unquote_bytes(s)).into_owned()
 }
 

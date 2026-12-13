@@ -117,6 +117,53 @@ describe('BlameView annotations', () => {
     await waitFor(() => expect(document.querySelector('.annotate.age-0')).toBeNull());
     // The gutter keeps its text, only the age tint is gone.
     expect(document.querySelectorAll('.annotate')).toHaveLength(5);
+
+    fireEvent.click(screen.getByRole('button', { name: 'View Options…' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Order' }));
+    expect(annotations()[0].className).toContain('age-2');
+    expect(annotations()[2].className).toContain('age-5');
+    expect(annotations()[4].className).not.toContain('age-');
+    fireEvent.click(screen.getByRole('button', { name: 'View Options…' }));
+    const checked = screen.getAllByRole('menuitem').filter(item => item.querySelector('.menu-icon > *'));
+    expect(checked.map(item => item.textContent)).toEqual(['Order']);
+  });
+
+  it('uses current coordinates locally but the owning commit’s path and line for remote blame', () => {
+    const root = '/b/project';
+    const path = 'src/[x] 文件.txt';
+    const filename = 'old/then.txt ';
+    const history = lines.map(l => l.line === 2 ? { ...l, filename, originalLine: 0 } : l);
+    const onOpenFile = vi.fn();
+    renderBlame({ repoRoot: root, path, lines: history, onOpenFile });
+    const local = { root, path, line: 3 };
+    const remote = { root, path: filename, hash: HASH_B, line: 1 };
+    const actions = [
+      ['Open in Editor at Line 3', 'appOpenInEditor', local],
+      ['Reveal in Finder', 'appRevealInFinder', local],
+      ['Open in Terminal', 'appOpenInTerminal', local],
+      ['Open Remote in Browser', 'appOpenRemoteInBrowser', remote],
+    ] as const;
+    for (const [name, method, target] of actions) {
+      rpcTransport.reply(method, null);
+      fireEvent.contextMenu(rows()[2].querySelector('.code')!);
+      fireEvent.click(screen.getByRole('menuitem', { name }));
+      expect(rpcTransport.paramsOf(method)).toEqual(target);
+    }
+    fireEvent.contextMenu(rows()[4]);
+    expect(screen.queryByRole('menuitem', { name: 'Open Remote in Browser' })).toBeNull();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(rpcTransport.methods()).toEqual(actions.map(([, method]) => method));
+    expect(onOpenFile).not.toHaveBeenCalled();
+  });
+
+  it('dismisses the stale line menu when the same path switches repositories', () => {
+    const { rerender } = renderBlame({ repoRoot: '/a/project' });
+    fireEvent.contextMenu(rows()[2]);
+    expect(screen.getByRole('menuitem', { name: 'Open in Editor at Line 3' })).toBeTruthy();
+    rerender(<BlameView path="notes.unknownext" lines={lines} content={content} repoRoot="/b/project" />);
+    expect(screen.queryByRole('menuitem')).toBeNull();
+    expect(rpcTransport.calls).toEqual([]);
   });
 
   it('opens the file in the built-in viewer from the toolbar', () => {

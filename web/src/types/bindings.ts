@@ -310,6 +310,8 @@ export type BlameFileParams = {
 export type BlameLine = {
 	/**  0-based line number in the blamed revision. */
 	line: number,
+	/**  0-based line in the owning commit, omitted when unchanged. */
+	originalLine?: number | null,
 	/**  Hash of the commit that last touched this line. */
 	hash: string,
 	author: string,

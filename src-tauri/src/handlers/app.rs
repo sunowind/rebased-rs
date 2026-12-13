@@ -1033,7 +1033,7 @@ pub(crate) fn remote_web_url(
     if let Some(rev) = rev {
         validate_rev(rev)?;
     }
-    let file = path.map(str::trim).filter(|p| !p.is_empty());
+    let file = path.filter(|p| !p.is_empty());
     match (rev, file) {
         (None, None) => Ok(base),
         (Some(hash), None) => Ok(match hosting {
@@ -2156,6 +2156,96 @@ mod tests {
         })
         .to_string();
         assert_eq!(find_matching_herdr_space_id(&empty_id, &target), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn blame_external_plans_keep_local_and_historical_coordinates_separate() {
+        use crate::handlers::test_support::{commit_all, git, write, Cleanup};
+        let mut cleanup = Cleanup::new();
+        let dir = cleanup.repo("blame-tools").canonicalize().unwrap();
+        let root = dir.to_str().unwrap().to_owned();
+        let old = "old/then \"x\".txt ";
+        let current = "src/[x] 文件.txt";
+        write(
+            &dir,
+            old,
+            "first original\nsecond original\nthird original\n",
+        );
+        commit_all(&dir, "original");
+        let hash = git(&dir, &["rev-parse", "HEAD"]).trim().to_owned();
+        std::fs::remove_file(dir.join(old)).unwrap();
+        write(
+            &dir,
+            current,
+            "added\nfirst original\nsecond original\nthird original\n",
+        );
+        commit_all(&dir, "rename and insert");
+        git(
+            &dir,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://forge.invalid/b/project.git",
+            ],
+        );
+        let state = crate::test_state();
+        open_repo(&state, &root).await.unwrap();
+        let lines = state
+            .log
+            .blame_file(&root, current, None, Default::default())
+            .await
+            .unwrap();
+        assert_ne!(lines[0].hash, hash);
+        assert_eq!(lines[0].original_line, None);
+        // The second line of this group has a short porcelain header, not the
+        // full metadata of its predecessor. It needs its own source offset.
+        let row = &lines[2];
+        assert_eq!(row.hash, hash);
+        assert_eq!(row.filename, old);
+        assert_eq!((row.line, row.original_line), (2, Some(1)));
+
+        let local = resolve_open_target(&state, Some(root.clone()), Some(current.into()))
+            .await
+            .unwrap();
+        let editor = editor_launch(
+            ExternalEditor::Custom,
+            Some("fake-edit {path} {line}"),
+            &local.absolute,
+            Some(row.line + 1),
+            &Default::default(),
+        )
+        .unwrap();
+        assert_eq!(editor.args, [dir.join(current).to_str().unwrap(), "3"]);
+        let terminal = terminal_launch(
+            ExternalTerminal::Custom,
+            Some("fake-term {dir}"),
+            &working_directory(&local.absolute),
+            &Default::default(),
+        )
+        .unwrap();
+        assert_eq!(terminal.args, [dir.join("src").to_str().unwrap()]);
+        assert_eq!(
+            reveal_launch(&local.absolute, true).args,
+            ["-R", "--", dir.join(current).to_str().unwrap()]
+        );
+
+        let historical = resolve_open_target(&state, Some(root), Some(row.filename.clone()))
+            .await
+            .unwrap();
+        let remote = remote_url_of(&state, &historical.root, None).await.unwrap();
+        let url = remote_web_url(
+            &remote,
+            Some(&row.hash),
+            historical.relative.as_deref(),
+            Some(row.original_line.unwrap() + 1),
+        )
+        .unwrap();
+        assert_eq!(
+            url,
+            format!("https://forge.invalid/b/project/blob/{hash}/old/then%20%22x%22.txt%20#L2")
+        );
     }
 
     #[cfg(target_os = "macos")]
