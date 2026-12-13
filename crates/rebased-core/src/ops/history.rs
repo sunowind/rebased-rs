@@ -705,6 +705,10 @@ fn merge_branch_args(branch: &str, options: &MergeBranchOptions) -> Vec<String> 
 /// Saving tracked changes can put an older .gitignore back on disk.
 /// A currently visible untracked file may then become invisible to Git.
 pub async fn ensure_stable_stash_paths(exec: &GitExecutor, root: &Path) -> Result<(), CoreError> {
+    checked_stash_status(exec, root).await.map(|_| ())
+}
+
+async fn checked_stash_status(exec: &GitExecutor, root: &Path) -> Result<Vec<u8>, CoreError> {
     engine::ensure_no_ignored_files(exec, root).await?;
     let status = exec
         .run_with(
@@ -736,7 +740,7 @@ pub async fn ensure_stable_stash_paths(exec: &GitExecutor, root: &Path) -> Resul
             "Saving .gitignore changes could hide untracked files. Commit the ignore rules or move untracked files out of the worktree first.".into(),
         ));
     }
-    Ok(())
+    Ok(status.stdout)
 }
 
 /// Merges `branch` into the current branch (Smart Merge on local changes).
@@ -817,7 +821,22 @@ pub async fn rebase_branch(
     options: &RebaseBranchOptions,
     saver: &mut dyn engine::ChangesSaver,
 ) -> Result<OperationOutcome, CoreError> {
-    ensure_stable_stash_paths(exec, root).await?;
+    // This legacy route only stashes tracked files. A later replay step
+    // may install new ignore rules before re-creating an untracked path.
+    let status = checked_stash_status(exec, root).await?;
+    let rows = status.split(|b| *b == 0).filter(|row| row.len() > 3);
+    if rows.clone().any(|row| row.starts_with(b"?? ")) {
+        // Report tracked blockers first for an attempted checkout.
+        let switching_dirty =
+            options.switch_branch.is_some() && rows.clone().any(|row| !row.starts_with(b"?? "));
+        return Ok(OperationOutcome::LocalChanges {
+            output: "Rebase could overwrite local files. Preserve edits and move untracked files outside the worktree first.".into(),
+            untracked: !switching_dirty,
+            files: rows.filter(|row| row.starts_with(b"?? ") != switching_dirty)
+                .map(|row| String::from_utf8_lossy(&row[3..]).into_owned()).collect(),
+        });
+    }
+    engine::ensure_no_untracked_files(exec, root).await?;
     // A different branch is checked out first (interactive mode keeps the
     // branch checked out via the todo's base args).
     if !options.interactive {
@@ -900,7 +919,7 @@ pub async fn rebase_branch(
     let mut tracked_saver = engine::StashSaver::new(false);
     let saved = engine::ChangesSaver::save(&mut tracked_saver, exec, root, "rebase").await?;
     // Do not bypass checkpoint restoration if the post-save check fails.
-    let result = match engine::ensure_no_ignored_files(exec, root).await {
+    let result = match engine::ensure_no_untracked_files(exec, root).await {
         Ok(()) => run_conflict_aware(exec, root, &arg_refs, &RunOptions::default()).await,
         Err(error) => Err(error),
     };
@@ -938,7 +957,9 @@ pub async fn rebase_dialog_branch(
     upstream: &str,
     options: &RebaseBranchOptions,
 ) -> Result<OperationOutcome, CoreError> {
-    engine::ensure_no_ignored_files(exec, root).await?;
+    // Check again after Smart's include-untracked checkpoint, or directly
+    // before replay for the ordinary path. Upstream can introduce ignores.
+    engine::ensure_no_untracked_files(exec, root).await?;
     let mut args: Vec<String> = [
         "rebase",
         "--no-autostash",

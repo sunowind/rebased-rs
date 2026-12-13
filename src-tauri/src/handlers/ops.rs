@@ -3482,9 +3482,23 @@ mod tests {
                 git(&a, &["branch", "-f", "main", main.trim()]);
                 write(&a, "a.txt", "reviewed\n");
             }
+            // A clean tip cannot prove that intermediate commits are safe.
+            // The user first moves their untracked bytes outside this tree.
+            let clean_but_untracked = snapshot(&a);
+            let refused = start_reviewed_rebase(&state, &target, &payload, upstream, &options)
+                .await
+                .unwrap_err();
+            assert!(refused.message.contains("untracked"));
+            assert_eq!(snapshot(&a), clean_but_untracked);
+            assert_eq!(snapshot(&b), untouched);
+            let kept = cleanup.dir("before-replay").join("keep");
+            std::fs::rename(a.join("keep"), &kept).unwrap();
             let outcome = start_reviewed_rebase(&state, &target, &payload, upstream, &options)
                 .await
                 .unwrap();
+            assert_eq!(std::fs::read(&kept).unwrap(), before.3);
+            assert!(!a.join("keep").exists());
+            std::fs::rename(&kept, a.join("keep")).unwrap();
             if conflict {
                 assert!(matches!(outcome, OperationOutcome::Conflicts { .. }));
                 assert_eq!(git(&a, &["rev-parse", "HEAD"]), main);
@@ -5982,6 +5996,87 @@ mod tests {
             b"topic\n2\n3\n4\n5\n6\ndirty\n"
         );
         assert_eq!(snapshot(&a), original);
+    }
+
+    #[tokio::test]
+    async fn reviewed_rebase_replay_protects_paths_hidden_only_by_new_upstream() {
+        use test_support::{commit_all, git, isolated, write};
+        if !isolated("handlers::ops::tests::reviewed_rebase_replay_protects_paths_hidden_only_by_new_upstream") {
+            return;
+        }
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.repo("replay-ignore");
+        git(&dir, &["switch", "-c", "incoming"]);
+        write(&dir, ".gitignore", "private\n");
+        commit_all(&dir, "ignore");
+        let tip = git(&dir, &["rev-parse", "HEAD"]);
+        git(&dir, &["switch", "main"]);
+        write(&dir, "private", "historical");
+        commit_all(&dir, "create");
+        git(&dir, &["mv", "private", "archived"]);
+        commit_all(&dir, "archive");
+        write(&dir, "a.txt", "older stash");
+        git(&dir, &["stash", "push", "-m", "retain me"]);
+        let prior = git(&dir, &["rev-parse", "refs/stash"]);
+        write(&dir, "private", "untracked local bytes");
+        let state = test_state();
+        state.repos.open(&dir).await.unwrap().unwrap();
+        let root = root_of(&dir);
+        let (target, _) = rebase_dialog_preview(&state, &root).unwrap();
+        let payload = json!({"root":root,"upstream":"refs/heads/incoming"});
+        let opts = history::RebaseBranchOptions::default();
+        let snapshot = || {
+            (
+                git(&dir, &["show-ref", "--head"]),
+                git(&dir, &["ls-files", "--stage"]),
+                git(&dir, &["stash", "list", "--format=%H"]),
+                std::fs::read(dir.join("private")).ok(),
+                std::fs::read(dir.join("archived")).unwrap(),
+            )
+        };
+        let before = snapshot();
+        let denial = start_reviewed_rebase(&state, &target, &payload, tip.trim(), &opts).await;
+        assert_eq!(snapshot(), before);
+        assert!(denial.unwrap_err().message.contains("untracked"));
+        let direct = history::rebase_branch(
+            &state.executor,
+            &dir,
+            tip.trim(),
+            &opts,
+            &mut StashSaver::new(true),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(direct, OperationOutcome::LocalChanges{untracked:true,files,..} if files==["private"])
+        );
+        assert_eq!(snapshot(), before);
+        // Explicit Smart can save previously visible untracked bytes, then
+        // restore them even when the newly checked-out rules hide the path.
+        write(&dir, "a.txt", "tracked edit");
+        let outcome = apply_rebase_smart_policy(
+            &state.executor,
+            &dir,
+            tip.trim(),
+            &opts,
+            Some(SmartPolicy::Smart),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(outcome.is_success(), "{outcome:?}");
+        assert_eq!(git(&dir, &["rev-parse", "HEAD~2"]), tip);
+        assert_eq!(git(&dir, &["rev-parse", "stash@{1}"]), prior);
+        assert_eq!(
+            git(&dir, &["show", "stash@{0}^3:private"]),
+            "untracked local bytes"
+        );
+        assert_eq!(
+            std::fs::read(dir.join("private")).unwrap(),
+            b"untracked local bytes"
+        );
+        assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"tracked edit");
+        assert_eq!(std::fs::read(dir.join("archived")).unwrap(), before.4);
     }
 
     #[tokio::test]
