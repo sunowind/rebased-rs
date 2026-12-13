@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { DetailsResult, FileDiffResult, LogInit, LogUiSettings, RowData } from '../../types/bindings';
 import { closePopup } from '../../lib/menu';
 import { installDomShims } from '../../test/dom';
@@ -9,10 +9,20 @@ import { LogTabView } from '../LogTabView';
 vi.mock('../../lib/rpc', async () => (await import('../../test/rpcMock')).rpcModule());
 installDomShims();
 
+let logPaneWidth = 1040;
+beforeEach(() => {
+  logPaneWidth = 1040;
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) {
+    return this.classList.contains('log-root') ? logPaneWidth : 600;
+  });
+});
+
 afterEach(() => {
   closePopup();
   cleanup();
   rpcTransport.reset();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 const A = '/fixture/a/project';
@@ -194,6 +204,49 @@ const layout = async (location: 'Bottom' | 'Right') => {
     fireEvent.click(screen.getByRole('menuitem', { name: location }));
   });
 };
+
+it('docks the inspector and preview on narrow panes, then restores the saved layout and selection', async () => {
+  let resizeLog!: () => void;
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor(private callback: () => void) {}
+      observe(element: HTMLElement) {
+        if (element.classList.contains('log-root')) resizeLog = this.callback;
+      }
+      disconnect() {}
+    },
+  );
+  mockServer();
+  view('responsive-layout', settings({ showDetails: true, diffPreviewLocation: 'right' }));
+  fireEvent.mouseDown(await screen.findByText('fixture commit 2'));
+  const inspector = () => screen.getByRole('region', { name: 'Changed Files' });
+  const row = () => within(inspector()).getByText('chosen.txt').closest('[role="treeitem"]')!;
+  await waitFor(() => expect(row()).toBeTruthy());
+  fireEvent.mouseDown(row());
+  const assertTarget = (compact: boolean) => {
+    const viewer = document.querySelector<HTMLElement>('.diff-viewer')!;
+    const previewSplit = viewer.closest('.pane')?.parentElement;
+    expect(previewSplit?.classList.contains('vertical')).toBe(compact);
+    expect(!!previewSplit?.querySelector('.log-right')).toBe(!compact);
+    const layout = inspector().closest('.log-root')!;
+    const inspectorSplit = compact ? layout.querySelector('.split.vertical') : previewSplit?.querySelector('.split');
+    expect(inspectorSplit?.lastElementChild?.contains(inspector())).toBe(true);
+    expect(row().getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByText('fixture commit 2').closest('.log-row')?.getAttribute('aria-selected')).toBe('true');
+    expect(within(screen.getByRole('region', { name: 'Commit Details' })).getByText('Detail subject 2')).toBeTruthy();
+    expect(last('fileDiff')).toMatchObject({ root: A, path, left: fileKey(1), right: fileKey(2) });
+  };
+  await waitFor(() => assertTarget(false));
+  for (const width of [743, 1040]) {
+    await act(async () => {
+      logPaneWidth = width;
+      resizeLog();
+    });
+    await waitFor(() => assertTarget(width === 743));
+  }
+  expect(calls('setSettings')).toEqual([]);
+});
 
 it('moves the one live preview between Bottom and Right without changing selected commit or file', async () => {
   const pending = deferred<DetailsResult>();

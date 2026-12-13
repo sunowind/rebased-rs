@@ -436,7 +436,7 @@ export function DiffPreview({ onOpenFile }: { onOpenFile?: OpenFile } = {}) {
 }
 
 /** Right panel of the log tab: the changed files tree above, optional details below. */
-export function RightPanel({ onOpenFile }: { onOpenFile?: OpenFile } = {}) {
+export function RightPanel({ onOpenFile, compact = false }: { onOpenFile?: OpenFile; compact?: boolean } = {}) {
   const s = useLogStoreSlice(['details', 'settings', 'filters', 'selection']);
   const stored = s.changedFilesSelection;
   const selectedForRestore = s.detailsMatchSelection && stored?.details === s.details ? (stored?.files ?? []) : [];
@@ -500,7 +500,13 @@ export function RightPanel({ onOpenFile }: { onOpenFile?: OpenFile } = {}) {
   );
   if (!s.settings.showDetails) return tree;
   return (
-    <Split vertical persistKey="detailsHeight" initial={s.persisted('detailsHeight', 240)} second min={60}>
+    <Split
+      vertical={!compact}
+      persistKey={compact ? 'logCompactDetailsWidth' : 'detailsHeight'}
+      initial={compact ? 220 : s.persisted('detailsHeight', 240)}
+      second
+      min={compact ? 100 : 60}
+    >
       {tree}
       <Details />
     </Split>

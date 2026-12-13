@@ -318,6 +318,7 @@ export function Split({
   persistKey,
   initial,
   min = 60,
+  max,
   second = false,
 }: {
   children: [ComponentChildren, ComponentChildren];
@@ -326,6 +327,8 @@ export function Split({
   /** Initial size in px of the first pane (or the second when `second`). */
   initial: number;
   min?: number;
+  /** Clamp the visible pane and drag range without replacing the saved size on resize. */
+  max?: number;
   /** Size applies to the second pane instead of the first. */
   second?: boolean;
 }) {
@@ -343,7 +346,9 @@ export function Split({
     return () => ro.disconnect();
   }, [vertical]);
 
-  const effectiveSize = totalSize > 0 ? Math.max(min, Math.min(Math.max(min, totalSize - min), size)) : size;
+  const clamp = (value: number, total: number) =>
+    Math.max(min, Math.min(value, max ?? Infinity, total > 0 ? total - min : Infinity));
+  const effectiveSize = clamp(size, totalSize);
 
   const onDown = (e: MouseEvent) => {
     e.preventDefault();
@@ -353,7 +358,7 @@ export function Split({
     const move = (ev: MouseEvent) => {
       const pos = vertical ? ev.clientY - rect.top : ev.clientX - rect.left;
       const s = second ? total - pos : pos;
-      latest = Math.max(min, Math.min(Math.max(min, total - min), s));
+      latest = clamp(s, total);
       setSize(latest);
     };
     const up = () => {

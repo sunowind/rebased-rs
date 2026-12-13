@@ -178,6 +178,9 @@ function OperationBanner() {
   );
 }
 
+// Budget room for the subject, filters, and graph using the Log pane itself, not the window width.
+const COMPACT_LOG_PANE_WIDTH = 850;
+
 /** Tab content; needs the LogStoreContext provider above it. */
 function LogTabBody({ onOpenFile }: { onOpenFile?: (root: string, path: string, line?: number) => void }) {
   const openFile = onOpenFile;
@@ -187,6 +190,22 @@ function LogTabBody({ onOpenFile }: { onOpenFile?: (root: string, path: string, 
   const history = s.init.mode === 'history';
   const showBranches = settings.showBranches && !history;
   const tabId = s.init.tabId;
+  const root = useRef<HTMLDivElement>(null);
+  const [compact, setCompact] = useState(false);
+  const previewRight = settings.showDiffPreview && settings.diffPreviewLocation === 'right' && !compact;
+  const previewBottom = settings.showDiffPreview && !previewRight;
+
+  useLayoutEffect(() => {
+    const pane = root.current;
+    if (!pane) return;
+    const measure = () => {
+      if (pane.clientWidth > 0) setCompact(pane.clientWidth < COMPACT_LOG_PANE_WIDTH);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(pane);
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     /** Text fields and editors own their keys (typing must never be swallowed by the tab). */
@@ -243,8 +262,14 @@ function LogTabBody({ onOpenFile }: { onOpenFile?: (root: string, path: string, 
       <OperationBanner />
       <div style={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
         {goTo && <GoTo onClose={() => setGoTo(false)} />}
-        {settings.showDiffPreview && settings.diffPreviewLocation === 'bottom' ? (
-          <Split vertical persistKey="diffPreviewSize" initial={settings.diffPreviewSize} second min={80}>
+        {previewBottom ? (
+          <Split
+            vertical
+            persistKey={compact ? 'logCompactDiffPreviewHeight' : 'diffPreviewSize'}
+            initial={compact ? 160 : settings.diffPreviewSize}
+            second
+            min={80}
+          >
             <LogTable />
             <DiffPreview onOpenFile={openFile} />
           </Split>
@@ -256,24 +281,31 @@ function LogTabBody({ onOpenFile }: { onOpenFile?: (root: string, path: string, 
   );
 
   const withRight = (
-    <Split persistKey="rightWidth" initial={settings.rightWidth} second min={160}>
+    <Split
+      key={compact ? 'log-inspector-bottom' : 'log-inspector-right'}
+      vertical={compact}
+      persistKey={compact ? 'logCompactInspectorHeight' : 'rightWidth'}
+      initial={compact ? 180 : settings.rightWidth}
+      second
+      min={compact ? 100 : 160}
+      max={compact ? 250 : undefined}
+    >
       {center}
-      <RightPanel onOpenFile={openFile} />
+      <RightPanel onOpenFile={openFile} compact={compact} />
     </Split>
   );
   // Diff Preview Location: Right puts the preview next to the changes browser.
-  const main =
-    settings.showDiffPreview && settings.diffPreviewLocation === 'right' ? (
-      <Split persistKey="diffPreviewRightWidth" initial={Math.max(320, settings.diffPreviewSize)} second min={200}>
-        {withRight}
-        <DiffPreview onOpenFile={openFile} />
-      </Split>
-    ) : (
-      withRight
-    );
+  const main = previewRight ? (
+    <Split persistKey="diffPreviewRightWidth" initial={Math.max(320, settings.diffPreviewSize)} second min={200}>
+      {withRight}
+      <DiffPreview onOpenFile={openFile} />
+    </Split>
+  ) : (
+    withRight
+  );
 
   return (
-    <div class="log-root">
+    <div class={`log-root${compact ? ' log-root-compact' : ''}`} ref={root}>
       {!history && !showBranches && (
         <div class="branches-stripe">
           <button
@@ -298,7 +330,7 @@ function LogTabBody({ onOpenFile }: { onOpenFile?: (root: string, path: string, 
         </div>
       )}
       {showBranches ? (
-        <Split persistKey="branchesWidth" initial={settings.branchesWidth} min={140}>
+        <Split persistKey="branchesWidth" initial={settings.branchesWidth} min={140} max={compact ? 190 : undefined}>
           <BranchesPanel onHide={() => s.updateSettings({ showBranches: false })} />
           {main}
         </Split>
