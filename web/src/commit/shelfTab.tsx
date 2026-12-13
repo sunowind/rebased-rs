@@ -4,12 +4,12 @@
 
 import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { commands, fire, persist, persisted } from '../lib/rpc';
-import { ActionButton, Toolbar, Tree, TreeNode } from '../lib/components';
+import { ActionButton, Toolbar, Tree, type TreeNode } from '../lib/components';
 import { shortcutKey, isMac } from '../lib/keys';
-import { anchorAt, MenuEntry, showMenu } from '../lib/menu';
+import { anchorAt, type MenuEntry, showMenu } from '../lib/menu';
 import { t } from '../lib/l10n';
 import type { CommitViewState, ShelfInfo } from '../types/bindings';
-import { allGroupKeys, countText, groupFiles, NodeData } from './changesTree';
+import { allGroupKeys, countText, groupFiles, type NodeData } from './changesTree';
 import { formatDate } from './format';
 
 export interface ShelfTabProps {

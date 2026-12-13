@@ -5,7 +5,7 @@ import { t } from '../../../lib/l10n';
 import { DialogFrame, Row } from '../../frame';
 import { commands } from '../../../lib/rpc';
 import { registerDialog } from '../../registry';
-import { ComboField, ComboItem, Hint } from './widgets';
+import { ComboField, type ComboItem, Hint } from './widgets';
 
 interface RepoData {
   root: string;

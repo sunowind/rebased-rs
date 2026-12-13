@@ -41,7 +41,7 @@ function Harness({ save }: { save?: () => Promise<boolean> }) {
 
 const editor = () => screen.getByRole('textbox') as HTMLTextAreaElement;
 const edit = () => fireEvent.input(editor(), { target: { value: 'unsaved work' } });
-const escape = () => fireEvent.keyDown(editor(), { key: 'Escape' });
+const pressEscape = () => fireEvent.keyDown(editor(), { key: 'Escape' });
 const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
 const dialog = () => screen.queryByRole('dialog');
 
@@ -94,7 +94,7 @@ describe('standalone Diff window close', () => {
     render(<Harness />);
     expect(nativeClose()).not.toHaveBeenCalled();
     expect(dialog()).toBeNull();
-    escape();
+    pressEscape();
     expect(desktop.destroy).toHaveBeenCalledTimes(1);
   });
 
@@ -105,7 +105,7 @@ describe('standalone Diff window close', () => {
     expect(desktop.destroy).not.toHaveBeenCalled();
     click('Cancel');
     expect(editor().value).toBe('unsaved work');
-    escape();
+    pressEscape();
     expect(screen.getByRole('dialog', { name: 'Unsaved changes in a.txt' })).not.toBeNull();
     click('Discard & Close');
     expect(desktop.destroy).toHaveBeenCalledTimes(1);
@@ -119,13 +119,13 @@ describe('standalone Diff window close', () => {
       .mockResolvedValueOnce(true);
     render(<Harness save={save} />);
     edit();
-    escape();
+    pressEscape();
     click('Save and Close');
     await waitFor(() => expect(dialog()).toBeNull());
     expect(screen.getByRole('alert').textContent).toContain('Permission denied');
     expect(desktop.destroy).not.toHaveBeenCalled();
     expect(editor().value).toBe('unsaved work');
-    escape();
+    pressEscape();
     click('Save and Close');
     await waitFor(() => expect(desktop.destroy).toHaveBeenCalledTimes(1));
     expect(save).toHaveBeenCalledTimes(2);
@@ -135,7 +135,7 @@ describe('standalone Diff window close', () => {
     const save = vi.fn(async () => false);
     render(<Harness save={save} />);
     edit();
-    escape();
+    pressEscape();
     click('Save and Close');
     await waitFor(() => expect(dialog()).toBeNull());
     expect(desktop.destroy).not.toHaveBeenCalled();

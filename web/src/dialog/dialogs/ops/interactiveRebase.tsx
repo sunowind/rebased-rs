@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { Change } from '../../../types/bindings';
-import { buildDirectoryTree, Button, Split, Tree, TreeNode, walkTree } from '../../../lib/components';
+import { buildDirectoryTree, Button, Split, Tree, type TreeNode, walkTree } from '../../../lib/components';
 import { fileIconName, Icon } from '../../../lib/icons';
 import { shortcutKey, formatHint } from '../../../lib/keys';
 import { t } from '../../../lib/l10n';

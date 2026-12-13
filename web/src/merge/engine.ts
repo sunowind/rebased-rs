@@ -7,18 +7,25 @@
 import { invertedEffects } from '@codemirror/commands';
 import {
   ChangeSet,
-  EditorState,
-  Extension,
+  type EditorState,
+  type Extension,
   RangeSet,
   RangeSetBuilder,
   StateEffect,
   StateField,
-  Text,
+  type Text,
 } from '@codemirror/state';
-import { Decoration, DecorationSet, EditorView, GutterMarker, WidgetType } from '@codemirror/view';
+import { Decoration, type DecorationSet, EditorView, GutterMarker, WidgetType } from '@codemirror/view';
 import { t } from '../lib/l10n';
 import type { ChangeState, LineEdit, MergeChange } from '../types/bindings';
-import { applyUserEdits, MergeCommand, MergeSides, MergeSnapshot, runMergeCommand, UserEdit } from './wasmBridge';
+import {
+  applyUserEdits,
+  type MergeCommand,
+  type MergeSides,
+  type MergeSnapshot,
+  runMergeCommand,
+  type UserEdit,
+} from './wasmBridge';
 
 // ---------------------------------------------------------------- model state in the result editor
 
@@ -131,7 +138,7 @@ export function runCommand(
 ): void {
   const batch = Array.isArray(cmd) ? cmd : [cmd];
   const snapshot = modelSnapshot(view, changes, sides);
-  let lines = snapshot.lines.slice();
+  const lines = snapshot.lines.slice();
   let states = snapshot.states;
   let contentModified = snapshot.contentModified;
   let cs = ChangeSet.empty(view.state.doc.length);

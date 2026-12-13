@@ -1,10 +1,10 @@
-import { ComponentChildren, JSX } from 'preact';
+import type { ComponentChildren, JSX } from 'preact';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { speedSearchBackspace } from './shortcutText';
 import { Icon } from './icons';
 import { formatShortcut } from './keys';
 import { t } from './l10n';
-import { anchorBelow, MenuEntry, showMenu } from './menu';
+import { anchorBelow, type MenuEntry, showMenu } from './menu';
 
 // ---------------------------------------------------------------- Local UI-state persistence
 

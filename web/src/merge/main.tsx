@@ -23,7 +23,7 @@ import './merge.css';
 import { ActionButton, Button, Separator, Spacer, Toolbar } from '../lib/components';
 import { Icon } from '../lib/icons';
 import { t } from '../lib/l10n';
-import { anchorAt, MenuEntry, showMenu } from '../lib/menu';
+import { anchorAt, type MenuEntry, showMenu } from '../lib/menu';
 import { applyTheme, onThemeChange, theme } from '../lib/theme';
 import type {
   CompareMode,
@@ -33,7 +33,7 @@ import type {
   MergeSettings,
   TitlePart,
 } from '../types/bindings';
-import { iterativeUnprocessedMessage, MergeController, Pane, statusText, unprocessedMessage } from './controller';
+import { iterativeUnprocessedMessage, MergeController, type Pane, statusText, unprocessedMessage } from './controller';
 import { initMergeWasm } from './wasmBridge';
 
 /** Dev sandbox (`?mock=1`): the session the window opens without a `?session=` parameter. */

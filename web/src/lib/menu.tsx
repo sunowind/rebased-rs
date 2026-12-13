@@ -1,4 +1,4 @@
-import { ComponentChildren, render } from 'preact';
+import { type ComponentChildren, render } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { Icon } from './icons';
 import { formatShortcut } from './keys';

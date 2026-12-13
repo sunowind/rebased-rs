@@ -10,16 +10,16 @@
 // (no VS Code webview frame workaround). Ref action ids are plain (`checkout` / `delete`), resolved
 // by the backend from the RefAddress (type: local / remote / tag).
 
-import { ComponentChildren } from 'preact';
+import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { ActionButton } from '../lib/components';
 import { Icon } from '../lib/icons';
 import { isMac, formatShortcut } from '../lib/keys';
 import { t } from '../lib/l10n';
-import { Anchor, MenuEntry, showMenu } from '../lib/menu';
+import { type Anchor, type MenuEntry, showMenu } from '../lib/menu';
 import { commands, events, fire, listenEvent, persist, persisted } from '../lib/rpc';
 import type { ActionItem, BranchRef, BranchesRepo, BranchesState, RefAddress } from '../types/bindings';
-import { BranchRow, buildBranchRows } from './branchesTree';
+import { type BranchRow, buildBranchRows } from './branchesTree';
 import './commit.css';
 
 const ROW = 24;

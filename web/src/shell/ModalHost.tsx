@@ -4,7 +4,7 @@
 // but hidden and inert while that specific prompt is on top. This handles both backend dialogs
 // opened over `dialog:open` and the shell’s own settings window.
 
-import { ComponentChildren } from 'preact';
+import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 
 export interface ModalEntry {

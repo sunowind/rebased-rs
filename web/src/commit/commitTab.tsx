@@ -8,14 +8,22 @@
 import { GitOperationBanner } from '../lib/gitOperationBanner';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { commands, fire, persist, persisted } from '../lib/rpc';
-import { ActionButton, Separator, Split, Toolbar, Tree, TreeNode } from '../lib/components';
+import { ActionButton, Separator, Split, Toolbar, Tree, type TreeNode } from '../lib/components';
 import { externalToolEntries } from '../lib/externalTools';
 import { shortcutKey, isMac } from '../lib/keys';
-import { anchorAt, anchorBelow, MenuEntry, showMenu } from '../lib/menu';
+import { anchorAt, anchorBelow, type MenuEntry, showMenu } from '../lib/menu';
 import { t } from '../lib/l10n';
 import type { Change, CommitRepoInfo, CommitViewState } from '../types/bindings';
-import { allGroupKeys, countText, changeKey, filesOfNodes, groupFiles, makeCheckState, NodeData } from './changesTree';
-import { CommitPanel, CommitPanelApi, commitShortcut } from './commitPanel';
+import {
+  allGroupKeys,
+  countText,
+  changeKey,
+  filesOfNodes,
+  groupFiles,
+  makeCheckState,
+  type NodeData,
+} from './changesTree';
+import { CommitPanel, type CommitPanelApi, commitShortcut } from './commitPanel';
 import { diffPreviewKey } from './diffPreview';
 
 const keysOf = (changes: Change[]) => changes.map(changeKey);

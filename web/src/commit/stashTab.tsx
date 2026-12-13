@@ -6,13 +6,13 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { commands, fire } from '../lib/rpc';
-import { Button, Split, Tree, TreeNode } from '../lib/components';
+import { Button, Split, Tree, type TreeNode } from '../lib/components';
 import { externalToolEntries } from '../lib/externalTools';
 import { isMac } from '../lib/keys';
-import { anchorAt, MenuEntry, showMenu } from '../lib/menu';
+import { anchorAt, type MenuEntry, showMenu } from '../lib/menu';
 import { t } from '../lib/l10n';
 import type { Change, CommitViewState, StashInfo } from '../types/bindings';
-import { allGroupKeys, changeKey, groupFiles, NodeData } from './changesTree';
+import { allGroupKeys, changeKey, groupFiles, type NodeData } from './changesTree';
 import { formatDate } from './format';
 
 /** One file of a stash: the change plus the revisions to diff (`git stash show` left/right). */

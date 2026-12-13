@@ -7,7 +7,7 @@
 // characters and the listbox keyboard model. Escape / a backdrop click close it; the focus of the
 // element that had it when the palette opened is restored on unmount.
 
-import { ComponentChildren } from 'preact';
+import type { ComponentChildren } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { PaletteCategory, PaletteItem } from '../lib/commandPalette';
 import { filterPaletteItems, parsePaletteQuery } from '../lib/commandPalette';

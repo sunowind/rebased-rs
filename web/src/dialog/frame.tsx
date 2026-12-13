@@ -7,7 +7,7 @@
 //     and popups (menus, combo completions) close alone, IntelliJ-style;
 //   - the host `dialogId` (registry.ts) is handed to the registered component by <DialogView> below.
 
-import { ComponentChildren, JSX } from 'preact';
+import type { ComponentChildren, JSX } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
 import { Icon } from '../lib/icons';
 import { t } from '../lib/l10n';

@@ -5,7 +5,7 @@
 // Kinds are frozen names ("confirm", "commit.rollback", "ops.push", ...); the host opens one by
 // `dialog.open`-style payloads (backend wave) or directly from the frontend shell.
 
-import { FunctionComponent } from 'preact';
+import type { FunctionComponent } from 'preact';
 
 export interface DialogProps<P = unknown> {
   props: P;

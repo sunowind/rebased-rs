@@ -11,7 +11,7 @@
 import { defaultKeymap, history, historyKeymap, redo, undo } from '@codemirror/commands';
 import { LanguageDescription } from '@codemirror/language';
 import { languages } from '@codemirror/language-data';
-import { Compartment, EditorState, Extension, RangeSetBuilder, Text } from '@codemirror/state';
+import { Compartment, EditorState, type Extension, RangeSetBuilder, Text } from '@codemirror/state';
 import {
   drawSelection,
   EditorView,
@@ -35,16 +35,16 @@ import {
   buildDecorations,
   buildFolds,
   decorationField,
-  Fold,
+  type Fold,
   foldField,
   gutterClasses,
   gutterClassField,
   modelExtension,
   modelValue,
-  Operation,
+  type Operation,
   OperationsMarker,
   operationsField,
-  Region,
+  type Region,
   runCommand,
   setDecorations,
   setFolds,

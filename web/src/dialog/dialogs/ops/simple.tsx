@@ -1,11 +1,11 @@
-import { ComponentChildren } from 'preact';
+import type { ComponentChildren } from 'preact';
 import { useMemo, useRef, useState } from 'preact/hooks';
 import { Button, Checkbox, Radio } from '../../../lib/components';
 import { FileIcon, Icon } from '../../../lib/icons';
 import { t } from '../../../lib/l10n';
 import { DialogFrame, Group, Row } from '../../frame';
 import { registerDialog } from '../../registry';
-import { ComboField, ComboItem, formatDate } from './widgets';
+import { ComboField, type ComboItem, formatDate } from './widgets';
 
 function cap(s: string) {
   return s.charAt(0).toUpperCase() + s.slice(1);

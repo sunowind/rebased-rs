@@ -721,6 +721,7 @@
   display: flex;
   align-items: center;
   /* `safe` keeps the top of a tall welcome view reachable at 1024x680 instead of clipping it. */
+  /* biome-ignore lint/suspicious/noDuplicateProperties: Keep center as a fallback for older WebKit. */
   align-items: safe center;
   justify-content: center;
   justify-content: safe center;

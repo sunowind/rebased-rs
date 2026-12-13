@@ -1,6 +1,14 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { Change, PushPreviewGeneration } from '../../../types/bindings';
-import { buildDirectoryTree, Button, Checkbox, SplitButton, Tree, TreeNode, walkTree } from '../../../lib/components';
+import {
+  buildDirectoryTree,
+  Button,
+  Checkbox,
+  SplitButton,
+  Tree,
+  type TreeNode,
+  walkTree,
+} from '../../../lib/components';
 import { fileIconName, Icon } from '../../../lib/icons';
 import { t } from '../../../lib/l10n';
 import { anchorBelow, showMenu } from '../../../lib/menu';

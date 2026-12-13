@@ -9,7 +9,7 @@ import { ActionButton, Button, Checkbox } from '../lib/components';
 import { Icon } from '../lib/icons';
 import { formatHint, shortcutKey } from '../lib/keys';
 import { t } from '../lib/l10n';
-import { anchorBelow, MenuEntry, showMenu, showPopup } from '../lib/menu';
+import { anchorBelow, type MenuEntry, showMenu, showPopup } from '../lib/menu';
 import { commands, fire, persist, persisted } from '../lib/rpc';
 import type { CommitIdentity, CommitOptionsState, CommitViewState } from '../types/bindings';
 import { changeKey } from './changesTree';

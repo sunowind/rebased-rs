@@ -68,11 +68,11 @@ import type {
 import { BranchesPopup } from './BranchesPopup';
 import { CommandPalette } from './CommandPalette';
 import { GitConsole } from './GitConsole';
-import { ModalEntry, ModalHost } from './ModalHost';
+import { type ModalEntry, ModalHost } from './ModalHost';
 import { QuickOpenModal } from './QuickOpenModal';
 import { RepoHealthBanner } from './RepoHealthBanner';
 import { SettingsModal } from './SettingsModal';
-import { ShellToast, ShellToastLevel, ToastHost } from './ToastHost';
+import { type ShellToast, type ShellToastLevel, ToastHost } from './ToastHost';
 import { TopToolbar } from './TopToolbar';
 import type { ToolbarBusy } from './TopToolbar';
 import { WelcomeView } from './WelcomeView';

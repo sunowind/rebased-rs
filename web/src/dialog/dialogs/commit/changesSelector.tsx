@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'preact/hooks';
-import { ActionButton, Toolbar, Tree, TreeNode } from '../../../lib/components';
+import { ActionButton, Toolbar, Tree, type TreeNode } from '../../../lib/components';
 import { t } from '../../../lib/l10n';
 import {
   allGroupKeys,
@@ -8,7 +8,7 @@ import {
   filesOfNodes,
   groupFiles,
   makeCheckState,
-  NodeData,
+  type NodeData,
 } from '../../changesTree';
 import type { Change } from '../../../types/bindings';
 

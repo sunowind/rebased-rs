@@ -5,11 +5,20 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'preact/hooks';
 import type { Change, CommitDetails } from '../types/bindings';
-import { ActionButton, buildDirectoryTree, Split, Spacer, Toolbar, Tree, TreeNode, walkTree } from '../lib/components';
+import {
+  ActionButton,
+  buildDirectoryTree,
+  Split,
+  Spacer,
+  Toolbar,
+  Tree,
+  type TreeNode,
+  walkTree,
+} from '../lib/components';
 import { DiffViewer } from '../diff/DiffViewer';
 import { fileIconName } from '../lib/icons';
 import { t } from '../lib/l10n';
-import { anchorAt, MenuEntry } from '../lib/menu';
+import { anchorAt, type MenuEntry } from '../lib/menu';
 import { canRestoreHistoricalFiles, changeAction, changesMenu, layoutMenu, restoreSelectedFiles } from './menus';
 import { changedFileRange, changedFilesDiffTarget } from './changeRange';
 import { refLabels, RefLabels } from './refs';

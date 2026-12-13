@@ -3,7 +3,7 @@
 // Migrated from vendor vs-idea-gittool src/webview/commit/changesTree.tsx (P2-C); the dialog
 // feature keeps its own copy in web/src/dialog/changesTree.tsx and must not import this one.
 
-import { buildDirectoryTree, CheckState, TreeNode, walkTree } from '../lib/components';
+import { buildDirectoryTree, type CheckState, type TreeNode, walkTree } from '../lib/components';
 import { FileIcon } from '../lib/icons';
 import { t } from '../lib/l10n';
 import type { Change } from '../types/bindings';

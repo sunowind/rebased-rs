@@ -2,7 +2,7 @@
 // the checkable changes tree of webview/commit/changesTree (vendor), kept here because the Commit
 // tool window (P2-C) owns its own copy and the dialogs must not reach into another feature.
 
-import { buildDirectoryTree, CheckState, TreeNode, walkTree } from '../lib/components';
+import { buildDirectoryTree, type CheckState, type TreeNode, walkTree } from '../lib/components';
 import { FileIcon } from '../lib/icons';
 import { t } from '../lib/l10n';
 import type { Change } from '../types/bindings';

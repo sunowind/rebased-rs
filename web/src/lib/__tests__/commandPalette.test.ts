@@ -5,8 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   PALETTE_MRU_KEY,
   PALETTE_MRU_LIMIT,
-  PaletteItem,
-  PaletteStorage,
+  type PaletteItem,
+  type PaletteStorage,
   filterPaletteItems,
   fuzzyMatch,
   loadPaletteMru,

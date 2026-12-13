@@ -4,7 +4,7 @@
 // instance scope as `action { command, args }` (docs/CONTRACTS.md §7, P1-D summary RPC list).
 
 import type { ContextInfo, Change, Ref, RowData } from '../types/bindings';
-import { Anchor, MenuEntry, showMenu } from '../lib/menu';
+import { type Anchor, type MenuEntry, showMenu } from '../lib/menu';
 import { externalToolEntries } from '../lib/externalTools';
 import { t } from '../lib/l10n';
 import { changedFileRange } from './changeRange';

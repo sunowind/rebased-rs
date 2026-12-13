@@ -8,6 +8,7 @@
 // records of worktrees whose directory is gone). Both refresh the list afterwards and report host
 // failures in the panel's error slot.
 
+import type { JSX } from 'preact';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { ActionButton, Toolbar } from '../lib/components';
 import { externalToolEntries, openInEditor, openInTerminal, revealInFinder } from '../lib/externalTools';
@@ -187,7 +188,7 @@ export function WorktreesView({ root }: WorktreesViewProps) {
     });
   };
 
-  let body;
+  let body: JSX.Element;
   if (error)
     body = (
       <div class="worktrees-empty worktrees-error">

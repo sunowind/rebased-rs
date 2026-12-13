@@ -9,7 +9,7 @@
 //     `style="color:#..."` keep the theme switch instant: switching appearance only rewrites the
 //     custom properties, without re-parsing / re-highlighting a single line.
 
-import { HighlightStyle, Language, LanguageDescription, syntaxHighlighting } from '@codemirror/language';
+import { HighlightStyle, type Language, LanguageDescription, syntaxHighlighting } from '@codemirror/language';
 import { languages } from '@codemirror/language-data';
 import type { Extension } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';

@@ -3,7 +3,7 @@ import { Button } from '../../../lib/components';
 import { t } from '../../../lib/l10n';
 import { DialogFrame, Row } from '../../frame';
 import { registerDialog } from '../../registry';
-import { ComboField, ComboItem, OptionChips, OptionDef, OptionsLink } from './widgets';
+import { ComboField, type ComboItem, OptionChips, type OptionDef, OptionsLink } from './widgets';
 
 interface RepoChoice {
   root: string;

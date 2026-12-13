@@ -7,7 +7,7 @@ import type { LogFilters } from '../types/bindings';
 import { ActionButton } from '../lib/components';
 import { Icon } from '../lib/icons';
 import { t } from '../lib/l10n';
-import { Anchor, anchorBelow, MenuEntry, showMenu, showPopup } from '../lib/menu';
+import { type Anchor, anchorBelow, type MenuEntry, showMenu, showPopup } from '../lib/menu';
 import { mergeByName } from './branches';
 import { graphOptionsMenu, historyPreviewTarget, runCommitAction, viewOptionsMenu } from './menus';
 import { focusLogTable } from './table';

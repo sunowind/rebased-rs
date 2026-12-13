@@ -4,14 +4,14 @@
 
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import type { Ref } from '../types/bindings';
-import { ActionButton, Toolbar, Tree, TreeNode } from '../lib/components';
+import { ActionButton, Toolbar, Tree, type TreeNode } from '../lib/components';
 import { Icon } from '../lib/icons';
 import { isMac } from '../lib/keys';
 import { t } from '../lib/l10n';
-import { anchorAt, MenuEntry, showMenu } from '../lib/menu';
+import { anchorAt, type MenuEntry, showMenu } from '../lib/menu';
 import {
   compareRef,
-  MergedRef,
+  type MergedRef,
   refActions,
   newBranchFrom,
   selectedDelete,
