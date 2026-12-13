@@ -16,7 +16,7 @@ use rebased_core::ops::branches;
 use rebased_core::ops::engine::{self, OperationOutcome, RunOptions, SmartPolicy, StashSaver};
 use rebased_core::ops::history;
 use rebased_core::ops::remote::{self, PullOptions, PushForce, PushSpec, PushTags};
-use rebased_core::ops::update::{self, CleanWorkingTreePolicy, UpdateMethodChoice};
+use rebased_core::ops::update::{self, CleanWorkingTreePolicy, UpdateMethod};
 use rebased_core::ops::worktrees;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
@@ -585,8 +585,7 @@ pub(crate) fn require_outcome_ok(outcome: &OperationOutcome) -> Result<(), RpcEr
     }
 }
 
-/// Surfaces a failed operation of a dialog without an inline error strip
-/// (`ops.reset` / `ops.update`) as a toast.
+/// Surfaces a failed Reset operation as a toast.
 fn toast_outcome_error(app: &AppHandle, title: &str, outcome: &OperationOutcome) {
     if matches!(outcome, OperationOutcome::Error { .. }) {
         events::emit_error_toast(app, title, outcome_error_message(outcome));
@@ -1445,17 +1444,98 @@ where
     Ok(Some(result))
 }
 
-fn update_project_preview(state: &AppState, root: &str) -> Result<(String, Value), RpcError> {
+struct ReviewedUpdate {
+    root: String,
+    repository: Arc<rebased_core::repo::Repository>,
+    target: Option<update::ResetPreview>,
+}
+
+async fn update_project_preview(
+    state: &AppState,
+    root: &str,
+) -> Result<(ReviewedUpdate, Value), RpcError> {
     let (root, repo) = require_repo(state, Some(root.to_string()))?;
-    let info = repo.info();
-    let can_reset = info.upstream.is_some() && !info.empty;
+    let target = update::ResetPreview::read(&state.executor, Path::new(&root))
+        .await
+        .ok();
     let props = json!({
         "method": "merge",
         "saveChanges": "stash",
         "repos": [root],
-        "canReset": can_reset,
+        "branch": target.as_ref().map(|preview| preview.branch()),
+        "upstream": target.as_ref().map(|preview| preview.upstream()),
+        "canReset": target.is_some(),
     });
-    Ok((root, props))
+    Ok((
+        ReviewedUpdate {
+            root,
+            repository: repo,
+            target,
+        },
+        props,
+    ))
+}
+
+impl ReviewedUpdate {
+    async fn submit(
+        &self,
+        state: &AppState,
+        payload: &Value,
+    ) -> Result<update::UpdateResult, RpcError> {
+        let target = self.target.as_ref().ok_or_else(|| {
+            invalid(
+                "Cannot verify the tracked branch. Check the upstream and reopen Update Project.",
+            )
+        })?;
+        let method = match payload["method"].as_str() {
+            Some("merge") => UpdateMethod::Merge,
+            Some("rebase") => UpdateMethod::Rebase,
+            _ => return Err(invalid("Select Merge or Rebase.")),
+        };
+        let policy = match payload["saveChanges"].as_str() {
+            Some("shelve") => CleanWorkingTreePolicy::Shelve,
+            Some("stash") => CleanWorkingTreePolicy::Stash,
+            _ => return Err(invalid("Select how to save local changes.")),
+        };
+        let result = update::update_reviewed(&state.executor, target, method, policy, || {
+            state
+                .repos
+                .get(&self.root)
+                .is_some_and(|repo| Arc::ptr_eq(&repo, &self.repository))
+        })
+        .await?;
+        match &result.outcome {
+            update::UpdateOutcome::Skipped { reason } => return Err(invalid(reason.clone())),
+            update::UpdateOutcome::Operation(outcome) => require_outcome_ok(outcome)?,
+        }
+        Ok(result)
+    }
+}
+
+/// Present the actual recovery status, not just the Git integration step.
+/// Errors before integration are reported inline by dialog.submit instead.
+fn update_notice(root: &str, result: &update::UpdateResult) -> Option<(bool, String)> {
+    let (error, detail) = match &result.outcome {
+        update::UpdateOutcome::Operation(OperationOutcome::Success { .. }) => {
+            let restored = result.restore.as_ref()?;
+            if restored.is_success() {
+                (false, restored.output().to_string())
+            } else {
+                (
+                    true,
+                    format!(
+                        "Update completed, but restoring local changes needs attention. {}",
+                        restored.output()
+                    ),
+                )
+            }
+        }
+        update::UpdateOutcome::Operation(outcome) => {
+            (true, format!("Update stopped. {}", outcome.output()))
+        }
+        update::UpdateOutcome::Skipped { reason } => (true, reason.clone()),
+    };
+    Some((error, format!("{root}\n{detail}")))
 }
 
 /// Opens `ops.update` (`Git > Update Project…` / the toolbar `Update`):
@@ -1466,15 +1546,15 @@ pub async fn open_update_project_dialog(
     state: &AppState,
     root: &str,
 ) -> Result<Option<Value>, RpcError> {
-    let (root, props) = update_project_preview(state, root)?;
+    let (review, props) = update_project_preview(state, root).await?;
     let app_handle = app.clone();
-    let root_owned = root.clone();
+    let review = Arc::new(review);
     let methods = dialog::submit_operation(move |payload: Value| {
         let app = app_handle.clone();
-        let root = root_owned.clone();
+        let review = review.clone();
         async move {
             let state = app.state::<AppState>();
-            let root = require_open_repo(&state, &root)?;
+            let root = require_open_repo(&state, &review.root)?;
             let value = if str_field(&payload, "button").as_deref() == Some("reset") {
                 let Some(result) = confirm_reset_to_remote_branch(&state, &root, |props| {
                     dialog_host::show_dialog(&app, &state.dialogs, "confirm", props, None)
@@ -1490,41 +1570,23 @@ pub async fn open_update_project_dialog(
                     "after": result.after,
                 })
             } else {
-                let choice = match str_field(&payload, "method").as_deref() {
-                    Some("rebase") => UpdateMethodChoice::Rebase,
-                    _ => UpdateMethodChoice::Merge,
-                };
-                let policy = match str_field(&payload, "saveChanges").as_deref() {
-                    Some("shelve") => CleanWorkingTreePolicy::Shelve,
-                    _ => CleanWorkingTreePolicy::Stash,
-                };
-                let results = update::update_project(
-                    &state.executor,
-                    &[PathBuf::from(&root)],
-                    choice,
-                    policy,
-                    None,
-                )
-                .await?;
-                for result in &results {
-                    dialog::open_conflicts_if_any(&app, &state, &result.root).await?;
-                    match &result.result.outcome {
-                        update::UpdateOutcome::Skipped { reason } => {
-                            events::emit_error_toast(&app, "Update Project", reason.clone());
-                        }
-                        update::UpdateOutcome::Operation(outcome) => {
-                            toast_outcome_error(&app, "Update Project", outcome);
-                        }
+                let attempt = review.submit(&state, &payload).await;
+                after_dialog_operation(&app, &state, &root).await;
+                let result = attempt?;
+                if let Some((error, message)) = update_notice(&root, &result) {
+                    if error {
+                        events::emit_error_toast(&app, "Update Project", message);
+                    } else {
+                        events::emit_info_toast(&app, "Update Project", message);
                     }
                 }
-                json!({
-                    "results": results.iter().map(|r| json!({
-                        "root": r.root,
-                        "commits": r.result.commits,
-                        "files": r.result.files,
-                        "outcome": update_outcome_json(&r.result.outcome),
-                    })).collect::<Vec<_>>(),
-                })
+                dialog::open_conflicts_if_any(&app, &state, &root).await?;
+                return Ok(json!({"results": [{
+                    "root": root, "commits": result.commits, "files": result.files,
+                    "outcome": update_outcome_json(&result.outcome),
+                    "restore": result.restore.as_ref().map(outcome_json),
+                    "savedChangesKept": result.saved_changes_kept,
+                }]}));
             };
             after_dialog_operation(&app, &state, &root).await;
             Ok(value)
@@ -3595,7 +3657,8 @@ mod tests {
         };
         let before = snapshot();
 
-        let (root, update) = update_project_preview(&state, &b_root).unwrap();
+        let (review, update) = update_project_preview(&state, &b_root).await.unwrap();
+        let root = review.root;
         assert_eq!(root, b_root);
         assert_eq!(update["repos"], json!([b_root]));
         assert_eq!(update["canReset"], true);
@@ -3787,7 +3850,8 @@ mod tests {
             )
         };
         let before = snapshot();
-        let (root, props) = update_project_preview(&state, &root_of(&b)).unwrap();
+        let (review, props) = update_project_preview(&state, &root_of(&b)).await.unwrap();
+        let root = review.root;
         assert_eq!(props["repos"], json!([root_of(&b)]));
         assert_eq!(props["method"], "merge");
         assert_eq!(props["canReset"], true);
@@ -5212,6 +5276,173 @@ mod tests {
                 git(&self.b, &["ls-files", "--stage"]),
                 git(&self.b, &["status", "--porcelain"]),
             )
+        }
+    }
+
+    #[tokio::test]
+    async fn pull_bad_local_remote_keeps_both_clones_and_names_the_failure() {
+        use test_support::{git, write};
+        let f = PushPair::new().await;
+        let missing = f.bare_b.with_file_name("missing-team.git");
+        git(
+            &f.b,
+            &["remote", "set-url", "team", missing.to_str().unwrap()],
+        );
+        write(&f.b, "local.txt", "staged");
+        git(&f.b, &["add", "local.txt"]);
+        write(&f.b, "local.txt", "unsaved");
+        let (target, props) = pull_dialog_props(&f.state, &root_of(&f.b)).await.unwrap();
+        let before = f.snapshot();
+        let neighbor = f.neighbors();
+        let error = submit_pull(
+            &f.state,
+            &target,
+            &json!({
+                "root": target.root, "remote": props["defaultRemote"][&target.root],
+                "branch": props["defaultBranch"][&target.root], "options":[]
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.message.contains("missing-team.git"), "{error:?}");
+        assert_eq!(before, f.snapshot());
+        assert_eq!(neighbor, f.neighbors());
+        assert_eq!(std::fs::read(f.b.join("local.txt")).unwrap(), b"unsaved");
+        assert_eq!(git(&f.b, &["show", ":local.txt"]), "staged");
+    }
+
+    #[tokio::test]
+    async fn update_dialog_integrates_only_the_configured_upstream_when_names_collide() {
+        use test_support::git;
+        for method in ["merge", "rebase"] {
+            let f = PushPair::new().await;
+            git(&f.b, &["tag", "main", "team/release"]);
+            git(&f.b, &["branch", "team/release", "HEAD"]);
+            let (review, props) = update_project_preview(&f.state, &root_of(&f.b))
+                .await
+                .unwrap();
+            assert_eq!(props["branch"], "main");
+            assert_eq!(props["upstream"], "refs/remotes/team/release");
+            let local = git(&f.b, &["rev-parse", "HEAD"]);
+            let peer = f.diverge();
+            let neighbors = f.neighbors();
+            let remote = git(&f.bare_b, &["show-ref", "--head"]);
+            let result = review
+                .submit(&f.state, &json!({"method":method,"saveChanges":"stash"}))
+                .await
+                .unwrap();
+            assert!(result.outcome.is_success(), "{result:?}");
+            assert_eq!(result.commits, 1);
+            assert_eq!(result.files, 1);
+            assert!(update_notice(&review.root, &result).is_none());
+            assert_eq!(
+                git(&f.b, &["symbolic-ref", "HEAD"]).trim(),
+                "refs/heads/main"
+            );
+            assert_eq!(git(&f.b, &["rev-parse", "refs/remotes/team/release"]), peer);
+            assert_eq!(git(&f.b, &["rev-parse", "refs/heads/team/release"]), local);
+            let parents = git(&f.b, &["show", "-s", "--format=%P", "HEAD"]);
+            if method == "merge" {
+                assert_eq!(parents.trim(), format!("{} {}", local.trim(), peer.trim()));
+            } else {
+                assert_eq!(parents, peer);
+            }
+            assert_eq!(git(&f.b, &["status", "--porcelain"]), "");
+            assert_eq!(std::fs::read(f.b.join("peer.txt")).unwrap(), b"remote work");
+            assert_eq!(std::fs::read(f.b.join("local.txt")).unwrap(), b"chosen");
+            assert_eq!(neighbors, f.neighbors());
+            assert_eq!(git(&f.bare_b, &["show-ref", "--head"]), remote);
+        }
+    }
+
+    #[tokio::test]
+    async fn update_dialog_refuses_switch_or_retarget_before_fetch() {
+        use test_support::git;
+        for branch_switch in [false, true] {
+            let f = PushPair::new().await;
+            let (review, _) = update_project_preview(&f.state, &root_of(&f.b))
+                .await
+                .unwrap();
+            f.diverge();
+            if branch_switch {
+                git(&f.b, &["switch", "-c", "other"]);
+                git(&f.b, &["branch", "-u", "team/release"]);
+            } else {
+                git(&f.b, &["branch", "-u", "team/main"]);
+            }
+            let before = f.snapshot();
+            let neighbors = f.neighbors();
+            f.state.executor.clear_console();
+            let error = review
+                .submit(&f.state, &json!({"method":"merge","saveChanges":"stash"}))
+                .await
+                .unwrap_err();
+            assert!(error.message.contains("Update target changed"), "{error:?}");
+            assert_eq!(before, f.snapshot());
+            assert_eq!(neighbors, f.neighbors());
+            assert!(!f
+                .state
+                .executor
+                .console_history()
+                .iter()
+                .any(|line| line.text.contains("git fetch ")));
+        }
+    }
+
+    #[tokio::test]
+    async fn update_notice_distinguishes_restored_edits_from_restore_conflict() {
+        use test_support::{git, write};
+        for conflict in [false, true] {
+            let f = PushPair::new().await;
+            write(&f.b, "a.txt", "local uncommitted\n");
+            if conflict {
+                write(&f.writer, "a.txt", "peer edit\n");
+            }
+            let (review, _) = update_project_preview(&f.state, &root_of(&f.b))
+                .await
+                .unwrap();
+            let peer = f.diverge();
+            let neighbors = f.neighbors();
+            let result = review
+                .submit(&f.state, &json!({"method":"rebase","saveChanges":"stash"}))
+                .await
+                .unwrap();
+            assert!(result.outcome.is_success(), "{result:?}");
+            assert!(result.saved_changes_kept);
+            let (error, message) = update_notice(&review.root, &result).unwrap();
+            let oid = git(&f.b, &["rev-parse", "refs/stash"]);
+            assert_eq!(error, conflict, "{message}");
+            assert!(
+                message.contains(&review.root) && message.contains(oid.trim()),
+                "{message}"
+            );
+            assert_eq!(git(&f.b, &["rev-parse", "HEAD^"]), peer);
+            assert_eq!(
+                git(&f.b, &["show", "refs/stash:a.txt"]),
+                "local uncommitted\n"
+            );
+            if conflict {
+                assert!(
+                    message.contains("Update completed")
+                        && message.contains("Could not fully restore"),
+                    "{message}"
+                );
+                assert_eq!(
+                    git(&f.b, &["diff", "--name-only", "--diff-filter=U"]),
+                    "a.txt\n"
+                );
+            } else {
+                assert!(
+                    message.contains("Local changes restored") && message.contains("retained"),
+                    "{message}"
+                );
+                assert_eq!(
+                    std::fs::read(f.b.join("a.txt")).unwrap(),
+                    b"local uncommitted\n"
+                );
+                assert_eq!(git(&f.b, &["show", ":a.txt"]), "hello\n");
+            }
+            assert_eq!(neighbors, f.neighbors());
         }
     }
 

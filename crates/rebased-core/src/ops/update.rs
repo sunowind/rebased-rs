@@ -275,7 +275,7 @@ pub async fn update_repository(
     exec: &GitExecutor,
     root: &Path,
     method: UpdateMethod,
-    mut saver: Option<&mut dyn ChangesSaver>,
+    saver: Option<&mut dyn ChangesSaver>,
 ) -> Result<UpdateResult, CoreError> {
     let opts = RunOptions::default();
     let upstream = exec
@@ -350,6 +350,18 @@ pub async fn update_repository(
         }
         _ => None,
     };
+    integrate_update(exec, root, method, saver, up, force_pushed).await
+}
+
+async fn integrate_update(
+    exec: &GitExecutor,
+    root: &Path,
+    method: UpdateMethod,
+    mut saver: Option<&mut dyn ChangesSaver>,
+    up: String,
+    force_pushed: Option<ForcePushed>,
+) -> Result<UpdateResult, CoreError> {
+    let opts = RunOptions::default();
     let before = engine::rev_parse(exec, root, "HEAD").await;
     let incoming = engine::count_commits(exec, root, &format!("HEAD..{up}")).await;
     if incoming == 0 {
@@ -624,6 +636,78 @@ impl ResetPreview {
     }
 }
 
+/// The Reset and Update Project dialogs both review a single upstream.
+async fn fetch_tracking(exec: &GitExecutor, preview: &ResetPreview) -> Result<(), CoreError> {
+    let spec = format!("+{}:{}", preview.merge, preview.upstream);
+    exec.run(
+        Some(&preview.root),
+        &[
+            "fetch",
+            "--no-tags",
+            "--no-prune",
+            "--no-recurse-submodules",
+            "--no-write-fetch-head",
+            "--refmap=",
+            "--",
+            &preview.remote,
+            &spec,
+        ],
+    )
+    .await?;
+    Ok(())
+}
+
+/// Update Project accepts new commits from the reviewed upstream but must
+/// never integrate them into another checkout, even during a slow fetch.
+pub async fn update_reviewed(
+    exec: &GitExecutor,
+    preview: &ResetPreview,
+    method: UpdateMethod,
+    policy: CleanWorkingTreePolicy,
+    still_open: impl Fn() -> bool,
+) -> Result<UpdateResult, CoreError> {
+    let root = &preview.root;
+    let validate = async || {
+        let stale = || CoreError::Invalid("Update target changed. Reopen Update Project.".into());
+        let mut live = ResetPreview::read(exec, root).await.map_err(|_| stale())?;
+        // Unlike Reset, a current tip on the same upstream is expected here.
+        let target = std::mem::replace(&mut live.target, preview.target.clone());
+        if &live != preview || !still_open() {
+            return Err(stale());
+        }
+        engine::ensure_operation_idle(exec, root).await?;
+        Ok(target)
+    };
+    let mut target = validate().await?;
+    if preview.remote != "." {
+        fetch_tracking(exec, preview).await?;
+        target = validate().await?;
+    }
+    let mut saver = make_saver(policy, None);
+    // Integrate by immutable OID: a tag or local branch can have the same
+    // short name as either the current branch or its upstream.
+    let mut result = match saver.as_mut() {
+        Some(boxed) => {
+            integrate_update(exec, root, method, Some(boxed.as_mut()), target, None).await?
+        }
+        None => integrate_update(exec, root, method, None, target, None).await?,
+    };
+    if let UpdateOutcome::Operation(OperationOutcome::Conflicts {
+        output,
+        saved_changes_kept: true,
+        ..
+    }) = &mut result.outcome
+    {
+        if let Some(saver) = saver {
+            output.push_str(&format!(
+                "\nLocal changes left in {} until the operation finishes.",
+                saver.recovery_label()
+            ));
+        }
+    }
+    Ok(result)
+}
+
 /// Fetch only the reviewed ref. If it advanced, the fresh tracking ref is
 /// available for a new preview, but no local branch or worktree is reset.
 pub async fn reset_to_remote_branch(
@@ -640,22 +724,7 @@ pub async fn reset_to_remote_branch(
     };
     validate().await?;
     if preview.remote != "." {
-        let spec = format!("+{}:{}", preview.merge, preview.upstream);
-        exec.run(
-            Some(root),
-            &[
-                "fetch",
-                "--no-tags",
-                "--no-prune",
-                "--no-recurse-submodules",
-                "--no-write-fetch-head",
-                "--refmap=",
-                "--",
-                &preview.remote,
-                &spec,
-            ],
-        )
-        .await?;
+        fetch_tracking(exec, &preview).await?;
         validate().await?;
     }
     // Keep checkout's dirty-file protections and do not reconfigure tracking.

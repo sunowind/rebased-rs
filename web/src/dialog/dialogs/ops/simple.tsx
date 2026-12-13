@@ -376,7 +376,7 @@ registerDialog<{ root: string; branch: string; remote: string; target: string; h
 
 // ------------------------------------------------------------------ Update Project (VcsUpdateDialog / GitUpdateOptionsPanel)
 
-registerDialog<{ method: string; saveChanges: string; repos: string[]; canReset?: boolean }>('ops.update', ({ props, submit, cancel }) => {
+registerDialog<{ method: string; saveChanges: string; repos: string[]; canReset?: boolean; branch?: string; upstream?: string }>('ops.update', ({ props, submit, cancel }) => {
   const [method, setMethod] = useState(props.method === 'rebase' ? 'rebase' : 'merge');
   const [save] = useState(props.saveChanges === 'shelve' ? 'shelve' : 'stash');
   const [error, setError] = useState<string>();
@@ -415,6 +415,9 @@ registerDialog<{ method: string; saveChanges: string; repos: string[]; canReset?
     >
       {props.repos.length === 1 && (
         <Row label={t('Git root:')}><span style={{ overflowWrap: 'anywhere' }}>{props.repos[0]}</span></Row>
+      )}
+      {props.repos.length === 1 && props.branch && props.upstream && (
+        <div class="mono secondary" style={{ overflowWrap: 'anywhere' }}>{props.branch} ← {props.upstream}</div>
       )}
       {props.repos.length > 1 && <div class="secondary">{t('Update {0} repositories: {1}', props.repos.length, props.repos.join(', '))}</div>}
       <Group title={t('Update Type')}>

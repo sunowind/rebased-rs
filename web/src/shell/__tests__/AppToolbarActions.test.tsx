@@ -414,9 +414,9 @@ it('disables toolbar Fetch without a repository and issues one workspace fetch w
   expect(rpcTransport.callsOf('branchesRunTop')).toHaveLength(0);
 });
 
-async function paletteOperation(action: 'pull' | 'manageRemotes', kind: string, props: unknown) {
+async function paletteOperation(action: 'pull' | 'manageRemotes' | 'updateProject', kind: string, props: unknown, failure?: string) {
   const pending = deferred<void>();
-  const label = action === 'pull' ? 'Pull' : 'Manage Remotes';
+  const label = { pull: 'Pull', manageRemotes: 'Manage Remotes', updateProject: 'Update Project' }[action];
   rpcTransport.replies({
     appGetState: { repos: [first, second], activeRepo: first, recentRepos: [], theme: { themeClass: 'ij-light', dark: false }, settings: {} },
     appGetConsoleHistory: [], appSetActiveRepo: deferred().promise, logOpenTab: deferred().promise,
@@ -424,7 +424,7 @@ async function paletteOperation(action: 'pull' | 'manageRemotes', kind: string, 
       rpcTransport.emitEvent('appDialogOpenEvent', { dialogId: action, kind, props });
       return pending.promise;
     },
-    dialogSubmit: () => { pending.resolve(); return { ok: true }; },
+    dialogSubmit: () => { if (failure) throw new Error(failure); pending.resolve(); return { ok: true }; },
     dialogCancel: () => pending.resolve(),
   });
   await act(async () => { render(<App />); });
@@ -433,13 +433,76 @@ async function paletteOperation(action: 'pull' | 'manageRemotes', kind: string, 
   act(() => rpcTransport.emitEvent('appMenuEvent', { name: 'menu:openCommandPalette' }));
   const palette = within(screen.getByRole('dialog', { name: 'Command Palette' }));
   fireEvent.input(palette.getByRole('combobox'), { target: { value: label } });
-  const option = palette.getByRole('option', { name: new RegExp('^Git *' + label + '…') });
+  const option = palette.getByRole('option', { name: action === 'updateProject' ? /Update Project/ : new RegExp('^Git *' + label + '…') });
   expect(option.textContent).toContain(second.root);
   fireEvent.click(option);
-  const dialog = await screen.findByRole('dialog', { name: action === 'pull' ? 'Pull to main' : 'Git Remotes' });
+  const dialog = await screen.findByRole('dialog', { name: action === 'pull' ? 'Pull to main' : action === 'updateProject' ? 'Update Project' : 'Git Remotes' });
   expect(rpcTransport.callsOf('branchesRunTop').map(c => c.params)).toEqual([{ action, root: second.root }]);
   return within(dialog);
 }
+
+it.each(['merge', 'rebase', 'refused'])('C13.04/05/08/09: Update Project reviews the checkout and submits %s once', async mode => {
+  const failure = mode === 'refused' ? 'reject-merge: Local changes were not fully restored (stash ' + hash + '). MERGE_HEAD' : undefined;
+  const dialog = await paletteOperation('updateProject', 'ops.update', {
+    repos: [second.root], method: 'merge', saveChanges: 'stash', branch: 'main', upstream: 'refs/remotes/team/release',
+  }, failure);
+  expect(dialog.getByText(second.root)).toBeTruthy();
+  expect(dialog.queryByText(first.root)).toBeNull();
+  expect(dialog.getByText('main ← refs/remotes/team/release')).toBeTruthy();
+  const merge = dialog.getByRole('radio', { name: /Merge incoming/ });
+  const rebase = dialog.getByRole('radio', { name: /Rebase the current/ });
+  expect(merge).toHaveProperty('checked', true);
+  fireEvent.click(rebase);
+  if (mode !== 'rebase') fireEvent.click(merge);
+  expect(rebase).toHaveProperty('checked', mode === 'rebase');
+  await act(async () => { fireEvent.click(dialog.getByRole('button', { name: 'OK' })); });
+  expect(rpcTransport.callsOf('dialogSubmit').map(c => c.args)).toEqual([
+    ['updateProject', { method: mode === 'rebase' ? 'rebase' : 'merge', saveChanges: 'stash' }],
+  ]);
+  if (failure) {
+    expect(await dialog.findByText(failure, { selector: '.dialog-error' })).toBeTruthy();
+    expect(dialog.getByText(second.root)).toBeTruthy();
+    await act(async () => { fireEvent.click(dialog.getByRole('button', { name: 'Cancel' })); });
+    expect(rpcTransport.callsOf('dialogSubmit')).toHaveLength(1);
+  }
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('C13.09: retains an actionable recovery error after the Update dialog has closed', async () => {
+  const root = second.root;
+  const dialog = await paletteOperation('updateProject', 'ops.update', {
+    repos: [root], method: 'merge', saveChanges: 'stash', branch: 'main', upstream: 'refs/remotes/team/release',
+  });
+  const message = root + '\nUpdate completed, but restoring local changes needs attention. Could not fully restore stash ' + hash;
+  rpcTransport.reply('dialogSubmit', () => {
+    rpcTransport.emitEvent('appToastEvent', { toast: { id: 'restore', level: 'error', title: 'Update Project', message } });
+    rpcTransport.emitEvent('appDialogCloseEvent', { dialogId: 'updateProject' });
+  });
+  await act(async () => { fireEvent.click(dialog.getByRole('button', { name: 'OK' })); });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(document.querySelector('.toast.error .toast-message')?.textContent).toBe(message);
+  expect(document.querySelector('.toast.info')).toBeNull();
+  expect(rpcTransport.callsOf('dialogSubmit')).toHaveLength(1);
+});
+
+it('C12.28: a failed local Pull leaves the selected root, remote, branch and reason visible', async () => {
+  const root = second.root;
+  const failure = 'fatal: /fixture/b/missing-team.git does not appear to be a git repository';
+  const dialog = await paletteOperation('pull', 'ops.pull', {
+    root, repos: [{ root, name: second.name, branch: 'main' }],
+    remotes: { [root]: ['team'] }, defaultRemote: { [root]: 'team' }, defaultBranch: { [root]: 'release' },
+    remoteBranches: { [root]: { team: ['release'] } },
+  }, failure);
+  await act(async () => { fireEvent.click(dialog.getByRole('button', { name: 'Pull' })); });
+  expect(await dialog.findByText(failure, { selector: '.dialog-error' })).toBeTruthy();
+  expect(dialog.getByText(root)).toBeTruthy();
+  expect(dialog.getByRole('combobox')).toHaveProperty('value', 'team');
+  expect(dialog.getByPlaceholderText('Branch')).toHaveProperty('value', 'release');
+  await act(async () => { fireEvent.click(dialog.getByRole('button', { name: 'Cancel' })); });
+  expect(rpcTransport.callsOf('dialogSubmit').map(c => c.args)).toEqual([
+    ['pull', { root, remote: 'team', branch: 'release', options: [] }],
+  ]);
+});
 
 it('C11.02: Manage Remotes selects and edits the active clone’s origin only', async () => {
   const repos = [first, second];
