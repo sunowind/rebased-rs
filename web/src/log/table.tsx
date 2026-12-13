@@ -2,7 +2,7 @@
 // hash / GPG signature columns with drag resizing, multi-selection with keyboard navigation and
 // the multi-root color strip. One instance per <LogTabView>.
 
-import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { memo } from 'preact/compat';
 import type { LogRepo, LogUiSettings, RowData } from '../types/bindings';
 import { t } from '../lib/l10n';
@@ -13,6 +13,7 @@ import { GraphCell, graphWidth, ROW_H } from './graph';
 import { commitMenu, runCommitAction } from './menus';
 import { refLabels, RefLabels } from './refs';
 import { useLogSignature, useLogStoreSlice, type LogStore } from './store';
+import './logSubject.css';
 
 let dateFormat: Intl.DateTimeFormat | undefined;
 
@@ -115,6 +116,7 @@ interface LogRowProps {
   gw: number;
   dark: boolean;
   settings: LogUiSettings;
+  visibleCols: LogUiSettings['columns'];
   currentBranch: string | undefined;
 }
 
@@ -133,6 +135,7 @@ function LogRow({
   gw,
   dark,
   settings,
+  visibleCols: cols,
   currentBranch,
 }: LogRowProps) {
   const labels = refLabels(r.refs, {
@@ -140,9 +143,20 @@ function LogRow({
     showTagNames: settings.showTagNames,
     currentBranch,
   });
-  const cols = settings.columns;
   const author = r.an + (r.an !== r.cn ? '*' : '');
   const date = settings.preferCommitDate ? r.ct : r.at;
+  // Refs can be visually clipped even when the subject itself fits. Compact mode also puts any
+  // automatically hidden metadata here; the commit inspector remains the source for signature details.
+  const subjectTip = [
+    r.s,
+    r.refs.length ? r.refs.join(', ') : '',
+    settings.columns.author && !cols.author ? `${t('Author')}: ${r.an} <${r.ae}>` : '',
+    settings.columns.date && !cols.date ? `${t('Date')}: ${formatDate(date)}` : '',
+    settings.columns.hash && !cols.hash ? `${t('Hash')}: ${r.h}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
   return (
     <div
       class={`log-row ${selected ? 'selected' : ''} ${highlightBranch && r.b ? 'current-branch' : ''} ${dim ? 'dim' : ''} ${bold ? 'bold' : ''}`}
@@ -178,7 +192,7 @@ function LogRow({
           onJump={(h) => void jumpTo(s, h)}
         />
         {settings.refsOnLeft && <RefLabels labels={labels} left />}
-        <span class="subject-text" data-tip={r.s.length > 80 ? r.s : undefined}>
+        <span class="subject-text" data-tip={subjectTip}>
           {r.s}
         </span>
         {!settings.refsOnLeft && <RefLabels labels={labels} />}
@@ -214,6 +228,21 @@ const LogRowMemo = memo(LogRow);
 const HEADER_H = 24;
 /** Column widths are clamped by a drag, so one column cannot swallow the whole table. */
 const MAX_COL_W = 480;
+const COMPACT_TABLE_W = 600;
+const SUBJECT_RESERVE_W = 230;
+const COLUMN_ORDER = ['author', 'date', 'hash', 'signature'] as const;
+
+function fitColumns(settings: LogUiSettings, width: number, rootWidth: number) {
+  if (width >= COMPACT_TABLE_W) return settings.columns;
+  const columns = { ...settings.columns };
+  let budget = Math.max(0, width - rootWidth - SUBJECT_RESERVE_W - 12);
+  for (const column of COLUMN_ORDER) {
+    const w = settings.columnWidths[column];
+    columns[column] = columns[column] && w <= budget;
+    if (columns[column]) budget -= w;
+  }
+  return columns;
+}
 
 /** The commit table (VcsLogGraphTable): graph + subject with references, author, date, hash. */
 export function LogTable() {
@@ -274,14 +303,16 @@ export function LogTable() {
     if (settings.columns.signature) void s.loadSignatures(visible.map((v) => v.r?.h).filter((h): h is string => !!h));
   }, [first, last, s.rows.size, s.generation, settings.columns.signature]);
 
-  const cols = settings.columns;
   const cw = settings.columnWidths;
   const multiRoot = s.init.multi;
+  const rootWidth = multiRoot ? (settings.showRootNames ? 100 : 10) : 0;
+  const compact = width < COMPACT_TABLE_W;
+  const cols = useMemo(() => fitColumns(settings, width, rootWidth), [settings, width, rootWidth]);
   // The graph column keeps the width of the widest loaded row (quantized), so scrolling rows with fewer lanes
   // does not shift every column left and right. In a narrow table it gives way to the subject text instead of
   // eating the whole subject cell.
   const fixedCols =
-    (multiRoot ? 10 : 0) +
+    rootWidth +
     (cols.author ? cw.author : 0) +
     (cols.date ? cw.date : 0) +
     (cols.hash ? cw.hash : 0) +
@@ -464,7 +495,7 @@ export function LogTable() {
     <div class="table-wrap" ref={wrap} style={widthVars}>
       {s.loading && <div class="loading-bar" />}
       <div
-        class="log-table"
+        class={`log-table${compact ? ' log-table-narrow' : ''}`}
         ref={ref}
         tabIndex={0}
         role="grid"
@@ -542,6 +573,7 @@ export function LogTable() {
                 gw={gw}
                 dark={dark}
                 settings={settings}
+                visibleCols={cols}
                 currentBranch={currentBranch}
               />
             );

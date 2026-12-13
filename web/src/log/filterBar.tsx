@@ -2,7 +2,7 @@
 // Date / Paths filter chips, Graph Options, View Options, Go To and the New Tab button
 // (VcsLogPopupComponent + the log toolbar).
 
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { LogFilters } from '../types/bindings';
 import { ActionButton } from '../lib/components';
 import { Icon } from '../lib/icons';
@@ -12,6 +12,7 @@ import { mergeByName } from './branches';
 import { graphOptionsMenu, historyPreviewTarget, runCommitAction, viewOptionsMenu } from './menus';
 import { focusLogTable } from './table';
 import { useLogStoreSlice, type LogStore } from './store';
+import './filterChip.css';
 
 /** Branches / authors rendered into one filter menu; huge ref lists would freeze the popup DOM. */
 const MENU_LIMIT = 200;
@@ -252,58 +253,92 @@ function DateRangePicker({ store, close }: { store: LogStore; close: () => void 
   );
 }
 
-/** One filter component: "Branch", or "Branch: master ×" when set (VcsLogPopupComponent). */
+/**
+ * Shorten the display, not the query. Local branches with a remote-like name can
+ * collide with a remote-tracking branch; keep both namespaces visible then.
+ */
+function branchFilterText(store: LogStore): string | undefined {
+  const selected = store.filters.branches;
+  if (!selected.length) return;
+  const shortRef = (ref: string) => ref.replace(/^refs\/(?:heads|remotes)\//, '');
+  const aliases = new Map<string, Set<string>>();
+  const roots = store.filters.roots;
+  const add = (full: string) => {
+    const label = shortRef(full);
+    const refs = aliases.get(label) ?? new Set<string>();
+    refs.add(full);
+    aliases.set(label, refs);
+  };
+  for (const ref of store.refs) {
+    if (!roots?.length || roots.includes(ref.root ?? store.root)) add(ref.fullName);
+  }
+  for (const ref of selected) add(ref);
+  return selected
+    .map((full) => {
+      const label = shortRef(full);
+      return (aliases.get(label)?.size ?? 0) > 1 ? full : label;
+    })
+    .join(', ');
+}
+
+/** Native sibling buttons: keyboard activation of Clear cannot open the filter menu. */
 function FilterChip({
   name,
   value,
+  fullValue = value,
   onOpen,
   onClear,
   tip,
 }: {
   name: string;
   value?: string;
+  fullValue?: string;
   onOpen: (el: HTMLElement) => void;
   onClear: () => void;
   tip: string;
 }) {
-  const ref = useRef<HTMLSpanElement>(null);
+  const anchor = useRef<HTMLSpanElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const clearLabel = t('Clear {0} filter', name);
+  const fullLabel = fullValue ? `${name}: ${fullValue}` : undefined;
   return (
-    <span
-      class={`filter-chip ${value ? 'active' : ''}`}
-      ref={ref}
-      data-tip={tip}
-      role="button"
-      tabIndex={0}
-      aria-haspopup="menu"
-      onClick={() => onOpen(ref.current!)}
-      onKeyDown={(e) => {
-        if (e.key !== 'Enter' && e.key !== ' ') return;
-        e.preventDefault();
-        onOpen(ref.current!);
-      }}
-    >
-      {value ? (
-        <>
-          <span>{name}:&nbsp;</span>
-          <span class="value">{value}</span>
-          <button
-            type="button"
-            class="clear"
-            data-tip={t('Clear')}
-            aria-label={t('Clear')}
-            onClick={(e) => {
-              e.stopPropagation();
-              onClear();
-            }}
-          >
-            <Icon name="general/closeSmall" />
-          </button>
-        </>
-      ) : (
-        <>
-          <span>{name}</span>
-          <Icon name="general/chevronDown" />
-        </>
+    <span class={`filter-chip ${value ? 'active' : ''}`} ref={anchor}>
+      <button
+        type="button"
+        class="filter-chip-trigger"
+        ref={trigger}
+        data-tip={fullLabel ?? tip}
+        title={fullLabel}
+        aria-label={value ? `${name}: ${value}` : name}
+        aria-haspopup="menu"
+        onClick={(e) => onOpen(anchor.current ?? e.currentTarget)}
+      >
+        {value ? (
+          <>
+            <span>{name}:&nbsp;</span>
+            <span class="value">{value}</span>
+          </>
+        ) : (
+          <>
+            <span>{name}</span>
+            <Icon name="general/chevronDown" />
+          </>
+        )}
+      </button>
+      {value && (
+        <button
+          type="button"
+          class="filter-chip-clear"
+          data-tip={clearLabel}
+          aria-label={clearLabel}
+          onClick={() => {
+            // Clearing removes this button; move focus to its retained sibling.
+            trigger.current?.focus();
+            onClear();
+          }}
+        >
+          <Icon name="general/closeSmall" />
+        </button>
       )}
     </span>
   );
@@ -579,8 +614,9 @@ function dateText(f: LogFilters) {
 
 /** Left part of the log toolbar: text filter, filter components, graph options and new tab. */
 export function FilterBar({ onGoTo }: { onGoTo: () => void }) {
-  const s = useLogStoreSlice(['filters', 'selection', 'rows']);
+  const s = useLogStoreSlice(['filters', 'selection', 'rows', 'refs']);
   const f = s.filters;
+  const branchText = useMemo(() => branchFilterText(s), [s, s.refs, f.branches, f.roots]);
   const graphRef = useRef<HTMLSpanElement>(null);
   const history = s.init.mode === 'history';
   const selectedNotInHead = s.selectedRows().some((r) => !r.b);
@@ -591,7 +627,8 @@ export function FilterBar({ onGoTo }: { onGoTo: () => void }) {
         <FilterChip
           name={t('Branch')}
           tip={t('Filter by Branch')}
-          value={f.branches.length ? f.branches.join(', ') : undefined}
+          value={branchText}
+          fullValue={f.branches.join(', ')}
           onOpen={(el) => {
             const anchor = anchorBelow(el);
             showMenu(branchMenu(s, anchor), anchor);

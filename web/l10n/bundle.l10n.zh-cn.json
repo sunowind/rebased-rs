@@ -303,6 +303,7 @@
   "Unstash…": "取消储藏…",
   "Clear Stashes in {0}": "清除 {0} 中的储藏",
   "Clear": "清除",
+  "Clear {0} filter": "清除{0}筛选条件",
   "Compare Before with Local": "将之前版本与本地比较",
   "Edit Source": "编辑源",
   "No stashes or shelves added.": "未添加储藏或搁置。",

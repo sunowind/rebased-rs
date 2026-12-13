@@ -304,12 +304,36 @@ describe('FilterBar: branch chip', () => {
     await waitFor(() => expect(applied().branches).toEqual(['HEAD']));
   });
 
+  it.each(['Enter', ' '])(
+    'preserves keyboard activation on Clear (%s) without opening the branch menu',
+    async (key) => {
+      const refs = ['refs/heads/main', 'refs/remotes/origin/main'];
+      const s = create({ filters: filters({ branches: refs, users: ['Test'] }) });
+      renderBar(s);
+      const trigger = chip('Branch: main, origin/main');
+      const clear = chip('Clear Branch filter');
+      expect(trigger.getAttribute('title')).toBe(`Branch: ${refs.join(', ')}`);
+      expect(trigger.parentElement).toBe(clear.parentElement);
+      expect(clear.tagName).toBe('BUTTON');
+      clear.focus();
+      expect(fireEvent.keyDown(clear, { key })).toBe(true);
+      expect(screen.queryByRole('menu')).toBeNull();
+      expect(callsOf('setFilters')).toHaveLength(0);
+      // jsdom does not supply the native click synthesized by activating a button.
+      fireEvent.keyUp(clear, { key });
+      fireEvent.click(clear, { detail: 0 });
+      await waitFor(() => expect(applied()).toEqual(filters({ users: ['Test'] })));
+      expect(screen.queryByRole('menu')).toBeNull();
+      expect(document.activeElement).toBe(chip('Branch'));
+    },
+  );
+
   it('clears the branch filter from the chip', async () => {
     const s = create({ filters: filters({ branches: ['main'] }) });
     const { container } = renderBar(s);
     const active = container.querySelector('.filter-chip.active')!;
     await act(async () => {
-      fireEvent.click(within(active as HTMLElement).getByRole('button', { name: 'Clear' }));
+      fireEvent.click(within(active as HTMLElement).getByRole('button', { name: 'Clear Branch filter' }));
     });
     await waitFor(() => expect(applied().branches).toEqual([]));
   });
@@ -354,8 +378,14 @@ describe('FilterBar: branch identities in a filtered multi-root log', () => {
   };
   const menu = () => fireEvent.click(screen.getByRole('button', { name: /^Branch/ }));
   const choose = (name: string | RegExp) => fireEvent.click(screen.getByRole('menuitem', { name }));
-  const clear = () =>
-    fireEvent.click(within(screen.getByRole('button', { name: /^Branch:/ })).getByRole('button', { name: 'Clear' }));
+  const clear = () => fireEvent.click(screen.getByRole('button', { name: 'Clear Branch filter' }));
+  it('keeps the namespaces visible when local and remote refs share a short label', () => {
+    open([remote, shadow]);
+    const trigger = chip(`Branch: ${remote}, ${shadow}`);
+    expect(trigger.getAttribute('title')).toBe(`Branch: ${remote}, ${shadow}`);
+    expect(callsOf('setFilters')).toHaveLength(0);
+  });
+
   const custom = () => {
     menu();
     choose('Select…');
@@ -489,7 +519,9 @@ describe('FilterBar: branch identities in a filtered multi-root log', () => {
     expect(callsOf('setFilters')).toHaveLength(0);
     expect(s.filters).toEqual(filters({ ...scope, branches: [local, remote] }));
     expect(s.persisted('recent:branch', [])).toEqual([]);
-    expect(screen.getByRole('button', { name: /^Branch:/ }).textContent).toContain([local, remote].join(', '));
+    expect(screen.getByRole('button', { name: /^Branch:/ }).getAttribute('title')).toBe(
+      `Branch: ${[local, remote].join(', ')}`,
+    );
   });
 
   it('clears only the branch chip and restores the exact multi-selection from Recent', async () => {
@@ -674,9 +706,8 @@ describe('FilterBar: date chip', () => {
   it('clears only the date range, leaving all other active chips in place', async () => {
     const s = create({ filters: filters({ ...filtered, since: 1_704_067_200, until: 1_704_585_599 }) });
     renderBar(s);
-    const dateChip = screen.getByRole('button', { name: /^Date:/ });
     await act(async () => {
-      fireEvent.click(within(dateChip).getByRole('button', { name: 'Clear' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Clear Date filter' }));
     });
     expect(applied()).toEqual(filters(filtered));
     expect(activeChip(chip('Date'))).toBe(false);
@@ -736,10 +767,9 @@ describe('FilterBar: User and Paths history in a multi-root log', () => {
       fireEvent.click(screen.getByRole('menuitem', { name: item }));
     });
   };
-  const clear = async (chipName: RegExp) => {
-    const current = screen.getByRole('button', { name: chipName });
+  const clear = async (name: string) => {
     await act(async () => {
-      fireEvent.click(within(current).getByRole('button', { name: 'Clear' }));
+      fireEvent.click(screen.getByRole('button', { name: `Clear ${name} filter` }));
     });
   };
 
@@ -762,7 +792,7 @@ describe('FilterBar: User and Paths history in a multi-root log', () => {
     expect(callsOf('setFilters')).toHaveLength(1);
     expect(s.filters).toEqual(original);
     expect(s.persisted('recent:user', [])).toEqual([users]);
-    await clear(/^User:/);
+    await clear('User');
     expect(applied()).toEqual(filters({ ...base, roots, paths }));
     await select(/^User/, users.join(', '));
     expect(applied()).toEqual(original);
@@ -839,7 +869,7 @@ describe('FilterBar: User and Paths history in a multi-root log', () => {
     expect(applied()).toEqual(filters({ ...base, users, paths }));
     await select(/^Paths:/, 'alpha/repo');
     expect(applied()).toEqual(filters({ ...base, users, paths, roots }));
-    await clear(/^Paths:/);
+    await clear('Paths');
     expect(applied()).toEqual(filters({ ...base, users, paths: [], roots: [] }));
     expect(callsOf('pickPaths')).toHaveLength(3);
     expect(callsOf('setFilters')).toHaveLength(5);

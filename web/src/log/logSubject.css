@@ -1,0 +1,13 @@
+/* In a narrow log pane, the graph + commit subject take priority over ref decorations. */
+.log-table.log-table-narrow .cell.subject .refs {
+  max-width: 30%;
+  margin-inline: 4px;
+}
+
+.log-table.log-table-narrow .cell.subject .ref-label {
+  max-width: 100%;
+}
+
+.log-table.log-table-narrow .cell.subject .ref-label:not(:first-child) {
+  display: none;
+}

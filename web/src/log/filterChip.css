@@ -1,0 +1,55 @@
+/* Keep the existing chip geometry; give the two native controls independent
+   focus and hover states inside the active filter tint. */
+.filters .filter-chip {
+  padding: 0;
+  gap: 0;
+  cursor: default;
+}
+
+.filters .filter-chip:hover {
+  background: transparent;
+}
+
+.filters .filter-chip.active {
+  background: var(--bg-current-branch);
+}
+
+.filter-chip-trigger,
+.filter-chip-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  border-radius: 5px;
+}
+
+.filter-chip-trigger {
+  gap: 2px;
+  padding: 0 6px;
+  min-width: 0;
+}
+
+.filter-chip.active .filter-chip-trigger {
+  padding-inline-end: 3px;
+}
+
+.filter-chip-clear {
+  flex: none;
+  width: 24px;
+  padding: 0;
+}
+
+.filter-chip-trigger:hover,
+.filter-chip-clear:hover {
+  background: var(--bg-action-hover);
+}
+
+.filter-chip-trigger:focus-visible,
+.filter-chip-clear:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}

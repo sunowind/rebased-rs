@@ -101,10 +101,10 @@ const details = (hash: string): DetailsResult => {
 const calls = (method: string) => rpcTransport.callsOf('logTabCall').filter((c) => c.params.method === method);
 const last = (method: string) => calls(method).at(-1)?.params.params;
 
-function mockServer(delayedThird?: Promise<DetailsResult>) {
+function mockServer(delayedThird?: Promise<DetailsResult>, rows = fixtureRows) {
   let saved = settings();
   rpcTransport.reply('logTabCall', ({ method, params }: Record<string, unknown>) => {
-    if (method === 'rows') return { start: 0, rows: fixtureRows, total: fixtureRows.length, done: true, gen: 1 };
+    if (method === 'rows') return { start: 0, rows, total: rows.length, done: true, gen: 1 };
     if (method === 'details') {
       const hash = (params as { hashes: string[] }).hashes[0];
       return hash === fileKey(3) && delayedThird ? delayedThird : details(hash);
@@ -329,6 +329,57 @@ it.each(['author', 'date', 'hash'] as const)(
     expect(calls('setSettings')).toHaveLength(2);
   },
 );
+
+it('fits metadata to the log pane without persisting automatic column changes', async () => {
+  const refs = ['refs/heads/main', 'refs/remotes/origin/main', 'refs/tags/v1'];
+  const rows = fixtureRows.map((row, index) => (index === 0 ? { ...row, refs } : row));
+  const saved = mockServer(undefined, rows);
+  let resizeLog: (() => void) | undefined;
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor(private readonly callback: () => void) {}
+      observe(element: Element) {
+        if (element.classList.contains('log-table')) resizeLog = this.callback;
+      }
+      disconnect() {}
+    },
+  );
+
+  try {
+    view('responsive-log', saved());
+    const row = await screen.findByText('fixture commit 3');
+    const table = screen.getByRole('grid');
+    const grid = within(table);
+    let width = 800;
+    Object.defineProperty(table, 'clientWidth', { get: () => width });
+    const resize = async (value: number) => {
+      expect(resizeLog).toBeDefined();
+      width = value;
+      await act(async () => {
+        resizeLog?.();
+      });
+    };
+
+    expect(grid.getByRole('columnheader', { name: 'Date' })).toBeTruthy();
+    await resize(400);
+    expect(grid.getByRole('columnheader', { name: 'Subject' })).toBeTruthy();
+    expect(grid.getByRole('columnheader', { name: 'Author' })).toBeTruthy();
+    expect(grid.queryByRole('columnheader', { name: 'Date' })).toBeNull();
+    expect(grid.queryByRole('columnheader', { name: 'Hash' })).toBeNull();
+    expect(row.getAttribute('data-tip')).toContain('fixture commit 3');
+    expect(row.getAttribute('data-tip')).toContain('refs/tags/v1');
+    expect(row.getAttribute('data-tip')).toContain(`Hash: ${rows[0].h}`);
+
+    await resize(800);
+    expect(grid.getByRole('columnheader', { name: 'Hash' })).toBeTruthy();
+    expect(grid.getByRole('columnheader', { name: 'Date' })).toBeTruthy();
+    expect(cssWidth('date')).toBe(`${widths.date}px`);
+    expect(calls('setSettings')).toHaveLength(0);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 it('does not write an unfinished width drag after its Log tab has closed', async () => {
   const saved = mockServer();
