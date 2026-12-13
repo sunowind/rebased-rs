@@ -400,11 +400,7 @@ registerDialog<RebaseProps>('ops.rebase', ({ props, submit, cancel }) => {
         </>
       }
     >
-      <div class="dialog-header-line">
-        <span class="secondary">
-          {t('Rebase')} <b style={{ color: 'var(--fg)' }}>{options.includes('switch') ? branch || '…' : repo.branch}</b>
-        </span>
-        <span style={{ flex: 1 }} />
+      <div class="dialog-header-line" style={{ justifyContent: 'flex-end' }}>
         <OptionsLink
           title={t('Add Rebase Options')}
           options={REBASE_OPTIONS}
@@ -412,13 +408,7 @@ registerDialog<RebaseProps>('ops.rebase', ({ props, submit, cancel }) => {
           onChange={setOptions}
         />
       </div>
-      {props.repos.length === 1 ? (
-        <div class="mono secondary" style={{ overflowWrap: 'anywhere' }}>
-          {root}
-        </div>
-      ) : (
-        <RepoRow repos={props.repos} root={root} setRoot={setRoot} />
-      )}
+      <RepoRow repos={props.repos} root={root} setRoot={setRoot} />
       <Row label={<span class="mono">rebase</span>}>
         {hasOnto && (
           <>
@@ -456,6 +446,26 @@ registerDialog<RebaseProps>('ops.rebase', ({ props, submit, cancel }) => {
         selected={options.filter((o) => o !== 'switch')}
         onRemove={(id) => setOptions(options.filter((o) => o !== id))}
       />
+      <section aria-label={t('Rebase target')}>
+        <dl class="ops-target-summary ops-target-fields">
+          <dt>{t('Repository:')}</dt>
+          <dd class="mono">{root}</dd>
+          <dt>{t('Branch to rebase:')}</dt>
+          <dd class="mono">{(options.includes('switch') ? branch.trim() : repo.branch) || '—'}</dd>
+          {!isRoot && (
+            <>
+              <dt>{t('Upstream:')}</dt>
+              <dd class="mono">{upstream.trim() || '—'}</dd>
+            </>
+          )}
+          {hasOnto && (
+            <>
+              <dt>{t('New base:')}</dt>
+              <dd class="mono">{onto.trim() || '—'}</dd>
+            </>
+          )}
+        </dl>
+      </section>
     </DialogFrame>
   );
 });

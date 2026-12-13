@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/preact';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
 import type { FunctionComponent } from 'preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { closePopup } from '../../lib/menu';
@@ -23,6 +23,7 @@ import type { NewBranchProps } from '../dialogs/ops/simple';
 import '../dialogs/ops/simple';
 import '../dialogs/ops/remotes';
 import '../dialogs/ops/interactiveRebase';
+import '../dialogs/ops/mergeRebase';
 
 vi.mock('../../lib/rpc', async () => (await import('../../test/rpcMock')).rpcModule());
 
@@ -446,6 +447,66 @@ describe('ops.update target and refusal', () => {
     fireEvent.click(button('Cancel'));
     expect(cancel).toHaveBeenCalledOnce();
     expect(submit).toHaveBeenCalledExactlyOnceWith({ method: 'merge', saveChanges: 'stash' });
+  });
+});
+
+describe('ops.rebase target summary', () => {
+  const root = '/b/project';
+  const otherRoot = '/a/project';
+  const prefix = 'feature/' + 'customer-billing-integration-'.repeat(5);
+  const current = prefix + 'current';
+  const otherBranch = prefix + 'elsewhere';
+  const upstream = 'refs/remotes/origin/' + prefix + 'upstream';
+  const onto = 'refs/heads/' + prefix + 'base';
+  const switchTo = 'refs/heads/' + prefix + 'source';
+  const props = {
+    repos: [
+      { root: otherRoot, name: 'project', branch: otherBranch },
+      { root, name: 'project', branch: current },
+    ],
+    root,
+    refs: {},
+    locals: {},
+    initialUpstream: upstream,
+  };
+  const summary = () => within(screen.getByRole('region', { name: 'Rebase target' }));
+  const expectValue = (label: string, expected: string) => {
+    expect(summary().getByText(label).nextElementSibling?.textContent).toBe(expected);
+  };
+
+  it('shows the complete upstream and updates the disambiguating root and branch without submitting', () => {
+    const { submit, cancel } = open('ops.rebase', props);
+    expectValue('Repository:', root);
+    expectValue('Branch to rebase:', current);
+    expectValue('Upstream:', upstream);
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: otherRoot } });
+    expectValue('Repository:', otherRoot);
+    expectValue('Branch to rebase:', otherBranch);
+    expectValue('Upstream:', upstream);
+    fireEvent.click(button('Cancel'));
+    expect(submit).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it('shows the explicit branch and separates upstream from new base without changing their submitted refs', () => {
+    const options = ['onto', 'switch'];
+    const { submit } = open('ops.rebase', { ...props, initialOptions: options });
+    fireEvent.input(screen.getByPlaceholderText('new base (branch or hash)'), { target: { value: onto } });
+    fireEvent.input(screen.getByPlaceholderText('source branch'), { target: { value: switchTo } });
+    expectValue('Branch to rebase:', switchTo);
+    expectValue('Upstream:', upstream);
+    expectValue('New base:', onto);
+    fireEvent.click(button('Rebase'));
+    expect(submit).toHaveBeenCalledExactlyOnceWith({ root, upstream, onto, branch: switchTo, options });
+  });
+
+  it('does not present a stale upstream as an operand in root mode', () => {
+    const { submit } = open('ops.rebase', { ...props, initialOptions: ['root'] });
+    expectValue('Branch to rebase:', current);
+    expect(summary().queryByText('Upstream:')).toBeNull();
+    expect(summary().queryByText(upstream)).toBeNull();
+    fireEvent.click(button('Rebase'));
+    expect(submit).toHaveBeenCalledExactlyOnceWith({ root, upstream: '', onto: '', branch: '', options: ['root'] });
   });
 });
 
