@@ -326,6 +326,20 @@ describe('ops.checkoutRevision', () => {
     expect(rpcTransport.calls).toEqual([]);
   });
 
+  it.each(['refs/heads/topic', 'refs/tags/topic'])('C10.13 submits the explicitly chosen %s in the bound dialog only once', async reference => {
+    const pending = deferred<string | undefined>();
+    const submit = vi.fn((_value: unknown) => pending.promise);
+    const { cancel } = open('ops.checkoutRevision', props, submit);
+    expect(screen.getByText('/selected/beta')).toBeTruthy();
+    fireEvent.input(input(), { target: { value: 'topic' } });
+    fireEvent.click(screen.getByText(reference));
+    fireEvent.click(button('Checkout'));
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Enter' });
+    expect(submit).toHaveBeenCalledExactlyOnceWith({ ref: reference });
+    expect(cancel).not.toHaveBeenCalled();
+    await act(async () => { pending.resolve(undefined); });
+  });
+
   it('shows invalid input feedback and clears it when picking a valid branch', async () => {
     const submit = vi.fn(async (_value: unknown) => 'Unknown or ambiguous revision');
     open('ops.checkoutRevision', props, submit);
@@ -762,14 +776,26 @@ describe('ops.smartOperation', () => {
     }
   });
 
-  it('keeps Force available for checkout', async () => {
-    const { submit } = open('ops.smartOperation', {
-      operation: 'checkout',
-      files: ['a.txt'],
-      untracked: false,
+  it.each(['dont', 'cancel'])('C10.15/.17: checkout Smart %s never offers a broad Force or submits Smart implicitly', async choice => {
+    const { submit, cancel } = open('ops.smartOperation', {
+      operation: 'checkout', root: '/selected/beta', revision: hash(2),
+      files: ['nested/blocked.txt'], untracked: false,
     });
     expect(screen.getByText('Git Checkout Problem')).toBeTruthy();
-    fireEvent.click(button('Force Checkout'));
-    await waitFor(() => expect(submit).toHaveBeenCalledWith({ button: 'force' }));
+    expect(screen.queryByRole('button', { name: 'Force Checkout' })).toBeNull();
+    expect(screen.getByText('/selected/beta')).toBeTruthy();
+    expect(screen.getByText(hash(2))).toBeTruthy();
+    expect(screen.getByText('blocked.txt')).toBeTruthy();
+    expect(screen.getByText('nested')).toBeTruthy();
+    expect(screen.getByText(/Force checkout is unavailable because it can discard changes outside this list\./)).toBeTruthy();
+    if (choice === 'dont') {
+      fireEvent.click(button("Don't Checkout"));
+      await waitFor(() => expect(submit).toHaveBeenCalledExactlyOnceWith({ button: 'dont' }));
+      expect(cancel).not.toHaveBeenCalled();
+    } else {
+      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(submit).not.toHaveBeenCalled();
+    }
   });
 });

@@ -1737,6 +1737,34 @@ async fn checkout_revision_input(
     Ok((root, revision, hash))
 }
 
+async fn checkout_reviewed_revision(
+    state: &AppState,
+    reviewed: &(String, String, String),
+    policy: SmartPolicy,
+) -> Result<OperationOutcome, RpcError> {
+    refuse_unsafe_checkout_force(policy)?;
+    let (root, revision, _) = reviewed;
+    let mut saver = StashSaver::new(true);
+    branches::checkout_tag_or_revision(
+        &state.executor,
+        Path::new(root),
+        revision,
+        policy,
+        &mut saver,
+    )
+    .await?
+    .ok_or_else(|| invalid(format!("ops.checkoutRevision: unknown revision {revision}")))
+}
+
+fn refuse_unsafe_checkout_force(policy: SmartPolicy) -> Result<(), RpcError> {
+    if matches!(policy, SmartPolicy::Force) {
+        return Err(invalid(
+            "Force checkout is unavailable because it can discard changes outside this list.",
+        ));
+    }
+    Ok(())
+}
+
 /// Opens `ops.checkoutRevision` (`Git > Checkout Tag or Revision…`, the
 /// Branches popup action and the log's `Checkout Revision…`).
 pub async fn open_checkout_revision_dialog(
@@ -1752,35 +1780,18 @@ pub async fn open_checkout_revision_dialog(
         async move {
             let state = app.state::<AppState>();
             let reviewed = checkout_revision_input(&state, &pin, &payload).await?;
-            let (root, revision, _) = &reviewed;
-            let mut saver = StashSaver::new(true);
-            let mut outcome = branches::checkout_tag_or_revision(
-                &state.executor,
-                Path::new(root),
-                revision,
-                SmartPolicy::Fail,
-                &mut saver,
-            )
-            .await?
-            .ok_or_else(|| invalid(format!("ops.checkoutRevision: unknown revision {revision}")))?;
+            let (root, _, hash) = &reviewed;
+            let mut outcome =
+                checkout_reviewed_revision(&state, &reviewed, SmartPolicy::Fail).await?;
             if matches!(outcome, OperationOutcome::LocalChanges { .. }) {
-                match ask_smart_operation(&app, &state, root, "checkout", &outcome).await? {
+                match ask_smart_operation(&app, &state, root, "checkout", &outcome, Some(hash))
+                    .await?
+                {
                     Some(policy) => {
                         if checkout_revision_input(&state, &pin, &payload).await? != reviewed {
                             return Err(invalid("Checkout revision changed. Select it again."));
                         }
-                        let mut saver = StashSaver::new(true);
-                        if let Some(result) = branches::checkout_tag_or_revision(
-                            &state.executor,
-                            Path::new(root),
-                            revision,
-                            policy,
-                            &mut saver,
-                        )
-                        .await?
-                        {
-                            outcome = result;
-                        }
+                        outcome = checkout_reviewed_revision(&state, &reviewed, policy).await?;
                     }
                     None => return Ok(json!({ "status": "cancelled" })),
                 }
@@ -1801,38 +1812,62 @@ pub async fn open_checkout_revision_dialog(
     .await
 }
 
-/// Opens `ops.smartOperation` (`Git Checkout Problem`): stash / force /
-/// cancel when local changes block an operation. `None` = cancelled.
-pub async fn ask_smart_operation(
-    app: &AppHandle,
-    state: &AppState,
-    _root: &str,
+fn smart_operation_props(
+    root: &str,
     operation: &str,
     outcome: &OperationOutcome,
-) -> Result<Option<SmartPolicy>, RpcError> {
+    revision: Option<&str>,
+) -> Option<Value> {
     let OperationOutcome::LocalChanges {
         files, untracked, ..
     } = outcome
     else {
+        return None;
+    };
+    if operation == "checkout" {
+        Some(
+            json!({ "operation": operation, "files": files, "untracked": untracked,
+            "root": root, "revision": revision }),
+        )
+    } else {
+        Some(json!({ "operation": operation, "files": files, "untracked": untracked }))
+    }
+}
+
+fn smart_operation_choice(
+    operation: &str,
+    value: Option<&Value>,
+) -> Result<Option<SmartPolicy>, RpcError> {
+    let policy = match value
+        .and_then(|value| str_field(value, "button"))
+        .as_deref()
+    {
+        Some("smart") => SmartPolicy::Smart,
+        Some("force") => SmartPolicy::Force,
+        _ => return Ok(None),
+    };
+    if operation == "checkout" {
+        refuse_unsafe_checkout_force(policy)?;
+    }
+    Ok(Some(policy))
+}
+
+/// Opens the blocker review. Checkout may preserve changes with Smart or cancel;
+/// Git's unrestricted `checkout --force` cannot honor the displayed file scope.
+pub async fn ask_smart_operation(
+    app: &AppHandle,
+    state: &AppState,
+    root: &str,
+    operation: &str,
+    outcome: &OperationOutcome,
+    revision: Option<&str>,
+) -> Result<Option<SmartPolicy>, RpcError> {
+    let Some(props) = smart_operation_props(root, operation, outcome, revision) else {
         return Ok(None);
     };
-    let props = json!({
-        "operation": operation,
-        "files": files,
-        "untracked": untracked,
-    });
     let value =
         dialog_host::show_dialog(app, &state.dialogs, "ops.smartOperation", props, None).await?;
-    Ok(
-        match value
-            .and_then(|value| str_field(&value, "button"))
-            .as_deref()
-        {
-            Some("smart") => Some(SmartPolicy::Smart),
-            Some("force") => Some(SmartPolicy::Force),
-            _ => None,
-        },
-    )
+    smart_operation_choice(operation, value.as_ref())
 }
 
 async fn apply_merge_smart_policy(
@@ -2543,7 +2578,7 @@ pub async fn open_merge_dialog(
             .await?;
             if matches!(outcome, OperationOutcome::LocalChanges { .. }) {
                 let policy =
-                    ask_smart_operation(&app, &state, &repo_root, "merge", &outcome).await?;
+                    ask_smart_operation(&app, &state, &repo_root, "merge", &outcome, None).await?;
                 if policy.is_some() {
                     target.resolve_root(&state, &payload).await?;
                     validate_history_revision(&state, &repo_root, &branch, "The merge branch")
@@ -2961,7 +2996,7 @@ pub async fn open_rebase_dialog(
             .await?;
             if matches!(outcome, OperationOutcome::LocalChanges { .. }) {
                 let policy =
-                    ask_smart_operation(&app, &state, &repo_root, "rebase", &outcome).await?;
+                    ask_smart_operation(&app, &state, &repo_root, "rebase", &outcome, None).await?;
                 let _guard = state.commit.lock().await;
                 if policy.is_some() {
                     target.resolve_root(&state, &payload).await?;
@@ -5088,6 +5123,164 @@ mod tests {
                 .is_err()
         );
         assert_eq!((snapshot(&active), snapshot(&selected)), before);
+    }
+
+    #[tokio::test]
+    async fn checkout_revision_honors_exact_clean_target_and_keeps_dirty_cancel_and_force_refusal_readonly(
+    ) {
+        use test_support::{commit_all, git, isolated, write, Cleanup};
+        if !isolated("handlers::ops::tests::checkout_revision_honors_exact_clean_target_and_keeps_dirty_cancel_and_force_refusal_readonly") {
+            return;
+        }
+        const BLOCKED: &str = "nested/blocked.txt";
+        const NEIGHBOR: &str = "separate.txt";
+        const UNTRACKED: &str = "local-note.txt";
+        let mut cleanup = Cleanup::new();
+        let parent = cleanup.dir("checkout-revision-audit");
+        let mut repos = Vec::new();
+        let state = test_state();
+        for identity in ["A", "B"] {
+            let root = parent.join(identity).join("project");
+            std::fs::create_dir_all(&root).unwrap();
+            git(&root, &["init", "-b", "main", "--template="]);
+            write(&root, BLOCKED, &format!("{identity} at old tag"));
+            write(&root, NEIGHBOR, &format!("{identity} unrelated"));
+            commit_all(&root, "tag commit");
+            git(&root, &["tag", "-a", "-m", "same name", "topic"]);
+            write(&root, BLOCKED, &format!("{identity} at target branch"));
+            commit_all(&root, "branch commit");
+            git(&root, &["branch", "topic"]);
+            write(&root, BLOCKED, &format!("{identity} at current HEAD"));
+            commit_all(&root, "current");
+            write(&root, NEIGHBOR, "existing fixture stash");
+            git(
+                &root,
+                &[
+                    "stash",
+                    "push",
+                    "-m",
+                    "existing fixture stash",
+                    "--",
+                    NEIGHBOR,
+                ],
+            );
+            state.repos.open(&root).await.unwrap().unwrap();
+            repos.push(root.canonicalize().unwrap());
+        }
+        let [a, b] = repos.as_slice() else {
+            unreachable!()
+        };
+        let root = root_of(b);
+        state.set_active_root(Some(root_of(a)));
+        let pointer = |dir: &Path| git(dir, &["rev-parse", "HEAD"]).trim().to_owned();
+        let snapshot = |dir: &Path| {
+            (
+                git(dir, &["show-ref", "--head"]),
+                std::fs::read(dir.join(".git/HEAD")).unwrap(),
+                std::fs::read(dir.join(".git/index")).unwrap(),
+                [BLOCKED, NEIGHBOR, UNTRACKED].map(|path| std::fs::read(dir.join(path)).ok()),
+                git(dir, &["stash", "list", "--format=%H"]),
+            )
+        };
+        let a_before = snapshot(a);
+        let first = pointer(b);
+        for (selector, exact, branch, text) in [
+            (
+                "refs/heads/topic",
+                "refs/heads/topic",
+                true,
+                "B at target branch",
+            ),
+            (
+                "refs/tags/topic",
+                "refs/tags/topic^{commit}",
+                false,
+                "B at old tag",
+            ),
+        ] {
+            let repo = state.repos.get(&root).unwrap();
+            repo.load_info().await.unwrap();
+            let (review, props) = checkout_revision_preview(&state, &root).unwrap();
+            assert_eq!(props["root"], root);
+            let reviewed = checkout_revision_input(&state, &review, &json!({"ref":selector}))
+                .await
+                .unwrap();
+            let expected = git(b, &["rev-parse", exact]).trim().to_owned();
+            assert_eq!(reviewed.2, expected);
+            assert_ne!(expected, first);
+            assert!(
+                checkout_reviewed_revision(&state, &reviewed, SmartPolicy::Fail)
+                    .await
+                    .unwrap()
+                    .is_success()
+            );
+            assert_eq!(pointer(b), expected);
+            let head = std::fs::read_to_string(b.join(".git/HEAD")).unwrap();
+            if branch {
+                assert_eq!(head.trim(), "ref: refs/heads/topic");
+            } else {
+                assert_eq!(head.trim(), expected);
+            }
+            assert_eq!(std::fs::read_to_string(b.join(BLOCKED)).unwrap(), text);
+            assert_eq!(
+                std::fs::read_to_string(b.join(NEIGHBOR)).unwrap(),
+                "B unrelated"
+            );
+            assert_eq!(snapshot(a), a_before);
+            git(b, &["switch", "main"]);
+        }
+
+        write(b, BLOCKED, "B staged blocker");
+        git(b, &["add", "--", BLOCKED]);
+        write(b, BLOCKED, "B unstaged blocker");
+        write(b, NEIGHBOR, "B unrelated unstaged text");
+        write(b, UNTRACKED, "B untracked note");
+        let b_before = snapshot(b);
+        let repo = state.repos.get(&root).unwrap();
+        repo.load_info().await.unwrap();
+        let (pin, _) = checkout_revision_preview(&state, &root).unwrap();
+        let option = json!({"ref":"refs/tags/topic"});
+        let reviewed = checkout_revision_input(&state, &pin, &option)
+            .await
+            .unwrap();
+        assert!(
+            checkout_revision_input(&state, &pin, &json!({"root":a,"ref":"refs/tags/topic"}))
+                .await
+                .is_err()
+        );
+        let refused = checkout_reviewed_revision(&state, &reviewed, SmartPolicy::Fail)
+            .await
+            .unwrap();
+        let props = smart_operation_props(&root, "checkout", &refused, Some(&reviewed.2)).unwrap();
+        assert_eq!(props["files"], json!([BLOCKED]));
+        assert_eq!(props["root"], root);
+        assert_eq!(props["revision"], reviewed.2);
+        assert_eq!(props["untracked"], false);
+        for cancel in [
+            None,
+            Some(json!({"button":"dont"})),
+            Some(json!({"button":"cancel"})),
+        ] {
+            assert!(smart_operation_choice("checkout", cancel.as_ref())
+                .unwrap()
+                .is_none());
+            assert_eq!(snapshot(b), b_before);
+            assert_eq!(snapshot(a), a_before);
+        }
+        let forged = json!({"button":"force"});
+        let err = smart_operation_choice("checkout", Some(&forged)).unwrap_err();
+        assert!(err.message.contains("outside this list"));
+        assert!(
+            checkout_reviewed_revision(&state, &reviewed, SmartPolicy::Force)
+                .await
+                .is_err()
+        );
+        assert!(matches!(
+            smart_operation_choice("checkout", Some(&json!({"button":"smart"}))).unwrap(),
+            Some(SmartPolicy::Smart)
+        ));
+        assert_eq!(snapshot(b), b_before);
+        assert_eq!(snapshot(a), a_before);
     }
 
     #[tokio::test]

@@ -1,5 +1,5 @@
 import { ComponentChildren } from 'preact';
-import { useMemo, useState } from 'preact/hooks';
+import { useMemo, useRef, useState } from 'preact/hooks';
 import { Button, Checkbox, Radio } from '../../../lib/components';
 import { FileIcon, Icon } from '../../../lib/icons';
 import { t } from '../../../lib/l10n';
@@ -27,7 +27,7 @@ const OPERATION_NAMES: Record<string, [string, string]> = {
 
 // ------------------------------------------------------------------ Git Checkout Problem (GitSmartOperationDialog)
 
-registerDialog<{ operation: string; files: string[]; untracked: boolean }>('ops.smartOperation', ({ props, submit, cancel }) => {
+registerDialog<{ operation: string; files: string[]; untracked: boolean; root?: string; revision?: string }>('ops.smartOperation', ({ props, submit, cancel }) => {
   const [Op, op] = OPERATION_NAMES[props.operation] ?? [cap(props.operation), props.operation];
   const [busy, setBusy] = useState(false);
   // `submit` starts the git operation on the host: guard it so a double click / repeated Enter cannot start it twice.
@@ -52,7 +52,7 @@ registerDialog<{ operation: string; files: string[]; untracked: boolean }>('ops.
           <Button onClick={() => void submitChoice('dont')} disabled={busy}>
             {t("Don't {0}", Op)}
           </Button>
-          {props.operation !== 'merge' && props.operation !== 'rebase' && (
+          {props.operation !== 'checkout' && props.operation !== 'merge' && props.operation !== 'rebase' && (
             <Button onClick={() => void submitChoice('force')} disabled={busy} tip={t('{0} and overwrite local changes', Op)}>
               {t('Force {0}', Op)}
             </Button>
@@ -63,6 +63,8 @@ registerDialog<{ operation: string; files: string[]; untracked: boolean }>('ops.
         </>
       }
     >
+      {props.operation === 'checkout' && props.root && <Row label={t('Repository:')}><span class="mono">{props.root}</span></Row>}
+      {props.operation === 'checkout' && props.revision && <Row label={t('Revision:')}><span class="mono">{props.revision}</span></Row>}
       <div style={{ lineHeight: '20px', padding: '2px 0 6px' }}>
         {props.untracked ? (
           t('The following untracked working tree files would be overwritten by {0}.', op)
@@ -70,6 +72,7 @@ registerDialog<{ operation: string; files: string[]; untracked: boolean }>('ops.
           t('Your local changes to the following files would be overwritten by {0}.', op)
         )}
         <br />
+        {props.operation === 'checkout' && <>{t('Force checkout is unavailable because it can discard changes outside this list.')}<br /></>}
         {t('Rebased can stash the changes, {0} and unstash them after that.', op)}
       </div>
       <div class="panel-box file-list">
@@ -494,13 +497,16 @@ registerDialog<{ root: string; refs: ComboItem[] }>('ops.checkoutRevision', ({ p
   const [ref, setRef] = useState('');
   const [err, setErr] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const submitting = useRef(false);
   const items = useMemo(() => props.refs, [props.refs]);
   const ok = async () => {
-    if (busy || !ref.trim()) return;
+    if (submitting.current || !ref.trim()) return;
+    submitting.current = true;
     setBusy(true);
     try {
       setErr(await submit({ ref: ref.trim() }));
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   };
