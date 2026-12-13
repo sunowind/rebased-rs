@@ -631,9 +631,9 @@ export function App() {
 
   /** Links a commit of the Commit sidebar / Blame view into the log: selects it in the main log tab. */
   const selectCommit = useCallback(
-    (root: string, hash: string, historyId?: string) => {
-      const current = () => activeRootRef.current === root && activeTabIdRef.current === historyId;
-      if (historyId && !current()) return;
+    (root: string, hash: string, sourceTabId?: string) => {
+      const current = () => activeRootRef.current === root && activeTabIdRef.current === sourceTabId;
+      if (sourceTabId && !current()) return;
       const id = MAIN_TAB(root);
       const tab = tabsRef.current.find(x => x.id === id);
       if (!tab || !isLogTab(tab) || !tab.init) {
@@ -641,7 +641,7 @@ export function App() {
         void openLogTab({ id, kind: 'log', root, title: t('Log'), select: hash, closable: false });
         return;
       }
-      if (historyId) {
+      if (sourceTabId) {
         // The same SHA can also be present in the source history or another repository.
         // Address only this root's main log, without resetting a user's existing filters.
         const tabId = tab.init.tabId;
@@ -1994,7 +1994,7 @@ export function App() {
                           lines={tab.lines}
                           content={tab.content ?? undefined}
                           repoRoot={tab.root}
-                          onSelectCommit={hash => selectCommit(tab.root, hash)}
+                          onSelectCommit={hash => selectCommit(tab.root, hash, tab.id)}
                           onOpenFile={openFileTab}
                         />
                       ) : (

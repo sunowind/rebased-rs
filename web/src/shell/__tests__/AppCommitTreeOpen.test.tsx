@@ -1,3 +1,5 @@
+import { EditorView } from '@codemirror/view';
+import { isMac } from '../../lib/keys';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { closePopup } from '../../lib/menu';
@@ -479,6 +481,81 @@ describe('Commit sidebar entry points', () => {
     expect(screen.queryByRole('menu')).toBeNull();
     expect(document.querySelector('.shell-console .git-console .title')?.textContent).toBe('Git Console');
     expect(selectedRepo()).toBe(second.root);
+  });
+
+  it('D-F01: F4, Blame line and Quick Open reuse one working file per clone', async () => {
+    await start('source');
+    rpcTransport.replies({
+      repoReadFile: ({ root }: { root: string }) => ({
+        root, path, kind: 'text', content: root + '\nworking two\nworking three', size: 50, mtimeMs: 123, readonly: false,
+      }),
+      repoListFiles: ({ root }: { root: string }) => ({ root, files: [other, path] }),
+      blameBlameFile: [{ hash: 'b'.repeat(40), line: 2, originalLine: 0, filename: other, author: 'Blake', authorTime: 1234, summary: 'target' }],
+      blameFileContent: 'one\ntwo\nhistorical three',
+    });
+    const current = () => document.querySelector<HTMLElement>('.tab-view.active .file-viewer .cm-content');
+    const quick = async () => {
+      fireEvent.keyDown(window, { key: 'p', ctrlKey: !isMac, metaKey: isMac });
+      fireEvent.click(await screen.findByRole('option', { name: /笔记/ }));
+      await waitFor(() => expect(current()).toBeTruthy());
+    };
+    fireEvent.mouseDown(row());
+    fireEvent.keyDown(tree(), { key: 'F4' });
+    await waitFor(() => expect(current()?.textContent).toContain(second.root));
+    const original = current()!;
+    fireEvent.click(gitMenu().getByRole('menuitem', { name: /^Annotate with Git Blame/ }));
+    fireEvent.contextMenu(await screen.findByText('historical three'));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit Source' }));
+    await waitFor(() => expect(document.activeElement).toBe(original));
+    const view = EditorView.findFromDOM(original)!;
+    expect(view.state.doc.lineAt(view.state.selection.main.head).text).toBe('working three');
+    await quick();
+    expect(current()).toBe(original);
+    fireEvent.click(within(screen.getByRole('tablist', { name: 'Open repositories' })).getByRole('tab', { selected: false }));
+    await quick();
+    expect(current()).not.toBe(original);
+    expect(current()?.textContent).toContain(first.root);
+    expect(calls('repoListFiles')).toEqual([{ root: second.root }, { root: first.root }]);
+    expect(document.querySelectorAll('.tab-view .file-viewer .cm-content')).toHaveLength(2);
+    expect(calls('repoWriteFile')).toEqual([]);
+  });
+
+  it('D-B03: Blame waits for its own main log and stays put for filtered or stale results', async () => {
+    await start('diff', true);
+    const hash = 'b'.repeat(40);
+    rpcTransport.replies({
+      blameBlameFile: [{ hash, line: 2, filename: path, author: 'Blake', authorTime: 1234, summary: 'target' }],
+      blameFileContent: 'one\ntwo\ntarget',
+      logSelectRow: { selected: false },
+    });
+    fireEvent.click(gitMenu().getByRole('menuitem', { name: /^Annotate with Git Blame/ }));
+    const annotation = await screen.findByRole('button', { name: /Blake/ });
+    const select = async () => {
+      await act(async () => { fireEvent.click(annotation); });
+      expect(rpcTransport.last('logSelectRow')).toMatchObject({ scope: second.root, params: { hash } });
+    };
+
+    await select();
+    expect(annotation.closest('.tab-view.active')).toBeTruthy();
+    await screen.findByText('Commit bbbbbbbb is not visible in the main log.');
+    const pending = deferred<{ selected: boolean }>();
+    rpcTransport.reply('logSelectRow', pending.promise);
+    await select();
+    expect(annotation.closest('.tab-view.active')).toBeTruthy();
+    fireEvent.click(within(screen.getByRole('tablist', { name: 'Open repositories' })).getByRole('tab', { selected: false }));
+    await act(async () => { pending.resolve({ selected: true }); });
+    expect(selectedRepo()).toBe(first.root);
+    fireEvent.click(within(screen.getByRole('tablist', { name: 'Open repositories' })).getByRole('tab', { selected: false }));
+    expect(annotation.closest('.tab-view.active')).toBeTruthy();
+
+    rpcTransport.reply('logSelectRow', { selected: true });
+    await select();
+    const target = document.getElementById('log-tab-' + second.root)!.querySelector<HTMLElement>('.log-table')!;
+    await waitFor(() => expect(document.activeElement).toBe(target));
+    expect(target.closest('.tab-view.active')).toBeTruthy();
+    expect(selectedRepo()).toBe(second.root);
+    expect(calls('logOpenTab').map(call => call.repoRoots)).toEqual([[first.root], [second.root]]);
+    checkReads('blame');
   });
 
   it('B017: Show Git Log restores the active clone’s main log and focuses its table', async () => {
