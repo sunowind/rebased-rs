@@ -356,7 +356,7 @@ export function BranchesPanel({ onHide }: { onHide: () => void }) {
               e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
             const r = selected[0]?.data?.ref;
             if ((e.key === 'Delete' || (isMac && e.key === 'Backspace')) && r) {
-              sendBranchAction(s, 'delete', r);
+              remove.action();
               return true;
             }
             if (e.key === 'F2' && r?.type === 'local') {

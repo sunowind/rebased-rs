@@ -1147,12 +1147,15 @@ describe('Log branches pane: two roots sharing branch and tag names', () => {
     expect(paramsOf('action')).toEqual(edit(id));
   });
 
-  it('C07.15: toolbar cannot silently delete both clones of a merged local row', async () => {
+  it.each(['x', 'feature/x'])('C07.15/28: toolbar cannot silently delete either clone of a merged row (%s)', async label => {
     await show();
     reply('action', undefined);
     setting('Group by Directory');
     fireEvent.click(chip('Expand All'));
-    fireEvent.mouseDown(tree().getByText('x'));
+    fireEvent.mouseDown(tree().getByText(label));
+    const list = screen.getByRole('tree');
+    list.focus();
+    fireEvent.keyDown(list, { key: 'Backspace' });
     const button = document.querySelector<HTMLButtonElement>('.branches-toolbar [data-tip^="Delete Branch"]')!;
     button.click();
     expect(callsOf('action')).toEqual([]);

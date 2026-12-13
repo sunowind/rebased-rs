@@ -305,7 +305,8 @@ export function sendBranchAction(store: LogStore, id: string, r: MergedRef) {
 export function selectedDelete(store: LogStore, refs: (MergedRef | undefined)[], toolbar = false) {
   const single = refs.length === 1 && refs[0];
   if (single && single.type !== 'local') {
-    return { disabled: !!single.current, action: () => sendBranchAction(store, 'delete', single) };
+    const disabled = !!single.current || refRoots(store, single).length !== 1 || (store.init.multi && !single.root);
+    return { disabled, action: () => { if (!disabled) sendBranchAction(store, 'delete', single); } };
   }
   const targets = refs.filter(r => !r?.current).map(r => r?.type === 'local' ? oneRef(store, r) : undefined);
   const disabled = !targets.length || targets.some(t => !t) || (toolbar && refs.some(r => r?.current));
