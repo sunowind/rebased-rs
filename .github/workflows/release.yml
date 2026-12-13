@@ -48,5 +48,5 @@ jobs:
           else
             gh release create "$tag" "$dmg" "$dmg.sha256" --draft --verify-tag \
               --title "Rebased-rs $tag" --generate-notes \
-              --notes "Apple Silicon macOS only. Unsigned and not notarized. Verify with shasum -a 256 -c $dmg.sha256 before installing."
+              --notes "Apple Silicon macOS only. Ad-hoc signed (no Developer ID) and not notarized. Verify with shasum -a 256 -c $dmg.sha256 before installing."
           fi

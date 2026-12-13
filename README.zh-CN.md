@@ -14,7 +14,7 @@
 2. 从 [GitHub Releases](https://github.com/sunowind/rebased-rs/releases) 下载 Apple Silicon 版 DMG，留意预发布标记。如果提供了校验文件，将两个文件放在同一目录，把以下命令中的 VERSION 换成实际版本号后运行 `shasum -a 256 -c Rebased_VERSION_aarch64.dmg.sha256`。
 3. 打开 DMG，将 Rebased 拖入「应用程序」。
 
-安装包**未经开发者签名和 Apple 公证**，Gatekeeper 可能阻止首次启动。确认来源可信并完成校验后，可按 [Apple 指引](https://support.apple.com/zh-cn/102445) 在「系统设置 → 隐私与安全性」中选择「仍要打开」。如果校验失败或系统报告恶意软件，请停止安装。
+安装包使用 **ad-hoc 签名**，没有 Developer ID 签名或 Apple 公证，Gatekeeper 可能阻止首次启动。确认来源可信并完成校验后，可按 [Apple 指引](https://support.apple.com/zh-cn/102445) 在「系统设置 → 隐私与安全性」中选择「仍要打开」。如果校验失败或系统报告恶意软件，请停止安装。
 
 ## 日常使用
 

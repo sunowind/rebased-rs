@@ -13,6 +13,7 @@ hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$dmg"
 trap 'hdiutil detach "$mount" && rm -rf -- "$install"' EXIT
 # Install a temporary copy without touching Applications or the user's profile.
 ditto "$mount/Rebased.app" "$install/Rebased.app"
+codesign --verify --deep --strict --verbose=2 "$install/Rebased.app"
 app="$install/Rebased.app/Contents"
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")" = "$version"
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = dev.sunowind.rebased-rs

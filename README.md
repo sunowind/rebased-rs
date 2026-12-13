@@ -14,7 +14,7 @@ A lightweight macOS Git client inspired by IntelliJ. Select files for a commit, 
 2. Download the Apple Silicon DMG from [GitHub Releases](https://github.com/sunowind/rebased-rs/releases). Check the pre-release label. If a checksum is available, save both files together and run `shasum -a 256 -c Rebased_VERSION_aarch64.dmg.sha256` with the actual version.
 3. Open the DMG and drag Rebased into Applications.
 
-Builds are **unsigned and not notarized**. Gatekeeper may block the first launch. If you trust the download and have checked it, follow [Apple’s Open Anyway instructions](https://support.apple.com/en-us/102445) in System Settings → Privacy & Security. Stop if the checksum fails or macOS reports malware.
+Builds use **ad-hoc signing**, not Developer ID signing or Apple notarization. Gatekeeper may block the first launch. If you trust the download and have checked it, follow [Apple’s Open Anyway instructions](https://support.apple.com/en-us/102445) in System Settings → Privacy & Security. Stop if the checksum fails or macOS reports malware.
 
 ## Everyday workflows
 
