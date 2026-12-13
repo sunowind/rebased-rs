@@ -705,6 +705,10 @@ pub(crate) async fn branch_action(
     if command_id(&id) == "deleteLocals" {
         return local_ref::delete_locals(app, state, args, tab_id).await;
     }
+    if command_id(&id) == "toggleFavorite" {
+        crate::handlers::branches::favorite(state, args, tab_id).await?;
+        return Ok(Value::Null);
+    }
     let name =
         str_field(args, "name").ok_or_else(|| invalid("log.action branch requires a name"))?;
     let kind = ref_kind_of(args);
@@ -830,13 +834,6 @@ pub(crate) async fn branch_action(
             {
                 windows::open_diff_window(app, &request)?;
             }
-            Ok(Value::Null)
-        }
-        "toggleFavorite" => {
-            // Tags and remote branches must never be pinned as
-            // `refs/heads/…`.
-            let full_name = crate::handlers::branches::full_ref_name_of(&name, kind);
-            state.repos.toggle_favorite(&root, &full_name).await?;
             Ok(Value::Null)
         }
         "push" => {

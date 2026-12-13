@@ -711,8 +711,15 @@ impl LogModel {
                     }
                 }
                 let all_mine = authors.iter().all(|a| {
-                    let f: Vec<&str> = a.split('\0').collect();
-                    f.first().is_some_and(|e| *e == email) || f.get(1).is_some_and(|n| *n == name)
+                    // Match Log's "me" filter: a shared display name alone
+                    // is not sufficient when an email is configured.
+                    a.split_once('\0').is_some_and(|(address, author)| {
+                        if email.is_empty() {
+                            !name.is_empty() && author == name
+                        } else {
+                            address == email
+                        }
+                    })
                 });
                 if all_mine {
                     mine.push(if multi {

@@ -1085,6 +1085,97 @@ describe('Log branches pane: two roots sharing branch and tag names', () => {
     fireEvent.contextMenu(el);
     fireEvent.click(screen.getByRole('menuitem', { name }));
   };
+  it('C07.09: My Branches keeps only B’s exact authored ref and ignores the earlier response', async () => {
+    await show();
+    const old = deferred<string[]>();
+    const latest = deferred<string[]>();
+    reply('myBranches', () => old.promise);
+    const toggle = () => fireEvent.click(chip('Show My Branches'));
+    toggle();
+    expect(callsOf('myBranches')).toHaveLength(1);
+    expect(labels()).not.toContain('feature/x');
+    toggle();
+    expect(labels().filter(l => l === 'feature/x')).toHaveLength(4);
+    reply('myBranches', () => latest.promise);
+    toggle();
+    expect(callsOf('myBranches')).toHaveLength(2);
+    await act(async () => { latest.resolve([roots[1] + '\0' + branch]); });
+    expect(chip('Show My Branches').getAttribute('aria-pressed')).toBe('true');
+    expect(labels()).toEqual(['HEAD (Current Branch)', 'Local', 'beta', 'feature/x']);
+    await act(async () => { old.resolve([roots[0] + '\0' + branch]); });
+    expect(labels()).toEqual(['HEAD (Current Branch)', 'Local', 'beta', 'feature/x']);
+    expect(callsOf('setFilters')).toHaveLength(0);
+    toggle();
+    expect(labels().filter(l => l === 'feature/x')).toHaveLength(4);
+  });
+
+  const star = (label: Element) => label.closest('[role=treeitem]')!.querySelector<HTMLElement>('.star')!;
+  const favorite = (root: string, type = 'local', arg = 'add') => ({
+    command: 'branch', args: { id: 'toggleFavorite', type, name: type === 'local' ? 'feature/x' : 'origin/main', root, arg },
+  });
+  const mark = (...chosen: string[]) => act(() => {
+    store!.refs = store!.refs.map(r => r.fullName === branch ? { ...r, favorite: chosen.includes(r.root!) } : r);
+    store!.emit(['refs']);
+  });
+
+  it.each(['local', 'remote'])('C07.10: %s star on clone B never sends its namesake elsewhere', async type => {
+    await show();
+    reply('action', undefined);
+    const row = type === 'local' ? local(1) : tree().getAllByText('main')[3];
+    fireEvent.click(star(row));
+    expect(callsOf('action')).toHaveLength(1);
+    expect(paramsOf('action')).toEqual(favorite(roots[1],type));
+    expect(callsOf('setFilters')).toHaveLength(0);
+  });
+
+  it('C07.11: a tag is never a star; a hidden or current stale selection cannot override the selected branch', async () => {
+    await show();
+    reply('action', undefined);
+    const button = () => chip('Mark/Unmark As Favorite') as HTMLButtonElement;
+    fireEvent.mouseDown(local(3));
+    expect(button().disabled).toBe(true);
+    local(3).closest('[role=treeitem]')!.querySelector<HTMLElement>('.star')?.click();
+    button().click();
+    expect(callsOf('action')).toHaveLength(0);
+    fireEvent.mouseDown(local(1));
+    button().click();
+    expect(paramsOf('action')).toEqual(favorite(roots[1]));
+    fireEvent.click(chip('Collapse All'));
+    expect(button().disabled).toBe(true);
+    button().click();
+    expect(callsOf('action')).toHaveLength(1);
+  });
+
+  it('C08.25: Add / Remove use the right-clicked branch and not the previous selection', async () => {
+    await show();
+    reply('action', undefined);
+    fireEvent.mouseDown(local(0));
+    menu(local(1), 'Add to Favorites');
+    expect(paramsOf('action')).toEqual(favorite(roots[1]));
+    mark(roots[1]);
+    expect(star(local(1)).getAttribute('data-tip')).toBe('Remove from Favorites');
+    expect(star(local(0)).getAttribute('data-tip')).toBe('Add to Favorites');
+    menu(local(1), 'Remove from Favorites');
+    expect(paramsOf('action')).toEqual(favorite(roots[1], 'local', 'remove'));
+    expect(callsOf('action')).toHaveLength(2);
+  });
+
+  it('C07.10/11: grouped favorite sets only the differing roots, then removes from both explicitly', async () => {
+    await show();
+    reply('action', undefined);
+    setting('Group by Directory');
+    fireEvent.click(chip('Expand All'));
+    mark(roots[0]);
+    fireEvent.click(star(tree().getByText('x')));
+    expect(paramsOf('action')).toEqual(favorite(roots[1]));
+    mark(...roots);
+    fireEvent.mouseDown(tree().getByText('x'));
+    fireEvent.click(chip('Mark/Unmark As Favorite'));
+    expect(callsOf('action').map(c => c.params)).toEqual([
+      favorite(roots[1]), ...roots.map(root => favorite(root,'local','remove')),
+    ]);
+  });
+
   it.each([
     { type: 'local', name: 'feature/x', index: 1, revision: 5 },
     { type: 'remote', name: 'origin/main', index: 3, revision: 6 },

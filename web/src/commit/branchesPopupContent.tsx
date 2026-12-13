@@ -217,6 +217,21 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, onRunTo
     onCloseRequest?.();
   };
 
+  // A common row is starred iff each repository has the exact same favorite.
+  // Never send an omitted root and rely on whichever repository happens to be active.
+  const favorite = async (r: Extract<BranchRow, { kind: 'branch' }>) => {
+    if (!state || r.ref.type === 'tag') return;
+    const repos = r.root ? state.repos.filter(repo => repo.root === r.root) : state.sync ? state.repos : [];
+    const targets = repos.map(repo => ({
+      root: repo.root, ref: repo.refs.find(x => x.type === r.ref.type && x.fullName === r.ref.fullName),
+    }));
+    if (!targets.length || targets.some(t => !t.ref)) throw new Error(t('Select branches from one repository'));
+    for (const { root, ref } of targets) {
+      if (!!ref?.favorite !== !!r.ref.favorite) continue;
+      await commands.branchesRunRef({ ...address(r), root, action: 'toggleFavorite', arg: r.ref.favorite ? 'remove' : 'add' });
+    }
+  };
+
   const editLocal = (r: Extract<BranchRow, { kind: 'branch' }>, action: string) => {
     const repo = state?.repos.find(repo => repo.root === r.root);
     void commands.branchesRunRef({
@@ -228,6 +243,7 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, onRunTo
     choose(r);
     const request = menuRequest.current;
     const addr = address(r);
+    if (!addr.root) return onError?.(new Error(t('Select branches from one repository')));
     const repo = state?.repos.find(repo => repo.root === addr.root);
     const comparison = { currentBranch: repo?.branch, expectedHead: repo?.headHash, expectedHash: r.ref.hash };
     const items = await commands.branchesRefActions(addr).catch(() => [] as ActionItem[]);
@@ -530,7 +546,7 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, onRunTo
                     onClick={e => {
                       e.stopPropagation();
                       cancelPendingMenu();
-                      fire(commands.branchesToggleFavorite(address(r)));
+                      void favorite(r).catch(error => onError?.(error));
                     }}
                     onDblClick={e => e.stopPropagation()}
                   >

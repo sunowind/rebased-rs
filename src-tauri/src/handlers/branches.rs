@@ -47,23 +47,18 @@ pub async fn dispatch(
             Ok(Value::Null)
         }
         "toggleFavorite" => {
-            let address = parse_address(&params)?;
-            let root = match &address.root {
-                Some(root) => root.clone(),
-                None => crate::handlers::require_root(state, None)?,
-            };
-            let full_name = full_ref_name(&address);
-            state.repos.toggle_favorite(&root, &full_name).await?;
+            favorite(state, &params, None).await?;
             emit_state(app, state).await?;
             Ok(Value::Null)
         }
         "runTop" => run_top(app, state, &params).await,
         "refActions" => {
             let address = parse_address(&params)?;
-            let root = match &address.root {
-                Some(root) => root.clone(),
-                None => crate::handlers::require_root(state, None)?,
-            };
+            let root = address
+                .root
+                .as_deref()
+                .ok_or_else(|| invalid("Select a branch in one repository."))?;
+            let root = crate::handlers::require_open_repo(state, root)?;
             let settings = load_settings(state);
             let actions = branches::ref_actions(
                 &state.executor,
@@ -151,6 +146,48 @@ fn parse_address(params: &Value) -> Result<RefAddress, RpcError> {
         return Err(invalid("a ref name is required"));
     }
     serde_json::from_value(params.clone()).map_err(|e| invalid(format!("invalid ref address: {e}")))
+}
+
+/// Both the log and popup set an explicit preference per displayed repository.
+/// Keep the old toggle command for single-root clients, never infer an active root.
+pub(super) async fn favorite(
+    state: &AppState,
+    params: &Value,
+    tab: Option<&str>,
+) -> Result<(), RpcError> {
+    let invalid_target = || invalid("Select an existing local or remote branch in one repository.");
+    let address = parse_address(params)?;
+    let root = address.root.as_deref().ok_or_else(invalid_target)?;
+    if address.ref_type == BranchRefKind::Tag || !params["roots"].is_null() {
+        return Err(invalid_target());
+    }
+    let desired = match &params["arg"] {
+        Value::Null => None,
+        Value::String(value) if value == "add" => Some(true),
+        Value::String(value) if value == "remove" => Some(false),
+        _ => return Err(invalid_target()),
+    };
+    let _guard = state.commit.lock().await;
+    let repo = state.repos.get(root).ok_or_else(invalid_target)?;
+    if let Some(id) = tab {
+        if !state
+            .log
+            .tab(id)
+            .ok_or_else(invalid_target)?
+            .contains_repository(&repo)
+            .await
+        {
+            return Err(invalid_target());
+        }
+    }
+    let full = full_ref_name(&address);
+    if !repo.refs().iter().any(|r| r.full_name == full) {
+        return Err(invalid_target());
+    }
+    if desired != Some(repo.favorites().contains(&full)) {
+        state.repos.toggle_favorite(root, &full).await?;
+    }
+    Ok(())
 }
 
 fn full_ref_name(address: &RefAddress) -> String {
@@ -687,7 +724,8 @@ async fn run_ref(app: &AppHandle, state: &AppState, params: &Value) -> Result<Va
     let local_edit = address.ref_type == BranchRefKind::Local
         && matches!(log::command_id(&action), "rename" | "delete");
     let push_tag = address.ref_type == BranchRefKind::Tag && log::command_id(&action) == "push";
-    if (checkout || update || local_edit || compare || push_tag) && address.root.is_none() {
+    let favorite = log::command_id(&action) == "toggleFavorite";
+    if (checkout || update || local_edit || compare || push_tag || favorite) && address.root.is_none() {
         return Err(invalid("Select a branch or tag in one repository."));
     }
     if log::command_id(&action) == "delete"
@@ -1301,6 +1339,128 @@ mod tests {
         assert!(model.common.is_empty());
         assert!(!model.fetching);
         test_support::assert_clean(&dir);
+    }
+
+    #[tokio::test]
+    async fn my_branches_matches_exclusive_authors_per_clone_not_shared_names() {
+        if !test_support::isolated("handlers::branches::tests::my_branches_matches_exclusive_authors_per_clone_not_shared_names"){return;}
+        let mut cleanup = test_support::Cleanup::new();
+        let a = cleanup.repo("mine-a").canonicalize().unwrap();
+        let b = cleanup.repo("mine-b").canonicalize().unwrap();
+        let state = test_state();
+        for root in [&a, &b] {
+            let run = |args: &[&str]| test_support::git(root, args);
+            let me = if root == &a {
+                "alpha@example.com"
+            } else {
+                "beta@example.com"
+            };
+            run(&["config", "user.email", me]);
+            run(&["switch", "-c", "feature/x"]);
+            if root == &a {
+                run(&[
+                    "commit",
+                    "--allow-empty",
+                    "--author",
+                    "Test <other@example.com>",
+                    "-m",
+                    "same name, different address",
+                ]);
+            }
+            run(&[
+                "commit",
+                "--allow-empty",
+                "--author",
+                &format!("Alias <{me}>"),
+                "-m",
+                "own tip",
+            ]);
+            run(&["switch", "main"]);
+            run(&["tag", "feature/x"]);
+            run(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+            state.repos.open(root).await.unwrap().unwrap();
+        }
+        let init = log::open_tab(&state, json!({"repoRoots":[a,b],"mode":"log","multi":true}))
+            .await
+            .unwrap();
+        let tab = state.log.tab(init["tabId"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            tab.my_branches().await.unwrap(),
+            vec![format!("{}\0refs/heads/feature/x", b.display())]
+        );
+    }
+
+    #[tokio::test]
+    async fn favorites_are_exact_per_clone_and_namespace_after_reopening() {
+        if !test_support::isolated("handlers::branches::tests::favorites_are_exact_per_clone_and_namespace_after_reopening"){return;}
+        let mut cleanup = test_support::Cleanup::new();
+        let a = cleanup.repo("fav-a").canonicalize().unwrap();
+        let b = cleanup.repo("fav-b").canonicalize().unwrap();
+        let state = test_state();
+        for root in [&a, &b] {
+            let run = |args: &[&str]| test_support::git(root, args);
+            run(&["branch", "topic"]);
+            run(&["branch", "origin/topic"]);
+            run(&["tag", "topic"]);
+            run(&["update-ref", "refs/remotes/origin/topic", "HEAD"]);
+            state.repos.open(root).await.unwrap().unwrap();
+        }
+        let readonly = |root: &Path| {
+            (
+                test_support::git(root, &["show-ref", "--head"]),
+                std::fs::read(root.join(".git/config")).unwrap(),
+                test_support::git(root, &["ls-files", "--stage"]),
+                std::fs::read(root.join("a.txt")).unwrap(),
+            )
+        };
+        let before = (readonly(&a), readonly(&b), load_settings(&state));
+        state.set_active_root(Some(a.to_string_lossy().into_owned()));
+        let open = log::open_tab(&state, json!({"repoRoot":b,"mode":"log"}))
+            .await
+            .unwrap();
+        let tab = open["tabId"].as_str();
+        let mark =
+            |root: &Path, arg: &str| json!({"root":root,"type":"local","name":"topic","arg":arg});
+        for bad in [
+            json!({"type":"local","name":"topic"}),
+            json!({"root":b,"type":"tag","name":"topic"}),
+            json!({"root":b,"type":"local","name":"missing"}),
+            mark(&a, "add"),
+        ] {
+            assert!(favorite(&state, &bad, tab).await.is_err());
+        }
+        let common = |tree: &rebased_types::BranchesState| {
+            tree.common
+                .iter()
+                .find(|r| r.full_name == "refs/heads/topic")
+                .unwrap()
+                .favorite
+                .unwrap_or(false)
+        };
+        let model = build_state(&state).await.unwrap();
+        assert!(model.sync && !common(&model));
+        for _ in 0..2 {
+            favorite(&state, &mark(&b, "add"), tab).await.unwrap();
+        }
+        let remote = json!({"root":b,"type":"remote","name":"origin/topic","arg":"add"});
+        favorite(&state, &remote, None).await.unwrap();
+        assert!(!common(&build_state(&state).await.unwrap()));
+        favorite(&state, &mark(&a, "add"), None).await.unwrap();
+        assert!(common(&build_state(&state).await.unwrap()));
+        favorite(&state, &mark(&a, "remove"), None).await.unwrap();
+        let reopened = state_sharing_store(Arc::clone(&state.store));
+        for root in [&a, &b] {
+            let repo = reopened.repos.open(root).await.unwrap().unwrap();
+            let favorites = repo.favorites();
+            assert_eq!(favorites.contains("refs/heads/topic"), root == &b);
+            assert_eq!(favorites.contains("refs/remotes/origin/topic"), root == &b);
+            assert!(!favorites.contains("refs/heads/origin/topic"));
+            assert!(!favorites.contains("refs/tags/topic"));
+        }
+        assert_eq!(
+            (readonly(&a), readonly(&b), load_settings(&reopened)),
+            before
+        );
     }
 
     /// Favorites are persisted under `favorites:<root>`: a second `AppState`

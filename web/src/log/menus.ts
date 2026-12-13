@@ -327,8 +327,15 @@ export function sendBranchAction(store: LogStore, id: string, r: MergedRef) {
     if (!target) return store.cb.onError?.(new Error(t('Select branches from one repository')));
     return store.sendAction('branch', { id, ...target });
   }
-  // A merged ref is a favorite only when it is one everywhere; toggling flips the repositories that differ from that.
-  const roots = id === 'toggleFavorite' && r.all ? r.all.filter(x => !!x.favorite === !!r.favorite).map(x => x.root ?? store.root) : refRoots(store, r);
+  if (id === 'toggleFavorite') {
+    if (r.type !== 'local' && r.type !== 'remote') return;
+    const roots = (r.all ?? [r]).filter(x => !!x.favorite === !!r.favorite)
+      .map(x => x.root ?? (store.init.multi ? undefined : store.root));
+    if (roots.some(root => !root)) return store.cb.onError?.(new Error(t('Select branches from one repository')));
+    for (const root of roots) store.sendAction('branch', { id, name: r.name, type: r.type, root, arg: r.favorite ? 'remove' : 'add' });
+    return;
+  }
+  const roots = refRoots(store, r);
   store.sendAction('branch', { id, name: r.name, type: r.type, root: roots[0], roots: roots.length > 1 ? roots : undefined });
 }
 

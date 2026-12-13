@@ -126,6 +126,47 @@ describe('BranchesPopup: scoped keyboard navigation and dismissal', () => {
     return { close, search, list, key, selected, query };
   };
 
+  it('C09.24: common stars change only the differing clones; submenu requires an explicit repository', async () => {
+    const grouped = (both: boolean) => branchesState({
+      sync: true,
+      repos: ['alpha','beta'].map((name,i) => ({
+        ...branchesState().repos[0], name, root: '/' + name,
+        refs: [{ ...local('topic'), favorite: !i || both }, ...(i ? [local('release')] : [])],
+      })),
+      common: [{ ...local('topic'), hash: null, favorite: both }],
+    });
+    const onError = vi.fn();
+    rpcTransport.replies({ branchesReady: grouped(false), branchesRunRef: null,
+      branchesToggleFavorite: null, branchesRefActions: [{ label: 'Checkout', action: 'checkout' }] });
+    render(<BranchesPopupContent onError={onError} />);
+    const list = await screen.findByRole('listbox');
+    const row = (id: string) => list.querySelector<HTMLElement>('[data-id="' + id + '"]')!;
+    const common = () => row('*|local|refs/heads/topic');
+    const star = () => common().querySelector('button')!;
+    expect(within(list).getAllByText('topic')).toHaveLength(1);
+    expect(within(list).queryByText('release')).toBeNull();
+    fireEvent.contextMenu(common());
+    expect(onError).toHaveBeenCalledOnce();
+    expect(rpcTransport.methods()).toEqual(['branchesReady']);
+    const set = (root: string,arg: string) => ({ action: 'toggleFavorite', root, name: 'topic', type: 'local', arg });
+    const requests = () => rpcTransport.callsOf('branchesRunRef').map(c => c.params);
+    await act(async () => { fireEvent.click(star()); });
+    expect(requests()).toEqual([set('/beta','add')]);
+    act(() => rpcTransport.emitEvent('branchesStateEvent', { state: grouped(true) }));
+    expect(star().getAttribute('aria-label')).toBe('Remove from Favorites');
+    await act(async () => { fireEvent.click(star()); });
+    expect(requests()).toEqual([set('/beta','add'),set('/alpha','remove'),set('/beta','remove')]);
+    fireEvent.click(row('/beta|repo'));
+    expect(within(list).getAllByText('topic')).toHaveLength(2);
+    expect(within(list).getByText('release')).toBeTruthy();
+    fireEvent.contextMenu(row('/beta|local|refs/heads/topic'));
+    expect(await screen.findByRole('menuitem', { name: 'Checkout' })).toBeTruthy();
+    expect(rpcTransport.paramsOf('branchesRefActions')).toEqual({ root: '/beta', type: 'local', name: 'topic' });
+    expect(requests()).toHaveLength(3);
+    expect(rpcTransport.callsOf('branchesSetSetting')).toHaveLength(0);
+    expect(rpcTransport.callsOf('branchesToggleFavorite')).toHaveLength(0);
+  });
+
   it('matches branches and repository names without leaving unrelated rows or a phantom selection', async () => {
     const { list, query, selected } = await show();
     query('RELease');

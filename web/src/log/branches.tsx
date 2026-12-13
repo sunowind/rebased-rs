@@ -98,7 +98,7 @@ export function BranchesPanel({ onHide }: { onHide: () => void }) {
         key: JSON.stringify(['ref', merged ? '*' : r.root, r.fullName, r.type === 'local' ? r.hash : null]),
         label,
         text: r.name,
-        prefix: (
+        prefix: r.type === 'tag' ? <Icon name="nodes/tag" /> : (
           <span
             class="star"
             data-tip={r.favorite ? t('Remove from Favorites') : t('Add to Favorites')}
@@ -107,7 +107,7 @@ export function BranchesPanel({ onHide }: { onHide: () => void }) {
               sendBranchAction(s, 'toggleFavorite', r);
             }}
           >
-            {r.favorite ? <Icon name="nodes/star" /> : r.type !== 'tag' ? <RefIcon kinds={[...kinds]} /> : <Icon name="nodes/tag" />}
+            {r.favorite ? <Icon name="nodes/star" /> : <RefIcon kinds={[...kinds]} />}
           </span>
         ),
         hint: (
@@ -127,11 +127,11 @@ export function BranchesPanel({ onHide }: { onHide: () => void }) {
       };
     };
     // Show My Branches: only local branches whose exclusive commits are all mine.
-    const mine = (r: Ref) => !settings.showMyBranches || !s.myBranches || s.myBranches.has(s.init.multi ? `${r.root}\0${r.fullName}` : r.fullName);
+    const mine = (r: Ref) => !settings.showMyBranches || s.myBranches?.has(s.init.multi ? `${r.root}\0${r.fullName}` : r.fullName);
     const list = (refs: Ref[]): MergedRef[] => (merged ? mergeByName(refs) : refs);
     const locals = list(s.refs.filter(r => r.type === 'local' && match(r) && mine(r))).sort(branchSort);
     const remotes = settings.showMyBranches ? [] : list(s.refs.filter(r => r.type === 'remote' && match(r))).sort(branchSort);
-    const tags = list(s.refs.filter(r => r.type === 'tag' && match(r))).sort((a, b) => compareRefNames(a.name, b.name));
+    const tags = settings.showMyBranches ? [] : list(s.refs.filter(r => r.type === 'tag' && match(r))).sort((a, b) => compareRefNames(a.name, b.name));
     // Group by Repository: an extra level with one node per repository under Local / Remote / Tags.
     const perRepo = (refs: Ref[], prefix: string, build: (list: Ref[], key: string) => Node[]): Node[] =>
       byRepo
@@ -180,13 +180,13 @@ export function BranchesPanel({ onHide }: { onHide: () => void }) {
     };
     if (remotes.length || (!q && !settings.showMyBranches && s.refs.some(r => r.type === 'remote')))
       out.push({ key: 'remote', label: t('Remote'), text: t('Remote'), icon: 'nodes/folder', data: { group: 'remote' }, children: perRepo(remotes, 'remote', remoteNodes) });
-    if (settings.branchesShowTags)
+    if (settings.branchesShowTags && !settings.showMyBranches)
       out.push({ key: 'tags', label: t('Tags'), text: t('Tags'), icon: 'nodes/folder', data: { group: 'tags' }, children: perRepo(tags, 'tags', list => list.map(x => leaf(x, x.name))) });
     return out;
   }, [s.refs, search, settings.branchesGroupByDirectory, settings.branchesGroupByRepository, settings.branchesShowTags, settings.showMyBranches, s.myBranches, current, s.head.hash, s.repos]);
 
   useEffect(() => {
-    if (settings.showMyBranches && !s.myBranches) void s.loadMyBranches();
+    if (settings.showMyBranches) void s.loadMyBranches();
   }, [settings.showMyBranches]);
 
   const effectiveExpanded = useMemo(() => {
@@ -307,7 +307,6 @@ export function BranchesPanel({ onHide }: { onHide: () => void }) {
           tip={t('Show My Branches')}
           toggled={settings.showMyBranches}
           onClick={() => {
-            if (!settings.showMyBranches) void s.loadMyBranches();
             s.updateSettings({ showMyBranches: !settings.showMyBranches });
           }}
         />

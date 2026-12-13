@@ -72,6 +72,7 @@ export class LogStore {
   cherryPick: { branch: string; nonPicked?: Set<string> } | undefined;
   /** Show My Branches: full ref names (prefixed with root and NUL in a multi-root log). */
   myBranches: Set<string> | undefined;
+  private myBranchesRequest = 0;
   /** File shown in the diff preview. */
   private detailsHashes?: string[];
   previewChange: Change | undefined;
@@ -195,7 +196,7 @@ export class LogStore {
         this.resetRows(d.total, d.done, d.gen);
         if (this.head.detached) this.cherryPick = undefined;
         else if (this.cherryPick) void this.loadCherryPicked(this.cherryPick.branch);
-        if (this.myBranches) void this.loadMyBranches();
+        if (this.settings.showMyBranches) void this.loadMyBranches();
         await this.ensureRows(0, CHUNK);
         this.loading = false;
         // Keep the selection on the same commits when they are still loaded.
@@ -259,6 +260,7 @@ export class LogStore {
 
   /** Unsubscribes the instance events (tab closed / unmounted). */
   stop() {
+    this.myBranchesRequest++;
     this.setActive(false);
     this.unsubs.forEach(u => u());
     this.unsubs = [];
@@ -645,8 +647,17 @@ export class LogStore {
 
   /** Local branches with only my commits (`log:<tabId>` / `myBranches`). */
   async loadMyBranches() {
-    this.myBranches = new Set(await this.tabCall<string[]>('myBranches'));
+    const request = ++this.myBranchesRequest;
+    this.myBranches = undefined;
     this.emit(['refs']);
+    try {
+      const names = await this.tabCall<string[]>('myBranches');
+      if (request !== this.myBranchesRequest) return;
+      this.myBranches = new Set(names);
+      this.emit(['refs']);
+    } catch (error) {
+      if (request === this.myBranchesRequest && this.settings.showMyBranches) this.cb.onError?.(error);
+    }
   }
 
   /** Context actions state of commits (`log:<tabId>` / `context`). */
