@@ -393,9 +393,17 @@ async fn integrate_update(
             force_pushed,
         });
     }
+    // Neither a stash nor a shelf protects ignored files. Guard before
+    // touching local changes, and recheck after a save can change .gitignore.
+    let mut preflight = engine::ensure_no_ignored_files(exec, root).await;
     let mut saved = false;
-    if let Some(saver) = saver.as_deref_mut() {
-        saved = saver.save(exec, root, "update").await?;
+    if preflight.is_ok() {
+        if let Some(saver) = saver.as_deref_mut() {
+            saved = saver.save(exec, root, "update").await?;
+            if saved {
+                preflight = engine::ensure_no_ignored_files(exec, root).await;
+            }
+        }
     }
     let auto: &[&str] = if saver.is_some() {
         &[]
@@ -422,7 +430,24 @@ async fn integrate_update(
         }
     };
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let mut operation = engine::run_conflict_aware(exec, root, &arg_refs, &opts).await;
+    // Report the blocked root like a failed integration so siblings can
+    // still update and a completed save follows the ordinary restore path.
+    let (commits, mut operation) = match preflight {
+        Ok(()) => (
+            incoming,
+            engine::run_conflict_aware(exec, root, &arg_refs, &opts).await,
+        ),
+        Err(reason) => {
+            let output = reason.to_string();
+            (
+                0,
+                Ok(OperationOutcome::Error {
+                    error: git_error("update", &output),
+                    output,
+                }),
+            )
+        }
+    };
     let (restore, saved_changes_kept) = if saved {
         let saver = saver.expect("saved implies saver");
         let restore = engine::restore_after_operation(exec, root, saver, &mut operation).await?;
@@ -458,7 +483,7 @@ async fn integrate_update(
     }
     Ok(UpdateResult {
         outcome: UpdateOutcome::Operation(op_outcome),
-        commits: incoming,
+        commits,
         files,
         before,
         after,
@@ -1141,6 +1166,123 @@ mod tests {
                 })
             })
         }
+    }
+
+    #[tokio::test]
+    async fn ignored_collision_blocks_reviewed_rebase_before_stashing() {
+        let (_bare, a, b, exec) = remote_setup("ignored-reviewed").await;
+        commit_file(&exec, a.path(), "mine", "mine").await;
+        let preview = ResetPreview::read(&exec, a.path()).await.unwrap();
+        commit_file(&exec, b.path(), "secret", "incoming").await;
+        sh(&exec, b.path(), &["push", "-q"]).await;
+        std::fs::write(a.path().join(".git/info/exclude"), "secret.txt\n").unwrap();
+        std::fs::write(a.path().join("secret.txt"), b"private\x00bytes").unwrap();
+        std::fs::write(a.path().join("base.txt"), "staged\n").unwrap();
+        sh(&exec, a.path(), &["add", "base.txt"]).await;
+        std::fs::write(a.path().join("base.txt"), "unstaged\n").unwrap();
+        let index = std::fs::read(a.path().join(".git/index")).unwrap();
+
+        let result = update_reviewed(
+            &exec,
+            &preview,
+            UpdateMethod::Rebase,
+            CleanWorkingTreePolicy::Stash,
+            || true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            std::fs::read(a.path().join("secret.txt")).unwrap(),
+            b"private\x00bytes"
+        );
+        assert!(!result.outcome.is_success());
+        assert!(result.outcome.output().contains("ignored files"));
+        assert_eq!(result.commits, 0);
+        assert_eq!(
+            sh(&exec, a.path(), &["rev-parse", "HEAD"]).await,
+            preview.head()
+        );
+        assert_eq!(std::fs::read(a.path().join(".git/index")).unwrap(), index);
+        assert_eq!(
+            std::fs::read(a.path().join("base.txt")).unwrap(),
+            b"unstaged\n"
+        );
+        assert_eq!(sh(&exec, a.path(), &["stash", "list"]).await, "");
+    }
+
+    #[tokio::test]
+    async fn ignored_collision_reports_only_the_blocked_update_root() {
+        let (_bare, a, b, exec) = remote_setup("ignored-merge").await;
+        commit_file(&exec, b.path(), "secret", "incoming").await;
+        sh(&exec, b.path(), &["push", "-q"]).await;
+        std::fs::write(a.path().join(".git/info/exclude"), "secret.txt\n").unwrap();
+        std::fs::write(a.path().join("secret.txt"), "private\n").unwrap();
+        let head = sh(&exec, a.path(), &["rev-parse", "HEAD"]).await;
+        let (other_bare, other, sender, _) = remote_setup("ordinary-merge").await;
+        commit_file(&exec, sender.path(), "public", "ordinary").await;
+        sh(&exec, sender.path(), &["push", "-q"]).await;
+
+        let results = update_project(
+            &exec,
+            &[a.path().to_path_buf(), other.path().to_path_buf()],
+            UpdateMethodChoice::Merge,
+            CleanWorkingTreePolicy::AutoStash,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            std::fs::read(a.path().join("secret.txt")).unwrap(),
+            b"private\n"
+        );
+        assert_eq!(sh(&exec, a.path(), &["rev-parse", "HEAD"]).await, head);
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].root, a.path().to_string_lossy());
+        assert!(!results[0].result.outcome.is_success());
+        assert!(results[0].result.outcome.output().contains("ignored files"));
+        assert_eq!(results[1].root, other.path().to_string_lossy());
+        assert!(results[1].result.outcome.is_success());
+        assert_eq!(
+            sh(&exec, other.path(), &["rev-parse", "HEAD"]).await,
+            sh(&exec, other_bare.path(), &["rev-parse", "HEAD"]).await
+        );
+        assert_eq!(
+            std::fs::read(other.path().join("public.txt")).unwrap(),
+            b"public\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn ignored_collision_rechecked_after_shelving_restores_ignore_rules() {
+        let (_bare, a, b, exec) = remote_setup("ignored-shelf").await;
+        commit_file(&exec, b.path(), "secret", "incoming").await;
+        sh(&exec, b.path(), &["push", "-q"]).await;
+        std::fs::write(a.path().join(".gitignore"), "secret.txt\n").unwrap();
+        commit_all(&exec, a.path(), "ignore secret").await;
+        std::fs::write(a.path().join(".gitignore"), "# edited\n").unwrap();
+        std::fs::write(a.path().join("secret.txt"), "private\n").unwrap();
+        let shelf = std::sync::Arc::new(PatchShelf {
+            patch: std::sync::Mutex::new(String::new()),
+            calls: std::sync::Mutex::new(vec![]),
+        });
+        let mut saver = ShelveSaver::new(shelf.clone(), true);
+        let result = update_repository(&exec, a.path(), UpdateMethod::Merge, Some(&mut saver))
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(a.path().join("secret.txt")).unwrap(),
+            b"private\n"
+        );
+        assert!(!result.outcome.is_success());
+        assert!(result.outcome.output().contains("ignored files"));
+        assert_eq!(result.commits, 0);
+        assert_eq!(subjects(&exec, a.path()).await, ["ignore secret", "base"]);
+        assert_eq!(
+            std::fs::read(a.path().join(".gitignore")).unwrap(),
+            b"# edited\n"
+        );
+        assert_eq!(*shelf.calls.lock().unwrap(), ["shelve", "unshelve"]);
+        assert!(result.restore.is_some_and(|o| o.is_success()));
     }
 
     #[tokio::test]
