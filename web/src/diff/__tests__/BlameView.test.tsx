@@ -42,7 +42,8 @@ const content = 'line one\nline two\nline three\nline four\nline five';
 const annotations = () => [...document.querySelectorAll<HTMLElement>('.annotate')];
 const rows = () => [...document.querySelectorAll<HTMLElement>('.blame-row')];
 
-const renderBlame = (props: Partial<Parameters<typeof BlameView>[0]> = {}) => render(<BlameView path="notes.unknownext" lines={lines} content={content} {...props} />);
+const renderBlame = (props: Partial<Parameters<typeof BlameView>[0]> = {}) =>
+  render(<BlameView path="notes.unknownext" lines={lines} content={content} {...props} />);
 
 beforeEach(() => {
   rpcTransport.reset();
@@ -124,15 +125,15 @@ describe('BlameView annotations', () => {
     expect(annotations()[2].className).toContain('age-5');
     expect(annotations()[4].className).not.toContain('age-');
     fireEvent.click(screen.getByRole('button', { name: 'View Options…' }));
-    const checked = screen.getAllByRole('menuitem').filter(item => item.querySelector('.menu-icon > *'));
-    expect(checked.map(item => item.textContent)).toEqual(['Order']);
+    const checked = screen.getAllByRole('menuitem').filter((item) => item.querySelector('.menu-icon > *'));
+    expect(checked.map((item) => item.textContent)).toEqual(['Order']);
   });
 
   it('uses current coordinates locally but the owning commit’s path and line for remote blame', () => {
     const root = '/b/project';
     const path = 'src/[x] 文件.txt';
     const filename = 'old/then.txt ';
-    const history = lines.map(l => l.line === 2 ? { ...l, filename, originalLine: 0 } : l);
+    const history = lines.map((l) => (l.line === 2 ? { ...l, filename, originalLine: 0 } : l));
     const onOpenFile = vi.fn();
     renderBlame({ repoRoot: root, path, lines: history, onOpenFile });
     const local = { root, path, line: 3 };

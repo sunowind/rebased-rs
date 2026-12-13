@@ -36,7 +36,12 @@ function rowAt(offsets: Float64Array, y: number): number {
 }
 
 /** `[first, last)` rows intersecting `[top, top + height)`, widened by the overscan. */
-export function visibleRange(offsets: Float64Array, top: number, height: number, overscan = OVERSCAN): [number, number] {
+export function visibleRange(
+  offsets: Float64Array,
+  top: number,
+  height: number,
+  overscan = OVERSCAN,
+): [number, number] {
   const rows = offsets.length - 1;
   if (rows <= 0) return [0, 0];
   const first = Math.max(0, rowAt(offsets, Math.max(0, top)) - overscan);
@@ -45,9 +50,18 @@ export function visibleRange(offsets: Float64Array, top: number, height: number,
 }
 
 /** `[first, last)` rows of a uniform-height list (blame: one row per line) intersecting the viewport. */
-export function uniformRange(count: number, top: number, height: number, rowHeight = ROW_H, overscan = OVERSCAN): [number, number] {
+export function uniformRange(
+  count: number,
+  top: number,
+  height: number,
+  rowHeight = ROW_H,
+  overscan = OVERSCAN,
+): [number, number] {
   const y = Math.max(0, top);
-  return [Math.max(0, Math.floor(y / rowHeight) - overscan), Math.min(count, Math.ceil((y + height) / rowHeight) + overscan)];
+  return [
+    Math.max(0, Math.floor(y / rowHeight) - overscan),
+    Math.min(count, Math.ceil((y + height) / rowHeight) + overscan),
+  ];
 }
 
 /** Vertical position of a row, for scrolling to it (`Next / Previous Difference`). */
@@ -66,7 +80,7 @@ export function useScrollMetrics<T extends HTMLElement>(ref: RefObject<T>): { sc
     const el = ref.current;
     if (!el) return;
     const measure = () => setHeight(el.clientHeight);
-    const onScroll = () => setScrollTop(prev => (prev === el.scrollTop ? prev : el.scrollTop));
+    const onScroll = () => setScrollTop((prev) => (prev === el.scrollTop ? prev : el.scrollTop));
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     measure();
@@ -94,8 +108,19 @@ function displayColumns(s: string): number {
     const c = s.charCodeAt(i);
     if (c === 9) w += 4 - (w % 4);
     else if (c < 0x20) w += 1;
-    else if (c >= 0xd800 && c <= 0xdbff) w += 2; // surrogate pair: emoji / CJK ext.
-    else if (c >= 0x1100 && (c <= 0x115f || (c >= 0x2e80 && c <= 0xa4cf) || (c >= 0xac00 && c <= 0xd7a3) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe30 && c <= 0xfe6f) || (c >= 0xff00 && c <= 0xff60) || (c >= 0xffe0 && c <= 0xffe6))) w += 2;
+    else if (c >= 0xd800 && c <= 0xdbff)
+      w += 2; // surrogate pair: emoji / CJK ext.
+    else if (
+      c >= 0x1100 &&
+      (c <= 0x115f ||
+        (c >= 0x2e80 && c <= 0xa4cf) ||
+        (c >= 0xac00 && c <= 0xd7a3) ||
+        (c >= 0xf900 && c <= 0xfaff) ||
+        (c >= 0xfe30 && c <= 0xfe6f) ||
+        (c >= 0xff00 && c <= 0xff60) ||
+        (c >= 0xffe0 && c <= 0xffe6))
+    )
+      w += 2;
     else w += 1;
   }
   return w;

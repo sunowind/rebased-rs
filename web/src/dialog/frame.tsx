@@ -160,7 +160,9 @@ export function DialogFrame({
   });
 
   useEffect(() => {
-    const first = ref.current?.querySelector<HTMLElement>('[autofocus], input:not([type=checkbox]):not([type=radio]), textarea, select, .tree');
+    const first = ref.current?.querySelector<HTMLElement>(
+      '[autofocus], input:not([type=checkbox]):not([type=radio]), textarea, select, .tree',
+    );
     first?.focus();
   }, []);
 
@@ -186,7 +188,17 @@ export function DialogFrame({
 }
 
 /** Form row with a right-aligned label column, like IntelliJ's Kotlin UI DSL `row("Label:") { }`. */
-export function Row({ label, children, top, labelFor }: { label?: ComponentChildren; children: ComponentChildren; top?: boolean; labelFor?: string }) {
+export function Row({
+  label,
+  children,
+  top,
+  labelFor,
+}: {
+  label?: ComponentChildren;
+  children: ComponentChildren;
+  top?: boolean;
+  labelFor?: string;
+}) {
   return (
     <div class={`form-row ${top ? 'top' : ''}`}>
       {label !== undefined && (

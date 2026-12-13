@@ -31,7 +31,15 @@ const CHUNK = 200;
 const CHUNK_BATCH = 4;
 
 /** State slices of a log tab; components subscribe to the slices they render (see useLogStoreSlice). */
-export type LogStoreSlice = 'rows' | 'selection' | 'details' | 'settings' | 'filters' | 'signatures' | 'refs' | 'loading';
+export type LogStoreSlice =
+  | 'rows'
+  | 'selection'
+  | 'details'
+  | 'settings'
+  | 'filters'
+  | 'signatures'
+  | 'refs'
+  | 'loading';
 
 /** Optional shell callbacks; when absent the store falls back to scoped RPC actions. */
 export interface LogStoreCallbacks {
@@ -153,20 +161,20 @@ export class LogStore {
 
   /** Subscribes to the given state slices only (no re-render on unrelated emits). */
   subscribeSlice(slices: readonly LogStoreSlice[], l: () => void): () => void {
-    const sets = slices.map(slice => {
+    const sets = slices.map((slice) => {
       let set = this.sliceListeners.get(slice);
       if (!set) this.sliceListeners.set(slice, (set = new Set()));
       set.add(l);
       return set;
     });
-    return () => sets.forEach(set => set.delete(l));
+    return () => sets.forEach((set) => set.delete(l));
   }
 
   /** Notifies the global listeners and the given slices (all slices when `slices` is omitted). */
   emit(slices?: readonly LogStoreSlice[]) {
-    this.listeners.forEach(l => l());
-    if (slices) for (const slice of slices) this.sliceListeners.get(slice)?.forEach(l => l());
-    else this.sliceListeners.forEach(set => set.forEach(l => l()));
+    this.listeners.forEach((l) => l());
+    if (slices) for (const slice of slices) this.sliceListeners.get(slice)?.forEach((l) => l());
+    else this.sliceListeners.forEach((set) => set.forEach((l) => l()));
   }
 
   get selection(): Set<string> {
@@ -191,7 +199,7 @@ export class LogStore {
   /** Subscribes to the instance events and loads the first page. Call once after mounting. */
   async start() {
     this.unsubs.push(
-      listenEvent(events.logRefreshEvent, async p => {
+      listenEvent(events.logRefreshEvent, async (p) => {
         if (p.tabId !== this.tabId) return;
         const d = p.event;
         if (this.modelGen !== undefined && d.gen < this.modelGen) return;
@@ -215,8 +223,14 @@ export class LogStore {
           // A fetch can move a selected commit beyond page one. Search only for an
           // unambiguous single SHA; findCommit can expand a collapsed graph.
           const hash = keep[0];
-          if (keep.length === 1 && !this.init.multi && !this.options.collapseLinear && !this.error
-              && this.indexOfHash(hash) < 0 && (!this.done || this.rows.size < this.total)) {
+          if (
+            keep.length === 1 &&
+            !this.init.multi &&
+            !this.options.collapseLinear &&
+            !this.error &&
+            this.indexOfHash(hash) < 0 &&
+            (!this.done || this.rows.size < this.total)
+          ) {
             const hit = await this.findCommit(hash).catch(() => undefined);
             if (stale()) return;
             if (hit?.hash === hash) {
@@ -233,34 +247,34 @@ export class LogStore {
           }
         }
       }),
-      listenEvent(events.logSelectCommitEvent, p => {
+      listenEvent(events.logSelectCommitEvent, (p) => {
         if (p.tabId !== this.tabId) return;
         this.total = Math.max(this.total, p.total);
         void this.selectIndex(p.index, { hash: p.hash });
       }),
-      listenEvent(events.logSettingsEvent, p => {
+      listenEvent(events.logSettingsEvent, (p) => {
         if (p.tabId !== this.tabId) return;
         this.settings = p.settings;
         this.emit(['settings']);
       }),
-      listenEvent(events.logLoadingEvent, p => {
+      listenEvent(events.logLoadingEvent, (p) => {
         if (p.tabId !== this.tabId) return;
         if (this.awaitingModelMutation) return;
         this.loading = p.loading;
         this.emit(['loading']);
       }),
-      listenEvent(events.logSignatureEvent, p => {
+      listenEvent(events.logSignatureEvent, (p) => {
         if (p.tabId !== this.tabId) return;
         for (const [h, info] of Object.entries(p.signatures)) this.signatures.set(h, info);
         this.emit(['signatures']);
       }),
-      listenEvent(events.logOptionsChangedEvent, p => {
+      listenEvent(events.logOptionsChangedEvent, (p) => {
         if (p.tabId !== this.tabId) return;
         this.options = p.options;
         this.resetRows(p.total, p.done, p.gen);
         this.emit(['settings', 'rows']);
       }),
-      listenEvent(events.logFiltersResetEvent, p => {
+      listenEvent(events.logFiltersResetEvent, (p) => {
         if (p.tabId !== this.tabId) return;
         this.filters = p.filters;
         this.resetRows(0, false);
@@ -273,7 +287,7 @@ export class LogStore {
     if (initialMutation !== this.modelMutationId || this.awaitingModelMutation) return;
     this.loading = false;
     if (this.init.select) {
-      const r = [...this.rows.values()].find(x => x.h.startsWith(this.init.select!));
+      const r = [...this.rows.values()].find((x) => x.h.startsWith(this.init.select!));
       if (r) await this.selectIndex(this.indexOfHash(r.h));
     } else if (this.rows.size && this.selection.size === 0) {
       // IntelliJ selects HEAD (or the first row) when the log opens.
@@ -302,7 +316,7 @@ export class LogStore {
     this.setActive(false);
     this.generation++;
     this.pending.clear();
-    this.unsubs.forEach(u => u());
+    this.unsubs.forEach((u) => u());
     this.unsubs = [];
     clearTimeout(this.detailsTimer);
   }
@@ -359,16 +373,18 @@ export class LogStore {
     // flight and go through the batches sequentially, so the bridge is not flooded and the first rows paint early.
     for (let k = 0; k < chunks.length; k += CHUNK_BATCH) {
       if (gen !== this.generation) return;
-      const batch = chunks.slice(k, k + CHUNK_BATCH).filter(c => !this.rows.has(c * CHUNK));
+      const batch = chunks.slice(k, k + CHUNK_BATCH).filter((c) => !this.rows.has(c * CHUNK));
       if (!batch.length) continue;
       // Selection and navigation must wait for pages already requested by scrolling.
-      await Promise.all(batch.map(c => {
-        const pending = this.pending.get(c);
-        if (pending) return pending;
-        const request = this.fetchChunk(c, gen);
-        this.pending.set(c, request);
-        return request;
-      }));
+      await Promise.all(
+        batch.map((c) => {
+          const pending = this.pending.get(c);
+          if (pending) return pending;
+          const request = this.fetchChunk(c, gen);
+          this.pending.set(c, request);
+          return request;
+        }),
+      );
       if (gen !== this.generation) return;
       this.emit(['rows']);
     }
@@ -377,7 +393,7 @@ export class LogStore {
   /** Fetches one row chunk into the cache (`log:<tabId>` / `rows`). */
   private fetchChunk(chunk: number, gen: number): Promise<void> {
     return this.tabCall<RowsResult>('rows', { start: chunk * CHUNK, count: CHUNK })
-      .then(res => {
+      .then((res) => {
         if (gen !== this.generation) return;
         // Rows of another host model generation (a refresh happened meanwhile) must not be mixed in.
         if (this.modelGen === undefined) this.modelGen = res.gen;
@@ -394,7 +410,7 @@ export class LogStore {
         this.done = res.done;
         this.error = res.error ?? undefined;
       })
-      .catch(e => {
+      .catch((e) => {
         if (gen === this.generation) this.error = e instanceof Error ? e.message : String(e);
       })
       .finally(() => {
@@ -407,11 +423,16 @@ export class LogStore {
   /** Dispatch only the model writes in user order. Row loading must not block a later write. */
   private mutateModel<T>(method: string, params: unknown): Promise<T | undefined> {
     const lifetime = this.modelMutationLifetime;
-    const invoke = () => lifetime === this.modelMutationLifetime ? this.tabCall<T>(method, params) : undefined;
+    const invoke = () => (lifetime === this.modelMutationLifetime ? this.tabCall<T>(method, params) : undefined);
     const pending = this.modelMutationTail ? this.modelMutationTail.then(invoke) : Promise.resolve(invoke());
-    const tail = pending.then(() => undefined, () => undefined);
+    const tail = pending.then(
+      () => undefined,
+      () => undefined,
+    );
     this.modelMutationTail = tail;
-    void tail.then(() => { if (this.modelMutationTail === tail) this.modelMutationTail = undefined; });
+    void tail.then(() => {
+      if (this.modelMutationTail === tail) this.modelMutationTail = undefined;
+    });
     return pending;
   }
 
@@ -454,8 +475,11 @@ export class LogStore {
     this.filters = filters;
     const request = this.beginModelMutation();
     const { selection, viewEpoch } = this;
-    if (this.cherryPick && !(filters.branches.length === 1 && filters.branches[0] === this.cherryPick.branch)) this.cherryPick = undefined;
-    const pending = this.mutateModel<{ total: number; done: boolean; title: string; gen: number }>('setFilters', { filters });
+    if (this.cherryPick && !(filters.branches.length === 1 && filters.branches[0] === this.cherryPick.branch))
+      this.cherryPick = undefined;
+    const pending = this.mutateModel<{ total: number; done: boolean; title: string; gen: number }>('setFilters', {
+      filters,
+    });
     this.emit(['filters', 'rows', 'loading']);
     let generation: number | undefined;
     try {
@@ -480,8 +504,10 @@ export class LogStore {
   async setOptions(options: LogOptions) {
     // Only a sort change preserves the search space. In collapsed graphs findCommit
     // may expand hidden rows, so do not use it there.
-    const anchor = options.sort !== this.options.sort && this.rangeAnchor && this.selection.has(this.rangeAnchor.hash)
-      ? this.rangeAnchor : undefined;
+    const anchor =
+      options.sort !== this.options.sort && this.rangeAnchor && this.selection.has(this.rangeAnchor.hash)
+        ? this.rangeAnchor
+        : undefined;
     const { selection, viewEpoch } = this;
     this.options = options;
     const request = this.beginModelMutation();
@@ -496,7 +522,12 @@ export class LogStore {
       gen = this.generation;
       await this.ensureRows(0, CHUNK);
       if (stale()) return;
-      if (anchor?.root && !options.collapseLinear && this.indexOfHash(anchor.hash) < 0 && (!this.done || this.rows.size < this.total)) {
+      if (
+        anchor?.root &&
+        !options.collapseLinear &&
+        this.indexOfHash(anchor.hash) < 0 &&
+        (!this.done || this.rows.size < this.total)
+      ) {
         const hit = await this.findCommit(anchor.hash).catch(() => undefined);
         if (stale()) return;
         if (hit?.hash === anchor.hash) await this.ensureRows(hit.index, hit.index + 1);
@@ -505,7 +536,8 @@ export class LogStore {
       if (anchor) {
         const index = this.indexOfHash(anchor.hash);
         const row = this.rows.get(index);
-        if (!row || !anchor.root || (this.init.multi && this.repoOf(row)?.root !== anchor.root)) return this.reselect([], false);
+        if (!row || !anchor.root || (this.init.multi && this.repoOf(row)?.root !== anchor.root))
+          return this.reselect([], false);
         this.scrollTo = index;
       }
       this.reselect([...selection]);
@@ -526,7 +558,8 @@ export class LogStore {
         void this.ensureRows(Math.max(0, this.lead - CHUNK), this.lead + CHUNK);
       });
     }
-    if ('columns' in patch && this.settings.columns.signature) void this.loadSignatures([...this.rows.values()].map(r => r.h));
+    if ('columns' in patch && this.settings.columns.signature)
+      void this.loadSignatures([...this.rows.values()].map((r) => r.h));
     this.emit(['settings']);
   }
 
@@ -537,7 +570,7 @@ export class LogStore {
     const request = ++this.refreshRequest;
     const generation = this.generation;
     // On failure the host sends no refresh event. Keep the loaded rows and allow retry.
-    void this.tabCall('refresh').catch(error => {
+    void this.tabCall('refresh').catch((error) => {
       if (this.awaitingModelMutation || request !== this.refreshRequest || generation !== this.generation) return;
       this.loading = false;
       this.emit(['loading']);
@@ -546,8 +579,8 @@ export class LogStore {
   }
 
   private reselect(keep: string[], fallback = true) {
-    const indices = keep.map(h => this.indexOfHash(h)).filter(i => i >= 0);
-    this.selection = new Set(indices.map(i => this.rows.get(i)!.h));
+    const indices = keep.map((h) => this.indexOfHash(h)).filter((i) => i >= 0);
+    this.selection = new Set(indices.map((i) => this.rows.get(i)!.h));
     if (indices.length) this.lead = indices[0];
     else if (fallback && this.rows.size) {
       this.lead = 0;
@@ -660,7 +693,7 @@ export class LogStore {
 
   get detailsMatchSelection(): boolean {
     const hashes = this.detailsHashes;
-    return !hashes || (hashes.length === this.selection.size && hashes.every(hash => this.selection.has(hash)));
+    return !hashes || (hashes.length === this.selection.size && hashes.every((hash) => this.selection.has(hash)));
   }
 
   private setDetails(details: DetailsResult | null, hashes?: string[]) {
@@ -683,7 +716,7 @@ export class LogStore {
       if (r) picked.push({ i, r });
     }
     picked.sort((a, b) => a.i - b.i);
-    return (this.selectedRowsCache = picked.map(p => p.r));
+    return (this.selectedRowsCache = picked.map((p) => p.r));
   }
 
   // ---------------------------------------------------------------- Lookups & data loads
@@ -702,16 +735,16 @@ export class LogStore {
 
   /** Loads GPG signatures of the given commits (`log:<tabId>` / `signatures`). */
   async loadSignatures(hashes: string[]) {
-    const missing = hashes.filter(h => !this.signatures.has(h) && !this.sigPending.has(h));
+    const missing = hashes.filter((h) => !this.signatures.has(h) && !this.sigPending.has(h));
     if (!missing.length) return;
-    missing.forEach(h => this.sigPending.add(h));
+    missing.forEach((h) => this.sigPending.add(h));
     try {
       const res = await this.tabCall<Record<string, SignatureInfo>>('signatures', { hashes: missing });
       for (const [h, info] of Object.entries(res)) this.signatures.set(h, info);
     } catch {
       // The column keeps its "unknown" state; the host surfaces the error itself.
     } finally {
-      missing.forEach(h => this.sigPending.delete(h));
+      missing.forEach((h) => this.sigPending.delete(h));
       this.emit(['signatures']);
     }
   }
@@ -800,7 +833,7 @@ export class LogStore {
 
   /** Runs a log action on the host (`log:<tabId>` / `action { command, args }`). */
   sendAction(command: string, args?: unknown) {
-    return commands.logAction(this.tabId, { command, args: (args ?? null) as Value }).catch(e => {
+    return commands.logAction(this.tabId, { command, args: (args ?? null) as Value }).catch((e) => {
       this.cb.onError?.(e);
     });
   }
@@ -827,16 +860,23 @@ export class LogStore {
     const request = ++this.affectedRequest;
     const generation = this.generation;
     const selection = this.selection;
-    const stale = () => this.affectedRequest !== request || this.generation !== generation || this.selection !== selection;
+    const stale = () =>
+      this.affectedRequest !== request || this.generation !== generation || this.selection !== selection;
     const root = this.root;
     const path = this.init.filters.paths[0];
     try {
       const d = await this.tabCall<DetailsResult>('details', { hashes: [hash], toParents: false });
       if (stale()) return;
       const commit = d.details[0];
-      if (d.details.length !== 1 || commit.hash !== hash || commit.root !== root || d.right !== hash ||
-          d.changes.some(c => c.root !== root)) return;
-      const target = d.changes.find(c => c.path === path || c.oldPath === path) ?? d.changes[0];
+      if (
+        d.details.length !== 1 ||
+        commit.hash !== hash ||
+        commit.root !== root ||
+        d.right !== hash ||
+        d.changes.some((c) => c.root !== root)
+      )
+        return;
+      const target = d.changes.find((c) => c.path === path || c.oldPath === path) ?? d.changes[0];
       if (!target) throw new Error(t('No changes'));
       this.openDiff(target, d.left, d.right, d.changes);
     } catch (error) {
@@ -872,8 +912,16 @@ export class LogStore {
   /** A popup may outlive the row, but not the tab it came from. */
   fileHistoryAction(files: Change[]) {
     const { details, viewEpoch } = this;
-    if (!this.cb.onFileHistory || !details || !this.detailsMatchSelection ||
-        this.detailsLoading || details.toParents || files.length !== 1 || !details.changes.includes(files[0])) return;
+    if (
+      !this.cb.onFileHistory ||
+      !details ||
+      !this.detailsMatchSelection ||
+      this.detailsLoading ||
+      details.toParents ||
+      files.length !== 1 ||
+      !details.changes.includes(files[0])
+    )
+      return;
     const { root, path } = files[0];
     const hash = details.revs ? details.revs[root]?.right : details.right;
     if (!root || !path || !hash || !this.selection.has(hash) || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(hash)) return;
@@ -890,7 +938,7 @@ export class LogStore {
 
   /** Expand / Collapse All of this tab's changed-files tree. */
   treeCommand(cmd: 'expand' | 'collapse') {
-    this.treeListeners.forEach(l => l(cmd));
+    this.treeListeners.forEach((l) => l(cmd));
   }
 }
 
@@ -909,7 +957,7 @@ export function useLogStoreSlice(slices: readonly LogStoreSlice[]): LogStore {
   if (!store) throw new Error('useLogStoreSlice: no <LogTabView> above this component');
   const [, set] = useState(0);
   const key = slices.join('|');
-  useEffect(() => store.subscribeSlice(slices, () => set(v => v + 1)), [store, key]);
+  useEffect(() => store.subscribeSlice(slices, () => set((v) => v + 1)), [store, key]);
   return store;
 }
 
@@ -929,7 +977,7 @@ export function useLogSignature(hash: string): SignatureInfo | undefined {
         const next = store.signatures.get(hash);
         if (next === seen.current) return;
         seen.current = next;
-        bump(v => v + 1);
+        bump((v) => v + 1);
       }),
     [store, hash],
   );

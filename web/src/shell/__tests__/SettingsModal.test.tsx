@@ -19,7 +19,10 @@ const appSettings = (patch: Partial<AppSettings> = {}): AppSettings => ({
   ...patch,
 });
 
-const renderModal = (settings: AppSettings | null = appSettings(), onSave = vi.fn(async (_partial: Partial<AppSettings>) => true)) => {
+const renderModal = (
+  settings: AppSettings | null = appSettings(),
+  onSave = vi.fn(async (_partial: Partial<AppSettings>) => true),
+) => {
   const close = vi.fn();
   render(<SettingsModal settings={settings} onSave={onSave} close={close} />);
   return { onSave, close };
@@ -59,26 +62,41 @@ describe('SettingsModal', () => {
     fireEvent.change(screen.getByLabelText('External terminal'), { target: { value: 'ghostty' } });
 
     fireEvent.click(saveButton());
-    await waitFor(() => expect(onSave).toHaveBeenCalledWith({
-      gitPath: '/opt/homebrew/bin/git',
-      themeMode: 'light',
-      consoleLineLimit: 250,
-      externalEditor: 'zed',
-      customEditorCommand: null,
-      externalTerminal: 'ghostty',
-      customTerminalCommand: null,
-    }));
+    await waitFor(() =>
+      expect(onSave).toHaveBeenCalledWith({
+        gitPath: '/opt/homebrew/bin/git',
+        themeMode: 'light',
+        consoleLineLimit: 250,
+        externalEditor: 'zed',
+        customEditorCommand: null,
+        externalTerminal: 'ghostty',
+        customTerminalCommand: null,
+      }),
+    );
     await waitFor(() => expect(close).toHaveBeenCalled());
   });
 
   it('clears the git path and the custom commands when the fields are emptied', async () => {
-    const { onSave } = renderModal(appSettings({ gitPath: '/git', externalEditor: 'custom', customEditorCommand: 'code', externalTerminal: 'custom', customTerminalCommand: 'ghostty' }));
+    const { onSave } = renderModal(
+      appSettings({
+        gitPath: '/git',
+        externalEditor: 'custom',
+        customEditorCommand: 'code',
+        externalTerminal: 'custom',
+        customTerminalCommand: 'ghostty',
+      }),
+    );
     const command = screen.getByLabelText('Command', { selector: '#settings-editor-command' });
     fireEvent.input(command, { target: { value: '   ' } });
     fireEvent.input(gitPath(), { target: { value: '   ' } });
     fireEvent.click(saveButton());
     await waitFor(() => expect(onSave).toHaveBeenCalled());
-    expect(onSave.mock.calls[0][0]).toMatchObject({ gitPath: null, customEditorCommand: null, externalTerminal: 'custom', customTerminalCommand: 'ghostty' });
+    expect(onSave.mock.calls[0][0]).toMatchObject({
+      gitPath: null,
+      customEditorCommand: null,
+      externalTerminal: 'custom',
+      customTerminalCommand: 'ghostty',
+    });
   });
 
   it('reveals the custom command rows only for the Custom choices', () => {
@@ -89,7 +107,9 @@ describe('SettingsModal', () => {
     fireEvent.change(screen.getByLabelText('External terminal'), { target: { value: 'custom' } });
     expect(document.querySelector('#settings-terminal-command')).toBeTruthy();
     // The editor command field is prefilled from the settings when present.
-    fireEvent.input(document.querySelector<HTMLInputElement>('#settings-editor-command')!, { target: { value: 'code --goto {path}:{line}' } });
+    fireEvent.input(document.querySelector<HTMLInputElement>('#settings-editor-command')!, {
+      target: { value: 'code --goto {path}:{line}' },
+    });
     fireEvent.change(screen.getByLabelText('External editor'), { target: { value: 'vscode' } });
     expect(document.querySelector('#settings-editor-command')).toBeNull();
   });
@@ -107,8 +127,10 @@ describe('SettingsModal', () => {
   ] as const)('%s sends and reopens the selected %s value', async (_case, field, key, value, label, customKind) => {
     const saved = vi.fn(async (_partial: Partial<AppSettings>) => true);
     const original = appSettings({
-      externalEditor: 'custom', customEditorCommand: 'fixture editor',
-      externalTerminal: 'custom', customTerminalCommand: 'fixture terminal',
+      externalEditor: 'custom',
+      customEditorCommand: 'fixture editor',
+      externalTerminal: 'custom',
+      customTerminalCommand: 'fixture terminal',
     });
     const { close } = renderModal(original, saved);
     const select = () => screen.getByLabelText(field) as HTMLSelectElement;
@@ -144,10 +166,14 @@ describe('SettingsModal', () => {
     fireEvent.input(terminal()!, { target: { value: ' ' + terminalValue + ' ' } });
     fireEvent.click(saveButton());
     await waitFor(() => expect(close).toHaveBeenCalledOnce());
-    expect(onSave).toHaveBeenCalledExactlyOnceWith(appSettings({
-      externalEditor: 'custom', externalTerminal: 'custom',
-      customEditorCommand: editorValue, customTerminalCommand: terminalValue,
-    }));
+    expect(onSave).toHaveBeenCalledExactlyOnceWith(
+      appSettings({
+        externalEditor: 'custom',
+        externalTerminal: 'custom',
+        customEditorCommand: editorValue,
+        customTerminalCommand: terminalValue,
+      }),
+    );
     cleanup();
     renderModal(appSettings(onSave.mock.calls[0][0]));
     expect((screen.getByLabelText('External editor') as HTMLSelectElement).value).toBe('custom');
@@ -159,11 +185,13 @@ describe('SettingsModal', () => {
     expect(editor()?.value).toBe(editorValue);
   });
 
-  it.each(['', '0', '-1', '1.5', '4294967296'])('A31 refuses the out-of-range console line limit %j', async value => {
+  it.each(['', '0', '-1', '1.5', '4294967296'])('A31 refuses the out-of-range console line limit %j', async (value) => {
     const { onSave } = renderModal();
     fireEvent.input(lineLimit(), { target: { value } });
     expect(screen.getByRole('alert').textContent).toBe(
-      value === '4294967296' ? 'Console line limit cannot exceed 4294967295' : 'Console line limit must be a positive integer',
+      value === '4294967296'
+        ? 'Console line limit cannot exceed 4294967295'
+        : 'Console line limit must be a positive integer',
     );
     expect(saveButton().disabled).toBe(true);
     expect(lineLimit().getAttribute('aria-invalid')).toBe('true');
@@ -185,7 +213,7 @@ describe('SettingsModal', () => {
     expect(close).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])('deduplicates pending Save with metaKey=%s and allows retry', async metaKey => {
+  it.each([false, true])('deduplicates pending Save with metaKey=%s and allows retry', async (metaKey) => {
     const pending = deferred<boolean>();
     const onSave = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValueOnce(true);
     const { close } = renderModal(appSettings(), onSave);

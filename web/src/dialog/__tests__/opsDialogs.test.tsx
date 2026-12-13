@@ -50,25 +50,33 @@ afterEach(() => {
   cleanup();
 });
 
-it.each(['Cancel', 'Enter', 'Delete'])('C08.19: unmerged confirmation shows the exact repository and tip; %s is explicit', async answer => {
-  const { submit, cancel } = open('ops.notFullyMerged', {
-    branch: 'topic', base: 'main', root: '/b/project',
-    commits: [{ hash: hash(2), subject: 'unmerged work', author: 'Fixture', date: 17 }],
-  });
-  expect(screen.getByText('/b/project')).toBeTruthy();
-  expect(screen.getByText(hash(2))).toBeTruthy();
-  expect(screen.getByText('unmerged work')).toBeTruthy();
-  if (answer === 'Enter') fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Enter' });
-  else fireEvent.click(button(answer));
-  if (answer === 'Delete') expect(submit).toHaveBeenCalledExactlyOnceWith({ button: 'delete' });
-  else {
-    expect(submit).not.toHaveBeenCalled();
-    expect(cancel).toHaveBeenCalledTimes(1);
-  }
-});
+it.each(['Cancel', 'Enter', 'Delete'])(
+  'C08.19: unmerged confirmation shows the exact repository and tip; %s is explicit',
+  async (answer) => {
+    const { submit, cancel } = open('ops.notFullyMerged', {
+      branch: 'topic',
+      base: 'main',
+      root: '/b/project',
+      commits: [{ hash: hash(2), subject: 'unmerged work', author: 'Fixture', date: 17 }],
+    });
+    expect(screen.getByText('/b/project')).toBeTruthy();
+    expect(screen.getByText(hash(2))).toBeTruthy();
+    expect(screen.getByText('unmerged work')).toBeTruthy();
+    if (answer === 'Enter') fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Enter' });
+    else fireEvent.click(button(answer));
+    if (answer === 'Delete') expect(submit).toHaveBeenCalledExactlyOnceWith({ button: 'delete' });
+    else {
+      expect(submit).not.toHaveBeenCalled();
+      expect(cancel).toHaveBeenCalledTimes(1);
+    }
+  },
+);
 
 describe('ops.remotes', () => {
-  const repos = [{ root: '/a/project', name: 'project' }, { root: '/b/project', name: 'project' }];
+  const repos = [
+    { root: '/a/project', name: 'project' },
+    { root: '/b/project', name: 'project' },
+  ];
   const remotes = [
     { root: repos[0].root, repo: 'project', name: 'origin', url: '/a.git' },
     { root: repos[1].root, repo: 'project', name: 'backup', url: '/backup.git' },
@@ -84,7 +92,7 @@ describe('ops.remotes', () => {
     fireEvent.mouseDown(screen.getByText('/b.git'));
     expect(selected()).toBe('/b.git');
     fireEvent.click(button('Edit'));
-    expect(fields().map(f => f.value)).toEqual(['origin', '/b.git']);
+    expect(fields().map((f) => f.value)).toEqual(['origin', '/b.git']);
     expect(screen.getByText('Fetch URL:')).toBeTruthy();
     expect(screen.getByText('/b/project')).toBeTruthy();
     expect(rpcTransport.calls).toEqual([]);
@@ -92,7 +100,7 @@ describe('ops.remotes', () => {
 
   it('opens the chosen origin in edit mode; Cancel discards the draft and keeps its row selected', () => {
     const { submit, cancel } = open('ops.remotes', { ...props, initialRemote: 'origin', edit: true });
-    expect(fields().map(f => f.value)).toEqual(['origin', '/b.git']);
+    expect(fields().map((f) => f.value)).toEqual(['origin', '/b.git']);
     fireEvent.input(fields()[1], { target: { value: '/draft.git' } });
     fireEvent.click(button('Cancel'));
     expect(selected()).toBe('/b.git');
@@ -102,7 +110,7 @@ describe('ops.remotes', () => {
     expect(cancel).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])('opens Add on the requested repository even if it has no remotes: %s', empty => {
+  it.each([false, true])('opens Add on the requested repository even if it has no remotes: %s', (empty) => {
     open('ops.remotes', { ...props, remotes: empty ? remotes.slice(0, 1) : remotes });
     if (empty) {
       expect(selected()).toBeUndefined();
@@ -111,7 +119,7 @@ describe('ops.remotes', () => {
     }
     fireEvent.click(button('Add'));
     expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('/b/project');
-    expect(fields().map(f => f.value)).toEqual([empty ? 'origin' : '', '']);
+    expect(fields().map((f) => f.value)).toEqual([empty ? 'origin' : '', '']);
     fireEvent.click(button('Cancel'));
     expect(selected()).toBe(empty ? undefined : '/backup.git');
     expect(rpcTransport.calls).toEqual([]);
@@ -139,13 +147,27 @@ describe('ops.remotes', () => {
     rpcTransport.reply('dialogMethod', [...remotes, { ...remotes[0], name: 'backup', url: local }]);
     fireEvent.click(button('OK'));
     await waitFor(() => expect(selected()).toBe(local));
-    expect(rpcTransport.calls.map(c => c.args)).toEqual([['d1', 'addRemote', {
-      root: '/a/project', oldName: null, name: 'backup', url: local,
-    }]]);
+    expect(rpcTransport.calls.map((c) => c.args)).toEqual([
+      [
+        'd1',
+        'addRemote',
+        {
+          root: '/a/project',
+          oldName: null,
+          name: 'backup',
+          url: local,
+        },
+      ],
+    ]);
   });
 
   it('shows the first fetch URL but refuses all edit paths for multiple configured URLs', () => {
-    open('ops.remotes', { ...props, remotes: [...remotes.slice(0, 2), { ...remotes[2], multipleUrls: true }], initialRemote: 'origin', edit: true });
+    open('ops.remotes', {
+      ...props,
+      remotes: [...remotes.slice(0, 2), { ...remotes[2], multipleUrls: true }],
+      initialRemote: 'origin',
+      edit: true,
+    });
     expect(selected()).toBe('/b.git');
     expect(screen.getByText(/multiple fetch URLs/)).toBeTruthy();
     expect(button('Edit').disabled).toBe(true);
@@ -157,7 +179,7 @@ describe('ops.remotes', () => {
     expect(rpcTransport.calls).toEqual([]);
   });
 
-  it.each([true, false])('keeps the submitted editor exclusive until save settles (success: %s)', async success => {
+  it.each([true, false])('keeps the submitted editor exclusive until save settles (success: %s)', async (success) => {
     const pending = deferred<typeof remotes>();
     rpcTransport.reply('dialogMethod', pending.promise);
     const { submit, cancel } = open('ops.remotes', { ...props, initialRemote: 'origin', edit: true });
@@ -167,12 +189,16 @@ describe('ops.remotes', () => {
     fireEvent.click(ok);
     fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Enter' });
     expect(rpcTransport.calls).toHaveLength(1);
-    expect(fields().every(f => f.disabled)).toBe(true);
+    expect(fields().every((f) => f.disabled)).toBe(true);
     expect(button('Cancel').disabled).toBe(true);
     fireEvent.click(button('Close'));
     fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
     expect(fields()[1].value).toBe('/draft.git');
-    await act(async () => success ? pending.resolve([...remotes.slice(0, 2), { ...remotes[2], url: '/draft.git' }]) : pending.reject(new Error('save refused')));
+    await act(async () =>
+      success
+        ? pending.resolve([...remotes.slice(0, 2), { ...remotes[2], url: '/draft.git' }])
+        : pending.reject(new Error('save refused')),
+    );
     if (success) {
       expect(selected()).toBe('/draft.git');
     } else {
@@ -186,30 +212,37 @@ describe('ops.remotes', () => {
     expect(cancel).not.toHaveBeenCalled();
   });
 
-  it.each([true, false])('C11.06 prevents row changes or dismissal until remove settles (success: %s)', async success => {
-    const pending = deferred<typeof remotes>();
-    rpcTransport.reply('dialogMethod', pending.promise);
-    const { submit, cancel } = open('ops.remotes', { ...props, initialRemote: 'origin' });
-    fireEvent.mouseDown(screen.getByText('/a.git'));
-    fireEvent.mouseDown(screen.getByText('/b.git'));
-    fireEvent.click(button('Remove'));
-    for (const name of ['Add', 'Edit', 'Remove', 'OK']) expect(button(name).disabled).toBe(true);
-    fireEvent.mouseDown(screen.getByText('/a.git'));
-    fireEvent.dblClick(screen.getByText('/a.git'));
-    fireEvent.click(button('Close'));
-    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
-    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Enter' });
-    expect(selected()).toBe('/b.git');
-    expect(rpcTransport.calls.map(c => c.args)).toEqual([['d1', 'removeRemote', { root: '/b/project', name: 'origin' }]]);
-    await act(async () => success ? pending.resolve(remotes.slice(0, 2)) : pending.reject(new Error('remove refused')));
-    if (!success) expect(screen.getByText('remove refused')).toBeTruthy();
-    expect(selected()).toBe(success ? '/backup.git' : '/b.git');
-    expect(screen.getByText('/a.git')).toBeTruthy();
-    if (success) expect(screen.queryByText('/b.git')).toBeNull();
-    expect(button('Edit').disabled).toBe(false);
-    expect(submit).not.toHaveBeenCalled();
-    expect(cancel).not.toHaveBeenCalled();
-  });
+  it.each([true, false])(
+    'C11.06 prevents row changes or dismissal until remove settles (success: %s)',
+    async (success) => {
+      const pending = deferred<typeof remotes>();
+      rpcTransport.reply('dialogMethod', pending.promise);
+      const { submit, cancel } = open('ops.remotes', { ...props, initialRemote: 'origin' });
+      fireEvent.mouseDown(screen.getByText('/a.git'));
+      fireEvent.mouseDown(screen.getByText('/b.git'));
+      fireEvent.click(button('Remove'));
+      for (const name of ['Add', 'Edit', 'Remove', 'OK']) expect(button(name).disabled).toBe(true);
+      fireEvent.mouseDown(screen.getByText('/a.git'));
+      fireEvent.dblClick(screen.getByText('/a.git'));
+      fireEvent.click(button('Close'));
+      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Enter' });
+      expect(selected()).toBe('/b.git');
+      expect(rpcTransport.calls.map((c) => c.args)).toEqual([
+        ['d1', 'removeRemote', { root: '/b/project', name: 'origin' }],
+      ]);
+      await act(async () =>
+        success ? pending.resolve(remotes.slice(0, 2)) : pending.reject(new Error('remove refused')),
+      );
+      if (!success) expect(screen.getByText('remove refused')).toBeTruthy();
+      expect(selected()).toBe(success ? '/backup.git' : '/b.git');
+      expect(screen.getByText('/a.git')).toBeTruthy();
+      if (success) expect(screen.queryByText('/b.git')).toBeNull();
+      expect(button('Edit').disabled).toBe(false);
+      expect(submit).not.toHaveBeenCalled();
+      expect(cancel).not.toHaveBeenCalled();
+    },
+  );
 
   it('C11.10 retains the edited remote across reordering and closes with OK without replaying the edit', async () => {
     const { submit } = open('ops.remotes', { ...props, initialRemote: 'origin' });
@@ -217,7 +250,11 @@ describe('ops.remotes', () => {
     fireEvent.click(button('Edit'));
     fireEvent.input(fields()[0], { target: { value: 'alpha' } });
     fireEvent.input(fields()[1], { target: { value: '/replacement.git' } });
-    rpcTransport.reply('dialogMethod', [remotes[0], { ...remotes[2], name: 'alpha', url: '/replacement.git' }, remotes[1]]);
+    rpcTransport.reply('dialogMethod', [
+      remotes[0],
+      { ...remotes[2], name: 'alpha', url: '/replacement.git' },
+      remotes[1],
+    ]);
     fireEvent.click(button('OK'));
     await waitFor(() => expect(selected()).toBe('/replacement.git'));
     expect(screen.getByText('/a.git')).toBeTruthy();
@@ -225,9 +262,18 @@ describe('ops.remotes', () => {
     expect(submit).not.toHaveBeenCalled();
     fireEvent.click(button('OK'));
     expect(submit).toHaveBeenCalledExactlyOnceWith({});
-    expect(rpcTransport.calls.map(c => c.args)).toEqual([['d1', 'editRemote', {
-      root: '/b/project', oldName: 'origin', name: 'alpha', url: '/replacement.git',
-    }]]);
+    expect(rpcTransport.calls.map((c) => c.args)).toEqual([
+      [
+        'd1',
+        'editRemote',
+        {
+          root: '/b/project',
+          oldName: 'origin',
+          name: 'alpha',
+          url: '/replacement.git',
+        },
+      ],
+    ]);
   });
 });
 
@@ -253,14 +299,23 @@ describe('ops.tag', () => {
     await waitFor(() => expect(fields()[0].value).toBe('v2.0'));
     expect(button('Create Tag').disabled).toBe(false);
     fireEvent.input(fields()[1], { target: { value: 'HEAD~2' } });
-    fireEvent.input(document.querySelector<HTMLTextAreaElement>('textarea.text-area')!, { target: { value: 'Release notes' } });
+    fireEvent.input(document.querySelector<HTMLTextAreaElement>('textarea.text-area')!, {
+      target: { value: 'Release notes' },
+    });
     fireEvent.click(button('Create Tag'));
 
-    await waitFor(() => expect(submit).toHaveBeenCalledWith({ name: 'v2.0', force: false, commit: 'HEAD~2', message: 'Release notes' }));
+    await waitFor(() =>
+      expect(submit).toHaveBeenCalledWith({ name: 'v2.0', force: false, commit: 'HEAD~2', message: 'Release notes' }),
+    );
   });
 
   it('C10.09: Force consent is limited to the displayed object and commit', async () => {
-    const { submit } = open('ops.tag', { ...props, commit: hash(3), tags: ['one', 'two'], tagObjects: { one: hash(1), two: hash(2) } });
+    const { submit } = open('ops.tag', {
+      ...props,
+      commit: hash(3),
+      tags: ['one', 'two'],
+      tagObjects: { one: hash(1), two: hash(2) },
+    });
     const [name, commit] = document.querySelectorAll<HTMLInputElement>('input.text-field');
     const force = screen.getByRole('checkbox', { name: 'Force' }) as HTMLInputElement;
     fireEvent.input(name, { target: { value: 'one' } });
@@ -277,7 +332,9 @@ describe('ops.tag', () => {
     fireEvent.input(name, { target: { value: 'fresh' } });
     expect(force.disabled).toBe(true);
     fireEvent.click(button('Create Tag'));
-    await waitFor(() => expect(submit).toHaveBeenCalledWith({ name: 'fresh', commit: 'HEAD~1', force: false, message: '' }));
+    await waitFor(() =>
+      expect(submit).toHaveBeenCalledWith({ name: 'fresh', commit: 'HEAD~1', force: false, message: '' }),
+    );
   });
 
   it('warns about an existing tag and requires Force to overwrite it', async () => {
@@ -304,11 +361,14 @@ describe('ops.tag', () => {
 });
 
 describe('ops.checkoutRevision', () => {
-  const props = { root: '/selected/beta', refs: [
-    { value: 'refs/heads/topic', label: 'refs/heads/topic' },
-    { value: 'refs/tags/topic', label: 'refs/tags/topic' },
-    { value: 'refs/remotes/origin/main', label: 'origin/main' },
-  ] };
+  const props = {
+    root: '/selected/beta',
+    refs: [
+      { value: 'refs/heads/topic', label: 'refs/heads/topic' },
+      { value: 'refs/tags/topic', label: 'refs/tags/topic' },
+      { value: 'refs/remotes/origin/main', label: 'origin/main' },
+    ],
+  };
   const input = () => screen.getByPlaceholderText('Reference or hash') as HTMLInputElement;
 
   it('keeps the exact tag draft separate from a branch and cancels without invoking checkout', () => {
@@ -326,19 +386,24 @@ describe('ops.checkoutRevision', () => {
     expect(rpcTransport.calls).toEqual([]);
   });
 
-  it.each(['refs/heads/topic', 'refs/tags/topic'])('C10.13 submits the explicitly chosen %s in the bound dialog only once', async reference => {
-    const pending = deferred<string | undefined>();
-    const submit = vi.fn((_value: unknown) => pending.promise);
-    const { cancel } = open('ops.checkoutRevision', props, submit);
-    expect(screen.getByText('/selected/beta')).toBeTruthy();
-    fireEvent.input(input(), { target: { value: 'topic' } });
-    fireEvent.click(screen.getByText(reference));
-    fireEvent.click(button('Checkout'));
-    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Enter' });
-    expect(submit).toHaveBeenCalledExactlyOnceWith({ ref: reference });
-    expect(cancel).not.toHaveBeenCalled();
-    await act(async () => { pending.resolve(undefined); });
-  });
+  it.each(['refs/heads/topic', 'refs/tags/topic'])(
+    'C10.13 submits the explicitly chosen %s in the bound dialog only once',
+    async (reference) => {
+      const pending = deferred<string | undefined>();
+      const submit = vi.fn((_value: unknown) => pending.promise);
+      const { cancel } = open('ops.checkoutRevision', props, submit);
+      expect(screen.getByText('/selected/beta')).toBeTruthy();
+      fireEvent.input(input(), { target: { value: 'topic' } });
+      fireEvent.click(screen.getByText(reference));
+      fireEvent.click(button('Checkout'));
+      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Enter' });
+      expect(submit).toHaveBeenCalledExactlyOnceWith({ ref: reference });
+      expect(cancel).not.toHaveBeenCalled();
+      await act(async () => {
+        pending.resolve(undefined);
+      });
+    },
+  );
 
   it('shows invalid input feedback and clears it when picking a valid branch', async () => {
     const submit = vi.fn(async (_value: unknown) => 'Unknown or ambiguous revision');
@@ -367,7 +432,8 @@ describe('ops.reset from Log', () => {
     expect(screen.getByText(/B-target/).textContent).toContain('beta');
     expect(screen.getByText('topic')).toBeTruthy();
     expect(screen.queryByRole('textbox')).toBeNull();
-    for (const mode of ['Soft', 'Mixed', 'Hard', 'Keep']) expect(screen.getByRole('radio', { name: mode })).toBeTruthy();
+    for (const mode of ['Soft', 'Mixed', 'Hard', 'Keep'])
+      expect(screen.getByRole('radio', { name: mode })).toBeTruthy();
     fireEvent.click(screen.getByRole('radio', { name: 'Hard' }));
     expect(button('Hard Reset')).toBeTruthy();
     fireEvent.click(button('Cancel'));
@@ -392,10 +458,19 @@ describe('ops.newBranch', () => {
 
   const nameInput = () => document.querySelector<HTMLInputElement>('input.text-field')!;
 
-  it.each(['Cancel', 'Rename'])('keeps local Rename scoped to the selected repository on %s', async action => {
+  it.each(['Cancel', 'Rename'])('keeps local Rename scoped to the selected repository on %s', async (action) => {
     const { submit, cancel } = open('ops.newBranch', {
-      ...props, title: 'Rename Branch', root: '/b/project', mode: 'rename', okLabel: 'Rename',
-      checkout: false, showCheckout: false, showOverwrite: false, initial: 'topic', renaming: 'topic', locals: ['main', 'topic'],
+      ...props,
+      title: 'Rename Branch',
+      root: '/b/project',
+      mode: 'rename',
+      okLabel: 'Rename',
+      checkout: false,
+      showCheckout: false,
+      showOverwrite: false,
+      initial: 'topic',
+      renaming: 'topic',
+      locals: ['main', 'topic'],
     });
     expect(screen.getByText('/b/project')).toBeTruthy();
     expect(nameInput().value).toBe('topic');
@@ -415,7 +490,13 @@ describe('ops.newBranch', () => {
 
   it('discards a valid edited draft at a selected non-HEAD log commit on Cancel', () => {
     const title = "New Branch from '" + hash(3) + "'";
-    const { submit, cancel } = open('ops.newBranch', { ...props, title, root: '/selected/beta', initial: '', showOverwrite: false });
+    const { submit, cancel } = open('ops.newBranch', {
+      ...props,
+      title,
+      root: '/selected/beta',
+      initial: '',
+      showOverwrite: false,
+    });
     expect(screen.getByText('/selected/beta')).toBeTruthy();
     expect(screen.getByText(title)).toBeTruthy();
     fireEvent.input(nameInput(), { target: { value: 'from-row' } });
@@ -457,32 +538,41 @@ describe('ops.newBranch', () => {
     expect(screen.getByText('Branch name origin/main conflicts with remote branch with the same name')).toBeTruthy();
   });
 
-  it.each(['Create', 'Cancel'])('C10.02–04: changing the destination clears overwrite consent before %s', async action => {
-    const { submit, cancel } = open('ops.newBranch', { ...props, root: '/other', initial: '', startHash: hash(3), overwriteTips: { main: hash(1), 'feature/login': hash(2) } });
-    expect(screen.getByText(hash(3))).toBeTruthy();
-    const overwrite = () => screen.getByRole('checkbox', { name: 'Overwrite existing branch' }) as HTMLInputElement;
-    const edit = (value: string) => fireEvent.input(nameInput(), { target: { value } });
-    edit('main');
-    fireEvent.click(overwrite());
-    expect(overwrite().checked).toBe(true);
-    edit('feature/login');
-    expect(overwrite().checked).toBe(false);
-    expect(screen.getByText(hash(2))).toBeTruthy();
-    expect(button('Create').disabled).toBe(true);
-    fireEvent.click(overwrite());
-    edit('unique');
-    expect(overwrite().checked).toBe(false);
-    expect(overwrite().disabled).toBe(true);
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Checkout branch' }));
-    fireEvent.click(button(action));
-    if (action === 'Cancel') {
-      expect(cancel).toHaveBeenCalledOnce();
-      expect(submit).not.toHaveBeenCalled();
-    } else {
-      await waitFor(() => expect(submit).toHaveBeenCalledWith({ name: 'unique', checkout: false, overwrite: false }));
-      expect(submit).toHaveBeenCalledOnce();
-    }
-  });
+  it.each(['Create', 'Cancel'])(
+    'C10.02–04: changing the destination clears overwrite consent before %s',
+    async (action) => {
+      const { submit, cancel } = open('ops.newBranch', {
+        ...props,
+        root: '/other',
+        initial: '',
+        startHash: hash(3),
+        overwriteTips: { main: hash(1), 'feature/login': hash(2) },
+      });
+      expect(screen.getByText(hash(3))).toBeTruthy();
+      const overwrite = () => screen.getByRole('checkbox', { name: 'Overwrite existing branch' }) as HTMLInputElement;
+      const edit = (value: string) => fireEvent.input(nameInput(), { target: { value } });
+      edit('main');
+      fireEvent.click(overwrite());
+      expect(overwrite().checked).toBe(true);
+      edit('feature/login');
+      expect(overwrite().checked).toBe(false);
+      expect(screen.getByText(hash(2))).toBeTruthy();
+      expect(button('Create').disabled).toBe(true);
+      fireEvent.click(overwrite());
+      edit('unique');
+      expect(overwrite().checked).toBe(false);
+      expect(overwrite().disabled).toBe(true);
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Checkout branch' }));
+      fireEvent.click(button(action));
+      if (action === 'Cancel') {
+        expect(cancel).toHaveBeenCalledOnce();
+        expect(submit).not.toHaveBeenCalled();
+      } else {
+        await waitFor(() => expect(submit).toHaveBeenCalledWith({ name: 'unique', checkout: false, overwrite: false }));
+        expect(submit).toHaveBeenCalledOnce();
+      }
+    },
+  );
 
   it('asks to overwrite an existing branch and submits the overwrite flag', async () => {
     const { submit } = open('ops.newBranch', { ...props, initial: 'main' });
@@ -502,11 +592,17 @@ describe('ops.newBranch', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: 'Checkout branch' }));
     expect(button('Create').disabled).toBe(false);
     fireEvent.click(button('Create'));
-    await waitFor(() => expect(submit).toHaveBeenCalledWith({ name: 'feature/login', checkout: false, overwrite: false }));
+    await waitFor(() =>
+      expect(submit).toHaveBeenCalledWith({ name: 'feature/login', checkout: false, overwrite: false }),
+    );
   });
 
   it('shows the host refusal inline', async () => {
-    open('ops.newBranch', props, vi.fn(async () => 'refusing to create the branch'));
+    open(
+      'ops.newBranch',
+      props,
+      vi.fn(async () => 'refusing to create the branch'),
+    );
     fireEvent.click(button('Create'));
     await waitFor(() => expect(screen.getByText('refusing to create the branch')).toBeTruthy());
   });
@@ -515,15 +611,22 @@ describe('ops.newBranch', () => {
 it('C13.22 cancels a Hard Reset to a different commit without touching either repository', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'rebased-reset-cancel-'));
   try {
-    const roots = ['a', 'b'].map(side => join(dir, side, 'project'));
-    const git = (cwd: string, ...args: string[]) => execFileSync('git', ['--no-optional-locks', ...args], {
-      cwd, encoding: 'utf8',
-      env: {
-        PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: dir, GIT_CONFIG_NOSYSTEM: '1',
-        GIT_AUTHOR_NAME: 'Fixture', GIT_COMMITTER_NAME: 'Fixture',
-        GIT_AUTHOR_EMAIL: 'fixture@example.invalid', GIT_COMMITTER_EMAIL: 'fixture@example.invalid',
-      },
-    }).trim();
+    const roots = ['a', 'b'].map((side) => join(dir, side, 'project'));
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync('git', ['--no-optional-locks', ...args], {
+        cwd,
+        encoding: 'utf8',
+        env: {
+          PATH: process.env.PATH,
+          SystemRoot: process.env.SystemRoot,
+          HOME: dir,
+          GIT_CONFIG_NOSYSTEM: '1',
+          GIT_AUTHOR_NAME: 'Fixture',
+          GIT_COMMITTER_NAME: 'Fixture',
+          GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
+          GIT_COMMITTER_EMAIL: 'fixture@example.invalid',
+        },
+      }).trim();
     for (const [n, root] of roots.entries()) {
       mkdirSync(root, { recursive: true });
       git(root, 'init', '-q', '-b', 'main', '--template=');
@@ -540,20 +643,27 @@ it('C13.22 cancels a Hard Reset to a different commit without touching either re
       git(root, 'add', '--', 'work.txt');
       writeFileSync(join(root, 'work.txt'), `${n}:unstaged`);
     }
-    const snapshot = () => roots.map(root => ({
-      refs: git(root, 'show-ref', '--head'),
-      status: git(root, 'status', '--porcelain=v1'),
-      index: readFileSync(join(root, '.git/index')),
-      file: readFileSync(join(root, 'work.txt')),
-    }));
+    const snapshot = () =>
+      roots.map((root) => ({
+        refs: git(root, 'show-ref', '--head'),
+        status: git(root, 'status', '--porcelain=v1'),
+        index: readFileSync(join(root, '.git/index')),
+        file: readFileSync(join(root, 'work.txt')),
+      }));
     const before = snapshot();
     const target = git(roots[1], 'rev-parse', '@{upstream}');
     expect(target).not.toBe(git(roots[1], 'rev-parse', 'HEAD'));
     const onSubmit = vi.fn(async (_value: unknown) => undefined);
     rpcTransport.reply('dialogCancel', undefined);
-    render(<DialogView kind="ops.reset" dialogId="reset-b"
-      props={{ commits: [], branch: 'main', editable: true }} onSubmit={onSubmit}
-      onCancel={() => void commands.dialogCancel('reset-b')} />);
+    render(
+      <DialogView
+        kind="ops.reset"
+        dialogId="reset-b"
+        props={{ commits: [], branch: 'main', editable: true }}
+        onSubmit={onSubmit}
+        onCancel={() => void commands.dialogCancel('reset-b')}
+      />,
+    );
     const targetBox = screen.getByRole('textbox') as HTMLInputElement;
     fireEvent.input(targetBox, { target: { value: target } });
     fireEvent.click(screen.getByRole('radio', { name: 'Hard' }));
@@ -581,7 +691,7 @@ describe('ops.interactiveRebase', () => {
 
   it('lists the commits newest first with every action set to Pick', () => {
     open('ops.interactiveRebase', props);
-    expect(rows().map(r => r.querySelector('.subject')?.textContent)).toEqual(['second commit', 'first commit']);
+    expect(rows().map((r) => r.querySelector('.subject')?.textContent)).toEqual(['second commit', 'first commit']);
     expect(rows()[0].classList.contains('pick')).toBe(true);
     // The newest commit is selected, so its details are shown on the right.
     expect(document.querySelector('.details-pane')?.textContent).toContain('John');
@@ -608,7 +718,11 @@ describe('ops.interactiveRebase', () => {
     fireEvent.click(button('Continue Rebasing'));
     expect(cancel).not.toHaveBeenCalled();
     expect(submit).not.toHaveBeenCalled();
-    expect(rows().map(r => r.querySelector('.subject')?.textContent)).toEqual(['third commit', 'first commit', 'second commit']);
+    expect(rows().map((r) => r.querySelector('.subject')?.textContent)).toEqual([
+      'third commit',
+      'first commit',
+      'second commit',
+    ]);
     expect(rows()[0].classList.contains('drop')).toBe(true);
     fireEvent.mouseDown(rows()[1]);
     fireEvent.keyDown(table(), { key: 'r' });
@@ -617,8 +731,10 @@ describe('ops.interactiveRebase', () => {
     const start = button('Start Rebasing');
     fireEvent.click(start);
     const payload = submit.mock.calls[0][0] as { entries: { hash: string; action: string; message?: string }[] };
-    expect(payload.entries.map(e => [e.hash, e.action, e.message])).toEqual([
-      [hash(2), 'pick', undefined], [hash(1), 'reword', 'first revised\n\nbody one'], [hash(3), 'drop', undefined],
+    expect(payload.entries.map((e) => [e.hash, e.action, e.message])).toEqual([
+      [hash(2), 'pick', undefined],
+      [hash(1), 'reword', 'first revised\n\nbody one'],
+      [hash(3), 'drop', undefined],
     ]);
     expect(button('Cancel').disabled).toBe(true);
     fireEvent.keyDown(document, { key: 'Escape' });
@@ -653,7 +769,7 @@ describe('ops.interactiveRebase', () => {
     await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
     const { entries } = submit.mock.calls[0][0] as { entries: { hash: string; action: string }[] };
     // Oldest first: the first commit stays picked, the newest is dropped.
-    expect(entries.map(e => [e.hash, e.action])).toEqual([
+    expect(entries.map((e) => [e.hash, e.action])).toEqual([
       [hash(1), 'pick'],
       [hash(2), 'drop'],
     ]);
@@ -664,7 +780,7 @@ describe('ops.interactiveRebase', () => {
     fireEvent.mouseDown(rows()[0]);
     fireEvent.mouseDown(rows()[1], { ctrlKey: true });
     fireEvent.keyDown(table(), { key: 'd' });
-    await waitFor(() => expect(rows().every(r => r.classList.contains('drop'))).toBe(true));
+    await waitFor(() => expect(rows().every((r) => r.classList.contains('drop'))).toBe(true));
 
     fireEvent.click(button('Start Rebasing'));
     expect(screen.getByText('Cannot drop all commits')).toBeTruthy();
@@ -707,7 +823,9 @@ describe('ops.interactiveRebase', () => {
     // Select the older commit (second display row) and move it up (newer).
     fireEvent.mouseDown(rows()[1]);
     fireEvent.keyDown(table(), { key: 'ArrowUp', altKey: true });
-    await waitFor(() => expect(rows().map(r => r.querySelector('.subject')?.textContent)).toEqual(['first commit', 'second commit']));
+    await waitFor(() =>
+      expect(rows().map((r) => r.querySelector('.subject')?.textContent)).toEqual(['first commit', 'second commit']),
+    );
     // The modified marker offers Reset.
     expect(screen.getByText('Reset')).toBeTruthy();
   });
@@ -754,7 +872,7 @@ describe('ops.interactiveRebase', () => {
 });
 
 describe('ops.smartOperation', () => {
-  it('hides Force for merge and rebase while keeping Don\'t, Smart, and Cancel', async () => {
+  it("hides Force for merge and rebase while keeping Don't, Smart, and Cancel", async () => {
     for (const [operation, title, dontLabel, smartLabel] of [
       ['merge', 'Git Merge Problem', "Don't Merge", 'Smart Merge'],
       ['rebase', 'Git Rebase Problem', "Don't Rebase", 'Smart Rebase'],
@@ -776,26 +894,34 @@ describe('ops.smartOperation', () => {
     }
   });
 
-  it.each(['dont', 'cancel'])('C10.15/.17: checkout Smart %s never offers a broad Force or submits Smart implicitly', async choice => {
-    const { submit, cancel } = open('ops.smartOperation', {
-      operation: 'checkout', root: '/selected/beta', revision: hash(2),
-      files: ['nested/blocked.txt'], untracked: false,
-    });
-    expect(screen.getByText('Git Checkout Problem')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Force Checkout' })).toBeNull();
-    expect(screen.getByText('/selected/beta')).toBeTruthy();
-    expect(screen.getByText(hash(2))).toBeTruthy();
-    expect(screen.getByText('blocked.txt')).toBeTruthy();
-    expect(screen.getByText('nested')).toBeTruthy();
-    expect(screen.getByText(/Force checkout is unavailable because it can discard changes outside this list\./)).toBeTruthy();
-    if (choice === 'dont') {
-      fireEvent.click(button("Don't Checkout"));
-      await waitFor(() => expect(submit).toHaveBeenCalledExactlyOnceWith({ button: 'dont' }));
-      expect(cancel).not.toHaveBeenCalled();
-    } else {
-      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
-      expect(cancel).toHaveBeenCalledOnce();
-      expect(submit).not.toHaveBeenCalled();
-    }
-  });
+  it.each(['dont', 'cancel'])(
+    'C10.15/.17: checkout Smart %s never offers a broad Force or submits Smart implicitly',
+    async (choice) => {
+      const { submit, cancel } = open('ops.smartOperation', {
+        operation: 'checkout',
+        root: '/selected/beta',
+        revision: hash(2),
+        files: ['nested/blocked.txt'],
+        untracked: false,
+      });
+      expect(screen.getByText('Git Checkout Problem')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Force Checkout' })).toBeNull();
+      expect(screen.getByText('/selected/beta')).toBeTruthy();
+      expect(screen.getByText(hash(2))).toBeTruthy();
+      expect(screen.getByText('blocked.txt')).toBeTruthy();
+      expect(screen.getByText('nested')).toBeTruthy();
+      expect(
+        screen.getByText(/Force checkout is unavailable because it can discard changes outside this list\./),
+      ).toBeTruthy();
+      if (choice === 'dont') {
+        fireEvent.click(button("Don't Checkout"));
+        await waitFor(() => expect(submit).toHaveBeenCalledExactlyOnceWith({ button: 'dont' }));
+        expect(cancel).not.toHaveBeenCalled();
+      } else {
+        fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+        expect(cancel).toHaveBeenCalledOnce();
+        expect(submit).not.toHaveBeenCalled();
+      }
+    },
+  );
 });

@@ -57,7 +57,11 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
   const previews = useRef(new Map<string, number>());
   const selectionGeneration = useRef(0);
   useLayoutEffect(() => () => previews.current.clear(), [dialogId]);
-  const [selected, setSelected] = useState<string>(() => (props.repos[0]?.commits[0] ? `${props.repos[0].root}|${props.repos[0].commits[0].hash}` : props.repos[0]?.root ?? ''));
+  const [selected, setSelected] = useState<string>(() =>
+    props.repos[0]?.commits[0]
+      ? `${props.repos[0].root}|${props.repos[0].commits[0].hash}`
+      : (props.repos[0]?.root ?? ''),
+  );
   const [multiSel, setMultiSel] = useState<Set<string>>(new Set([selected]));
   const [editing, setEditing] = useState<{ root: string; what: 'remote' | 'target' } | null>(null);
   const [pushTags, setPushTags] = useState(props.tagsMode !== 'none');
@@ -82,8 +86,8 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
     return out;
   }, [repos]);
 
-  const selectedCommits = rows.filter(r => r.commit && multiSel.has(r.key));
-  const selectedRepoRows = rows.filter(r => !r.commit && multiSel.has(r.key));
+  const selectedCommits = rows.filter((r) => r.commit && multiSel.has(r.key));
+  const selectedRepoRows = rows.filter((r) => !r.commit && multiSel.has(r.key));
 
   useLayoutEffect(() => {
     setChanges([]);
@@ -91,8 +95,11 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
     const byRoot = new Map<string, { hashes: string[]; pushPreview: PushPreviewGeneration }>();
     const selection = ++selectionGeneration.current;
     for (const repo of repos) {
-      const hashes = repo.commits.filter(c => multiSel.has(repo.root) || multiSel.has(`${repo.root}|${c.hash}`)).map(c => c.hash);
-      if (hashes.length) byRoot.set(repo.root, { hashes, pushPreview: { target: repo.targetGeneration ?? 0, selection } });
+      const hashes = repo.commits
+        .filter((c) => multiSel.has(repo.root) || multiSel.has(`${repo.root}|${c.hash}`))
+        .map((c) => c.hash);
+      if (hashes.length)
+        byRoot.set(repo.root, { hashes, pushPreview: { target: repo.targetGeneration ?? 0, selection } });
     }
     if (!byRoot.size) {
       setLoadingChanges(false);
@@ -100,22 +107,26 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
     }
     let stale = false;
     setLoadingChanges(true);
-    Promise.all([...byRoot].map(async ([root, { hashes, pushPreview }]) => {
-      const files = await commands.dialogRebaseCommitChanges(dialogId, { root, hashes, pushPreview });
-      // Keep the generation on each returned row, not the current render: a
-      // superseded row can have the same path and right SHA but another base.
-      return (files as unknown as (Change & { hash: string })[]).map(file => ({ ...file, pushPreview }));
-    }))
-      .then(res => {
+    Promise.all(
+      [...byRoot].map(async ([root, { hashes, pushPreview }]) => {
+        const files = await commands.dialogRebaseCommitChanges(dialogId, { root, hashes, pushPreview });
+        // Keep the generation on each returned row, not the current render: a
+        // superseded row can have the same path and right SHA but another base.
+        return (files as unknown as (Change & { hash: string })[]).map((file) => ({ ...file, pushPreview }));
+      }),
+    )
+      .then((res) => {
         if (stale) return;
         const all = res.flat();
         setChanges(all);
         const exp = new Set<string>();
         const nodes = buildTree(all);
-        walkTree(nodes, n => n.children && exp.add(n.key));
+        walkTree(nodes, (n) => n.children && exp.add(n.key));
         setExpanded(exp);
       })
-      .catch(e => { if (!stale) setError(e instanceof Error ? e.message : String(e)); })
+      .catch((e) => {
+        if (!stale) setError(e instanceof Error ? e.message : String(e));
+      })
       .finally(() => !stale && setLoadingChanges(false));
     return () => {
       stale = true;
@@ -124,7 +135,8 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
 
   const fileNodes = useMemo(() => buildTree(changes), [changes]);
 
-  const update = (root: string, patch: Partial<PreviewRepo>) => setRepos(rs => rs.map(r => (r.root === root ? { ...r, ...patch } : r)));
+  const update = (root: string, patch: Partial<PreviewRepo>) =>
+    setRepos((rs) => rs.map((r) => (r.root === root ? { ...r, ...patch } : r)));
 
   const changeTarget = async (r: PushRepo, remote: string, target: string) => {
     setEditing(null);
@@ -132,9 +144,23 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
     setMultiSel(new Set([r.root]));
     const request = (previews.current.get(r.root) ?? 0) + 1;
     previews.current.set(r.root, request);
-    update(r.root, { remote, target, targetGeneration: request, commits: [], isNew: false, previewPending: true, previewError: undefined });
+    update(r.root, {
+      remote,
+      target,
+      targetGeneration: request,
+      commits: [],
+      isNew: false,
+      previewPending: true,
+      previewError: undefined,
+    });
     try {
-      const res = (await commands.dialogMethod(dialogId, 'commits', { root: r.root, remote, target, source: r.source, targetGeneration: request })) as unknown as { commits: PushCommit[]; isNew: boolean };
+      const res = (await commands.dialogMethod(dialogId, 'commits', {
+        root: r.root,
+        remote,
+        target,
+        source: r.source,
+        targetGeneration: request,
+      })) as unknown as { commits: PushCommit[]; isNew: boolean };
       if (previews.current.get(r.root) !== request) return;
       update(r.root, { commits: res.commits, isNew: res.isNew, previewPending: false });
     } catch (e) {
@@ -143,16 +169,24 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
     }
   };
 
-  const checked = repos.filter(r => (r.checked || !multi) && !r.problem);
-  const blocked = checked.some(r => r.previewPending || r.previewError !== undefined);
+  const checked = repos.filter((r) => (r.checked || !multi) && !r.problem);
+  const blocked = checked.some((r) => r.previewPending || r.previewError !== undefined);
   const totalCommits = checked.reduce((s, r) => s + r.commits.length, 0);
-  const canPush = !editing && !blocked && checked.some(r => r.commits.length > 0 || r.isNew || pushTags);
+  const canPush = !editing && !blocked && checked.some((r) => r.commits.length > 0 || r.isNew || pushTags);
 
   const doPush = async (force?: 'lease' | 'force') => {
     if (busy || !canPush) return;
     setBusy(true);
     const err = await submit({
-      repos: checked.map(r => ({ root: r.root, remote: r.remote, target: r.target, source: r.source, setUpstream: !r.hasUpstream, isNew: r.isNew, count: r.commits.length })),
+      repos: checked.map((r) => ({
+        root: r.root,
+        remote: r.remote,
+        target: r.target,
+        source: r.source,
+        setUpstream: !r.hasUpstream,
+        isNew: r.isNew,
+        count: r.commits.length,
+      })),
       force,
       tags: pushTags ? tagsMode : 'none',
       runHooks,
@@ -162,7 +196,7 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
   };
 
   const onKey = (e: KeyboardEvent) => {
-    const i = rows.findIndex(r => r.key === selected);
+    const i = rows.findIndex((r) => r.key === selected);
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       const n = rows[Math.max(0, Math.min(rows.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))];
@@ -176,7 +210,8 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
     }
   };
 
-  const detailsCommit = !selectedRepoRows.length && selectedCommits.length === 1 ? selectedCommits[0].commit : undefined;
+  const detailsCommit =
+    !selectedRepoRows.length && selectedCommits.length === 1 ? selectedCommits[0].commit : undefined;
 
   return (
     <DialogFrame
@@ -191,7 +226,13 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
       left={
         <>
           <Checkbox checked={pushTags} onChange={setPushTags} label={t('Push tags:')} />
-          <select class="combo" style={{ height: '24px' }} disabled={!pushTags} value={tagsMode} onChange={e => setTagsMode((e.currentTarget as HTMLSelectElement).value as 'all' | 'current')}>
+          <select
+            class="combo"
+            style={{ height: '24px' }}
+            disabled={!pushTags}
+            value={tagsMode}
+            onChange={(e) => setTagsMode((e.currentTarget as HTMLSelectElement).value as 'all' | 'current')}
+          >
             <option value="all">{t('All')}</option>
             <option value="current">{t('Current Branch')}</option>
           </select>
@@ -223,11 +264,13 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
       }
     >
       {repos.length === 1 && (
-        <Row label={t('Git root:')}><span style={{ overflowWrap: 'anywhere' }}>{repos[0].root}</span></Row>
+        <Row label={t('Git root:')}>
+          <span style={{ overflowWrap: 'anywhere' }}>{repos[0].root}</span>
+        </Row>
       )}
       <div class="push-body">
         <div class="push-left" tabIndex={0} ref={leftRef} onKeyDown={onKey}>
-          {rows.map(row => {
+          {rows.map((row) => {
             const sel = multiSel.has(row.key);
             if (!row.commit) {
               const r = row.repo;
@@ -236,20 +279,24 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
                   key={row.key}
                   class={`push-row ${sel ? 'selected' : ''}`}
                   style={{ fontWeight: 600 }}
-                  onMouseDown={e => select(row.key, e)}
+                  onMouseDown={(e) => select(row.key, e)}
                 >
                   {multi && (
                     <input
                       type="checkbox"
                       class="tree-check"
                       checked={r.checked}
-                      onClick={e => {
+                      onClick={(e) => {
                         e.stopPropagation();
                         update(r.root, { checked: !r.checked });
                       }}
                     />
                   )}
-                  {multi && <span title={r.root} style={{ fontWeight: 600 }}>{repos.some(other => other.name === r.name && other.root !== r.root) ? r.root : r.name}:</span>}
+                  {multi && (
+                    <span title={r.root} style={{ fontWeight: 600 }}>
+                      {repos.some((other) => other.name === r.name && other.root !== r.root) ? r.root : r.name}:
+                    </span>
+                  )}
                   <span class="push-target" style={{ fontWeight: 'normal' }}>
                     <span>{r.source}</span>
                     <span class="secondary">&nbsp;→&nbsp;</span>
@@ -259,17 +306,21 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
                       <TargetEditor
                         initial={r.target}
                         options={r.remoteBranches[r.remote] ?? []}
-                        onDone={v => (v && v !== r.target ? void changeTarget(r, r.remote, v) : setEditing(null))}
+                        onDone={(v) => (v && v !== r.target ? void changeTarget(r, r.remote, v) : setEditing(null))}
                       />
                     ) : (
                       <>
                         <span
                           class="editable"
-                          onMouseDown={e => e.stopPropagation()}
-                          onClick={e => {
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
                             if (r.remotes.length < 2) return;
                             showMenu(
-                              r.remotes.map(rem => ({ label: rem, checked: rem === r.remote, action: () => void changeTarget(r, rem, r.target) })),
+                              r.remotes.map((rem) => ({
+                                label: rem,
+                                checked: rem === r.remote,
+                                action: () => void changeTarget(r, rem, r.target),
+                              })),
                               anchorBelow(e.currentTarget as Element),
                             );
                           }}
@@ -277,12 +328,20 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
                           {r.remote}
                         </span>
                         <span>&nbsp;:&nbsp;</span>
-                        <span class="editable" onMouseDown={e => e.stopPropagation()} onClick={() => setEditing({ root: r.root, what: 'target' })}>
+                        <span
+                          class="editable"
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onClick={() => setEditing({ root: r.root, what: 'target' })}
+                        >
                           {r.target}
                         </span>
                         {r.previewPending && <span class="secondary">{t('Loading…')}</span>}
                         {r.previewError && <span class="error-text">{r.previewError}</span>}
-                        {r.isNew && <span class="push-tag" style={{ marginLeft: '6px' }}>{r.hasUpstream ? t('New') : t('New & Upstream')}</span>}
+                        {r.isNew && (
+                          <span class="push-tag" style={{ marginLeft: '6px' }}>
+                            {r.hasUpstream ? t('New') : t('New & Upstream')}
+                          </span>
+                        )}
                       </>
                     )}
                   </span>
@@ -291,7 +350,13 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
             }
             const c = row.commit;
             return (
-              <div key={row.key} class={`push-row ${sel ? 'selected' : ''}`} style={{ paddingLeft: '22px' }} onMouseDown={e => select(row.key, e)} data-tip={`${c.hash.slice(0, 8)} ${c.author} ${formatDate(c.date)}\n\n${c.body ?? c.subject}`}>
+              <div
+                key={row.key}
+                class={`push-row ${sel ? 'selected' : ''}`}
+                style={{ paddingLeft: '22px' }}
+                onMouseDown={(e) => select(row.key, e)}
+                data-tip={`${c.hash.slice(0, 8)} ${c.author} ${formatDate(c.date)}\n\n${c.body ?? c.subject}`}
+              >
                 <Icon name="vcs/commit" />
                 <span class="subject">{c.subject}</span>
                 <span class="meta">{c.author}</span>
@@ -301,11 +366,15 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
               </div>
             );
           })}
-          {!blocked && totalCommits === 0 && repos.every(r => !r.isNew) && <div class="empty-text">{t('No commits to push. Everything is up to date.')}</div>}
+          {!blocked && totalCommits === 0 && repos.every((r) => !r.isNew) && (
+            <div class="empty-text">{t('No commits to push. Everything is up to date.')}</div>
+          )}
         </div>
         <div class="push-right">
           <div class="toolbar" style={{ minHeight: '30px', borderBottom: '1px solid var(--border-subtle)' }}>
-            <span class="secondary">{changes.length ? (changes.length === 1 ? t('1 file') : t('{0} files', changes.length)) : ''}</span>
+            <span class="secondary">
+              {changes.length ? (changes.length === 1 ? t('1 file') : t('{0} files', changes.length)) : ''}
+            </span>
             <span class="spacer" />
             <button
               class="action-button"
@@ -325,8 +394,8 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
               expanded={expanded}
               onExpandedChange={setExpanded}
               selection={fileSel}
-              onSelectionChange={s => setFileSel(s)}
-              onOpen={n => {
+              onSelectionChange={(s) => setFileSel(s)}
+              onOpen={(n) => {
                 const ch = n.data as PushChange | undefined;
                 if (ch) showDiff(ch);
               }}
@@ -336,10 +405,18 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
           {detailsCommit && (
             <div class="details-pane">
               <div style={{ fontWeight: 600, marginBottom: '6px' }}>{detailsCommit.subject}</div>
-              {detailsCommit.body && detailsCommit.body !== detailsCommit.subject && <div style={{ marginBottom: '6px' }}>{detailsCommit.body.split('\n').slice(1).join('\n').trim()}</div>}
+              {detailsCommit.body && detailsCommit.body !== detailsCommit.subject && (
+                <div style={{ marginBottom: '6px' }}>{detailsCommit.body.split('\n').slice(1).join('\n').trim()}</div>
+              )}
               <div class="secondary">
                 <span class="mono">{detailsCommit.hash.slice(0, 8)}</span>{' '}
-                {t('{0} on {1}', detailsCommit.authorEmail ? `${detailsCommit.author} <${detailsCommit.authorEmail}>` : detailsCommit.author, formatDate(detailsCommit.date))}
+                {t(
+                  '{0} on {1}',
+                  detailsCommit.authorEmail
+                    ? `${detailsCommit.author} <${detailsCommit.authorEmail}>`
+                    : detailsCommit.author,
+                  formatDate(detailsCommit.date),
+                )}
               </div>
             </div>
           )}
@@ -355,9 +432,9 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
       else next.add(key);
       setMultiSel(next);
     } else if (e.shiftKey) {
-      const a = rows.findIndex(r => r.key === selected);
-      const b = rows.findIndex(r => r.key === key);
-      setMultiSel(new Set(rows.slice(Math.min(a, b), Math.max(a, b) + 1).map(r => r.key)));
+      const a = rows.findIndex((r) => r.key === selected);
+      const b = rows.findIndex((r) => r.key === key);
+      setMultiSel(new Set(rows.slice(Math.min(a, b), Math.max(a, b) + 1).map((r) => r.key)));
     } else {
       setMultiSel(new Set([key]));
       setSelected(key);
@@ -366,21 +443,30 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
 
   function showDiff(ch: PushChange) {
     const { pushPreview, ...change } = ch;
-    void commands.dialogRebaseShowDiff(dialogId, { change, hash: ch.hash, pushPreview })
-      .catch(e => setError(e instanceof Error ? e.message : String(e)));
+    void commands
+      .dialogRebaseShowDiff(dialogId, { change, hash: ch.hash, pushPreview })
+      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
   }
 
   function openDiff() {
     for (const k of fileSel) {
       let found: TreeNode | undefined;
-      walkTree(fileNodes, n => n.key === k && (found = n));
+      walkTree(fileNodes, (n) => n.key === k && (found = n));
       const ch = found?.data as PushChange | undefined;
       if (ch) showDiff(ch);
     }
   }
 });
 
-function TargetEditor({ initial, options, onDone }: { initial: string; options: string[]; onDone: (v: string | undefined) => void }) {
+function TargetEditor({
+  initial,
+  options,
+  onDone,
+}: {
+  initial: string;
+  options: string[];
+  onDone: (v: string | undefined) => void;
+}) {
   const [v, setV] = useState(initial);
   const ref = useRef<HTMLInputElement>(null);
   // Escape is intercepted by <DialogFrame> in the capture phase; claim it here to cancel the inline editor only.
@@ -399,9 +485,9 @@ function TargetEditor({ initial, options, onDone }: { initial: string; options: 
         value={v}
         list="push-target-options"
         spellcheck={false}
-        onInput={e => setV((e.currentTarget as HTMLInputElement).value)}
-        onMouseDown={e => e.stopPropagation()}
-        onKeyDown={e => {
+        onInput={(e) => setV((e.currentTarget as HTMLInputElement).value)}
+        onMouseDown={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
           if (e.key === 'Enter') {
             e.preventDefault();
             e.stopPropagation();
@@ -415,7 +501,7 @@ function TargetEditor({ initial, options, onDone }: { initial: string; options: 
         onBlur={() => onDone(v.trim())}
       />
       <datalist id="push-target-options">
-        {options.map(o => (
+        {options.map((o) => (
           <option value={o} key={o} />
         ))}
       </datalist>
@@ -428,7 +514,7 @@ type PushChange = Change & { hash: string; pushPreview: PushPreviewGeneration };
 function buildTree(changes: Change[]): TreeNode[] {
   return buildDirectoryTree(
     changes as PushChange[],
-    c => ({
+    (c) => ({
       key: `file:${c.root}:${c.pushPreview.target}:${c.pushPreview.selection}:${c.hash}:${c.path}`,
       label: c.path.slice(c.path.lastIndexOf('/') + 1),
       text: c.path,

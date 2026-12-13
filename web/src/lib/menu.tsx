@@ -64,7 +64,11 @@ export function closePopup() {
 /**
  * Shows arbitrary popup content (filter popups, pickers). The content gets a `close` callback.
  */
-export function showPopup(content: (close: () => void) => ComponentChildren, anchor: Anchor, opts: { onClose?: () => void; class?: string } = {}) {
+export function showPopup(
+  content: (close: () => void) => ComponentChildren,
+  anchor: Anchor,
+  opts: { onClose?: () => void; class?: string } = {},
+) {
   closeCurrent?.();
   const container = document.createElement('div');
   host().appendChild(container);
@@ -87,7 +91,17 @@ export function showPopup(content: (close: () => void) => ComponentChildren, anc
   return close;
 }
 
-function PopupFrame({ anchor, close, children, class: cls }: { anchor: Anchor; close: () => void; children: ComponentChildren; class?: string }) {
+function PopupFrame({
+  anchor,
+  close,
+  children,
+  class: cls,
+}: {
+  anchor: Anchor;
+  close: () => void;
+  children: ComponentChildren;
+  class?: string;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const el = ref.current;
@@ -151,8 +165,16 @@ function position(el: HTMLElement, a: Anchor) {
 }
 
 /** Shows a popup menu (context menu / action group popup). */
-export function showMenu(entries: MenuEntry[], anchor: Anchor, opts: { title?: string; searchable?: boolean; onClose?: () => void; class?: string } = {}) {
-  return showPopup(close => <MenuList entries={entries} close={close} title={opts.title} searchable={opts.searchable} />, anchor, { onClose: opts.onClose, class: opts.class });
+export function showMenu(
+  entries: MenuEntry[],
+  anchor: Anchor,
+  opts: { title?: string; searchable?: boolean; onClose?: () => void; class?: string } = {},
+) {
+  return showPopup(
+    (close) => <MenuList entries={entries} close={close} title={opts.title} searchable={opts.searchable} />,
+    anchor,
+    { onClose: opts.onClose, class: opts.class },
+  );
 }
 
 function isItem(e: MenuEntry): e is MenuItem {
@@ -211,7 +233,8 @@ function MenuList({
       }
       const row = listRef.current?.querySelector(`[data-index="${i}"]`);
       const popup = listRef.current?.closest('.popup');
-      if (row && popup) setSubmenu({ index: i, row: row.getBoundingClientRect(), parent: popup.getBoundingClientRect() });
+      if (row && popup)
+        setSubmenu({ index: i, row: row.getBoundingClientRect(), parent: popup.getBoundingClientRect() });
       return;
     }
     close();
@@ -247,11 +270,18 @@ function MenuList({
       } else if (ev.key === 'ArrowLeft' && depth > 0) {
         ev.preventDefault();
         (closeSelf ?? close)();
-      } else if (searchable !== false && depth === 0 && ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
-        setFilter(f => f + ev.key);
+      } else if (
+        searchable !== false &&
+        depth === 0 &&
+        ev.key.length === 1 &&
+        !ev.ctrlKey &&
+        !ev.metaKey &&
+        !ev.altKey
+      ) {
+        setFilter((f) => f + ev.key);
         setActive(-1);
       } else if (ev.key === 'Backspace' && filter) {
-        setFilter(f => f.slice(0, -1));
+        setFilter((f) => f.slice(0, -1));
       }
     };
     document.addEventListener('keydown', onKey, true);
@@ -267,7 +297,11 @@ function MenuList({
 
   return (
     <div ref={listRef} role="menu" onMouseLeave={() => !submenu && setActive(-1)}>
-      {title && <div class="menu-separator-text" style={{ paddingTop: 2 }}>{title}</div>}
+      {title && (
+        <div class="menu-separator-text" style={{ paddingTop: 2 }}>
+          {title}
+        </div>
+      )}
       {filter && (
         <div class="menu-search">
           <Icon name="general/search" size={16} /> <span style={{ marginLeft: 6 }}>{filter}</span>
@@ -292,10 +326,16 @@ function MenuList({
             onMouseEnter={() => setActive(i)}
             onClick={() => activate(i)}
           >
-            <span class="menu-icon">{e.checked ? <Icon name="actions/checked" /> : e.icon ? <Icon name={e.icon} /> : null}</span>
+            <span class="menu-icon">
+              {e.checked ? <Icon name="actions/checked" /> : e.icon ? <Icon name={e.icon} /> : null}
+            </span>
             <span class="menu-text">
               {e.label}
-              {e.hint && <span class="secondary" style={{ marginLeft: 8 }}>{e.hint}</span>}
+              {e.hint && (
+                <span class="secondary" style={{ marginLeft: 8 }}>
+                  {e.hint}
+                </span>
+              )}
             </span>
             {e.shortcut && <span class="menu-shortcut">{formatShortcut(e.shortcut)}</span>}
             {e.children && <Icon name="general/chevronRight" class="menu-arrow" />}
@@ -318,11 +358,27 @@ function MenuList({
   );
 }
 
-function SubmenuPopup({ row, parent, onEnter, entries, closeAll, closeSelf, depth }: { row: DOMRect; parent: DOMRect; onEnter: () => void; entries: MenuEntry[]; closeAll: () => void; closeSelf: () => void; depth: number }) {
+function SubmenuPopup({
+  row,
+  parent,
+  onEnter,
+  entries,
+  closeAll,
+  closeSelf,
+  depth,
+}: {
+  row: DOMRect;
+  parent: DOMRect;
+  onEnter: () => void;
+  entries: MenuEntry[];
+  closeAll: () => void;
+  closeSelf: () => void;
+  depth: number;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => placeSubmenu(ref.current!, row, parent), [row, parent]);
   return (
-    <div class="popup" ref={ref} onMouseDown={e => e.stopPropagation()} onMouseEnter={onEnter}>
+    <div class="popup" ref={ref} onMouseDown={(e) => e.stopPropagation()} onMouseEnter={onEnter}>
       <MenuList
         entries={entries}
         depth={depth}
@@ -337,7 +393,6 @@ function SubmenuPopup({ row, parent, onEnter, entries, closeAll, closeSelf, dept
   );
 }
 
-
 /**
  * Places a submenu like native (VS Code / JetBrains) menus: flush against the parent menu's right edge, or its left
  * edge when the right side has no room, with the first item level with the parent row.
@@ -347,7 +402,13 @@ function SubmenuPopup({ row, parent, onEnter, entries, closeAll, closeSelf, dept
  * it opens below that row, or above it, whichever fits (scrolling when needed). Covering the row would put a submenu
  * item right under the pointer, and the next click would run it by accident (issue #25).
  */
-export function placeSubmenu(el: HTMLElement, row: DOMRect, parent: DOMRect, vw = window.innerWidth, vh = window.innerHeight) {
+export function placeSubmenu(
+  el: HTMLElement,
+  row: DOMRect,
+  parent: DOMRect,
+  vw = window.innerWidth,
+  vh = window.innerHeight,
+) {
   el.style.maxHeight = '';
   const w = el.offsetWidth;
   const h = el.offsetHeight;

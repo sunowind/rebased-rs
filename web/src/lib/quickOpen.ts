@@ -94,7 +94,12 @@ const mruBoost = (rank: number) => Math.max(0, 6 - rank);
  *   in the order the host listed them; capped at `limit` (default 100).
  * - Non-blank query: only matching paths, best score first, with a small MRU boost on close ties.
  */
-export function rankQuickOpenFiles(files: readonly string[], query: string, mruPaths: readonly string[] = [], limit = 100): QuickOpenEntry[] {
+export function rankQuickOpenFiles(
+  files: readonly string[],
+  query: string,
+  mruPaths: readonly string[] = [],
+  limit = 100,
+): QuickOpenEntry[] {
   const cap = Math.max(0, limit);
   if (!cap) return [];
   const mruRank = new Map<string, number>();
@@ -128,7 +133,7 @@ export function rankQuickOpenFiles(files: readonly string[], query: string, mruP
     });
   });
   scored.sort((a, b) => b.entry.score - a.entry.score || a.rank - b.rank || a.index - b.index);
-  return scored.slice(0, cap).map(s => s.entry);
+  return scored.slice(0, cap).map((s) => s.entry);
 }
 
 // ---------------------------------------------------------------- Directory browse
@@ -249,7 +254,7 @@ export function listQuickOpenDirectory(
       (a.item.kind === b.item.kind ? 0 : a.item.kind === 'dir' ? -1 : 1) ||
       compareNames(a.item.name, b.item.name),
   );
-  return scored.slice(0, cap).map(s => s.item);
+  return scored.slice(0, cap).map((s) => s.item);
 }
 
 // ---------------------------------------------------------------- MRU store
@@ -298,7 +303,7 @@ export function loadQuickOpenMru(root: string, storage?: QuickOpenStorage | null
 /** Moves `path` to the front of the repository MRU list (deduplicated, capped) and returns the new list. */
 export function recordQuickOpenMru(root: string, path: string, storage?: QuickOpenStorage | null): string[] {
   const store = storage === undefined ? defaultStorage() : storage;
-  const next = [path, ...loadQuickOpenMru(root, store).filter(p => p !== path)].slice(0, QUICK_OPEN_MRU_LIMIT);
+  const next = [path, ...loadQuickOpenMru(root, store).filter((p) => p !== path)].slice(0, QUICK_OPEN_MRU_LIMIT);
   if (store) {
     try {
       store.setItem(quickOpenMruKey(root), JSON.stringify(next));

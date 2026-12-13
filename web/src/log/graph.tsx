@@ -111,12 +111,26 @@ function arrowPath(e: GraphEdge): string {
   const through = e.fromY === 0 && e.toY === 2;
   // Stubs end (down) or start (up) at the middle of the row; full edges get the arrow at their middle.
   const ax = through ? (x(e.fromLane) + x(e.toLane)) / 2 : e.arrow === 'down' ? x(e.toLane) : x(e.fromLane);
-  const tip = through ? ROW_H / 2 + (e.arrow === 'down' ? ARROW / 2 : -ARROW / 2) : e.arrow === 'down' ? y(e.toY) : y(e.fromY);
+  const tip = through
+    ? ROW_H / 2 + (e.arrow === 'down' ? ARROW / 2 : -ARROW / 2)
+    : e.arrow === 'down'
+      ? y(e.toY)
+      : y(e.fromY);
   const back = e.arrow === 'down' ? tip - ARROW : tip + ARROW;
   return `M ${ax - ARROW} ${back} L ${ax} ${tip} L ${ax + ARROW} ${back}`;
 }
 
-export function GraphCell({ row, width, head, onJump }: { row: GraphRow; width: number; head?: boolean; onJump?: (hash: string, toParent: boolean) => void }) {
+export function GraphCell({
+  row,
+  width,
+  head,
+  onJump,
+}: {
+  row: GraphRow;
+  width: number;
+  head?: boolean;
+  onJump?: (hash: string, toParent: boolean) => void;
+}) {
   return (
     <svg class="graph" width={width} height={ROW_H} viewBox={`0 0 ${width} ${ROW_H}`} aria-hidden="true">
       {row.edges.map((e, i) => {
@@ -139,16 +153,29 @@ export function GraphCell({ row, width, head, onJump }: { row: GraphRow; width: 
           <g
             key={i}
             class="graph-arrow"
-            onMouseDown={ev => ev.stopPropagation()}
-            onClick={ev => {
+            onMouseDown={(ev) => ev.stopPropagation()}
+            onClick={(ev) => {
               ev.stopPropagation();
               if (e.jump) onJump?.(e.jump, e.arrow === 'down');
             }}
           >
             <title>{e.arrow === 'down' ? t('Jump to Parent') : t('Jump to Child')}</title>
-            <rect x={Math.min(x(e.fromLane), x(e.toLane)) - 5} y={0} width={Math.abs(x(e.toLane) - x(e.fromLane)) + 10} height={ROW_H} fill="transparent" />
+            <rect
+              x={Math.min(x(e.fromLane), x(e.toLane)) - 5}
+              y={0}
+              width={Math.abs(x(e.toLane) - x(e.fromLane)) + 10}
+              height={ROW_H}
+              fill="transparent"
+            />
             {line}
-            <path d={arrowPath(e)} stroke={color} stroke-width={2} fill="none" stroke-linecap="round" stroke-linejoin="round" />
+            <path
+              d={arrowPath(e)}
+              stroke={color}
+              stroke-width={2}
+              fill="none"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
           </g>
         );
       })}

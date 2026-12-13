@@ -40,9 +40,9 @@ const worktree = (path: string, extra: Partial<WorktreeInfo> = {}): WorktreeInfo
   ...extra,
 });
 
-const roots = () => rpc.calls.map(c => c.root);
+const roots = () => rpc.calls.map((c) => c.root);
 const pending = (root: string): PendingCall => {
-  const call = rpc.calls.filter(c => c.root === root).pop();
+  const call = rpc.calls.filter((c) => c.root === root).pop();
   if (!call) throw new Error(`no pending RPC for ${root}`);
   return call;
 };
@@ -59,10 +59,11 @@ const settle = async (root: string, rows: WorktreeInfo[] | Error) => {
 beforeEach(() => {
   rpc.calls.length = 0;
   rpc.invoke.mockReset();
-  rpc.invoke.mockImplementation((_method: string, params: { root: string } & Record<string, unknown>) =>
-    new Promise<unknown>((resolve, reject) => {
-      rpc.calls.push({ root: params.root, params, resolve, reject });
-    }),
+  rpc.invoke.mockImplementation(
+    (_method: string, params: { root: string } & Record<string, unknown>) =>
+      new Promise<unknown>((resolve, reject) => {
+        rpc.calls.push({ root: params.root, params, resolve, reject });
+      }),
   );
 });
 
@@ -114,8 +115,10 @@ describe('WorktreesView', () => {
     expect(screen.queryByText('Nothing found')).toBeNull();
 
     // Both the toolbar and the error box offer a Refresh button; the error box one is the retry.
-    const retry = () => within(screen.getByText('Error').closest('.worktrees-empty') as HTMLElement)
-      .getByRole('button', { name: 'Refresh' });
+    const retry = () =>
+      within(screen.getByText('Error').closest('.worktrees-empty') as HTMLElement).getByRole('button', {
+        name: 'Refresh',
+      });
     fireEvent.click(retry());
     expect(roots()).toEqual(['/repo', '/repo']);
     expect(screen.getByText('git worktree list failed')).toBeTruthy();
@@ -228,7 +231,10 @@ describe('WorktreesView', () => {
 
     const mainRow = screen.getByText('branch-repo').closest('.worktrees-row') as HTMLElement;
     const linkedRow = screen.getByText('branch-build').closest('.worktrees-row') as HTMLElement;
-    expect(within(mainRow).getByRole('button', { name: 'The main worktree cannot be removed' })).toHaveProperty('disabled', true);
+    expect(within(mainRow).getByRole('button', { name: 'The main worktree cannot be removed' })).toHaveProperty(
+      'disabled',
+      true,
+    );
 
     fireEvent.click(within(linkedRow).getByRole('button', { name: 'Remove…' }));
     expect(screen.getByRole('alertdialog', { name: 'Remove Worktree' })).toBeTruthy();
@@ -274,27 +280,30 @@ describe('WorktreesView', () => {
     rerender(<WorktreesView root="/a" />);
     await settle('/a', [worktree('/a'), worktree('/a/linked')]);
     expect(screen.queryByRole('alertdialog')).toBeNull();
-    expect(rpc.calls.map(c => c.params)).toEqual(['/a', '/b', '/a'].map(root => ({ root, op: 'list' })));
+    expect(rpc.calls.map((c) => c.params)).toEqual(['/a', '/b', '/a'].map((root) => ({ root, op: 'list' })));
   });
 
-  it.each(['success', 'refusal', 'rejection'])('ignores a late Remove %s after switching repositories', async result => {
-    const { rerender } = render(<WorktreesView root="/a" />);
-    await settle('/a', [worktree('/a/linked')]);
-    fireEvent.click(screen.getByRole('button', { name: 'Remove…' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
-    const removal = pending('/a');
-    expect(removal.params).toEqual({ root: '/a', op: 'remove', path: '/a/linked' });
+  it.each(['success', 'refusal', 'rejection'])(
+    'ignores a late Remove %s after switching repositories',
+    async (result) => {
+      const { rerender } = render(<WorktreesView root="/a" />);
+      await settle('/a', [worktree('/a/linked')]);
+      fireEvent.click(screen.getByRole('button', { name: 'Remove…' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+      const removal = pending('/a');
+      expect(removal.params).toEqual({ root: '/a', op: 'remove', path: '/a/linked' });
 
-    rerender(<WorktreesView root="/b" />);
-    await settle('/b', [worktree('/b/linked')]);
-    await act(async () => {
-      if (result === 'rejection') removal.reject(new Error('A unavailable'));
-      else removal.resolve(result === 'success' ? null : { status: 'error', message: 'A busy' });
-    });
-    expect(roots()).toEqual(['/a', '/a', '/b']);
-    expect(screen.queryByText('Error')).toBeNull();
-    expect(screen.getByText('/b/linked')).toBeTruthy();
-  });
+      rerender(<WorktreesView root="/b" />);
+      await settle('/b', [worktree('/b/linked')]);
+      await act(async () => {
+        if (result === 'rejection') removal.reject(new Error('A unavailable'));
+        else removal.resolve(result === 'success' ? null : { status: 'error', message: 'A busy' });
+      });
+      expect(roots()).toEqual(['/a', '/a', '/b']);
+      expect(screen.queryByText('Error')).toBeNull();
+      expect(screen.getByText('/b/linked')).toBeTruthy();
+    },
+  );
 
   it('prunes stale worktree records from the toolbar and reports a host refusal', async () => {
     render(<WorktreesView root="/repo" />);
@@ -327,22 +336,25 @@ describe('B221/B225 worktree context menu', () => {
     return view;
   };
 
-  it.each([main, linked])('B221 binds all four menu entries to $path, with the revision only on Remote', async row => {
-    await show();
-    context(row.path);
-    fireEvent.keyDown(document, { key: 'Escape' });
-    expect(rpc.invoke).toHaveBeenCalledTimes(1);
-    for (const name of ['Open in Editor', 'Reveal in Finder', 'Open in Terminal', label]) choose(row.path, name);
-    expect(rpc.invoke.mock.calls).toEqual([
-      ['opsWorktrees', { root: main.path, op: 'list' }],
-      ['appOpenInEditor', { root: row.path }],
-      ['appRevealInFinder', { root: row.path }],
-      ['appOpenInTerminal', { root: row.path }],
-      ['appOpenRemoteInBrowser', { root: row.path, hash: row.head }],
-    ]);
-  });
+  it.each([main, linked])(
+    'B221 binds all four menu entries to $path, with the revision only on Remote',
+    async (row) => {
+      await show();
+      context(row.path);
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(rpc.invoke).toHaveBeenCalledTimes(1);
+      for (const name of ['Open in Editor', 'Reveal in Finder', 'Open in Terminal', label]) choose(row.path, name);
+      expect(rpc.invoke.mock.calls).toEqual([
+        ['opsWorktrees', { root: main.path, op: 'list' }],
+        ['appOpenInEditor', { root: row.path }],
+        ['appRevealInFinder', { root: row.path }],
+        ['appOpenInTerminal', { root: row.path }],
+        ['appOpenRemoteInBrowser', { root: row.path, hash: row.head }],
+      ]);
+    },
+  );
 
-  it.each(['switch', 'refresh', 'unmount'])('B221 closes only the worktree menu on %s', async action => {
+  it.each(['switch', 'refresh', 'unmount'])('B221 closes only the worktree menu on %s', async (action) => {
     const view = await show();
     context(linked.path);
     expect(screen.getByRole('menuitem', { name: label })).toBeTruthy();
@@ -353,22 +365,25 @@ describe('B221/B225 worktree context menu', () => {
     expect(rpc.invoke.mock.calls.every(([method]) => method === 'opsWorktrees')).toBe(true);
   });
 
-  it.each(['the repository has no remote', 'unrecognized remote URL: /private/path.git'])
-  ('B225 reports %s on the linked row without exposing the remote or replacing the list', async reason => {
-    await show();
-    choose(linked.path);
-    await settle(linked.path, new Error(reason));
-    const row = screen.getByText(linked.path).closest<HTMLElement>('.worktrees-row')!;
-    expect(within(row).getByRole('alert').textContent).toMatch(/browser.*remote/i);
-    expect(screen.queryByText(/private\/path/)).toBeNull();
-    expect(screen.getByText(main.path)).toBeTruthy();
-    expect(rpc.invoke).toHaveBeenCalledTimes(2);
-    choose(linked.path);
-    await act(async () => pending(linked.path).resolve(undefined));
-    expect(screen.queryByRole('alert')).toBeNull();
-    expect(rpc.invoke.mock.calls.slice(1)).toEqual([1, 2].map(() =>
-      ['appOpenRemoteInBrowser', { root: linked.path, hash: linked.head }]));
-  });
+  it.each(['the repository has no remote', 'unrecognized remote URL: /private/path.git'])(
+    'B225 reports %s on the linked row without exposing the remote or replacing the list',
+    async (reason) => {
+      await show();
+      choose(linked.path);
+      await settle(linked.path, new Error(reason));
+      const row = screen.getByText(linked.path).closest<HTMLElement>('.worktrees-row')!;
+      expect(within(row).getByRole('alert').textContent).toMatch(/browser.*remote/i);
+      expect(screen.queryByText(/private\/path/)).toBeNull();
+      expect(screen.getByText(main.path)).toBeTruthy();
+      expect(rpc.invoke).toHaveBeenCalledTimes(2);
+      choose(linked.path);
+      await act(async () => pending(linked.path).resolve(undefined));
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(rpc.invoke.mock.calls.slice(1)).toEqual(
+        [1, 2].map(() => ['appOpenRemoteInBrowser', { root: linked.path, hash: linked.head }]),
+      );
+    },
+  );
 
   it('B221 does not close another popup when its panel unmounts', async () => {
     const view = await show();

@@ -18,15 +18,33 @@ let dateFormat: Intl.DateTimeFormat | undefined;
 
 /** e.g. `2026/3/20 17:00` (24-hour, local time), localized through Intl.DateTimeFormat. */
 export function formatDate(sec: number) {
-  dateFormat ??= new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+  dateFormat ??= new Intl.DateTimeFormat(undefined, {
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
   return dateFormat.format(new Date(sec * 1000));
 }
 
 /** VcsLogColorManagerFactory.NEW_UI_ROOT_COLORS_OPENED_STATE (light, dark). */
 const ROOT_COLORS: [string, string][] = [
-  ['#FFE3EA', '#603239'], ['#E3F7E7', '#375239'], ['#E3E1F7', '#383275'], ['#FFEFE3', '#614438'], ['#D5ECEB', '#1D4D4A'],
-  ['#FFF5DB', '#5E4D33'], ['#FEE4FF', '#562B58'], ['#E8E2DD', '#624E3F'], ['#D5F2E8', '#0D573C'], ['#EFE5FF', '#3B3147'],
-  ['#DAF4F5', '#204145'], ['#ECE0EC', '#503250'], ['#FDF0D7', '#594D36'], ['#EBECF0', '#494B57'],
+  ['#FFE3EA', '#603239'],
+  ['#E3F7E7', '#375239'],
+  ['#E3E1F7', '#383275'],
+  ['#FFEFE3', '#614438'],
+  ['#D5ECEB', '#1D4D4A'],
+  ['#FFF5DB', '#5E4D33'],
+  ['#FEE4FF', '#562B58'],
+  ['#E8E2DD', '#624E3F'],
+  ['#D5F2E8', '#0D573C'],
+  ['#EFE5FF', '#3B3147'],
+  ['#DAF4F5', '#204145'],
+  ['#ECE0EC', '#503250'],
+  ['#FDF0D7', '#594D36'],
+  ['#EBECF0', '#494B57'],
 ];
 
 function rootColor(index: number, dark: boolean) {
@@ -50,7 +68,10 @@ const SIGNATURE_TEXT: Record<string, string> = {
  */
 function SignatureCell({ hash }: { hash: string }) {
   const sig = useLogSignature(hash);
-  const text = sig && sig.status !== 'N' ? `${SIGNATURE_TEXT[sig.status] ?? t('Signed')}${sig.signer ? `\n${sig.signer}` : ''}${sig.key ? `\n${t('Key: {0}', sig.key)}` : ''}` : undefined;
+  const text =
+    sig && sig.status !== 'N'
+      ? `${SIGNATURE_TEXT[sig.status] ?? t('Signed')}${sig.signer ? `\n${sig.signer}` : ''}${sig.key ? `\n${t('Key: {0}', sig.key)}` : ''}`
+      : undefined;
   return (
     <div class="cell signature" style={{ width: 'var(--w-signature)' }} data-tip={text} role="gridcell">
       {sig && sig.status === 'G' && <Icon name="git/verified" />}
@@ -98,8 +119,27 @@ interface LogRowProps {
 }
 
 /** One commit row. Memoized: scrolling / selection only re-renders the rows whose props changed. */
-function LogRow({ store: s, i, r, selected, highlightBranch, bold, dim, joinedTop, joinedBottom, repo, gw, dark, settings, currentBranch }: LogRowProps) {
-  const labels = refLabels(r.refs, { compact: settings.compactRefs, showTagNames: settings.showTagNames, currentBranch });
+function LogRow({
+  store: s,
+  i,
+  r,
+  selected,
+  highlightBranch,
+  bold,
+  dim,
+  joinedTop,
+  joinedBottom,
+  repo,
+  gw,
+  dark,
+  settings,
+  currentBranch,
+}: LogRowProps) {
+  const labels = refLabels(r.refs, {
+    compact: settings.compactRefs,
+    showTagNames: settings.showTagNames,
+    currentBranch,
+  });
   const cols = settings.columns;
   const author = r.an + (r.an !== r.cn ? '*' : '');
   const date = settings.preferCommitDate ? r.ct : r.at;
@@ -111,23 +151,32 @@ function LogRow({ store: s, i, r, selected, highlightBranch, bold, dim, joinedTo
       aria-rowindex={i + 1}
       aria-selected={selected}
       data-index={i}
-      onMouseDown={e => {
+      onMouseDown={(e) => {
         if (e.button === 2 && selected) return;
         void s.selectIndex(i, { shift: e.shiftKey, toggle: e.ctrlKey || e.metaKey, noScroll: true });
       }}
       onDblClick={() => runCommitAction(s, s.init.mode === 'history' ? 'historyDiff' : 'showDiff')}
-      onContextMenu={e => {
+      onContextMenu={(e) => {
         e.preventDefault();
         void commitMenu(s, anchorAt(e));
       }}
     >
       {repo && (
-        <div class={`cell root ${settings.showRootNames ? 'named' : ''} ${joinedTop ? 'joined-top' : ''} ${joinedBottom ? 'joined-bottom' : ''}`} style={{ background: rootColor(repo.color, dark) }} data-tip={`${repo.name}\n${repo.root}`}>
+        <div
+          class={`cell root ${settings.showRootNames ? 'named' : ''} ${joinedTop ? 'joined-top' : ''} ${joinedBottom ? 'joined-bottom' : ''}`}
+          style={{ background: rootColor(repo.color, dark) }}
+          data-tip={`${repo.name}\n${repo.root}`}
+        >
           {settings.showRootNames ? repo.name : ''}
         </div>
       )}
       <div class="cell subject" role="gridcell">
-        <GraphCell row={r.g} width={gw} head={repo ? r.h === repo.head.hash : r.h === s.head.hash} onJump={h => void jumpTo(s, h)} />
+        <GraphCell
+          row={r.g}
+          width={gw}
+          head={repo ? r.h === repo.head.hash : r.h === s.head.hash}
+          onJump={(h) => void jumpTo(s, h)}
+        />
         {settings.refsOnLeft && <RefLabels labels={labels} left />}
         <span class="subject-text" data-tip={r.s.length > 80 ? r.s : undefined}>
           {r.s}
@@ -135,7 +184,12 @@ function LogRow({ store: s, i, r, selected, highlightBranch, bold, dim, joinedTo
         {!settings.refsOnLeft && <RefLabels labels={labels} />}
       </div>
       {cols.author && (
-        <div class="cell author" style={{ width: 'var(--w-author)' }} data-tip={`${r.an} <${r.ae}>${r.an !== r.cn ? `\n${t('committed by {0}', r.cn)}` : ''}`} role="gridcell">
+        <div
+          class="cell author"
+          style={{ width: 'var(--w-author)' }}
+          data-tip={`${r.an} <${r.ae}>${r.an !== r.cn ? `\n${t('committed by {0}', r.cn)}` : ''}`}
+          role="gridcell"
+        >
           {author}
         </div>
       )}
@@ -217,7 +271,7 @@ export function LogTable() {
   for (let i = first; i < last; i++) visible.push({ i, r: s.rows.get(i) });
 
   useEffect(() => {
-    if (settings.columns.signature) void s.loadSignatures(visible.map(v => v.r?.h).filter((h): h is string => !!h));
+    if (settings.columns.signature) void s.loadSignatures(visible.map((v) => v.r?.h).filter((h): h is string => !!h));
   }, [first, last, s.rows.size, s.generation, settings.columns.signature]);
 
   const cols = settings.columns;
@@ -226,18 +280,31 @@ export function LogTable() {
   // The graph column keeps the width of the widest loaded row (quantized), so scrolling rows with fewer lanes
   // does not shift every column left and right. In a narrow table it gives way to the subject text instead of
   // eating the whole subject cell.
-  const fixedCols = (multiRoot ? 10 : 0) + (cols.author ? cw.author : 0) + (cols.date ? cw.date : 0) + (cols.hash ? cw.hash : 0) + (cols.signature ? cw.signature : 0) + 12;
+  const fixedCols =
+    (multiRoot ? 10 : 0) +
+    (cols.author ? cw.author : 0) +
+    (cols.date ? cw.date : 0) +
+    (cols.hash ? cw.hash : 0) +
+    (cols.signature ? cw.signature : 0) +
+    12;
   const graphMax = Math.max(40, Math.min(Math.max(60, width * 0.4), width - fixedCols - 140));
   const gw = Math.min(graphWidth(Math.ceil(s.maxLanes / 2) * 2), graphMax);
   const currentBranch = s.currentBranch;
-  const filteredToHead = s.filters.branches.length === 1 && (s.filters.branches[0] === 'HEAD' || s.filters.branches[0] === currentBranch);
+  const filteredToHead =
+    s.filters.branches.length === 1 && (s.filters.branches[0] === 'HEAD' || s.filters.branches[0] === currentBranch);
   // Like IntelliJ, the current branch is only highlighted when the log also shows commits outside of it;
   // when every loaded commit is in the current branch the highlight would only hide the selection.
-  const highlightBranch = settings.highlightCurrentBranch && !filteredToHead && s.init.mode === 'log' && s.anyOutsideHead;
+  const highlightBranch =
+    settings.highlightCurrentBranch && !filteredToHead && s.init.mode === 'log' && s.anyOutsideHead;
 
   const onScroll = () => {
     if (!ref.current) return;
-    s.tableLayoutScroll = { generation: s.generation, selection: s.selection, details: s.details, top: ref.current.scrollTop };
+    s.tableLayoutScroll = {
+      generation: s.generation,
+      selection: s.selection,
+      details: s.details,
+      top: ref.current.scrollTop,
+    };
     if (frame.current) return;
     frame.current = requestAnimationFrame(() => {
       frame.current = 0;
@@ -258,7 +325,14 @@ export function LogTable() {
     checkingReword.current = true;
     try {
       const info = await s.contextInfo(hashes);
-      if (stale() || document.activeElement !== ref.current || !info.inHead || info.mixedRoots || info.operation !== 'none') return;
+      if (
+        stale() ||
+        document.activeElement !== ref.current ||
+        !info.inHead ||
+        info.mixedRoots ||
+        info.operation !== 'none'
+      )
+        return;
       s.sendAction('commit', { id: 'reword', root, hashes });
     } catch (error) {
       if (!stale()) s.cb.onError?.(error);
@@ -314,7 +388,12 @@ export function LogTable() {
     // Cmd+Shift+C belongs to the Git Console of the shell; only plain Cmd+C copies the hashes.
     if (ctrl && !e.shiftKey && e.key.toLowerCase() === 'c') {
       e.preventDefault();
-      s.copyText(s.selectedRows().map(r => r.h).join(' '));
+      s.copyText(
+        s
+          .selectedRows()
+          .map((r) => r.h)
+          .join(' '),
+      );
     } else if (ctrl && !e.shiftKey && e.key.toLowerCase() === 'd') {
       e.preventDefault();
       runCommitAction(s, s.init.mode === 'history' ? 'historyDiff' : 'showDiff');
@@ -365,9 +444,21 @@ export function LogTable() {
   }
   if (cols.author) resizers.push({ col: 'author', right: right + cw.author });
 
-  const emptyFilters = !s.filters.text && !s.filters.users.length && !s.filters.paths.length && !s.filters.roots?.length && !s.filters.branches.length && !s.filters.since && !s.filters.until;
+  const emptyFilters =
+    !s.filters.text &&
+    !s.filters.users.length &&
+    !s.filters.paths.length &&
+    !s.filters.roots?.length &&
+    !s.filters.branches.length &&
+    !s.filters.since &&
+    !s.filters.until;
   // Column widths live in CSS variables on the table: a drag rewrites them without re-rendering the rows.
-  const widthVars = { '--w-author': `${cw.author}px`, '--w-date': `${cw.date}px`, '--w-hash': `${cw.hash}px`, '--w-signature': `${cw.signature}px` } as Record<string, string>;
+  const widthVars = {
+    '--w-author': `${cw.author}px`,
+    '--w-date': `${cw.date}px`,
+    '--w-hash': `${cw.hash}px`,
+    '--w-signature': `${cw.signature}px`,
+  } as Record<string, string>;
 
   return (
     <div class="table-wrap" ref={wrap} style={widthVars}>
@@ -408,20 +499,27 @@ export function LogTable() {
               {t('Signature')}
             </div>
           )}
-          {resizers.map(rz => (
+          {resizers.map((rz) => (
             <div
               key={rz.col}
               class="col-resizer"
               role="separator"
               aria-orientation="vertical"
               style={{ right: `${rz.right - 3}px` }}
-              onMouseDown={e => startResize(rz.col, e)}
+              onMouseDown={(e) => startResize(rz.col, e)}
             />
           ))}
         </div>
         <div style={{ height: `${Math.max(s.total, 0) * ROW_H + 8}px`, position: 'relative' }} role="rowgroup">
           {visible.map(({ i, r }) => {
-            if (!r) return <div key={`p${i}`} class="log-row placeholder" style={{ transform: `translateY(${i * ROW_H + 2}px)` }} />;
+            if (!r)
+              return (
+                <div
+                  key={`p${i}`}
+                  class="log-row placeholder"
+                  style={{ transform: `translateY(${i * ROW_H + 2}px)` }}
+                />
+              );
             const merge = r.p.length > 1;
             const picked = !!s.cherryPick?.nonPicked && !s.cherryPick.nonPicked.has(r.h);
             const repo = s.repoOf(r);
@@ -461,7 +559,18 @@ export function LogTable() {
               <button
                 type="button"
                 class="link"
-                onClick={() => void s.setFilters({ ...s.filters, branches: [], users: [], paths: [], roots: [], text: '', since: undefined, until: undefined })}
+                onClick={() =>
+                  void s.setFilters({
+                    ...s.filters,
+                    branches: [],
+                    users: [],
+                    paths: [],
+                    roots: [],
+                    text: '',
+                    since: undefined,
+                    until: undefined,
+                  })
+                }
               >
                 {t('Reset filters')}
               </button>

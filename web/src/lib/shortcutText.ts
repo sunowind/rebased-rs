@@ -19,20 +19,26 @@ export function formatShortcutFor(keys: string, mac: boolean): string {
   const key = parts.pop()!;
   const mods = parts.sort((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b));
   // On macOS, IntelliJ's ⌘ replaces Ctrl and is printed after ⌥ / ⇧.
-  const printed = [...mods.filter(m => m !== 'Ctrl' && m !== 'Cmd'), ...mods.filter(m => m === 'Ctrl' || m === 'Cmd')];
-  return printed.map(m => GLYPHS[m] ?? m).join('') + (ARROWS[key] ?? key);
+  const printed = [
+    ...mods.filter((m) => m !== 'Ctrl' && m !== 'Cmd'),
+    ...mods.filter((m) => m === 'Ctrl' || m === 'Cmd'),
+  ];
+  return printed.map((m) => GLYPHS[m] ?? m).join('') + (ARROWS[key] ?? key);
 }
 
 /** Rewrites the "Ctrl+X" style combos inside sentence-like texts ("Press Ctrl+Enter…") for the active platform. */
 export function formatHintFor(text: string, mac: boolean): string {
   if (!mac) return text.replace(/\bCmd\+/g, 'Ctrl+');
-  return text.replace(/(?:(?:Ctrl|Alt|Shift|Cmd)\+)+[\p{L}\p{N}]+/gu, m => formatShortcutFor(m, true));
+  return text.replace(/(?:(?:Ctrl|Alt|Shift|Cmd)\+)+[\p{L}\p{N}]+/gu, (m) => formatShortcutFor(m, true));
 }
 
 /**
  * True when a Backspace edits a Tree's speed-search text instead of reaching the tab's key handler: tabs that
  * delete their selection on plain ⌫ (macOS) must not see the key while a query is being typed.
  */
-export function speedSearchBackspace(e: { key: string; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean; shiftKey?: boolean }, search: string): boolean {
+export function speedSearchBackspace(
+  e: { key: string; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean; shiftKey?: boolean },
+  search: string,
+): boolean {
   return !!search && e.key === 'Backspace' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
 }

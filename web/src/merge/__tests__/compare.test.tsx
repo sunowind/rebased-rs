@@ -25,9 +25,14 @@ it.each([
     fireEvent.click(screen.getByRole('button', { name: 'Compare Contents' }));
     fireEvent.click(screen.getByRole('menuitem', { name: label }));
     expect(rpcTransport.callsOf('mergeCompare')).toHaveLength(1);
-    expect(rpcTransport.last('mergeCompare')?.args).toEqual(['compare-owner', {
-      mode, editorVersion: 23, ...(mode.includes('result') ? { result: text } : {}),
-    }]);
+    expect(rpcTransport.last('mergeCompare')?.args).toEqual([
+      'compare-owner',
+      {
+        mode,
+        editorVersion: 23,
+        ...(mode.includes('result') ? { result: text } : {}),
+      },
+    ]);
     expect(view.state.doc.toString()).toBe(text);
     expect(rpcTransport.callsOf('mergeProgress')).toHaveLength(0);
     expect(rpcTransport.callsOf('mergeFlushAndClose')).toHaveLength(0);
@@ -38,7 +43,9 @@ it.each([
 });
 
 it('reports a refused comparison without exposing the draft or offering to discard it', async () => {
-  rpcTransport.reply('mergeCompare', () => { throw new Error('private text'); });
+  rpcTransport.reply('mergeCompare', () => {
+    throw new Error('private text');
+  });
   render(<MergeApp init={twoConflicts} winId="compare-owner" />);
   fireEvent.click(screen.getByRole('button', { name: 'Compare Contents' }));
   fireEvent.click(screen.getByRole('menuitem', { name: 'Base and Result' }));

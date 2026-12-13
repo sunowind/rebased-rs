@@ -27,29 +27,44 @@ registerDialog<NewCommitMessageProps>('log.newCommitMessage', ({ props, submit, 
   };
   return (
     <DialogFrame
-      title={props.squash ? t('Squash Commits…') : props.shelfRename ? t('Rename Shelved Changelist') : t('New Commit Message')}
+      title={
+        props.squash
+          ? t('Squash Commits…')
+          : props.shelfRename
+            ? t('Rename Shelved Changelist')
+            : t('New Commit Message')
+      }
       width={600}
       onCancel={cancel}
       onOk={review ? cancel : ok}
       error={error}
       buttons={
         <>
-          <Button primary={!!review} onClick={cancel}>{t('Cancel')}</Button>
+          <Button primary={!!review} onClick={cancel}>
+            {t('Cancel')}
+          </Button>
           <Button primary={!review} onClick={ok} disabled={!message.trim()}>
-            {props.squash ? t('Squash Commits…') : props.shelfRename ? t('Rename') : props.okText ?? t('OK')}
+            {props.squash ? t('Squash Commits…') : props.shelfRename ? t('Rename') : (props.okText ?? t('OK'))}
           </Button>
         </>
       }
     >
       {props.label && <div style={{ padding: '2px 0 4px' }}>{props.label}</div>}
-      {review && props.details && <pre class="mono secondary" style={{ whiteSpace: 'pre-wrap', maxHeight: '150px', overflow: 'auto', userSelect: 'text' }}>{props.details}</pre>}
+      {review && props.details && (
+        <pre
+          class="mono secondary"
+          style={{ whiteSpace: 'pre-wrap', maxHeight: '150px', overflow: 'auto', userSelect: 'text' }}
+        >
+          {props.details}
+        </pre>
+      )}
       <textarea
         class="text-area mono"
         rows={12}
         autofocus
         spellcheck={false}
         value={message}
-        onInput={e => {
+        onInput={(e) => {
           setMessage((e.currentTarget as HTMLTextAreaElement).value);
           setError(undefined);
         }}

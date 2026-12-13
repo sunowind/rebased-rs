@@ -120,7 +120,9 @@
   font-variant-numeric: tabular-nums;
   max-width: 280px;
   flex: none;
-  transition: background-color 120ms ease-out, border-color 120ms ease-out;
+  transition:
+    background-color 120ms ease-out,
+    border-color 120ms ease-out;
 }
 
 .branch-pill:hover {
@@ -199,7 +201,9 @@
   align-items: center;
   justify-content: center;
   padding: 0;
-  transition: background-color 120ms ease-out, color 120ms ease-out;
+  transition:
+    background-color 120ms ease-out,
+    color 120ms ease-out;
 }
 
 .side-switch:hover {
@@ -250,7 +254,9 @@
   align-items: center;
   justify-content: center;
   padding: 0;
-  transition: background-color 120ms ease-out, color 120ms ease-out;
+  transition:
+    background-color 120ms ease-out,
+    color 120ms ease-out;
 }
 
 .side-stripe-button:hover {
@@ -273,7 +279,7 @@
 
 .shell-side-resizer::after,
 .shell-console-resizer::after {
-  content: '';
+  content: "";
   position: absolute;
   inset: -3px;
 }
@@ -327,7 +333,9 @@
   padding: 0 4px 0 8px;
   border-radius: 5px;
   color: var(--fg-secondary);
-  transition: background-color 120ms ease-out, color 120ms ease-out;
+  transition:
+    background-color 120ms ease-out,
+    color 120ms ease-out;
 }
 
 .tab:hover {
@@ -660,7 +668,7 @@
   overflow: auto;
   min-height: 0;
   padding: 4px 0;
-  font-family: 'JetBrains Mono', 'SF Mono', Menlo, monospace;
+  font-family: "JetBrains Mono", "SF Mono", Menlo, monospace;
   font-size: 12px;
   overscroll-behavior: contain;
   /* Skip rendering the feed while the console is collapsed / off-screen. */
@@ -758,7 +766,9 @@
   cursor: pointer;
   font: inherit;
   text-align: left;
-  transition: background-color 120ms ease-out, border-color 120ms ease-out;
+  transition:
+    background-color 120ms ease-out,
+    border-color 120ms ease-out;
 }
 
 .welcome-action:hover {
@@ -1031,7 +1041,7 @@
 }
 
 .toast-bar.indeterminate::after {
-  content: '';
+  content: "";
   display: block;
   height: 100%;
   width: 30%;
@@ -1218,7 +1228,9 @@
   font-size: 12px;
   cursor: pointer;
   white-space: nowrap;
-  transition: background-color 120ms ease-out, color 120ms ease-out;
+  transition:
+    background-color 120ms ease-out,
+    color 120ms ease-out;
 }
 
 .palette-chip:hover {

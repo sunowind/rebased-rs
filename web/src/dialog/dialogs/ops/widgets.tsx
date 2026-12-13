@@ -43,20 +43,20 @@ export function ComboField({
   useLayoutEffect(() => () => dismiss.current?.(), []);
   const filtered = useMemo(() => {
     const f = value.toLowerCase();
-    const exact = items.some(i => i.value === value);
-    return !editable || exact || !f ? items : items.filter(i => i.value.toLowerCase().includes(f));
+    const exact = items.some((i) => i.value === value);
+    return !editable || exact || !f ? items : items.filter((i) => i.value.toLowerCase().includes(f));
   }, [items, value, editable]);
 
   const openPopup = (list = filtered) => {
     if (!ref.current) return;
     setOpen(true);
     dismiss.current = showPopup(
-      close => (
+      (close) => (
         <ComboList
           items={list}
           current={value}
           width={ref.current!.offsetWidth}
-          onPick={v => {
+          onPick={(v) => {
             close();
             onChange(v);
             inputRef.current?.focus();
@@ -64,7 +64,13 @@ export function ComboField({
         />
       ),
       anchorBelow(ref.current),
-      { onClose: () => { dismiss.current = undefined; setOpen(false); }, class: 'combo-popup' },
+      {
+        onClose: () => {
+          dismiss.current = undefined;
+          setOpen(false);
+        },
+        class: 'combo-popup',
+      },
     );
   };
 
@@ -77,7 +83,11 @@ export function ComboField({
   }, [filtered, value]);
 
   return (
-    <div class={`combo-field ${error ? 'error' : ''}`} ref={ref} style={{ width: typeof width === 'number' ? `${width}px` : width }}>
+    <div
+      class={`combo-field ${error ? 'error' : ''}`}
+      ref={ref}
+      style={{ width: typeof width === 'number' ? `${width}px` : width }}
+    >
       <input
         ref={inputRef}
         class="combo-input"
@@ -86,12 +96,12 @@ export function ComboField({
         placeholder={placeholder}
         autofocus={autofocus}
         spellcheck={false}
-        onInput={e => {
+        onInput={(e) => {
           typed.current = true;
           onChange((e.currentTarget as HTMLInputElement).value);
         }}
         onClick={() => !editable && (open ? closePopup() : openPopup(items))}
-        onKeyDown={e => {
+        onKeyDown={(e) => {
           if (e.isComposing || e.keyCode === 229) return;
           if (e.key === 'ArrowDown' && !open) {
             e.preventDefault();
@@ -99,24 +109,44 @@ export function ComboField({
           }
         }}
       />
-      <button class="combo-arrow" tabIndex={-1} onMouseDown={e => e.preventDefault()} onClick={() => (open ? closePopup() : openPopup(items))}>
+      <button
+        class="combo-arrow"
+        tabIndex={-1}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => (open ? closePopup() : openPopup(items))}
+      >
         <Icon name="general/chevronDown" />
       </button>
     </div>
   );
 }
 
-function ComboList({ items, current, onPick, width }: { items: ComboItem[]; current: string; onPick: (v: string) => void; width: number }) {
-  const [active, setActive] = useState(Math.max(0, items.findIndex(i => i.value === current)));
+function ComboList({
+  items,
+  current,
+  onPick,
+  width,
+}: {
+  items: ComboItem[];
+  current: string;
+  onPick: (v: string) => void;
+  width: number;
+}) {
+  const [active, setActive] = useState(
+    Math.max(
+      0,
+      items.findIndex((i) => i.value === current),
+    ),
+  );
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'ArrowDown') {
         e.preventDefault();
-        setActive(a => Math.min(items.length - 1, a + 1));
+        setActive((a) => Math.min(items.length - 1, a + 1));
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
-        setActive(a => Math.max(0, a - 1));
+        setActive((a) => Math.max(0, a - 1));
       } else if (e.key === 'Enter' && items[active]) {
         e.preventDefault();
         e.stopPropagation();
@@ -129,13 +159,25 @@ function ComboList({ items, current, onPick, width }: { items: ComboItem[]; curr
   useEffect(() => {
     document.querySelector('.combo-popup .menu-item.active')?.scrollIntoView({ block: 'nearest' });
   }, [active]);
-  if (items.length === 0) return <div class="menu-item disabled" style={{ minWidth: `${width - 2}px` }}>{t('No branches')}</div>;
+  if (items.length === 0)
+    return (
+      <div class="menu-item disabled" style={{ minWidth: `${width - 2}px` }}>
+        {t('No branches')}
+      </div>
+    );
   return (
     <div style={{ minWidth: `${width - 2}px`, maxHeight: '300px' }}>
       {items.map((it, i) => (
         <>
-          {it.group && (i === 0 || items[i - 1].group !== it.group) && <div class="menu-separator-text">{it.group}</div>}
-          <div class={`menu-item ${i === active ? 'active' : ''}`} onMouseEnter={() => setActive(i)} onMouseDown={e => e.preventDefault()} onClick={() => onPick(it.value)}>
+          {it.group && (i === 0 || items[i - 1].group !== it.group) && (
+            <div class="menu-separator-text">{it.group}</div>
+          )}
+          <div
+            class={`menu-item ${i === active ? 'active' : ''}`}
+            onMouseEnter={() => setActive(i)}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => onPick(it.value)}
+          >
             {it.icon && (
               <span class="menu-icon">
                 <Icon name={it.icon} />
@@ -161,13 +203,28 @@ export interface OptionDef {
 /**
  * "Modify options ▾" link + chips of the selected options (GitMergeDialog / GitPullDialog / GitRebaseDialog).
  */
-export function OptionsLink({ title, options, selected, onChange }: { title: string; options: OptionDef[]; selected: string[]; onChange: (s: string[]) => void }) {
+export function OptionsLink({
+  title,
+  options,
+  selected,
+  onChange,
+}: {
+  title: string;
+  options: OptionDef[];
+  selected: string[];
+  onChange: (s: string[]) => void;
+}) {
   const ref = useRef<HTMLSpanElement>(null);
   const toggle = (id: string) => {
-    if (selected.includes(id)) onChange(selected.filter(s => s !== id));
+    if (selected.includes(id)) onChange(selected.filter((s) => s !== id));
     else {
-      const def = options.find(o => o.id === id)!;
-      onChange([...selected.filter(s => !(def.excludes ?? []).includes(s) && !(options.find(o => o.id === s)?.excludes ?? []).includes(id)), id]);
+      const def = options.find((o) => o.id === id)!;
+      onChange([
+        ...selected.filter(
+          (s) => !(def.excludes ?? []).includes(s) && !(options.find((o) => o.id === s)?.excludes ?? []).includes(id),
+        ),
+        id,
+      ]);
     }
   };
   return (
@@ -176,9 +233,17 @@ export function OptionsLink({ title, options, selected, onChange }: { title: str
       class="link modify-options"
       onClick={() =>
         showMenu(
-          options.map(o => {
-            const blocked = !selected.includes(o.id) && selected.some(s => (options.find(x => x.id === s)?.excludes ?? []).includes(o.id));
-            return { label: o.flag, hint: o.description, checked: selected.includes(o.id), disabled: blocked, action: () => toggle(o.id) };
+          options.map((o) => {
+            const blocked =
+              !selected.includes(o.id) &&
+              selected.some((s) => (options.find((x) => x.id === s)?.excludes ?? []).includes(o.id));
+            return {
+              label: o.flag,
+              hint: o.description,
+              checked: selected.includes(o.id),
+              disabled: blocked,
+              action: () => toggle(o.id),
+            };
           }),
           anchorBelow(ref.current!),
           { title, searchable: false },
@@ -190,12 +255,20 @@ export function OptionsLink({ title, options, selected, onChange }: { title: str
   );
 }
 
-export function OptionChips({ options, selected, onRemove }: { options: OptionDef[]; selected: string[]; onRemove: (id: string) => void }) {
+export function OptionChips({
+  options,
+  selected,
+  onRemove,
+}: {
+  options: OptionDef[];
+  selected: string[];
+  onRemove: (id: string) => void;
+}) {
   if (selected.length === 0) return null;
   return (
     <div class="chips">
-      {selected.map(id => {
-        const o = options.find(x => x.id === id);
+      {selected.map((id) => {
+        const o = options.find((x) => x.id === id);
         return (
           <span class="chip" key={id} data-tip={o?.description}>
             {o?.flag ?? id}
@@ -223,7 +296,10 @@ export function Hint({ children }: { children: ComponentChildren }) {
 export function formatDate(sec: number) {
   const d = new Date(sec * 1000);
   const now = new Date();
-  const time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }).toLowerCase().replace(' ', '\u00a0')
+  const time = d
+    .toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+    .toLowerCase()
+    .replace(' ', '\u00a0');
   if (d.toDateString() === now.toDateString()) return t('Today {0}', time);
   const y = new Date(now);
   y.setDate(now.getDate() - 1);

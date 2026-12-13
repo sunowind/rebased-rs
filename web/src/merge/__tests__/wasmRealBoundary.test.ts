@@ -25,7 +25,9 @@ beforeAll(async () => {
 describe('actual wasm-bindgen boundary', () => {
   it('preserves model golden cases, command order and unresolvable input', () => {
     const m = createMergeModel('a\nb\nc', 'a\nL\nc', 'a\nR\nc', 'none');
-    expect(m.changes).toMatchObject([{ base: [1, 2], left: [1, 2], right: [1, 2], kind: 'conflict', canResolve: false }]);
+    expect(m.changes).toMatchObject([
+      { base: [1, 2], left: [1, 2], right: [1, 2], kind: 'conflict', canResolve: false },
+    ]);
     const auto = runMergeCommand(m, { kind: 'resolveChangeAuto', index: 0 });
     expect(auto.lines).toEqual(['a', 'b', 'c']);
     expect(auto.resolvedCount).toBe(0);
@@ -40,7 +42,8 @@ describe('actual wasm-bindgen boundary', () => {
 
   it('exposes EOL, trailing newline, diff and error contracts', () => {
     for (const [base, left, right, expected, crlf] of [
-      ['', '', '', '', false], ['a\nb\n', 'a\nb\n', 'a\nb\n', 'a\nb\n', false],
+      ['', '', '', '', false],
+      ['a\nb\n', 'a\nb\n', 'a\nb\n', 'a\nb\n', false],
       ['a\r\nb\r\n', 'a\nb\n', 'a\nb', 'a\r\nb\r\n', true],
       ['a\nb', 'a\r\nb', 'a\nb', 'a\r\nb', true],
     ] as const) {
@@ -48,10 +51,15 @@ describe('actual wasm-bindgen boundary', () => {
       expect(m.crlf).toBe(crlf);
       expect(api.join_text_with_eol(JSON.stringify(m.lines), m.crlf)).toBe(expected);
     }
-    expect(JSON.parse(api.compute_line_diff('a\nb\nc', 'a\nB\nc\nd'))).toEqual([{ a0: 1, a1: 2, b0: 1, b1: 2 }, { a0: 3, a1: 3, b0: 3, b1: 4 }]);
+    expect(JSON.parse(api.compute_line_diff('a\nb\nc', 'a\nB\nc\nd'))).toEqual([
+      { a0: 1, a1: 2, b0: 1, b1: 2 },
+      { a0: 3, a1: 3, b0: 3, b1: 4 },
+    ]);
     expect(JSON.parse(api.compute_line_diff('', 'x'))).toEqual([{ a0: 0, a1: 0, b0: 0, b1: 1 }]);
     expect(() => api.run_merge_command('{', '{}')).toThrow();
-    expect(() => runMergeCommand(createMergeModel('a', 'b', 'c', 'none'), { kind: 'markResolved', index: 99 })).toThrow();
+    expect(() =>
+      runMergeCommand(createMergeModel('a', 'b', 'c', 'none'), { kind: 'markResolved', index: 99 }),
+    ).toThrow();
   });
 
   it('uses UTF-16 offsets on all three sides and positions decorations', () => {
@@ -61,16 +69,30 @@ describe('actual wasm-bindgen boundary', () => {
       expect(d[side]).toEqual([[6, 8]]);
       expect(texts[side].slice(...d[side][0])).toBe({ base: '🎉', left: '🦄', right: '🚀' }[side]);
       const doc = EditorState.create({ doc: texts[side] }).doc;
-      const decorations = buildDecorations(doc, [{ l0: 0, l1: 1, kind: 'conflict', resolved: false, inner: d[side] }], 'words');
+      const decorations = buildDecorations(
+        doc,
+        [{ l0: 0, l1: 1, kind: 'conflict', resolved: false, inner: d[side] }],
+        'words',
+      );
       const ranges: [number, number][] = [];
-      decorations.between(0, doc.length, (from, to) => { if (to > from) ranges.push([from, to]); });
+      decorations.between(0, doc.length, (from, to) => {
+        if (to > from) ranges.push([from, to]);
+      });
       expect(ranges).toEqual([[6, 8]]);
     }
   });
 
   it('keeps editor text and model history together across commands and manual edits', () => {
     const m = createMergeModel('a\nb\nc\nd\ne', 'a\nL\nc\nd\ne', 'a\nR\nc\nd\nE', 'none');
-    const view = new EditorView({ state: EditorState.create({ doc: m.lines.join('\n'), extensions: [history(), modelExtension(m.changes, { states: m.states, contentModified: m.contentModified }, m.sides)] }) });
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: m.lines.join('\n'),
+        extensions: [
+          history(),
+          modelExtension(m.changes, { states: m.states, contentModified: m.contentModified }, m.sides),
+        ],
+      }),
+    });
     const snapshot = () => ({ doc: view.state.doc.toString(), ...structuredClone(modelValue(view.state)) });
     try {
       const initial = snapshot();
@@ -78,24 +100,41 @@ describe('actual wasm-bindgen boundary', () => {
       const afterCommand = snapshot();
       expect(afterCommand.doc).toBe('a\nR\nc\nd\ne');
       expect(afterCommand.states[0]).toMatchObject({ start: 1, end: 2, resolvedRight: true, oneside: true });
-      view.dispatch({ changes: [{ from: 0, insert: 'head\n' }, { from: view.state.doc.length, insert: '\nend' }], annotations: [Transaction.userEvent.of('input'), isolateHistory.of('full')] });
+      view.dispatch({
+        changes: [
+          { from: 0, insert: 'head\n' },
+          { from: view.state.doc.length, insert: '\nend' },
+        ],
+        annotations: [Transaction.userEvent.of('input'), isolateHistory.of('full')],
+      });
       const afterMulti = snapshot();
       expect(afterMulti.doc).toBe('head\na\nR\nc\nd\ne\nend');
       expect(afterMulti.states[0]).toMatchObject({ start: 2, end: 3 });
       const start = view.state.doc.line(2).from;
       const end = view.state.doc.line(4).to;
-      view.dispatch({ changes: { from: start, to: end, insert: '手😀' }, annotations: [Transaction.userEvent.of('input'), isolateHistory.of('full')] });
+      view.dispatch({
+        changes: { from: start, to: end, insert: '手😀' },
+        annotations: [Transaction.userEvent.of('input'), isolateHistory.of('full')],
+      });
       const afterCross = snapshot();
       expect(afterCross.doc).toBe('head\n手😀\nd\ne\nend');
       expect(afterCommand.contentModified).toBe(true);
       expect(afterCross.contentModified).toBe(true);
-      expect(undo(view)).toBe(true); expect(snapshot()).toEqual(afterMulti);
-      expect(undo(view)).toBe(true); expect(snapshot()).toEqual(afterCommand);
-      expect(undo(view)).toBe(true); expect(snapshot()).toEqual(initial);
-      expect(redo(view)).toBe(true); expect(snapshot()).toEqual(afterCommand);
-      expect(redo(view)).toBe(true); expect(snapshot()).toEqual(afterMulti);
-      expect(redo(view)).toBe(true); expect(snapshot()).toEqual(afterCross);
-    } finally { view.destroy(); }
+      expect(undo(view)).toBe(true);
+      expect(snapshot()).toEqual(afterMulti);
+      expect(undo(view)).toBe(true);
+      expect(snapshot()).toEqual(afterCommand);
+      expect(undo(view)).toBe(true);
+      expect(snapshot()).toEqual(initial);
+      expect(redo(view)).toBe(true);
+      expect(snapshot()).toEqual(afterCommand);
+      expect(redo(view)).toBe(true);
+      expect(snapshot()).toEqual(afterMulti);
+      expect(redo(view)).toBe(true);
+      expect(snapshot()).toEqual(afterCross);
+    } finally {
+      view.destroy();
+    }
   });
   it('marks direct Result edits dirty, but not initialization or programmatic transactions', () => {
     const m = createMergeModel('base', 'left', 'right', 'none');
@@ -134,18 +173,49 @@ describe('actual wasm-bindgen boundary', () => {
       view.dispatch({ changes: { from: 5, insert: 'pasted-' }, userEvent: 'input.paste' });
       expect(text()).toBe('sync-pasted-base');
       expect(dirty()).toBe(true);
-    } finally { view.destroy(); }
+    } finally {
+      view.destroy();
+    }
   });
 
   it('reports real controller stats across command undo and redo', () => {
-    const settings = { highlight: 'lines' as const, ignore: 'none' as const, syncScroll: false, autoApply: false, collapseUnchanged: false };
+    const settings = {
+      highlight: 'lines' as const,
+      ignore: 'none' as const,
+      syncScroll: false,
+      autoApply: false,
+      collapseUnchanged: false,
+    };
     const base = 'a\nb\nc';
-    const controller = new MergeController({ path: 'f', fileName: 'f', titles: { left: [], result: [], right: [] }, base, left: 'a\nL\nc', right: 'a\nR\nc', settings, contextLines: 1, iterative: false }, settings, false);
+    const controller = new MergeController(
+      {
+        path: 'f',
+        fileName: 'f',
+        titles: { left: [], result: [], right: [] },
+        base,
+        left: 'a\nL\nc',
+        right: 'a\nR\nc',
+        settings,
+        contextLines: 1,
+        iterative: false,
+      },
+      settings,
+      false,
+    );
     const root = document.createElement('div');
     document.body.appendChild(root);
-    const host = () => { const outer = document.createElement('div'); const inner = document.createElement('div'); root.appendChild(outer); outer.appendChild(inner); return inner; };
+    const host = () => {
+      const outer = document.createElement('div');
+      const inner = document.createElement('div');
+      root.appendChild(outer);
+      outer.appendChild(inner);
+      return inner;
+    };
     const hosts = { left: host(), result: host(), right: host() };
-    const dividers: [SVGSVGElement, SVGSVGElement] = [document.createElementNS('http://www.w3.org/2000/svg', 'svg'), document.createElementNS('http://www.w3.org/2000/svg', 'svg')];
+    const dividers: [SVGSVGElement, SVGSVGElement] = [
+      document.createElementNS('http://www.w3.org/2000/svg', 'svg'),
+      document.createElementNS('http://www.w3.org/2000/svg', 'svg'),
+    ];
     try {
       controller.mount(hosts, dividers);
       expect(controller.stats).toEqual({ changes: 0, conflicts: 1 });
@@ -158,7 +228,9 @@ describe('actual wasm-bindgen boundary', () => {
       controller.redo();
       expect(controller.resultLines()).toEqual(['a', 'R', 'c']);
       expect(controller.stats).toEqual({ changes: 0, conflicts: 0 });
-    } finally { controller.destroy(); root.remove(); }
+    } finally {
+      controller.destroy();
+      root.remove();
+    }
   });
-
 });

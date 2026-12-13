@@ -24,13 +24,26 @@ function kindLabel(kind: ConsoleLineKind): string {
 }
 
 /** Time column of the console: locale-aware, 24h, tabular digits (the CSS keeps the column aligned). */
-const TIME_FORMAT = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+const TIME_FORMAT = new Intl.DateTimeFormat(undefined, {
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hour12: false,
+});
 
 function fmtTime(ts: number): string {
   return TIME_FORMAT.format(new Date(ts));
 }
 
-export function GitConsole({ lines, onClear, onCollapse }: { lines: ConsoleLineEvent[]; onClear: () => void; onCollapse: () => void }) {
+export function GitConsole({
+  lines,
+  onClear,
+  onCollapse,
+}: {
+  lines: ConsoleLineEvent[];
+  onClear: () => void;
+  onCollapse: () => void;
+}) {
   const [kinds, setKinds] = useState<ReadonlySet<ConsoleLineKind>>(() => new Set(ALL_KINDS));
   const bodyRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -46,7 +59,7 @@ export function GitConsole({ lines, onClear, onCollapse }: { lines: ConsoleLineE
     stick.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 24;
   };
 
-  const visible = lines.filter(l => kinds.has(l.kind));
+  const visible = lines.filter((l) => kinds.has(l.kind));
 
   return (
     <div class="git-console">
@@ -59,11 +72,11 @@ export function GitConsole({ lines, onClear, onCollapse }: { lines: ConsoleLineE
           tip={t('Show line kinds')}
           toggled={kinds.size < ALL_KINDS.length}
           menu={() =>
-            ALL_KINDS.map(kind => ({
+            ALL_KINDS.map((kind) => ({
               label: kindLabel(kind),
               checked: kinds.has(kind),
               action: () =>
-                setKinds(prev => {
+                setKinds((prev) => {
                   const next = new Set(prev);
                   if (next.has(kind)) next.delete(kind);
                   else next.add(kind);
@@ -87,7 +100,9 @@ export function GitConsole({ lines, onClear, onCollapse }: { lines: ConsoleLineE
                 {l.kind === 'cmd' ? '$ ' : ''}
                 {l.text}
               </span>
-              {l.kind === 'done' && l.exitCode != null && <span class="console-exit">{t('Exit code {0}', l.exitCode)}</span>}
+              {l.kind === 'done' && l.exitCode != null && (
+                <span class="console-exit">{t('Exit code {0}', l.exitCode)}</span>
+              )}
             </div>
           ))
         )}

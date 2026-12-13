@@ -114,7 +114,12 @@ export function installMockTauriIfRequested(): boolean {
   const query = new URLSearchParams(window.location.search);
   if (query.get('mock') !== '1') return false;
   const theme = query.get('theme');
-  const dark = theme === 'dark' ? true : theme === 'light' ? false : (window.matchMedia?.('(prefers-color-scheme: dark)')?.matches ?? false);
+  const dark =
+    theme === 'dark'
+      ? true
+      : theme === 'light'
+        ? false
+        : (window.matchMedia?.('(prefers-color-scheme: dark)')?.matches ?? false);
   window.__TAURI_INTERNALS__ = new MockHost({ stress: query.get('stress') === '1', dark }).internals();
   installed = true;
   return true;
@@ -300,7 +305,7 @@ function changesOf(index: number, pool: string[]): Change[] {
   const out: Change[] = [];
   for (let k = 0; k < count; k++) {
     const path = pool[(start + k) % pool.length];
-    if (out.some(c => c.path === path)) continue;
+    if (out.some((c) => c.path === path)) continue;
     const status = statuses[(index + k) % statuses.length];
     out.push({
       root: MOCK_ROOT,
@@ -389,7 +394,7 @@ function buildWorld(options: MockOptions): World {
     }
     return {
       hash: shortHash(index),
-      parents: parentIndexes.map(p => shortHash(p)),
+      parents: parentIndexes.map((p) => shortHash(p)),
       subject,
       body:
         index < 4
@@ -422,7 +427,17 @@ function buildWorld(options: MockOptions): World {
 
   const head: RepoHead = { branch: 'main', hash: commits[0].hash, detached: false, operation: 'none' };
   const refs: Ref[] = [
-    { fullName: 'refs/heads/main', name: 'main', type: 'local', hash: commits[0].hash, current: true, upstream: 'origin/main', ahead: 2, behind: 1, date: commits[0].date },
+    {
+      fullName: 'refs/heads/main',
+      name: 'main',
+      type: 'local',
+      hash: commits[0].hash,
+      current: true,
+      upstream: 'origin/main',
+      ahead: 2,
+      behind: 1,
+      date: commits[0].date,
+    },
     {
       fullName: `refs/heads/${featureBranch}`,
       name: featureBranch,
@@ -433,9 +448,31 @@ function buildWorld(options: MockOptions): World {
       behind: 0,
       date: commits[3].date,
     },
-    { fullName: 'refs/heads/release/2.x', name: 'release/2.x', type: 'local', hash: commits[8].hash, ahead: 0, behind: 4, date: commits[8].date },
-    { fullName: 'refs/heads/fix/splitter-flicker', name: 'fix/splitter-flicker', type: 'local', hash: commits[12].hash, favorite: true, date: commits[12].date },
-    { fullName: 'refs/remotes/origin/main', name: 'origin/main', type: 'remote', remote: 'origin', hash: commits[1].hash, date: commits[1].date },
+    {
+      fullName: 'refs/heads/release/2.x',
+      name: 'release/2.x',
+      type: 'local',
+      hash: commits[8].hash,
+      ahead: 0,
+      behind: 4,
+      date: commits[8].date,
+    },
+    {
+      fullName: 'refs/heads/fix/splitter-flicker',
+      name: 'fix/splitter-flicker',
+      type: 'local',
+      hash: commits[12].hash,
+      favorite: true,
+      date: commits[12].date,
+    },
+    {
+      fullName: 'refs/remotes/origin/main',
+      name: 'origin/main',
+      type: 'remote',
+      remote: 'origin',
+      hash: commits[1].hash,
+      date: commits[1].date,
+    },
     {
       fullName: `refs/remotes/origin/${featureBranch}`,
       name: `origin/${featureBranch}`,
@@ -444,8 +481,22 @@ function buildWorld(options: MockOptions): World {
       hash: commits[3].hash,
       date: commits[3].date,
     },
-    { fullName: 'refs/remotes/origin/release/2.x', name: 'origin/release/2.x', type: 'remote', remote: 'origin', hash: commits[8].hash, date: commits[8].date },
-    { fullName: 'refs/tags/v0.1.1', name: 'v0.1.1', type: 'tag', hash: commits[2].hash, favorite: true, date: commits[2].date },
+    {
+      fullName: 'refs/remotes/origin/release/2.x',
+      name: 'origin/release/2.x',
+      type: 'remote',
+      remote: 'origin',
+      hash: commits[8].hash,
+      date: commits[8].date,
+    },
+    {
+      fullName: 'refs/tags/v0.1.1',
+      name: 'v0.1.1',
+      type: 'tag',
+      hash: commits[2].hash,
+      favorite: true,
+      date: commits[2].date,
+    },
     { fullName: 'refs/tags/v0.1.0', name: 'v0.1.0', type: 'tag', hash: commits[9].hash, date: commits[9].date },
   ];
 
@@ -565,7 +616,10 @@ const TS_DIFF_OPS: DiffOp[] = [
   { t: ' ', s: '' },
   { t: ' ', s: '  async loadDetails() {' },
   { t: ' ', s: '    const hashes = [...this.selection];' },
-  { t: ' ', s: "    const d = await commands.logTabCall(this.tabId, { method: 'details', params: { hashes } }) as DetailsResult;" },
+  {
+    t: ' ',
+    s: "    const d = await commands.logTabCall(this.tabId, { method: 'details', params: { hashes } }) as DetailsResult;",
+  },
   { t: ' ', s: '    this.details = d;' },
   { t: ' ', s: "    this.emit(['details']);" },
   { t: ' ', s: '  }' },
@@ -608,9 +662,9 @@ function hunkOf(ops: DiffOp[], start: number, end: number): DiffHunk {
     if (ops[i].t !== '+') oldBefore++;
     if (ops[i].t !== '-') newBefore++;
   }
-  const lines: DiffLine[] = ops.slice(start, end).map(op => ({ t: op.t, s: op.s }));
-  const oldLines = lines.filter(l => l.t !== '+').length;
-  const newLines = lines.filter(l => l.t !== '-').length;
+  const lines: DiffLine[] = ops.slice(start, end).map((op) => ({ t: op.t, s: op.s }));
+  const oldLines = lines.filter((l) => l.t !== '+').length;
+  const newLines = lines.filter((l) => l.t !== '-').length;
   return {
     oldStart: oldLines ? oldBefore + 1 : oldBefore,
     oldLines,
@@ -622,8 +676,8 @@ function hunkOf(ops: DiffOp[], start: number, end: number): DiffHunk {
 
 /** Splits a unified-diff script into hunks with `context` unchanged lines around each cluster. */
 function makeHunks(ops: DiffOp[], context: number): { hunks: DiffHunk[]; oldTotal: number; newTotal: number } {
-  const oldTotal = ops.filter(op => op.t !== '+').length;
-  const newTotal = ops.filter(op => op.t !== '-').length;
+  const oldTotal = ops.filter((op) => op.t !== '+').length;
+  const newTotal = ops.filter((op) => op.t !== '-').length;
   const ctx = Math.max(0, Math.min(context, ops.length));
   const hunks: DiffHunk[] = [];
   let i = 0;
@@ -773,7 +827,7 @@ const MERGE_RIGHT: string[] = [
   'export function useRepos(): string[] {',
   '  const [repos, setRepos] = useState<string[]>([]);',
   '  useEffect(() => {',
-  "    void commands.appGetState().then(s => setRepos(s.repos.map(r => r.root)));",
+  '    void commands.appGetState().then(s => setRepos(s.repos.map(r => r.root)));',
   '  }, []);',
   '  return repos;',
   '}',
@@ -847,7 +901,14 @@ const MOCK_MARKDOWN = [
 ].join('\n');
 
 /** Sandbox CSV of the preview table (quoted field included, so the parser is exercised). */
-const MOCK_CSV = ['name,kind,size', 'README.md,markdown,412', 'flow.mmd,mermaid,64', '"logo, large.svg",image,1024', 'notes.txt,text,0', ''].join('\n');
+const MOCK_CSV = [
+  'name,kind,size',
+  'README.md,markdown,412',
+  'flow.mmd,mermaid,64',
+  '"logo, large.svg",image,1024',
+  'notes.txt,text,0',
+  '',
+].join('\n');
 
 /** Sandbox SVG: valid markup, rendered as an image by the preview (never injected as DOM). */
 const MOCK_SVG =
@@ -976,14 +1037,35 @@ class MockHost {
       { kind: 'cmd', text: 'git status --porcelain=v2 --branch', repoRoot: root, ts: now - 42_000 },
       { kind: 'out', text: '## branch.oid 9f2a1c93e1a0b7d4c8f5e6a2b3c4d5e6f7a8b9c0', repoRoot: root, ts: now - 41_900 },
       { kind: 'out', text: '## branch.head main', repoRoot: root, ts: now - 41_880 },
-      { kind: 'out', text: '1 .M N... 100644 100644 100644 3f2a1c9 8b7d2e1 web/src/log/store.ts', repoRoot: root, ts: now - 41_860 },
+      {
+        kind: 'out',
+        text: '1 .M N... 100644 100644 100644 3f2a1c9 8b7d2e1 web/src/log/store.ts',
+        repoRoot: root,
+        ts: now - 41_860,
+      },
       { kind: 'out', text: '? design/mockups/sandbox-notes.md', repoRoot: root, ts: now - 41_840 },
       { kind: 'done', text: 'exit 0', repoRoot: root, exitCode: 0, ts: now - 41_800 },
     ];
     this.files = [
       { root, path: 'web/src/log/store.ts', status: 'M', index: ' ', workTree: 'M', additions: 24, deletions: 6 },
-      { root, path: 'web/src/shell/TopToolbar.tsx', status: 'M', index: ' ', workTree: 'M', additions: 9, deletions: 3 },
-      { root, path: options.stress ? STRESS_FILES[0] : 'web/src/diff/DiffViewer.tsx', status: 'M', index: ' ', workTree: 'M', additions: 41, deletions: 12 },
+      {
+        root,
+        path: 'web/src/shell/TopToolbar.tsx',
+        status: 'M',
+        index: ' ',
+        workTree: 'M',
+        additions: 9,
+        deletions: 3,
+      },
+      {
+        root,
+        path: options.stress ? STRESS_FILES[0] : 'web/src/diff/DiffViewer.tsx',
+        status: 'M',
+        index: ' ',
+        workTree: 'M',
+        additions: 41,
+        deletions: 12,
+      },
       { root, path: 'web/src/merge/controller.ts', status: 'M', index: ' ', workTree: 'M', additions: 7, deletions: 7 },
       { root, path: 'docs/CONTRACTS.md', status: 'A', index: 'A', workTree: ' ', additions: 62, deletions: 0 },
       { root, path: 'web/src/lib/base.css', status: 'M', index: ' ', workTree: 'M', additions: 12, deletions: 4 },
@@ -1010,7 +1092,7 @@ class MockHost {
 
   private transformCallback(callback: (data: unknown) => void, once: boolean): number {
     const id = this.nextCallback++;
-    this.callbacks.set(id, data => {
+    this.callbacks.set(id, (data) => {
       if (once) this.callbacks.delete(id);
       callback(data);
     });
@@ -1029,7 +1111,10 @@ class MockHost {
     if (cmd === 'plugin:event|unlisten') {
       const event = str((args as Params | undefined)?.event) ?? '';
       const eventId = num((args as Params | undefined)?.eventId);
-      this.listeners.set(event, (this.listeners.get(event) ?? []).filter(id => id !== eventId));
+      this.listeners.set(
+        event,
+        (this.listeners.get(event) ?? []).filter((id) => id !== eventId),
+      );
       return null;
     }
     if (cmd === 'plugin:event|emit' || cmd === 'plugin:event|emit_to') return null;
@@ -1087,34 +1172,72 @@ class MockHost {
     };
     const d = (data ?? {}) as Params;
     switch (`${scope}\u0000${name}`) {
-      case 'app\u0000repos': typed('app-repos-event', { repos: data }); break;
-      case 'app\u0000activeRepo': typed('app-active-repo-event', { root: data }); break;
-      case 'app\u0000theme': typed('app-theme-event', { theme: data }); break;
-      case 'app\u0000toast': typed('app-toast-event', { toast: data }); break;
-      case 'app\u0000console': typed('app-console-event', { line: data }); break;
-      case 'app\u0000dialog:open': typed('app-dialog-open-event', { dialogId: d.dialogId, kind: d.kind, props: d.props ?? null }); break;
-      case 'app\u0000dialog:close': typed('app-dialog-close-event', { dialogId: d.dialogId }); break;
-      case 'commit\u0000state': typed('commit-state-event', { state: data }); break;
-      case 'branches\u0000state': typed('branches-state-event', { state: data }); break;
-      case 'branches\u0000fetching': typed('branches-fetching-event', { fetching: data }); break;
-      default: break;
+      case 'app\u0000repos':
+        typed('app-repos-event', { repos: data });
+        break;
+      case 'app\u0000activeRepo':
+        typed('app-active-repo-event', { root: data });
+        break;
+      case 'app\u0000theme':
+        typed('app-theme-event', { theme: data });
+        break;
+      case 'app\u0000toast':
+        typed('app-toast-event', { toast: data });
+        break;
+      case 'app\u0000console':
+        typed('app-console-event', { line: data });
+        break;
+      case 'app\u0000dialog:open':
+        typed('app-dialog-open-event', { dialogId: d.dialogId, kind: d.kind, props: d.props ?? null });
+        break;
+      case 'app\u0000dialog:close':
+        typed('app-dialog-close-event', { dialogId: d.dialogId });
+        break;
+      case 'commit\u0000state':
+        typed('commit-state-event', { state: data });
+        break;
+      case 'branches\u0000state':
+        typed('branches-state-event', { state: data });
+        break;
+      case 'branches\u0000fetching':
+        typed('branches-fetching-event', { fetching: data });
+        break;
+      default:
+        break;
     }
     if (scope === 'app' && name.startsWith('menu:')) typed('app-menu-event', { name });
     if (scope.startsWith('log:')) {
       const tabId = scope.slice(4);
       switch (name) {
-        case 'refresh': typed('log-refresh-event', { tabId, event: data }); break;
-        case 'settings': typed('log-settings-event', { tabId, settings: data }); break;
-        case 'loading': typed('log-loading-event', { tabId, loading: data }); break;
-        case 'optionsChanged': typed('log-options-changed-event', { tabId, options: d.options, total: d.total, done: d.done, gen: d.gen }); break;
-        case 'filtersReset': typed('log-filters-reset-event', { tabId, filters: d.filters ?? data }); break;
-        case 'signature': typed('log-signature-event', { tabId, signatures: d.signatures ?? data }); break;
-        case 'selectCommit': typed('log-select-commit-event', { tabId, hash: d.hash, index: d.index, total: d.total }); break;
-        default: break;
+        case 'refresh':
+          typed('log-refresh-event', { tabId, event: data });
+          break;
+        case 'settings':
+          typed('log-settings-event', { tabId, settings: data });
+          break;
+        case 'loading':
+          typed('log-loading-event', { tabId, loading: data });
+          break;
+        case 'optionsChanged':
+          typed('log-options-changed-event', { tabId, options: d.options, total: d.total, done: d.done, gen: d.gen });
+          break;
+        case 'filtersReset':
+          typed('log-filters-reset-event', { tabId, filters: d.filters ?? data });
+          break;
+        case 'signature':
+          typed('log-signature-event', { tabId, signatures: d.signatures ?? data });
+          break;
+        case 'selectCommit':
+          typed('log-select-commit-event', { tabId, hash: d.hash, index: d.index, total: d.total });
+          break;
+        default:
+          break;
       }
     }
-    if (scope.startsWith('dialog:') && name === 'rows') typed('dialog-rows-event', { dialogId: scope.slice(7), rows: data });
-    if (scope.startsWith('merge:') && name === 'merge:closeRequested') typed('merge-close-requested-event', { sessionId: scope.slice(6) });
+    if (scope.startsWith('dialog:') && name === 'rows')
+      typed('dialog-rows-event', { dialogId: scope.slice(7), rows: data });
+    if (scope.startsWith('merge:') && name === 'merge:closeRequested')
+      typed('merge-close-requested-event', { sessionId: scope.slice(6) });
   }
 
   // ------------------------------------------------------------ domain handlers
@@ -1198,7 +1321,12 @@ class MockHost {
     return {
       tabId,
       mode,
-      title: mode === 'log' ? `Log: ${repo.name}` : mode === 'history' ? `File History: ${MOCK_DIFF_PATH}` : 'Compare Branches',
+      title:
+        mode === 'log'
+          ? `Log: ${repo.name}`
+          : mode === 'history'
+            ? `File History: ${MOCK_DIFF_PATH}`
+            : 'Compare Branches',
       repos: [logRepo],
       multi: false,
       root: repo.root,
@@ -1232,7 +1360,7 @@ class MockHost {
   private logTab(tabId: string, method: string, params: Params): unknown {
     const { rows, refs, head, repo } = this.world;
     const history = this.tabs.get(tabId)?.mode === 'history';
-    const visible = history ? rows.filter(r => r.h === rows[3].h || r.h === rows[0].h) : rows;
+    const visible = history ? rows.filter((r) => r.h === rows[3].h || r.h === rows[0].h) : rows;
     switch (method) {
       case 'rows': {
         const start = Math.max(0, num(params.start) ?? 0);
@@ -1250,26 +1378,30 @@ class MockHost {
       case 'signatures': {
         const map: Record<string, SignatureInfo> = {};
         for (const hash of arr<string>(params.hashes)) {
-          const commit = this.world.commits.find(c => c.hash === hash);
+          const commit = this.world.commits.find((c) => c.hash === hash);
           map[hash] = commit?.signed
-            ? { status: 'G', signer: `${commit.author.name} <${commit.author.email}>`, key: hash.slice(0, 8).toUpperCase() }
+            ? {
+                status: 'G',
+                signer: `${commit.author.name} <${commit.author.email}>`,
+                key: hash.slice(0, 8).toUpperCase(),
+              }
             : { status: 'N' };
         }
         return map;
       }
       case 'authors':
-        return AUTHORS.map(a => `${a.name} <${a.email}>`);
+        return AUTHORS.map((a) => `${a.name} <${a.email}>`);
       case 'myBranches':
         return [repo.activeBranch ?? 'main', 'release/2.x'];
       case 'cherryPicked':
-        return { nonPicked: this.world.commits.slice(4, 7).map(c => c.hash) };
+        return { nonPicked: this.world.commits.slice(4, 7).map((c) => c.hash) };
       case 'context':
         return this.contextInfo(arr<string>(params.hashes));
       case 'containingBranches':
         return ['main', this.world.featureBranch, 'origin/main'];
       case 'findCommit': {
         const query = str(params.query) ?? '';
-        const index = rows.findIndex(r => r.h.startsWith(query) || r.s.toLowerCase().includes(query.toLowerCase()));
+        const index = rows.findIndex((r) => r.h.startsWith(query) || r.s.toLowerCase().includes(query.toLowerCase()));
         return index >= 0 ? { index, hash: rows[index].h } : undefined;
       }
       case 'setFilters':
@@ -1283,12 +1415,19 @@ class MockHost {
         return null;
       }
       case 'refresh': {
-        this.emit(`log:${tabId}`, 'refresh', { refs, head, repos: [{ root: MOCK_ROOT, name: repo.name, head, color: 0 }], total: visible.length, done: true, gen: 2 });
+        this.emit(`log:${tabId}`, 'refresh', {
+          refs,
+          head,
+          repos: [{ root: MOCK_ROOT, name: repo.name, head, color: 0 }],
+          total: visible.length,
+          done: true,
+          gen: 2,
+        });
         return null;
       }
       case 'selectRow': {
         const hash = str(params.hash);
-        const index = hash ? rows.findIndex(r => r.h === hash) : -1;
+        const index = hash ? rows.findIndex((r) => r.h === hash) : -1;
         if (index >= 0) this.emit(`log:${tabId}`, 'selectCommit', { hash: rows[index].h, index, total: rows.length });
         return null;
       }
@@ -1388,9 +1527,9 @@ class MockHost {
 
   private details(hashes: string[]): DetailsResult {
     const { commits } = this.world;
-    const picked = hashes.map(hash => commits.findIndex(c => c.hash === hash)).filter(i => i >= 0);
+    const picked = hashes.map((hash) => commits.findIndex((c) => c.hash === hash)).filter((i) => i >= 0);
     const indexes = picked.length ? picked : [0];
-    const details: CommitDetails[] = indexes.map(index => {
+    const details: CommitDetails[] = indexes.map((index) => {
       const commit = commits[index];
       return {
         hash: commit.hash,
@@ -1420,15 +1559,15 @@ class MockHost {
 
   private contextInfo(hashes: string[]): ContextInfo {
     const { rows, head, refs } = this.world;
-    const selected = hashes.map(h => rows.find(r => r.h === h)).filter((r): r is RowData => !!r);
+    const selected = hashes.map((h) => rows.find((r) => r.h === h)).filter((r): r is RowData => !!r);
     const single = selected.length === 1 ? selected[0] : undefined;
     const isHead = !!single && single.h === head.hash;
     return {
-      inHead: selected.every(r => r.b),
-      pushed: selected.every(r => !r.b),
-      hasMerges: selected.some(r => r.p.length > 1),
+      inHead: selected.every((r) => r.b),
+      pushed: selected.every((r) => !r.b),
+      hasMerges: selected.some((r) => r.p.length > 1),
       isHead,
-      refs: single ? refs.filter(r => r.hash === single.h) : [],
+      refs: single ? refs.filter((r) => r.hash === single.h) : [],
       webUrl: single ? `https://github.com/rebased-rs/rebased-rs/commit/${single.h}` : undefined,
       operation: 'none',
       mixedRoots: false,
@@ -1445,18 +1584,42 @@ class MockHost {
       name: 'Changes',
       comment: 'Work in progress of the pre-M3 sandbox',
       isDefault: true,
-      files: this.files.map(f => fileKey(f.root, f.path)),
+      files: this.files.map((f) => fileKey(f.root, f.path)),
       changes: this.files,
     };
-    const unversioned: Change[] = [{ root: MOCK_ROOT, path: 'design/mockups/sandbox-notes.md', status: '?', additions: 18, deletions: 0 }];
+    const unversioned: Change[] = [
+      { root: MOCK_ROOT, path: 'design/mockups/sandbox-notes.md', status: '?', additions: 18, deletions: 0 },
+    ];
     const ignored: Change[] = [{ root: MOCK_ROOT, path: 'dist/bundle.js', status: '!', binary: true }];
     const conflicts: Change[] = [];
     const shelfFiles: ShelfFileInfo[] = [
-      { root: MOCK_ROOT, path: 'web/src/merge/controller.ts', status: 'M', additions: 31, deletions: 8, oldBlob: '3f2a1c9', newBlob: '8b7d2e1' },
-      { root: MOCK_ROOT, path: 'web/src/log/graph.tsx', status: 'M', additions: 6, deletions: 2, oldBlob: '4a5b6c7', newBlob: '9d8e7f6' },
+      {
+        root: MOCK_ROOT,
+        path: 'web/src/merge/controller.ts',
+        status: 'M',
+        additions: 31,
+        deletions: 8,
+        oldBlob: '3f2a1c9',
+        newBlob: '8b7d2e1',
+      },
+      {
+        root: MOCK_ROOT,
+        path: 'web/src/log/graph.tsx',
+        status: 'M',
+        additions: 6,
+        deletions: 2,
+        oldBlob: '4a5b6c7',
+        newBlob: '9d8e7f6',
+      },
     ];
     const shelves: ShelfInfo[] = [
-      { id: 'shelf-1', root: MOCK_ROOT, name: 'pre-m3-sandbox', date: Math.floor(Date.now() / 1000) - 5 * 86_400, files: shelfFiles },
+      {
+        id: 'shelf-1',
+        root: MOCK_ROOT,
+        name: 'pre-m3-sandbox',
+        date: Math.floor(Date.now() / 1000) - 5 * 86_400,
+        files: shelfFiles,
+      },
     ];
     const stashes: StashInfo[] = [
       {
@@ -1470,7 +1633,9 @@ class MockHost {
         repoName: repo.name,
       },
     ];
-    const repos: CommitRepoInfo[] = [{ root: repo.root, name: repo.name, branch: head.branch, headHash: head.hash, operation: 'none' }];
+    const repos: CommitRepoInfo[] = [
+      { root: repo.root, name: repo.name, branch: head.branch, headHash: head.hash, operation: 'none' },
+    ];
     const settings: CommitViewSettings = {
       groupByDirectory: true,
       groupByRepository: false,
@@ -1514,12 +1679,20 @@ class MockHost {
       case 'amendCandidates': {
         const author = (index: number) => {
           const commit = commits[index];
-          return { hash: commit.hash, subject: commit.subject, author: commit.author.name, date: commit.date, root: MOCK_ROOT };
+          return {
+            hash: commit.hash,
+            subject: commit.subject,
+            author: commit.author.name,
+            date: commit.date,
+            root: MOCK_ROOT,
+          };
         };
         return [author(0), author(1), author(2)];
       }
       case 'stashFiles':
-        return this.files.slice(0, 3).map(f => ({ ...f, left: `${head.hash?.slice(0, 8)}^`, right: head.hash?.slice(0, 8) ?? '' }));
+        return this.files
+          .slice(0, 3)
+          .map((f) => ({ ...f, left: `${head.hash?.slice(0, 8)}^`, right: head.hash?.slice(0, 8) ?? '' }));
       case 'shelfDiff':
       case 'stashDiff':
       case 'shelfCompareWithLocal':
@@ -1545,14 +1718,20 @@ class MockHost {
   }
 
   private identity(): CommitIdentity {
-    return { name: ME.name, email: ME.email, signingEnabled: true, signingKey: 'A1B2C3D4E5F60718', gpgFormat: 'openpgp' };
+    return {
+      name: ME.name,
+      email: ME.email,
+      signingEnabled: true,
+      signingKey: 'A1B2C3D4E5F60718',
+      gpgFormat: 'openpgp',
+    };
   }
 
   // ------------------------------------------------------------ branches popup
 
   private branchesState(): BranchesState {
     const { refs, head, repo, featureBranch } = this.world;
-    const branchRefs: BranchRef[] = refs.map(r => ({
+    const branchRefs: BranchRef[] = refs.map((r) => ({
       name: r.name,
       fullName: r.fullName,
       type: r.type === 'tag' ? 'tag' : r.type === 'remote' ? 'remote' : 'local',
@@ -1621,9 +1800,29 @@ class MockHost {
     const { repo, featureBranch } = this.world;
     const worktrees: WorktreeInfo[] = [
       { path: repo.root, head: this.world.head.hash ?? null, branch: 'main', bare: false, detached: false },
-      { path: `${MOCK_ROOT}/.worktrees/m3-sandbox`, head: this.world.commits[3].hash, branch: featureBranch, bare: false, detached: false },
-      { path: `${MOCK_ROOT}/.worktrees/release-2.x`, head: this.world.commits[8].hash, branch: 'release/2.x', bare: false, detached: false, locked: 'release build in progress' },
-      { path: `${MOCK_ROOT}/.worktrees/detached-qa`, head: this.world.commits[11].hash, branch: null, bare: false, detached: true, prunable: 'stale: the directory is gone' },
+      {
+        path: `${MOCK_ROOT}/.worktrees/m3-sandbox`,
+        head: this.world.commits[3].hash,
+        branch: featureBranch,
+        bare: false,
+        detached: false,
+      },
+      {
+        path: `${MOCK_ROOT}/.worktrees/release-2.x`,
+        head: this.world.commits[8].hash,
+        branch: 'release/2.x',
+        bare: false,
+        detached: false,
+        locked: 'release build in progress',
+      },
+      {
+        path: `${MOCK_ROOT}/.worktrees/detached-qa`,
+        head: this.world.commits[11].hash,
+        branch: null,
+        bare: false,
+        detached: true,
+        prunable: 'stale: the directory is gone',
+      },
     ];
     const op = str(params.op);
     return op === 'list' ? worktrees : null;
@@ -1681,7 +1880,7 @@ class MockHost {
       path: 'web/src/lib/useRepo.ts',
       fileName: 'useRepo.ts',
       titles: {
-        left: titleParts("Yours (", 'main)'),
+        left: titleParts('Yours (', 'main)'),
         result: titleParts('Result'),
         right: titleParts('Theirs (', `${this.world.featureBranch})`),
       },

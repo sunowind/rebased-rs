@@ -2,7 +2,15 @@
 // relative images and the link scheme allow list (the XSS boundary of the Markdown preview).
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { base64ToBlobUrl, extensionOf, getPreviewKind, isBinaryImage, isSafeLinkHref, isTabSeparated, resolveRelativeRepoPath } from '../mediaKind';
+import {
+  base64ToBlobUrl,
+  extensionOf,
+  getPreviewKind,
+  isBinaryImage,
+  isSafeLinkHref,
+  isTabSeparated,
+  resolveRelativeRepoPath,
+} from '../mediaKind';
 
 const created: string[] = [];
 
@@ -31,7 +39,8 @@ describe('getPreviewKind', () => {
   it('classifies every previewable extension', () => {
     for (const p of ['a.md', 'a.mdx', 'docs/notes.markdown', 'A.MD']) expect(getPreviewKind(p), p).toBe('markdown');
     for (const p of ['flow.mmd', 'flow.mermaid']) expect(getPreviewKind(p), p).toBe('mermaid');
-    for (const p of ['a.png', 'a.jpg', 'a.jpeg', 'a.webp', 'a.gif', 'a.svg', 'a.ico', 'a.bmp', 'a.avif']) expect(getPreviewKind(p), p).toBe('image');
+    for (const p of ['a.png', 'a.jpg', 'a.jpeg', 'a.webp', 'a.gif', 'a.svg', 'a.ico', 'a.bmp', 'a.avif'])
+      expect(getPreviewKind(p), p).toBe('image');
     for (const p of ['data.csv', 'data.tsv']) expect(getPreviewKind(p), p).toBe('csv');
   });
 
@@ -42,7 +51,8 @@ describe('getPreviewKind', () => {
 
 describe('isBinaryImage', () => {
   it('is true for raster formats only', () => {
-    for (const p of ['a.png', 'a.PNG', 'b.jpg', 'c.jpeg', 'd.webp', 'e.gif', 'f.ico', 'g.bmp', 'h.avif']) expect(isBinaryImage(p), p).toBe(true);
+    for (const p of ['a.png', 'a.PNG', 'b.jpg', 'c.jpeg', 'd.webp', 'e.gif', 'f.ico', 'g.bmp', 'h.avif'])
+      expect(isBinaryImage(p), p).toBe(true);
     // An SVG is text that happens to render as an image: it keeps its code mode.
     expect(isBinaryImage('icon.svg')).toBe(false);
     expect(isBinaryImage('notes.md')).toBe(false);
@@ -116,13 +126,28 @@ describe('resolveRelativeRepoPath', () => {
 
 describe('isSafeLinkHref', () => {
   it('allows web, mail and fragment links', () => {
-    for (const href of ['https://example.com', 'http://example.com/a?b#c', 'HTTPS://EXAMPLE.COM', 'mailto:a@b.c', '#section']) {
+    for (const href of [
+      'https://example.com',
+      'http://example.com/a?b#c',
+      'HTTPS://EXAMPLE.COM',
+      'mailto:a@b.c',
+      '#section',
+    ]) {
       expect(isSafeLinkHref(href), href).toBe(true);
     }
   });
 
   it('blocks script and data schemes', () => {
-    for (const href of ['javascript:alert(1)', 'JavaScript:alert(1)', 'data:text/html,<b>x</b>', 'vbscript:msgbox', 'file:///etc/passwd', '//evil.example.com', 'docs/other.md', '']) {
+    for (const href of [
+      'javascript:alert(1)',
+      'JavaScript:alert(1)',
+      'data:text/html,<b>x</b>',
+      'vbscript:msgbox',
+      'file:///etc/passwd',
+      '//evil.example.com',
+      'docs/other.md',
+      '',
+    ]) {
       expect(isSafeLinkHref(href), href).toBe(false);
     }
   });

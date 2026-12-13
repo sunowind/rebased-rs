@@ -89,10 +89,10 @@ export function listenEvent<T>(ev: ListenableEvent<T>, cb: (payload: T) => void)
   let unlisten: (() => void) | undefined;
   let cancelled = false;
   void ev
-    .listen(e => {
+    .listen((e) => {
       if (!cancelled) cb(e.payload);
     })
-    .then(fn => {
+    .then((fn) => {
       if (cancelled) fn();
       else unlisten = fn;
     })

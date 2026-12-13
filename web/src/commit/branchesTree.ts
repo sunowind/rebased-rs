@@ -23,7 +23,7 @@ export function matchText(text: string, query: string): number[] | undefined {
   if (!q) return [];
   const t = text.toLowerCase();
   const at = t.indexOf(q);
-  if (at >= 0) return [...Array(q.length).keys()].map(i => at + i);
+  if (at >= 0) return [...Array(q.length).keys()].map((i) => at + i);
   const out: number[] = [];
   let i = 0;
   for (const ch of q) {
@@ -84,18 +84,29 @@ export function buildBranchRows(state: BranchesState, o: TreeOptions): BranchRow
     } else actions.push({ kind: 'action', id: `action:${item.label}`, item });
   }
   rows.push(...actions);
-  if (actions.length && !(actions[actions.length - 1].kind === 'separator')) rows.push({ kind: 'separator', id: 'sep:top:end' });
+  if (actions.length && !(actions[actions.length - 1].kind === 'separator'))
+    rows.push({ kind: 'separator', id: 'sep:top:end' });
 
   const before = rows.length;
   const s = state.settings;
-  const matchingRepos = new Set(searching && state.repos.length > 1
-    ? state.repos.filter(repo => matchText(repo.name, q)).map(repo => repo.root) : []);
+  const matchingRepos = new Set(
+    searching && state.repos.length > 1
+      ? state.repos.filter((repo) => matchText(repo.name, q)).map((repo) => repo.root)
+      : [],
+  );
 
   /** Adds the rows of a list of refs, grouped by directory. `strip` removes a prefix (the remote name). */
-  const addRefs = (refs: BranchRef[], scope: string, depth: number, root: string | undefined, opts: { strip?: string; currentBranchDirOpen?: boolean } = {}) => {
+  const addRefs = (
+    refs: BranchRef[],
+    scope: string,
+    depth: number,
+    root: string | undefined,
+    opts: { strip?: string; currentBranchDirOpen?: boolean } = {},
+  ) => {
     const top: Dir = { name: '', path: '', dirs: new Map(), refs: [] };
     for (const ref of refs) {
-      const name = opts.strip && ref.name.startsWith(opts.strip + '/') ? ref.name.slice(opts.strip.length + 1) : ref.name;
+      const name =
+        opts.strip && ref.name.startsWith(opts.strip + '/') ? ref.name.slice(opts.strip.length + 1) : ref.name;
       let match: number[] | undefined;
       if (searching && (!root || !matchingRepos.has(root))) {
         match = matchText(name, q);
@@ -111,9 +122,13 @@ export function buildBranchRows(state: BranchesState, o: TreeOptions): BranchRow
         d = next;
       }
       const leafStart = name.length - parts[parts.length - 1].length;
-      d.refs.push({ ref, leaf: parts[parts.length - 1], match: match?.filter(i => i >= leafStart).map(i => i - leafStart) });
+      d.refs.push({
+        ref,
+        leaf: parts[parts.length - 1],
+        match: match?.filter((i) => i >= leafStart).map((i) => i - leafStart),
+      });
     }
-    const hasCurrent = (d: Dir): boolean => d.refs.some(r => r.ref.current) || [...d.dirs.values()].some(hasCurrent);
+    const hasCurrent = (d: Dir): boolean => d.refs.some((r) => r.ref.current) || [...d.dirs.values()].some(hasCurrent);
     const count = (d: Dir): number => d.refs.length + [...d.dirs.values()].reduce((n, x) => n + count(x), 0);
     const emit = (d: Dir, depth: number) => {
       for (const sub of [...d.dirs.values()].sort((a, b) => compareRefNames(a.name, b.name))) {
@@ -124,7 +139,15 @@ export function buildBranchRows(state: BranchesState, o: TreeOptions): BranchRow
         if (expanded) emit(sub, depth + 1);
       }
       for (const r of [...d.refs].sort((a, b) => sortRefs(a.ref, b.ref))) {
-        rows.push({ kind: 'branch', id: `${scope}|${r.ref.fullName}`, depth, ref: r.ref, root, label: r.leaf, match: r.match });
+        rows.push({
+          kind: 'branch',
+          id: `${scope}|${r.ref.fullName}`,
+          depth,
+          ref: r.ref,
+          root,
+          label: r.leaf,
+          match: r.match,
+        });
       }
     };
     const n = count(top);
@@ -150,15 +173,21 @@ export function buildBranchRows(state: BranchesState, o: TreeOptions): BranchRow
     }
   };
 
-  const repoSections = (repo: BranchesRepo, root: string | undefined, depth: number, scopePrefix: string, withRecent: boolean) => {
-    const locals = repo.refs.filter(r => r.type === 'local');
+  const repoSections = (
+    repo: BranchesRepo,
+    root: string | undefined,
+    depth: number,
+    scopePrefix: string,
+    withRecent: boolean,
+  ) => {
+    const locals = repo.refs.filter((r) => r.type === 'local');
     if (withRecent && s.showRecent && repo.recent.length) {
-      const recent = repo.recent.map(n => locals.find(l => l.name === n)).filter((r): r is BranchRef => !!r);
-      section('Recent', `${scopePrefix}recent`, depth, d => addRefs(recent, `${scopePrefix}recent`, d, root));
+      const recent = repo.recent.map((n) => locals.find((l) => l.name === n)).filter((r): r is BranchRef => !!r);
+      section('Recent', `${scopePrefix}recent`, depth, (d) => addRefs(recent, `${scopePrefix}recent`, d, root));
     }
-    section('Local', `${scopePrefix}local`, depth, d => addRefs(locals, `${scopePrefix}local`, d, root));
-    const remotes = repo.refs.filter(r => r.type === 'remote');
-    section('Remote', `${scopePrefix}remote`, depth, d => {
+    section('Local', `${scopePrefix}local`, depth, (d) => addRefs(locals, `${scopePrefix}local`, d, root));
+    const remotes = repo.refs.filter((r) => r.type === 'remote');
+    section('Remote', `${scopePrefix}remote`, depth, (d) => {
       let n = 0;
       const byRemote = new Map<string, BranchRef[]>();
       for (const r of remotes) {
@@ -183,8 +212,8 @@ export function buildBranchRows(state: BranchesState, o: TreeOptions): BranchRow
       return n;
     });
     if (s.showTags) {
-      const tags = repo.refs.filter(r => r.type === 'tag');
-      section('Tags', `${scopePrefix}tags`, depth, d => addRefs(tags, `${scopePrefix}tags`, d, root));
+      const tags = repo.refs.filter((r) => r.type === 'tag');
+      section('Tags', `${scopePrefix}tags`, depth, (d) => addRefs(tags, `${scopePrefix}tags`, d, root));
     }
   };
 
@@ -207,7 +236,7 @@ export function buildBranchRows(state: BranchesState, o: TreeOptions): BranchRow
       else if (!expanded) rows.splice(at);
     }
   }
-  if (searching && rows.length === before && !rows.some(r => r.kind === 'action')) {
+  if (searching && rows.length === before && !rows.some((r) => r.kind === 'action')) {
     rows.push({ kind: 'empty', id: 'empty', label: 'Nothing found' });
   } else if (searching && rows.length === before) {
     rows.push({ kind: 'empty', id: 'empty', label: 'Branch not found' });

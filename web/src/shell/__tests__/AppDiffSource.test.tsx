@@ -15,8 +15,16 @@ vi.mock('@tauri-apps/api/window', () => ({
 vi.mock('../../log/LogTabView', () => ({
   LogTabView: ({ tabId, onOpenDiff }: LogTabViewProps) => (
     <>
-      <button onClick={() => onOpenDiff!({ root: tabId, path, oldPath: 'old.txt', status: 'R' }, 'parent', 'snapshot')}>Historical diff</button>
-      <button onClick={() => onOpenDiff!({ root: tabId, path, oldPath: 'old.txt', status: 'R' }, 'a'.repeat(40), 'b'.repeat(40))}>Pinned rename diff</button>
+      <button onClick={() => onOpenDiff!({ root: tabId, path, oldPath: 'old.txt', status: 'R' }, 'parent', 'snapshot')}>
+        Historical diff
+      </button>
+      <button
+        onClick={() =>
+          onOpenDiff!({ root: tabId, path, oldPath: 'old.txt', status: 'R' }, 'a'.repeat(40), 'b'.repeat(40))
+        }
+      >
+        Pinned rename diff
+      </button>
     </>
   ),
 }));
@@ -24,33 +32,76 @@ vi.mock('../../log/LogTabView', () => ({
 installDomShims();
 const path = 'docs/当前 file.txt';
 const roots = ['/fixture/A/project', '/fixture/B/project'];
-const repos = roots.map(root => ({
-  root, name: 'project', activeBranch: 'main', headShort: null,
-  ahead: 0, behind: 0, hasTrackedChanges: false,
+const repos = roots.map((root) => ({
+  root,
+  name: 'project',
+  activeBranch: 'main',
+  headShort: null,
+  ahead: 0,
+  behind: 0,
+  hasTrackedChanges: false,
 }));
 const active = () => document.querySelector<HTMLElement>('.tab-view.active')!;
-const tabTitles = () => [...document.querySelectorAll('.tabs .tab-title')].map(el => el.textContent);
+const tabTitles = () => [...document.querySelectorAll('.tabs .tab-title')].map((el) => el.textContent);
 const source = () => EditorView.findFromDOM(active().querySelector<HTMLElement>('.cm-editor')!)!;
 const target = (root: string) => ({ root, path });
 
-afterEach(() => { closePopup(); cleanup(); rpcTransport.reset(); localStorage.clear(); });
+afterEach(() => {
+  closePopup();
+  cleanup();
+  rpcTransport.reset();
+  localStorage.clear();
+});
 
 async function start() {
   rpcTransport.replies({
-    appGetState: { repos, activeRepo: repos[0], recentRepos: [], theme: { themeClass: 'ij-light', dark: false }, settings: {} },
+    appGetState: {
+      repos,
+      activeRepo: repos[0],
+      recentRepos: [],
+      theme: { themeClass: 'ij-light', dark: false },
+      settings: {},
+    },
     appGetConsoleHistory: [],
     appSetActiveRepo: undefined,
     appRevealInFinder: undefined,
-    logOpenTab: (p: Record<string, unknown>) => ({ tabId: (p.repoRoots as string[])[0], title: 'Log', head: { detached: true }, refs: [] }),
+    logOpenTab: (p: Record<string, unknown>) => ({
+      tabId: (p.repoRoots as string[])[0],
+      title: 'Log',
+      head: { detached: true },
+      refs: [],
+    }),
     diffGetDiff: {
-      path, oldTotal: 1, newTotal: 1, binary: false,
-      hunks: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: [{ t: '-', s: 'parent text' }, { t: '+', s: 'snapshot text' }] }],
+      path,
+      oldTotal: 1,
+      newTotal: 1,
+      binary: false,
+      hunks: [
+        {
+          oldStart: 1,
+          oldLines: 1,
+          newStart: 1,
+          newLines: 1,
+          lines: [
+            { t: '-', s: 'parent text' },
+            { t: '+', s: 'snapshot text' },
+          ],
+        },
+      ],
     },
     repoReadFile: (p: Record<string, unknown>) => ({
-      root: p.root, path: p.path, content: 'worktree ' + p.root, kind: 'text', size: 27, mtimeMs: 123, readonly: false,
+      root: p.root,
+      path: p.path,
+      content: 'worktree ' + p.root,
+      kind: 'text',
+      size: 27,
+      mtimeMs: 123,
+      readonly: false,
     }),
   });
-  await act(() => { render(<App />); });
+  await act(() => {
+    render(<App />);
+  });
 }
 
 async function openDiff(root: string) {
@@ -58,7 +109,12 @@ async function openDiff(root: string) {
   await waitFor(() => expect(active()?.textContent).toContain('Historical diff'));
   fireEvent.click(within(active()).getByRole('button', { name: 'Historical diff' }));
   await waitFor(() => expect(active().querySelector('.diff-body')?.textContent).toContain('snapshot text'));
-  expect(rpcTransport.paramsOf('diffGetDiff')).toMatchObject({ repoRoot: root, path, before: 'parent', after: 'snapshot' });
+  expect(rpcTransport.paramsOf('diffGetDiff')).toMatchObject({
+    repoRoot: root,
+    path,
+    before: 'parent',
+    after: 'snapshot',
+  });
   const body = active().querySelector<HTMLElement>('.diff-body')!;
   body.focus();
   return body;
@@ -76,7 +132,15 @@ it('opens each distinct worktree tab via toolbar or focused F4, and reveals only
       body.blur();
       fireEvent.keyDown(body, { key: 'F4' });
       body.focus();
-      for (const flags of [{ repeat: true }, { altKey: true }, { ctrlKey: true }, { shiftKey: true }, { metaKey: true }, { isComposing: true }, { keyCode: 229 }]) {
+      for (const flags of [
+        { repeat: true },
+        { altKey: true },
+        { ctrlKey: true },
+        { shiftKey: true },
+        { metaKey: true },
+        { isComposing: true },
+        { keyCode: 229 },
+      ]) {
         fireEvent.keyDown(body, { key: 'F4', ...flags });
       }
       fireEvent.click(within(active()).getByRole('button', { name: 'Viewer' }));
@@ -91,8 +155,8 @@ it('opens each distinct worktree tab via toolbar or focused F4, and reveals only
     expect(tabTitles()).toEqual(['Log', '当前 file.txt', '当前 file.txt']);
     expect(rpcTransport.paramsOf('repoReadFile')).toEqual(target(root));
   }
-  expect(rpcTransport.callsOf('appRevealInFinder').map(c => c.params)).toEqual(roots.map(target));
-  expect(rpcTransport.callsOf('repoReadFile').map(c => c.params)).toEqual(roots.map(target));
+  expect(rpcTransport.callsOf('appRevealInFinder').map((c) => c.params)).toEqual(roots.map(target));
+  expect(rpcTransport.callsOf('repoReadFile').map((c) => c.params)).toEqual(roots.map(target));
   expect(rpcTransport.callsOf('appOpenInEditor')).toHaveLength(0);
   expect(rpcTransport.callsOf('repoWriteFile')).toHaveLength(0);
 });
@@ -105,7 +169,12 @@ it('binds a pinned rename Diff to both historical paths and does not expose a li
   await waitFor(() => expect(active().querySelector('.diff-body')?.textContent).toContain('parent text'));
   expect(active().querySelector('.diff-body')?.textContent).toContain('snapshot text');
   expect(rpcTransport.paramsOf('diffGetDiff')).toEqual({
-    repoRoot: roots[1], path, oldPath: 'old.txt', before: 'a'.repeat(40), after: 'b'.repeat(40), context: 3,
+    repoRoot: roots[1],
+    path,
+    oldPath: 'old.txt',
+    before: 'a'.repeat(40),
+    after: 'b'.repeat(40),
+    context: 3,
   });
   expect(within(active()).queryByRole('button', { name: 'Edit Source' })).toBeNull();
   expect(within(active()).queryByRole('button', { name: 'Reveal in Finder' })).toBeNull();
@@ -118,12 +187,14 @@ it('shows a missing working copy instead of opening the same path from another r
   await openDiff(roots[0]);
   fireEvent.click(within(active()).getByRole('button', { name: 'Edit Source' }));
   await waitFor(() => expect(active().querySelector('.cm-editor')).not.toBeNull());
-  rpcTransport.reply('repoReadFile', () => { throw new Error('missing in B'); });
+  rpcTransport.reply('repoReadFile', () => {
+    throw new Error('missing in B');
+  });
   await openDiff(roots[1]);
   fireEvent.click(within(active()).getByRole('button', { name: 'Edit Source' }));
   await waitFor(() => expect(active().textContent).toContain('missing in B'));
   expect(active().querySelector('.cm-editor')).toBeNull();
-  expect(rpcTransport.callsOf('repoReadFile').map(c => c.params)).toEqual(roots.map(target));
+  expect(rpcTransport.callsOf('repoReadFile').map((c) => c.params)).toEqual(roots.map(target));
   expect(rpcTransport.callsOf('repoWriteFile')).toHaveLength(0);
   expect(rpcTransport.callsOf('appOpenInEditor')).toHaveLength(0);
 });
@@ -134,12 +205,17 @@ it('A18/A19: each background close button removes only its file, diff or Log tab
   await openDiff(root);
   fireEvent.click(within(active()).getByRole('button', { name: 'Edit Source' }));
   await waitFor(() => expect(source().state.doc.toString()).toBe('worktree ' + root));
-  rpcTransport.replies({ logOpenTab: { tabId: 'extra-log', title: 'Extra Log', head: { detached: true }, refs: [] }, logCloseTab: undefined });
+  rpcTransport.replies({
+    logOpenTab: { tabId: 'extra-log', title: 'Extra Log', head: { detached: true }, refs: [] },
+    logCloseTab: undefined,
+  });
   const tabs = () => within(document.querySelector<HTMLElement>('.tab-strip .tabs')!);
   const openExtra = async () => {
     const strip = within(document.querySelector<HTMLElement>('.tab-strip')!);
     fireEvent.click(strip.getByRole('button', { name: 'Open New Git Log Tab' }));
-    await act(async () => { fireEvent.click(await within(document.body).findByRole('menuitem', { name: 'Open New Git Log Tab' })); });
+    await act(async () => {
+      fireEvent.click(await within(document.body).findByRole('menuitem', { name: 'Open New Git Log Tab' }));
+    });
     return tabs().getByRole('tab', { name: /Extra Log/ });
   };
   const extra = await openExtra();
@@ -169,7 +245,7 @@ it('A18/A19: each background close button removes only its file, diff or Log tab
   close(extra);
   expect(tabTitles()).toEqual(['Log']);
   expect(main.getAttribute('aria-selected')).toBe('true');
-  expect(rpcTransport.callsOf('logCloseTab').map(c => c.params)).toEqual([{ tabId: 'extra-log' }]);
+  expect(rpcTransport.callsOf('logCloseTab').map((c) => c.params)).toEqual([{ tabId: 'extra-log' }]);
   expect(rpcTransport.callsOf('repoWriteFile')).toHaveLength(0);
   expect(rpcTransport.callsOf('appCloseRepo')).toHaveLength(0);
 });

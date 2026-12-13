@@ -80,7 +80,11 @@ export function externalToolEntries(target: ExternalTarget, opts: ExternalToolMe
     { label: t('Open in Terminal'), icon: 'toolwindows/run', action: () => openInTerminal(target) },
   ];
   if (opts.remote !== false) {
-    entries.push({ label: t('Open Remote in Browser'), icon: 'toolwindows/web', action: () => openRemoteInBrowser({ ...target, ...opts.remoteLocation }) });
+    entries.push({
+      label: t('Open Remote in Browser'),
+      icon: 'toolwindows/web',
+      action: () => openRemoteInBrowser({ ...target, ...opts.remoteLocation }),
+    });
   }
   return entries;
 }

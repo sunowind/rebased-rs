@@ -44,17 +44,24 @@ export function Lightbox({ src, alt, caption, vector, trigger, onClose }: Lightb
       aria-modal="true"
       aria-label={caption ?? alt}
       onClick={onClose}
-      onKeyDown={e => {
+      onKeyDown={(e) => {
         if (e.key === 'Tab') {
           e.preventDefault();
           closeButton.current?.focus();
         }
       }}
     >
-      <div class="preview-lightbox-frame" onClick={e => e.stopPropagation()}>
+      <div class="preview-lightbox-frame" onClick={(e) => e.stopPropagation()}>
         <img class={`preview-lightbox-image ${vector ? 'vector' : ''}`} src={src} alt={alt} draggable={false} />
         {caption && <div class="preview-lightbox-caption">{caption}</div>}
-        <button ref={closeButton} type="button" class="preview-lightbox-close" aria-label={t('Close')} data-tip={t('Close')} onClick={onClose}>
+        <button
+          ref={closeButton}
+          type="button"
+          class="preview-lightbox-close"
+          aria-label={t('Close')}
+          data-tip={t('Close')}
+          onClick={onClose}
+        >
           <Icon name="general/close" />
         </button>
       </div>

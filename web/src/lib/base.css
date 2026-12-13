@@ -22,18 +22,18 @@ body.ij-dark {
   --surface-sidebar: #232528;
   --surface-canvas: #1b1c1f;
   --surface-float: #2c2e33;
-  --bg: var(--surface-sidebar);          /* Layer 1 */
-  --bg-editor: var(--surface-canvas);    /* Layer 2 */
+  --bg: var(--surface-sidebar); /* Layer 1 */
+  --bg-editor: var(--surface-canvas); /* Layer 2 */
   --bg-input: #2b2d30;
-  --bg-hover: #393b40;      /* Gray3 */
+  --bg-hover: #393b40; /* Gray3 */
   --bg-row-hover: #35373b;
   --bg-btn-hover: #393b40;
   --bg-btn-primary-hover: #4682f5;
   --border-btn-hover: #5e6168;
-  --bg-selection: #2e436e;  /* Blue2 */
+  --bg-selection: #2e436e; /* Blue2 */
   --bg-selection-inactive: #43454a; /* Gray4 */
   --bg-current-branch: #283044;
-  --bg-popup: var(--surface-float);      /* Layer 3 */
+  --bg-popup: var(--surface-float); /* Layer 3 */
   --bg-tooltip: #35373d;
   --bg-action-hover: #ffffff16;
   --bg-action-pressed: #ffffff26;
@@ -48,16 +48,16 @@ body.ij-dark {
   --border-popup: rgba(255, 255, 255, 0.1);
   --border-float: rgba(255, 255, 255, 0.09);
   --separator: rgba(255, 255, 255, 0.065);
-  --fg: #dfe1e5;            /* Gray12 */
+  --fg: #dfe1e5; /* Gray12 */
   --fg-strong: #ffffff;
-  --fg-secondary: #9da0a8;  /* WCAG AA >= 4.5:1 on #2b2d30 and #2e436e */
+  --fg-secondary: #9da0a8; /* WCAG AA >= 4.5:1 on #2b2d30 and #2e436e */
   --fg-info: #a5a9b2;
   --fg-disabled: #6d7078;
   --fg-link: #6b9eff;
   --fg-error: #f06e6e;
   --fg-warning: #e0b863;
   --fg-success: #68ad6d;
-  --accent: #3574f0;        /* Blue6 */
+  --accent: #3574f0; /* Blue6 */
   --accent-fg: #ffffff;
   --focus: #3574f0;
   --status-modified: #70aeff;
@@ -88,18 +88,18 @@ body.ij-light {
   --surface-sidebar: #f3f4f6;
   --surface-canvas: #ffffff;
   --surface-float: #ffffff;
-  --bg: var(--surface-sidebar);          /* Layer 1 */
-  --bg-editor: var(--surface-canvas);    /* Layer 2 */
+  --bg: var(--surface-sidebar); /* Layer 1 */
+  --bg-editor: var(--surface-canvas); /* Layer 2 */
   --bg-input: #ffffff;
   --bg-hover: #dfe1e5;
   --bg-row-hover: #eef0f4;
   --bg-btn-hover: #ebecf0;
   --bg-btn-primary-hover: #2c67db;
   --border-btn-hover: #a8adbd;
-  --bg-selection: #d4e2ff;  /* Blue11 */
+  --bg-selection: #d4e2ff; /* Blue11 */
   --bg-selection-inactive: #dfe1e5;
   --bg-current-branch: #e6f0ff;
-  --bg-popup: var(--surface-float);      /* Layer 3 */
+  --bg-popup: var(--surface-float); /* Layer 3 */
   --bg-tooltip: #ffffff;
   --bg-action-hover: #dfe1e5;
   --bg-action-pressed: #c9ccd6;
@@ -115,7 +115,7 @@ body.ij-light {
   --separator: rgba(15, 23, 42, 0.07);
   --fg: #000000;
   --fg-strong: #000000;
-  --fg-secondary: #5a5e6b;  /* WCAG AA >= 5.5:1 on #f7f8fa */
+  --fg-secondary: #5a5e6b; /* WCAG AA >= 5.5:1 on #f7f8fa */
   --fg-info: #525663;
   --fg-disabled: #9095a6;
   --fg-link: #254d9e;
@@ -163,7 +163,7 @@ body {
 body {
   background: var(--bg);
   color: var(--fg);
-  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, 'Noto Sans', sans-serif;
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, "Noto Sans", sans-serif;
   font-size: 13px;
   line-height: 16px;
   user-select: none;
@@ -177,7 +177,7 @@ body {
 }
 
 .mono {
-  font-family: 'JetBrains Mono', 'SF Mono', Menlo, monospace;
+  font-family: "JetBrains Mono", "SF Mono", Menlo, monospace;
 }
 
 a,
@@ -285,7 +285,9 @@ a:focus-visible,
   cursor: pointer;
   flex: none;
   position: relative;
-  transition: background-color 120ms ease-out, color 120ms ease-out;
+  transition:
+    background-color 120ms ease-out,
+    color 120ms ease-out;
 }
 .action-button:hover:not(:disabled) {
   background: var(--bg-action-hover);
@@ -331,7 +333,10 @@ a:focus-visible,
   align-items: center;
   justify-content: center;
   gap: 6px;
-  transition: background-color 120ms ease-out, border-color 120ms ease-out, color 120ms ease-out;
+  transition:
+    background-color 120ms ease-out,
+    border-color 120ms ease-out,
+    color 120ms ease-out;
 }
 .btn:hover:not(:disabled) {
   background: var(--bg-btn-hover);
@@ -444,7 +449,7 @@ select.combo {
 }
 .checkbox input:checked::after,
 .tree-check:checked::after {
-  content: '';
+  content: "";
   position: absolute;
   left: 4px;
   top: 1px;
@@ -455,7 +460,7 @@ select.combo {
   transform: rotate(45deg);
 }
 .tree-check.indeterminate::after {
-  content: '';
+  content: "";
   position: absolute;
   left: 3px;
   top: 5px;
@@ -651,7 +656,7 @@ select.combo {
   gap: 8px;
 }
 .menu-separator-text::after {
-  content: '';
+  content: "";
   flex: 1;
   height: 1px;
   background: var(--separator);
@@ -713,7 +718,7 @@ select.combo {
   cursor: row-resize;
 }
 .splitter::after {
-  content: '';
+  content: "";
   position: absolute;
   inset: -3px;
 }
@@ -858,9 +863,9 @@ select,
 summary,
 label.checkbox,
 label.radio,
-input[type='checkbox'],
-input[type='radio'],
-[role='button'],
+input[type="checkbox"],
+input[type="radio"],
+[role="button"],
 .link,
 .action-button,
 .btn,
@@ -896,8 +901,8 @@ input[type='radio'],
 .push-target .editable {
   cursor: pointer;
 }
-input[type='text'],
-input[type='search'],
+input[type="text"],
+input[type="search"],
 input:not([type]),
 textarea,
 .text-field {

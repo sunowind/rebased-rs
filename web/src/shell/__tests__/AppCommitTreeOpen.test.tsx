@@ -21,8 +21,13 @@ afterEach(() => {
 });
 
 const first: RepoSummary = {
-  root: '/fixture/a/project', name: 'project', activeBranch: 'main', headShort: null,
-  ahead: 0, behind: 0, hasTrackedChanges: true,
+  root: '/fixture/a/project',
+  name: 'project',
+  activeBranch: 'main',
+  headShort: null,
+  ahead: 0,
+  behind: 0,
+  hasTrackedChanges: true,
 };
 const second = { ...first, root: '/fixture/b/project' };
 const repos = [first, second];
@@ -30,56 +35,107 @@ const path = 'src/nested/[x] 笔记.txt';
 const removed = 'src/deleted.txt';
 const other = 'src/neighbor.txt';
 const changes = repos.flatMap(({ root }): Change[] => [
-  { root, path: other, status: 'M' }, { root, path, status: 'M' }, { root, path: removed, status: 'D' },
+  { root, path: other, status: 'M' },
+  { root, path, status: 'M' },
+  { root, path: removed, status: 'D' },
 ]);
 function workspace(doubleClick: DoubleClickAction): CommitViewState {
   return {
     repos: repos.map(({ root, name }) => ({ root, name, branch: 'main', operation: 'none' })),
-    changelists: [{ id: 'default', name: 'Changes', isDefault: true, changes, files: changes.map(c => c.root + '\0' + c.path) }],
-    included: [first.root + '\0' + path], conflicts: [], ignored: [], shelves: [], stashes: [],
+    changelists: [
+      { id: 'default', name: 'Changes', isDefault: true, changes, files: changes.map((c) => c.root + '\0' + c.path) },
+    ],
+    included: [first.root + '\0' + path],
+    conflicts: [],
+    ignored: [],
+    shelves: [],
+    stashes: [],
     unversioned: repos.map(({ root }) => ({ root, path: 'untracked.txt', status: '?' })),
-    messageHistory: [], options: { author: '', signOff: false, extraMoveCommit: false }, loading: false,
+    messageHistory: [],
+    options: { author: '', signOff: false, extraMoveCommit: false },
+    loading: false,
     settings: {
-      doubleClick, groupByDirectory: false, groupByRepository: false,
-      showDiffPreview: false, showIgnored: false, showRecycledShelves: true,
+      doubleClick,
+      groupByDirectory: false,
+      groupByRepository: false,
+      showDiffPreview: false,
+      showIgnored: false,
+      showRecycledShelves: true,
     },
   };
 }
 
 const tree = () => document.querySelector<HTMLElement>('.changes-tree')!;
 const row = (name = '[x] 笔记.txt') => within(tree()).getByText(name).closest<HTMLElement>('[role="treeitem"]')!;
-const selectedRepo = () => within(screen.getByRole('tablist', { name: 'Open repositories' })).getByRole('tab', { selected: true }).getAttribute('data-tip');
-const calls = (method: string) => rpcTransport.callsOf(method).map(c => c.params);
-const histories = () => calls('logOpenTab').filter(p => p.mode === 'history');
+const selectedRepo = () =>
+  within(screen.getByRole('tablist', { name: 'Open repositories' }))
+    .getByRole('tab', { selected: true })
+    .getAttribute('data-tip');
+const calls = (method: string) => rpcTransport.callsOf(method).map((c) => c.params);
+const histories = () => calls('logOpenTab').filter((p) => p.mode === 'history');
 
 async function start(defaultAction: DoubleClickAction, liveLog = false) {
   rpcTransport.replies({
-    appGetState: { repos, activeRepo: first, recentRepos: [], theme: { themeClass: 'ij-light', dark: false }, settings: {} },
-    appGetConsoleHistory: [], appSetActiveRepo: { root: second.root },
+    appGetState: {
+      repos,
+      activeRepo: first,
+      recentRepos: [],
+      theme: { themeClass: 'ij-light', dark: false },
+      settings: {},
+    },
+    appGetConsoleHistory: [],
+    appSetActiveRepo: { root: second.root },
     commitReady: { state: workspace(defaultAction), draft: '' },
     commitIdentity: { name: 'Fixture', email: 'test@example.com', signingEnabled: false },
     commitSetSettings: undefined,
-    opsWorktrees: ({ root }: { root: string }) => [{ path: root + '/linked', branch: 'feature', bare: false, detached: false }],
+    opsWorktrees: ({ root }: { root: string }) => [
+      { path: root + '/linked', branch: 'feature', bare: false, detached: false },
+    ],
     // Stop at the typed host boundary, without an editor, system window or any real repository.
-    logOpenTab: deferred().promise, repoReadFile: deferred().promise,
-    diffGetDiff: deferred().promise, blameBlameFile: [], blameFileContent: 'fixture',
+    logOpenTab: deferred().promise,
+    repoReadFile: deferred().promise,
+    diffGetDiff: deferred().promise,
+    blameBlameFile: [],
+    blameFileContent: 'fixture',
   });
-  if (liveLog) rpcTransport.replies({
-    logOpenTab: ({ repoRoots: [root], options, filters }: { repoRoots: string[]; options: unknown; filters: unknown }) => {
-      const head = { branch: 'main', detached: false, operation: 'none' };
-      return {
-        root, options, filters, head, refs: [], mode: 'log', title: 'Log', tabId: root, multi: false,
-        repos: [{ root, name: 'project', head, color: 1 }], me: { name: 'Fixture', email: '' },
-        settings: { columns: { author: true }, columnWidths: { author: 120 }, rightWidth: 400 },
-      };
-    },
-    logTabCall: { start: 0, rows: [], total: 0, done: true, gen: 1 },
+  if (liveLog)
+    rpcTransport.replies({
+      logOpenTab: ({
+        repoRoots: [root],
+        options,
+        filters,
+      }: {
+        repoRoots: string[];
+        options: unknown;
+        filters: unknown;
+      }) => {
+        const head = { branch: 'main', detached: false, operation: 'none' };
+        return {
+          root,
+          options,
+          filters,
+          head,
+          refs: [],
+          mode: 'log',
+          title: 'Log',
+          tabId: root,
+          multi: false,
+          repos: [{ root, name: 'project', head, color: 1 }],
+          me: { name: 'Fixture', email: '' },
+          settings: { columns: { author: true }, columnWidths: { author: 120 }, rightWidth: 400 },
+        };
+      },
+      logTabCall: { start: 0, rows: [], total: 0, done: true, gen: 1 },
+    });
+  await act(async () => {
+    render(<App />);
   });
-  await act(async () => { render(<App />); });
   const tabs = within(screen.getByRole('tablist', { name: 'Open repositories' }));
   const b = await tabs.findByRole('tab', { selected: false });
   expect(b.getAttribute('data-tip')).toBe(second.root);
-  await act(async () => { fireEvent.click(b); });
+  await act(async () => {
+    fireEvent.click(b);
+  });
   expect(selectedRepo()).toBe(second.root);
 }
 
@@ -94,8 +150,8 @@ function options(checked: DoubleClickAction) {
   fireEvent.click(tabs.getByRole('button', { name: 'Options' }));
   fireEvent.click(screen.getByRole('menuitem', { name: 'Show on Double-Click' }));
   const choices = within(screen.getAllByRole('menu')[1]).getAllByRole('menuitem');
-  expect(choices.map(el => el.textContent)).toEqual(['Show Diff on Double-Click', 'Show Source on Double-Click']);
-  expect(choices.map(el => !!el.querySelector('.menu-icon > *'))).toEqual([checked === 'diff', checked === 'source']);
+  expect(choices.map((el) => el.textContent)).toEqual(['Show Diff on Double-Click', 'Show Source on Double-Click']);
+  expect(choices.map((el) => !!el.querySelector('.menu-icon > *'))).toEqual([checked === 'diff', checked === 'source']);
   return { diff: choices[0], source: choices[1] };
 }
 
@@ -118,14 +174,30 @@ async function openRow(entry: 'double-click' | 'Enter', file = row()) {
 
 function checkReads(action: 'diff' | 'source' | 'blame' | 'history' | 'none', root = second.root) {
   expect(calls('repoReadFile')).toEqual(action === 'source' ? [{ root, path }] : []);
-  expect(calls('diffGetDiff')).toEqual(action === 'diff' ? [{ repoRoot: root, path, before: 'HEAD', after: '', context: expect.any(Number) }] : []);
+  expect(calls('diffGetDiff')).toEqual(
+    action === 'diff' ? [{ repoRoot: root, path, before: 'HEAD', after: '', context: expect.any(Number) }] : [],
+  );
   const blame = action === 'blame' ? [{ repoRoot: root, path, revision: 'HEAD' }] : [];
   expect(calls('blameBlameFile')).toEqual(blame);
   expect(calls('blameFileContent')).toEqual(blame);
-  expect(histories()).toEqual(action === 'history' ? [expect.objectContaining({
-    multi: false, repoRoots: [root], filters: expect.objectContaining({ paths: [path] }),
-  })] : []);
-  expect(rpcTransport.methods().filter(m => /^(commitOpenSource|commitShowDiff|commitSetIncluded|commitCommit|repoWriteFile|appOpenInEditor)/.test(m))).toEqual([]);
+  expect(histories()).toEqual(
+    action === 'history'
+      ? [
+          expect.objectContaining({
+            multi: false,
+            repoRoots: [root],
+            filters: expect.objectContaining({ paths: [path] }),
+          }),
+        ]
+      : [],
+  );
+  expect(
+    rpcTransport
+      .methods()
+      .filter((m) =>
+        /^(commitOpenSource|commitShowDiff|commitSetIncluded|commitCommit|repoWriteFile|appOpenInEditor)/.test(m),
+      ),
+  ).toEqual([]);
 }
 
 describe('Commit tree through the application shell', () => {
@@ -153,22 +225,33 @@ describe('Commit tree through the application shell', () => {
     await mount('diff');
     const state = workspace('diff');
     const chosen = 'chosen[1].txt';
-    state.conflicts = repos.flatMap(({ root }) => [chosen, 'chosen1.txt'].map(name => ({ root, path: name, status: 'U' as const })));
+    state.conflicts = repos.flatMap(({ root }) =>
+      [chosen, 'chosen1.txt'].map((name) => ({ root, path: name, status: 'U' as const })),
+    );
     for (const repo of state.repos) repo.operation = 'merge';
     act(() => rpcTransport.emitEvent('commitStateEvent', { state }));
-    fireEvent.click(within(document.querySelector<HTMLElement>('.commit-sidebar')!).getByRole('button', { name: 'Expand All' }));
-    const message = 'file ' + chosen + ' cannot be merged in the three-pane window (binary or deleted/modified); accept a side instead';
+    fireEvent.click(
+      within(document.querySelector<HTMLElement>('.commit-sidebar')!).getByRole('button', { name: 'Expand All' }),
+    );
+    const message =
+      'file ' +
+      chosen +
+      ' cannot be merged in the three-pane window (binary or deleted/modified); accept a side instead';
     rpcTransport.reply('commitMergeConflict', () => {
-      rpcTransport.emitEvent('appToastEvent', { toast: { id: 'unsupported', level: 'error', title: 'Merge', message } });
+      rpcTransport.emitEvent('appToastEvent', {
+        toast: { id: 'unsupported', level: 'error', title: 'Merge', message },
+      });
       throw new Error(message);
     });
     fireEvent.mouseDown(row('chosen1.txt'));
     fireEvent.contextMenu(row(chosen));
-    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: /^Merge…/ })); });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('menuitem', { name: /^Merge…/ }));
+    });
     expect(calls('commitMergeConflict')).toEqual([{ key: second.root + '\0' + chosen }]);
     expect(document.querySelector('.toast.error .toast-message')?.textContent).toBe(message);
     expect(document.querySelectorAll('.toast')).toHaveLength(1);
-    expect(rpcTransport.methods().filter(m => /^commit(Accept|Rollback|Revert)/.test(m))).toEqual([]);
+    expect(rpcTransport.methods().filter((m) => /^commit(Accept|Rollback|Revert)/.test(m))).toEqual([]);
     expect(selectedRepo()).toBe(second.root);
     expect(row(chosen)).toBeTruthy();
   });
@@ -187,13 +270,31 @@ describe('Commit tree through the application shell', () => {
   };
   const previewBody = () => document.querySelector('.tab-view.active .diff-body')?.textContent;
   const advancePreview = async () => {
-    act(() => { vi.advanceTimersByTime(200); });
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
     // The debounced shell update mounts DiffViewer, which fetches in its own effect.
-    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
   };
   const diff = (file: string, text: string) => ({
-    path: file, oldTotal: 1, newTotal: 1, binary: false,
-    hunks: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: [{ t: '-', s: 'base' }, { t: '+', s: text }] }],
+    path: file,
+    oldTotal: 1,
+    newTotal: 1,
+    binary: false,
+    hunks: [
+      {
+        oldStart: 1,
+        oldLines: 1,
+        newStart: 1,
+        newLines: 1,
+        lines: [
+          { t: '-', s: 'base' },
+          { t: '+', s: text },
+        ],
+      },
+    ],
   });
 
   it('B012: Options follows selection, survives a sidebar remount and cancels pending work when disabled', async () => {
@@ -211,8 +312,12 @@ describe('Commit tree through the application shell', () => {
       fireEvent.click(panel.getByRole('button', { name: 'Hide' }));
       expect(tree()).toBeNull();
       const rail = within(document.querySelector<HTMLElement>('.side-stripe')!);
-      await act(async () => { fireEvent.click(rail.getByRole('button', { name: 'Commit' })); });
-      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      await act(async () => {
+        fireEvent.click(rail.getByRole('button', { name: 'Commit' }));
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
       expect(calls('commitReady')).toHaveLength(2);
       fireEvent.mouseDown(row());
       await advancePreview();
@@ -226,14 +331,17 @@ describe('Commit tree through the application shell', () => {
       expect(previewBody()).toContain('current ' + path);
       expect(calls('diffGetDiff')).toEqual(reads);
       expect(calls('commitSetSettings')).toEqual([{ showDiffPreview: true }, { showDiffPreview: false }]);
-    } finally { vi.useRealTimers(); }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('B023: the last selected file wins over delayed replies and queued previews from the other repository', async () => {
     await mount('diff');
     const late = deferred<ReturnType<typeof diff>>();
     rpcTransport.reply('diffGetDiff', ({ repoRoot, path: file }: { repoRoot: string; path: string }) =>
-      file === other ? late.promise : diff(file, repoRoot === first.root ? 'A working bytes' : 'B working bytes'));
+      file === other ? late.promise : diff(file, repoRoot === first.root ? 'A working bytes' : 'B working bytes'),
+    );
     vi.useFakeTimers();
     try {
       showPreview(true);
@@ -242,59 +350,84 @@ describe('Commit tree through the application shell', () => {
       fireEvent.mouseDown(row());
       await advancePreview();
       expect(previewBody()).toContain('B working bytes');
-      await act(async () => { late.resolve(diff(other, 'late neighbor')); });
+      await act(async () => {
+        late.resolve(diff(other, 'late neighbor'));
+      });
       expect(previewBody()).not.toContain('late neighbor');
       expect(previewBody()).toContain('B working bytes');
       fireEvent.mouseDown(row('neighbor.txt'));
-      await act(async () => { rpcTransport.emitEvent('appActiveRepoEvent', { root: first.root }); });
+      await act(async () => {
+        rpcTransport.emitEvent('appActiveRepoEvent', { root: first.root });
+      });
       fireEvent.mouseDown(row());
       await advancePreview();
       expect(selectedRepo()).toBe(first.root);
       expect(previewBody()).toContain('A working bytes');
       expect(previewBody()).not.toContain('B working bytes');
-      expect(calls('diffGetDiff').map(p => [p.repoRoot, p.path, p.before, p.after])).toEqual([
-        [second.root, other, 'HEAD', ''], [second.root, path, 'HEAD', ''], [first.root, path, 'HEAD', ''],
+      expect(calls('diffGetDiff').map((p) => [p.repoRoot, p.path, p.before, p.after])).toEqual([
+        [second.root, other, 'HEAD', ''],
+        [second.root, path, 'HEAD', ''],
+        [first.root, path, 'HEAD', ''],
       ]);
-      expect(rpcTransport.methods().filter(m => /^(commitAddToVcs|commitSetIncluded|commitCommit|repoWriteFile)/.test(m))).toEqual([]);
-    } finally { vi.useRealTimers(); }
+      expect(
+        rpcTransport.methods().filter((m) => /^(commitAddToVcs|commitSetIncluded|commitCommit|repoWriteFile)/.test(m)),
+      ).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('B063: Jump to Source opens the right-clicked working file, not the previous selection or deleted path', async () => {
     await mount('diff');
     rpcTransport.reply('repoReadFile', ({ root, path: file }: { root: string; path: string }) => ({
-      root, path: file, content: 'working ' + root, kind: 'text', size: 26, mtimeMs: 123, readonly: false,
+      root,
+      path: file,
+      content: 'working ' + root,
+      kind: 'text',
+      size: 26,
+      mtimeMs: 123,
+      readonly: false,
     }));
     fireEvent.contextMenu(row('deleted.txt'));
     expect(screen.queryByRole('menuitem', { name: /^Jump to Source/ })).toBeNull();
     fireEvent.keyDown(document, { key: 'Escape' });
     fireEvent.mouseDown(row('neighbor.txt'));
     fireEvent.contextMenu(row());
-    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: /^Jump to Source/ })); });
-    await waitFor(() => expect(document.querySelector('.tab-view.active .cm-content')?.textContent).toBe('working ' + second.root));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('menuitem', { name: /^Jump to Source/ }));
+    });
+    await waitFor(() =>
+      expect(document.querySelector('.tab-view.active .cm-content')?.textContent).toBe('working ' + second.root),
+    );
     checkReads('source');
     expect(selectedRepo()).toBe(second.root);
   });
 
   it.each([
-    { mode: 'diff', entry: 'double-click' }, { mode: 'diff', entry: 'Enter' },
-    { mode: 'source', entry: 'double-click' }, { mode: 'source', entry: 'Enter' },
-  ] as const)('B013–015/B024/B029: $entry honors the selected $mode setting and active clone', async ({ mode, entry }) => {
-    const initial = mode === 'diff' ? 'source' : 'diff';
-    await mount(initial);
-    fireEvent.mouseDown(row());
-    fireEvent.click(options(initial)[mode]);
-    expect(calls('commitSetSettings')).toEqual([{ doubleClick: mode }]);
-    act(() => rpcTransport.emitEvent('commitStateEvent', { state: workspace(mode) }));
-    options(mode);
-    fireEvent.keyDown(document, { key: 'Escape' });
-    if (mode === 'source') {
-      await openRow(entry, row('deleted.txt'));
-      checkReads('none');
-    }
-    await openRow(entry);
-    checkReads(mode);
-    expect(selectedRepo()).toBe(second.root);
-  });
+    { mode: 'diff', entry: 'double-click' },
+    { mode: 'diff', entry: 'Enter' },
+    { mode: 'source', entry: 'double-click' },
+    { mode: 'source', entry: 'Enter' },
+  ] as const)(
+    'B013–015/B024/B029: $entry honors the selected $mode setting and active clone',
+    async ({ mode, entry }) => {
+      const initial = mode === 'diff' ? 'source' : 'diff';
+      await mount(initial);
+      fireEvent.mouseDown(row());
+      fireEvent.click(options(initial)[mode]);
+      expect(calls('commitSetSettings')).toEqual([{ doubleClick: mode }]);
+      act(() => rpcTransport.emitEvent('commitStateEvent', { state: workspace(mode) }));
+      options(mode);
+      fireEvent.keyDown(document, { key: 'Escape' });
+      if (mode === 'source') {
+        await openRow(entry, row('deleted.txt'));
+        checkReads('none');
+      }
+      await openRow(entry);
+      checkReads(mode);
+      expect(selectedRepo()).toBe(second.root);
+    },
+  );
 
   it.each([
     { id: 'B086', action: 'blame', label: /^Annotate with Git Blame/ },
@@ -303,7 +436,9 @@ describe('Commit tree through the application shell', () => {
   ] as const)('$id: Git submenu opens only $action for the right-clicked path', async ({ action, label }) => {
     await mount('source');
     const item = gitMenu().getByRole('menuitem', { name: label });
-    await act(async () => { fireEvent.click(item); });
+    await act(async () => {
+      fireEvent.click(item);
+    });
     checkReads(action);
     expect(selectedRepo()).toBe(second.root);
   });
@@ -334,7 +469,9 @@ describe('Commit tree through the application shell', () => {
     expect(many.queryByText('Annotate with Git Blame')).toBeNull();
     expect(many.queryByText('Compare with Same Repository Version')).toBeNull();
     fireEvent.keyDown(document, { key: 'Escape' });
-    fireEvent.click(within(document.querySelector<HTMLElement>('.commit-sidebar')!).getByRole('button', { name: 'Expand All' }));
+    fireEvent.click(
+      within(document.querySelector<HTMLElement>('.commit-sidebar')!).getByRole('button', { name: 'Expand All' }),
+    );
     const untracked = gitMenu(row('untracked.txt'));
     expect(untracked.queryByText('Show History')).toBeNull();
     expect(untracked.queryByText('Annotate with Git Blame')).toBeNull();
@@ -344,12 +481,16 @@ describe('Commit tree through the application shell', () => {
   it('dismisses the old Git submenu before opening the same path in another clone', async () => {
     await mount('source');
     gitMenu().getByRole('menuitem', { name: /^Show History/ });
-    await act(async () => { rpcTransport.emitEvent('appActiveRepoEvent', { root: first.root }); });
+    await act(async () => {
+      rpcTransport.emitEvent('appActiveRepoEvent', { root: first.root });
+    });
     expect(selectedRepo()).toBe(first.root);
     expect(screen.queryByRole('menu')).toBeNull();
     checkReads('none');
     const item = gitMenu().getByRole('menuitem', { name: /^Show History/ });
-    await act(async () => { fireEvent.click(item); });
+    await act(async () => {
+      fireEvent.click(item);
+    });
     checkReads('history', first.root);
   });
 });
@@ -360,7 +501,8 @@ describe('Commit sidebar entry points', () => {
   const message = () => panel().getByRole('textbox', { name: 'Commit Message' });
 
   async function collapsed(last: 'commit' | 'worktrees') {
-    rpcTransport.persistedValue('app', 'shell.sidebarVisible', false)
+    rpcTransport
+      .persistedValue('app', 'shell.sidebarVisible', false)
       .persistedValue('app', 'shell.sideView', last)
       .persistedValue('commit', 'message:' + first.root, 'A draft')
       .persistedValue('commit', 'message:' + second.root, 'B draft');
@@ -375,61 +517,83 @@ describe('Commit sidebar entry points', () => {
     fireEvent.input(dialog.getByRole('combobox'), { target: { value: text } });
     const option = dialog.getByRole('option', { name: new RegExp(text) });
     if (text === 'Commit…') expect(option.textContent).toContain(selectedRepo()!);
-    await act(async () => { fireEvent.click(option); });
+    await act(async () => {
+      fireEvent.click(option);
+    });
     expect(screen.queryByRole('dialog')).toBeNull();
   }
 
   it('B001: Commit on the collapsed rail replaces the previously visible Worktrees', async () => {
     await collapsed('worktrees');
-    await act(async () => { fireEvent.click(rail().getByRole('button', { name: 'Commit' })); });
+    await act(async () => {
+      fireEvent.click(rail().getByRole('button', { name: 'Commit' }));
+    });
     expect(await panel().findByRole('textbox', { name: 'Commit Message' })).toHaveProperty('value', 'B draft');
     expect(panel().getByRole('button', { name: 'Worktrees' })).toHaveProperty('ariaPressed', 'false');
     expect(selectedRepo()).toBe(second.root);
   });
 
-  it.each(['B003 rail', 'B005 palette'])('%s opens Worktrees on B and follows the next active clone', async entry => {
+  it.each(['B003 rail', 'B005 palette'])('%s opens Worktrees on B and follows the next active clone', async (entry) => {
     await collapsed('commit');
     if (entry === 'B003 rail') {
-      await act(async () => { fireEvent.click(rail().getByRole('button', { name: 'Worktrees' })); });
+      await act(async () => {
+        fireEvent.click(rail().getByRole('button', { name: 'Worktrees' }));
+      });
     } else await palette('Open Worktrees');
     const list = await panel().findByText(second.root + '/linked');
     expect(list.closest<HTMLElement>('.side-view')?.style.display).toBe('flex');
     expect(panel().queryByRole('textbox', { name: 'Commit Message' })).toBeNull();
     expect(calls('opsWorktrees')).toEqual([{ root: second.root, op: 'list' }]);
-    await act(async () => { rpcTransport.emitEvent('appActiveRepoEvent', { root: first.root }); });
+    await act(async () => {
+      rpcTransport.emitEvent('appActiveRepoEvent', { root: first.root });
+    });
     await panel().findByText(first.root + '/linked');
     expect(panel().queryByText(second.root + '/linked')).toBeNull();
-    expect(calls('opsWorktrees')).toEqual([{ root: second.root, op: 'list' }, { root: first.root, op: 'list' }]);
+    expect(calls('opsWorktrees')).toEqual([
+      { root: second.root, op: 'list' },
+      { root: first.root, op: 'list' },
+    ]);
   });
 
-  it.each(['commit', 'shelf', 'stash'])('B006: the palette restores the visible B editor from saved %s without replaying focus on A', async tab => {
-    rpcTransport.persistedValue('commit', 'tab', tab);
-    await collapsed('worktrees');
-    await palette('Commit…');
-    await screen.findByText('neighbor.txt');
-    expect(message()).toHaveProperty('value', 'B draft');
-    await waitFor(() => expect(document.activeElement).toBe(message()));
-    const next = within(screen.getByRole('tablist', { name: 'Open repositories' })).getByRole('tab', { selected: false });
-    next.focus();
-    await act(async () => { fireEvent.click(next); });
-    expect(selectedRepo()).toBe(first.root);
-    expect(message()).toHaveProperty('value', 'A draft');
-    expect(document.activeElement).not.toBe(message());
-    expect(calls('commitCommit')).toEqual([]);
-  });
+  it.each(['commit', 'shelf', 'stash'])(
+    'B006: the palette restores the visible B editor from saved %s without replaying focus on A',
+    async (tab) => {
+      rpcTransport.persistedValue('commit', 'tab', tab);
+      await collapsed('worktrees');
+      await palette('Commit…');
+      await screen.findByText('neighbor.txt');
+      expect(message()).toHaveProperty('value', 'B draft');
+      await waitFor(() => expect(document.activeElement).toBe(message()));
+      const next = within(screen.getByRole('tablist', { name: 'Open repositories' })).getByRole('tab', {
+        selected: false,
+      });
+      next.focus();
+      await act(async () => {
+        fireEvent.click(next);
+      });
+      expect(selectedRepo()).toBe(first.root);
+      expect(message()).toHaveProperty('value', 'A draft');
+      expect(document.activeElement).not.toBe(message());
+      expect(calls('commitCommit')).toEqual([]);
+    },
+  );
 
   it('B006: a new command on A focuses A; ordinary rail reopen preserves the user’s Shelf choice', async () => {
     await collapsed('worktrees');
     await palette('Commit…');
     await waitFor(() => expect(document.activeElement).toBe(message()));
-    await act(async () => { rpcTransport.emitEvent('appActiveRepoEvent', { root: first.root }); });
+    await act(async () => {
+      rpcTransport.emitEvent('appActiveRepoEvent', { root: first.root });
+    });
     fireEvent.click(panel().getByRole('button', { name: 'Shelf' }));
     await palette('Commit…');
     expect(message()).toHaveProperty('value', 'A draft');
     await waitFor(() => expect(document.activeElement).toBe(message()));
     fireEvent.click(panel().getByRole('button', { name: 'Shelf' }));
     fireEvent.click(panel().getByRole('button', { name: 'Hide' }));
-    await act(async () => { fireEvent.click(rail().getByRole('button', { name: 'Commit' })); });
+    await act(async () => {
+      fireEvent.click(rail().getByRole('button', { name: 'Commit' }));
+    });
     expect(panel().getByRole('button', { name: 'Shelf' }).getAttribute('aria-pressed')).toBe('true');
     expect(panel().queryByRole('textbox', { name: 'Commit Message' })).toBeNull();
   });
@@ -439,11 +603,17 @@ describe('Commit sidebar entry points', () => {
     const ready = deferred<unknown>();
     rpcTransport.reply('commitReady', ready.promise);
     await palette('Commit…');
-    await act(async () => { rpcTransport.emitEvent('appActiveRepoEvent', { root: first.root }); });
-    await act(async () => { ready.resolve({ state: workspace('diff'), draft: '' }); });
+    await act(async () => {
+      rpcTransport.emitEvent('appActiveRepoEvent', { root: first.root });
+    });
+    await act(async () => {
+      ready.resolve({ state: workspace('diff'), draft: '' });
+    });
     expect(message()).toHaveProperty('value', 'A draft');
     expect(document.activeElement).not.toBe(message());
-    await act(async () => { rpcTransport.emitEvent('appActiveRepoEvent', { root: second.root }); });
+    await act(async () => {
+      rpcTransport.emitEvent('appActiveRepoEvent', { root: second.root });
+    });
     expect(message()).toHaveProperty('value', 'B draft');
     expect(document.activeElement).not.toBe(message());
   });
@@ -456,7 +626,9 @@ describe('Commit sidebar entry points', () => {
     const stash = panel().getByRole('button', { name: 'Stash' });
     stash.focus();
     fireEvent.click(stash);
-    await act(async () => { ready.resolve({ state: workspace('diff'), draft: '' }); });
+    await act(async () => {
+      ready.resolve({ state: workspace('diff'), draft: '' });
+    });
     expect(stash.getAttribute('aria-pressed')).toBe('true');
     expect(document.activeElement).toBe(stash);
     expect(panel().queryByRole('textbox', { name: 'Commit Message' })).toBeNull();
@@ -487,10 +659,26 @@ describe('Commit sidebar entry points', () => {
     await start('source');
     rpcTransport.replies({
       repoReadFile: ({ root }: { root: string }) => ({
-        root, path, kind: 'text', content: root + '\nworking two\nworking three', size: 50, mtimeMs: 123, readonly: false,
+        root,
+        path,
+        kind: 'text',
+        content: root + '\nworking two\nworking three',
+        size: 50,
+        mtimeMs: 123,
+        readonly: false,
       }),
       repoListFiles: ({ root }: { root: string }) => ({ root, files: [other, path] }),
-      blameBlameFile: [{ hash: 'b'.repeat(40), line: 2, originalLine: 0, filename: other, author: 'Blake', authorTime: 1234, summary: 'target' }],
+      blameBlameFile: [
+        {
+          hash: 'b'.repeat(40),
+          line: 2,
+          originalLine: 0,
+          filename: other,
+          author: 'Blake',
+          authorTime: 1234,
+          summary: 'target',
+        },
+      ],
       blameFileContent: 'one\ntwo\nhistorical three',
     });
     const current = () => document.querySelector<HTMLElement>('.tab-view.active .file-viewer .cm-content');
@@ -511,7 +699,9 @@ describe('Commit sidebar entry points', () => {
     expect(view.state.doc.lineAt(view.state.selection.main.head).text).toBe('working three');
     await quick();
     expect(current()).toBe(original);
-    fireEvent.click(within(screen.getByRole('tablist', { name: 'Open repositories' })).getByRole('tab', { selected: false }));
+    fireEvent.click(
+      within(screen.getByRole('tablist', { name: 'Open repositories' })).getByRole('tab', { selected: false }),
+    );
     await quick();
     expect(current()).not.toBe(original);
     expect(current()?.textContent).toContain(first.root);
@@ -531,7 +721,9 @@ describe('Commit sidebar entry points', () => {
     fireEvent.click(gitMenu().getByRole('menuitem', { name: /^Annotate with Git Blame/ }));
     const annotation = await screen.findByRole('button', { name: /Blake/ });
     const select = async () => {
-      await act(async () => { fireEvent.click(annotation); });
+      await act(async () => {
+        fireEvent.click(annotation);
+      });
       expect(rpcTransport.last('logSelectRow')).toMatchObject({ scope: second.root, params: { hash } });
     };
 
@@ -542,10 +734,16 @@ describe('Commit sidebar entry points', () => {
     rpcTransport.reply('logSelectRow', pending.promise);
     await select();
     expect(annotation.closest('.tab-view.active')).toBeTruthy();
-    fireEvent.click(within(screen.getByRole('tablist', { name: 'Open repositories' })).getByRole('tab', { selected: false }));
-    await act(async () => { pending.resolve({ selected: true }); });
+    fireEvent.click(
+      within(screen.getByRole('tablist', { name: 'Open repositories' })).getByRole('tab', { selected: false }),
+    );
+    await act(async () => {
+      pending.resolve({ selected: true });
+    });
     expect(selectedRepo()).toBe(first.root);
-    fireEvent.click(within(screen.getByRole('tablist', { name: 'Open repositories' })).getByRole('tab', { selected: false }));
+    fireEvent.click(
+      within(screen.getByRole('tablist', { name: 'Open repositories' })).getByRole('tab', { selected: false }),
+    );
     expect(annotation.closest('.tab-view.active')).toBeTruthy();
 
     rpcTransport.reply('logSelectRow', { selected: true });
@@ -554,7 +752,7 @@ describe('Commit sidebar entry points', () => {
     await waitFor(() => expect(document.activeElement).toBe(target));
     expect(target.closest('.tab-view.active')).toBeTruthy();
     expect(selectedRepo()).toBe(second.root);
-    expect(calls('logOpenTab').map(call => call.repoRoots)).toEqual([[first.root], [second.root]]);
+    expect(calls('logOpenTab').map((call) => call.repoRoots)).toEqual([[first.root], [second.root]]);
     checkReads('blame');
   });
 
@@ -570,6 +768,6 @@ describe('Commit sidebar entry points', () => {
     expect(table.closest('.tab-view.active')).toBeTruthy();
     await waitFor(() => expect(document.activeElement).toBe(table));
     expect(selectedRepo()).toBe(second.root);
-    expect(calls('logOpenTab').map(call => call.repoRoots)).toEqual([[first.root], [second.root]]);
+    expect(calls('logOpenTab').map((call) => call.repoRoots)).toEqual([[first.root], [second.root]]);
   });
 });

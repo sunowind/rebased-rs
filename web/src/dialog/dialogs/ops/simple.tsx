@@ -27,67 +27,92 @@ const OPERATION_NAMES: Record<string, [string, string]> = {
 
 // ------------------------------------------------------------------ Git Checkout Problem (GitSmartOperationDialog)
 
-registerDialog<{ operation: string; files: string[]; untracked: boolean; root?: string; revision?: string }>('ops.smartOperation', ({ props, submit, cancel }) => {
-  const [Op, op] = OPERATION_NAMES[props.operation] ?? [cap(props.operation), props.operation];
-  const [busy, setBusy] = useState(false);
-  // `submit` starts the git operation on the host: guard it so a double click / repeated Enter cannot start it twice.
-  const submitChoice = async (button: 'smart' | 'dont' | 'force') => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      await submit({ button });
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <DialogFrame
-      title={t('Git {0} Problem', Op)}
-      width={560}
-      onCancel={cancel}
-      onOk={() => void submitChoice('smart')}
-      okDisabled={busy}
-      buttons={
-        <>
-          <Button onClick={() => void submitChoice('dont')} disabled={busy}>
-            {t("Don't {0}", Op)}
-          </Button>
-          {props.operation !== 'checkout' && props.operation !== 'merge' && props.operation !== 'rebase' && (
-            <Button onClick={() => void submitChoice('force')} disabled={busy} tip={t('{0} and overwrite local changes', Op)}>
-              {t('Force {0}', Op)}
-            </Button>
-          )}
-          <Button primary onClick={() => void submitChoice('smart')} disabled={busy} tip={t('Stash local changes, {0}, unstash', op)}>
-            {t('Smart {0}', Op)}
-          </Button>
-        </>
+registerDialog<{ operation: string; files: string[]; untracked: boolean; root?: string; revision?: string }>(
+  'ops.smartOperation',
+  ({ props, submit, cancel }) => {
+    const [Op, op] = OPERATION_NAMES[props.operation] ?? [cap(props.operation), props.operation];
+    const [busy, setBusy] = useState(false);
+    // `submit` starts the git operation on the host: guard it so a double click / repeated Enter cannot start it twice.
+    const submitChoice = async (button: 'smart' | 'dont' | 'force') => {
+      if (busy) return;
+      setBusy(true);
+      try {
+        await submit({ button });
+      } finally {
+        setBusy(false);
       }
-    >
-      {props.root && <Row label={t('Repository:')}><span class="mono">{props.root}</span></Row>}
-      {props.revision && <Row label={t('Revision:')}><span class="mono" style={{ overflowWrap: 'anywhere' }}>{props.revision}</span></Row>}
-      <div style={{ lineHeight: '20px', padding: '2px 0 6px' }}>
-        {props.untracked ? (
-          t('The following untracked working tree files would be overwritten by {0}.', op)
-        ) : (
-          t('Your local changes to the following files would be overwritten by {0}.', op)
+    };
+    return (
+      <DialogFrame
+        title={t('Git {0} Problem', Op)}
+        width={560}
+        onCancel={cancel}
+        onOk={() => void submitChoice('smart')}
+        okDisabled={busy}
+        buttons={
+          <>
+            <Button onClick={() => void submitChoice('dont')} disabled={busy}>
+              {t("Don't {0}", Op)}
+            </Button>
+            {props.operation !== 'checkout' && props.operation !== 'merge' && props.operation !== 'rebase' && (
+              <Button
+                onClick={() => void submitChoice('force')}
+                disabled={busy}
+                tip={t('{0} and overwrite local changes', Op)}
+              >
+                {t('Force {0}', Op)}
+              </Button>
+            )}
+            <Button
+              primary
+              onClick={() => void submitChoice('smart')}
+              disabled={busy}
+              tip={t('Stash local changes, {0}, unstash', op)}
+            >
+              {t('Smart {0}', Op)}
+            </Button>
+          </>
+        }
+      >
+        {props.root && (
+          <Row label={t('Repository:')}>
+            <span class="mono">{props.root}</span>
+          </Row>
         )}
-        <br />
-        {props.operation === 'checkout' && <>{t('Force checkout is unavailable because it can discard changes outside this list.')}<br /></>}
-        {t('Rebased can stash the changes, {0} and unstash them after that.', op)}
-      </div>
-      <div class="panel-box file-list">
-        {props.files.map(f => (
-          <div class="tree-row" key={f}>
-            <span class="chevron" />
-            <FileIcon path={f} />
-            <span class="label st-M">{f.slice(f.lastIndexOf('/') + 1)}</span>
-            <span class="hint">{f.includes('/') ? f.slice(0, f.lastIndexOf('/')) : ''}</span>
-          </div>
-        ))}
-      </div>
-    </DialogFrame>
-  );
-});
+        {props.revision && (
+          <Row label={t('Revision:')}>
+            <span class="mono" style={{ overflowWrap: 'anywhere' }}>
+              {props.revision}
+            </span>
+          </Row>
+        )}
+        <div style={{ lineHeight: '20px', padding: '2px 0 6px' }}>
+          {props.untracked
+            ? t('The following untracked working tree files would be overwritten by {0}.', op)
+            : t('Your local changes to the following files would be overwritten by {0}.', op)}
+          <br />
+          {props.operation === 'checkout' && (
+            <>
+              {t('Force checkout is unavailable because it can discard changes outside this list.')}
+              <br />
+            </>
+          )}
+          {t('Rebased can stash the changes, {0} and unstash them after that.', op)}
+        </div>
+        <div class="panel-box file-list">
+          {props.files.map((f) => (
+            <div class="tree-row" key={f}>
+              <span class="chevron" />
+              <FileIcon path={f} />
+              <span class="label st-M">{f.slice(f.lastIndexOf('/') + 1)}</span>
+              <span class="hint">{f.includes('/') ? f.slice(0, f.lastIndexOf('/')) : ''}</span>
+            </div>
+          ))}
+        </div>
+      </DialogFrame>
+    );
+  },
+);
 
 // ------------------------------------------------------------------ New branch / rename (GitNewBranchDialog)
 
@@ -128,7 +153,8 @@ export function validateBranchName(name: string, p: NewBranchProps, overwrite: b
   if (name === p.renaming) return undefined;
   if (!overwrite && p.locals.includes(name)) return t('Branch name {0} already exists', name);
   if (p.remotes.includes(name)) return t('Branch name {0} conflicts with remote branch with the same name', name);
-  if (p.locals.some(l => l.startsWith(name + '/'))) return t('Branch name {0} conflicts with local branch directory with the same name', name);
+  if (p.locals.some((l) => l.startsWith(name + '/')))
+    return t('Branch name {0} conflicts with local branch directory with the same name', name);
   return undefined;
 }
 
@@ -169,29 +195,51 @@ registerDialog<NewBranchProps>('ops.newBranch', ({ props, submit, cancel }) => {
         </>
       }
     >
-      {props.root && <Row label={t('Repository:')}><span class="mono">{props.root}</span></Row>}
-      {props.startHash && <span class="mono" style={{ marginLeft: '124px' }}>{props.startHash}</span>}
+      {props.root && (
+        <Row label={t('Repository:')}>
+          <span class="mono">{props.root}</span>
+        </Row>
+      )}
+      {props.startHash && (
+        <span class="mono" style={{ marginLeft: '124px' }}>
+          {props.startHash}
+        </span>
+      )}
       <Row label={t('New branch name:')}>
         <input
           class={`text-field ${error && (touched || name !== props.initial) ? 'error' : ''}`}
           value={name}
           autofocus
           spellcheck={false}
-          onFocus={e => (e.currentTarget as HTMLInputElement).select()}
-          onInput={e => {
+          onFocus={(e) => (e.currentTarget as HTMLInputElement).select()}
+          onInput={(e) => {
             setOverwrite(false);
             setName((e.currentTarget as HTMLInputElement).value.replace(/\s/g, '-'));
             setTouched(true);
           }}
         />
       </Row>
-      {error && (touched || name !== props.initial) && <div class="error-text" style={{ marginLeft: '124px', marginTop: '-2px' }}>{exists && props.showOverwrite ? t('Change the name or overwrite existing branch') : error}</div>}
-      {exists && props.showOverwrite && props.overwriteTips?.[name] &&
-        <div class="mono" style={{ marginLeft: '124px' }}>{props.overwriteTips[name]}</div>}
+      {error && (touched || name !== props.initial) && (
+        <div class="error-text" style={{ marginLeft: '124px', marginTop: '-2px' }}>
+          {exists && props.showOverwrite ? t('Change the name or overwrite existing branch') : error}
+        </div>
+      )}
+      {exists && props.showOverwrite && props.overwriteTips?.[name] && (
+        <div class="mono" style={{ marginLeft: '124px' }}>
+          {props.overwriteTips[name]}
+        </div>
+      )}
       {(props.showCheckout || props.showOverwrite) && (
         <div style={{ display: 'flex', gap: '16px', marginLeft: '124px' }}>
           {props.showCheckout && <Checkbox checked={checkout} onChange={setCheckout} label={t('Checkout branch')} />}
-          {props.showOverwrite && <Checkbox checked={overwrite} onChange={setOverwrite} label={t('Overwrite existing branch')} disabled={!exists && !overwrite} />}
+          {props.showOverwrite && (
+            <Checkbox
+              checked={overwrite}
+              onChange={setOverwrite}
+              label={t('Overwrite existing branch')}
+              disabled={!exists && !overwrite}
+            />
+          )}
         </div>
       )}
     </DialogFrame>
@@ -200,7 +248,14 @@ registerDialog<NewBranchProps>('ops.newBranch', ({ props, submit, cancel }) => {
 
 // ------------------------------------------------------------------ Tag (GitTagDialog)
 
-registerDialog<{ root: string; repoName: string; currentBranch: string; commit?: string; tags: string[]; tagObjects?: Record<string, string> }>('ops.tag', ({ props, submit, cancel }) => {
+registerDialog<{
+  root: string;
+  repoName: string;
+  currentBranch: string;
+  commit?: string;
+  tags: string[];
+  tagObjects?: Record<string, string>;
+}>('ops.tag', ({ props, submit, cancel }) => {
   const [name, setName] = useState('');
   const [force, setForce] = useState(false);
   const [commit, setCommit] = useState(props.commit ?? '');
@@ -235,22 +290,63 @@ registerDialog<{ root: string; repoName: string; currentBranch: string; commit?:
       }
     >
       <Row label={t('Git root:')}>
-        <span>{props.repoName}</span><span class="mono">{props.root}</span>
+        <span>{props.repoName}</span>
+        <span class="mono">{props.root}</span>
       </Row>
       <Row label={t('Current branch:')}>
         <span>{props.currentBranch}</span>
       </Row>
       <Row label={t('Tag name:')}>
-        <input class={`text-field ${exists && !force ? 'error' : ''}`} value={name} autofocus spellcheck={false} onInput={e => { setForce(false); setName((e.currentTarget as HTMLInputElement).value.trim()); }} data-tip={t('Enter the new tag name here.')} />
-        <Checkbox disabled={!exists} checked={force} onChange={setForce} label={t('Force')} tip={t('Force creation of the tag even if another tag with such name already exists.')} />
+        <input
+          class={`text-field ${exists && !force ? 'error' : ''}`}
+          value={name}
+          autofocus
+          spellcheck={false}
+          onInput={(e) => {
+            setForce(false);
+            setName((e.currentTarget as HTMLInputElement).value.trim());
+          }}
+          data-tip={t('Enter the new tag name here.')}
+        />
+        <Checkbox
+          disabled={!exists}
+          checked={force}
+          onChange={setForce}
+          label={t('Force')}
+          tip={t('Force creation of the tag even if another tag with such name already exists.')}
+        />
       </Row>
-      {exists && props.tagObjects?.[name] && <div class="mono" style={{ marginLeft: '98px' }}>{props.tagObjects[name]}</div>}
-      {exists && !force && <div class="error-text" style={{ marginLeft: '98px' }}>{t('The tag with the same name exists.')}</div>}
+      {exists && props.tagObjects?.[name] && (
+        <div class="mono" style={{ marginLeft: '98px' }}>
+          {props.tagObjects[name]}
+        </div>
+      )}
+      {exists && !force && (
+        <div class="error-text" style={{ marginLeft: '98px' }}>
+          {t('The tag with the same name exists.')}
+        </div>
+      )}
       <Row label={t('Commit:')}>
-        <input class="text-field mono" value={commit} placeholder="HEAD" spellcheck={false} onInput={e => { setForce(false); setCommit((e.currentTarget as HTMLInputElement).value); }} data-tip={t('Enter name of commit or object to tag or leave blank to use HEAD.')} />
+        <input
+          class="text-field mono"
+          value={commit}
+          placeholder="HEAD"
+          spellcheck={false}
+          onInput={(e) => {
+            setForce(false);
+            setCommit((e.currentTarget as HTMLInputElement).value);
+          }}
+          data-tip={t('Enter name of commit or object to tag or leave blank to use HEAD.')}
+        />
       </Row>
       <Row label={t('Message:')} top>
-        <textarea class="text-area mono" rows={5} value={message} onInput={e => setMessage((e.currentTarget as HTMLTextAreaElement).value)} data-tip={t('If the message is not empty, an annotated tag is created.')} />
+        <textarea
+          class="text-area mono"
+          rows={5}
+          value={message}
+          onInput={(e) => setMessage((e.currentTarget as HTMLTextAreaElement).value)}
+          data-tip={t('If the message is not empty, an annotated tag is created.')}
+        />
       </Row>
     </DialogFrame>
   );
@@ -261,11 +357,25 @@ registerDialog<{ root: string; repoName: string; currentBranch: string; commit?:
 const RESET_MODES = [
   { id: 'soft', label: t('Soft'), desc: t("Files won't change, differences will be staged for commit.") },
   { id: 'mixed', label: t('Mixed'), desc: t("Files won't change, differences won't be staged.") },
-  { id: 'hard', label: t('Hard'), desc: t('Files will be reverted to the state of the selected commit.\nWarning: any local changes will be lost.') },
-  { id: 'keep', label: t('Keep'), desc: t('Files will be reverted to the state of the selected commit,\nbut local changes will be kept intact.') },
+  {
+    id: 'hard',
+    label: t('Hard'),
+    desc: t('Files will be reverted to the state of the selected commit.\nWarning: any local changes will be lost.'),
+  },
+  {
+    id: 'keep',
+    label: t('Keep'),
+    desc: t('Files will be reverted to the state of the selected commit,\nbut local changes will be kept intact.'),
+  },
 ];
 
-registerDialog<{ commits: { hash: string; subject: string; author: string; repo: string }[]; branch: string; mode?: string; editable?: boolean; root?: string }>('ops.reset', ({ props, submit, cancel }) => {
+registerDialog<{
+  commits: { hash: string; subject: string; author: string; repo: string }[];
+  branch: string;
+  mode?: string;
+  editable?: boolean;
+  root?: string;
+}>('ops.reset', ({ props, submit, cancel }) => {
   const [mode, setMode] = useState(props.mode ?? 'mixed');
   const [target, setTarget] = useState(props.commits[0]?.hash ?? 'HEAD');
   const [busy, setBusy] = useState(false);
@@ -297,21 +407,38 @@ registerDialog<{ commits: { hash: string; subject: string; author: string; repo:
       }
     >
       <div style={{ lineHeight: '20px', whiteSpace: 'pre-line' }}>
-        {t('This will reset the current branch head to the selected commit,\nand update the working tree and the index according to the selected mode:')}
+        {t(
+          'This will reset the current branch head to the selected commit,\nand update the working tree and the index according to the selected mode:',
+        )}
       </div>
-      {props.root && <Row label={t('Repository:')}><span class="mono" style={{ overflowWrap: 'anywhere' }}>{props.root}</span></Row>}
-      <Row label={t('Current branch:')}><span class="mono" style={{ overflowWrap: 'anywhere' }}>{props.branch}</span></Row>
+      {props.root && (
+        <Row label={t('Repository:')}>
+          <span class="mono" style={{ overflowWrap: 'anywhere' }}>
+            {props.root}
+          </span>
+        </Row>
+      )}
+      <Row label={t('Current branch:')}>
+        <span class="mono" style={{ overflowWrap: 'anywhere' }}>
+          {props.branch}
+        </span>
+      </Row>
       {props.editable ? (
         <Row label={t('To commit:')}>
-          <input class="text-field mono" value={target} autofocus spellcheck={false}
-            onInput={e => setTarget((e.currentTarget as HTMLInputElement).value)}
-            onKeyDown={e => {
+          <input
+            class="text-field mono"
+            value={target}
+            autofocus
+            spellcheck={false}
+            onInput={(e) => setTarget((e.currentTarget as HTMLInputElement).value)}
+            onKeyDown={(e) => {
               // Editing a ref must not confirm a destructive reset with Enter.
               if (mode === 'hard' && e.key === 'Enter') e.stopPropagation();
-            }} />
+            }}
+          />
         </Row>
       ) : (
-        props.commits.map(c => (
+        props.commits.map((c) => (
           <div class="secondary" key={c.hash} style={{ padding: '4px 0 2px', lineHeight: '18px' }}>
             <span class="mono">{c.hash.slice(0, 8)}</span>{' '}
             {c.repo ? t('"{0}" by {1} in {2}', c.subject, c.author, c.repo) : t('"{0}" by {1}', c.subject, c.author)}
@@ -319,7 +446,7 @@ registerDialog<{ commits: { hash: string; subject: string; author: string; repo:
         ))
       )}
       <div class="reset-modes">
-        {RESET_MODES.map(m => (
+        {RESET_MODES.map((m) => (
           <>
             <Radio name="mode" checked={mode === m.id} onChange={() => setMode(m.id)} label={m.label} />
             <div class="desc" style={{ whiteSpace: 'pre-line' }}>
@@ -334,62 +461,85 @@ registerDialog<{ commits: { hash: string; subject: string; author: string; repo:
 
 // ------------------------------------------------------------------ Push Rejected (GitRejectedPushUpdateDialog)
 
-registerDialog<{ root: string; branch: string; remote: string; target: string; hasMerges?: boolean }>('ops.pushRejected', ({ props, submit, cancel }) => {
-  const [remember, setRemember] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const submitChoice = async (button: 'merge' | 'rebase') => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      await submit({ button, remember });
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <DialogFrame
-      title={t('Push Rejected')}
-      width={520}
-      onCancel={cancel}
-      onOk={() => void submitChoice(props.hasMerges ? 'merge' : 'rebase')}
-      okDisabled={busy}
-      buttons={
-        <>
-          <Button onClick={cancel}>{t('Cancel')}</Button>
-          <Button primary={!!props.hasMerges} onClick={() => void submitChoice('merge')} disabled={busy}>
-            {t('Merge')}
-          </Button>
-          <Button primary={!props.hasMerges} onClick={() => void submitChoice('rebase')} disabled={busy}>
-            {props.hasMerges ? t('Rebase Anyway') : t('Rebase')}
-          </Button>
-        </>
+registerDialog<{ root: string; branch: string; remote: string; target: string; hasMerges?: boolean }>(
+  'ops.pushRejected',
+  ({ props, submit, cancel }) => {
+    const [remember, setRemember] = useState(false);
+    const [busy, setBusy] = useState(false);
+    const submitChoice = async (button: 'merge' | 'rebase') => {
+      if (busy) return;
+      setBusy(true);
+      try {
+        await submit({ button, remember });
+      } finally {
+        setBusy(false);
       }
-    >
-      <div style={{ display: 'flex', gap: '12px', alignItems: 'flex-start', padding: '4px 0 8px', lineHeight: '20px' }}>
-        <Icon name="general/questionDialog" size={20} />
-        <div>
-          {t('Push of the current branch "{0}" was rejected.', props.branch)}
-          <br />
-          <div style={{ overflowWrap: 'anywhere' }}>{props.root}</div>
-          <div style={{ overflowWrap: 'anywhere' }}>{props.branch} → {props.remote}/{props.target}</div>
-          {t('Remote changes need to be merged before pushing.')}
-          {props.hasMerges && (
-            <>
-              <br />
-              <br />
-              {rich(t('In this case {0}, because there are non-pushed merge commits. Rebasing them can lead to problems.'), <b>{t('merge is highly recommended')}</b>)}
-            </>
-          )}
+    };
+    return (
+      <DialogFrame
+        title={t('Push Rejected')}
+        width={520}
+        onCancel={cancel}
+        onOk={() => void submitChoice(props.hasMerges ? 'merge' : 'rebase')}
+        okDisabled={busy}
+        buttons={
+          <>
+            <Button onClick={cancel}>{t('Cancel')}</Button>
+            <Button primary={!!props.hasMerges} onClick={() => void submitChoice('merge')} disabled={busy}>
+              {t('Merge')}
+            </Button>
+            <Button primary={!props.hasMerges} onClick={() => void submitChoice('rebase')} disabled={busy}>
+              {props.hasMerges ? t('Rebase Anyway') : t('Rebase')}
+            </Button>
+          </>
+        }
+      >
+        <div
+          style={{ display: 'flex', gap: '12px', alignItems: 'flex-start', padding: '4px 0 8px', lineHeight: '20px' }}
+        >
+          <Icon name="general/questionDialog" size={20} />
+          <div>
+            {t('Push of the current branch "{0}" was rejected.', props.branch)}
+            <br />
+            <div style={{ overflowWrap: 'anywhere' }}>{props.root}</div>
+            <div style={{ overflowWrap: 'anywhere' }}>
+              {props.branch} → {props.remote}/{props.target}
+            </div>
+            {t('Remote changes need to be merged before pushing.')}
+            {props.hasMerges && (
+              <>
+                <br />
+                <br />
+                {rich(
+                  t(
+                    'In this case {0}, because there are non-pushed merge commits. Rebasing them can lead to problems.',
+                  ),
+                  <b>{t('merge is highly recommended')}</b>,
+                )}
+              </>
+            )}
+          </div>
         </div>
-      </div>
-      <Checkbox checked={remember} onChange={setRemember} label={t('Remember the update method and update silently in the future')} />
-    </DialogFrame>
-  );
-});
+        <Checkbox
+          checked={remember}
+          onChange={setRemember}
+          label={t('Remember the update method and update silently in the future')}
+        />
+      </DialogFrame>
+    );
+  },
+);
 
 // ------------------------------------------------------------------ Update Project (VcsUpdateDialog / GitUpdateOptionsPanel)
 
-registerDialog<{ method: string; saveChanges: string; repos: string[]; canReset?: boolean; branch?: string; upstream?: string }>('ops.update', ({ props, submit, cancel }) => {
+registerDialog<{
+  method: string;
+  saveChanges: string;
+  repos: string[];
+  canReset?: boolean;
+  branch?: string;
+  upstream?: string;
+}>('ops.update', ({ props, submit, cancel }) => {
   const [method, setMethod] = useState(props.method === 'rebase' ? 'rebase' : 'merge');
   const [save] = useState(props.saveChanges === 'shelve' ? 'shelve' : 'stash');
   const [error, setError] = useState<string>();
@@ -408,18 +558,28 @@ registerDialog<{ method: string; saveChanges: string; repos: string[]; canReset?
     <DialogFrame
       title={t('Update Project')}
       width={props.canReset ? 600 : 520}
-      onCancel={() => { if (!busy) cancel(); }}
+      onCancel={() => {
+        if (!busy) cancel();
+      }}
       error={error}
       onOk={ok}
       okDisabled={busy}
-      left={props.canReset && (
-        <Button tip={t('Checks out the corresponding remote branch')} disabled={busy} onClick={() => void submitChoice({ method, saveChanges: save, button: 'reset' })}>
-          {t('Reset to the Remote Branch')}
-        </Button>
-      )}
+      left={
+        props.canReset && (
+          <Button
+            tip={t('Checks out the corresponding remote branch')}
+            disabled={busy}
+            onClick={() => void submitChoice({ method, saveChanges: save, button: 'reset' })}
+          >
+            {t('Reset to the Remote Branch')}
+          </Button>
+        )
+      }
       buttons={
         <>
-          <Button disabled={busy} onClick={cancel}>{t('Cancel')}</Button>
+          <Button disabled={busy} onClick={cancel}>
+            {t('Cancel')}
+          </Button>
           <Button primary onClick={ok} disabled={busy}>
             {t('OK')}
           </Button>
@@ -427,15 +587,31 @@ registerDialog<{ method: string; saveChanges: string; repos: string[]; canReset?
       }
     >
       {props.repos.length === 1 && (
-        <Row label={t('Git root:')}><span style={{ overflowWrap: 'anywhere' }}>{props.repos[0]}</span></Row>
+        <Row label={t('Git root:')}>
+          <span style={{ overflowWrap: 'anywhere' }}>{props.repos[0]}</span>
+        </Row>
       )}
       {props.repos.length === 1 && props.branch && props.upstream && (
-        <div class="mono secondary" style={{ overflowWrap: 'anywhere' }}>{props.branch} ← {props.upstream}</div>
+        <div class="mono secondary" style={{ overflowWrap: 'anywhere' }}>
+          {props.branch} ← {props.upstream}
+        </div>
       )}
-      {props.repos.length > 1 && <div class="secondary">{t('Update {0} repositories: {1}', props.repos.length, props.repos.join(', '))}</div>}
+      {props.repos.length > 1 && (
+        <div class="secondary">{t('Update {0} repositories: {1}', props.repos.length, props.repos.join(', '))}</div>
+      )}
       <Group title={t('Update Type')}>
-        <Radio name="method" checked={method === 'merge'} onChange={() => setMethod('merge')} label={t('Merge incoming changes into the current branch')} />
-        <Radio name="method" checked={method === 'rebase'} onChange={() => setMethod('rebase')} label={t('Rebase the current branch on top of incoming changes')} />
+        <Radio
+          name="method"
+          checked={method === 'merge'}
+          onChange={() => setMethod('merge')}
+          label={t('Merge incoming changes into the current branch')}
+        />
+        <Radio
+          name="method"
+          checked={method === 'rebase'}
+          onChange={() => setMethod('rebase')}
+          label={t('Rebase the current branch on top of incoming changes')}
+        />
       </Group>
     </DialogFrame>
   );
@@ -443,7 +619,12 @@ registerDialog<{ method: string; saveChanges: string; repos: string[]; canReset?
 
 // ------------------------------------------------------------------ Branch Was Not Fully Merged
 
-registerDialog<{ root: string; branch: string; base: string; commits: { hash: string; subject: string; author: string; date: number }[] }>('ops.notFullyMerged', ({ props, submit, cancel }) => {
+registerDialog<{
+  root: string;
+  branch: string;
+  base: string;
+  commits: { hash: string; subject: string; author: string; date: number }[];
+}>('ops.notFullyMerged', ({ props, submit, cancel }) => {
   const [busy, setBusy] = useState(false);
   const ok = async () => {
     if (busy) return;
@@ -463,7 +644,9 @@ registerDialog<{ root: string; branch: string; base: string; commits: { hash: st
       okDisabled={busy}
       buttons={
         <>
-          <Button primary onClick={cancel} disabled={busy}>{t('Cancel')}</Button>
+          <Button primary onClick={cancel} disabled={busy}>
+            {t('Cancel')}
+          </Button>
           <Button onClick={() => void ok()} disabled={busy}>
             {t('Delete')}
           </Button>
@@ -471,14 +654,16 @@ registerDialog<{ root: string; branch: string; base: string; commits: { hash: st
       }
     >
       <div style={{ lineHeight: '20px' }}>
-        <div class="mono" style={{ overflowWrap: 'anywhere' }}>{props.root}</div>
+        <div class="mono" style={{ overflowWrap: 'anywhere' }}>
+          {props.root}
+        </div>
         <div class="mono">{props.commits[0]?.hash}</div>
         {rich(t('The branch {0} was not fully merged to {1}.'), <b>{props.branch}</b>, <b>{props.base}</b>)}
         <br />
         {t('Below is the list of unmerged commits.')}
       </div>
       <div class="panel-box file-list" style={{ maxHeight: '260px' }}>
-        {props.commits.map(c => (
+        {props.commits.map((c) => (
           <div class="tree-row" key={c.hash}>
             <span class="subject" style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>
               {c.subject}
@@ -530,9 +715,20 @@ registerDialog<{ root: string; refs: ComboItem[] }>('ops.checkoutRevision', ({ p
         </>
       }
     >
-      <Row label={t('Repository:')}><span class="mono">{props.root}</span></Row>
+      <Row label={t('Repository:')}>
+        <span class="mono">{props.root}</span>
+      </Row>
       <div>{t('Enter reference (branch, tag) name or commit hash:')}</div>
-      <ComboField value={ref} onChange={value => { setRef(value); setErr(undefined); }} items={items} autofocus placeholder={t('Reference or hash')} />
+      <ComboField
+        value={ref}
+        onChange={(value) => {
+          setRef(value);
+          setErr(undefined);
+        }}
+        items={items}
+        autofocus
+        placeholder={t('Reference or hash')}
+      />
     </DialogFrame>
   );
 });

@@ -18,7 +18,7 @@ let localeRequest = 0;
 
 function systemLanguage(): Language {
   const langs = [navigator.language, ...(navigator.languages ?? [])];
-  return langs.some(l => l.toLowerCase().startsWith('zh')) ? 'zh-cn' : 'en';
+  return langs.some((l) => l.toLowerCase().startsWith('zh')) ? 'zh-cn' : 'en';
 }
 
 async function bundleFor(lang: Language): Promise<Record<string, string>> {
@@ -58,7 +58,7 @@ export async function setLocale(lang: Locale): Promise<Language> {
   if (request !== localeRequest) return language;
   language = next;
   bundle = nextBundle;
-  listeners.forEach(l => l(language));
+  listeners.forEach((l) => l(language));
   return language;
 }
 

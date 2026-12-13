@@ -15,7 +15,7 @@ import {
   type QuickOpenStorage,
 } from '../quickOpen';
 
-const paths = (entries: { path: string }[]) => entries.map(e => e.path);
+const paths = (entries: { path: string }[]) => entries.map((e) => e.path);
 
 /** In-memory stand-in for `localStorage` (the store only needs getItem / setItem). */
 function memoryStorage(seed: Record<string, string> = {}): QuickOpenStorage & { data: Map<string, string> } {
@@ -77,7 +77,13 @@ describe('fuzzyMatchPath', () => {
 });
 
 describe('rankQuickOpenFiles', () => {
-  const files = ['README.md', 'web/src/App.tsx', 'web/src/lib/quickOpen.ts', 'web/src/file/FileViewer.tsx', 'docs/CONTRACTS.md'];
+  const files = [
+    'README.md',
+    'web/src/App.tsx',
+    'web/src/lib/quickOpen.ts',
+    'web/src/file/FileViewer.tsx',
+    'docs/CONTRACTS.md',
+  ];
 
   it('lists the MRU files first for a blank query, then the host order', () => {
     const ranked = rankQuickOpenFiles(files, '', ['docs/CONTRACTS.md', 'web/src/file/FileViewer.tsx']);
@@ -88,7 +94,7 @@ describe('rankQuickOpenFiles', () => {
       'web/src/App.tsx',
       'web/src/lib/quickOpen.ts',
     ]);
-    expect(ranked.every(e => e.ranges.length === 0)).toBe(true);
+    expect(ranked.every((e) => e.ranges.length === 0)).toBe(true);
   });
 
   it('drops MRU entries the repository no longer has', () => {
@@ -106,7 +112,10 @@ describe('rankQuickOpenFiles', () => {
     expect(joined.toLowerCase()).toBe('fileviewer');
 
     const inner = rankQuickOpenFiles(files, 'viewer');
-    const body = inner[0].ranges.map(([s, e]) => inner[0].path.slice(s, e)).join('').toLowerCase();
+    const body = inner[0].ranges
+      .map(([s, e]) => inner[0].path.slice(s, e))
+      .join('')
+      .toLowerCase();
     expect(body).toBe('viewer');
 
     const opener = rankQuickOpenFiles(files, 'qo');
@@ -116,7 +125,10 @@ describe('rankQuickOpenFiles', () => {
   it('breaks close ties towards the recently opened file', () => {
     const rivals = ['src/a/thing.ts', 'src/b/thing.ts'];
     expect(paths(rankQuickOpenFiles(rivals, 'thing', []))).toEqual(rivals);
-    expect(paths(rankQuickOpenFiles(rivals, 'thing', ['src/b/thing.ts']))).toEqual(['src/b/thing.ts', 'src/a/thing.ts']);
+    expect(paths(rankQuickOpenFiles(rivals, 'thing', ['src/b/thing.ts']))).toEqual([
+      'src/b/thing.ts',
+      'src/a/thing.ts',
+    ]);
   });
 
   it('caps the list at the limit (100 by default)', () => {
@@ -164,7 +176,9 @@ describe('Quick Open MRU store', () => {
     expect(loadQuickOpenMru(root, memoryStorage({ [quickOpenMruKey(root)]: 'not json' }))).toEqual([]);
     expect(loadQuickOpenMru(root, memoryStorage({ [quickOpenMruKey(root)]: JSON.stringify({ a: 1 }) }))).toEqual([]);
     // Non-strings / duplicates in a hand-edited list are dropped.
-    expect(loadQuickOpenMru(root, memoryStorage({ [quickOpenMruKey(root)]: JSON.stringify(['a.ts', 'a.ts', 7, 'b.ts']) }))).toEqual(['a.ts', 'b.ts']);
+    expect(
+      loadQuickOpenMru(root, memoryStorage({ [quickOpenMruKey(root)]: JSON.stringify(['a.ts', 'a.ts', 7, 'b.ts']) })),
+    ).toEqual(['a.ts', 'b.ts']);
     const throwing: QuickOpenStorage = {
       getItem: () => {
         throw new Error('private mode');
@@ -191,7 +205,7 @@ describe('listQuickOpenDirectory & path helpers', () => {
 
   it('lists immediate folders first with file counts, then root files alphabetically', () => {
     const items = listQuickOpenDirectory(treeFiles, '', '');
-    expect(items.map(i => `${i.kind}:${i.name}:${i.fileCount ?? ''}`)).toEqual([
+    expect(items.map((i) => `${i.kind}:${i.name}:${i.fileCount ?? ''}`)).toEqual([
       'dir:docs:1',
       'dir:web:4',
       'file:Cargo.toml:',
@@ -201,16 +215,13 @@ describe('listQuickOpenDirectory & path helpers', () => {
 
   it('lists immediate children of a nested directory and normalizes slashes', () => {
     const items = listQuickOpenDirectory(treeFiles, '/web/src/', '');
-    expect(items.map(i => `${i.kind}:${i.path}:${i.fileCount ?? ''}`)).toEqual([
+    expect(items.map((i) => `${i.kind}:${i.path}:${i.fileCount ?? ''}`)).toEqual([
       'dir:web/src/lib:1',
       'dir:web/src/shell:2',
     ]);
 
     const shellItems = listQuickOpenDirectory(treeFiles, 'web/src/shell', '');
-    expect(shellItems.map(i => `${i.kind}:${i.name}`)).toEqual([
-      'file:App.tsx',
-      'file:QuickOpenModal.tsx',
-    ]);
+    expect(shellItems.map((i) => `${i.kind}:${i.name}`)).toEqual(['file:App.tsx', 'file:QuickOpenModal.tsx']);
   });
 
   it('filters immediate entries by name and keeps highlight ranges', () => {

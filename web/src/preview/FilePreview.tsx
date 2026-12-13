@@ -45,8 +45,9 @@ export function FilePreview({ root, path, rev, content, onError }: FilePreviewPr
     }
     let live = true;
     setText({ status: 'loading' });
-    void commands.repoReadFile({ root, path, rev: rev || undefined })
-      .then(res => {
+    void commands
+      .repoReadFile({ root, path, rev: rev || undefined })
+      .then((res) => {
         if (!live) return;
         if (res.kind === 'text') setText({ status: 'ready', text: res.content ?? '' });
         else if (res.kind === 'binary') setText({ status: 'binary' });

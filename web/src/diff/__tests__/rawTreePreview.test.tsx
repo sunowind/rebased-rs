@@ -5,9 +5,12 @@ import { installDomShims } from '../../test/dom';
 import { rpcTransport } from '../../test/rpcMock';
 
 vi.mock('../../lib/rpc', async () => (await import('../../test/rpcMock')).rpcModule());
-vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({
-  destroy: async () => undefined, onCloseRequested: async () => () => undefined,
-}) }));
+vi.mock('@tauri-apps/api/window', () => ({
+  getCurrentWindow: () => ({
+    destroy: async () => undefined,
+    onCloseRequested: async () => () => undefined,
+  }),
+}));
 
 it('C04.07: the explicit raw-tree preview has no source editor, local-file link, or write route', async () => {
   installDomShims();
@@ -23,7 +26,10 @@ it('C04.07: the explicit raw-tree preview has no source editor, local-file link,
   try {
     history.replaceState(null, '', '/diff.html?' + new URLSearchParams({ repoRoot: root, path, before, after }));
     rpcTransport.reply('diffGetDiff', {
-      path, binary: false, oldTotal: 0, newTotal: 1,
+      path,
+      binary: false,
+      oldTotal: 0,
+      newTotal: 1,
       hunks: [{ oldStart: 0, oldLines: 0, newStart: 1, newLines: 1, lines: [{ t: '+', s: 'raw committed B file' }] }],
     });
     await import('../main');

@@ -15,7 +15,11 @@ afterEach(() => {
 const A = '/fixtures/a/project';
 const B = '/fixtures/b/project';
 const shelf = (id: string, root: string, deleted = false): ShelfInfo => ({
-  id, root, name: deleted ? 'Archived shelf' : 'Same shelf', date: 1, deleted,
+  id,
+  root,
+  name: deleted ? 'Archived shelf' : 'Same shelf',
+  date: 1,
+  deleted,
   files: [
     { root, path: 'added.txt', status: 'A', newBlob: 'c'.repeat(40) },
     { root, path: 'nested/folder/first.txt', status: 'M', oldBlob: 'a'.repeat(40), newBlob: 'b'.repeat(40) },
@@ -23,14 +27,27 @@ const shelf = (id: string, root: string, deleted = false): ShelfInfo => ({
   ],
 });
 const state: CommitViewState = {
-  repos: [A, B].map(root => ({ root, name: 'project', branch: 'main', headHash: 'a'.repeat(40), operation: 'none' })),
+  repos: [A, B].map((root) => ({ root, name: 'project', branch: 'main', headHash: 'a'.repeat(40), operation: 'none' })),
   shelves: [shelf('id-a', A), shelf('id-b', B), shelf('recycled-b', B, true)],
-  changelists: [], unversioned: [], ignored: [], conflicts: [], included: [],
-  stashes: [], messageHistory: [], loading: false,
-  settings: { groupByDirectory: false, groupByRepository: false, showIgnored: false, doubleClick: 'diff', showDiffPreview: false, showRecycledShelves: true },
+  changelists: [],
+  unversioned: [],
+  ignored: [],
+  conflicts: [],
+  included: [],
+  stashes: [],
+  messageHistory: [],
+  loading: false,
+  settings: {
+    groupByDirectory: false,
+    groupByRepository: false,
+    showIgnored: false,
+    doubleClick: 'diff',
+    showDiffPreview: false,
+    showRecycledShelves: true,
+  },
   options: { author: '', signOff: false, extraMoveCommit: false },
 };
-const rows = (name: string) => screen.getAllByText(name, { exact: true }).map(el => el.closest('[role="treeitem"]')!);
+const rows = (name: string) => screen.getAllByText(name, { exact: true }).map((el) => el.closest('[role="treeitem"]')!);
 const diff = () => screen.getByRole('button', { name: 'Show Diff' }) as HTMLButtonElement;
 const menu = (label: string) => within(screen.getByRole('menu')).getByRole('menuitem', { name: label });
 
@@ -55,22 +72,34 @@ it('checks both View Options and preserves the selected exact file through Direc
   expect(rpcTransport.paramsOf('commitSetSettings')).toEqual({ groupByDirectory: true });
 
   const regrouped = { ...state, settings: { ...state.settings, groupByDirectory: true } };
-  rerender(<ShelfTab state={{ ...regrouped, shelves: [state.shelves[1], state.shelves[0], state.shelves[2]] }} activeRoot={B} />);
-  const selected = rows('second.txt').find(el => el.getAttribute('aria-selected') === 'true');
+  rerender(
+    <ShelfTab
+      state={{ ...regrouped, shelves: [state.shelves[1], state.shelves[0], state.shelves[2]] }}
+      activeRoot={B}
+    />,
+  );
+  const selected = rows('second.txt').find((el) => el.getAttribute('aria-selected') === 'true');
   expect(selected).toBeTruthy();
   expect(screen.queryByText('first.txt')).toBeNull();
   fireEvent.click(diff());
   expect(rpcTransport.last('commitShelfDiff')?.params).toEqual({ id: 'id-a', path: 'nested/other/second.txt' });
 
   fireEvent.keyDown(screen.getByRole('tree'), { key: 'd', ctrlKey: true });
-  expect(rpcTransport.callsOf('commitShelfDiff').map(call => call.params)).toEqual([
-    { id: 'id-a', path: 'nested/other/second.txt' }, { id: 'id-a', path: 'nested/other/second.txt' },
+  expect(rpcTransport.callsOf('commitShelfDiff').map((call) => call.params)).toEqual([
+    { id: 'id-a', path: 'nested/other/second.txt' },
+    { id: 'id-a', path: 'nested/other/second.txt' },
   ]);
   fireEvent.mouseDown(selected!);
   fireEvent.keyDown(screen.getByRole('tree'), { key: 'Enter' });
   fireEvent.dblClick(selected!);
-  expect(rpcTransport.callsOf('commitShelfDiff').slice(2).map(call => call.params)).toEqual([
-    { id: 'id-a', path: 'nested/other/second.txt' }, { id: 'id-a', path: 'nested/other/second.txt' },
+  expect(
+    rpcTransport
+      .callsOf('commitShelfDiff')
+      .slice(2)
+      .map((call) => call.params),
+  ).toEqual([
+    { id: 'id-a', path: 'nested/other/second.txt' },
+    { id: 'id-a', path: 'nested/other/second.txt' },
   ]);
   fireEvent.click(screen.getByRole('button', { name: 'View Options' }));
   expect(hasCheck('Directory')).toBe(true);
@@ -89,13 +118,17 @@ it('hides and restores Recently Deleted through settings only, with no hidden Sh
   fireEvent.click(screen.getByRole('button', { name: 'View Options' }));
   fireEvent.click(menu('Already Unshelved'));
   expect(rpcTransport.paramsOf('commitSetSettings')).toEqual({ showRecycledShelves: false });
-  rerender(<ShelfTab state={{ ...state, settings: { ...state.settings, showRecycledShelves: false } }} activeRoot={A} />);
+  rerender(
+    <ShelfTab state={{ ...state, settings: { ...state.settings, showRecycledShelves: false } }} activeRoot={A} />,
+  );
   expect(screen.queryByText('Recently Deleted')).toBeNull();
   expect(diff().disabled).toBe(true);
   fireEvent.click(diff());
   expect(rpcTransport.callsOf('commitShelfDiff')).toHaveLength(0);
   fireEvent.click(screen.getByRole('button', { name: 'View Options' }));
-  await act(async () => { fireEvent.click(menu('Already Unshelved')); });
+  await act(async () => {
+    fireEvent.click(menu('Already Unshelved'));
+  });
   rerender(<ShelfTab state={state} activeRoot={A} />);
   expect(rows('Archived shelf')[0]).toBeTruthy();
   expect(rpcTransport.methods()).toEqual(['commitSetSettings', 'commitSetSettings']);

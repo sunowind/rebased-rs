@@ -126,7 +126,7 @@ export function CsvPreview({ content, delimiter = ',' }: CsvPreviewProps) {
               <th class="preview-csv-index" scope="col">
                 #
               </th>
-              {cols.map(i => (
+              {cols.map((i) => (
                 <th key={i} scope="col">
                   {header[i] ?? ''}
                 </th>
@@ -137,7 +137,7 @@ export function CsvPreview({ content, delimiter = ',' }: CsvPreviewProps) {
             {rows.map((row, r) => (
               <tr key={r}>
                 <td class="preview-csv-index">{r + 1}</td>
-                {cols.map(c => (
+                {cols.map((c) => (
                   <td key={c}>{row[c] ?? ''}</td>
                 ))}
               </tr>

@@ -58,14 +58,29 @@ export interface FileViewerProps {
   onRegisterSave?: (save: (() => Promise<boolean>) | null) => void;
 }
 
-type ViewerState = { status: 'loading' } | { status: 'error'; message: string } | { status: 'ready'; file: RepoReadFileResult };
+type ViewerState =
+  | { status: 'loading' }
+  | { status: 'error'; message: string }
+  | { status: 'ready'; file: RepoReadFileResult };
 
 /** Silent refresh throttle: a focus storm must not flood the bridge. */
 const RELOAD_THROTTLE_MS = 600;
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-export function FileViewer({ root, path, line, lineToken = 0, active = true, initialEdit = false, embedded = false, onDirtyChange, onError, onSaved, onRegisterSave }: FileViewerProps) {
+export function FileViewer({
+  root,
+  path,
+  line,
+  lineToken = 0,
+  active = true,
+  initialEdit = false,
+  embedded = false,
+  onDirtyChange,
+  onError,
+  onSaved,
+  onRegisterSave,
+}: FileViewerProps) {
   const dark = useDark();
   const previewKind = getPreviewKind(path);
   /** Files with a rich media surface get the `Preview | Edit` switch. */
@@ -132,7 +147,12 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, ini
       try {
         const content = v.state.doc.toString();
         // `expectedMtimeMs` is the optimistic lock; "Overwrite Disk" deliberately drops it.
-        const res = await commands.repoWriteFile({ root, path, content, expectedMtimeMs: force ? undefined : (mtime.current ?? undefined) });
+        const res = await commands.repoWriteFile({
+          root,
+          path,
+          content,
+          expectedMtimeMs: force ? undefined : (mtime.current ?? undefined),
+        });
         if (gen !== generation.current || view.current !== v) return false;
         savedContent.current = content;
         mtime.current = res?.mtimeMs ?? null;
@@ -186,7 +206,7 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, ini
     // its binary error dead end) is skipped entirely.
     if (!raster) {
       void commands.repoReadFile({ root, path }).then(
-        file => {
+        (file) => {
           if (gen === generation.current) setState({ status: 'ready', file });
         },
         (e: unknown) => {
@@ -236,7 +256,7 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, ini
         themeCompartment.of(syntaxTheme(dark)),
         languageCompartment.of([]),
         readOnlyCompartment.of([EditorState.readOnly.of(true), EditorView.editable.of(false)]),
-        EditorView.updateListener.of(update => {
+        EditorView.updateListener.of((update) => {
           if (!update.docChanged) return;
           reloadGeneration.current++;
           const next = savingRef.current || update.state.doc.toString() !== savedContent.current;
@@ -248,7 +268,7 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, ini
       ],
     });
     view.current = v;
-    setCmToken(n => n + 1);
+    setCmToken((n) => n + 1);
     return () => {
       v.destroy();
       view.current = null;
@@ -264,7 +284,9 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, ini
   // Edit mode: the whole read-only facet pair flips at once.
   useEffect(() => {
     view.current?.dispatch({
-      effects: readOnlyCompartment.reconfigure(codeEditing ? [] : [EditorState.readOnly.of(true), EditorView.editable.of(false)]),
+      effects: readOnlyCompartment.reconfigure(
+        codeEditing ? [] : [EditorState.readOnly.of(true), EditorView.editable.of(false)],
+      ),
     });
   }, [codeEditing, cmToken, readOnlyCompartment]);
 
@@ -281,7 +303,7 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, ini
     let live = true;
     void desc
       .load()
-      .then(support => {
+      .then((support) => {
         if (live) view.current?.dispatch({ effects: languageCompartment.reconfigure(support) });
       })
       .catch(() => undefined);
@@ -309,44 +331,51 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, ini
   // ---------------------------------------------------------------- silent reload
 
   /** Re-reads an un-dirty view (no-op for raster images and while editing with unsaved changes). */
-  const silentReload = useCallback(async (trigger: 'focus' | 'activation') => {
-    // A raster image has no text document: its bytes belong to <ImagePreview />, which reads them
-    // on mount, so a focus / activation must not fire a `repo.readFile` here.
-    if (raster || !activeRef.current || dirtyRef.current || savingRef.current) return;
-    const now = Date.now();
-    // A real tab switch may follow a focus event immediately after another program wrote the file.
-    if (trigger === 'focus' && now - lastReload.current < RELOAD_THROTTLE_MS) return;
-    lastReload.current = now;
-    const gen = generation.current;
-    // Supersede older reads even when this response leaves the document byte-for-byte unchanged.
-    const reloadGen = ++reloadGeneration.current;
-    try {
-      const file = await commands.repoReadFile({ root, path });
-      // A stale answer (tab closed, file switched or refreshed meanwhile) must not touch this view.
-      if (gen !== generation.current || reloadGen !== reloadGeneration.current || !activeRef.current) return;
-      if (dirtyRef.current || savingRef.current) return;
-      // Only a refresh that actually publishes may supersede the initial read.
-      // A failed or abandoned refresh must not strand the tab in Loading.
-      generation.current++;
-      if (file.kind !== 'text') {
-        setState({ status: 'ready', file });
-        return;
+  const silentReload = useCallback(
+    async (trigger: 'focus' | 'activation') => {
+      // A raster image has no text document: its bytes belong to <ImagePreview />, which reads them
+      // on mount, so a focus / activation must not fire a `repo.readFile` here.
+      if (raster || !activeRef.current || dirtyRef.current || savingRef.current) return;
+      const now = Date.now();
+      // A real tab switch may follow a focus event immediately after another program wrote the file.
+      if (trigger === 'focus' && now - lastReload.current < RELOAD_THROTTLE_MS) return;
+      lastReload.current = now;
+      const gen = generation.current;
+      // Supersede older reads even when this response leaves the document byte-for-byte unchanged.
+      const reloadGen = ++reloadGeneration.current;
+      try {
+        const file = await commands.repoReadFile({ root, path });
+        // A stale answer (tab closed, file switched or refreshed meanwhile) must not touch this view.
+        if (gen !== generation.current || reloadGen !== reloadGeneration.current || !activeRef.current) return;
+        if (dirtyRef.current || savingRef.current) return;
+        // Only a refresh that actually publishes may supersede the initial read.
+        // A failed or abandoned refresh must not strand the tab in Loading.
+        generation.current++;
+        if (file.kind !== 'text') {
+          setState({ status: 'ready', file });
+          return;
+        }
+        const content = file.content ?? '';
+        // Baseline first: the synchronous `updateListener` of the dispatch below compares the new
+        // document against `savedContent`, so a reload of an un-dirty file must never look dirty.
+        savedContent.current = content;
+        mtime.current = file.mtimeMs;
+        const v = view.current;
+        if (v && content !== v.state.doc.toString()) {
+          // Replace the whole document: the user pivoted to another window, nothing is selected yet.
+          v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: content } });
+        }
+        setState((prev) =>
+          prev.status === 'ready' && prev.file.size === file.size && prev.file.mtimeMs === file.mtimeMs
+            ? prev
+            : { status: 'ready', file },
+        );
+      } catch {
+        // A silent reload must never replace the visible content with an error page.
       }
-      const content = file.content ?? '';
-      // Baseline first: the synchronous `updateListener` of the dispatch below compares the new
-      // document against `savedContent`, so a reload of an un-dirty file must never look dirty.
-      savedContent.current = content;
-      mtime.current = file.mtimeMs;
-      const v = view.current;
-      if (v && content !== v.state.doc.toString()) {
-        // Replace the whole document: the user pivoted to another window, nothing is selected yet.
-        v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: content } });
-      }
-      setState(prev => (prev.status === 'ready' && prev.file.size === file.size && prev.file.mtimeMs === file.mtimeMs ? prev : { status: 'ready', file }));
-    } catch {
-      // A silent reload must never replace the visible content with an error page.
-    }
-  }, [root, path, raster]);
+    },
+    [root, path, raster],
+  );
 
   // Window focus (the common case: an external tool rewrote the file).
   useEffect(() => {
@@ -376,7 +405,11 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, ini
       const file = await commands.repoReadFile({ root, path });
       if (!current()) return;
       if (file.kind !== 'text') {
-        setReloadError(file.kind === 'binary' ? t('Binary file. No text preview is available.') : t('File is too large to show the contents.'));
+        setReloadError(
+          file.kind === 'binary'
+            ? t('Binary file. No text preview is available.')
+            : t('File is too large to show the contents.'),
+        );
         return;
       }
       const content = file.content ?? '';
@@ -420,7 +453,7 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, ini
         <div class="file-viewer-notice-text">{path}</div>
         <div class="file-viewer-notice-text file-viewer-error">{state.message}</div>
         <div class="file-viewer-notice-actions">
-          <Button onClick={() => setReloadToken(n => n + 1)}>{t('Refresh')}</Button>
+          <Button onClick={() => setReloadToken((n) => n + 1)}>{t('Refresh')}</Button>
         </div>
       </div>
     );
@@ -435,7 +468,9 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, ini
           {formatBytes(state.file.size)}
           {state.file.mime ? ` · ${state.file.mime}` : ''}
         </div>
-        <div class="file-viewer-notice-text">{binary ? t('Binary file. No text preview is available.') : t('File is too large to show the contents.')}</div>
+        <div class="file-viewer-notice-text">
+          {binary ? t('Binary file. No text preview is available.') : t('File is too large to show the contents.')}
+        </div>
         <div class="file-viewer-notice-actions">
           <Button onClick={() => openInEditor({ root, path })}>{t('Open in Editor')}</Button>
           <Button onClick={() => revealInFinder({ root, path })}>{t('Reveal in Finder')}</Button>
@@ -452,7 +487,12 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, ini
           <div class="file-conflict-banner" role="alert">
             <span class="file-conflict-text">
               {t('This file has changed on disk since you opened it.')}
-              {reloadError && <> {t('Error')}: {reloadError}</>}
+              {reloadError && (
+                <>
+                  {' '}
+                  {t('Error')}: {reloadError}
+                </>
+              )}
             </span>
             <span class="spacer" />
             <button type="button" class="link" onClick={() => void save(true)}>
@@ -461,13 +501,23 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, ini
             <button type="button" class="link" onClick={() => void reloadFromDisk()}>
               {t('Reload from Disk')}
             </button>
-            <button type="button" class="link" onClick={() => { reloadGeneration.current++; setReloadError(undefined); setConflict(false); }}>
+            <button
+              type="button"
+              class="link"
+              onClick={() => {
+                reloadGeneration.current++;
+                setReloadError(undefined);
+                setConflict(false);
+              }}
+            >
               {t('Close')}
             </button>
           </div>
         )}
         <div class={`file-viewer-cm ${mode === 'edit' ? '' : 'hidden'}`} ref={host} />
-        {previewable && mode === 'preview' && <FilePreview root={root} path={path} content={buffer} onError={onError} />}
+        {previewable && mode === 'preview' && (
+          <FilePreview root={root} path={path} content={buffer} onError={onError} />
+        )}
       </>
     );
   }
@@ -480,7 +530,9 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, ini
             <span class="file-viewer-title" data-tip={path}>
               <FileIcon path={path} />
               <span class="file-viewer-name">{title}</span>
-              {dirty && <span class="file-dirty-dot" aria-label={t('Unsaved changes')} data-tip={t('Unsaved changes')} />}
+              {dirty && (
+                <span class="file-dirty-dot" aria-label={t('Unsaved changes')} data-tip={t('Unsaved changes')} />
+              )}
             </span>
             {dir && (
               <span class="file-viewer-dir" data-tip={path}>
@@ -490,9 +542,13 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, ini
           </>
         )}
         {/* Embedded: the path block is gone, the unsaved marker is not. */}
-        {embedded && dirty && <span class="file-dirty-dot" aria-label={t('Unsaved changes')} data-tip={t('Unsaved changes')} />}
+        {embedded && dirty && (
+          <span class="file-dirty-dot" aria-label={t('Unsaved changes')} data-tip={t('Unsaved changes')} />
+        )}
         <Spacer />
-        {state.status === 'ready' && state.file.kind === 'text' && state.file.readonly && <span class="file-readonly-badge">{t('Read-only')}</span>}
+        {state.status === 'ready' && state.file.kind === 'text' && state.file.readonly && (
+          <span class="file-readonly-badge">{t('Read-only')}</span>
+        )}
         {previewable && !raster && !embedded && state.status === 'ready' && state.file.kind === 'text' && (
           <Segmented
             value={mode}
@@ -504,21 +560,47 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, ini
             ]}
           />
         )}
-        {!previewable && editable && !editing && <ActionButton icon="general/edit" tip={t('Edit')} onClick={() => setEditing(true)} />}
-        {!previewable && editable && editing && <ActionButton icon="general/edit" tip={t('Read-only')} toggled disabled={dirty} onClick={() => setEditing(false)} />}
+        {!previewable && editable && !editing && (
+          <ActionButton icon="general/edit" tip={t('Edit')} onClick={() => setEditing(true)} />
+        )}
+        {!previewable && editable && editing && (
+          <ActionButton
+            icon="general/edit"
+            tip={t('Read-only')}
+            toggled
+            disabled={dirty}
+            onClick={() => setEditing(false)}
+          />
+        )}
         {editable && (
           <span class={dirty ? 'file-save dirty' : 'file-save'}>
-            <ActionButton icon="general/save" tip={t('Save')} shortcut="Cmd+S" busy={saving} disabled={!dirty} onClick={() => void save(false)} />
+            <ActionButton
+              icon="general/save"
+              tip={t('Save')}
+              shortcut="Cmd+S"
+              busy={saving}
+              disabled={!dirty}
+              onClick={() => void save(false)}
+            />
           </span>
         )}
         {raster && (
           <>
             <ActionButton icon="general/edit" tip={t('Open in Editor')} onClick={() => openInEditor({ root, path })} />
-            <ActionButton icon="nodes/folder" tip={t('Reveal in Finder')} onClick={() => revealInFinder({ root, path })} />
+            <ActionButton
+              icon="nodes/folder"
+              tip={t('Reveal in Finder')}
+              onClick={() => revealInFinder({ root, path })}
+            />
           </>
         )}
         {/* A refresh replaces the buffer: never offer it while there are unsaved edits. */}
-        <ActionButton icon="general/refresh" tip={t('Refresh')} disabled={dirty} onClick={() => setReloadToken(n => n + 1)} />
+        <ActionButton
+          icon="general/refresh"
+          tip={t('Refresh')}
+          disabled={dirty}
+          onClick={() => setReloadToken((n) => n + 1)}
+        />
       </Toolbar>
       {body}
     </div>

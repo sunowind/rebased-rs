@@ -13,23 +13,40 @@ vi.mock('../../lib/rpc', async () => (await import('../../test/rpcMock')).rpcMod
 
 // The Rust host test replays these same expected snapshots against a real Git conflict.
 // Hunks at 1 and 9 are one-sided, 3 and 7 word-mergeable, and 5 is a hard conflict.
-const { base, left, right, actions }: {
-  base: string; left: string; right: string;
+const {
+  base,
+  left,
+  right,
+  actions,
+}: {
+  base: string;
+  left: string;
+  right: string;
   actions: { button: string; text: string; resolved: number[]; status: string }[];
 } = JSON.parse(readFileSync('../tests/fixtures/merge-toolbar.json', 'utf8'));
 
 const button = (name: string) => screen.getByRole<HTMLButtonElement>('button', { name });
 const status = () => document.querySelector('.mg-status')?.textContent;
-const states = (resolved: number[]) => [1, 3, 5, 7, 9].map(start => ({
-  start, end: start + 1, resolvedLeft: resolved.includes(start), resolvedRight: resolved.includes(start), oneside: false,
-}));
+const states = (resolved: number[]) =>
+  [1, 3, 5, 7, 9].map((start) => ({
+    start,
+    end: start + 1,
+    resolvedLeft: resolved.includes(start),
+    resolvedRight: resolved.includes(start),
+    oneside: false,
+  }));
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'] });
 });
-afterEach(() => { vi.useRealTimers(); });
+afterEach(() => {
+  vi.useRealTimers();
+});
 
-const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(250); });
+const settle = () =>
+  act(async () => {
+    await vi.advanceTimersByTimeAsync(250);
+  });
 
 async function mount() {
   rpcTransport.replies({ mergeProgress: undefined, mergeFlushAndClose: undefined });
@@ -44,13 +61,20 @@ async function mount() {
 
 async function expectProgress(text: string, resolved: number[]) {
   await settle();
-  expect(rpcTransport.last('mergeProgress')?.args).toEqual(['merge-toolbar', {
-    editorVersion: init.editorVersion, result: 'CANCEL', lines: text.split('\n'), states: states(resolved), contentModified: true,
-  }]);
+  expect(rpcTransport.last('mergeProgress')?.args).toEqual([
+    'merge-toolbar',
+    {
+      editorVersion: init.editorVersion,
+      result: 'CANCEL',
+      lines: text.split('\n'),
+      states: states(resolved),
+      contentModified: true,
+    },
+  ]);
   expect(rpcTransport.callsOf('mergeFlushAndClose')).toHaveLength(0);
 }
 
-it.each(actions)('toolbar $button skips hard conflicts and moves to the first remaining hunk', async action => {
+it.each(actions)('toolbar $button skips hard conflicts and moves to the first remaining hunk', async (action) => {
   const result = await mount();
   const apply = button(action.button);
   expect(apply.disabled).toBe(false);
@@ -58,7 +82,7 @@ it.each(actions)('toolbar $button skips hard conflicts and moves to the first re
   expect(result.state.doc.toString()).toBe(action.text);
   expect(status()).toBe(action.status);
   expect(apply.disabled).toBe(true);
-  const next = states(action.resolved).find(s => !s.resolvedLeft)!;
+  const next = states(action.resolved).find((s) => !s.resolvedLeft)!;
   expect(result.state.selection.main.head).toBe(result.state.doc.line(next.start + 1).from);
   expect(screen.queryByRole('dialog')).toBeNull();
   await expectProgress(action.text, action.resolved);
@@ -68,7 +92,7 @@ it('Cancel preserves manual edits and processed hunks; confirmed Revert restores
   const result = await mount();
   fireEvent.click(button('Left'));
   act(() => result.dispatch({ changes: { from: 0, insert: 'typed-' }, userEvent: 'input.type' }));
-  const draft = 'typed-' + actions.find(a => a.button === 'Left')!.text;
+  const draft = 'typed-' + actions.find((a) => a.button === 'Left')!.text;
   await expectProgress(draft, [1]);
   const before = rpcTransport.callsOf('mergeProgress').length;
   const answer = (name: string) => {
@@ -89,21 +113,28 @@ it('Cancel preserves manual edits and processed hunks; confirmed Revert restores
   expect(status()).toBe('2 changes, 3 conflicts');
   expect(modelValue(result.state).states).toEqual(states([]));
   expect(rpcTransport.callsOf('mergeProgress')).toHaveLength(before + 1);
-  act(() => { expect(undo(result)).toBe(true); });
+  act(() => {
+    expect(undo(result)).toBe(true);
+  });
   expect(result.state.doc.toString()).toBe(draft);
   await expectProgress(draft, [1]);
 });
 
 const gutter = (pane: 'left' | 'right' | 'result', action: 'apply' | 'ignore' | 'resolve', i: number) =>
-  document.querySelector<HTMLButtonElement>(`.mg-${pane} .mg-ops-gutter button[data-action="${action}"][data-i="${i}"]`);
+  document.querySelector<HTMLButtonElement>(
+    `.mg-${pane} .mg-ops-gutter button[data-action="${action}"][data-i="${i}"]`,
+  );
 
 // The third block is a hard conflict surrounded by two auto-resolvable
 // ones. Plain Accept keeps Append available; Ctrl/Cmd finishes just this block.
 for (const action of ['apply', 'ignore'] as const) {
   it.each([
-    ['left', 'plain'], ['right', 'plain'],
-    ['left', 'metaKey'], ['right', 'metaKey'],
-    ['left', 'ctrlKey'], ['right', 'ctrlKey'],
+    ['left', 'plain'],
+    ['right', 'plain'],
+    ['left', 'metaKey'],
+    ['right', 'metaKey'],
+    ['left', 'ctrlKey'],
+    ['right', 'ctrlKey'],
   ] as const)(`gutter ${action} on %s (%s) acts only on the clicked hunk`, async (pane, modifier) => {
     const result = await mount();
     const whole = modifier !== 'plain';
@@ -115,7 +146,9 @@ for (const action of ['apply', 'ignore'] as const) {
     const text = action === 'apply' ? base.replace('base-1', pane + '-1') : base;
     const expected = states([]);
     expected[2] = {
-      ...expected[2], resolvedLeft: whole || pane === 'left', resolvedRight: whole || pane === 'right',
+      ...expected[2],
+      resolvedLeft: whole || pane === 'left',
+      resolvedRight: whole || pane === 'right',
       oneside: action === 'apply' && !whole,
     };
     expect(result.state.doc.toString()).toBe(text);
@@ -129,9 +162,16 @@ for (const action of ['apply', 'ignore'] as const) {
     }
     await settle();
     expect(rpcTransport.callsOf('mergeProgress')).toHaveLength(1);
-    expect(rpcTransport.last('mergeProgress')?.args).toEqual(['merge-toolbar', {
-      editorVersion: init.editorVersion, result: 'CANCEL', lines: text.split('\n'), states: expected, contentModified: true,
-    }]);
+    expect(rpcTransport.last('mergeProgress')?.args).toEqual([
+      'merge-toolbar',
+      {
+        editorVersion: init.editorVersion,
+        result: 'CANCEL',
+        lines: text.split('\n'),
+        states: expected,
+        contentModified: true,
+      },
+    ]);
     expect(rpcTransport.callsOf('mergeFlushAndClose')).toHaveLength(0);
   });
 }
@@ -141,11 +181,16 @@ it('result gutter Resolve acts on the chosen autoable hunk only, not other easy,
   expect(gutter('result', 'resolve', 0)).toBeNull();
   expect(gutter('result', 'resolve', 2)).toBeNull();
   expect(gutter('result', 'resolve', 4)).toBeNull();
-  act(() => result.dispatch({ changes: { from: result.state.doc.line(8).from, insert: 'manual ' }, userEvent: 'input.type' }));
+  act(() =>
+    result.dispatch({ changes: { from: result.state.doc.line(8).from, insert: 'manual ' }, userEvent: 'input.type' }),
+  );
   expect(gutter('result', 'resolve', 3)).toBeNull();
   expect(gutter('result', 'resolve', 1)).not.toBeNull();
   fireEvent.click(gutter('result', 'resolve', 1)!);
-  await expectProgress(base.replace('const a = 1, b = 2;', 'const a = 10, b = 20;').replace('const x', 'manual const x'), [3]);
+  await expectProgress(
+    base.replace('const a = 1, b = 2;', 'const a = 10, b = 20;').replace('const x', 'manual const x'),
+    [3],
+  );
   expect(rpcTransport.callsOf('mergeProgress')).toHaveLength(1);
   expect(gutter('result', 'resolve', 1)).toBeNull();
   expect(result.state.doc.toString()).toContain('base-1');
@@ -162,17 +207,36 @@ it('persisting Auto Apply leaves the active draft alone, initializes a fresh ope
   expect(wire).toMatchObject({ autoApply: true, editorVersion: init.editorVersion });
   expect(result.state.doc.toString()).toBe(base);
   const settings = { ...init.settings, autoApply: true };
-  const fresh = render(<MergeApp init={{ ...init, base, left, right, settings, path: 'fresh.txt', fileName: 'fresh.txt' }} winId="fresh" />);
+  const fresh = render(
+    <MergeApp
+      init={{ ...init, base, left, right, settings, path: 'fresh.txt', fileName: 'fresh.txt' }}
+      winId="fresh"
+    />,
+  );
   await settle();
   const view = EditorView.findFromDOM(fresh.container.querySelector<HTMLElement>('.mg-result .cm-editor')!)!;
-  const auto = actions.find(a => a.button === 'All')!;
+  const auto = actions.find((a) => a.button === 'All')!;
   expect(view.state.doc.toString()).toBe(auto.text);
   expect(modelValue(view.state).states).toEqual(states(auto.resolved));
   fresh.unmount();
   const draft = 'typed ' + base;
-  const resumed = render(<MergeApp init={{ ...init, base, left, right, settings, progress: {
-    lines: draft.split('\n'), states: states([3]), contentModified: true,
-  } }} winId="resumed" />);
+  const resumed = render(
+    <MergeApp
+      init={{
+        ...init,
+        base,
+        left,
+        right,
+        settings,
+        progress: {
+          lines: draft.split('\n'),
+          states: states([3]),
+          contentModified: true,
+        },
+      }}
+      winId="resumed"
+    />,
+  );
   await settle();
   const reopened = EditorView.findFromDOM(resumed.container.querySelector<HTMLElement>('.mg-result .cm-editor')!)!;
   expect(reopened.state.doc.toString()).toBe(draft);

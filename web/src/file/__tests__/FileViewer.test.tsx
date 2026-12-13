@@ -49,7 +49,10 @@ const readResult = (extra: Partial<RepoReadFileResult> = {}): RepoReadFileResult
 const writeResult = (mtimeMs = 222): RepoWriteFileResult => ({ root: ROOT, path: PATH, size: 12, mtimeMs });
 
 /** Routes the transport by method: `readFile` and `writeFile` answers are per test. */
-function route(answers: { read?: (call: number) => RepoReadFileResult | Promise<RepoReadFileResult>; write?: (params: Record<string, unknown>) => RepoWriteFileResult | Promise<RepoWriteFileResult> }) {
+function route(answers: {
+  read?: (call: number) => RepoReadFileResult | Promise<RepoReadFileResult>;
+  write?: (params: Record<string, unknown>) => RepoWriteFileResult | Promise<RepoWriteFileResult>;
+}) {
   let reads = 0;
   invokeMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
     if (method === 'repoReadFile') {
@@ -89,8 +92,21 @@ describe('FileViewer text files', () => {
   it('allows the host to close only after the current edits are saved', async () => {
     let save: (() => Promise<boolean>) | null = null;
     let finish!: (result: RepoWriteFileResult) => void;
-    route({ write: () => new Promise(resolve => { finish = resolve; }) });
-    render(<FileViewer root={ROOT} path={PATH} onRegisterSave={value => { save = value; }} />);
+    route({
+      write: () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    });
+    render(
+      <FileViewer
+        root={ROOT}
+        path={PATH}
+        onRegisterSave={(value) => {
+          save = value;
+        }}
+      />,
+    );
     await waitFor(() => expect(document.querySelector('.cm-editor')).not.toBeNull());
     fireEvent.click(button('Edit'));
     typeInEditor('snapshot A');
@@ -103,10 +119,16 @@ describe('FileViewer text files', () => {
   it('keeps edits made during a save dirty until the newer content is saved', async () => {
     let finish!: (result: RepoWriteFileResult) => void;
     const writes: Record<string, unknown>[] = [];
-    route({ write: params => {
-      writes.push(params);
-      return writes.length === 1 ? new Promise(resolve => { finish = resolve; }) : writeResult(333);
-    } });
+    route({
+      write: (params) => {
+        writes.push(params);
+        return writes.length === 1
+          ? new Promise((resolve) => {
+              finish = resolve;
+            })
+          : writeResult(333);
+      },
+    });
     const onDirtyChange = vi.fn();
     render(<FileViewer root={ROOT} path={PATH} onDirtyChange={onDirtyChange} />);
     await waitFor(() => expect(document.querySelector('.cm-editor')).not.toBeNull());
@@ -127,7 +149,12 @@ describe('FileViewer text files', () => {
 
   it('protects the buffer when it returns to the old disk content during a save', async () => {
     let finish!: (result: RepoWriteFileResult) => void;
-    route({ write: () => new Promise(resolve => { finish = resolve; }) });
+    route({
+      write: () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    });
     const onDirtyChange = vi.fn();
     render(<FileViewer root={ROOT} path={PATH} onDirtyChange={onDirtyChange} />);
     await waitFor(() => expect(document.querySelector('.cm-editor')).not.toBeNull());
@@ -142,7 +169,12 @@ describe('FileViewer text files', () => {
 
   it('ignores a save response after switching documents', async () => {
     let finish!: (result: RepoWriteFileResult) => void;
-    route({ write: () => new Promise(resolve => { finish = resolve; }) });
+    route({
+      write: () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    });
     const onDirtyChange = vi.fn();
     const onSaved = vi.fn();
     const { rerender } = render(<FileViewer root={ROOT} path={PATH} onDirtyChange={onDirtyChange} onSaved={onSaved} />);
@@ -163,7 +195,12 @@ describe('FileViewer text files', () => {
   it('keeps later edits dirty when a delayed save fails or conflicts', async () => {
     for (const error of [new Error('write failed'), Object.assign(new Error('conflict'), { code: 'file.conflict' })]) {
       let fail!: (error: Error) => void;
-      route({ write: () => new Promise((_resolve, reject) => { fail = reject; }) });
+      route({
+        write: () =>
+          new Promise((_resolve, reject) => {
+            fail = reject;
+          }),
+      });
       const onDirtyChange = vi.fn();
       const onError = vi.fn();
       const rendered = render(<FileViewer root={ROOT} path={PATH} onDirtyChange={onDirtyChange} onError={onError} />);
@@ -183,7 +220,12 @@ describe('FileViewer text files', () => {
 
   it('does not notify the host when a pending save completes after unmount', async () => {
     let finish!: (result: RepoWriteFileResult) => void;
-    route({ write: () => new Promise(resolve => { finish = resolve; }) });
+    route({
+      write: () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    });
     const onDirtyChange = vi.fn();
     const onSaved = vi.fn();
     const { unmount } = render(<FileViewer root={ROOT} path={PATH} onDirtyChange={onDirtyChange} onSaved={onSaved} />);
@@ -227,11 +269,13 @@ describe('FileViewer text files', () => {
     expect(onDirtyChange).toHaveBeenLastCalledWith(true);
 
     fireEvent.click(button('Save'));
-    await waitFor(() => expect(invokeMock.mock.calls.some(c => c[0] === 'repoWriteFile')).toBe(true));
-    expect(invokeMock).toHaveBeenCalledWith(
-      'repoWriteFile',
-      { root: ROOT, path: PATH, content: 'export const changed = true;\n', expectedMtimeMs: 111 },
-    );
+    await waitFor(() => expect(invokeMock.mock.calls.some((c) => c[0] === 'repoWriteFile')).toBe(true));
+    expect(invokeMock).toHaveBeenCalledWith('repoWriteFile', {
+      root: ROOT,
+      path: PATH,
+      content: 'export const changed = true;\n',
+      expectedMtimeMs: 111,
+    });
     await waitFor(() => expect(document.querySelector('.file-dirty-dot')).toBeNull());
     expect(onDirtyChange).toHaveBeenLastCalledWith(false);
     expect(onSaved).toHaveBeenCalledWith(PATH);
@@ -250,7 +294,9 @@ describe('FileViewer text files', () => {
     expect(editorView().state.doc.toString()).toBe(readResult().content);
     expect(button('Save').disabled).toBe(true);
     fireEvent.click(button('Edit'));
-    act(() => { expect(insertNewlineAndIndent(editorView())).toBe(true); });
+    act(() => {
+      expect(insertNewlineAndIndent(editorView())).toBe(true);
+    });
     expect(button('Read-only').disabled).toBe(true);
     button('Read-only').click();
     expect(editorView().state.readOnly).toBe(false);
@@ -282,24 +328,28 @@ describe('FileViewer text files', () => {
 });
 
 describe('FileViewer external changes', () => {
-  const readCalls = () => invokeMock.mock.calls.filter(c => c[0] === 'repoReadFile').length;
+  const readCalls = () => invokeMock.mock.calls.filter((c) => c[0] === 'repoReadFile').length;
 
   it('refreshes a clean reactivated tab even during the window-focus throttle and preserves dirty input', async () => {
     let disk = 'first B';
     const root = '/b/project';
-    route({ read: call => readResult({ root, content: disk, mtimeMs: call }) });
+    route({ read: (call) => readResult({ root, content: disk, mtimeMs: call }) });
     const tab = (active: boolean) => <FileViewer root={root} path={PATH} active={active} />;
     const { rerender } = render(tab(true));
     await waitFor(() => expect(editorView().state.doc.toString()).toBe(disk));
     const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
     try {
-      await act(async () => { window.dispatchEvent(new Event('focus')); });
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'));
+      });
       expect(readCalls()).toBe(2);
       rerender(tab(false));
       disk = 'updated B';
       window.dispatchEvent(new Event('focus'));
       expect(readCalls()).toBe(2);
-      await act(async () => { rerender(tab(true)); });
+      await act(async () => {
+        rerender(tab(true));
+      });
       expect(editorView().state.doc.toString()).toBe(disk);
       expect(document.querySelector('.file-dirty-dot')).toBeNull();
       fireEvent.click(button('Edit'));
@@ -307,70 +357,106 @@ describe('FileViewer external changes', () => {
       rerender(tab(false));
       disk = 'newer external B';
       now.mockReturnValue(Date.now() + 1000);
-      await act(async () => { rerender(tab(true)); });
+      await act(async () => {
+        rerender(tab(true));
+      });
       window.dispatchEvent(new Event('focus'));
       expect(editorView().state.doc.toString()).toBe('unsaved B');
       expect(button('Refresh').disabled).toBe(true);
       expect(invokeMock.mock.calls).toEqual(Array(3).fill(['repoReadFile', { root, path: PATH }]));
-    } finally { now.mockRestore(); }
+    } finally {
+      now.mockRestore();
+    }
   });
 
-  it.each(['binary', 'error', 'readonly'])('ignores a late %s bootstrap after activation published an editable file', async result => {
-    const first = deferred<RepoReadFileResult>();
-    const onError = vi.fn();
-    const onDirtyChange = vi.fn();
-    route({ read: n => n === 1 ? first.promise : readResult({ content: 'current', mtimeMs: 456 }) });
-    const tab = (active: boolean) => <FileViewer root={ROOT} path={PATH} active={active} onDirtyChange={onDirtyChange} onError={onError} />;
-    const { rerender } = render(tab(false));
-    rerender(tab(true));
-    await waitFor(() => expect(editorView().state.doc.toString()).toBe('current'));
-    fireEvent.click(button('Edit'));
-    act(() => typeInEditor('new unsaved draft'));
-    const view = editorView();
-    await act(async () => {
-      if (result === 'error') first.reject(new Error('stale failure'));
-      else first.resolve(readResult(result === 'binary' ? { kind: 'binary' } : { readonly: true }));
-    });
-    expect(onError).not.toHaveBeenCalled();
-    expect(editorView()).toBe(view);
-    expect(view.state.doc.toString()).toBe('new unsaved draft');
-    expect(onDirtyChange).toHaveBeenLastCalledWith(true);
-    expect(invokeMock.mock.calls).toEqual(Array(2).fill(['repoReadFile', { root: ROOT, path: PATH }]));
-    fireEvent.click(button('Save'));
-    await waitFor(() => expect(onDirtyChange).toHaveBeenLastCalledWith(false));
-    expect(invokeMock).toHaveBeenLastCalledWith('repoWriteFile', { root: ROOT, path: PATH, content: 'new unsaved draft', expectedMtimeMs: 456 });
-  });
+  it.each(['binary', 'error', 'readonly'])(
+    'ignores a late %s bootstrap after activation published an editable file',
+    async (result) => {
+      const first = deferred<RepoReadFileResult>();
+      const onError = vi.fn();
+      const onDirtyChange = vi.fn();
+      route({ read: (n) => (n === 1 ? first.promise : readResult({ content: 'current', mtimeMs: 456 })) });
+      const tab = (active: boolean) => (
+        <FileViewer root={ROOT} path={PATH} active={active} onDirtyChange={onDirtyChange} onError={onError} />
+      );
+      const { rerender } = render(tab(false));
+      rerender(tab(true));
+      await waitFor(() => expect(editorView().state.doc.toString()).toBe('current'));
+      fireEvent.click(button('Edit'));
+      act(() => typeInEditor('new unsaved draft'));
+      const view = editorView();
+      await act(async () => {
+        if (result === 'error') first.reject(new Error('stale failure'));
+        else first.resolve(readResult(result === 'binary' ? { kind: 'binary' } : { readonly: true }));
+      });
+      expect(onError).not.toHaveBeenCalled();
+      expect(editorView()).toBe(view);
+      expect(view.state.doc.toString()).toBe('new unsaved draft');
+      expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+      expect(invokeMock.mock.calls).toEqual(Array(2).fill(['repoReadFile', { root: ROOT, path: PATH }]));
+      fireEvent.click(button('Save'));
+      await waitFor(() => expect(onDirtyChange).toHaveBeenLastCalledWith(false));
+      expect(invokeMock).toHaveBeenLastCalledWith('repoWriteFile', {
+        root: ROOT,
+        path: PATH,
+        content: 'new unsaved draft',
+        expectedMtimeMs: 456,
+      });
+    },
+  );
 
   it('still publishes the bootstrap when the overlapping activation fails', async () => {
     const first = deferred<RepoReadFileResult>();
-    route({ read: n => n === 1 ? first.promise : Promise.reject(new Error('transient')) });
+    route({ read: (n) => (n === 1 ? first.promise : Promise.reject(new Error('transient'))) });
     const { rerender } = render(<FileViewer root={ROOT} path={PATH} active={false} />);
-    await act(async () => { rerender(<FileViewer root={ROOT} path={PATH} />); });
+    await act(async () => {
+      rerender(<FileViewer root={ROOT} path={PATH} />);
+    });
     expect(readCalls()).toBe(2);
-    await act(async () => { first.resolve(readResult({ content: 'available' })); });
+    await act(async () => {
+      first.resolve(readResult({ content: 'available' }));
+    });
     expect(editorView().state.doc.toString()).toBe('available');
   });
 
   it('ignores an older focus response even when a new activation reads unchanged bytes', async () => {
     let finish!: (result: RepoReadFileResult) => void;
-    route({ read: call => call === 2 ? new Promise(resolve => { finish = resolve; }) : readResult() });
+    route({
+      read: (call) =>
+        call === 2
+          ? new Promise((resolve) => {
+              finish = resolve;
+            })
+          : readResult(),
+    });
     const { rerender } = render(<FileViewer root={ROOT} path={PATH} />);
     await waitFor(() => expect(editorView().state.doc.toString()).toBe(readResult().content));
     window.dispatchEvent(new Event('focus'));
     rerender(<FileViewer root={ROOT} path={PATH} active={false} />);
     const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 1000);
     try {
-      await act(async () => { rerender(<FileViewer root={ROOT} path={PATH} />); });
+      await act(async () => {
+        rerender(<FileViewer root={ROOT} path={PATH} />);
+      });
       expect(readCalls()).toBe(3);
       await act(async () => finish(readResult({ content: 'stale B', mtimeMs: 100 })));
       expect(editorView().state.doc.toString()).toBe(readResult().content);
       expect(document.querySelector('.file-dirty-dot')).toBeNull();
-    } finally { now.mockRestore(); }
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it('does not apply a stale focus read after a newer edit was saved', async () => {
     let finish!: (result: RepoReadFileResult) => void;
-    route({ read: call => call === 1 ? readResult() : new Promise(resolve => { finish = resolve; }) });
+    route({
+      read: (call) =>
+        call === 1
+          ? readResult()
+          : new Promise((resolve) => {
+              finish = resolve;
+            }),
+    });
     render(<FileViewer root={ROOT} path={PATH} />);
     await waitFor(() => expect(document.querySelector('.cm-editor')).not.toBeNull());
     window.dispatchEvent(new Event('focus'));
@@ -384,7 +470,9 @@ describe('FileViewer external changes', () => {
   });
 
   it('silently reloads an un-dirty document on window focus and stays clean', async () => {
-    route({ read: call => (call === 1 ? readResult() : readResult({ content: '// rewritten on disk\n', mtimeMs: 555 })) });
+    route({
+      read: (call) => (call === 1 ? readResult() : readResult({ content: '// rewritten on disk\n', mtimeMs: 555 })),
+    });
     const onDirtyChange = vi.fn();
     render(<FileViewer root={ROOT} path={PATH} onDirtyChange={onDirtyChange} />);
 
@@ -433,7 +521,7 @@ describe('FileViewer save conflicts', () => {
   it('opens the conflict banner and forces the write with Overwrite Disk', async () => {
     const writes: Record<string, unknown>[] = [];
     route({
-      write: params => {
+      write: (params) => {
         writes.push(params);
         if (writes.length === 1) throw conflict();
         return writeResult(333);
@@ -448,7 +536,9 @@ describe('FileViewer save conflicts', () => {
     await waitFor(() => expect(document.querySelector('.file-dirty-dot')).not.toBeNull());
     fireEvent.click(button('Save'));
 
-    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('This file has changed on disk since you opened it.'));
+    await waitFor(() =>
+      expect(screen.getByRole('alert').textContent).toContain('This file has changed on disk since you opened it.'),
+    );
     expect(writes[0].expectedMtimeMs).toBe(111);
 
     fireEvent.click(screen.getByRole('button', { name: 'Overwrite Disk' }));
@@ -461,7 +551,7 @@ describe('FileViewer save conflicts', () => {
 
   it('reloads the disk content with Reload from Disk, dropping the local edits', async () => {
     route({
-      read: call => (call === 1 ? readResult() : readResult({ content: 'disk content\n', mtimeMs: 999 })),
+      read: (call) => (call === 1 ? readResult() : readResult({ content: 'disk content\n', mtimeMs: 999 })),
       write: () => {
         throw conflict();
       },
@@ -486,11 +576,13 @@ describe('FileViewer save conflicts', () => {
 
   it('preserves the unsaved draft when Reload from Disk fails and allows retry', async () => {
     route({
-      read: call => {
+      read: (call) => {
         if (call === 2) throw new Error('File no longer exists');
         return call === 1 ? readResult() : readResult({ content: 'recovered disk content\n', mtimeMs: 999 });
       },
-      write: () => { throw conflict(); },
+      write: () => {
+        throw conflict();
+      },
     });
     const onDirtyChange = vi.fn();
     render(<FileViewer root={ROOT} path={PATH} onDirtyChange={onDirtyChange} />);
@@ -541,7 +633,9 @@ describe('FileViewer fallbacks', () => {
   it('explains binary files and offers the external-editor actions', async () => {
     // A raster image is not a binary dead end anymore: it has its own preview. Any other binary
     // file (here an archive) still degrades to the notice with the external-editor fallbacks.
-    route({ read: () => readResult({ kind: 'binary', content: null, size: 2048, mime: 'application/zip', readonly: true }) });
+    route({
+      read: () => readResult({ kind: 'binary', content: null, size: 2048, mime: 'application/zip', readonly: true }),
+    });
     render(<FileViewer root={ROOT} path="assets/archive.zip" />);
 
     await waitFor(() => expect(screen.getByText('Binary file. No text preview is available.')).toBeTruthy());
@@ -557,7 +651,9 @@ describe('FileViewer fallbacks', () => {
   });
 
   it('explains oversized files', async () => {
-    route({ read: () => readResult({ kind: 'tooLarge', content: null, size: 5 * 1024 * 1024, mime: null, readonly: true }) });
+    route({
+      read: () => readResult({ kind: 'tooLarge', content: null, size: 5 * 1024 * 1024, mime: null, readonly: true }),
+    });
     render(<FileViewer root={ROOT} path={PATH} />);
     await waitFor(() => expect(screen.getByText('File is too large to show the contents.')).toBeTruthy());
     expect(screen.getByText('5.0 MB')).toBeTruthy();
@@ -567,7 +663,9 @@ describe('FileViewer fallbacks', () => {
   it('replaces a missing-file error with the retried same-root file via the card Refresh', async () => {
     const root = '/b/project';
     const message = 'file not found: ' + PATH;
-    route({ read: call => call === 1 ? Promise.reject(new Error(message)) : readResult({ root, content: 'recovered B' }) });
+    route({
+      read: (call) => (call === 1 ? Promise.reject(new Error(message)) : readResult({ root, content: 'recovered B' })),
+    });
     const onError = vi.fn();
     render(<FileViewer root={root} path={PATH} onError={onError} />);
     const card = await screen.findByRole('alert');
@@ -629,7 +727,7 @@ describe('FileViewer rich media preview', () => {
     fireEvent.click(button('Preview'));
     expect(document.querySelector('.preview-root')?.textContent).toContain('Current draft');
     expect(document.querySelector('.file-dirty-dot')).not.toBeNull();
-    expect(invokeMock.mock.calls.map(call => call[0])).toEqual(['repoReadFile']);
+    expect(invokeMock.mock.calls.map((call) => call[0])).toEqual(['repoReadFile']);
     fireEvent.click(button('Edit'));
     expect(editorView().state.doc.toString()).toBe(draft);
   });
@@ -651,7 +749,14 @@ describe('FileViewer rich media preview', () => {
     typeInEditor('# Title\n\nedited in the editor\n');
     await waitFor(() => expect(document.querySelector('.file-dirty-dot')).not.toBeNull());
     fireEvent.click(button('Save'));
-    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('repoWriteFile', { root: ROOT, path: 'docs/readme.md', content: '# Title\n\nedited in the editor\n', expectedMtimeMs: 111 }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith('repoWriteFile', {
+        root: ROOT,
+        path: 'docs/readme.md',
+        content: '# Title\n\nedited in the editor\n',
+        expectedMtimeMs: 111,
+      }),
+    );
     await waitFor(() => expect(document.querySelector('.file-dirty-dot')).toBeNull());
 
     // Back to the preview: it renders the current buffer (the just-saved text), not the old read.
@@ -663,7 +768,15 @@ describe('FileViewer rich media preview', () => {
 
   it('renders a raster image instead of the binary notice and reads no text', async () => {
     invokeMock.mockImplementation((method: string) => {
-      if (method === 'repoReadFileBytes') return Promise.resolve({ root: ROOT, path: 'assets/logo.png', base64: 'aGk=', size: 2048, mime: 'image/png', tooLarge: false });
+      if (method === 'repoReadFileBytes')
+        return Promise.resolve({
+          root: ROOT,
+          path: 'assets/logo.png',
+          base64: 'aGk=',
+          size: 2048,
+          mime: 'image/png',
+          tooLarge: false,
+        });
       return Promise.reject(new Error(`unexpected method ${method}`));
     });
     render(<FileViewer root={ROOT} path="assets/logo.png" />);
@@ -674,12 +787,24 @@ describe('FileViewer rich media preview', () => {
     expect(document.querySelector('.cm-editor')).toBeNull();
     // No Preview | Edit switch: there is no text form of a raster image.
     expect(screen.queryByRole('button', { name: 'Preview' })).toBeNull();
-    expect(invokeMock).toHaveBeenCalledWith('repoReadFileBytes', { root: ROOT, path: 'assets/logo.png', rev: undefined });
+    expect(invokeMock).toHaveBeenCalledWith('repoReadFileBytes', {
+      root: ROOT,
+      path: 'assets/logo.png',
+      rev: undefined,
+    });
   });
 
   it('never re-reads a raster image on window focus or tab activation', async () => {
     invokeMock.mockImplementation((method: string) => {
-      if (method === 'repoReadFileBytes') return Promise.resolve({ root: ROOT, path: 'assets/logo.png', base64: 'aGk=', size: 2048, mime: 'image/png', tooLarge: false });
+      if (method === 'repoReadFileBytes')
+        return Promise.resolve({
+          root: ROOT,
+          path: 'assets/logo.png',
+          base64: 'aGk=',
+          size: 2048,
+          mime: 'image/png',
+          tooLarge: false,
+        });
       return Promise.reject(new Error(`unexpected method ${method}`));
     });
     const { rerender } = render(<FileViewer root={ROOT} path="assets/logo.png" active={false} />);

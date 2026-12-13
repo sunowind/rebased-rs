@@ -44,13 +44,20 @@ const ACTIONS: { id: Action; label: string; key: string; icon?: string; tip: str
   { id: 'drop', label: t('Drop'), key: 'Alt+D', tip: t('Drop') },
 ];
 
-const ACTION_NAMES: Record<Action, string> = { pick: t('Pick'), edit: t('Edit'), reword: t('Reword'), squash: t('Squash'), fixup: t('Fixup'), drop: t('Drop') };
+const ACTION_NAMES: Record<Action, string> = {
+  pick: t('Pick'),
+  edit: t('Edit'),
+  reword: t('Reword'),
+  squash: t('Squash'),
+  fixup: t('Fixup'),
+  drop: t('Drop'),
+};
 
 function prettySquash(messages: string[]) {
   const seen = new Set<string>();
   return messages
-    .map(m => m.replace(/^(fixup|squash|amend)! /, '').trim())
-    .filter(m => !seen.has(m) && (seen.add(m), true))
+    .map((m) => m.replace(/^(fixup|squash|amend)! /, '').trim())
+    .filter((m) => !seen.has(m) && (seen.add(m), true))
     .join('\n\n\n');
 }
 
@@ -61,11 +68,14 @@ function prettySquash(messages: string[]) {
  * `showDiff`).
  */
 registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit, cancel, dialogId }) => {
-  const byHash = useMemo(() => new Map(props.commits.map(c => [c.hash, c])), [props.commits]);
-  const initial = (): Entry[] => props.commits.map(c => ({ hash: c.hash, subject: c.subject, action: 'pick' as Action }));
+  const byHash = useMemo(() => new Map(props.commits.map((c) => [c.hash, c])), [props.commits]);
+  const initial = (): Entry[] =>
+    props.commits.map((c) => ({ hash: c.hash, subject: c.subject, action: 'pick' as Action }));
   // Todo order (oldest first); the table shows it reversed, newest on top like the log.
   const [entries, setEntries] = useState<Entry[]>(initial);
-  const [selection, setSelection] = useState<Set<string>>(() => new Set(props.commits.length ? [props.commits[props.commits.length - 1].hash] : []));
+  const [selection, setSelection] = useState<Set<string>>(
+    () => new Set(props.commits.length ? [props.commits[props.commits.length - 1].hash] : []),
+  );
   const [lead, setLead] = useState<string | undefined>(props.commits[props.commits.length - 1]?.hash);
   const [rewording, setRewording] = useState<{ hash: string; text: string } | null>(null);
   const [modified, setModified] = useState(false);
@@ -87,7 +97,8 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
     setModified(true);
   };
 
-  const selectedIdx = (target = selection) => entries.map((e, i) => (target.has(e.hash) ? i : -1)).filter(i => i >= 0);
+  const selectedIdx = (target = selection) =>
+    entries.map((e, i) => (target.has(e.hash) ? i : -1)).filter((i) => i >= 0);
 
   const canCombine = (idx: number[]) => {
     if (idx.length > 1) return !['drop', 'squash', 'fixup'].includes(entries[idx[0]].action);
@@ -103,14 +114,14 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
     if (combine && !canCombine(idx)) return;
     // Apply the editor first: a pending Reword must not be applied again
     // after the user explicitly turned that row into a Fixup or Pick.
-    let next = applyReword().map(e => ({ ...e }));
+    let next = applyReword().map((e) => ({ ...e }));
     if (combine) {
       const [first, ...rest] = idx;
       // A single commit folds into its preceding retained group. A selection
       // uses its oldest member as the root and keeps its relative order.
       const root = rest.length ? first : groupRoot(next, first);
       if (rest.length) {
-        const moved = rest.map(i => next[i]);
+        const moved = rest.map((i) => next[i]);
         next = next.filter((_, i) => !rest.includes(i));
         next.splice(first + 1, 0, ...moved);
         for (const e of moved) e.action = action;
@@ -118,7 +129,9 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
 
       const group = groupMembers(next, root);
       if (action === 'squash') {
-        const msg = prettySquash(group.filter(g => next[g].action !== 'fixup').map(g => next[g].message ?? fullMessage(next[g].hash)));
+        const msg = prettySquash(
+          group.filter((g) => next[g].action !== 'fixup').map((g) => next[g].message ?? fullMessage(next[g].hash)),
+        );
         next[root].message = msg;
         setRewording({ hash: next[root].hash, text: msg });
       }
@@ -165,7 +178,15 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
 
   const applyReword = () => {
     if (!rewording) return entries;
-    const next = entries.map(e => (e.hash === rewording.hash ? { ...e, message: rewording.text.replace(/\s+$/, ''), action: e.action === 'pick' && e.message === undefined ? ('reword' as Action) : e.action } : e));
+    const next = entries.map((e) =>
+      e.hash === rewording.hash
+        ? {
+            ...e,
+            message: rewording.text.replace(/\s+$/, ''),
+            action: e.action === 'pick' && e.message === undefined ? ('reword' as Action) : e.action,
+          }
+        : e,
+    );
     setRewording(null);
     change(next);
     tableRef.current?.focus();
@@ -181,7 +202,7 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
     }
     if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
       e.preventDefault();
-      const i = display.findIndex(x => x.hash === lead);
+      const i = display.findIndex((x) => x.hash === lead);
       const j = Math.max(0, Math.min(display.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)));
       const h = display[j].hash;
       setLead(h);
@@ -191,7 +212,16 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
     }
     if (e.ctrlKey || e.metaKey) return;
     const k = shortcutKey(e);
-    const map: Record<string, Action> = { p: 'pick', e: 'edit', r: 'reword', s: 'squash', f: 'fixup', d: 'drop', delete: 'drop', backspace: 'drop' };
+    const map: Record<string, Action> = {
+      p: 'pick',
+      e: 'edit',
+      r: 'reword',
+      s: 'squash',
+      f: 'fixup',
+      d: 'drop',
+      delete: 'drop',
+      backspace: 'drop',
+    };
     if (map[k]) {
       e.preventDefault();
       e.stopPropagation();
@@ -207,11 +237,11 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
     // Applying the inline draft schedules a render; submit that snapshot, not
     // the previous render's entries, even without a prior Enter key.
     const todo = applyReword();
-    if (todo.every(e => e.action === 'drop')) {
+    if (todo.every((e) => e.action === 'drop')) {
       setError(t('Cannot drop all commits'));
       return;
     }
-    const first = todo.find(e => e.action !== 'drop');
+    const first = todo.find((e) => e.action !== 'drop');
     if (first?.action === 'squash' || first?.action === 'fixup') {
       setError(t('Cannot squash or fixup the first commit'));
       return;
@@ -230,8 +260,10 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
     if (submitting.current) return;
     if (modified || rewording) {
       showPopup(
-        close => (
-          <div style={{ padding: '10px 14px', display: 'flex', flexDirection: 'column', gap: '10px', maxWidth: '320px' }}>
+        (close) => (
+          <div
+            style={{ padding: '10px 14px', display: 'flex', flexDirection: 'column', gap: '10px', maxWidth: '320px' }}
+          >
             <div style={{ display: 'flex', gap: '10px' }}>
               <Icon name="general/questionDialog" size={20} />
               <div>
@@ -261,8 +293,10 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
     const eligible = canCombine(selectedIdx(target));
     showMenu(
       [
-        ...ACTIONS.map(a => ({
-          label: a.label, shortcut: a.key, icon: a.icon,
+        ...ACTIONS.map((a) => ({
+          label: a.label,
+          shortcut: a.key,
+          icon: a.icon,
           disabled: (a.id === 'squash' || a.id === 'fixup') && !eligible,
           action: () => setAction(a.id, target),
         })),
@@ -276,14 +310,19 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
   const showCommands = () =>
     showPopup(
       () => (
-        <pre class="mono" style={{ margin: 0, padding: '8px 14px', userSelect: 'text', maxWidth: '640px', whiteSpace: 'pre-wrap' }}>
-          {entries.map(e => `${e.action === 'reword' ? 'reword' : e.action} ${e.hash.slice(0, 8)} ${e.subject}`).join('\n')}
+        <pre
+          class="mono"
+          style={{ margin: 0, padding: '8px 14px', userSelect: 'text', maxWidth: '640px', whiteSpace: 'pre-wrap' }}
+        >
+          {entries
+            .map((e) => `${e.action === 'reword' ? 'reword' : e.action} ${e.hash.slice(0, 8)} ${e.subject}`)
+            .join('\n')}
         </pre>
       ),
       { x: 40, y: 80 },
     );
 
-  const leadEntry = entries.find(e => e.hash === lead);
+  const leadEntry = entries.find((e) => e.hash === lead);
   const squashGroupDepth = (i: number) => (entries[i].action === 'squash' || entries[i].action === 'fixup' ? 1 : 0);
 
   return (
@@ -298,7 +337,9 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
       error={error}
       buttons={
         <>
-          <Button onClick={doCancel} disabled={busy}>{t('Cancel')}</Button>
+          <Button onClick={doCancel} disabled={busy}>
+            {t('Cancel')}
+          </Button>
           <Button primary onClick={() => void start()} disabled={busy}>
             {t('Start Rebasing')}
           </Button>
@@ -315,29 +356,67 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
               <button class="action-button" data-tip={t('Move Down')} data-shortcut="Alt+Down" onClick={() => move(1)}>
                 <Icon name="general/moveDown" />
               </button>
-              <button class="action-button" data-tip={t('Pick')} data-shortcut="Alt+P" onClick={() => setAction('pick')}>
+              <button
+                class="action-button"
+                data-tip={t('Pick')}
+                data-shortcut="Alt+P"
+                onClick={() => setAction('pick')}
+              >
                 <Icon name="vcs/revert" />
               </button>
-              <button class="action-button" data-tip={t('Stop to Edit')} data-shortcut="Alt+E" onClick={() => setAction('edit')}>
+              <button
+                class="action-button"
+                data-tip={t('Stop to Edit')}
+                data-shortcut="Alt+E"
+                onClick={() => setAction('edit')}
+              >
                 <Icon name="run/pause" />
               </button>
               <span class="toolbar-separator" />
-              <button class="toolbar-button-text" data-tip={t('Reword')} data-shortcut="Alt+R" onClick={() => setAction('reword')}>
+              <button
+                class="toolbar-button-text"
+                data-tip={t('Reword')}
+                data-shortcut="Alt+R"
+                onClick={() => setAction('reword')}
+              >
                 {t('Reword')}
               </button>
               <span class="btn-split">
-                <button class="toolbar-button-text" data-tip={t('Squash')} data-shortcut="Alt+S" disabled={combineDisabled} onClick={() => setAction('squash')}>
+                <button
+                  class="toolbar-button-text"
+                  data-tip={t('Squash')}
+                  data-shortcut="Alt+S"
+                  disabled={combineDisabled}
+                  onClick={() => setAction('squash')}
+                >
                   {t('Squash')}
                 </button>
                 <button
                   class="toolbar-button-text"
                   style={{ padding: '0 2px' }}
-                  onClick={e => showMenu([{ label: t('Fixup'), shortcut: 'Alt+F', disabled: combineDisabled, action: () => setAction('fixup') }], anchorBelow(e.currentTarget as Element))}
+                  onClick={(e) =>
+                    showMenu(
+                      [
+                        {
+                          label: t('Fixup'),
+                          shortcut: 'Alt+F',
+                          disabled: combineDisabled,
+                          action: () => setAction('fixup'),
+                        },
+                      ],
+                      anchorBelow(e.currentTarget as Element),
+                    )
+                  }
                 >
                   <Icon name="general/chevronDown" size={12} />
                 </button>
               </span>
-              <button class="toolbar-button-text" data-tip={t('Drop')} data-shortcut="Alt+D" onClick={() => setAction('drop')}>
+              <button
+                class="toolbar-button-text"
+                data-tip={t('Drop')}
+                data-shortcut="Alt+D"
+                onClick={() => setAction('drop')}
+              >
                 {t('Drop')}
               </button>
               <span style={{ flex: 1 }} />
@@ -356,7 +435,7 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
               )}
             </div>
             <div class="irebase-table" tabIndex={0} ref={tableRef} onKeyDown={onKey} autofocus>
-              {display.map(e => {
+              {display.map((e) => {
                 const i = entries.indexOf(e);
                 const sel = selection.has(e.hash);
                 const c = byHash.get(e.hash)!;
@@ -364,7 +443,7 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
                   <div
                     key={e.hash}
                     class={`irebase-row ${sel ? 'selected' : ''} ${e.action}`}
-                    onMouseDown={ev => {
+                    onMouseDown={(ev) => {
                       if (ev.button === 2 && sel) return;
                       if (ev.ctrlKey || ev.metaKey) {
                         const s = new Set(selection);
@@ -372,15 +451,15 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
                         else s.add(e.hash);
                         setSelection(s);
                       } else if (ev.shiftKey && lead) {
-                        const a = display.findIndex(x => x.hash === lead);
+                        const a = display.findIndex((x) => x.hash === lead);
                         const b = display.indexOf(e);
-                        setSelection(new Set(display.slice(Math.min(a, b), Math.max(a, b) + 1).map(x => x.hash)));
+                        setSelection(new Set(display.slice(Math.min(a, b), Math.max(a, b) + 1).map((x) => x.hash)));
                         return;
                       } else setSelection(new Set([e.hash]));
                       setLead(e.hash);
                     }}
                     onDblClick={() => setAction('reword')}
-                    onContextMenu={ev => {
+                    onContextMenu={(ev) => {
                       ev.preventDefault();
                       contextMenu(ev, e.hash);
                     }}
@@ -403,15 +482,22 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
                         class="reword"
                         value={rewording.text.split('\n')[0]}
                         autofocus
-                        ref={el => {
+                        ref={(el) => {
                           if (el && document.activeElement !== el && !el.dataset.f) {
                             el.dataset.f = '1';
                             el.focus();
                             el.select();
                           }
                         }}
-                        onInput={ev => setRewording({ hash: e.hash, text: (ev.currentTarget as HTMLInputElement).value + rewording.text.slice(rewording.text.split('\n')[0].length) })}
-                        onKeyDown={ev => {
+                        onInput={(ev) =>
+                          setRewording({
+                            hash: e.hash,
+                            text:
+                              (ev.currentTarget as HTMLInputElement).value +
+                              rewording.text.slice(rewording.text.split('\n')[0].length),
+                          })
+                        }
+                        onKeyDown={(ev) => {
                           ev.stopPropagation();
                           if (ev.key === 'Enter') {
                             ev.preventDefault();
@@ -438,13 +524,23 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
               })}
             </div>
             {rewording && (
-              <div style={{ borderTop: '1px solid var(--border-subtle)', padding: '6px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+              <div
+                style={{
+                  borderTop: '1px solid var(--border-subtle)',
+                  padding: '6px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '4px',
+                }}
+              >
                 <textarea
                   class="text-area mono irebase-reword-area"
                   rows={5}
                   value={rewording.text}
-                  onInput={ev => setRewording({ ...rewording, text: (ev.currentTarget as HTMLTextAreaElement).value })}
-                  onKeyDown={ev => {
+                  onInput={(ev) =>
+                    setRewording({ ...rewording, text: (ev.currentTarget as HTMLTextAreaElement).value })
+                  }
+                  onKeyDown={(ev) => {
                     ev.stopPropagation();
                     if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) {
                       ev.preventDefault();
@@ -459,7 +555,13 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
               </div>
             )}
           </div>
-          <CommitDetails key={JSON.stringify([dialogId, props.root, lead])} root={props.root} dialogId={dialogId} entry={leadEntry} commit={lead ? byHash.get(lead) : undefined} />
+          <CommitDetails
+            key={JSON.stringify([dialogId, props.root, lead])}
+            root={props.root}
+            dialogId={dialogId}
+            entry={leadEntry}
+            commit={lead ? byHash.get(lead) : undefined}
+          />
         </Split>
       </div>
     </DialogFrame>
@@ -484,21 +586,32 @@ function groupMembers(entries: Entry[], root: number) {
   return out;
 }
 
-function CommitDetails({ root, dialogId, entry, commit }: { root: string; dialogId: string; entry?: Entry; commit?: RebaseCommit }) {
+function CommitDetails({
+  root,
+  dialogId,
+  entry,
+  commit,
+}: {
+  root: string;
+  dialogId: string;
+  entry?: Entry;
+  commit?: RebaseCommit;
+}) {
   const [changes, setChanges] = useState<Change[]>([]);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [sel, setSel] = useState<Set<string>>(new Set());
   useEffect(() => {
     if (!commit) return;
     let stale = false;
-    commands.dialogRebaseCommitChanges(dialogId, { root, hashes: [commit.hash] })
-      .then(v => v as unknown as Change[])
-      .then(c => {
+    commands
+      .dialogRebaseCommitChanges(dialogId, { root, hashes: [commit.hash] })
+      .then((v) => v as unknown as Change[])
+      .then((c) => {
         if (stale) return;
         setChanges(c);
         const nodes = tree(c);
         const exp = new Set<string>();
-        walkTree(nodes, n => n.children && exp.add(n.key));
+        walkTree(nodes, (n) => n.children && exp.add(n.key));
         setExpanded(exp);
       });
     return () => {
@@ -517,7 +630,7 @@ function CommitDetails({ root, dialogId, entry, commit }: { root: string; dialog
           onExpandedChange={setExpanded}
           selection={sel}
           onSelectionChange={setSel}
-          onOpen={n => {
+          onOpen={(n) => {
             const c = n.data as Change | undefined;
             if (c) void commands.dialogRebaseShowDiff(dialogId, { change: c, hash: commit.hash });
           }}
@@ -526,7 +639,9 @@ function CommitDetails({ root, dialogId, entry, commit }: { root: string; dialog
       </div>
       <div class="details-pane">
         <div style={{ fontWeight: 600, marginBottom: '6px' }}>{message.split('\n')[0]}</div>
-        {message.includes('\n') && <div style={{ marginBottom: '6px' }}>{message.split('\n').slice(1).join('\n').trim()}</div>}
+        {message.includes('\n') && (
+          <div style={{ marginBottom: '6px' }}>{message.split('\n').slice(1).join('\n').trim()}</div>
+        )}
         <div class="secondary">
           <span class="mono">{commit.hash.slice(0, 8)}</span> {t('{0} on {1}', commit.author, formatDate(commit.date))}
         </div>
@@ -538,7 +653,14 @@ function CommitDetails({ root, dialogId, entry, commit }: { root: string; dialog
 function tree(changes: Change[]): TreeNode[] {
   return buildDirectoryTree(
     changes,
-    c => ({ key: `f:${c.path}`, label: c.path.slice(c.path.lastIndexOf('/') + 1), text: c.path, icon: fileIconName(c.path), labelClass: `st-${c.status}`, data: c }),
+    (c) => ({
+      key: `f:${c.path}`,
+      label: c.path.slice(c.path.lastIndexOf('/') + 1),
+      text: c.path,
+      icon: fileIconName(c.path),
+      labelClass: `st-${c.status}`,
+      data: c,
+    }),
     'ir:',
   );
 }

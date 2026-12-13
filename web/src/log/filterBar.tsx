@@ -18,7 +18,9 @@ const MENU_LIMIT = 200;
 
 /** Keeps the first MENU_LIMIT items and reports how many were left out. */
 function limit<T>(items: T[]): { items: T[]; hidden: number } {
-  return items.length > MENU_LIMIT ? { items: items.slice(0, MENU_LIMIT), hidden: items.length - MENU_LIMIT } : { items, hidden: 0 };
+  return items.length > MENU_LIMIT
+    ? { items: items.slice(0, MENU_LIMIT), hidden: items.length - MENU_LIMIT }
+    : { items, hidden: 0 };
 }
 
 /** "... and N more items" footer of a truncated menu. */
@@ -32,7 +34,7 @@ function recent(store: LogStore, key: string): string[][] {
 
 function remember(store: LogStore, key: string, value: string[]) {
   if (!value.length) return;
-  const list = recent(store, key).filter(v => JSON.stringify(v) !== JSON.stringify(value));
+  const list = recent(store, key).filter((v) => JSON.stringify(v) !== JSON.stringify(value));
   store.persist(`recent:${key}`, [value, ...list].slice(0, 5));
 }
 
@@ -64,19 +66,20 @@ function PopupActions({ onCancel, onOk, disabled }: { onCancel: () => void; onOk
 /** Match the ungrouped Branches pane, but only among roots in the current filter. */
 function branchChoices(store: LogStore) {
   const roots = store.filters.roots;
-  return mergeByName(roots?.length ? store.refs.filter(r => roots.includes(r.root ?? store.root)) : store.refs);
+  return mergeByName(roots?.length ? store.refs.filter((r) => roots.includes(r.root ?? store.root)) : store.refs);
 }
 
 /** Resolve old quick-filter values only when the active roots identify a single ref. */
 function branchResolver(refs: ReturnType<typeof branchChoices>) {
-  const known = new Set(refs.map(r => r.fullName));
+  const known = new Set(refs.map((r) => r.fullName));
   const aliases = new Map<string, string | null>();
   for (const r of refs) aliases.set(r.name, aliases.has(r.name) ? null : r.fullName);
   return (values: string[]) => {
     const selected = new Set<string>();
     const unresolved: string[] = [];
     for (const value of values) {
-      const exact = value === 'HEAD' || known.has(value) ? value : value.startsWith('refs/') ? null : aliases.get(value);
+      const exact =
+        value === 'HEAD' || known.has(value) ? value : value.startsWith('refs/') ? null : aliases.get(value);
       if (exact) selected.add(exact);
       else unresolved.push(value);
     }
@@ -94,9 +97,11 @@ function BranchPicker({ store, close }: { store: LogStore; close: () => void }) 
   const q = query.trim().toLowerCase();
   // HEAD is a quick choice but need not appear in for-each-ref. Never silently
   // keep it when the user opens the picker to replace it with another branch.
-  const choices = initial.selected.includes('HEAD') && !refs.some(r => r.fullName === 'HEAD')
-    ? [{ name: 'HEAD', fullName: 'HEAD', type: '' }, ...refs] : refs;
-  const matches = q ? choices.filter(r => r.name.toLowerCase().includes(q)) : choices;
+  const choices =
+    initial.selected.includes('HEAD') && !refs.some((r) => r.fullName === 'HEAD')
+      ? [{ name: 'HEAD', fullName: 'HEAD', type: '' }, ...refs]
+      : refs;
+  const matches = q ? choices.filter((r) => r.name.toLowerCase().includes(q)) : choices;
   const shown = matches.slice(0, MENU_LIMIT);
   const apply = () => {
     if (unresolved.length) return;
@@ -113,15 +118,15 @@ function BranchPicker({ store, close }: { store: LogStore; close: () => void }) 
         value={query}
         autofocus
         spellcheck={false}
-        onInput={e => setQuery((e.currentTarget as HTMLInputElement).value)}
-        onKeyDown={e => {
+        onInput={(e) => setQuery((e.currentTarget as HTMLInputElement).value)}
+        onKeyDown={(e) => {
           if (e.isComposing || e.keyCode === 229 || e.key !== 'Enter') return;
           e.preventDefault();
           apply();
         }}
       />
       <div class="filter-popup-list" role="listbox" aria-multiselectable="true" aria-label={t('Filter by Branch')}>
-        {shown.map(r => {
+        {shown.map((r) => {
           const on = sel.includes(r.fullName);
           return (
             <button
@@ -130,7 +135,7 @@ function BranchPicker({ store, close }: { store: LogStore; close: () => void }) 
               class={`filter-popup-row ${on ? 'selected' : ''}`}
               role="option"
               aria-selected={on}
-              onClick={() => setSel(prev => (on ? prev.filter(x => x !== r.fullName) : [...prev, r.fullName]))}
+              onClick={() => setSel((prev) => (on ? prev.filter((x) => x !== r.fullName) : [...prev, r.fullName]))}
             >
               <span class="filter-popup-check">{on && <Icon name="general/greenCheckmark" size={12} />}</span>
               <span class="filter-popup-name">{r.name}</span>
@@ -140,11 +145,15 @@ function BranchPicker({ store, close }: { store: LogStore; close: () => void }) 
         })}
         {shown.length === 0 && <div class="empty-text">{t('Nothing found')}</div>}
       </div>
-      {matches.length > shown.length && <div class="filter-popup-more">{t('{0} more…', matches.length - shown.length)}</div>}
+      {matches.length > shown.length && (
+        <div class="filter-popup-more">{t('{0} more…', matches.length - shown.length)}</div>
+      )}
       {unresolved.length > 0 && (
         <div class="filter-popup-error" role="alert">
           {t('Missing or ambiguous refs: {0}', unresolved.join(', '))}{' '}
-          <button type="button" class="filter-popup-button" onClick={() => setUnresolved([])}>{t('Clear')}</button>
+          <button type="button" class="filter-popup-button" onClick={() => setUnresolved([])}>
+            {t('Clear')}
+          </button>
         </div>
       )}
       <PopupActions onCancel={close} onOk={apply} disabled={unresolved.length > 0} />
@@ -158,7 +167,7 @@ function UserPrompt({ store, close }: { store: LogStore; close: () => void }) {
   const apply = () => {
     const users = value
       .split(',')
-      .map(x => x.trim())
+      .map((x) => x.trim())
       .filter(Boolean);
     remember(store, 'user', users);
     setFilter(store, { users });
@@ -174,8 +183,8 @@ function UserPrompt({ store, close }: { store: LogStore; close: () => void }) {
         autofocus
         spellcheck={false}
         placeholder="me, Jane Doe"
-        onInput={e => setValue((e.currentTarget as HTMLInputElement).value)}
-        onKeyDown={e => {
+        onInput={(e) => setValue((e.currentTarget as HTMLInputElement).value)}
+        onKeyDown={(e) => {
           if (e.isComposing || e.keyCode === 229 || e.key !== 'Enter') return;
           e.preventDefault();
           apply();
@@ -221,11 +230,21 @@ function DateRangePicker({ store, close }: { store: LogStore; close: () => void 
       <div class="filter-popup-title">{t('Filter by Date')}</div>
       <label class="filter-popup-field">
         <span>{t('Since')}</span>
-        <input class="text-field" type="date" value={since} onInput={e => setSince((e.currentTarget as HTMLInputElement).value)} />
+        <input
+          class="text-field"
+          type="date"
+          value={since}
+          onInput={(e) => setSince((e.currentTarget as HTMLInputElement).value)}
+        />
       </label>
       <label class="filter-popup-field">
         <span>{t('Until')}</span>
-        <input class="text-field" type="date" value={until} onInput={e => setUntil((e.currentTarget as HTMLInputElement).value)} />
+        <input
+          class="text-field"
+          type="date"
+          value={until}
+          onInput={(e) => setUntil((e.currentTarget as HTMLInputElement).value)}
+        />
       </label>
       {error && <div class="filter-popup-error">{error}</div>}
       <PopupActions onCancel={close} onOk={apply} />
@@ -234,7 +253,19 @@ function DateRangePicker({ store, close }: { store: LogStore; close: () => void 
 }
 
 /** One filter component: "Branch", or "Branch: master ×" when set (VcsLogPopupComponent). */
-function FilterChip({ name, value, onOpen, onClear, tip }: { name: string; value?: string; onOpen: (el: HTMLElement) => void; onClear: () => void; tip: string }) {
+function FilterChip({
+  name,
+  value,
+  onOpen,
+  onClear,
+  tip,
+}: {
+  name: string;
+  value?: string;
+  onOpen: (el: HTMLElement) => void;
+  onClear: () => void;
+  tip: string;
+}) {
   const ref = useRef<HTMLSpanElement>(null);
   return (
     <span
@@ -245,7 +276,7 @@ function FilterChip({ name, value, onOpen, onClear, tip }: { name: string; value
       tabIndex={0}
       aria-haspopup="menu"
       onClick={() => onOpen(ref.current!)}
-      onKeyDown={e => {
+      onKeyDown={(e) => {
         if (e.key !== 'Enter' && e.key !== ' ') return;
         e.preventDefault();
         onOpen(ref.current!);
@@ -260,7 +291,7 @@ function FilterChip({ name, value, onOpen, onClear, tip }: { name: string; value
             class="clear"
             data-tip={t('Clear')}
             aria-label={t('Clear')}
-            onClick={e => {
+            onClick={(e) => {
               e.stopPropagation();
               onClear();
             }}
@@ -295,13 +326,13 @@ function SearchField() {
         placeholder={t('Text or hash')}
         value={text}
         spellcheck={false}
-        onInput={e => {
+        onInput={(e) => {
           const v = (e.currentTarget as HTMLInputElement).value;
           setText(v);
           clearTimeout(timer.current);
           timer.current = window.setTimeout(() => apply(v), 600);
         }}
-        onKeyDown={e => {
+        onKeyDown={(e) => {
           if (e.key === 'Enter') apply(text);
           else if (e.key === 'Escape') {
             if (text) {
@@ -316,7 +347,13 @@ function SearchField() {
         }}
       />
       {text && (
-        <button type="button" class="inline-toggle" data-tip={t('Clear')} aria-label={t('Clear')} onClick={() => (setText(''), apply(''))}>
+        <button
+          type="button"
+          class="inline-toggle"
+          data-tip={t('Clear')}
+          aria-label={t('Clear')}
+          onClick={() => (setText(''), apply(''))}
+        >
           <Icon name="general/closeSmall" />
         </button>
       )}
@@ -350,22 +387,27 @@ function branchMenu(store: LogStore, anchor: Anchor): MenuEntry[] {
     remember(store, 'branch', v);
     setFilter(store, { branches: v });
   };
-  const locals = refs.filter(r => r.type === 'local');
-  const remotes = refs.filter(r => r.type === 'remote');
-  const tags = refs.filter(r => r.type === 'tag');
-  const favorites = refs.filter(r => r.favorite).map(r => r.fullName);
+  const locals = refs.filter((r) => r.type === 'local');
+  const remotes = refs.filter((r) => r.type === 'remote');
+  const tags = refs.filter((r) => r.type === 'tag');
+  const favorites = refs.filter((r) => r.favorite).map((r) => r.fullName);
   const rec = recent(store, 'branch');
   const entries: MenuEntry[] = [
     {
       label: t('Select…'),
-      action: () => showPopup(close => <BranchPicker store={store} close={close} />, anchor, { class: 'filter-popup-host' }),
+      action: () =>
+        showPopup((close) => <BranchPicker store={store} close={close} />, anchor, { class: 'filter-popup-host' }),
     },
     { separator: true },
     { label: 'HEAD', action: pick(['HEAD']) },
   ];
   if (favorites.length) {
     const multi = store.init.multi && (store.filters.roots?.length || store.repos.length) > 1;
-    entries.push({ label: multi ? t('Favorites in all matching repositories') : t('Favorites'), hint: favorites.join(', '), action: pick(favorites) });
+    entries.push({
+      label: multi ? t('Favorites in all matching repositories') : t('Favorites'),
+      hint: favorites.join(', '),
+      action: pick(favorites),
+    });
   }
   if (rec.length) {
     entries.push({ separator: true, label: t('Recent') });
@@ -380,7 +422,14 @@ function branchMenu(store: LogStore, anchor: Anchor): MenuEntry[] {
   const localLimit = limit(locals);
   entries.push({
     label: t('Local'),
-    children: [...localLimit.items.map(r => ({ label: r.name, icon: r.favorite ? 'nodes/star' : undefined, action: pick([r.fullName]) })), ...(localLimit.hidden ? [moreEntry(localLimit.hidden)] : [])],
+    children: [
+      ...localLimit.items.map((r) => ({
+        label: r.name,
+        icon: r.favorite ? 'nodes/star' : undefined,
+        action: pick([r.fullName]),
+      })),
+      ...(localLimit.hidden ? [moreEntry(localLimit.hidden)] : []),
+    ],
   });
   const byRemote = new Map<string, typeof remotes>();
   for (const r of remotes) {
@@ -390,11 +439,23 @@ function branchMenu(store: LogStore, anchor: Anchor): MenuEntry[] {
   }
   for (const [remote, branches] of byRemote) {
     const { items, hidden } = limit(branches);
-    entries.push({ label: remote, children: [...items.map(r => ({ label: r.name, action: pick([r.fullName]) })), ...(hidden ? [moreEntry(hidden)] : [])] });
+    entries.push({
+      label: remote,
+      children: [
+        ...items.map((r) => ({ label: r.name, action: pick([r.fullName]) })),
+        ...(hidden ? [moreEntry(hidden)] : []),
+      ],
+    });
   }
   if (tags.length) {
     const { items, hidden } = limit(tags);
-    entries.push({ label: t('Tags'), children: [...items.map(r => ({ label: r.name, icon: 'nodes/tag', action: pick([r.fullName]) })), ...(hidden ? [moreEntry(hidden)] : [])] });
+    entries.push({
+      label: t('Tags'),
+      children: [
+        ...items.map((r) => ({ label: r.name, icon: 'nodes/tag', action: pick([r.fullName]) })),
+        ...(hidden ? [moreEntry(hidden)] : []),
+      ],
+    });
   }
   return entries;
 }
@@ -409,7 +470,8 @@ async function userMenu(store: LogStore, anchor: Anchor): Promise<MenuEntry[]> {
   const entries: MenuEntry[] = [
     {
       label: t('Select…'),
-      action: () => showPopup(close => <UserPrompt store={store} close={close} />, anchor, { class: 'filter-popup-host' }),
+      action: () =>
+        showPopup((close) => <UserPrompt store={store} close={close} />, anchor, { class: 'filter-popup-host' }),
     },
     { separator: true },
     { label: 'me', action: pick(['me']) },
@@ -437,7 +499,8 @@ function dateMenu(store: LogStore, anchor: Anchor): MenuEntry[] {
     { label: t('Last 7 days'), action: () => setFilter(store, { since: now - 7 * 86400, until: undefined }) },
     {
       label: t('Select…'),
-      action: () => showPopup(close => <DateRangePicker store={store} close={close} />, anchor, { class: 'filter-popup-host' }),
+      action: () =>
+        showPopup((close) => <DateRangePicker store={store} close={close} />, anchor, { class: 'filter-popup-host' }),
     },
   ];
 }
@@ -447,11 +510,11 @@ function pathsMenu(store: LogStore): MenuEntry[] {
   const apply = (paths: string[], save: boolean) => {
     // An absolute file from a sibling root must stay absolute. Reject a stale
     // or external group as a whole rather than silently dropping some files.
-    const valid = paths.every(path => {
+    const valid = paths.every((path) => {
       const file = path.replace(/\\/g, '/');
       if (!file || file.split('/').includes('..')) return false;
-      if (!/^(?:[A-Za-z]:)?\//.test(file)) return store.repos.some(r => r.root === store.root);
-      return store.repos.some(r => file.startsWith(r.root.replace(/\\/g, '/').replace(/\/$/, '') + '/'));
+      if (!/^(?:[A-Za-z]:)?\//.test(file)) return store.repos.some((r) => r.root === store.root);
+      return store.repos.some((r) => file.startsWith(r.root.replace(/\\/g, '/').replace(/\/$/, '') + '/'));
     });
     if (!valid) return store.cb.onError?.(new Error(t('Select files from repositories in this log.')));
     if (save) remember(store, 'paths', paths);
@@ -472,7 +535,7 @@ function pathsMenu(store: LogStore): MenuEntry[] {
   }
   if (store.init.multi) {
     // Roots of the multi-root log (VcsLogStructureFilter roots). Shown roots are checked.
-    const all = store.repos.map(r => r.root);
+    const all = store.repos.map((r) => r.root);
     const shown = store.filters.roots?.length ? store.filters.roots : all;
     entries.push({ separator: true, label: t('Roots') });
     for (const r of store.repos) {
@@ -482,7 +545,7 @@ function pathsMenu(store: LogStore): MenuEntry[] {
         checked: on,
         hint: r.root,
         action: () => {
-          const next = on ? shown.filter(x => x !== r.root) : [...shown, r.root];
+          const next = on ? shown.filter((x) => x !== r.root) : [...shown, r.root];
           if (!next.length) return;
           setFilter(store, { roots: next.length === all.length ? [] : next });
         },
@@ -493,8 +556,10 @@ function pathsMenu(store: LogStore): MenuEntry[] {
 }
 
 function pathsText(store: LogStore, f: LogFilters): string | undefined {
-  const names = (f.roots ?? []).map(root => store.repos.find(r => r.root === root)?.name ?? root);
-  const paths = f.paths.map(p => (p.startsWith('/') || /^[a-zA-Z]:/.test(p) ? p.slice(p.replace(/\\/g, '/').lastIndexOf('/') + 1) : p));
+  const names = (f.roots ?? []).map((root) => store.repos.find((r) => r.root === root)?.name ?? root);
+  const paths = f.paths.map((p) =>
+    p.startsWith('/') || /^[a-zA-Z]:/.test(p) ? p.slice(p.replace(/\\/g, '/').lastIndexOf('/') + 1) : p,
+  );
   const all = [...names, ...paths];
   return all.length ? all.join(', ') : undefined;
 }
@@ -518,7 +583,7 @@ export function FilterBar({ onGoTo }: { onGoTo: () => void }) {
   const f = s.filters;
   const graphRef = useRef<HTMLSpanElement>(null);
   const history = s.init.mode === 'history';
-  const selectedNotInHead = s.selectedRows().some(r => !r.b);
+  const selectedNotInHead = s.selectedRows().some((r) => !r.b);
   return (
     <div class="filter-bar">
       <div class="filters">
@@ -527,7 +592,7 @@ export function FilterBar({ onGoTo }: { onGoTo: () => void }) {
           name={t('Branch')}
           tip={t('Filter by Branch')}
           value={f.branches.length ? f.branches.join(', ') : undefined}
-          onOpen={el => {
+          onOpen={(el) => {
             const anchor = anchorBelow(el);
             showMenu(branchMenu(s, anchor), anchor);
           }}
@@ -538,7 +603,7 @@ export function FilterBar({ onGoTo }: { onGoTo: () => void }) {
             name={t('User')}
             tip={t('Filter by User')}
             value={f.users.length ? f.users.join(', ') : undefined}
-            onOpen={async el => {
+            onOpen={async (el) => {
               const anchor = anchorBelow(el);
               showMenu(await userMenu(s, anchor), anchor);
             }}
@@ -550,7 +615,7 @@ export function FilterBar({ onGoTo }: { onGoTo: () => void }) {
             name={t('Date')}
             tip={t('Filter by Date')}
             value={dateText(f)}
-            onOpen={el => {
+            onOpen={(el) => {
               const anchor = anchorBelow(el);
               showMenu(dateMenu(s, anchor), anchor);
             }}
@@ -558,28 +623,71 @@ export function FilterBar({ onGoTo }: { onGoTo: () => void }) {
           />
         )}
         {!history && (
-          <FilterChip name={t('Paths')} tip={t('Filter by Paths')} value={pathsText(s, f)} onOpen={el => showMenu(pathsMenu(s), anchorBelow(el))} onClear={() => setFilter(s, { paths: [], roots: [] })} />
+          <FilterChip
+            name={t('Paths')}
+            tip={t('Filter by Paths')}
+            value={pathsText(s, f)}
+            onOpen={(el) => showMenu(pathsMenu(s), anchorBelow(el))}
+            onClear={() => setFilter(s, { paths: [], roots: [] })}
+          />
         )}
         {!history && (
           <span ref={graphRef}>
-            <ActionButton icon="vcslog/intelliSort" tip={t('Graph Options')} toggled={s.options.sort !== 'date' || s.options.firstParent || !!s.options.noMerges || !!s.options.collapseLinear} menu={() => graphOptionsMenu(s)} />
+            <ActionButton
+              icon="vcslog/intelliSort"
+              tip={t('Graph Options')}
+              toggled={
+                s.options.sort !== 'date' || s.options.firstParent || !!s.options.noMerges || !!s.options.collapseLinear
+              }
+              menu={() => graphOptionsMenu(s)}
+            />
           </span>
         )}
         {!history && <span class="toolbar-separator" />}
-        {!history && <ActionButton icon="general/openNewTab" tip={t('Open New Git Log Tab')} shortcut="Alt+G" onClick={() => s.newTab()} />}
+        {!history && (
+          <ActionButton
+            icon="general/openNewTab"
+            tip={t('Open New Git Log Tab')}
+            shortcut="Alt+G"
+            onClick={() => s.newTab()}
+          />
+        )}
       </div>
       {history ? (
         <>
           <ActionButton icon="general/refresh" tip={t('Refresh')} onClick={() => s.refresh()} />
-          <ActionButton icon="vcs/diff" tip={t('Show Diff')} shortcut="Ctrl+D" disabled={!historyPreviewTarget(s)} onClick={() => runCommitAction(s, 'historyDiff')} />
-          <ActionButton icon="vcs/changes" tip={t('Show All Affected Files')} disabled={s.selection.size !== 1} onClick={() => { if (s.selection.size === 1) void s.showAllAffectedFiles([...s.selection][0]); }} />
+          <ActionButton
+            icon="vcs/diff"
+            tip={t('Show Diff')}
+            shortcut="Ctrl+D"
+            disabled={!historyPreviewTarget(s)}
+            onClick={() => runCommitAction(s, 'historyDiff')}
+          />
+          <ActionButton
+            icon="vcs/changes"
+            tip={t('Show All Affected Files')}
+            disabled={s.selection.size !== 1}
+            onClick={() => {
+              if (s.selection.size === 1) void s.showAllAffectedFiles([...s.selection][0]);
+            }}
+          />
           <ActionButton icon="general/show" tip={t('View Options')} menu={() => viewOptionsMenu(s)} />
-          <ActionButton icon="toolwindows/vcs" tip={t('Show in VCS Log')} disabled={s.selection.size !== 1} onClick={() => runCommitAction(s, 'showInLog')} />
+          <ActionButton
+            icon="toolwindows/vcs"
+            tip={t('Show in VCS Log')}
+            disabled={s.selection.size !== 1}
+            onClick={() => runCommitAction(s, 'showInLog')}
+          />
         </>
       ) : (
         <>
           <ActionButton icon="general/refresh" tip={t('Refresh')} shortcut="F5" onClick={() => s.refresh()} />
-          <ActionButton icon="dvcs/cherryPick" tip={t('Cherry-Pick')} disabled={!selectedNotInHead || s.head.operation !== 'none'} onClick={() => runCommitAction(s, 'cherryPick')} />
+          <ActionButton
+            icon="dvcs/cherryPick"
+            tip={t('Cherry-Pick')}
+            disabled={!selectedNotInHead || s.head.operation !== 'none'}
+            onClick={() => runCommitAction(s, 'cherryPick')}
+          />
           <ActionButton icon="general/show" tip={t('View Options')} menu={() => viewOptionsMenu(s)} />
           <ActionButton icon="general/search" tip={t('Go To Hash/Branch/Tag')} shortcut="Ctrl+F" onClick={onGoTo} />
         </>

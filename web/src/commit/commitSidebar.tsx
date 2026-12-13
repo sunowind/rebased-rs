@@ -51,8 +51,8 @@ function forRepository(state: CommitViewState, root: string): CommitViewState {
     ...state,
     repos: state.repos.filter(matches),
     changelists: state.changelists
-      .filter(list => list.isDefault || !list.files.length || list.files.some(belongs))
-      .map(list => ({
+      .filter((list) => list.isDefault || !list.files.length || list.files.some(belongs))
+      .map((list) => ({
         ...list,
         changes: list.changes.filter(matches),
         files: list.files.filter(belongs),
@@ -69,7 +69,7 @@ function forRepository(state: CommitViewState, root: string): CommitViewState {
 export function CommitSidebar(props: CommitSidebarProps) {
   const [workspace, setWorkspace] = useState<CommitViewState | undefined>();
   const root = props.activeRoot;
-  const state = useMemo(() => workspace && root ? forRepository(workspace, root) : undefined, [workspace, root]);
+  const state = useMemo(() => (workspace && root ? forRepository(workspace, root) : undefined), [workspace, root]);
   const [draft, setDraft] = useState<string | undefined>(undefined);
   const [tab, setTab] = useState<TabId>(() => props.initialTab ?? persisted<TabId>('tab', 'commit', 'commit'));
 
@@ -90,13 +90,13 @@ export function CommitSidebar(props: CommitSidebarProps) {
     // A state event can arrive before ready returns the saved draft.
     let latest: CommitViewState | undefined;
     let ready = false;
-    const off = listenEvent(events.commitStateEvent, p => {
+    const off = listenEvent(events.commitStateEvent, (p) => {
       latest = p.state;
       if (ready) setWorkspace(p.state);
     });
     commands
       .commitReady()
-      .then(r => {
+      .then((r) => {
         ready = true;
         setWorkspace(latest ?? r.state);
         setDraft(r.draft);
@@ -111,23 +111,40 @@ export function CommitSidebar(props: CommitSidebarProps) {
   // The Branches tab lives in its own `branches` scope popup; the sidebar only has the three tabs.
   const stashCount = state?.stashes.length ?? 0;
   const current = tab;
-  const commitCount = state ? state.changelists.reduce((n, l) => n + l.changes.length, 0) + state.unversioned.length : 0;
-  const shelfCount = state ? state.shelves.filter(s => !s.deleted).length : 0;
+  const commitCount = state
+    ? state.changelists.reduce((n, l) => n + l.changes.length, 0) + state.unversioned.length
+    : 0;
+  const shelfCount = state ? state.shelves.filter((s) => !s.deleted).length : 0;
 
   return (
     <div class="commit-sidebar">
       <div class="tw-tabs">
         {/* The tab strip scrolls on its own, so the options button stays reachable in a 180px sidebar. */}
         <div class="commit-tabs">
-          <button type="button" aria-pressed={current === 'commit'} class={`tw-tab ${current === 'commit' ? 'selected' : ''}`} onClick={() => show('commit')}>
+          <button
+            type="button"
+            aria-pressed={current === 'commit'}
+            class={`tw-tab ${current === 'commit' ? 'selected' : ''}`}
+            onClick={() => show('commit')}
+          >
             {t('Commit')}
             {commitCount > 0 && <span class="tab-badge">{commitCount}</span>}
           </button>
-          <button type="button" aria-pressed={current === 'shelf'} class={`tw-tab ${current === 'shelf' ? 'selected' : ''}`} onClick={() => show('shelf')}>
+          <button
+            type="button"
+            aria-pressed={current === 'shelf'}
+            class={`tw-tab ${current === 'shelf' ? 'selected' : ''}`}
+            onClick={() => show('shelf')}
+          >
             {t('Shelf')}
             {shelfCount > 0 && <span class="tab-badge">{shelfCount}</span>}
           </button>
-          <button type="button" aria-pressed={current === 'stash'} class={`tw-tab ${current === 'stash' ? 'selected' : ''}`} onClick={() => show('stash')}>
+          <button
+            type="button"
+            aria-pressed={current === 'stash'}
+            class={`tw-tab ${current === 'stash' ? 'selected' : ''}`}
+            onClick={() => show('stash')}
+          >
             {t('Stash')}
             {stashCount > 0 && <span class="tab-badge">{stashCount}</span>}
           </button>
@@ -144,15 +161,27 @@ export function CommitSidebar(props: CommitSidebarProps) {
             {
               label: t('Show on Double-Click'),
               children: [
-                { label: t('Show Diff on Double-Click'), checked: state?.settings.doubleClick === 'diff', action: () => fire(commands.commitSetSettings({ doubleClick: 'diff' })) },
-                { label: t('Show Source on Double-Click'), checked: state?.settings.doubleClick === 'source', action: () => fire(commands.commitSetSettings({ doubleClick: 'source' })) },
+                {
+                  label: t('Show Diff on Double-Click'),
+                  checked: state?.settings.doubleClick === 'diff',
+                  action: () => fire(commands.commitSetSettings({ doubleClick: 'diff' })),
+                },
+                {
+                  label: t('Show Source on Double-Click'),
+                  checked: state?.settings.doubleClick === 'source',
+                  action: () => fire(commands.commitSetSettings({ doubleClick: 'source' })),
+                },
               ],
             },
             ...(props.onShowConsole || props.onShowLog
               ? [
                   { separator: true } as const,
-                  ...(props.onShowConsole ? [{ label: t('Show Git Console'), action: () => props.onShowConsole?.() }] : []),
-                  ...(props.onShowLog ? [{ label: t('Show Git Log'), icon: 'general/history', action: () => props.onShowLog?.() }] : []),
+                  ...(props.onShowConsole
+                    ? [{ label: t('Show Git Console'), action: () => props.onShowConsole?.() }]
+                    : []),
+                  ...(props.onShowLog
+                    ? [{ label: t('Show Git Log'), icon: 'general/history', action: () => props.onShowLog?.() }]
+                    : []),
                 ]
               : []),
           ]}

@@ -31,10 +31,12 @@ function requestNativeClose() {
 
 function tempWorktree(root: string, path: string) {
   // Never inherit a hook's GIT_INDEX_FILE or GIT_DIR.
-  const git = (...args: string[]) => execFileSync('git', args, {
-    cwd: root, encoding: 'utf8',
-    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: root, GIT_CONFIG_NOSYSTEM: '1' },
-  });
+  const git = (...args: string[]) =>
+    execFileSync('git', args, {
+      cwd: root,
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: root, GIT_CONFIG_NOSYSTEM: '1' },
+    });
   const file = join(root, path);
   const read = () => readFileSync(file, 'utf8');
   const staged = () => git('show', ':' + path);
@@ -45,7 +47,13 @@ function tempWorktree(root: string, path: string) {
   writeFileSync(file, 'working B\n');
   const mtimeMs = statSync(file).mtimeMs;
   rpcTransport.reply('repoReadFile', () => ({
-    root, path, kind: 'text', content: read(), size: statSync(file).size, mtimeMs, readonly: false,
+    root,
+    path,
+    kind: 'text',
+    content: read(),
+    size: statSync(file).size,
+    mtimeMs,
+    readonly: false,
   }));
   rpcTransport.reply('repoWriteFile', ({ content }: Record<string, unknown>) => {
     writeFileSync(file, String(content));
@@ -106,14 +114,38 @@ it('guards the same unsaved worktree buffer through standalone close, retry and 
   try {
     const disk = tempWorktree(root, path);
     Object.defineProperties(dialog, {
-      showModal: { configurable: true, value(this: HTMLDialogElement) { this.open = true; } },
-      close: { configurable: true, value(this: HTMLDialogElement) { this.open = false; } },
+      showModal: {
+        configurable: true,
+        value(this: HTMLDialogElement) {
+          this.open = true;
+        },
+      },
+      close: {
+        configurable: true,
+        value(this: HTMLDialogElement) {
+          this.open = false;
+        },
+      },
     });
     history.replaceState(null, '', '/diff.html?' + new URLSearchParams(params));
     rpcTransport.replies({
       diffGetDiff: {
-        path, binary: false, oldTotal: 1, newTotal: 1,
-        hunks: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: [{ t: '-', s: 'old' }, { t: '+', s: 'historical' }] }],
+        path,
+        binary: false,
+        oldTotal: 1,
+        newTotal: 1,
+        hunks: [
+          {
+            oldStart: 1,
+            oldLines: 1,
+            newStart: 1,
+            newLines: 1,
+            lines: [
+              { t: '-', s: 'old' },
+              { t: '+', s: 'historical' },
+            ],
+          },
+        ],
       },
       appRevealInFinder: undefined,
     });
@@ -143,7 +175,7 @@ it('guards the same unsaved worktree buffer through standalone close, retry and 
     fireEvent.click(edit);
     expect(editor()).toBe(view);
     expect(view.state.doc.toString()).toBe('typed-working B\n');
-    expect(rpcTransport.callsOf('repoReadFile').map(c => c.params)).toEqual([{ root, path }]);
+    expect(rpcTransport.callsOf('repoReadFile').map((c) => c.params)).toEqual([{ root, path }]);
     expect(rpcTransport.callsOf('appOpenInEditor')).toHaveLength(0);
     fireEvent.click(edit);
     fireEvent.keyDown(host, { key: 'Escape' });
@@ -156,7 +188,7 @@ it('guards the same unsaved worktree buffer through standalone close, retry and 
     await waitFor(() => expect(destroy).toHaveBeenCalledTimes(2));
     expect(disk.read()).toBe('typed-working B\n');
     expect(disk.staged()).toBe('staged B\n');
-    expect(rpcTransport.callsOf('repoWriteFile').map(c => c.params)).toEqual([
+    expect(rpcTransport.callsOf('repoWriteFile').map((c) => c.params)).toEqual([
       { root, path, content: 'typed-working B\n', expectedMtimeMs: disk.mtimeMs },
     ]);
   } finally {

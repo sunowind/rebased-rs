@@ -25,12 +25,20 @@ const paths: Change[] = [
 
 async function open() {
   rpcTransport.replies({
-    appGetState: { repos: [], recentRepos: [], activeRepo: null, theme: { themeClass: 'ij-light', dark: false }, settings: {} },
+    appGetState: {
+      repos: [],
+      recentRepos: [],
+      activeRepo: null,
+      theme: { themeClass: 'ij-light', dark: false },
+      settings: {},
+    },
     appGetConsoleHistory: [],
     dialogSubmit: { ok: true },
     dialogCancel: undefined,
   });
-  await act(() => { render(<App />); });
+  await act(() => {
+    render(<App />);
+  });
   act(() => {
     rpcTransport.emitEvent('appDialogOpenEvent', {
       dialogId: 'shelve-dialog',
@@ -62,8 +70,13 @@ it('uses the exact selected group and file, disables an empty selection, and sub
   fireEvent.click(checkbox(dialog, 'keep.txt'));
   expect(submit.disabled).toBe(false);
   fireEvent.input(dialog.getByRole('textbox'), { target: { value: 'My exact shelf' } });
-  await act(async () => { fireEvent.click(submit); });
-  expect(rpcTransport.last('dialogSubmit')?.args).toEqual(['shelve-dialog', { keys: [changeKey(paths[0])], name: 'My exact shelf' }]);
+  await act(async () => {
+    fireEvent.click(submit);
+  });
+  expect(rpcTransport.last('dialogSubmit')?.args).toEqual([
+    'shelve-dialog',
+    { keys: [changeKey(paths[0])], name: 'My exact shelf' },
+  ]);
   expect(screen.queryByRole('dialog', { name: 'Shelve Changes' })).toBeNull();
 });
 
@@ -71,7 +84,9 @@ it('cancels edited scope and name without calling submit', async () => {
   const dialog = await open();
   fireEvent.click(checkbox(dialog, 'alpha'));
   fireEvent.input(dialog.getByRole('textbox'), { target: { value: 'Do not save this' } });
-  await act(async () => { fireEvent.click(dialog.getByRole('button', { name: 'Cancel' })); });
+  await act(async () => {
+    fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
+  });
   expect(rpcTransport.callsOf('dialogSubmit')).toHaveLength(0);
   expect(rpcTransport.last('dialogCancel')?.args).toEqual(['shelve-dialog']);
   expect(screen.queryByRole('dialog', { name: 'Shelve Changes' })).toBeNull();

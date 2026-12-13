@@ -46,7 +46,9 @@ export const editorTheme: Extension = EditorView.theme({
   '.cm-activeLineGutter': { backgroundColor: 'transparent', color: 'var(--fg)' },
   '&.cm-focused': { outline: 'none' },
   '.cm-cursor': { borderLeftColor: 'var(--accent)', borderLeftWidth: '2px' },
-  '.cm-selectionBackground, &.cm-focused .cm-selectionBackground, ::selection': { backgroundColor: 'var(--bg-selection) !important' },
+  '.cm-selectionBackground, &.cm-focused .cm-selectionBackground, ::selection': {
+    backgroundColor: 'var(--bg-selection) !important',
+  },
   // Unfocused editors keep the IntelliJ "inactive selection" gray instead of dropping the selection.
   '&:not(.cm-focused) .cm-selectionBackground': { backgroundColor: 'var(--bg-selection-inactive) !important' },
 });
@@ -68,10 +70,30 @@ interface SyntaxRule {
  * rendering (`diff.css` only declares the `syn-*` classes / layout, never the colors).
  */
 const RULES: readonly SyntaxRule[] = [
-  { id: 'kw', tag: [t.keyword, t.modifier, t.controlKeyword, t.operatorKeyword, t.definitionKeyword, t.moduleKeyword, t.bool, t.null], dark: '#CF8E6D', light: '#0033B3' },
+  {
+    id: 'kw',
+    tag: [
+      t.keyword,
+      t.modifier,
+      t.controlKeyword,
+      t.operatorKeyword,
+      t.definitionKeyword,
+      t.moduleKeyword,
+      t.bool,
+      t.null,
+    ],
+    dark: '#CF8E6D',
+    light: '#0033B3',
+  },
   { id: 'str', tag: [t.string, t.special(t.string), t.regexp, t.character], dark: '#6AAB73', light: '#067D17' },
   { id: 'num', tag: [t.number, t.integer, t.float], dark: '#2AACB8', light: '#1750EB' },
-  { id: 'com', tag: [t.comment, t.lineComment, t.blockComment], dark: '#7A7E85', light: '#8C8C8C', fontStyle: 'italic' },
+  {
+    id: 'com',
+    tag: [t.comment, t.lineComment, t.blockComment],
+    dark: '#7A7E85',
+    light: '#8C8C8C',
+    fontStyle: 'italic',
+  },
   { id: 'doc', tag: t.docComment, dark: '#5F826B', light: '#8C8C8C', fontStyle: 'italic' },
   { id: 'fn', tag: [t.function(t.variableName), t.function(t.propertyName)], dark: '#56A8F5', light: '#00627A' },
   { id: 'type', tag: [t.typeName, t.className, t.namespace], dark: '#BCBEC4', light: '#000000' },
@@ -92,7 +114,13 @@ const tagsOf = (r: SyntaxRule): readonly Tag[] => (Array.isArray(r.tag) ? r.tag 
 export function syntaxTheme(dark: boolean): Extension {
   return syntaxHighlighting(
     HighlightStyle.define(
-      RULES.map(r => ({ tag: r.tag, color: dark ? r.dark : r.light, fontStyle: r.fontStyle, fontWeight: r.fontWeight, textDecoration: r.textDecoration })),
+      RULES.map((r) => ({
+        tag: r.tag,
+        color: dark ? r.dark : r.light,
+        fontStyle: r.fontStyle,
+        fontWeight: r.fontWeight,
+        textDecoration: r.textDecoration,
+      })),
     ),
   );
 }
@@ -118,7 +146,7 @@ let classHighlighter: Highlighter | undefined;
 function domHighlighter(): Highlighter {
   if (!classHighlighter) {
     classHighlighter = {
-      style: tags => {
+      style: (tags) => {
         for (const tag of tags) for (const r of RULES) if (tagsOf(r).includes(tag)) return `syn-${r.id}`;
         return null;
       },

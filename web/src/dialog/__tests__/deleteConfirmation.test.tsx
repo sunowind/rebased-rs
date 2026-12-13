@@ -37,7 +37,7 @@ describe('Delete Files confirmation', () => {
     expect(cancel).not.toHaveBeenCalled();
   });
 
-  it.each(['Escape', 'Close'])('%s dismisses without any button response', action => {
+  it.each(['Escape', 'Close'])('%s dismisses without any button response', (action) => {
     const { submit, cancel } = openDelete();
     if (action === 'Escape') fireEvent.keyDown(document.body, { key: 'Escape' });
     else fireEvent.click(screen.getByRole('button', { name: 'Close' }));

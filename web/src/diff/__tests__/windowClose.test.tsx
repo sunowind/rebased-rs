@@ -30,11 +30,13 @@ function Harness({ save }: { save?: () => Promise<boolean> }) {
     });
     return () => onRegisterSave(null);
   }, [onDirtyChange, onError, onRegisterSave, save]);
-  return <>
-    <textarea aria-label="Working copy" onInput={() => onDirtyChange(true)} />
-    {notice}
-    {confirmation}
-  </>;
+  return (
+    <>
+      <textarea aria-label="Working copy" onInput={() => onDirtyChange(true)} />
+      {notice}
+      {confirmation}
+    </>
+  );
 }
 
 const editor = () => screen.getByRole('textbox') as HTMLTextAreaElement;
@@ -54,8 +56,18 @@ const dialogPrototype = HTMLDialogElement.prototype;
 const nativeModalMethods = Object.getOwnPropertyDescriptors(dialogPrototype);
 beforeAll(() => {
   Object.defineProperties(dialogPrototype, {
-    showModal: { configurable: true, value(this: HTMLDialogElement) { this.open = true; } },
-    close: { configurable: true, value(this: HTMLDialogElement) { this.open = false; } },
+    showModal: {
+      configurable: true,
+      value(this: HTMLDialogElement) {
+        this.open = true;
+      },
+    },
+    close: {
+      configurable: true,
+      value(this: HTMLDialogElement) {
+        this.open = false;
+      },
+    },
   });
 });
 afterAll(() => {
@@ -70,7 +82,7 @@ beforeEach(() => {
   requestNative = undefined;
   desktop.destroy.mockReset().mockResolvedValue(undefined);
   desktop.unlisten.mockClear();
-  desktop.subscribe.mockReset().mockImplementation(async callback => {
+  desktop.subscribe.mockReset().mockImplementation(async (callback) => {
     requestNative = callback;
     return desktop.unlisten;
   });
@@ -101,7 +113,10 @@ describe('standalone Diff window close', () => {
   });
 
   it('leaves the draft open when saving fails, then only closes after a verified save', async () => {
-    const save = vi.fn<() => Promise<boolean>>().mockRejectedValueOnce(new Error('Permission denied')).mockResolvedValueOnce(true);
+    const save = vi
+      .fn<() => Promise<boolean>>()
+      .mockRejectedValueOnce(new Error('Permission denied'))
+      .mockResolvedValueOnce(true);
     render(<Harness save={save} />);
     edit();
     escape();

@@ -18,8 +18,13 @@ installDomShims();
 const root = '/fixture/reload';
 const path = 'draft.txt';
 const repo: RepoSummary = {
-  root, name: 'reload', activeBranch: 'main', headShort: null,
-  ahead: 0, behind: 0, hasTrackedChanges: false,
+  root,
+  name: 'reload',
+  activeBranch: 'main',
+  headShort: null,
+  ahead: 0,
+  behind: 0,
+  hasTrackedChanges: false,
 };
 const draft = 'typed but not on disk\n';
 const reload = () => act(() => rpcTransport.emitEvent('appMenuEvent', { name: 'menu:reload' }));
@@ -40,7 +45,8 @@ async function editFile(file: string, content?: string) {
   const active = document.querySelector('.tab-view.active')! as HTMLElement;
   fireEvent.click(await within(active).findByRole('button', { name: 'Edit' }));
   const editor = EditorView.findFromDOM(active.querySelector('.cm-editor')!)!;
-  if (content !== undefined) act(() => editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: content } }));
+  if (content !== undefined)
+    act(() => editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: content } }));
   return editor;
 }
 
@@ -52,26 +58,50 @@ describe('file tab X', () => {
   const prompt = () => within(screen.getByText('Discard & Close').closest('.shell-confirm')! as HTMLElement);
   const exists = (file: string) => screen.queryByRole('button', { name: 'Close ' + file }) !== null;
 
-  async function fixture(dir: string, writing: (value: { root: string; path: string; content: string }) => RepoWriteFileResult | Promise<RepoWriteFileResult>) {
+  async function fixture(
+    dir: string,
+    writing: (value: {
+      root: string;
+      path: string;
+      content: string;
+    }) => RepoWriteFileResult | Promise<RepoWriteFileResult>,
+  ) {
     for (const file of [path, another]) writeFileSync(join(dir, file), original);
     const current = { ...repo, root: dir };
     rpcTransport.replies({
-      appGetState: { repos: [current], activeRepo: current, recentRepos: [], theme: { themeClass: 'ij-light', dark: false }, settings: {} },
+      appGetState: {
+        repos: [current],
+        activeRepo: current,
+        recentRepos: [],
+        theme: { themeClass: 'ij-light', dark: false },
+        settings: {},
+      },
       appGetConsoleHistory: [],
       repoListFiles: { root: dir, files: [path, another] },
-      repoReadFile: ({ path: file }: { path: string }) => ({
-        root: dir, path: file, kind: 'text', content: readFileSync(join(dir, file), 'utf8'),
-        size: original.length, mtimeMs: 111, mime: 'text/plain', readonly: false,
-      } satisfies RepoReadFileResult),
+      repoReadFile: ({ path: file }: { path: string }) =>
+        ({
+          root: dir,
+          path: file,
+          kind: 'text',
+          content: readFileSync(join(dir, file), 'utf8'),
+          size: original.length,
+          mtimeMs: 111,
+          mime: 'text/plain',
+          readonly: false,
+        }) satisfies RepoReadFileResult,
       repoWriteFile: writing,
     });
-    await act(() => { render(<App />); });
+    await act(() => {
+      render(<App />);
+    });
   }
 
   it('A176/A177 traps both Tab directions in the dirty-close dialog without changing the draft', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'rebased-tab-trap-'));
     try {
-      const writing = vi.fn(() => { throw new Error('Unexpected write'); });
+      const writing = vi.fn(() => {
+        throw new Error('Unexpected write');
+      });
       await fixture(dir, writing);
       const editor = await editFile(path, draft);
       editor.focus();
@@ -125,7 +155,9 @@ describe('file tab X', () => {
   it('D-F21.1–.3 closes just the clean file, then preserves a dirty buffer on Cancel and discards it without writing', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'rebased-tab-close-'));
     try {
-      const writing = vi.fn(() => { throw new Error('Unexpected write'); });
+      const writing = vi.fn(() => {
+        throw new Error('Unexpected write');
+      });
       await fixture(dir, writing);
       await editFile(path);
       close(path);
@@ -154,12 +186,15 @@ describe('file tab X', () => {
   it('D-F21.4 leaves the tab open on a Save conflict and only closes it after the selected draft writes', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'rebased-tab-save-'));
     try {
-      const writing = vi.fn(({ root: requested, path: file, content }: { root: string; path: string; content: string }) => {
-        expect([requested, file, content]).toEqual([dir, path, draft]);
-        if (writing.mock.calls.length === 1) throw Object.assign(new Error('File changed on disk'), { code: 'file.conflict' });
-        writeFileSync(join(dir, file), content);
-        return { root: dir, path: file, size: content.length, mtimeMs: 222 };
-      });
+      const writing = vi.fn(
+        ({ root: requested, path: file, content }: { root: string; path: string; content: string }) => {
+          expect([requested, file, content]).toEqual([dir, path, draft]);
+          if (writing.mock.calls.length === 1)
+            throw Object.assign(new Error('File changed on disk'), { code: 'file.conflict' });
+          writeFileSync(join(dir, file), content);
+          return { root: dir, path: file, size: content.length, mtimeMs: 222 };
+        },
+      );
       await fixture(dir, writing);
       const editor = await editFile(path, draft);
       close(path);
@@ -183,10 +218,12 @@ describe('file tab X', () => {
     const dir = mkdtempSync(join(tmpdir(), 'rebased-tab-save-cancel-'));
     try {
       const pending = deferred<RepoWriteFileResult>();
-      await fixture(dir, ({ path: file, content }) => pending.promise.then(value => {
-        writeFileSync(join(dir, file), content);
-        return value;
-      }));
+      await fixture(dir, ({ path: file, content }) =>
+        pending.promise.then((value) => {
+          writeFileSync(join(dir, file), content);
+          return value;
+        }),
+      );
       const editor = await editFile(path, draft);
       close(path);
       fireEvent.click(prompt().getByRole('button', { name: 'Save' }));
@@ -219,14 +256,31 @@ describe('file tab X', () => {
 it('keeps the edited document on menu Reload cancel or an unsuccessful save, without stacking prompts', async () => {
   const pending = deferred<RepoWriteFileResult>();
   rpcTransport.replies({
-    appGetState: { repos: [repo], activeRepo: repo, recentRepos: [], theme: { themeClass: 'ij-light', dark: false }, settings: {} },
+    appGetState: {
+      repos: [repo],
+      activeRepo: repo,
+      recentRepos: [],
+      theme: { themeClass: 'ij-light', dark: false },
+      settings: {},
+    },
     appGetConsoleHistory: [],
     repoListFiles: { root, files: [path] },
-    repoReadFile: { root, path, kind: 'text', content: 'original\n', size: 9, mtimeMs: 111, mime: 'text/plain', readonly: false } satisfies RepoReadFileResult,
+    repoReadFile: {
+      root,
+      path,
+      kind: 'text',
+      content: 'original\n',
+      size: 9,
+      mtimeMs: 111,
+      mime: 'text/plain',
+      readonly: false,
+    } satisfies RepoReadFileResult,
     repoWriteFile: pending.promise,
   });
 
-  await act(() => { render(<App />); });
+  await act(() => {
+    render(<App />);
+  });
   const editor = await editFile(path, draft);
 
   reload();
@@ -241,8 +295,12 @@ it('keeps the edited document on menu Reload cancel or an unsuccessful save, wit
   expect(rpcTransport.paramsOf('repoWriteFile')).toMatchObject({ root, path, content: draft });
   reload();
   expect(screen.getAllByText('Discard & Reload')).toHaveLength(1);
-  await act(async () => { pending.reject(new Error('Cannot write fixture')); });
-  await waitFor(() => expect((confirm().getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(false));
+  await act(async () => {
+    pending.reject(new Error('Cannot write fixture'));
+  });
+  await waitFor(() =>
+    expect((confirm().getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(false),
+  );
   fireEvent.click(confirm().getByRole('button', { name: 'Cancel' }));
   expect(screen.queryByText('Discard & Reload')).toBeNull();
   expect(editor.state.doc.toString()).toBe(draft);
@@ -255,23 +313,45 @@ it('does not stack another Reload prompt after the first of two files saves', as
   const another = 'other.txt';
   const saved = { root, path, size: 56, mtimeMs: 222 };
   rpcTransport.replies({
-    appGetState: { repos: [repo], activeRepo: repo, recentRepos: [], theme: { themeClass: 'ij-light', dark: false }, settings: {} },
+    appGetState: {
+      repos: [repo],
+      activeRepo: repo,
+      recentRepos: [],
+      theme: { themeClass: 'ij-light', dark: false },
+      settings: {},
+    },
     appGetConsoleHistory: [],
     repoListFiles: { root, files: [path, another] },
-    repoReadFile: (params: unknown) => ({ root, path: (params as { path: string }).path, kind: 'text', content: 'original\n', size: 9, mtimeMs: 111, mime: 'text/plain', readonly: false } satisfies RepoReadFileResult),
-    repoWriteFile: (params: unknown) => (params as { path: string }).path === path ? saved : second.promise,
+    repoReadFile: (params: unknown) =>
+      ({
+        root,
+        path: (params as { path: string }).path,
+        kind: 'text',
+        content: 'original\n',
+        size: 9,
+        mtimeMs: 111,
+        mime: 'text/plain',
+        readonly: false,
+      }) satisfies RepoReadFileResult,
+    repoWriteFile: (params: unknown) => ((params as { path: string }).path === path ? saved : second.promise),
   });
 
-  await act(() => { render(<App />); });
+  await act(() => {
+    render(<App />);
+  });
   await editFile(path, draft);
   const editor = await editFile(another, 'other draft');
   reload();
   fireEvent.click(confirm().getByRole('button', { name: 'Save' }));
-  await waitFor(() => expect(rpcTransport.callsOf('repoWriteFile').map(call => call.params.path)).toEqual([path, another]));
+  await waitFor(() =>
+    expect(rpcTransport.callsOf('repoWriteFile').map((call) => call.params.path)).toEqual([path, another]),
+  );
   reload();
   expect(screen.getAllByText('Discard & Reload')).toHaveLength(1);
   expect(confirm().getByRole('button', { name: 'Save' })).toHaveProperty('disabled', true);
-  await act(async () => { second.reject(new Error('Cannot write the second file')); });
+  await act(async () => {
+    second.reject(new Error('Cannot write the second file'));
+  });
   await waitFor(() => expect(confirm().getByRole('button', { name: 'Save' })).toHaveProperty('disabled', false));
   fireEvent.click(confirm().getByRole('button', { name: 'Cancel' }));
   expect(editor.state.doc.toString()).toBe('other draft');
@@ -279,16 +359,35 @@ it('does not stack another Reload prompt after the first of two files saves', as
 
 it.each(['menu:reload', 'menu:closeTab'] as const)('keeps the current host modal and draft on %s', async (name) => {
   rpcTransport.replies({
-    appGetState: { repos: [repo], activeRepo: repo, recentRepos: [], theme: { themeClass: 'ij-light', dark: false }, settings: {} },
+    appGetState: {
+      repos: [repo],
+      activeRepo: repo,
+      recentRepos: [],
+      theme: { themeClass: 'ij-light', dark: false },
+      settings: {},
+    },
     appGetConsoleHistory: [],
     repoListFiles: { root, files: [path] },
-    repoReadFile: { root, path, kind: 'text', content: 'original\n', size: 9, mtimeMs: 111, mime: 'text/plain', readonly: false } satisfies RepoReadFileResult,
+    repoReadFile: {
+      root,
+      path,
+      kind: 'text',
+      content: 'original\n',
+      size: 9,
+      mtimeMs: 111,
+      mime: 'text/plain',
+      readonly: false,
+    } satisfies RepoReadFileResult,
   });
-  await act(() => { render(<App />); });
+  await act(() => {
+    render(<App />);
+  });
   const editor = await editFile(path, draft);
   await act(async () => {
     rpcTransport.emitEvent('appDialogOpenEvent', {
-      dialogId: 'keep-reviewed-checkout', kind: 'ops.checkoutRevision', props: { root, refs: [{ value: 'refs/heads/main' }] },
+      dialogId: 'keep-reviewed-checkout',
+      kind: 'ops.checkoutRevision',
+      props: { root, refs: [{ value: 'refs/heads/main' }] },
     });
   });
   const input = screen.getByPlaceholderText('Reference or hash');
@@ -307,9 +406,16 @@ it.each(['menu:reload', 'menu:closeTab'] as const)('keeps the current host modal
 
 /** jsdom does not navigate, but emits this diagnostic if the browser reload API is called. */
 function observeReload() {
-  const { virtualConsole } = (globalThis as unknown as {
-    jsdom: { virtualConsole: { on: (name: string, fn: (error: Error) => void) => void; removeListener: (name: string, fn: (error: Error) => void) => void } };
-  }).jsdom;
+  const { virtualConsole } = (
+    globalThis as unknown as {
+      jsdom: {
+        virtualConsole: {
+          on: (name: string, fn: (error: Error) => void) => void;
+          removeListener: (name: string, fn: (error: Error) => void) => void;
+        };
+      };
+    }
+  ).jsdom;
   const reloads = vi.fn();
   const onError = (error: Error) => {
     if (error.message.includes('navigation to another Document')) reloads();
@@ -322,10 +428,18 @@ it('reloads a clean workspace immediately without saving or prompting', async ()
   const { reloads, stop } = observeReload();
   try {
     rpcTransport.replies({
-      appGetState: { repos: [], activeRepo: null, recentRepos: [], theme: { themeClass: 'ij-light', dark: false }, settings: {} },
+      appGetState: {
+        repos: [],
+        activeRepo: null,
+        recentRepos: [],
+        theme: { themeClass: 'ij-light', dark: false },
+        settings: {},
+      },
       appGetConsoleHistory: [],
     });
-    await act(() => { render(<App />); });
+    await act(() => {
+      render(<App />);
+    });
     reload();
     expect(reloads).toHaveBeenCalledOnce();
     expect(screen.queryByText('Discard & Reload')).toBeNull();
@@ -340,20 +454,39 @@ it('does not reload after Escape dismisses the confirmation with a save pending'
   try {
     const pending = deferred<RepoWriteFileResult>();
     rpcTransport.replies({
-      appGetState: { repos: [repo], activeRepo: repo, recentRepos: [], theme: { themeClass: 'ij-light', dark: false }, settings: {} },
+      appGetState: {
+        repos: [repo],
+        activeRepo: repo,
+        recentRepos: [],
+        theme: { themeClass: 'ij-light', dark: false },
+        settings: {},
+      },
       appGetConsoleHistory: [],
       repoListFiles: { root, files: [path] },
-      repoReadFile: { root, path, kind: 'text', content: 'original\n', size: 9, mtimeMs: 111, mime: 'text/plain', readonly: false } satisfies RepoReadFileResult,
+      repoReadFile: {
+        root,
+        path,
+        kind: 'text',
+        content: 'original\n',
+        size: 9,
+        mtimeMs: 111,
+        mime: 'text/plain',
+        readonly: false,
+      } satisfies RepoReadFileResult,
       repoWriteFile: pending.promise,
     });
-    await act(() => { render(<App />); });
+    await act(() => {
+      render(<App />);
+    });
     const editor = await editFile(path, draft);
     reload();
     fireEvent.click(confirm().getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(rpcTransport.callsOf('repoWriteFile')).toHaveLength(1));
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByText('Discard & Reload')).toBeNull();
-    await act(async () => { pending.resolve({ root, path, size: draft.length, mtimeMs: 222 }); });
+    await act(async () => {
+      pending.resolve({ root, path, size: draft.length, mtimeMs: 222 });
+    });
     expect(reloads).not.toHaveBeenCalled();
     expect(editor.state.doc.toString()).toBe(draft);
   } finally {
@@ -368,11 +501,19 @@ describe('native Quit readiness', () => {
     const pending = deferred<void>();
     const current = deferred<void>();
     rpcTransport.replies({
-      appGetState: { repos: [], activeRepo: null, recentRepos: [], theme: { themeClass: 'ij-light', dark: false }, settings: {} },
+      appGetState: {
+        repos: [],
+        activeRepo: null,
+        recentRepos: [],
+        theme: { themeClass: 'ij-light', dark: false },
+        settings: {},
+      },
       appGetConsoleHistory: [],
       appQuitResponse: pending.promise,
     });
-    await act(() => { render(<App />); });
+    await act(() => {
+      render(<App />);
+    });
     request(41);
     expect(rpcTransport.last('appQuitResponse')?.args).toEqual([41, true]);
     expect(document.querySelector('.shell-root')?.hasAttribute('inert')).toBe(true);
@@ -380,21 +521,42 @@ describe('native Quit readiness', () => {
     rpcTransport.reply('appQuitResponse', current.promise);
     request(43);
     expect(rpcTransport.last('appQuitResponse')?.args).toEqual([43, true]);
-    await act(async () => { pending.reject(new Error('Older Quit acknowledgment failed')); });
+    await act(async () => {
+      pending.reject(new Error('Older Quit acknowledgment failed'));
+    });
     expect(document.querySelector('.shell-root')?.hasAttribute('inert')).toBe(true);
-    await act(async () => { current.reject(new Error('Current Quit acknowledgment failed')); });
+    await act(async () => {
+      current.reject(new Error('Current Quit acknowledgment failed'));
+    });
     expect(document.querySelector('.shell-root')?.hasAttribute('inert')).toBe(false);
   });
 
   it('refuses Quit with a real draft without saving, altering or freezing the draft', async () => {
     rpcTransport.replies({
-      appGetState: { repos: [repo], activeRepo: repo, recentRepos: [], theme: { themeClass: 'ij-light', dark: false }, settings: {} },
+      appGetState: {
+        repos: [repo],
+        activeRepo: repo,
+        recentRepos: [],
+        theme: { themeClass: 'ij-light', dark: false },
+        settings: {},
+      },
       appGetConsoleHistory: [],
       repoListFiles: { root, files: [path] },
-      repoReadFile: { root, path, kind: 'text', content: 'original\n', size: 9, mtimeMs: 111, mime: 'text/plain', readonly: false } satisfies RepoReadFileResult,
+      repoReadFile: {
+        root,
+        path,
+        kind: 'text',
+        content: 'original\n',
+        size: 9,
+        mtimeMs: 111,
+        mime: 'text/plain',
+        readonly: false,
+      } satisfies RepoReadFileResult,
       appQuitResponse: undefined,
     });
-    await act(() => { render(<App />); });
+    await act(() => {
+      render(<App />);
+    });
     const editor = await editFile(path, draft);
     request(42);
     expect(rpcTransport.last('appQuitResponse')?.args).toEqual([42, false]);

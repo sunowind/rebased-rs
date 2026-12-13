@@ -29,12 +29,14 @@ const setup = (props: Partial<Parameters<typeof CommandPalette>[0]> = {}) => {
   const onExecuted = vi.fn();
   const onError = vi.fn();
   const items = props.items ?? baseItems();
-  const utils = render(<CommandPalette items={items} onClose={onClose} onExecuted={onExecuted} onError={onError} {...props} />);
+  const utils = render(
+    <CommandPalette items={items} onClose={onClose} onExecuted={onExecuted} onError={onError} {...props} />,
+  );
   return { ...utils, onClose, onExecuted, onError, items };
 };
 
 const input = () => screen.getByRole('combobox') as HTMLInputElement;
-const optionTexts = () => screen.getAllByRole('option').map(o => o.textContent ?? '');
+const optionTexts = () => screen.getAllByRole('option').map((o) => o.textContent ?? '');
 
 describe('CommandPalette rendering', () => {
   it('lists every item, with its category, subtitle, badge and formatted shortcut', () => {
@@ -55,9 +57,9 @@ describe('CommandPalette rendering', () => {
     expect(screen.queryAllByRole('option')).toHaveLength(0);
 
     fireEvent.input(input(), { target: { value: 'fe' } });
-    expect(optionTexts().some(t => t.includes('Fetch'))).toBe(true);
-    expect(optionTexts().some(t => t.includes('feature/palette'))).toBe(true);
-    const marks = [...document.querySelectorAll('.palette-title mark')].map(m => m.textContent);
+    expect(optionTexts().some((t) => t.includes('Fetch'))).toBe(true);
+    expect(optionTexts().some((t) => t.includes('feature/palette'))).toBe(true);
+    const marks = [...document.querySelectorAll('.palette-title mark')].map((m) => m.textContent);
     expect(marks).toContain('Fe');
   });
 
@@ -72,7 +74,7 @@ describe('CommandPalette rendering', () => {
     setup();
     fireEvent.click(screen.getByRole('button', { name: /> Actions/ }));
     expect(input().value).toBe('>');
-    expect(optionTexts().every(t => t.includes('Git'))).toBe(true);
+    expect(optionTexts().every((t) => t.includes('Git'))).toBe(true);
 
     fireEvent.click(screen.getByRole('button', { name: /@ Branches/ }));
     expect(input().value).toBe('@');
@@ -97,7 +99,7 @@ describe('CommandPalette rendering', () => {
 describe('CommandPalette keyboard model', () => {
   it('moves the selection with ArrowDown / ArrowUp and wraps around', () => {
     setup();
-    const active = () => screen.getAllByRole('option').findIndex(o => o.getAttribute('aria-selected') === 'true');
+    const active = () => screen.getAllByRole('option').findIndex((o) => o.getAttribute('aria-selected') === 'true');
     expect(active()).toBe(0);
 
     fireEvent.keyDown(input(), { key: 'ArrowDown' });
@@ -116,7 +118,7 @@ describe('CommandPalette keyboard model', () => {
     const platform = vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel');
     try {
       setup();
-      const active = () => screen.getAllByRole('option').findIndex(o => o.getAttribute('aria-selected') === 'true');
+      const active = () => screen.getAllByRole('option').findIndex((o) => o.getAttribute('aria-selected') === 'true');
       fireEvent.keyDown(input(), { key: 'n', ctrlKey: true });
       expect(active()).toBe(1);
       fireEvent.keyDown(input(), { key: 'p', ctrlKey: true });
@@ -187,12 +189,12 @@ describe('CommandPalette execution', () => {
     fireEvent.mouseDown(row);
     fireEvent.click(row);
     await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
-    expect(items.map(command => vi.mocked(command.run).mock.calls.length)).toEqual([0, 1, 0, 0, 0]);
+    expect(items.map((command) => vi.mocked(command.run).mock.calls.length)).toEqual([0, 1, 0, 0, 0]);
     expect(onExecuted.mock.calls).toEqual([['git.push']]);
     expect(onError).not.toHaveBeenCalled();
   });
 
-  it.each(['>', '>zzz'])('A144: only the backdrop dismisses %s, without dispatching', query => {
+  it.each(['>', '>zzz'])('A144: only the backdrop dismisses %s, without dispatching', (query) => {
     const opener = document.createElement('button');
     document.body.appendChild(opener);
     try {
@@ -207,18 +209,21 @@ describe('CommandPalette execution', () => {
       unmount();
       expect(document.activeElement).toBe(opener);
       expect(onExecuted).not.toHaveBeenCalled();
-      items.forEach(command => expect(command.run).not.toHaveBeenCalled());
+      items.forEach((command) => expect(command.run).not.toHaveBeenCalled());
     } finally {
       opener.remove();
     }
   });
 
-  it.each(['resolve', 'reject'])('A144: a dismissed command cannot close a reopened palette on %s', async outcome => {
+  it.each(['resolve', 'reject'])('A144: a dismissed command cannot close a reopened palette on %s', async (outcome) => {
     let finish!: () => void;
     const failure = new Error('fetch failed');
-    const run = vi.fn(() => new Promise<void>((resolve, reject) => {
-      finish = () => outcome === 'resolve' ? resolve() : reject(failure);
-    }));
+    const run = vi.fn(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          finish = () => (outcome === 'resolve' ? resolve() : reject(failure));
+        }),
+    );
     const { onClose, onError, onExecuted, unmount } = setup({ items: [item('pending', { run })] });
     fireEvent.click(screen.getByRole('option'));
     fireEvent.mouseDown(document.querySelector('.palette-backdrop')!);
@@ -236,7 +241,7 @@ describe('CommandPalette execution', () => {
 
   it('never runs an async item twice while it is pending, and closes once it settles', async () => {
     let settle: () => void = () => undefined;
-    const run = vi.fn(() => new Promise<void>(resolve => (settle = resolve)));
+    const run = vi.fn(() => new Promise<void>((resolve) => (settle = resolve)));
     const { onClose, onExecuted } = setup({ items: [item('slow', { title: 'Slow', run })] });
 
     fireEvent.keyDown(input(), { key: 'Enter' });

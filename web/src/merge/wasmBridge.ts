@@ -139,7 +139,8 @@ export function initMergeWasm(): Promise<MergeWasmApi> {
 }
 
 function requireApi(): MergeWasmApi {
-  if (!api) throw new Error('rebased-merge WASM is not initialized: await initMergeWasm() before using the merge bridge');
+  if (!api)
+    throw new Error('rebased-merge WASM is not initialized: await initMergeWasm() before using the merge bridge');
   return api;
 }
 
@@ -154,7 +155,12 @@ function cachedJson(value: object): string {
 // ---------------------------------------------------------------- typed wrappers
 
 /** Splits the three revisions (CRLF preserved) and builds the merge model. */
-export function createMergeModel(base: string, left: string, right: string, ignorePolicy: IgnorePolicy): CreateModelResult {
+export function createMergeModel(
+  base: string,
+  left: string,
+  right: string,
+  ignorePolicy: IgnorePolicy,
+): CreateModelResult {
   try {
     return JSON.parse(requireApi().create_merge_model(base, left, right, ignorePolicy)) as CreateModelResult;
   } catch (e) {
@@ -163,9 +169,19 @@ export function createMergeModel(base: string, left: string, right: string, igno
 }
 
 /** Applies a batch of user edits (ascending CodeMirror `iterChanges`) and returns the new states. */
-export function applyUserEdits(changes: MergeChange[], sides: MergeSides, states: ChangeState[], edits: UserEdit[]): ChangeState[] {
+export function applyUserEdits(
+  changes: MergeChange[],
+  sides: MergeSides,
+  states: ChangeState[],
+  edits: UserEdit[],
+): ChangeState[] {
   try {
-    const out = requireApi().apply_user_edits(cachedJson(changes), cachedJson(sides), JSON.stringify(states), JSON.stringify(edits));
+    const out = requireApi().apply_user_edits(
+      cachedJson(changes),
+      cachedJson(sides),
+      JSON.stringify(states),
+      JSON.stringify(edits),
+    );
     return JSON.parse(out) as ChangeState[];
   } catch (e) {
     throw new Error(`applyUserEdits failed: ${e instanceof Error ? e.message : String(e)}`);
@@ -176,7 +192,13 @@ export function applyUserEdits(changes: MergeChange[], sides: MergeSides, states
 export function runMergeCommand(snapshot: MergeSnapshot, cmd: MergeCommand): CommandResult {
   try {
     const json = requireApi().run_merge_command(
-      JSON.stringify({ changes: snapshot.changes, sides: snapshot.sides, lines: snapshot.lines, states: snapshot.states, contentModified: snapshot.contentModified }),
+      JSON.stringify({
+        changes: snapshot.changes,
+        sides: snapshot.sides,
+        lines: snapshot.lines,
+        states: snapshot.states,
+        contentModified: snapshot.contentModified,
+      }),
       JSON.stringify(cmd),
     );
     return JSON.parse(json) as CommandResult;
@@ -186,11 +208,15 @@ export function runMergeCommand(snapshot: MergeSnapshot, cmd: MergeCommand): Com
 }
 
 /** Word-level inner differences of one change (UTF-16 offsets, docs/CONTRACTS.md §5). */
-export function computeInnerDifferences(base: string, left: string, right: string, policy: ComparisonPolicy): InnerDifferences {
+export function computeInnerDifferences(
+  base: string,
+  left: string,
+  right: string,
+  policy: ComparisonPolicy,
+): InnerDifferences {
   try {
     return JSON.parse(requireApi().compute_inner_differences(base, left, right, policy)) as InnerDifferences;
   } catch (e) {
     throw new Error(`computeInnerDifferences failed: ${e instanceof Error ? e.message : String(e)}`);
   }
 }
-

@@ -13,10 +13,17 @@ const older = 'a'.repeat(40);
 const parent = 'b'.repeat(40);
 const later = 'c'.repeat(40);
 const change: Change = { root: '/selected-repo', path: 'sub/selected.txt', status: 'M' };
-const menuItem = () => [...document.querySelectorAll<HTMLButtonElement>('[role=menuitem]')]
-  .find(item => item.textContent?.trim() === 'Compare Before with Local');
+const menuItem = () =>
+  [...document.querySelectorAll<HTMLButtonElement>('[role=menuitem]')].find(
+    (item) => item.textContent?.trim() === 'Compare Before with Local',
+  );
 const info: ContextInfo = {
-  refs: [], inHead: true, pushed: false, hasMerges: false, isHead: false, operation: 'none',
+  refs: [],
+  inHead: true,
+  pushed: false,
+  hasMerges: false,
+  isHead: false,
+  operation: 'none',
 };
 const initialDetails = {
   details: [{ hash: older, root: change.root, parents: [parent] }],
@@ -31,10 +38,14 @@ it('compares the selected file with its own parent even if the Log selection ref
   let finish!: (value: ContextInfo) => void;
   const sendAction = vi.fn();
   const store = {
-    details: initialDetails, selection: new Set([older]),
+    details: initialDetails,
+    selection: new Set([older]),
     fileHistoryAction: () => undefined,
     selectedRows: () => selection,
-    contextInfo: () => new Promise<ContextInfo>(resolve => { finish = resolve; }),
+    contextInfo: () =>
+      new Promise<ContextInfo>((resolve) => {
+        finish = resolve;
+      }),
     sendAction,
   } as unknown as LogStore;
   const popup = changesMenu(store, { x: 0, y: 0 }, [change]);
@@ -47,8 +58,12 @@ it('compares the selected file with its own parent even if the Log selection ref
   expect(menuItem()).toBeDefined();
   menuItem()!.click();
   expect(sendAction).toHaveBeenCalledExactlyOnceWith('change', {
-    id: 'compareBeforeWithLocal', root: change.root, changes: [change],
-    left: parent, right: older, hashes: [older],
+    id: 'compareBeforeWithLocal',
+    root: change.root,
+    changes: [change],
+    left: parent,
+    right: older,
+    hashes: [older],
   });
 });
 
