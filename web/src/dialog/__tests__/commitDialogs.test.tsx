@@ -439,6 +439,98 @@ describe('commit.conflicts', () => {
     fireEvent.contextMenu(item);
   };
 
+  const selectedConflictKeys = () => Array.from(document.querySelectorAll<HTMLElement>('.conflicts-file.selected'), el => el.dataset.key);
+
+  it('Cmd toggles individual text files in both directions and opens only the remaining selection', async () => {
+    const files = ['a.ts', 'b.ts', 'c.ts'].map(path => row('/repo\0' + path, path));
+    open('commit.conflicts', payload({ rows: files }));
+    const toggle = (path: string) => fireEvent.mouseDown(conflictRow(path), { metaKey: true });
+    toggle('c.ts');
+    expect(selectedConflictKeys()).toEqual([files[0].key, files[2].key]);
+    toggle('a.ts');
+    expect(selectedConflictKeys()).toEqual([files[2].key]);
+    toggle('c.ts');
+    expect(selectedConflictKeys()).toEqual([]);
+    expect(button('Resolve Manually').disabled).toBe(true);
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Enter' });
+    expect(rpcTransport.calls).toHaveLength(0);
+    toggle('c.ts');
+    toggle('a.ts');
+    expect(button('Resolve Manually').disabled).toBe(false);
+    await act(async () => { fireEvent.click(button('Resolve Manually')); });
+    expect(rpcTransport.calls).toMatchObject([{ scope: 'd1', method: 'dialogConflictsOpen', params: { keys: [files[0].key, files[2].key] } }]);
+  });
+
+  it('shrinks a reverse Shift range from the original anchor, including only visible file rows', async () => {
+    open('commit.conflicts', payload());
+    fireEvent.mouseDown(conflictRow('src/other.ts'));
+    fireEvent.mouseDown(conflictRow('src/app.ts'), { shiftKey: true });
+    expect(selectedConflictKeys()).toEqual(['a', 'b', 'c']);
+    fireEvent.mouseDown(conflictRow('src/login.ts'), { shiftKey: true });
+    expect(selectedConflictKeys()).toEqual(['b', 'c']);
+    await act(async () => { fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Enter' }); });
+    expect(rpcTransport.calls).toMatchObject([{ scope: 'd1', method: 'dialogConflictsOpen', params: { keys: ['b', 'c'] } }]);
+  });
+
+  it('starts a fresh Shift range if the previous selection is hidden by a collapsed group', async () => {
+    open('commit.conflicts', payload());
+    fireEvent.mouseDown(conflictRow('src/other.ts'));
+    fireEvent.click(screen.getByText('Resolved'));
+    expect(button('Resolve Manually').disabled).toBe(true);
+    fireEvent.mouseDown(conflictRow('src/app.ts'), { shiftKey: true });
+    expect(selectedConflictKeys()).toEqual(['a']);
+    fireEvent.mouseDown(conflictRow('src/login.ts'), { shiftKey: true });
+    expect(selectedConflictKeys()).toEqual(['a', 'b']);
+    fireEvent.click(screen.getByText('Resolved'));
+    expect(selectedConflictKeys()).toEqual(['a', 'b']);
+    await act(async () => { fireEvent.click(button('Resolve Manually')); });
+    expect(rpcTransport.calls).toMatchObject([{ scope: 'd1', method: 'dialogConflictsOpen', params: { keys: ['a', 'b'] } }]);
+  });
+
+  it('collapses each group independently without changing counts or acting on a partial selection', () => {
+    open('commit.conflicts', payload());
+    fireEvent.mouseDown(conflictRow('src/other.ts'), { metaKey: true });
+    for (const group of ['Resolved', 'Unresolved']) {
+      fireEvent.click(screen.getByText(group));
+      expect(screen.queryByText('src/app.ts') !== null).toBe(group === 'Resolved');
+      expect(screen.queryByText('src/login.ts') !== null).toBe(group === 'Resolved');
+      expect(screen.queryByText('src/other.ts') !== null).toBe(group === 'Unresolved');
+      expect(within(screen.getByText('Resolved').closest('tr')!).getByText('1 file')).toBeTruthy();
+      expect(within(screen.getByText('Unresolved').closest('tr')!).getByText('2 files')).toBeTruthy();
+      expect(screen.getByText('1 of 3 files resolved')).toBeTruthy();
+      expect(button(group === 'Resolved' ? 'Resolve Manually' : 'Review Changes').disabled).toBe(true);
+      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Enter' });
+      fireEvent.click(screen.getByText(group));
+      expect(selectedConflictKeys()).toEqual(['a', 'c']);
+      expect(screen.getByText('1/3')).toBeTruthy();
+      expect(screen.getByText('src/login.ts')).toBeTruthy();
+      expect(button('Resolve Manually').disabled).toBe(false);
+    }
+    expect(rpcTransport.calls).toHaveLength(0);
+  });
+
+  it('reviews only the selected resolved-but-unreviewed file and waits for a host snapshot before claiming review', async () => {
+    const key = '/repo\0src/chosen[1].ts';
+    const reviewed = row('/repo\0src/chosen1.ts', 'src/chosen1.ts', { resolved: true, reviewed: true });
+    const chosen = row(key, 'src/chosen[1].ts', { resolved: true, reviewed: false, badge: { resolved: 1, total: 1 } });
+    const current = payload({ rows: [reviewed, chosen], status: '2 of 2 files resolved', canFinish: true, canResolveAutomatically: false });
+    open('commit.conflicts', current);
+    fireEvent.mouseDown(conflictRow(chosen.path));
+    expect(button('Review Changes').disabled).toBe(false);
+    await act(async () => { fireEvent.click(button('Review Changes')); });
+    expect(rpcTransport.calls).toMatchObject([{ scope: 'd1', method: 'dialogConflictsOpen', params: { keys: [key] } }]);
+    expect(selectedConflictKeys()).toEqual([key]);
+    expect(button('Review Changes').disabled).toBe(false);
+    expect(screen.queryByText('All conflicts have been resolved')).toBeNull();
+    act(() => rpcTransport.emitEvent('dialogRowsEvent', { dialogId: 'd1', rows: {
+      ...current, rows: [reviewed, { ...chosen, reviewed: true }], allResolvedAndReviewed: true,
+    } }));
+    expect(screen.queryByRole('button', { name: 'Review Changes' })).toBeNull();
+    expect(screen.getByText('All conflicts have been resolved')).toBeTruthy();
+    expect(button('Accept and Finish').disabled).toBe(false);
+    expect(rpcTransport.calls).toHaveLength(1);
+  });
+
   it.each([['Yours', true], ['Theirs', false]] as const)('accepts %s from the context menu for exactly two unresolved keys', async (side, yours) => {
     const paths = ['chosen[1].txt', 'chosen1.txt', 'keep.txt'];
     open('commit.conflicts', payload({ rows: paths.map(path => row('/repo\0' + path, path)) }));
