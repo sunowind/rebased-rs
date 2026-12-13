@@ -301,6 +301,24 @@ export function sendBranchAction(store: LogStore, id: string, r: MergedRef) {
   store.sendAction('branch', { id, name: r.name, type: r.type, root: roots[0], roots: roots.length > 1 ? roots : undefined });
 }
 
+/** Delete selected rows as one reviewed request, never one call per clone of a merged row. */
+export function selectedDelete(store: LogStore, refs: (MergedRef | undefined)[], toolbar = false) {
+  const single = refs.length === 1 && refs[0];
+  if (single && single.type !== 'local') {
+    return { disabled: !!single.current, action: () => sendBranchAction(store, 'delete', single) };
+  }
+  const targets = refs.filter(r => !r?.current).map(r => r?.type === 'local' ? oneRef(store, r) : undefined);
+  const disabled = !targets.length || targets.some(t => !t) || (toolbar && refs.some(r => r?.current));
+  return {
+    disabled,
+    action: () => {
+      if (disabled) return;
+      if (single) return store.sendAction('branch', { id: 'delete', ...targets[0] });
+      return store.sendAction('branch', { id: 'deleteLocals', targets });
+    },
+  };
+}
+
 /** Snapshot the exact local rows (including each clone of a merged row)
  * before a menu opens. Update each root separately, never a roots × refs product. */
 export function selectedUpdate(store: LogStore, refs: MergedRef[]) {

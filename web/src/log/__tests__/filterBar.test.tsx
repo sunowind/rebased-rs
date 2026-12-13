@@ -1181,6 +1181,44 @@ describe('Log branches pane: two roots sharing branch and tag names', () => {
     expect(paramsOf('action')).toEqual({ command: 'branch', args: { ...edit('delete').args, expectedHash: hash(88) } });
   });
 
+  it.each(['toolbar', 'context'])('C07.28: %s asks once for exact visible local rows and excludes the current branch', async source => {
+    await show();
+    reply('action', undefined);
+    fireEvent.mouseDown(local(0));
+    fireEvent.mouseDown(local(1), { metaKey: true });
+    if (source === 'context') {
+      fireEvent.mouseDown(tree().getAllByText('main')[1], { metaKey: true });
+      expect(chip('Delete Branches').hasAttribute('disabled')).toBe(true);
+      fireEvent.contextMenu(local(0));
+      const item = screen.getByRole('menuitem', { name: 'Delete Branches' });
+      store!.refs.find(r => r.root === roots[0] && r.fullName === branch)!.hash = hash(96);
+      store!.repos[1].head.hash = hash(97);
+      fireEvent.click(item);
+    } else fireEvent.click(chip('Delete Branches'));
+    expect(callsOf('action')).toHaveLength(1);
+    const targets = [0, 1].map(i => ({
+      root: roots[i], type: 'local', name: 'feature/x', currentBranch: 'main',
+      expectedHead: hash(4 * i), expectedHash: hash(4 * i + 1),
+    }));
+    expect(paramsOf('action')).toEqual({ command: 'branch', args: { id: 'deleteLocals', targets } });
+  });
+
+  it('C07.28: never silently includes a namesake tag or ignores a group in a mixed batch', async () => {
+    await show();
+    reply('action', undefined);
+    for (const extra of [local(3), tree().getByText('Local')]) {
+      fireEvent.mouseDown(local(0));
+      fireEvent.mouseDown(extra, { metaKey: true });
+      fireEvent.contextMenu(local(0));
+      const item = screen.getByRole('menuitem', { name: 'Delete Branches' });
+      expect(item.getAttribute('aria-disabled')).toBe('true');
+      fireEvent.click(item);
+      closePopup();
+      document.querySelector<HTMLButtonElement>('.branches-toolbar [data-tip^="Delete Branch"]')!.click();
+      expect(callsOf('action')).toEqual([]);
+    }
+  });
+
   it('never edits the first copy of a merged local row', async () => {
     await show();
     setting('Group by Directory');

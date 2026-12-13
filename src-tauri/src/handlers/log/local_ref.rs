@@ -129,6 +129,15 @@ impl LocalBranch {
             return Ok(false);
         }
         let _guard = state.commit.lock().await;
+        self.delete_locked(state, reviewed).await?;
+        Ok(true)
+    }
+
+    async fn delete_locked(
+        &self,
+        state: &AppState,
+        reviewed: &[engine::UnmergedCommit],
+    ) -> Result<(), RpcError> {
         if self.unmerged(state).await? != reviewed {
             return Err(stale());
         }
@@ -143,7 +152,7 @@ impl LocalBranch {
                 &["branch", flag, "--", &self.name],
             )
             .await?;
-        Ok(true)
+        Ok(())
     }
 }
 
@@ -183,6 +192,112 @@ pub(super) async fn run(
         crate::handlers::ops::after_dialog_operation(app, state, &target.pin.root).await;
     }
     Ok(Value::Null)
+}
+
+// A batch can never authorize a forced deletion. Keep unmerged commits on
+// the individual preview path, and do not start writes from a partial preview.
+async fn batch_preview(
+    state: &AppState,
+    args: &Value,
+    tab: Option<&str>,
+) -> Result<(Vec<LocalBranch>, Value), RpcError> {
+    let Some(tab) = tab else {
+        return Err(stale());
+    };
+    let rows = args["targets"]
+        .as_array()
+        .filter(|rows| !rows.is_empty())
+        .ok_or_else(stale)?;
+    let mut seen = std::collections::HashSet::new();
+    let mut targets = Vec::new();
+    let mut details = Vec::new();
+    for row in rows {
+        let target = LocalBranch::read(state, row, Some(tab), true).await?;
+        let repo = state.repos.get(&target.pin.root).ok_or_else(stale)?;
+        if !seen.insert((repo.common_dir().to_owned(), target.name.clone())) {
+            return Err(invalid("Select each local branch only once."));
+        }
+        if !target.unmerged(state).await?.is_empty() {
+            return Err(invalid(format!(
+                "{}: '{}' is not merged into HEAD. Review it separately. Nothing was deleted.",
+                target.pin.root, target.name
+            )));
+        }
+        details.push(format!(
+            "{}\nrefs/heads/{} @ {}",
+            target.pin.root, target.name, target.pin.hash
+        ));
+        targets.push(target);
+    }
+    let props = dialog::confirm_props("Delete Branches",
+        "Delete only these merged local branches? Current branches are excluded. Git stops at the first failure; earlier deletions are not rolled back.",
+        &[("Cancel", true), ("Delete", false)], Some(&details.join("\n\n")));
+    Ok((targets, props))
+}
+
+async fn apply_batch(
+    state: &AppState,
+    targets: &[LocalBranch],
+    answer: Option<&Value>,
+) -> Result<usize, RpcError> {
+    if answer.and_then(dialog::chosen_button).as_deref() != Some("Delete") {
+        return Ok(0);
+    }
+    let _guard = state.commit.lock().await;
+    for target in targets {
+        target.verify(state, true).await?;
+        if !target.unmerged(state).await?.is_empty() {
+            return Err(stale());
+        }
+    }
+    for (done, target) in targets.iter().enumerate() {
+        if let Err(error) = target.delete_locked(state, &[]).await {
+            let completed = targets[..done]
+                .iter()
+                .map(|t| format!("{} ({})", t.name, t.pin.root))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(invalid(format!(
+                "Deleted {done}/{} [{}]. Stopped at '{}' ({}); {} not attempted. {}",
+                targets.len(),
+                completed,
+                target.name,
+                target.pin.root,
+                targets.len() - done - 1,
+                error.message
+            )));
+        }
+    }
+    Ok(targets.len())
+}
+
+pub(super) async fn delete_locals(
+    app: &AppHandle,
+    state: &AppState,
+    args: &Value,
+    tab: Option<&str>,
+) -> Result<Value, RpcError> {
+    let (targets, props) = batch_preview(state, args, tab).await?;
+    let answer = show_dialog(app, &state.dialogs, "confirm", props, None).await?;
+    let result = apply_batch(state, &targets, answer.as_ref()).await;
+    if !matches!(result, Ok(0)) {
+        let roots = targets
+            .iter()
+            .map(|t| t.pin.root.as_str())
+            .collect::<std::collections::HashSet<_>>();
+        for root in roots {
+            crate::handlers::ops::after_dialog_operation(app, state, root).await;
+        }
+    }
+    let deleted = result?;
+    if deleted > 0 {
+        events::emit_info_toast(
+            app,
+            "Delete Branches",
+            format!("Deleted {deleted} local branches."),
+        );
+    }
+    Ok(json!({ "deleted": deleted }))
 }
 
 #[cfg(test)]
@@ -254,6 +369,13 @@ mod tests {
         let linked = working(&side);
         let mut expected = refs(&root);
         let oid = expected["refs/heads/topic"].clone();
+        // The multi-row route cannot turn a partially merged selection into
+        // a series of overlapping force confirmations.
+        for other in [&topic, &request("linked")] {
+            let batch = json!({"targets":[request("merged"),other]});
+            assert!(batch_preview(&state, &batch, tab).await.is_err());
+        }
+        assert_eq!(refs(&root), expected);
         let local = LocalBranch::read(&state, &topic, tab, true).await.unwrap();
         let preview = local.unmerged(&state).await.unwrap();
         assert_eq!(preview.len(), 1);
@@ -344,5 +466,95 @@ mod tests {
         assert_eq!(working(&root), dirty);
         assert_eq!((refs(&active), working(&active)), other);
         assert_eq!(working(&side), linked);
+    }
+
+    #[tokio::test]
+    async fn selected_delete_preflights_both_clones_and_reports_partial_git_failures() {
+        if !isolated("handlers::log::local_ref::tests::selected_delete_preflights_both_clones_and_reports_partial_git_failures") {return;}
+        let mut cleanup = Cleanup::new();
+        let a = cleanup.repo("a").canonicalize().unwrap();
+        let b = cleanup.repo("b").canonicalize().unwrap();
+        let state = crate::test_state();
+        for (repo, label) in [(&a, "A"), (&b, "B")] {
+            git(repo, &["branch", "merged"]);
+            git(repo, &["tag", "merged"]);
+            write(repo, "a.txt", label);
+            commit_all(repo, label);
+            git(repo, &["branch", "sibling"]);
+            write(repo, "a.txt", "staged");
+            git(repo, &["add", "a.txt"]);
+            write(repo, "a.txt", "local");
+            state.repos.open(repo).await.unwrap().unwrap();
+        }
+        state.set_active_root(Some(a.to_string_lossy().into_owned()));
+        let multi = open_tab(&state, json!({"mode":"log","repoRoots":[a],"multi":true}))
+            .await
+            .unwrap();
+        let tab = multi["tabId"].as_str();
+        let row = |root: &Path, name: &str| json!({"root":root,"type":"local","name":name,"expectedHash":refs(root)[&format!("refs/heads/{name}")],"expectedHead":refs(root)["HEAD"],"currentBranch":"main"});
+        let left = row(&a, "merged");
+        let right = row(&b, "merged");
+        let batch = json!({"targets":[left,right]});
+        let before = (working(&a), working(&b));
+        let mut aa = refs(&a);
+        let mut bb = refs(&b);
+        let (targets, prompt) = batch_preview(&state, &batch, tab).await.unwrap();
+        assert_eq!(prompt["buttons"][0]["id"], "Cancel");
+        assert_eq!(prompt["buttons"][0]["primary"], true);
+        let detail = prompt["details"].as_str().unwrap();
+        for root in [&a, &b] {
+            assert!(detail.contains(root.to_str().unwrap()));
+            assert!(detail.contains(&format!(
+                "refs/heads/merged @ {}",
+                refs(root)["refs/heads/merged"]
+            )));
+        }
+        assert!(!detail.contains("sibling"));
+        assert_eq!(
+            apply_batch(&state, &targets, Some(&json!({"button":"Cancel"})))
+                .await
+                .unwrap(),
+            0
+        );
+        for invalid in [
+            row(&b, "main"),
+            left.clone(),
+            json!({"type":"tag", "name":"merged"}),
+        ] {
+            assert!(
+                batch_preview(&state, &json!({"targets":[left,invalid]}), tab)
+                    .await
+                    .is_err()
+            );
+        }
+        let yes = json!({"button":"Delete"});
+        git(&b, &["update-ref", "refs/heads/merged", "HEAD"]);
+        let moved = refs(&b);
+        assert!(apply_batch(&state, &targets, Some(&yes)).await.is_err());
+        assert_eq!(refs(&a), aa);
+        assert_eq!(refs(&b), moved);
+        git(
+            &b,
+            &["update-ref", "refs/heads/merged", &bb["refs/heads/merged"]],
+        );
+        // A concurrent Git command holds only the second destination.
+        let lock = b.join(".git/refs/heads/merged.lock");
+        std::fs::write(&lock, b"busy").unwrap();
+        let err = apply_batch(&state, &targets, Some(&yes)).await.unwrap_err();
+        assert!(err.message.contains("Deleted 1/2"), "{}", err.message);
+        assert!(err.message.contains(b.to_str().unwrap()));
+        aa.remove("refs/heads/merged");
+        assert_eq!(refs(&a), aa);
+        assert_eq!(refs(&b), bb);
+        assert_eq!(std::fs::read(&lock).unwrap(), b"busy");
+        std::fs::remove_file(lock).unwrap();
+        let second = json!({"targets":[right,row(&b,"sibling")]});
+        let (targets, _) = batch_preview(&state, &second, tab).await.unwrap();
+        assert_eq!(apply_batch(&state, &targets, Some(&yes)).await.unwrap(), 2);
+        bb.remove("refs/heads/merged");
+        bb.remove("refs/heads/sibling");
+        assert_eq!(refs(&a), aa);
+        assert_eq!(refs(&b), bb);
+        assert_eq!((working(&a), working(&b)), before);
     }
 }

@@ -739,6 +739,9 @@ pub(crate) async fn branch_action(
     if command_id(&id) == "update" {
         return update_ref::run(app, state, args, tab_id).await;
     }
+    if command_id(&id) == "deleteLocals" {
+        return local_ref::delete_locals(app, state, args, tab_id).await;
+    }
     let name =
         str_field(args, "name").ok_or_else(|| invalid("log.action branch requires a name"))?;
     let kind = ref_kind_of(args);
