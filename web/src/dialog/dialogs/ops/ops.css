@@ -167,6 +167,17 @@
   flex-direction: column;
   min-height: 0;
 }
+.dialog .push-preview-scope {
+  flex: none;
+  max-height: 84px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.dialog .push-preview-scope .secondary {
+  margin-inline-start: 8px;
+}
 .dialog .push-row {
   height: 24px;
   display: flex;

@@ -60,17 +60,20 @@ export interface PushProps {
  */
 type PreviewRepo = PushRepo & { targetGeneration?: number; previewPending?: boolean; previewError?: string };
 
+function firstPreviewKey(repos: PushRepo[]): string {
+  const repo = repos.find((r) => r.commits.length) ?? repos[0];
+  return repo?.commits[0] ? `${repo.root}|${repo.commits[0].hash}` : (repo?.root ?? '');
+}
+
 registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
   const [repos, setRepos] = useState<PreviewRepo[]>(props.repos);
   const previews = useRef(new Map<string, number>());
   const selectionGeneration = useRef(0);
   useLayoutEffect(() => () => previews.current.clear(), [dialogId]);
-  const [selected, setSelected] = useState<string>(() =>
-    props.repos[0]?.commits[0]
-      ? `${props.repos[0].root}|${props.repos[0].commits[0].hash}`
-      : (props.repos[0]?.root ?? ''),
+  const [selected, setSelected] = useState(() =>
+    firstPreviewKey(props.repos.filter((r) => (r.checked || props.repos.length === 1) && !r.problem)),
   );
-  const [multiSel, setMultiSel] = useState<Set<string>>(new Set([selected]));
+  const [multiSel, setMultiSel] = useState(() => new Set(selected ? [selected] : []));
   const [editing, setEditing] = useState<{ root: string; what: 'remote' | 'target' } | null>(null);
   const [pushTags, setPushTags] = useState(props.tagsMode !== 'none');
   const [tagsMode, setTagsMode] = useState<'all' | 'current'>(props.tagsMode === 'current' ? 'current' : 'all');
@@ -178,6 +181,29 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
   };
 
   const checked = repos.filter((r) => (r.checked || !multi) && !r.problem);
+  const checkedRoots = new Set(checked.map((r) => r.root));
+  const previewRoots = new Set(rows.filter((r) => multiSel.has(r.key)).map((r) => r.repo.root));
+  const previewRepos = repos.filter((r) => previewRoots.has(r.root));
+  const repoLabel = (repo: PushRepo) =>
+    repos.some((other) => other.name === repo.name && other.root !== repo.root) ? repo.root : repo.name;
+
+  const toggleRepo = (repo: PreviewRepo) => {
+    const included = !repo.checked;
+    update(repo.root, { checked: included });
+    if (included ? multiSel.size > 0 : !previewRoots.has(repo.root) && checked.length > 1) return;
+    const next = new Set(
+      rows
+        .filter((row) => row.repo.root !== repo.root && checkedRoots.has(row.repo.root) && multiSel.has(row.key))
+        .map((row) => row.key),
+    );
+    const nextIncluded = included
+      ? repos.filter((r) => (r.checked || r.root === repo.root) && !r.problem)
+      : checked.filter((r) => r.root !== repo.root);
+    const anchor = next.has(selected) ? selected : (next.values().next().value ?? firstPreviewKey(nextIncluded));
+    if (anchor) next.add(anchor);
+    setSelected(anchor);
+    setMultiSel(next);
+  };
   const blocked = checked.some((r) => r.previewPending || r.previewError !== undefined);
   const totalCommits = checked.reduce((s, r) => s + r.commits.length, 0);
   const canPush = !editing && !blocked && checked.some((r) => r.commits.length > 0 || r.isNew || pushTags);
@@ -214,7 +240,7 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
       }
     } else if (e.key === ' ' && multi && rows[i] && !rows[i].commit) {
       e.preventDefault();
-      update(rows[i].repo.root, { checked: !rows[i].repo.checked });
+      toggleRepo(rows[i].repo);
     }
   };
 
@@ -309,15 +335,17 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
                       type="checkbox"
                       class="tree-check"
                       checked={r.checked}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        update(r.root, { checked: !r.checked });
+                      aria-label={t('Include {0} in push', repoLabel(r))}
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onKeyDown={(e) => {
+                        if (e.key === ' ') e.stopPropagation();
                       }}
+                      onChange={() => toggleRepo(r)}
                     />
                   )}
                   {multi && (
                     <span title={r.root} style={{ fontWeight: 600 }}>
-                      {repos.some((other) => other.name === r.name && other.root !== r.root) ? r.root : r.name}:
+                      {repoLabel(r)}:
                     </span>
                   )}
                   <span class="push-target" style={{ fontWeight: 'normal' }}>
@@ -394,6 +422,19 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
           )}
         </div>
         <div class="push-right">
+          {multi && previewRepos.length > 0 && (
+            <section class="push-preview-scope" aria-label={t('Preview')}>
+              <div class="ops-target-heading">{t('Preview')}</div>
+              <ul class="ops-target-list">
+                {previewRepos.map((r) => (
+                  <li key={r.root} title={r.root}>
+                    <span class="mono">{repoLabel(r)}</span>
+                    {!checkedRoots.has(r.root) && <span class="secondary">{t('Not selected for push')}</span>}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
           <div class="toolbar" style={{ minHeight: '30px', borderBottom: '1px solid var(--border-subtle)' }}>
             <span class="secondary">
               {changes.length ? (changes.length === 1 ? t('1 file') : t('{0} files', changes.length)) : ''}

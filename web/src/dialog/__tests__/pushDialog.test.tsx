@@ -275,6 +275,51 @@ describe('Push preview owns its repository, destination and files', () => {
     expect(submit).not.toHaveBeenCalled();
   });
 
+  it('moves the preview to an included repo on uncheck and ignores the old file response', async () => {
+    const old = deferred<unknown>();
+    rpcTransport.reply('dialogRebaseCommitChanges', ({ root }: { root: string }) =>
+      root === a ? old.promise : [change(b, 'b', 'beta.txt')],
+    );
+    const { submit } = open();
+    const checkbox = group(0).getByRole('checkbox');
+    fireEvent.mouseDown(checkbox);
+    fireEvent.click(checkbox);
+    expect(await screen.findByText('beta.txt')).toBeTruthy();
+    expect(rpcTransport.last('dialogRebaseCommitChanges')?.params).toMatchObject({
+      root: b,
+      hashes: [commit('b').hash],
+    });
+    await act(async () => old.resolve([change(a, 'a', 'alpha.txt')]));
+    expect(screen.queryByText('alpha.txt')).toBeNull();
+    fireEvent.click(button('Push'));
+    expect(submit.mock.calls).toHaveLength(1);
+    expect(submit).toHaveBeenCalledWith(expect.objectContaining({ repos: [expect.objectContaining({ root: b })] }));
+  });
+
+  it('labels an explicitly inspected unchecked repo and clears the preview if the last target is unchecked', async () => {
+    rpcTransport.reply('dialogRebaseCommitChanges', ({ root }: { root: string }) =>
+      root === a ? [change(a, 'a', 'alpha.txt')] : [change(b, 'b', 'beta.txt')],
+    );
+    const { submit } = open();
+    fireEvent.click(group(0).getByRole('checkbox'));
+    await screen.findByText('beta.txt');
+    fireEvent.mouseDown(screen.getByText('outgoing a', { selector: '.subject' }));
+    expect(await screen.findByText('alpha.txt')).toBeTruthy();
+    expect(screen.getByText('Not selected for push')).toBeTruthy();
+    fireEvent.click(button('Push'));
+    expect(submit).toHaveBeenCalledWith(expect.objectContaining({ repos: [expect.objectContaining({ root: b })] }));
+
+    fireEvent.mouseDown(screen.getByText('outgoing b', { selector: '.subject' }));
+    await screen.findByText('beta.txt');
+    fireEvent.click(group(1).getByRole('checkbox'));
+    expect(screen.queryByText('beta.txt')).toBeNull();
+    expect(screen.getByText('No commits selected')).toBeTruthy();
+    expect(button('Push').disabled).toBe(true);
+    fireEvent.click(group(0).getByRole('checkbox'));
+    expect(await screen.findByText('alpha.txt')).toBeTruthy();
+    expect(screen.queryByText('Not selected for push')).toBeNull();
+  });
+
   it('clears stale changes, ignores older replies, and opens the second file from the selected commit', async () => {
     const first = deferred<unknown>();
     const last = deferred<unknown>();
