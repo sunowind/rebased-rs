@@ -16,7 +16,6 @@ use tauri::{AppHandle, Manager};
 use crate::dialog_host::{show_dialog, DialogMethods, DialogStep};
 use crate::errors::{bool_field, invalid, str_field, to_json, unknown_method};
 use crate::handlers::app::{typed_params, typed_result};
-use crate::handlers::dialog;
 use crate::handlers::log;
 use crate::rpc::RpcError;
 use crate::windows::MAIN_WINDOW;
@@ -322,27 +321,10 @@ async fn run_top(app: &AppHandle, state: &AppState, params: &Value) -> Result<Va
             let _ = emit_state(app, state).await;
             Ok(Value::Null)
         }
-        "abortOperation" => {
-            engine::abort_operation(&state.executor, std::path::Path::new(&root)).await?;
-            let _ = emit_state(app, state).await;
-            Ok(Value::Null)
-        }
-        "continueOperation" => {
-            let Some(outcome) =
-                crate::handlers::continue_with_feedback(app, state, std::path::Path::new(&root))
-                    .await?
-            else {
-                return Ok(Value::Null);
-            };
-            dialog::open_conflicts_if_any(app, state, &root).await?;
-            let _ = emit_state(app, state).await;
-            Ok(crate::handlers::ops::outcome_json(&outcome))
-        }
-        "skipCommit" => {
-            let outcome = engine::skip_commit(&state.executor, std::path::Path::new(&root)).await?;
-            dialog::open_conflicts_if_any(app, state, &root).await?;
-            let _ = emit_state(app, state).await;
-            Ok(crate::handlers::ops::outcome_json(&outcome))
+        // Destructive operation commands require the reviewed repo + step from
+        // the popup, via commit.operation. Never fall back to a bare action id.
+        "abortOperation" | "continueOperation" | "skipCommit" => {
+            Err(invalid("Refresh and confirm the current operation"))
         }
         // The Commit panel is shell UI: re-dispatch its shortcut so the menu
         // accelerator and the shell's key handler share one implementation.

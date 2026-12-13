@@ -142,17 +142,8 @@ pub fn ongoing_actions(op: OngoingOperation) -> Vec<ActionItem> {
     }
 }
 
-/// Top of the Branches popup: Update Project…, Commit…, Push…, ongoing
-/// operation actions, New Branch…, Checkout Tag or Revision….
-pub fn top_action_model(ops: &[OngoingOperation], mac: bool) -> Vec<ActionItem> {
-    let mut ongoing: Vec<ActionItem> = Vec::new();
-    for op in ops {
-        for action in ongoing_actions(*op) {
-            if !ongoing.iter().any(|o| o.label == action.label) {
-                ongoing.push(action);
-            }
-        }
-    }
+/// Repository-independent actions; ongoing actions belong only to their own root.
+pub fn top_action_model(mac: bool) -> Vec<ActionItem> {
     let mut items = vec![
         item_shortcut(
             "Update Project…",
@@ -164,7 +155,6 @@ pub fn top_action_model(ops: &[OngoingOperation], mac: bool) -> Vec<ActionItem> 
         item_shortcut("Push…", "Ctrl+Shift+K", mac, "ideagittool.push"),
         sep(),
     ];
-    items.extend(ongoing);
     items.push(item_shortcut(
         "New Branch…",
         "Ctrl+Alt+N",
@@ -518,10 +508,8 @@ pub async fn branches_state(
 ) -> Result<BranchesState, CoreError> {
     let sync = repos.len() > 1 && settings.sync_control;
     let mut rows: Vec<BranchesRepo> = Vec::new();
-    let mut operations: Vec<OngoingOperation> = Vec::new();
     for repo in repos {
         let info = repo.info();
-        operations.push(repo.detect_operation());
         let recent = recent_branches(exec, repo.root(), 5, store).await?;
         let refs: Vec<BranchRef> = repo
             .refs()
@@ -529,12 +517,28 @@ pub async fn branches_state(
             .filter(|r| !matches!(r.ref_type, RefType::Head | RefType::Stash))
             .map(to_branch_ref)
             .collect();
+        let operation = repo.detect_operation();
+        let rebase_abort_token =
+            crate::commit::rebase_snapshot(repo, &info).map(|(_, token)| token);
+        let mut actions = ongoing_actions(operation);
+        if !repo.status().conflicts.is_empty() {
+            for action in &mut actions {
+                if action.action.as_deref() == Some("ideagittool.continueOperation") {
+                    *action = item("Resolve Conflicts…", "ideagittool.resolveConflicts");
+                }
+            }
+        }
+        if operation == OngoingOperation::Rebase && rebase_abort_token.is_none() {
+            actions.retain(|a| a.action.as_deref() == Some("ideagittool.resolveConflicts"));
+        }
         rows.push(BranchesRepo {
             root: repo.root().to_string_lossy().into_owned(),
             name: repo.name().to_string(),
             branch: info.branch.clone(),
             head_hash: info.head_hash.clone(),
-            operation: repo.detect_operation(),
+            operation,
+            operation_actions: (!actions.is_empty()).then_some(actions),
+            rebase_abort_token,
             recent,
             refs,
         });
@@ -574,7 +578,7 @@ pub async fn branches_state(
         repos: rows,
         sync,
         common,
-        top: top_action_model(&operations, mac),
+        top: top_action_model(mac),
         settings,
         fetching: false,
     })
@@ -1487,7 +1491,7 @@ mod tests {
     #[test]
     fn top_actions_as_in_the_branches_popup() {
         assert_eq!(
-            labels(&top_action_model(&[OngoingOperation::None], true)),
+            labels(&top_action_model(true)),
             vec![
                 "Update Project…",
                 "Commit…",
@@ -1497,17 +1501,14 @@ mod tests {
                 "Checkout Tag or Revision…"
             ]
         );
-        let top = top_action_model(&[OngoingOperation::Rebase, OngoingOperation::None], false);
         assert_eq!(
-            labels(&top)
-                .iter()
-                .skip(4)
-                .take(3)
-                .cloned()
-                .collect::<Vec<_>>(),
+            labels(&ongoing_actions(OngoingOperation::Rebase)),
             vec!["Abort Rebase", "Continue Rebase", "Skip Commit"]
         );
-        assert_eq!(top[0].shortcut.as_deref(), Some("Ctrl+T"));
+        assert_eq!(
+            top_action_model(false)[0].shortcut.as_deref(),
+            Some("Ctrl+T")
+        );
     }
 
     #[test]

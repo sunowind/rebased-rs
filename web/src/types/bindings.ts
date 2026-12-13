@@ -363,6 +363,9 @@ export type BranchesRepo = {
 	branch?: string | null,
 	headHash?: string | null,
 	operation: OngoingOperation,
+	/**  Only the popup opened for this root may offer these actions. */
+	operationActions?: ActionItem[] | null,
+	rebaseAbortToken?: string | null,
 	/**  Recently checked out local branches, newest first (without the current one). */
 	recent: string[],
 	refs: BranchRef[],

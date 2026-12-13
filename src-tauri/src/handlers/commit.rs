@@ -4921,6 +4921,35 @@ mod tests {
             json!({"action":"abort", "root": root, "expectedOperation": row["operation"], "rebaseAbortToken": row["rebaseAbortToken"]})
         }
 
+        // C09.21: use the actual Branches ready model, not the active repository
+        // or the global action list. Verify the exact same wire target as Commit/Log.
+        async fn popup_request(state: &AppState, root: &Path, action: &str) -> Value {
+            let model = crate::handlers::branches::build_state(state).await.unwrap();
+            let root = root.to_str().unwrap();
+            assert_eq!(model.repos.len(), 2);
+            let row = model.repos.iter().find(|r| r.root == root).unwrap();
+            let actions = row.operation_actions.as_ref().unwrap();
+            assert!(actions.iter().all(|a| !model.top.contains(a)));
+            let ids: Vec<_> = actions
+                .iter()
+                .map(|a| a.action.as_deref().unwrap())
+                .collect();
+            assert_eq!(
+                ids,
+                [
+                    "ideagittool.abortOperation",
+                    if action == "continue" {
+                        "ideagittool.continueOperation"
+                    } else {
+                        "ideagittool.resolveConflicts"
+                    },
+                    "ideagittool.skipCommit"
+                ]
+            );
+            json!({"action":action,"root":root,"expectedOperation":row.operation,
+                "rebaseAbortToken":row.rebase_abort_token})
+        }
+
         fn log_request(state: &AppState, root: &Path, id: &str) -> Value {
             let repo = state.repos.get(root.to_str().unwrap()).unwrap();
             let head = rebased_core::log::model::repo_head(&repo);
@@ -4956,6 +4985,8 @@ mod tests {
             let untouched = snapshot(&b);
             let before = snapshot(&a);
             let skip = log_request(&state, &a, "ideagittool.skipCommit");
+            assert_eq!(skip, first);
+            let skip = popup_request(&state, &a, "skip").await;
             assert_eq!(skip, first);
             let mut swapped = skip.clone();
             swapped["root"] = other["root"].clone();
@@ -4996,6 +5027,14 @@ mod tests {
                 current,
                 log_request(&state, &a, "ideagittool.continueOperation")
             );
+            state
+                .repos
+                .get(a.to_str().unwrap())
+                .unwrap()
+                .refresh()
+                .await
+                .unwrap();
+            assert_eq!(popup_request(&state, &a, "continue").await, current);
             write(&a, "a.txt", "later unstaged edit\n");
             let dirty = snapshot(&a);
             assert!(run_banner_operation(&state, &current)
@@ -5076,6 +5115,8 @@ mod tests {
             assert_eq!(snapshot(&b), untouched);
 
             let abort = log_request(&state, &a, "ideagittool.abortOperation");
+            assert_eq!(abort, confirm);
+            let abort = popup_request(&state, &a, "abort").await;
             assert_eq!(abort, confirm);
             run_banner_operation(&state, &abort).await.unwrap();
             assert_eq!(git(&a, &["branch", "--show-current"]).trim(), "feat");

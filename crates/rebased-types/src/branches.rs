@@ -88,6 +88,13 @@ pub struct BranchesRepo {
     #[specta(optional)]
     pub head_hash: Option<String>,
     pub operation: OngoingOperation,
+    /// Only the popup opened for this root may offer these actions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub operation_actions: Option<Vec<ActionItem>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub rebase_abort_token: Option<String>,
     /// Recently checked out local branches, newest first (without the current one).
     pub recent: Vec<String>,
     pub refs: Vec<BranchRef>,

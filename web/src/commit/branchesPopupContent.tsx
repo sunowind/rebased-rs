@@ -18,7 +18,7 @@ import { isMac, formatShortcut } from '../lib/keys';
 import { t } from '../lib/l10n';
 import { Anchor, MenuEntry, showMenu } from '../lib/menu';
 import { commands, events, fire, listenEvent, persist, persisted } from '../lib/rpc';
-import type { ActionItem, BranchRef, BranchesState, RefAddress } from '../types/bindings';
+import type { ActionItem, BranchRef, BranchesRepo, BranchesState, RefAddress } from '../types/bindings';
 import { BranchRow, buildBranchRows } from './branchesTree';
 import './commit.css';
 
@@ -83,6 +83,8 @@ export interface BranchesPopupContentProps {
   onCloseRequest?: () => void;
   /** The shell can bind actions to the repository that opened the popup. */
   onRunTop?: (action: string) => void;
+  root?: string;
+  onOperation?: (repo: BranchesRepo, item: ActionItem) => void;
   onError?: (error: unknown) => void;
   /** Mounts a fixed-height popup body instead of a stretchable tab. Default: true. */
   popup?: boolean;
@@ -91,7 +93,7 @@ export interface BranchesPopupContentProps {
 /**
  * IntelliJ's Git branches popup (GitBranchesTreePopup) as an embeddable component.
  */
-export function BranchesPopupContent({ autoFocus = true, onCloseRequest, onRunTop, onError, popup = true }: BranchesPopupContentProps) {
+export function BranchesPopupContent({ autoFocus = true, onCloseRequest, onRunTop, root, onOperation, onError, popup = true }: BranchesPopupContentProps) {
   const [state, setState] = useState<BranchesState | undefined>();
   const [fetching, setFetching] = useState(false);
   const [query, setQuery] = useState('');
@@ -114,8 +116,12 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, onRunTo
   };
 
   useEffect(() => {
-    commands.branchesReady().then(setState, () => undefined);
-    const offState = listenEvent(events.branchesStateEvent, p => setState(p.state));
+    let refreshed = false;
+    const offState = listenEvent(events.branchesStateEvent, p => {
+      refreshed = true;
+      setState(p.state);
+    });
+    commands.branchesReady().then(initial => { if (!refreshed) setState(initial); }, () => undefined);
     const offFetching = listenEvent(events.branchesFetchingEvent, p => setFetching(p.fetching));
     return () => {
       offState();
@@ -140,7 +146,14 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, onRunTo
     return () => ro.disconnect();
   }, [state === undefined]);
 
-  const rows = useMemo(() => (state ? buildBranchRows(state, { query, expanded }) : []), [state, query, expanded]);
+  // Synchronous ref control doesn't turn operation actions into a workspace-wide command.
+  const target = onOperation && state?.repos.find(repo => repo.root === root);
+  const rows = useMemo(() => {
+    if (!state) return [];
+    const top = [...state.top];
+    top.splice(top.findIndex(item => item.separator) + 1, 0, ...(target?.operationActions ?? []));
+    return buildBranchRows({ ...state, top }, { query, expanded });
+  }, [state, target, query, expanded]);
   // An in-flight action list belongs to this row snapshot and this popup only.
   useLayoutEffect(() => cancelPendingMenu, [rows]);
   const offsets = useMemo(() => {
@@ -171,8 +184,12 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, onRunTo
     // A refresh is not a new search: never move selection to a namesake in another clone.
   }, [query]);
 
-  const index = rows.findIndex(r => r.id === selected?.id && (selected.kind !== 'branch' ||
-    (r.kind === 'branch' && r.root === selected.root && r.ref.hash === selected.ref.hash)));
+  // A refreshed operation with the same label may refer to a different rebase step.
+  const index = rows.findIndex(r => r.id === selected?.id &&
+    (r.kind !== 'action' || !target?.operationActions?.includes(r.item) ||
+      (selected.kind === 'action' && r.item === selected.item)) &&
+    (selected.kind !== 'branch' ||
+      (r.kind === 'branch' && r.root === selected.root && r.ref.hash === selected.ref.hash)));
   useLayoutEffect(() => {
     if (selected && index < 0) choose(undefined);
   }, [rows]);
@@ -211,7 +228,8 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, onRunTo
 
   const runAction = (item: ActionItem) => {
     if (!item.action) return;
-    if (onRunTop) onRunTop(item.action);
+    if (target?.operationActions?.includes(item)) onOperation?.(target, item);
+    else if (onRunTop) onRunTop(item.action);
     else fire(commands.branchesRunTop({ action: item.action }));
     // Top-level actions (Update Project, Commit, Push, …) leave the popup, like in IntelliJ.
     onCloseRequest?.();
@@ -353,7 +371,7 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, onRunTo
       case 'Enter':
         if (r) {
           e.preventDefault();
-          activate(r);
+          if (!e.repeat || r.kind !== 'action') activate(r);
         }
         return;
       case 'ArrowRight':
@@ -488,7 +506,8 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, onRunTo
             };
             if (r.kind === 'action') {
               return (
-                <div {...common} class={`${cls} action`} onClick={() => (choose(r), runAction(r.item))}>
+                <div {...common} key={target?.operationActions?.includes(r.item) ? r.id + ':' + target.rebaseAbortToken : r.id}
+                  class={`${cls} action`} onClick={() => (choose(r), runAction(r.item))}>
                   <span class="branches-icon">{r.item.icon && <Icon name={r.item.icon} />}</span>
                   <span class="branches-label">
                     <Highlighted text={r.item.label} match={r.match} />

@@ -36,8 +36,10 @@ import { BrowserPreviewError, CancelledError, commands, events, listenEvent, fir
 import { applyTheme } from '../lib/theme';
 import { LogTabView } from '../log/LogTabView';
 import type {
+  ActionItem,
   AppSettings,
   BlameLine,
+  BranchesRepo,
   BranchesState,
   BranchRef,
   Change,
@@ -1156,6 +1158,48 @@ export function App() {
     }
   }, []);
 
+  // The popup's destructive actions use the same reviewed operation/step as the
+  // Commit banner, never the global runTop route or a newly selected repository.
+  const popupOperation = (repo: BranchesRepo, item: ActionItem) => {
+    const { root, operation: expectedOperation, rebaseAbortToken } = repo;
+    const current = () => activeRootRef.current === root && !quitHoldRef.current;
+    if (!current() || modalsRef.current.length || branchPopup?.root !== root) return;
+    if (item.action === 'ideagittool.resolveConflicts') {
+      fire(commands.commitResolveConflicts({ root }));
+      return;
+    }
+    if (expectedOperation === 'rebase' && !rebaseAbortToken) return;
+    const target = { root, expectedOperation, rebaseAbortToken };
+    if (item.action === 'ideagittool.continueOperation') {
+      fire(commands.commitOperation({ ...target, action: 'continue' }));
+      return;
+    }
+    if (item.action !== 'ideagittool.abortOperation' && item.action !== 'ideagittool.skipCommit') return;
+    const skip = item.action === 'ideagittool.skipCommit';
+    let submitted = false;
+    const confirmation: ModalEntry = {
+      key: 'confirm-popup-operation',
+      render: close => (
+        <div class="shell-confirm" role="alertdialog" aria-label={item.label}>
+          <div class="shell-confirm-title">{item.label}</div>
+          <div class="shell-confirm-hint commit-abort-warning">{skip
+            ? t('Drop the current commit from the rebase in {0}? Local changes may be lost.', root)
+            : t('{0} in {1}? Local changes may be lost.', item.label, root)}</div>
+          <div class="shell-confirm-actions">
+            <button type="button" class="btn" onClick={close}>{t('Cancel')}</button>
+            <button type="button" class="btn" onClick={() => {
+              if (submitted || modalsRef.current.at(-1) !== confirmation) return;
+              submitted = true;
+              close();
+              if (current()) fire(commands.commitOperation({ ...target, action: skip ? 'skip' : 'abort' }));
+            }}>{skip ? t('Skip') : t('Abort')}</button>
+          </div>
+        </div>
+      ),
+    };
+    setModals(existing => existing.length ? existing : [confirmation]);
+  };
+
   /** `branches` scope top actions: the ones that open a webview dialog. */
   const runTopAction = useCallback(
     (
@@ -2020,7 +2064,7 @@ export function App() {
         </>
       )}
       {branchPopup && (
-        <BranchesPopup anchor={branchPopup.rect} onClose={closeBranches} onError={reportError} onRunTop={action => {
+        <BranchesPopup root={branchPopup.root} onOperation={popupOperation} anchor={branchPopup.rect} onClose={closeBranches} onError={reportError} onRunTop={action => {
           if (activeRootRef.current !== branchPopup.root || quitHoldRef.current || modalsRef.current.length) return;
           // Commit is a local focus request, not an asynchronous global shortcut on a potentially different root.
           if (action === 'ideagittool.commit' || action === 'commit') focusCommit();

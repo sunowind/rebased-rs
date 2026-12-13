@@ -415,3 +415,83 @@ it.each(['Cancel', 'Push'])('C08.23: popup Push Tag shows the reviewed repositor
   await act(async () => { fireEvent.click(dialog.getByRole('button', { name: button })); });
   expect(rpcTransport.callsOf('dialogSubmit').map(c => c.args)).toEqual([['tag-push', { button, checked: false }]]);
 });
+
+function operationPopup(step: string, conflicts = false): BranchesState {
+  return {
+    ...branches, sync: true,
+    repos: [
+      { ...branches.repos[0], operation: 'merge', operationActions: [{ label: 'Abort Merge', action: 'ideagittool.abortOperation' }] },
+      { ...branches.repos[1], operation: 'rebase', rebaseAbortToken: step, operationActions: [
+        { label: 'Abort Rebase', action: 'ideagittool.abortOperation' },
+        conflicts ? { label: 'Resolve Conflicts…', action: 'ideagittool.resolveConflicts' }
+          : { label: 'Continue Rebase', action: 'ideagittool.continueOperation' },
+        { label: 'Skip Commit', action: 'ideagittool.skipCommit' },
+      ] },
+    ],
+  };
+}
+
+async function openOperations(conflicts = false) {
+  rpcTransport.replies({ branchesReady: operationPopup('step-b', conflicts), commitOperation: null, commitResolveConflicts: null });
+  fireEvent.click(pill());
+  const panel = within(popup()!);
+  const search = await panel.findByRole('textbox');
+  await waitFor(() => expect(document.activeElement).toBe(search));
+  expect(panel.queryByText('Abort Merge')).toBeNull();
+  return { panel, search };
+}
+
+it.each([['Skip Commit', 'Skip', 'skip'], ['Abort Rebase', 'Abort', 'abort']])(
+  'C09.21: %s reviews B only, Cancel/Escape never write, confirmation sends the displayed step once',
+  async (label, button, action) => {
+    await start();
+    for (const decision of ['Cancel', 'Escape', button]) {
+      const { panel } = await openOperations(true);
+      fireEvent.click(panel.getByText(label));
+      expect(popup()).toBeNull();
+      const prompt = await screen.findByRole('alertdialog', { name: label });
+      expect(prompt.textContent).toContain(b);
+      expect(prompt.textContent).not.toContain(a);
+      expect(prompt.textContent).toContain('Local changes may be lost');
+      expect(calls('commitOperation')).toEqual([]);
+      if (decision === 'Escape') fireEvent.keyDown(prompt, { key: 'Escape' });
+      else fireEvent.click(within(prompt).getByRole('button', { name: decision }));
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+    }
+    expect(calls('commitOperation')).toEqual([{ root: b, expectedOperation: 'rebase', rebaseAbortToken: 'step-b', action }]);
+    expect(calls('branchesRunTop')).toEqual([]);
+    expect(calls('branchesRunRef')).toEqual([]);
+  },
+);
+
+it('C09.21: conflicts route to B Resolve, never Continue or a bare operation', async () => {
+  await start();
+  const { panel } = await openOperations(true);
+  expect(panel.queryByText('Continue Rebase')).toBeNull();
+  fireEvent.click(panel.getByText('Resolve Conflicts…'));
+  expect(popup()).toBeNull();
+  expect(calls('commitResolveConflicts')).toEqual([{ root: b }]);
+  expect(calls('commitOperation')).toEqual([]);
+  expect(calls('branchesRunTop')).toEqual([]);
+});
+
+it('C09.21: a refreshed step disarms the previous keyboard selection until reselected', async () => {
+  await start();
+  const { panel, search } = await openOperations();
+  fireEvent.input(search, { target: { value: 'Continue Rebase' } });
+  const selection = () => panel.getByText('Continue Rebase').closest('[role=option]')?.getAttribute('aria-selected');
+  expect(selection()).toBe('true');
+  const oldRow = panel.getByText('Continue Rebase').closest('[role=option]')!;
+  await act(async () => rpcTransport.emitEvent('branchesStateEvent', { state: operationPopup('new-step-b') }));
+  expect(oldRow.isConnected).toBe(false);
+  expect(selection()).toBe('false');
+  fireEvent.keyDown(search, { key: 'Enter' });
+  expect(calls('commitOperation')).toEqual([]);
+  fireEvent.keyDown(search, { key: 'ArrowDown' });
+  fireEvent.keyDown(search, { key: 'Enter', repeat: true });
+  expect(calls('commitOperation')).toEqual([]);
+  fireEvent.keyDown(search, { key: 'Enter' });
+  expect(popup()).toBeNull();
+  expect(calls('commitOperation')).toEqual([{ root: b, expectedOperation: 'rebase', rebaseAbortToken: 'new-step-b', action: 'continue' }]);
+  expect(calls('branchesRunTop')).toEqual([]);
+});
