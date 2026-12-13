@@ -7167,6 +7167,108 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pull_autostash_cannot_hide_an_untracked_file_by_reverting_ignore_rules() {
+        use test_support::{commit_all, git, write};
+        for rebase in [false, true] {
+            let f = PushPair::new().await;
+            write(&f.writer, "secret.txt", "incoming");
+            commit_all(&f.writer, "start tracking secret.txt");
+            git(
+                &f.bare_b,
+                &[
+                    "fetch",
+                    f.writer.to_str().unwrap(),
+                    "HEAD:refs/heads/release",
+                ],
+            );
+
+            write(&f.b, ".gitignore", "secret.txt\n");
+            commit_all(&f.b, "ignore local secret");
+            write(&f.b, ".gitignore", "# locally visible\n");
+            write(&f.b, "secret.txt", "only local copy");
+            assert_eq!(
+                git(&f.b, &["ls-files", "--others", "--exclude-standard"]).trim(),
+                "secret.txt"
+            );
+            let (target, _) = pull_dialog_props(&f.state, &root_of(&f.b)).await.unwrap();
+            let flags: &[&str] = if rebase { &["rebase"] } else { &[] };
+            let payload =
+                json!({"root":target.root,"remote":"team","branch":"release","options":flags});
+            let (review, spec) = f.plan(false).await;
+            let button = if rebase { "rebase" } else { "merge" };
+            let before = f.snapshot();
+            let neighbors = f.neighbors();
+            let index = std::fs::read(f.b.join(".git/index")).unwrap();
+            for error in [
+                submit_pull(&f.state, &target, &payload).await.unwrap_err(),
+                review
+                    .recover(&f.state, &spec, Some(&json!({"button":button})))
+                    .await
+                    .unwrap_err(),
+            ] {
+                assert!(error.message.contains("untracked"), "{error:?}");
+            }
+            assert_eq!(
+                std::fs::read(f.b.join("secret.txt")).unwrap(),
+                b"only local copy"
+            );
+            assert_eq!(
+                std::fs::read(f.b.join(".gitignore")).unwrap(),
+                b"# locally visible\n"
+            );
+            assert_eq!(std::fs::read(f.b.join(".git/index")).unwrap(), index);
+            assert!(!f.b.join(".git/FETCH_HEAD").exists());
+            assert_eq!(f.snapshot(), before);
+            assert_eq!(f.neighbors(), neighbors);
+
+            // With only a dirty tracked file left, autostash is still available.
+            std::fs::rename(f.b.join("secret.txt"), f.b.with_file_name("saved-secret")).unwrap();
+            let result = submit_pull(&f.state, &target, &payload).await.unwrap();
+            assert!(result.outcome.is_success(), "{result:?}");
+            assert_eq!(std::fs::read(f.b.join("secret.txt")).unwrap(), b"incoming");
+            assert_eq!(
+                std::fs::read(f.b.join(".gitignore")).unwrap(),
+                b"# locally visible\n"
+            );
+            assert_eq!(git(&f.b, &["stash", "list"]), "");
+            assert_eq!(f.neighbors(), neighbors);
+        }
+    }
+
+    #[tokio::test]
+    async fn pull_rebase_protects_visible_untracked_path_from_intermediate_replay() {
+        use test_support::{commit_all, git, write};
+        let f = PushPair::new().await;
+        write(&f.writer, ".gitignore", "secret\n");
+        commit_all(&f.writer, "upstream starts ignoring secret");
+        git(
+            &f.bare_b,
+            &[
+                "fetch",
+                f.writer.to_str().unwrap(),
+                "HEAD:refs/heads/release",
+            ],
+        );
+        write(&f.b, "secret", "tracked");
+        commit_all(&f.b, "track old path");
+        git(&f.b, &["mv", "secret", "archived"]);
+        commit_all(&f.b, "move out of the way");
+        write(&f.b, "secret", "irreplaceable");
+        let (target, _) = pull_dialog_props(&f.state, &root_of(&f.b)).await.unwrap();
+        let before = f.snapshot();
+        let neighbor = f.neighbors();
+        let payload =
+            json!({"root":target.root,"remote":"team","branch":"release","options":["rebase"]});
+        let error = submit_pull(&f.state, &target, &payload).await.unwrap_err();
+        assert!(error.message.contains("untracked"), "{error:?}");
+        assert_eq!(std::fs::read(f.b.join("secret")).unwrap(), b"irreplaceable");
+        assert_eq!(std::fs::read(f.b.join("archived")).unwrap(), b"tracked");
+        assert!(!f.b.join(".git/FETCH_HEAD").exists());
+        assert_eq!(f.snapshot(), before);
+        assert_eq!(f.neighbors(), neighbor);
+    }
+
+    #[tokio::test]
     async fn pull_bad_local_remote_keeps_both_clones_and_names_the_failure() {
         use test_support::{git, write};
         let f = PushPair::new().await;

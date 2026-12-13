@@ -652,7 +652,8 @@ pub async fn pull(
 /// The Pull dialog and explicit Push recovery authorize one checkout only.
 /// Git fetches and integrates inside one pull: we cannot inspect the incoming
 /// tree or intermediate replay trees here. Refuse before fetch/autostash if
-/// ignored local bytes are at risk, even for a requested fast-forward.
+/// untracked bytes are at risk. A dirty .gitignore may be reverted by
+/// autostash, making an apparently visible local file silently replaceable.
 pub async fn pull_reviewed(
     exec: &GitExecutor,
     root: &Path,
@@ -661,7 +662,7 @@ pub async fn pull_reviewed(
     options: &PullOptions,
     opts: &RunOptions,
 ) -> Result<PullResult, CoreError> {
-    crate::ops::engine::ensure_no_ignored_files(exec, root).await?;
+    crate::ops::engine::ensure_no_untracked_files(exec, root).await?;
     let mut args = pull_args(remote, branch, options);
     if options.rebase {
         args.splice(0..0, ["-c".into(), "rebase.updateRefs=false".into()]);
