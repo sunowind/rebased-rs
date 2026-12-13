@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.3.4
+
+A stability and usability update for Apple Silicon Macs. Includes the fixes documented under [v0.3.3](#v033) and [v0.3.2](#v032).
+
+- **Safer Worktrees:** Removing a linked worktree now refuses to delete Git-ignored files and offers to reopen the exact worktree.
+- **Clearer Git targets:** Multi-repository Push previews distinguish excluded repositories. Rebase shows the repository, source branch, upstream and new base before it runs.
+- **Log and layout:** Both Refresh buttons report failures without clearing existing rows or the selected commit. The inspector moves below the log in narrow windows.
+- **Stash and Merge:** Stash restore actions stay together in narrow sidebars. Merge controls distinguish applying one conflict chunk from replacing the entire result.
+
+**Download:** Apple Silicon macOS only. The app is ad-hoc signed, without Developer ID signing or Apple notarization. Download both assets and run `shasum -a 256 -c Rebased_0.3.4_aarch64.dmg.sha256` from the download directory. macOS Gatekeeper may still warn about or block a downloaded app that is not notarized.
+
+### 中文摘要
+
+- 移除 Worktree 前检查 Git 忽略的文件，发现后拒绝删除，并提供打开对应 Worktree 的入口。
+- 多仓 Push 预览明确区分未选中的仓库；Rebase 确认前展示完整的源分支、上游和新基点。
+- Log 两处刷新失败均有提示，保留已有列表和选中项；窄窗时详情移到日志下方。
+- 窄侧栏的 Stash 恢复按钮不拆开；Merge 区分处理单个冲突块和替换整个结果。
+
+仅适用于 Apple Silicon Mac。安装包使用 ad-hoc 签名，未经 Apple 公证；请同时下载校验文件并核对 SHA-256。
+
 ## v0.3.3
 
 This release replaces the v0.3.2 draft and includes its [stability improvements](#v032).
