@@ -2814,6 +2814,9 @@ async fn finish_staged_rewrite(
         ));
     }
     verify_log_rebase_head(state, &plan.root, &plan.pin).await?;
+    // Fixup/Squash creates a temporary commit *before* running the editor.
+    // Refuse unsafe replays here, not after that first write.
+    engine::ensure_no_untracked_files(&state.executor, Path::new(&plan.root)).await?;
     let opts = history::InteractiveRebaseOptions {
         pin: Some(plan.pin.clone()),
         // The test executable is not the application CLI. Exercise the real Git
@@ -3143,6 +3146,9 @@ async fn submit_dialog_rebase(
         }
     }
     verify_log_rebase_head(state, root, &plan.pin).await?;
+    // The new base can change ignore rules. A replayed commit can then
+    // overwrite an untracked path that neither endpoint even contains.
+    engine::ensure_no_untracked_files(&state.executor, Path::new(root)).await?;
     let options = history::InteractiveRebaseOptions {
         pin: Some(plan.pin.clone()),
         extra_args: [
@@ -3901,6 +3907,113 @@ mod tests {
                 .is_err()
         );
         assert_eq!(staged_snapshot(&repo), stopped);
+    }
+
+    #[tokio::test]
+    async fn dialog_rebase_blocks_a_path_that_only_becomes_ignored_during_replay() {
+        use test_support::{commit_all, git, write, Cleanup};
+        let mut cleanup = Cleanup::new();
+        let repo = cleanup.repo("dialog-replay").canonicalize().unwrap();
+        git(&repo, &["switch", "-c", "incoming"]);
+        write(&repo, ".gitignore", "secret\n");
+        commit_all(&repo, "incoming ignore rule");
+        let base = git(&repo, &["rev-parse", "HEAD"]);
+        git(&repo, &["switch", "main"]);
+        write(&repo, "secret", "old tracked bytes");
+        commit_all(&repo, "add");
+        git(&repo, &["mv", "secret", "archived"]);
+        commit_all(&repo, "archive");
+
+        let state = test_state();
+        let root = repo.to_str().unwrap();
+        crate::handlers::app::open_repo(&state, root).await.unwrap();
+        let plan = plan_dialog_rebase(&state, root, Some("refs/heads/incoming"))
+            .await
+            .unwrap();
+        let items = serde_json::from_value::<Vec<RebaseTodoItem>>(json!([
+            {"hash":plan.commits[0].hash,"action":"pick"},
+            {"hash":plan.commits[1].hash,"action":"pick"}
+        ]))
+        .unwrap();
+        // Created after the preview. Neither tip tracks this path; the
+        // initial reset changes which files Git treats as safe to overwrite.
+        write(&repo, "secret", "only local copy");
+        let snapshot = || {
+            (
+                git(&repo, &["show-ref", "--head"]),
+                std::fs::read(repo.join(".git/index")).unwrap(),
+                std::fs::read(repo.join("archived")).unwrap(),
+                std::fs::read(repo.join("secret")).ok(),
+            )
+        };
+        let before = snapshot();
+        let result = submit_dialog_rebase(&state, &plan, &items).await;
+        assert_eq!(
+            std::fs::read(repo.join("secret")).ok().as_deref(),
+            Some(&b"only local copy"[..])
+        );
+        assert!(result.unwrap_err().message.contains("untracked"));
+        assert_eq!(snapshot(), before);
+        assert!(!repo.join(".git/rebase-merge").exists());
+
+        std::fs::rename(
+            repo.join("secret"),
+            cleanup.dir("moved").join("saved-secret"),
+        )
+        .unwrap();
+        let outcome = submit_dialog_rebase(&state, &plan, &items).await.unwrap();
+        assert!(outcome.is_success(), "{outcome:?}");
+        assert_eq!(git(&repo, &["rev-parse", "HEAD~2"]), base);
+        assert_eq!(
+            std::fs::read(repo.join("archived")).unwrap(),
+            b"old tracked bytes"
+        );
+    }
+
+    #[tokio::test]
+    async fn staged_rewrite_checks_ignored_paths_before_creating_the_temporary_commit() {
+        use test_support::{commit_all, git, write, Cleanup};
+        let mut cleanup = Cleanup::new();
+        let repo = cleanup.repo("staged-untracked").canonicalize().unwrap();
+        write(&repo, "target.txt", "before");
+        write(&repo, ".gitignore", "secret\n");
+        commit_all(&repo, "base with ignore rule");
+        write(&repo, ".gitignore", "# now visible\n");
+        write(&repo, "secret", "historical");
+        commit_all(&repo, "target");
+        let target = git(&repo, &["rev-parse", "HEAD"]);
+        git(&repo, &["mv", "secret", "archived"]);
+        commit_all(&repo, "archive");
+        let head = git(&repo, &["rev-parse", "HEAD"]);
+        write(&repo, "target.txt", "staged");
+        git(&repo, &["add", "target.txt"]);
+        let state = test_state();
+        let tab = staged_rewrite_tab(&state, &repo, "log").await;
+        let args = json!({"id":"fixup","root":repo.to_str().unwrap(),"expectedHead":head.trim(),"expectedBranch":"main","hashes":[target.trim()]});
+        let plan = plan_staged_rewrite(&state, &tab, &args).await.unwrap();
+        write(&repo, "secret", "local-only");
+        let before = staged_snapshot(&repo);
+        let index = std::fs::read(repo.join(".git/index")).unwrap();
+        assert!(finish_staged_rewrite(
+            &state,
+            &tab,
+            &args,
+            &plan,
+            Some(&json!({"button":"Cancel"}))
+        )
+        .await
+        .unwrap()
+        .is_none());
+        assert_eq!(staged_snapshot(&repo), before);
+        let error =
+            finish_staged_rewrite(&state, &tab, &args, &plan, Some(&json!({"button":"Fixup"})))
+                .await
+                .unwrap_err();
+        assert!(error.message.contains("untracked"), "{error:?}");
+        assert_eq!(staged_snapshot(&repo), before);
+        assert_eq!(std::fs::read(repo.join(".git/index")).unwrap(), index);
+        assert_eq!(std::fs::read(repo.join("secret")).unwrap(), b"local-only");
+        assert!(!repo.join(".git/rebase-merge").exists());
     }
 
     #[tokio::test]
