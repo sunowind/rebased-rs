@@ -640,14 +640,42 @@ impl LogModel {
         let multi = self.repos.len() > 1;
         let mut mine: Vec<String> = Vec::new();
         for repo in &self.repos {
-            let email = match repo.get_config("user.email").await? {
-                Some(v) => v,
-                None => me.email.clone(),
-            };
-            let name = match repo.get_config("user.name").await? {
-                Some(v) => v,
-                None => me.name.clone(),
-            };
+            // The tab's fallback identity belongs to the primary root only.
+            // git config already includes global values effective in this clone.
+            let fallback = (!multi).then_some(me);
+            let email = repo
+                .get_config("user.email")
+                .await?
+                .unwrap_or_else(|| fallback.map(|m| m.email.clone()).unwrap_or_default());
+            let name = repo
+                .get_config("user.name")
+                .await?
+                .unwrap_or_else(|| fallback.map(|m| m.name.clone()).unwrap_or_default());
+            if email.is_empty() && name.is_empty() {
+                continue;
+            }
+            // --exclude is consumed by the next --branches/--remotes.
+            // Read the full upstream once: a local branch can also be named origin/topic.
+            let tracking = self
+                .exec
+                .run_with(
+                    Some(repo.root()),
+                    &[
+                        "for-each-ref",
+                        "--format=%(refname)%00%(upstream)",
+                        "refs/heads",
+                    ],
+                    ExecOptions {
+                        quiet: true,
+                        ..Default::default()
+                    },
+                )
+                .await?
+                .stdout_utf8();
+            let upstreams: HashMap<_, _> = tracking
+                .lines()
+                .filter_map(|line| line.split_once('\0'))
+                .collect();
             for r in repo.refs().iter().filter(|r| r.ref_type == RefType::Local) {
                 let mut args: Vec<String> = vec![
                     "log".into(),
@@ -659,14 +687,15 @@ impl LogModel {
                     // refnames.
                     format!("--exclude={}", r.name),
                 ];
-                if let Some(upstream) = &r.upstream {
-                    args.push(format!("--exclude={upstream}"));
+                let upstream = upstreams.get(r.full_name.as_str());
+                if let Some(local) = upstream.and_then(|name| name.strip_prefix("refs/heads/")) {
+                    args.push(format!("--exclude={local}"));
                 }
-                args.extend(
-                    ["--branches", "--remotes", "--tags", "--"]
-                        .iter()
-                        .map(|s| s.to_string()),
-                );
+                args.push("--branches".into());
+                if let Some(remote) = upstream.and_then(|name| name.strip_prefix("refs/remotes/")) {
+                    args.push(format!("--exclude={remote}"));
+                }
+                args.extend(["--remotes".into(), "--tags".into(), "--".into()]);
                 let out = self
                     .exec
                     .run_with(

@@ -1381,7 +1381,26 @@ mod tests {
                 "-m",
                 "own tip",
             ]);
+            // Its own tracking ref also contains the branch: it must not
+            // hide a co-author by reducing the query to the branch tip.
+            run(&["remote", "add", "origin", root.to_str().unwrap()]);
+            run(&["update-ref", "refs/remotes/origin/feature/x", "HEAD"]);
+            run(&["branch", "--set-upstream-to=origin/feature/x", "feature/x"]);
+            // The similarly named local branch must not consume the remote's exclusion.
+            run(&["branch", "origin/feature/x", "main"]);
             run(&["switch", "main"]);
+            if root == &b {
+                run(&["switch", "-c", "not-mine"]);
+                run(&[
+                    "commit",
+                    "--allow-empty",
+                    "--author",
+                    "Test <alpha@example.com>",
+                    "-m",
+                    "author configured in A only",
+                ]);
+                run(&["switch", "main"]);
+            }
             run(&["tag", "feature/x"]);
             run(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
             state.repos.open(root).await.unwrap().unwrap();
@@ -1393,6 +1412,12 @@ mod tests {
         assert_eq!(
             tab.my_branches().await.unwrap(),
             vec![format!("{}\0refs/heads/feature/x", b.display())]
+        );
+        test_support::git(&b, &["config", "--unset", "user.name"]);
+        test_support::git(&b, &["config", "--unset", "user.email"]);
+        assert!(
+            tab.my_branches().await.unwrap().is_empty(),
+            "never borrow author configuration from clone A"
         );
     }
 
