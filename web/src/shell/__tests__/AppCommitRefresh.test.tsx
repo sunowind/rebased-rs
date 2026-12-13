@@ -143,11 +143,58 @@ describe('Commit tree refresh and conflict routes', () => {
     expect(calls('commitRefresh')).toHaveLength(1);
   });
 
-  it.each(['B090 submenu', 'B092 banner'])('%s: resolve only the visible conflicting repository', async entry => {
+  it.each(['Cancel', 'Rollback'])('B089: Git → Rollback… %s uses only the highlighted tracked file in B', async choice => {
+    const state = workspace('before');
+    const picked = 'src/nested/chosen[1].txt';
+    const neighbor = 'src/nested/chosen1.txt';
+    const change = (root: string, path: string): Change => ({ root, path, status: 'M', index: 'M', workTree: 'M' });
+    const key = (file: Change) => file.root + '\0' + file.path;
+    const files = [change(a, picked), change(b, picked), change(b, neighbor)];
+    state.changelists[0].changes = [...state.changelists[0].changes, ...files];
+    state.changelists[0].files = state.changelists[0].changes.map(key);
+    state.included = [key(files[0]), key(files[2])];
+    state.unversioned = [{ root: b, path: 'untracked.txt', status: '?' }];
+    await start(state);
+    rpcTransport.replies({
+      commitRollback: ({ keys }: { keys: string[] }) => rpcTransport.emitEvent('appDialogOpenEvent', {
+        dialogId: 'rollback-b', kind: 'commit.rollback',
+        props: { files: files.filter(f => keys.includes(key(f))), selected: keys, groupByDirectory: false },
+      }),
+      dialogSubmit: { ok: true },
+    });
+    const rollback = () => submenu('chosen[1].txt').getByRole('menuitem', { name: /^Rollback…/ });
+    rollback();
+    await switchTo(b);
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(calls('commitRollback')).toEqual([]);
+    fireEvent.click(toolbar('Expand All'));
+    expect(submenu('untracked.txt').queryByRole('menuitem', { name: /^Rollback…/ })).toBeNull();
+    closePopup();
+    fireEvent.mouseDown(row('chosen[1].txt'));
+    fireEvent.mouseDown(row('untracked.txt'), { ctrlKey: true });
+    for (const name of ['chosen[1].txt', 'untracked.txt']) expect(row(name).getAttribute('aria-selected')).toBe('true');
+    const item = rollback();
+    await act(async () => { fireEvent.click(item); });
+    expect(calls('commitRollback')).toEqual([{ keys: [key(files[1])] }]);
+    const prompt = within(await screen.findByRole('dialog', { name: 'Rollback Changes' }));
+    expect(prompt.getByText('chosen[1].txt').closest('[role="treeitem"]')!.querySelector<HTMLInputElement>('input')!.checked).toBe(true);
+    for (const excluded of ['chosen1.txt', 'untracked.txt', 'old.txt']) expect(prompt.queryByText(excluded)).toBeNull();
+    expect((prompt.getByRole('checkbox', { name: 'Delete local copies of added files' }) as HTMLInputElement).disabled).toBe(true);
+    await act(async () => { fireEvent.click(prompt.getByRole('button', { name: choice })); });
+    expect(rpcTransport.callsOf('dialogCancel').map(c => c.args)).toEqual(choice === 'Cancel' ? [['rollback-b']] : []);
+    expect(rpcTransport.callsOf('dialogSubmit').map(c => c.args)).toEqual(choice === 'Rollback'
+      ? [['rollback-b', { keys: [key(files[1])], deleteAdded: false }]] : []);
+    expect(calls('commitSetIncluded')).toEqual([]);
+    expect(calls('commitAddToVcs')).toEqual([]);
+  });
+
+  it.each(['B090 submenu', 'B091 tree link', 'B092 banner'])('%s: resolve only the visible conflicting repository', async entry => {
     await start(workspace('conflicts'));
-    const resolve = () => entry === 'B090 submenu'
-      ? submenu('a.txt').getByRole('menuitem', { name: 'Resolve Conflicts…' })
-      : within(document.querySelector<HTMLElement>('.operation-banner')!).getByRole('button', { name: 'Resolve…' });
+    const resolve = () => {
+      if (entry === 'B090 submenu') return submenu('a.txt').getByRole('menuitem', { name: 'Resolve Conflicts…' });
+      if (entry === 'B091 tree link') return within(row('Merge Conflicts')).getByRole('button', { name: 'Resolve' });
+      return within(document.querySelector<HTMLElement>('.operation-banner')!).getByRole('button', { name: 'Resolve…' });
+    };
     expect(row('only-A.txt').getAttribute('data-tip')).toBe('Conflict · only-A.txt');
     expect(tree().queryByText('only-B.txt')).toBeNull();
     if (entry === 'B090 submenu') resolve();
@@ -184,6 +231,7 @@ describe('Commit tree refresh and conflict routes', () => {
     mixed.conflicts = mixed.conflicts.filter(c => c.root === b);
     mixed.changelists = workspace('before').changelists;
     emit(mixed);
+    expect(tree().queryByRole('button', { name: 'Resolve' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Resolve…' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Continue Merge' })).toBeTruthy();
     expect(submenu('old.txt').queryByText('Resolve Conflicts…')).toBeNull();

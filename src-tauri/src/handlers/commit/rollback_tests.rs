@@ -207,3 +207,41 @@ async fn rollback_rejects_index_only_changes_and_same_content_replacements() {
             .unwrap();
     }
 }
+
+#[tokio::test]
+async fn git_submenu_rollback_keeps_the_literal_scope_even_when_checkout_changes() {
+    let mut cleanup = Cleanup::new();
+    let state = test_state();
+    let (a, b) = pair(&mut cleanup, &state).await;
+    let pick = key(&b, PICK);
+    let before = (snapshot(&a, &[]), snapshot(&b, &[]));
+    // The checked neighbor and the identically named file in A are not
+    // authorized by the one tracked B row in the mixed menu selection.
+    let (props, plan) = prepare_rollback(&state, vec![pick.clone()]).await.unwrap();
+    assert_eq!(props["selected"], json!([pick]));
+    let shown = props["files"].as_array().unwrap();
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0]["root"], b.to_str().unwrap());
+    assert_eq!(shown[0]["path"], PICK);
+    for wrong in [key(&a, PICK), key(&b, KEEP)] {
+        assert!(
+            apply_rollback(&state, &plan, json!({"keys":[wrong],"deleteAdded":false}))
+                .await
+                .is_err()
+        );
+        assert_eq!((snapshot(&a, &[]), snapshot(&b, &[])), before);
+    }
+    // Keep HEAD, both blobs, the literal path and all worktree bytes identical.
+    git(&b, &["checkout", "-qb", "another-checkout"]);
+    assert_eq!((snapshot(&a, &[]), snapshot(&b, &[])), before);
+    assert!(
+        apply_rollback(&state, &plan, json!({"keys":[pick],"deleteAdded":false}))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        git(&b, &["branch", "--show-current"]).trim(),
+        "another-checkout"
+    );
+    assert_eq!((snapshot(&a, &[]), snapshot(&b, &[])), before);
+}
