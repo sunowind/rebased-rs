@@ -1502,6 +1502,17 @@ impl CommitService {
         ids: &[String],
         paths: Option<&[String]>,
     ) -> Result<(), CoreError> {
+        // A missing section in a later shelf must not silently leave the
+        // earlier ones applied. Each actual read is validated again.
+        if ids.len() > 1 {
+            let mut seen = std::collections::HashSet::new();
+            for id in ids {
+                if !seen.insert(id) {
+                    return Err(CoreError::Invalid("Select each shelf only once.".into()));
+                }
+                self.shelf.validated_sections(id, paths)?;
+            }
+        }
         for id in ids {
             self.unshelve(id, paths, true).await?;
         }
@@ -1880,6 +1891,60 @@ mod tests {
             out(&exec, root, &["show", ":item1.txt"]).await,
             "mixed index"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unshelve_silently_preflights_every_shelf_before_mutating_the_first() {
+        let exec = test_executor();
+        let a = TempDir::new("shelf-silent-a");
+        let b = TempDir::new("shelf-silent-b");
+        let storage = TempDir::new("shelf-silent-store");
+        let roots = [a.path(), b.path()];
+        for root in roots {
+            init_repo(&exec, root).await;
+            fs::write(root.join("file"), "base\n").unwrap();
+            commit_all(&exec, root, "initial").await;
+            fs::write(root.join("file"), "keep\n").unwrap();
+        }
+        let mut service = service_with_repo(&exec, a.path(), storage.path()).await;
+        service.manager.open(b.path()).await.unwrap().unwrap();
+        let changes =
+            service.changes_for_keys(&roots.map(|dir| change_key(&dir.to_string_lossy(), "file")));
+        let rows = service
+            .shelve_changes(&changes, "mixed", true)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        let ids = rows.into_iter().map(|s| s.id).collect::<Vec<_>>();
+        let second = storage.path().join(format!("{}.patch", ids[1]));
+        let saved = fs::read(&second).unwrap();
+        fs::write(&second, "").unwrap();
+        let snapshot = || {
+            roots.map(|dir| {
+                [".git/index", ".git/HEAD", "file"].map(|p| fs::read(dir.join(p)).unwrap())
+            })
+        };
+        let before = snapshot();
+        let metadata = fs::read(storage.path().join("shelf.json")).unwrap();
+        let items = service.shelf.list();
+        assert!(service
+            .unshelve_silently(&[ids[0].clone(), ids[0].clone()], None)
+            .await
+            .is_err());
+        let error = service.unshelve_silently(&ids, None).await.unwrap_err();
+        assert!(error.to_string().contains("patch"));
+        assert_eq!(snapshot(), before);
+        assert_eq!(service.shelf.list(), items);
+        assert_eq!(
+            fs::read(storage.path().join("shelf.json")).unwrap(),
+            metadata
+        );
+        fs::write(&second, saved).unwrap();
+        service.unshelve_silently(&ids, None).await.unwrap();
+        for root in roots {
+            assert_eq!(fs::read(root.join("file")).unwrap(), b"keep\n");
+        }
     }
 
     #[tokio::test]

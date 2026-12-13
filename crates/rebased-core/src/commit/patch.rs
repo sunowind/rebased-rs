@@ -130,7 +130,7 @@ pub async fn create_patch_from_changes(
     changes: &[Change],
     opts: &CreatePatchOptions,
 ) -> Result<PatchResult, CoreError> {
-    build_patch(exec, repo, changes, opts, false).await
+    build_patch(exec, repo, changes, PatchPurpose::Export(*opts)).await
 }
 
 // With --no-renames, every raw record is exactly one metadata/path pair.
@@ -196,13 +196,21 @@ async fn require_staged_deltas(
     Ok(())
 }
 
+pub(super) enum PatchPurpose {
+    Export(CreatePatchOptions),
+    Shelf { rollback: bool },
+}
+
 pub(super) async fn build_patch(
     exec: &GitExecutor,
     repo: &Repository,
     changes: &[Change],
-    opts: &CreatePatchOptions,
-    for_rollback: bool,
+    purpose: PatchPurpose,
 ) -> Result<PatchResult, CoreError> {
+    let opts = match purpose {
+        PatchPurpose::Export(opts) => opts,
+        PatchPurpose::Shelf { .. } => CreatePatchOptions::default(),
+    };
     let index = TempPath::file("rebased-patch-index")?;
     let env = HashMap::from([("GIT_INDEX_FILE".to_string(), index.to_string())]);
     let head = if has_head(exec, repo).await? {
@@ -245,7 +253,7 @@ pub(super) async fn build_patch(
     )
     .await?;
 
-    if for_rollback {
+    if matches!(purpose, PatchPurpose::Shelf { rollback: true }) {
         require_staged_deltas(exec, repo, &paths, head, &env).await?;
     }
 
@@ -254,6 +262,20 @@ pub(super) async fn build_patch(
         "diff".into(),
         "--cached".into(),
     ];
+    // Shelves must be replayable, not rendered through a user’s display
+    // converter. The section reader also requires the canonical b/ prefix.
+    if matches!(purpose, PatchPurpose::Shelf { .. }) {
+        diff_args.extend(
+            [
+                "--no-textconv",
+                "--no-ext-diff",
+                "--no-color",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+            ]
+            .map(String::from),
+        );
+    }
     if opts.binary {
         diff_args.push("--binary".into());
     }
@@ -283,9 +305,19 @@ pub(super) async fn build_patch(
         "--full-index".into(),
         "--raw".into(),
         "-z".into(),
-        head.into(),
-        "--".into(),
     ];
+    if matches!(purpose, PatchPurpose::Shelf { .. }) {
+        raw_args.extend(
+            [
+                "--no-textconv",
+                "--no-ext-diff",
+                "--no-color",
+                "--no-abbrev",
+            ]
+            .map(String::from),
+        );
+    }
+    raw_args.extend([head.into(), "--".into()]);
     raw_args.extend(paths.iter().cloned());
     let raw = exec
         .run_with(
