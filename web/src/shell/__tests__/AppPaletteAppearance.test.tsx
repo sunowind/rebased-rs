@@ -62,6 +62,49 @@ afterEach(async () => {
   await setLocale('en');
 });
 
+const assertTheme = (on: boolean) => {
+  for (const node of [document.documentElement, document.body]) {
+    expect(node.classList.contains(on ? 'ij-dark' : 'ij-light')).toBe(true);
+    expect(node.classList.contains(on ? 'ij-light' : 'ij-dark')).toBe(false);
+  }
+  expect(document.documentElement.style.colorScheme).toBe(on ? 'dark' : 'light');
+  expect(document.querySelector<HTMLMetaElement>('meta[data-rebased-active]')?.content).toBe(on ? '#232528' : '#f3f4f6');
+};
+
+it.each([
+  { id: 'A28', radio: 'Auto (follow system)', mode: 'auto', dark: true, initial: 'light' },
+  { id: 'A29', radio: 'Light', mode: 'light', dark: false, initial: 'dark' },
+  { id: 'A30', radio: 'Dark', mode: 'dark', dark: true, initial: 'light' },
+] as const)('$id: Settings → $radio survives a shell remount and reopens checked', async ({ radio, mode, dark, initial }) => {
+  const persisted = host(initial, true);
+  const first = await mount();
+  const open = () => fireEvent.click(screen.getByRole('button', { name: 'Settings…' }));
+  const option = () => screen.getByRole('radio', { name: radio }) as HTMLInputElement;
+  assertTheme(!dark);
+  open();
+  expect(option().checked).toBe(false);
+  fireEvent.click(option());
+  expect(option().checked).toBe(true);
+  assertTheme(!dark);
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(persisted()).toMatchObject({ themeMode: mode, consoleLineLimit: 987 });
+  assertTheme(dark);
+  if (mode === 'auto') {
+    // Host event only: no macOS appearance change is simulated at the OS level.
+    act(() => rpcTransport.emitEvent('appThemeEvent', { theme: theme(false) }));
+    assertTheme(false);
+    expect(persisted().themeMode).toBe('auto');
+  }
+  first.unmount();
+  await mount();
+  assertTheme(dark);
+  open();
+  expect(option().checked).toBe(true);
+  expect(rpcTransport.callsOf('appGetState')).toHaveLength(2);
+  expect(rpcTransport.callsOf('appUpdateSettings')).toHaveLength(1);
+});
+
 it.each([
   { id: 'A51', title: 'Theme: Auto', mode: 'auto', dark: true, initial: 'light' },
   { id: 'A52', title: 'Theme: Light', mode: 'light', dark: false, initial: 'dark' },
@@ -70,14 +113,6 @@ it.each([
   rpcTransport.persistedValue('app', 'shell.locale', 'en');
   const persisted = host(initial, true);
   const first = await mount();
-  const assertTheme = (on: boolean) => {
-    for (const node of [document.documentElement, document.body]) {
-      expect(node.classList.contains(on ? 'ij-dark' : 'ij-light')).toBe(true);
-      expect(node.classList.contains(on ? 'ij-light' : 'ij-dark')).toBe(false);
-    }
-    expect(document.documentElement.style.colorScheme).toBe(on ? 'dark' : 'light');
-    expect(document.querySelector<HTMLMetaElement>('meta[data-rebased-active]')?.content).toBe(on ? '#232528' : '#f3f4f6');
-  };
   assertTheme(!dark);
   await select(title);
   assertTheme(dark);
