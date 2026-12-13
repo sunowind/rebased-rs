@@ -37,27 +37,43 @@ pub fn non_interactive_env() -> HashMap<String, String> {
 /// reporting a conflict. Checking only status, or only the final tree,
 /// misses paths installed by intermediate commits during replay.
 pub async fn ensure_no_ignored_files(exec: &GitExecutor, root: &Path) -> Result<(), CoreError> {
-    let ignored = exec
+    reject_other_files(
+        exec,
+        root,
+        &["--ignored", "--exclude-standard"],
+        "ignored files",
+    )
+    .await
+}
+
+/// A tracked-only autostash can restore an older .gitignore. Check all
+/// untracked paths, including those *not* currently ignored, before saving.
+pub async fn ensure_no_untracked_files(exec: &GitExecutor, root: &Path) -> Result<(), CoreError> {
+    reject_other_files(exec, root, &[], "untracked or ignored files").await
+}
+
+async fn reject_other_files(
+    exec: &GitExecutor,
+    root: &Path,
+    filters: &[&str],
+    kind: &str,
+) -> Result<(), CoreError> {
+    let mut args = vec!["--no-optional-locks", "ls-files", "--others", "-z"];
+    args.extend_from_slice(filters);
+    let others = exec
         .run_with(
             Some(root),
-            &[
-                "--no-optional-locks",
-                "ls-files",
-                "--others",
-                "--ignored",
-                "--exclude-standard",
-                "-z",
-            ],
+            &args,
             ExecOptions {
                 quiet: true,
                 ..Default::default()
             },
         )
         .await?;
-    if !ignored.stdout.is_empty() {
-        return Err(CoreError::Other(
-            "Git may overwrite ignored files. Back them up and move them out of the worktree before retrying.".into(),
-        ));
+    if !others.stdout.is_empty() {
+        return Err(CoreError::Other(format!(
+            "Git may overwrite {kind}. Back them up and move them out of the worktree before retrying."
+        )));
     }
     Ok(())
 }
