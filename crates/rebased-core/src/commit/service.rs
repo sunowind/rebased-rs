@@ -350,13 +350,16 @@ impl CommitService {
         }
     }
 
-    /// Commit-banner abort. The host holds its CommitService lock through validation and Git.
-    pub async fn abort_operation(
+    /// Commit and Log share the same step check. The host holds its CommitService
+    /// lock through validation and Git, not while the user reviews the banner.
+    pub async fn banner_operation(
         &self,
+        action: &str,
         root: &str,
         expected: OngoingOperation,
         token: Option<&str>,
-    ) -> Result<(), CoreError> {
+    ) -> Result<Option<crate::ops::engine::OperationOutcome>, CoreError> {
+        use crate::ops::engine;
         let stale = || {
             CoreError::Invalid(
                 "The operation changed or cannot be verified. Refresh and confirm again.".into(),
@@ -396,15 +399,29 @@ impl CommitService {
         } else if token.is_some() {
             return Err(stale());
         }
-        // Do not re-detect and silently abort a different kind. An external CLI can
-        // still race this last check; Git provides no compare-and-abort primitive.
-        let args = if expected == OngoingOperation::Bisect {
-            ["bisect", "reset"]
-        } else {
-            [crate::ops::engine::operation_word(expected), "--abort"]
-        };
-        repo.batch(async { self.exec.run(Some(repo.root()), &args).await.map(|_| ()) })
-            .await
+        // This is not an atomic lock against a concurrent external Git process.
+        repo.batch(async {
+            let root = repo.root();
+            match action {
+                "continue" => engine::continue_operation_for(&self.exec, root, expected)
+                    .await
+                    .map(Some),
+                "skip" => engine::skip_commit_for(&self.exec, root, expected)
+                    .await
+                    .map(Some),
+                "abort" => {
+                    let args = if expected == OngoingOperation::Bisect {
+                        ["bisect", "reset"]
+                    } else {
+                        [engine::operation_word(expected), "--abort"]
+                    };
+                    self.exec.run(Some(root), &args).await?;
+                    Ok(None)
+                }
+                _ => Err(CoreError::Invalid("Unknown banner action".into())),
+            }
+        })
+        .await
     }
 
     /// `ready`: the initial state plus the persisted message draft.

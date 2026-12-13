@@ -6,7 +6,7 @@ use crate::repo::Repository;
 use rebased_types::{OngoingOperation, RepoInfo};
 
 #[cfg(unix)]
-pub(super) fn snapshot(repo: &Repository, info: &RepoInfo) -> Option<(String, String)> {
+pub(crate) fn snapshot(repo: &Repository, info: &RepoInfo) -> Option<(String, String)> {
     use rustix::fs::{open, openat, Mode, OFlags};
     use std::fs::{File, Metadata};
     use std::hash::{BuildHasher, Hash, Hasher, RandomState};
@@ -90,6 +90,6 @@ pub(super) fn snapshot(repo: &Repository, info: &RepoInfo) -> Option<(String, St
 }
 
 #[cfg(not(unix))]
-pub(super) fn snapshot(_: &Repository, _: &RepoInfo) -> Option<(String, String)> {
+pub(crate) fn snapshot(_: &Repository, _: &RepoInfo) -> Option<(String, String)> {
     None
 }

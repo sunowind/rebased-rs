@@ -1559,6 +1559,8 @@ export type RepoHead = {
 	detached: boolean,
 	/**  Ongoing operation; `None` serializes as `"none"`. */
 	operation: OngoingOperation,
+	/**  Same observed rebase step as the Commit sidebar; never reused between repositories. */
+	rebaseAbortToken?: string | null,
 };
 
 /**  State of one open repository. */

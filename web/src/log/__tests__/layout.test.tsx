@@ -85,11 +85,11 @@ function mockServer(delayedThird?: Promise<DetailsResult>) {
   return () => saved;
 }
 
-function view(tabId: string, initialSettings: LogUiSettings) {
+function view(tabId: string, initialSettings: LogUiSettings, rebase = false) {
   const head = { branch: 'main', hash: sha(2), detached: false, operation: 'none' } as const;
   const initial: LogInit = {
     tabId, mode: 'log', title: 'Log', multi: true, root: A, refs: [], head,
-    repos: [A, B].map((root, color) => ({ root, name: 'project', color, head })),
+    repos: [A, B].map((root, color) => ({ root, name: 'project', color, head: rebase ? { ...head, detached: true, operation: 'rebase', rebaseAbortToken: 'step-' + color } : head })),
     filters: { branches: [], users: [], paths: [], text: '', regex: false, matchCase: false },
     options: { sort: 'date', firstParent: false },
     settings: initialSettings, me: { name: 'Author', email: 'qa@example.invalid' },
@@ -230,4 +230,29 @@ it('does not write an unfinished width drag after its Log tab has closed', async
   fireEvent.mouseMove(document, { clientX: 800 });
   fireEvent.mouseUp(document, { clientX: 800 });
   expect(calls('setSettings')).toHaveLength(0);
+});
+
+
+it('C13.32–34: Log targets the clicked step in the second same-name repo; Skip and Abort require distinct confirmations', async () => {
+  const saved = mockServer();
+  const { container } = view('rebase', saved(), true);
+  await screen.findByText('fixture commit 2');
+  const clicked = (name: string) => within(screen.getByText('Rebasing is in progress in ' + B).closest<HTMLElement>('.banner')!).getByRole('button', { name });
+  const expected = { root: B, expectedOperation: 'rebase', rebaseAbortToken: 'step-1' };
+  await act(async () => { fireEvent.click(clicked('Continue')); });
+  expect(rpcTransport.paramsOf('logAction')).toEqual({ command: 'command', args: { id: 'ideagittool.continueOperation', args: expected } });
+  for (const [name, id] of [['Skip', 'skipCommit'], ['Abort', 'abortOperation']]) {
+    const count = rpcTransport.callsOf('logAction').length;
+    fireEvent.click(clicked(name));
+    const warning = screen.getByRole('alertdialog');
+    expect(warning.textContent).toContain(B);
+    expect(warning.textContent).not.toContain(A);
+    fireEvent.click(within(warning).getByRole('button', { name: 'Cancel' }));
+    expect(rpcTransport.callsOf('logAction')).toHaveLength(count);
+    fireEvent.click(clicked(name));
+    await act(async () => { fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name })); });
+    expect(rpcTransport.callsOf('logAction')).toHaveLength(count + 1);
+    expect(rpcTransport.paramsOf('logAction')).toEqual({ command: 'command', args: { id: 'ideagittool.' + id, args: expected } });
+  }
+  expect(container.querySelectorAll('[role="alertdialog"]')).toHaveLength(0);
 });

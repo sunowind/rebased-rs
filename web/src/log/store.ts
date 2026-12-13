@@ -688,14 +688,14 @@ export class LogStore {
 
   /** Runs a log action on the host (`log:<tabId>` / `action { command, args }`). */
   sendAction(command: string, args?: unknown) {
-    void commands.logAction(this.tabId, { command, args: (args ?? null) as Value }).catch(e => {
+    return commands.logAction(this.tabId, { command, args: (args ?? null) as Value }).catch(e => {
       this.cb.onError?.(e);
     });
   }
 
   /** A host-level command (the old VS Code command surface, e.g. ideagittool.fetch). */
   sendCommand(id: string, args?: unknown) {
-    this.sendAction('command', { id, args });
+    return this.sendAction('command', { id, args });
   }
 
   copyText(text: string) {

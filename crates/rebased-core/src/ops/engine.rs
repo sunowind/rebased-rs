@@ -1073,7 +1073,15 @@ pub async fn continue_operation(
     exec: &GitExecutor,
     root: &Path,
 ) -> Result<OperationOutcome, CoreError> {
-    let op = detect_operation(exec, root).await;
+    continue_operation_for(exec, root, detect_operation(exec, root).await).await
+}
+
+// A verified banner must not re-detect a different operation and act on it.
+pub(crate) async fn continue_operation_for(
+    exec: &GitExecutor,
+    root: &Path,
+    op: OngoingOperation,
+) -> Result<OperationOutcome, CoreError> {
     if op == OngoingOperation::None {
         return Err(CoreError::Invalid(
             "There is no operation in progress".into(),
@@ -1143,7 +1151,15 @@ pub async fn continue_operation(
 /// Skip the current commit of the rebase / cherry-pick / revert in
 /// progress.
 pub async fn skip_commit(exec: &GitExecutor, root: &Path) -> Result<OperationOutcome, CoreError> {
-    let op = detect_operation(exec, root).await;
+    skip_commit_for(exec, root, detect_operation(exec, root).await).await
+}
+
+// A verified banner must not re-detect a different operation and act on it.
+pub(crate) async fn skip_commit_for(
+    exec: &GitExecutor,
+    root: &Path,
+    op: OngoingOperation,
+) -> Result<OperationOutcome, CoreError> {
     match op {
         OngoingOperation::Rebase | OngoingOperation::CherryPick | OngoingOperation::Revert => {}
         _ => return Err(CoreError::Invalid("There is no rebase in progress".into())),

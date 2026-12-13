@@ -17,6 +17,7 @@ pub mod changelists;
 pub mod git_ops;
 pub mod patch;
 mod rebase;
+pub(crate) use rebase::snapshot as rebase_snapshot;
 pub mod service;
 pub mod shelf;
 pub mod stash;

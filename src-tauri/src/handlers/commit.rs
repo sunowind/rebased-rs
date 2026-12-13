@@ -357,7 +357,10 @@ pub async fn dispatch(
                     error
                 })?
         }
-        "operation" => operation(app, state, &params).await?,
+        "operation" => operation(app, state, &params).await.map_err(|error| {
+            crate::events::emit_error_toast(app, "Git Operation", error.message.clone());
+            error
+        })?,
         other => return Err(unknown_method("commit", other)),
     };
     if is_mutating(method) {
@@ -2923,52 +2926,48 @@ async fn merge_conflict(
     Ok(json!({ "sessionId": session_id }))
 }
 
-async fn abort_banner_operation(state: &AppState, params: &Value) -> Result<(), RpcError> {
+async fn run_banner_operation(
+    state: &AppState,
+    params: &Value,
+) -> Result<Option<engine::OperationOutcome>, RpcError> {
     let root = params["root"]
         .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| invalid("Abort requires an explicit repository"))?;
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| invalid("Git operation requires an explicit repository"))?;
     let expected = serde_json::from_value(params["expectedOperation"].clone())
-        .map_err(|_| invalid("Abort requires an operation"))?;
-    state
+        .map_err(|_| invalid("Refresh and select the current operation"))?;
+    let action = params["action"]
+        .as_str()
+        .ok_or_else(|| invalid("Missing banner action"))?;
+    let result = state
         .commit
         .lock()
         .await
-        .abort_operation(root, expected, params["rebaseAbortToken"].as_str())
+        .banner_operation(action, root, expected, params["rebaseAbortToken"].as_str())
         .await?;
-    Ok(())
+    if matches!(
+        result,
+        Some(
+            engine::OperationOutcome::Error { .. } | engine::OperationOutcome::LocalChanges { .. }
+        )
+    ) {
+        return Err(invalid("Git could not complete the operation. Check the repository status and Git Console, then retry."));
+    }
+    Ok(result)
 }
 
-async fn operation(app: &AppHandle, state: &AppState, params: &Value) -> Result<Value, RpcError> {
-    let action = str_field(params, "action")
-        .ok_or_else(|| invalid("commit.operation requires an action"))?;
-    if action == "abort" {
-        if let Err(error) = abort_banner_operation(state, params).await {
-            crate::events::emit_error_toast(app, "Abort", error.message.clone());
-            return Err(error);
-        }
+pub(super) async fn operation(
+    app: &AppHandle,
+    state: &AppState,
+    params: &Value,
+) -> Result<Value, RpcError> {
+    let Some(outcome) = run_banner_operation(state, params).await? else {
         return Ok(Value::Null);
-    }
-    let root = crate::handlers::require_root(state, str_field(params, "root"))?;
-    let root = if action == "continue" {
-        crate::handlers::require_open_repo(state, &root)?
-    } else {
-        root
     };
-    let root_path = Path::new(&root);
-    let outcome = match action.as_str() {
-        "continue" => {
-            let Some(outcome) =
-                crate::handlers::continue_with_feedback(app, state, root_path).await?
-            else {
-                return Ok(Value::Null);
-            };
-            outcome
-        }
-        "skip" => engine::skip_commit(&state.executor, root_path).await?,
-        other => return Err(invalid(format!("unknown operation action {other:?}"))),
-    };
-    dialog::open_conflicts_if_any(app, state, &root).await?;
+    let root = params["root"]
+        .as_str()
+        .ok_or_else(|| invalid("Missing operation root"))?;
+    dialog::open_conflicts_if_any(app, state, root).await?;
     Ok(outcome_json(&outcome))
 }
 
@@ -4882,6 +4881,136 @@ mod tests {
             json!({"action":"abort", "root": root, "expectedOperation": row["operation"], "rebaseAbortToken": row["rebaseAbortToken"]})
         }
 
+        fn log_request(state: &AppState, root: &Path, id: &str) -> Value {
+            let repo = state.repos.get(root.to_str().unwrap()).unwrap();
+            let head = rebased_core::log::model::repo_head(&repo);
+            let wire = json!({"id": id, "args": {"root": root, "expectedOperation": head.operation,
+                "rebaseAbortToken": head.rebase_abort_token}});
+            crate::handlers::log::banner_log_request(state, id, &wire)
+                .unwrap()
+                .unwrap()
+        }
+
+        #[tokio::test]
+        async fn skip_then_continue_targets_only_the_reviewed_step_even_when_head_does_not_move() {
+            let mut cleanup = Cleanup::new();
+            let state = test_state();
+            let a = fixture(&mut cleanup, false);
+            let b = fixture(&mut cleanup, false);
+            write(&a, "a.txt", "second\n");
+            git(&a, &["commit", "-qm", "second", "--", "a.txt"]);
+            write(&a, "tail.txt", "later clean step\n");
+            git(&a, &["add", "--", "tail.txt"]);
+            git(&a, &["commit", "-qm", "tail"]);
+            git(&b, &["checkout", "-q", "main"]);
+            write(&b, "a.txt", "different upstream\n");
+            git(&b, &["commit", "-qm", "other upstream", "--", "a.txt"]);
+            git(&b, &["checkout", "-q", "feat"]);
+            let main = git(&a, &["rev-parse", "main"]);
+            assert_ne!(main, git(&b, &["rev-parse", "main"]));
+            conflict(&a, "--merge");
+            conflict(&b, "--apply");
+            let mut first = request(&state, &a).await;
+            first["action"] = json!("skip");
+            let other = request(&state, &b).await;
+            let untouched = snapshot(&b);
+            let before = snapshot(&a);
+            let skip = log_request(&state, &a, "ideagittool.skipCommit");
+            assert_eq!(skip, first);
+            let mut swapped = skip.clone();
+            swapped["root"] = other["root"].clone();
+            assert!(run_banner_operation(&state, &swapped).await.is_err());
+            assert_eq!(snapshot(&a), before);
+            assert_eq!(snapshot(&b), untouched);
+            assert_eq!(
+                git(&a, &["show", "-s", "--format=%s", "REBASE_HEAD"]).trim(),
+                "feat"
+            );
+            let outcome = run_banner_operation(&state, &skip).await.unwrap().unwrap();
+            assert!(matches!(
+                outcome,
+                engine::OperationOutcome::Conflicts { .. }
+            ));
+            assert_eq!(git(&a, &["rev-parse", "HEAD"]), main);
+            assert_eq!(
+                git(&a, &["show", "-s", "--format=%s", "REBASE_HEAD"]).trim(),
+                "second"
+            );
+            assert_eq!(snapshot(&b), untouched);
+            let second = snapshot(&a);
+            assert_ne!(second.1, before.1);
+            assert_eq!(second.3, before.3);
+            for action in ["continue", "skip", "abort"] {
+                first["action"] = json!(action);
+                assert!(run_banner_operation(&state, &first).await.is_err());
+                assert_eq!(snapshot(&a), second);
+                assert_eq!(snapshot(&b), untouched);
+            }
+            write(&a, "a.txt", "second resolved\n");
+            git(&a, &["add", "--", "a.txt"]);
+            let mut current = request(&state, &a).await;
+            current["action"] = json!("continue");
+            state.set_active_root(Some(b.to_string_lossy().into_owned()));
+            assert_ne!(first["rebaseAbortToken"], current["rebaseAbortToken"]);
+            assert_eq!(
+                current,
+                log_request(&state, &a, "ideagittool.continueOperation")
+            );
+            write(&a, "a.txt", "later unstaged edit\n");
+            let dirty = snapshot(&a);
+            assert!(run_banner_operation(&state, &current)
+                .await
+                .unwrap_err()
+                .message
+                .contains("unstaged"));
+            assert_eq!(snapshot(&a), dirty);
+            write(&a, "a.txt", "second resolved\n");
+            let outcome = run_banner_operation(&state, &current)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(outcome.is_success(), "{}", outcome.output());
+            assert_eq!(git(&a, &["branch", "--show-current"]).trim(), "feat");
+            assert_eq!(git(&a, &["rev-parse", "HEAD~2"]), main);
+            assert_eq!(
+                git(&a, &["log", "--format=%s", "main..HEAD"]).trim(),
+                "tail\nsecond"
+            );
+            assert_eq!(git(&a, &["show", "HEAD:a.txt"]), "second resolved\n");
+            assert_eq!(git(&a, &["show", "HEAD:tail.txt"]), "later clean step\n");
+            assert_eq!(git(&a, &["status", "--porcelain"]), "?? keep\n");
+            assert_eq!(snapshot(&a).3, before.3);
+            assert_eq!(snapshot(&b), untouched);
+            assert_eq!(
+                git(&b, &["show", "-s", "--format=%s", "REBASE_HEAD"]).trim(),
+                "feat"
+            );
+        }
+
+        #[tokio::test]
+        async fn resolve_prepares_the_clicked_rows_only_and_dismissal_does_not_stage() {
+            let mut cleanup = Cleanup::new();
+            let state = test_state();
+            let a = fixture(&mut cleanup, false);
+            let b = fixture(&mut cleanup, false);
+            conflict(&a, "--merge");
+            conflict(&b, "--merge");
+            request(&state, &a).await;
+            request(&state, &b).await;
+            let before = (snapshot(&a), snapshot(&b));
+            let root = a.to_str().unwrap();
+            let (id, payload) = dialog::prepare_conflicts_dialog(&state, root)
+                .await
+                .unwrap();
+            let rows = payload["rows"].as_array().unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0]["key"], format!("{root}\0a.txt"));
+            assert_eq!(rows[0]["root"], root);
+            dialog::end_conflict_dialog(&state, &id);
+            assert!(dialog::prepare_conflicts_dialog(&state, "").await.is_err());
+            assert_eq!((snapshot(&a), snapshot(&b)), before);
+        }
+
         #[tokio::test]
         async fn only_the_confirmed_worktree_aborts_even_if_another_repo_is_active() {
             let mut cleanup = Cleanup::new();
@@ -4898,15 +5027,17 @@ mod tests {
             for field in ["root", "expectedOperation", "rebaseAbortToken"] {
                 let mut missing = confirm.clone();
                 missing.as_object_mut().unwrap().remove(field);
-                assert!(abort_banner_operation(&state, &missing).await.is_err());
+                assert!(run_banner_operation(&state, &missing).await.is_err());
             }
             let mut swapped = confirm.clone();
             swapped["root"] = other["root"].clone();
-            assert!(abort_banner_operation(&state, &swapped).await.is_err());
+            assert!(run_banner_operation(&state, &swapped).await.is_err());
             assert_eq!(snapshot(&a), conflicted);
             assert_eq!(snapshot(&b), untouched);
 
-            abort_banner_operation(&state, &confirm).await.unwrap();
+            let abort = log_request(&state, &a, "ideagittool.abortOperation");
+            assert_eq!(abort, confirm);
+            run_banner_operation(&state, &abort).await.unwrap();
             assert_eq!(git(&a, &["branch", "--show-current"]).trim(), "feat");
             assert_eq!(snapshot(&a), initial);
             assert_eq!(
@@ -4926,8 +5057,8 @@ mod tests {
                     .detect_operation(),
                 OngoingOperation::Rebase
             );
-            assert!(abort_banner_operation(&state, &confirm).await.is_err());
-            abort_banner_operation(&state, &other).await.unwrap();
+            assert!(run_banner_operation(&state, &confirm).await.is_err());
+            run_banner_operation(&state, &other).await.unwrap();
             assert_eq!(git(&b, &["branch", "--show-current"]).trim(), "feat");
         }
 
@@ -4943,14 +5074,14 @@ mod tests {
                 git(&root, &["rebase", "--abort"]);
                 conflict(&root, mode);
                 assert_eq!(snapshot(&root), before);
-                assert!(abort_banner_operation(&state, &old).await.is_err());
+                assert!(run_banner_operation(&state, &old).await.is_err());
                 assert_eq!(snapshot(&root), before);
                 let new = request(&state, &root).await;
                 assert_ne!(old["rebaseAbortToken"], new["rebaseAbortToken"]);
                 git(&root, &["rebase", "--abort"]);
                 git_may_fail(&root, &["merge", "main"]);
                 let merge = snapshot(&root);
-                assert!(abort_banner_operation(&state, &new).await.is_err());
+                assert!(run_banner_operation(&state, &new).await.is_err());
                 assert!(root.join(".git/MERGE_HEAD").is_file());
                 assert_eq!(snapshot(&root), merge);
             }
@@ -4966,7 +5097,7 @@ mod tests {
             let before = snapshot(&root);
             fs::write(root.join(".git/index.lock"), b"busy").unwrap();
             assert_eq!(
-                abort_banner_operation(&state, &confirm)
+                run_banner_operation(&state, &confirm)
                     .await
                     .unwrap_err()
                     .code,

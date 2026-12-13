@@ -129,6 +129,19 @@ where
 
 // ---------------------------------------------------------------- conflicts
 
+pub(super) async fn prepare_conflicts_dialog(
+    state: &AppState,
+    root: &str,
+) -> Result<(String, Value), RpcError> {
+    if root.trim().is_empty() {
+        return Err(invalid("Select a repository to resolve conflicts"));
+    }
+    let (_, repo) = require_repo(state, Some(root.to_string()))?;
+    let snapshot = state.conflicts.start_session(&repo, None).await?;
+    let payload = snapshot_payload(state, &snapshot);
+    Ok((snapshot.session_id, payload))
+}
+
 /// Starts an iterative Conflicts session for `root` and opens the
 /// `commit.conflicts` dialog in the background (fire-and-forget: the ops
 /// call returns while the user resolves). Returns the dialog session id.
@@ -137,10 +150,7 @@ pub async fn start_conflicts_dialog(
     state: &AppState,
     root: &str,
 ) -> Result<String, RpcError> {
-    let (_, repo) = require_repo(state, Some(root.to_string()))?;
-    let snapshot = state.conflicts.start_session(&repo, None).await?;
-    let session_id = snapshot.session_id.clone();
-    let payload = snapshot_payload(state, &snapshot);
+    let (session_id, payload) = prepare_conflicts_dialog(state, root).await?;
     let methods = conflicts_methods(app, &session_id);
     let dialog_app = app.clone();
     let host = Arc::clone(&state.dialogs);

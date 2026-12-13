@@ -6,6 +6,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { Change, LogFilters, LogInit } from '../types/bindings';
 import { Split } from '../lib/components';
+import { GitOperationBanner } from '../lib/gitOperationBanner';
 import { Icon } from '../lib/icons';
 import { shortcutKey } from '../lib/keys';
 import { t } from '../lib/l10n';
@@ -147,28 +148,12 @@ function OperationBanner() {
       {repos.map(r => {
         const op = r.head.operation;
         const branch = r.head.detached ? undefined : (r.head.branch ?? undefined);
+        const label = s.repos.some(other => other.root !== r.root && other.name === r.name) ? r.root : r.name;
         return (
-          <div class="banner warning" key={r.root}>
-            <span>
-              {operationText(names[op] ?? op, branch, s.init.multi ? r.name : undefined)}
-            </span>
-            <span class="spacer" />
-            {op !== 'bisect' && (
-              <>
-                <button type="button" class="link" onClick={() => s.sendCommand('ideagittool.continueOperation', { root: r.root })}>
-                  {t('Continue')}
-                </button>
-                {op === 'rebase' && (
-                  <button type="button" class="link" onClick={() => s.sendCommand('ideagittool.skipCommit', { root: r.root })}>
-                    {t('Skip')}
-                  </button>
-                )}
-                <button type="button" class="link" onClick={() => s.sendCommand('ideagittool.abortOperation', { root: r.root })}>
-                  {t('Abort')}
-                </button>
-              </>
-            )}
-          </div>
+          <GitOperationBanner key={JSON.stringify([r.root, op, r.head.hash, r.head.rebaseAbortToken])}
+            repo={{ root: r.root, operation: op, rebaseAbortToken: r.head.rebaseAbortToken }}
+            text={operationText(names[op] ?? op, branch, s.init.multi ? label : undefined)}
+            logCommand={(id, target) => s.sendCommand(id, target)} />
         );
       })}
     </>

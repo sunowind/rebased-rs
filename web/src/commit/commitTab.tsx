@@ -5,8 +5,8 @@
 // VS Code `gitCommand` / `activeFileKey` bridges are removed (docs/PLAN.md §1.2) and Blame / File
 // History jump to the embedding shell through the optional callbacks instead.
 
-import type { ComponentChildren } from 'preact';
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { GitOperationBanner } from '../lib/gitOperationBanner';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { commands, fire, persist, persisted } from '../lib/rpc';
 import { ActionButton, Separator, Split, Toolbar, Tree, TreeNode } from '../lib/components';
 import { externalToolEntries } from '../lib/externalTools';
@@ -43,70 +43,6 @@ export function operationText(r: CommitRepoInfo, multi: boolean): string {
     default:
       return '';
   }
-}
-
-/** "Continue …" / "Abort …" links of the operation banner. */
-const OPERATION_ACTIONS: Record<string, { continue: string; abort: string }> = {
-  rebase: { continue: t('Continue Rebase'), abort: t('Abort Rebase') },
-  merge: { continue: t('Continue Merge'), abort: t('Abort Merge') },
-  'cherry-pick': { continue: t('Continue Cherry-Pick'), abort: t('Abort Cherry-Pick') },
-  revert: { continue: t('Continue Revert'), abort: t('Abort Revert') },
-  am: { continue: t('Continue Apply'), abort: t('Abort Apply') },
-  bisect: { continue: t('Continue Bisect'), abort: t('Abort Bisect') },
-};
-
-function OperationBanner({ repo, children }: { repo: CommitRepoInfo; children: ComponentChildren }) {
-  const [confirming, setConfirming] = useState(false);
-  const [pending, setPending] = useState(false);
-  const submitting = useRef(false);
-  const warningId = useId();
-  const cancel = useRef<HTMLButtonElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const label = OPERATION_ACTIONS[repo.operation].abort;
-  const rebase = repo.operation === 'rebase';
-  const unverifiable = rebase && !repo.rebaseAbortToken;
-  useLayoutEffect(() => {
-    if (!confirming) return;
-    cancel.current?.focus();
-    return () => trigger.current?.focus();
-  }, [confirming]);
-
-  const abort = () => {
-    if (unverifiable || submitting.current) return;
-    submitting.current = true;
-    setPending(true);
-    setConfirming(false);
-    fire(commands.commitOperation({
-      action: 'abort', root: repo.root, expectedOperation: repo.operation,
-      rebaseAbortToken: repo.rebaseAbortToken,
-    }).finally(() => {
-      submitting.current = false;
-      setPending(false);
-    }));
-  };
-
-  if (!confirming) {
-    return (
-      <div class="banner operation-banner">
-        {children}
-        <button ref={trigger} type="button" class="link" disabled={pending || unverifiable}
-          onClick={rebase ? () => setConfirming(true) : abort}>{label}</button>
-        {unverifiable && <span role="status">{t('Cannot verify this rebase. Refresh before aborting.')}</span>}
-      </div>
-    );
-  }
-  return (
-    <div class="banner warning operation-banner" role="alertdialog" aria-label={label} aria-describedby={warningId} onKeyDown={e => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      e.stopPropagation();
-      setConfirming(false);
-    }}>
-      <span id={warningId} class="commit-abort-warning">{t('{0} in {1}? Local changes may be lost.', label, repo.root)}</span>
-      <button ref={cancel} type="button" class="link" onClick={() => setConfirming(false)}>{t('Cancel')}</button>
-      <button type="button" class="link" onClick={abort}>{t('Abort')}</button>
-    </div>
-  );
 }
 
 export interface CommitTabProps {
@@ -596,26 +532,8 @@ export function CommitTab({ state, activeRoot, onPreviewDiff, onOpenBlame, onSho
       </Toolbar>
       {ops.map(r => (
         // A confirmation belongs to this exact displayed operation, not to the next one after a refresh.
-        <OperationBanner repo={r} key={JSON.stringify([activeRoot, r.root, r.operation, r.headHash, r.branch, r.rebaseHeadName, r.operationTarget, r.rebaseAbortToken])}>
-          <span>{operationText(r, multiRepo)}</span>
-          <span class="spacer" />
-          {state.conflicts.some(c => c.root === r.root) ? (
-            <button type="button" class="link" onClick={() => fire(commands.commitResolveConflicts({ root: r.root }))}>
-              {t('Resolve…')}
-            </button>
-          ) : (
-            r.operation !== 'bisect' && (
-              <button type="button" class="link" onClick={() => fire(commands.commitOperation({ action: 'continue', root: r.root }))}>
-                {OPERATION_ACTIONS[r.operation]?.continue}
-              </button>
-            )
-          )}
-          {(r.operation === 'rebase' || r.operation === 'cherry-pick' || r.operation === 'revert') && (
-            <button type="button" class="link" onClick={() => fire(commands.commitOperation({ action: 'skip', root: r.root }))}>
-              {t('Skip Commit')}
-            </button>
-          )}
-        </OperationBanner>
+        <GitOperationBanner key={JSON.stringify([activeRoot, r.root, r.operation, r.headHash, r.branch, r.rebaseHeadName, r.operationTarget, r.rebaseAbortToken])}
+          repo={r} text={operationText(r, multiRepo)} conflicts={state.conflicts.some(c => c.root === r.root)} />
       ))}
       {state.conflicts.length > 0 && ops.length === 0 && (
         <div class="banner warning">

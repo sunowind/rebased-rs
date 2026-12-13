@@ -786,6 +786,7 @@ fn strip_shortlog_count(line: &str) -> String {
 pub fn repo_head(repo: &Repository) -> RepoHead {
     let info = repo.info();
     RepoHead {
+        rebase_abort_token: crate::commit::rebase_snapshot(repo, &info).map(|(_, token)| token),
         branch: info.branch,
         hash: info.head_hash,
         detached: info.detached,

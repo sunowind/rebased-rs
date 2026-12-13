@@ -1450,22 +1450,27 @@ async fn worktree_action(
     Ok(Value::Null)
 }
 
-fn continue_log_root(state: &AppState, args: &Value) -> Result<String, RpcError> {
-    // The Log banner's row is scoped to its own repository, not necessarily
-    // the active one in a multi-root workbench.
-    let explicit = args
-        .get("args")
-        .and_then(|nested| nested.get("root"))
-        .or_else(|| args.get("root"));
-    let root = match explicit {
-        Some(value) => value
-            .as_str()
-            .filter(|root| !root.trim().is_empty())
-            .ok_or_else(|| invalid("Continue Git Operation requires a valid repository root"))?
-            .to_string(),
-        None => args_root(state, args)?,
+// sendCommand nests the clicked row in args.args. Never substitute the active
+// repository or the tab's outer root, including for Skip and Abort.
+pub(super) fn banner_log_request(
+    state: &AppState,
+    id: &str,
+    args: &Value,
+) -> Result<Option<Value>, RpcError> {
+    let action = match id {
+        "ideagittool.continueOperation" => "continue",
+        "ideagittool.skipCommit" => "skip",
+        "ideagittool.abortOperation" => "abort",
+        _ => return Ok(None),
     };
-    require_open_repo(state, &root)
+    let mut target = args["args"].clone();
+    let root = target["root"]
+        .as_str()
+        .filter(|r| !r.trim().is_empty())
+        .ok_or_else(|| invalid("Git operation requires a valid repository root"))?;
+    require_open_repo(state, root)?;
+    target["action"] = json!(action);
+    Ok(Some(target))
 }
 
 async fn host_command(app: &AppHandle, state: &AppState, args: &Value) -> Result<Value, RpcError> {
@@ -1474,11 +1479,10 @@ async fn host_command(app: &AppHandle, state: &AppState, args: &Value) -> Result
         crate::handlers::ops::open_targeted_remotes_dialog(app, state, &args["args"]).await?;
         return Ok(Value::Null);
     }
-    let root = if id == "ideagittool.continueOperation" {
-        continue_log_root(state, args)?
-    } else {
-        args_root(state, args)?
-    };
+    if let Some(params) = banner_log_request(state, &id, args)? {
+        return super::commit::operation(app, state, &params).await;
+    }
+    let root = args_root(state, args)?;
     match id.as_str() {
         "ideagittool.fetch" => {
             rebased_core::ops::remote::fetch(
@@ -1517,24 +1521,6 @@ async fn host_command(app: &AppHandle, state: &AppState, args: &Value) -> Result
             )
             .await?;
             Ok(outcome_json(&outcome))
-        }
-        "ideagittool.continueOperation" => {
-            let Some(outcome) =
-                crate::handlers::continue_with_feedback(app, state, Path::new(&root)).await?
-            else {
-                return Ok(Value::Null);
-            };
-            dialog::open_conflicts_if_any(app, state, &root).await?;
-            Ok(outcome_json(&outcome))
-        }
-        "ideagittool.skipCommit" => {
-            let outcome = engine::skip_commit(&state.executor, Path::new(&root)).await?;
-            dialog::open_conflicts_if_any(app, state, &root).await?;
-            Ok(outcome_json(&outcome))
-        }
-        "ideagittool.abortOperation" => {
-            engine::abort_operation(&state.executor, Path::new(&root)).await?;
-            Ok(Value::Null)
         }
         // `Vcs.Branches` tag submenu: repository-level diff with the
         // working tree (no single file is required).
@@ -3468,21 +3454,32 @@ mod tests {
         let clicked = clicked.root().to_string_lossy().into_owned();
         state.set_active_root(Some(active.clone()));
 
-        assert_eq!(
-            continue_log_root(&state, &json!({"root": active, "args": {"root": clicked}})).unwrap(),
-            clicked
-        );
-        assert_eq!(
-            continue_log_root(&state, &json!({"args": {}})).unwrap(),
-            active
-        );
-        for malformed in [Value::Null, json!(" "), json!(5)] {
-            let err = continue_log_root(&state, &json!({"args": {"root": malformed}})).unwrap_err();
-            assert_eq!(err.code, "invalid");
+        for (id, action) in [
+            ("ideagittool.continueOperation", "continue"),
+            ("ideagittool.skipCommit", "skip"),
+            ("ideagittool.abortOperation", "abort"),
+        ] {
+            let request = |target: Value| {
+                banner_log_request(&state, id, &json!({"root": active, "args": target}))
+            };
+            assert_eq!(
+                request(json!({"root": clicked})).unwrap().unwrap(),
+                json!({"action":action, "root":clicked})
+            );
+            assert!(request(json!({})).is_err());
+            for malformed in [Value::Null, json!(" "), json!(5)] {
+                assert_eq!(
+                    request(json!({"root": malformed})).unwrap_err().code,
+                    "invalid"
+                );
+            }
+            assert_eq!(
+                request(json!({"root": unopened.as_path()}))
+                    .unwrap_err()
+                    .code,
+                "notFound"
+            );
         }
-        let err =
-            continue_log_root(&state, &json!({"args": {"root": unopened.as_path()}})).unwrap_err();
-        assert_eq!(err.code, "notFound");
     }
 
     #[test]
