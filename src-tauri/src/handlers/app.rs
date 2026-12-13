@@ -328,7 +328,9 @@ async fn resolve_open_target(
     let root = require_root(state, root)?;
     // Only an opened repository or one of its worktrees may be opened.
     let base = require_open_repo_or_worktree(state, &root).await?;
-    match path.map(|p| p.trim().to_string()).filter(|p| !p.is_empty()) {
+    // Only an omitted or empty path denotes the root. Trimming a Git filename
+    // can select a different existing file before the usual path validation.
+    match path.filter(|p| !p.is_empty()) {
         None => {
             let absolute = validate_open_path(&base)?;
             Ok(OpenTarget {
@@ -2154,6 +2156,60 @@ mod tests {
         })
         .to_string();
         assert_eq!(find_matching_herdr_space_id(&empty_id, &target), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn external_tools_preserve_literal_filename_spaces_without_launching() {
+        use crate::handlers::test_support::{write, Cleanup};
+        let mut cleanup = Cleanup::new();
+        let dir = cleanup.repo("literal-external").canonicalize().unwrap();
+        let root = dir.to_str().unwrap().to_owned();
+        let state = crate::test_state();
+        open_repo(&state, &root).await.unwrap();
+        let tools = EditorAvailability {
+            vscode_cli: true,
+            ..Default::default()
+        };
+        for path in [
+            " [x] 文件.png",
+            "assets/[x] 文件.bin ",
+            " assets/[x] 文件.txt ",
+        ] {
+            write(&dir, path.trim(), "neighbor");
+            write(&dir, path, "chosen");
+            let target = resolve_open_target(&state, Some(root.clone()), Some(path.into()))
+                .await
+                .unwrap();
+            let expected = dir.join(path);
+            assert_eq!(target.relative.as_deref(), Some(path));
+            assert_eq!(target.absolute, expected);
+            assert_eq!(std::fs::read_to_string(&target.absolute).unwrap(), "chosen");
+            let editor =
+                editor_launch(ExternalEditor::Vscode, None, &target.absolute, None, &tools)
+                    .unwrap();
+            assert_eq!(editor.args, [expected.to_str().unwrap()]);
+            let finder = reveal_launch(&target.absolute, target.relative.is_some());
+            assert_eq!(finder.args, ["-R", "--", expected.to_str().unwrap()]);
+            assert_eq!(
+                std::fs::read_to_string(dir.join(path.trim())).unwrap(),
+                "neighbor"
+            );
+        }
+        for invalid in ["  ", "../outside", "path\n"] {
+            assert!(
+                resolve_open_target(&state, Some(root.clone()), Some(invalid.into()))
+                    .await
+                    .is_err()
+            );
+        }
+        for empty in [None, Some(String::new())] {
+            let target = resolve_open_target(&state, Some(root.clone()), empty)
+                .await
+                .unwrap();
+            assert_eq!(target.absolute, dir);
+            assert!(target.relative.is_none());
+        }
     }
 
     #[cfg(target_os = "macos")]
