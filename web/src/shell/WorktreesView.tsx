@@ -259,7 +259,15 @@ export function WorktreesView({ root, onOpenWorktree }: WorktreesViewProps) {
             <Icon name="nodes/folder" size={14} />
             <div class="worktrees-text">
               <div class="worktrees-branch">{worktreeName(wt)}</div>
-              <div class="worktrees-path mono">{wt.path}</div>
+              <div class="worktrees-path mono" data-tip={wt.path} title={wt.path}>
+                <bdi dir="ltr">{wt.path}</bdi>
+              </div>
+              {(wt.locked || wt.prunable) && (
+                <div class="worktrees-statuses">
+                  {wt.locked && <span class="worktrees-badge">{wt.locked}</span>}
+                  {wt.prunable && <span class="worktrees-badge">{wt.prunable}</span>}
+                </div>
+              )}
               {removeError?.path === wt.path && (
                 <div class="worktrees-remove-error">
                   <div class="worktrees-error-message" role="alert">
@@ -278,8 +286,6 @@ export function WorktreesView({ root, onOpenWorktree }: WorktreesViewProps) {
                 </div>
               )}
             </div>
-            {wt.locked && <span class="worktrees-badge">{wt.locked}</span>}
-            {wt.prunable && <span class="worktrees-badge">{wt.prunable}</span>}
             <span class="worktrees-actions">
               <ActionButton
                 icon="general/edit"

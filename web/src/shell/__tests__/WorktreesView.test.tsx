@@ -93,6 +93,7 @@ describe('WorktreesView', () => {
     // Detached worktrees have no branch to name; locked / prunable ones carry a reason badge.
     expect(screen.getByText('Detached HEAD')).toBeTruthy();
     expect(screen.getByText('on a usb stick')).toBeTruthy();
+    expect(screen.getByText('/repo/locked').closest('.worktrees-path')?.getAttribute('title')).toBe('/repo/locked');
     expect(screen.getByText('gone')).toBeTruthy();
     expect(screen.queryByText('Loading…')).toBeNull();
     expect(screen.queryByText('Nothing found')).toBeNull();
