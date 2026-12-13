@@ -13,10 +13,10 @@ use std::path::PathBuf;
 use rebased_types::{Change, ChangeStatus, ShelfFileInfo, ShelfInfo};
 use serde::{Deserialize, Serialize};
 
-use crate::commit::git_ops::{delete_files_only, rollback_changes};
+use crate::commit::git_ops::{self, delete_files_only, rollback_changes};
 use crate::commit::patch::{
-    apply_patch, create_patch_from_changes, read_patch_utf8, split_patch, CreatePatchOptions,
-    PatchFile,
+    apply_patch, build_patch, read_patch_utf8, split_patch, CreatePatchOptions, PatchFile,
+    PatchResult,
 };
 use crate::commit::{new_id, unix_now_secs};
 use crate::error::CoreError;
@@ -99,6 +99,13 @@ fn validate_shelf_id(id: &str) -> Result<(), CoreError> {
 pub struct Shelf {
     dir: PathBuf,
     items: Vec<StoredShelf>,
+}
+
+pub(super) struct PreparedShelf<'a> {
+    repo: &'a Repository,
+    changes: &'a [Change],
+    rollback: bool,
+    result: PatchResult,
 }
 
 impl Shelf {
@@ -192,20 +199,63 @@ impl Shelf {
         name: &str,
         rollback: bool,
     ) -> Result<ShelfInfo, CoreError> {
+        let prepared = Self::prepare(exec, repo, changes, rollback).await?;
+        self.store_prepared(exec, prepared, name).await
+    }
+
+    /// Prepare every root before saving a patch or rolling back the first one.
+    pub(super) async fn prepare<'a>(
+        exec: &GitExecutor,
+        repo: &'a Repository,
+        changes: &'a [Change],
+        rollback: bool,
+    ) -> Result<PreparedShelf<'a>, CoreError> {
         #[cfg(not(unix))]
         if rollback && !changes.is_empty() {
             return Err(CoreError::Invalid(
                 "safe deletion is not supported on this platform".into(),
             ));
         }
-        let result =
-            create_patch_from_changes(exec, repo, changes, &CreatePatchOptions::default()).await?;
+        if rollback {
+            let head = git_ops::has_head(exec, repo).await?;
+            git_ops::require_file_targets(exec, repo, &crate::commit::change_paths(changes), head)
+                .await?;
+            git_ops::require_unoccupied_rollback_sources(repo, changes)?;
+        }
+        let result = build_patch(
+            exec,
+            repo,
+            changes,
+            &CreatePatchOptions::default(),
+            rollback,
+        )
+        .await?;
         if result.files.is_empty() {
             return Err(CoreError::Invalid(
                 "The selected changes affect only directories and no files, so they cannot be shelved"
                     .into(),
             ));
         }
+        Ok(PreparedShelf {
+            repo,
+            changes,
+            rollback,
+            result,
+        })
+    }
+
+    pub(super) async fn store_prepared(
+        &mut self,
+        exec: &GitExecutor,
+        prepared: PreparedShelf<'_>,
+        name: &str,
+    ) -> Result<ShelfInfo, CoreError> {
+        let PreparedShelf {
+            repo,
+            changes,
+            rollback,
+            result,
+        } = prepared;
         let id = new_id("shelf");
         std::fs::write(self.patch_path(&id)?, &result.patch)?;
         let item = StoredShelf {
@@ -940,10 +990,14 @@ mod tests {
         let repo = open_repo(&exec, dir.path());
         repo.refresh().await.unwrap();
         let changes = local_changes(&repo);
-        let result =
-            create_patch_from_changes(&exec, &repo, &changes, &CreatePatchOptions::default())
-                .await
-                .unwrap();
+        let result = crate::commit::patch::create_patch_from_changes(
+            &exec,
+            &repo,
+            &changes,
+            &CreatePatchOptions::default(),
+        )
+        .await
+        .unwrap();
         assert!(result.patch.contains("+café 中文 😀"));
         let patch_path = storage.path().join("changes.patch");
         fs::write(&patch_path, &result.patch).unwrap();

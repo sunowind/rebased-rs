@@ -130,6 +130,79 @@ pub async fn create_patch_from_changes(
     changes: &[Change],
     opts: &CreatePatchOptions,
 ) -> Result<PatchResult, CoreError> {
+    build_patch(exec, repo, changes, opts, false).await
+}
+
+// With --no-renames, every raw record is exactly one metadata/path pair.
+// Full object IDs and modes matter: identical text alone isn't sufficient.
+fn raw_entries(raw: &[u8]) -> Result<HashMap<&str, &str>, CoreError> {
+    let invalid = || CoreError::Invalid("Cannot verify staged changes before shelving.".into());
+    let fields = split_nul(std::str::from_utf8(raw).map_err(|_| invalid())?);
+    let mut records = HashMap::new();
+    for pair in fields.chunks(2) {
+        let [metadata, path] = pair else {
+            return Err(invalid());
+        };
+        if !metadata.starts_with(':')
+            || path.is_empty()
+            || records.insert(*path, *metadata).is_some()
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(records)
+}
+
+// A shelf stores one HEAD -> worktree patch, not a second index patch.
+// Every selected real-index delta must also be in the temporary patch index.
+// Look at Git's actual entries, not cached status flags, which can be stale.
+async fn require_staged_deltas(
+    exec: &GitExecutor,
+    repo: &Repository,
+    paths: &[String],
+    head: &str,
+    patch_env: &HashMap<String, String>,
+) -> Result<(), CoreError> {
+    let mut args = vec![
+        "--no-optional-locks",
+        "--literal-pathspecs",
+        "diff-index",
+        "--cached",
+        "--raw",
+        "--no-abbrev",
+        "--no-renames",
+        "-z",
+        head,
+        "--",
+    ];
+    args.extend(arg_refs(paths));
+    let staged = exec
+        .run_with(Some(repo.root()), &args, quiet_env(HashMap::new()))
+        .await?;
+    if staged.stdout.is_empty() {
+        return Ok(());
+    }
+    let worktree = exec
+        .run_with(Some(repo.root()), &args, quiet_env(patch_env.clone()))
+        .await?;
+    let captured = raw_entries(&worktree.stdout)?;
+    for (path, entry) in raw_entries(&staged.stdout)? {
+        if captured.get(path) != Some(&entry) {
+            return Err(CoreError::Invalid(format!(
+                "Cannot shelve {path}: its staged version differs from the working file. Commit or separate the staged changes first."
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub(super) async fn build_patch(
+    exec: &GitExecutor,
+    repo: &Repository,
+    changes: &[Change],
+    opts: &CreatePatchOptions,
+    for_rollback: bool,
+) -> Result<PatchResult, CoreError> {
     let index = TempPath::file("rebased-patch-index")?;
     let env = HashMap::from([("GIT_INDEX_FILE".to_string(), index.to_string())]);
     let head = if has_head(exec, repo).await? {
@@ -171,6 +244,10 @@ pub async fn create_patch_from_changes(
         },
     )
     .await?;
+
+    if for_rollback {
+        require_staged_deltas(exec, repo, &paths, head, &env).await?;
+    }
 
     let mut diff_args: Vec<String> = vec![
         "--literal-pathspecs".into(),

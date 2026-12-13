@@ -1321,26 +1321,15 @@ impl CommitService {
             let repo = self.manager.get(&root).ok_or_else(|| {
                 CoreError::NotFound(format!("Repository {root} is not available"))
             })?;
-            if rollback {
-                let head = git_ops::has_head(&self.exec, &repo).await?;
-                git_ops::require_file_targets(
-                    &self.exec,
-                    &repo,
-                    &crate::commit::change_paths(&list),
-                    head,
-                )
-                .await?;
-                git_ops::require_unoccupied_rollback_sources(&repo, &list)?;
-            }
             targets.push((repo, list));
         }
+        let mut prepared = Vec::new();
+        for (repo, list) in &targets {
+            prepared.push(Shelf::prepare(&self.exec, repo, list, rollback).await?);
+        }
         let mut created = Vec::new();
-        for (repo, list) in targets {
-            let item = self
-                .shelf
-                .shelve(&self.exec, &repo, &list, name, rollback)
-                .await?;
-            created.push(item);
+        for shelf in prepared {
+            created.push(self.shelf.store_prepared(&self.exec, shelf, name).await?);
         }
         Ok(created)
     }
@@ -1739,6 +1728,158 @@ mod tests {
             "test",
         )
         .unwrap()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn rollback_shelf_refuses_a_hidden_staged_version_before_writing_any_root() {
+        let exec = test_executor();
+        let a = TempDir::new("shelf-twin-a");
+        let b = TempDir::new("shelf-twin-b");
+        let storage = TempDir::new("shelf-existing");
+        let selected = "item[1].txt";
+        let peer = "item1.txt";
+        for root in [a.path(), b.path()] {
+            init_repo(&exec, root).await;
+            fs::write(root.join(selected), "head A\n").unwrap();
+            fs::write(root.join(peer), "head peer\n").unwrap();
+            commit_all(&exec, root, "initial").await;
+            fs::write(root.join(peer), "changed peer\n").unwrap();
+        }
+        let mut service = service_with_repo(&exec, a.path(), storage.path()).await;
+        let root = b.path();
+        fs::write(root.join(selected), "index B\n").unwrap();
+        exec.run(Some(root), &["--literal-pathspecs", "add", "--", selected])
+            .await
+            .unwrap();
+        service.manager.open(root).await.unwrap().unwrap();
+        let key = |dir: &Path, name: &str| change_key(&dir.to_string_lossy(), name);
+        let keys = [key(root, selected), key(root, peer)];
+        // Hold an earlier, staged-only UI selection; don't trust its cached XY.
+        let changes = service.changes_for_keys(&keys);
+        assert_eq!(changes.len(), 2);
+        let mut both = service.changes_for_keys(&[key(a.path(), peer)]);
+        assert_eq!(both.len(), 1);
+        both.extend(changes.clone());
+        let snapshot = |dir: &Path| {
+            [".git/HEAD", ".git/index", selected, peer]
+                .map(|name| fs::read(dir.join(name)).unwrap())
+        };
+        let shelves = || {
+            fs::read_dir(storage.path())
+                .unwrap()
+                .map(|item| {
+                    let path = item.unwrap().path();
+                    (path.clone(), fs::read(path).unwrap())
+                })
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+
+        let before_a = snapshot(a.path());
+        let refs_a = out(&exec, a.path(), &["show-ref", "--head"]).await;
+        let refs_b = out(&exec, root, &["show-ref", "--head"]).await;
+        for content in ["working C\n", "head A\n"] {
+            fs::write(root.join(selected), content).unwrap();
+            let before_b = snapshot(root);
+            // The ordinary copy-only patch really contains HEAD -> worktree,
+            // never the intermediate blob; a peer makes it nonempty even at A.
+            let copy = service
+                .shelve_changes(&changes, "copy", false)
+                .await
+                .unwrap()
+                .remove(0);
+            let patch = service.shelf.read_patch(&copy.id);
+            assert!(patch.contains("+changed peer") && !patch.contains("index B"));
+            assert_eq!(patch.contains("+working C"), content == "working C\n");
+            assert_eq!(snapshot(root), before_b);
+            let stored = shelves();
+            let items = service.shelf.list();
+            for route in ["normal", "multi-root", "silent", "all"] {
+                let result = match route {
+                    "normal" => service
+                        .shelve_changes(&changes, "normal", true)
+                        .await
+                        .map(|_| ()),
+                    "multi-root" => service
+                        .shelve_changes(&both, "multi-root", true)
+                        .await
+                        .map(|_| ()),
+                    "silent" => service.shelve_silently(&keys).await.map(|_| ()),
+                    _ => service
+                        .shelve_all(&root.to_string_lossy(), "before update")
+                        .await
+                        .map(|_| ()),
+                };
+                assert!(
+                    result.is_err(),
+                    "{route}: after rollback index = {}",
+                    out(&exec, root, &["show", ":item[1].txt"]).await
+                );
+                let message = result.unwrap_err().to_string();
+                assert!(
+                    message.contains("staged") && message.contains(selected),
+                    "{message}"
+                );
+                assert_eq!(shelves(), stored);
+                assert_eq!(service.shelf.list(), items);
+                assert_eq!(snapshot(root), before_b);
+                assert_eq!(snapshot(a.path()), before_a);
+                assert_eq!(out(&exec, root, &["show-ref", "--head"]).await, refs_b);
+                assert_eq!(out(&exec, a.path(), &["show-ref", "--head"]).await, refs_a);
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn rollback_shelf_keeps_disjoint_staged_and_unstaged_edits_and_excludes_the_mixed_neighbor(
+    ) {
+        let exec = test_executor();
+        let dir = TempDir::new("shelf-disjoint");
+        let storage = TempDir::new("shelf-disjoint-store");
+        let root = dir.path();
+        init_repo(&exec, root).await;
+        let staged = "item[1].txt";
+        let mixed = "item1.txt";
+        let working = "working.txt";
+        for name in [staged, mixed, working] {
+            fs::write(root.join(name), "head\n").unwrap();
+        }
+        commit_all(&exec, root, "initial").await;
+        fs::write(root.join(staged), "only staged\n").unwrap();
+        fs::write(root.join(mixed), "mixed index\n").unwrap();
+        exec.run(
+            Some(root),
+            &["--literal-pathspecs", "add", "--", staged, mixed],
+        )
+        .await
+        .unwrap();
+        fs::write(root.join(mixed), "mixed worktree\n").unwrap();
+        fs::write(root.join(working), "only working\n").unwrap();
+        let mut service = service_with_repo(&exec, root, storage.path()).await;
+        let keys = [staged, working].map(|path| change_key(&root.to_string_lossy(), path));
+        let changes = service.changes_for_keys(&keys);
+        let item = service
+            .shelve_changes(&changes, "disjoint", true)
+            .await
+            .unwrap()
+            .remove(0);
+        let patch = service.shelf.read_patch(&item.id);
+        assert!(patch.contains("+only staged") && patch.contains("+only working"));
+        assert_eq!(item.files.len(), 2);
+        assert!(!patch.contains("mixed") && !patch.contains(mixed));
+        for path in [staged, working] {
+            assert_eq!(fs::read(root.join(path)).unwrap(), b"head\n");
+            assert_eq!(
+                out(&exec, root, &["show", &format!(":{path}")]).await,
+                "head"
+            );
+        }
+        assert_eq!(fs::read(root.join(mixed)).unwrap(), b"mixed worktree\n");
+        assert_eq!(
+            out(&exec, root, &["show", ":item1.txt"]).await,
+            "mixed index"
+        );
     }
 
     #[tokio::test]
