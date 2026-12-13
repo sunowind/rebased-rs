@@ -834,6 +834,23 @@ pub async fn rebase_branch(
     }
     let mut args: Vec<String> = vec!["rebase".into()];
     args.extend(extra_args);
+    append_rebase_destination(&mut args, upstream, options);
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let _ = saver;
+    // Save only tracked + staged changes (never untracked files) and restore
+    // with `git stash apply --index`, because `git rebase --autostash` drops
+    // staged index status when restoring after an untracked-file failure.
+    let mut tracked_saver = engine::StashSaver::new(false);
+    let saved = engine::ChangesSaver::save(&mut tracked_saver, exec, root, "rebase").await?;
+    let result = run_conflict_aware(exec, root, &arg_refs, &RunOptions::default()).await;
+    engine::finish_saved_operation(exec, root, &mut tracked_saver, saved, result).await
+}
+
+fn append_rebase_destination(
+    args: &mut Vec<String>,
+    upstream: &str,
+    options: &RebaseBranchOptions,
+) {
     if let Some(onto) = &options.onto {
         args.push("--onto".into());
         args.push(onto.clone());
@@ -846,15 +863,37 @@ pub async fn rebase_branch(
     if let Some(branch) = &options.switch_branch {
         args.push(branch.clone());
     }
+}
+
+/// Only the Rebase dialog uses this route. Unchecked options must override
+/// ambient Git config, and only the explicit Smart choice may save local work.
+/// Git handles the optional source branch in this same invocation.
+pub async fn rebase_dialog_branch(
+    exec: &GitExecutor,
+    root: &Path,
+    upstream: &str,
+    options: &RebaseBranchOptions,
+) -> Result<OperationOutcome, CoreError> {
+    let mut args: Vec<String> = [
+        "rebase",
+        "--no-autostash",
+        if options.update_refs {
+            "--update-refs"
+        } else {
+            "--no-update-refs"
+        },
+        if options.rebase_merges {
+            "--rebase-merges"
+        } else {
+            "--no-rebase-merges"
+        },
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    append_rebase_destination(&mut args, upstream, options);
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let _ = saver;
-    // Save only tracked + staged changes (never untracked files) and restore
-    // with `git stash apply --index`, because `git rebase --autostash` drops
-    // staged index status when restoring after an untracked-file failure.
-    let mut tracked_saver = engine::StashSaver::new(false);
-    let saved = engine::ChangesSaver::save(&mut tracked_saver, exec, root, "rebase").await?;
-    let result = run_conflict_aware(exec, root, &arg_refs, &RunOptions::default()).await;
-    engine::finish_saved_operation(exec, root, &mut tracked_saver, saved, result).await
+    run_conflict_aware(exec, root, &arg_refs, &RunOptions::default()).await
 }
 
 /// `git merge-base HEAD <ref>`.

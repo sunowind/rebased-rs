@@ -461,16 +461,9 @@ async fn commit_action(
     }
     if id == "interactiveRebase" {
         let plan = plan_interactive_rebase_from_log(state, args).await?;
-        return show_interactive_rebase_dialog(
-            app,
-            state,
-            &plan.root,
-            plan.base.as_deref(),
-            &plan.commits,
-            Some(&plan.pin),
-        )
-        .await
-        .map(|()| Value::Null);
+        return show_interactive_rebase_dialog(app, state, plan)
+            .await
+            .map(|()| Value::Null);
     }
     if matches!(
         id.as_str(),
@@ -2828,17 +2821,7 @@ async fn finish_staged_rewrite(
         // sequence editor contract with an isolated wrapper; the Rust entry
         // point's identity checks have separate positive/negative tests.
         #[cfg(test)]
-        sequence_editor: Some(
-            r#"python3 -c 'import json,pathlib,sys
-spec=json.load(open(sys.argv[1]))
-todo=pathlib.Path(sys.argv[2])
-assert spec["mode"]=="replacePinned"
-for name,key in [("orig-head","head"),("head-name","branch"),("onto","base")]:
-    if spec["pin"][key] is not None:
-        assert (todo.parent/name).read_text()==spec["pin"][key]+"\n"
-todo.write_text(spec["todo"])' {spec}"#
-                .into(),
-        ),
+        sequence_editor: Some(pinned_editor_fixture()),
         ..Default::default()
     };
     let result = history::fixup_into(
@@ -2854,6 +2837,19 @@ todo.write_text(spec["todo"])' {spec}"#
     refresh_repo(state, &plan.root).await;
     let outcome = result.map_err(|error| invalid(format!("Rewrite did not complete. Inspect HEAD, the index and rebase state before continuing: {error}")))?;
     Ok(Some(outcome))
+}
+
+#[cfg(test)]
+fn pinned_editor_fixture() -> String {
+    r#"python3 -c 'import json,pathlib,sys
+spec=json.load(open(sys.argv[1]))
+todo=pathlib.Path(sys.argv[2])
+assert spec["mode"]=="replacePinned"
+for name,key in [("orig-head","head"),("head-name","branch"),("onto","base")]:
+    if spec["pin"][key] is not None:
+        assert (todo.parent/name).read_text()==spec["pin"][key]+"\n"
+todo.write_text(spec["todo"])' {spec}"#
+        .into()
 }
 
 struct LogRebasePlan {
@@ -3029,6 +3025,22 @@ async fn plan_interactive_rebase_from_log(
 
 fn validate_log_rebase_items(items: &[RebaseTodoItem], known: &[String]) -> Result<(), RpcError> {
     use rebased_types::ops::RebaseTodoAction::*;
+    if items
+        .iter()
+        .find(|item| item.action != Drop)
+        .is_some_and(|item| matches!(item.action, Squash | Fixup))
+    {
+        return Err(invalid("Cannot squash or fixup the first retained commit"));
+    }
+    if items.iter().any(|item| {
+        item.action == Reword
+            && item
+                .message
+                .as_deref()
+                .is_none_or(|message| message.trim().is_empty())
+    }) {
+        return Err(invalid("Enter a non-empty commit message before rebasing"));
+    }
     let mut remaining: std::collections::HashSet<_> = known.iter().map(String::as_str).collect();
     for item in items {
         // The dialog shows these commits, not free-form commands.
@@ -3060,41 +3072,133 @@ pub async fn open_interactive_rebase_dialog(
     root: &str,
     base: Option<&str>,
 ) -> Result<(), RpcError> {
-    let commits = history::load_rebase_commits(&state.executor, Path::new(root), base).await?;
-    show_interactive_rebase_dialog(app, state, root, base, &commits, None).await
+    let plan = plan_dialog_rebase(state, root, base).await?;
+    show_interactive_rebase_dialog(app, state, plan).await
+}
+
+// An upstream can be on a divergent branch. Keep its name for display and
+// revalidation, but execute only against the exact commit that was previewed.
+async fn plan_dialog_rebase(
+    state: &AppState,
+    root: &str,
+    base: Option<&str>,
+) -> Result<LogRebasePlan, RpcError> {
+    let repo = state
+        .repos
+        .get(root)
+        .ok_or_else(|| invalid("Select an open repository"))?;
+    let info = repo.info();
+    let branch = info
+        .branch
+        .ok_or_else(|| invalid("Select an attached branch to rebase"))?;
+    let pin = RebasePin {
+        worktree: capture_log_rebase_worktree(state, root).await?,
+        branch: format!("refs/heads/{branch}"),
+        head: info
+            .head_hash
+            .ok_or_else(|| invalid("Select a branch with commits"))?,
+        base: match base {
+            Some(upstream) => Some(
+                super::ops::validate_history_revision(state, root, upstream, "The rebase upstream")
+                    .await?,
+            ),
+            None => None,
+        },
+    };
+    verify_log_rebase_head(state, root, &pin).await?;
+    let commits =
+        history::load_rebase_commits(&state.executor, Path::new(root), pin.base.as_deref()).await?;
+    if commits.last().map(|c| &c.hash) != Some(&pin.head)
+        || commits.iter().any(|c| c.parents.len() > 1)
+        || commits
+            .windows(2)
+            .any(|pair| pair[1].parents.first() != Some(&pair[0].hash))
+    {
+        return Err(invalid("Interactive rebase requires a non-empty linear range. Review the upstream and current branch."));
+    }
+    verify_log_rebase_head(state, root, &pin).await?;
+    Ok(LogRebasePlan {
+        root: root.into(),
+        base: base.map(str::to_owned),
+        commits,
+        pin,
+    })
+}
+
+async fn submit_dialog_rebase(
+    state: &AppState,
+    plan: &LogRebasePlan,
+    items: &[RebaseTodoItem],
+) -> Result<OperationOutcome, RpcError> {
+    let known: Vec<_> = plan.commits.iter().map(|c| c.hash.clone()).collect();
+    validate_log_rebase_items(items, &known)?;
+    let guard = state.commit.lock().await;
+    let root = &plan.root;
+    if let Some(base) = &plan.base {
+        let current =
+            super::ops::validate_history_revision(state, root, base, "The rebase upstream").await?;
+        if plan.pin.base.as_ref() != Some(&current) {
+            return Err(invalid(
+                "The rebase upstream changed. Review the commits again.",
+            ));
+        }
+    }
+    verify_log_rebase_head(state, root, &plan.pin).await?;
+    let options = history::InteractiveRebaseOptions {
+        pin: Some(plan.pin.clone()),
+        extra_args: [
+            "--no-update-refs",
+            "--no-autostash",
+            "--no-rebase-merges",
+            "--no-fork-point",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect(),
+        #[cfg(test)]
+        sequence_editor: Some(pinned_editor_fixture()),
+        ..Default::default()
+    };
+    let entries = rebased_core::ops::rebase_editor::entries_from_todo_items(items);
+    let result = history::interactive_rebase(
+        &state.executor,
+        Path::new(root),
+        plan.pin.base.as_deref(),
+        entries,
+        &options,
+    )
+    .await;
+    drop(guard);
+    refresh_repo(state, root).await;
+    let outcome = result?;
+    if matches!(
+        outcome,
+        OperationOutcome::Error { .. } | OperationOutcome::LocalChanges { .. }
+    ) {
+        return Err(invalid(outcome.output().to_owned()));
+    }
+    Ok(outcome)
 }
 
 async fn show_interactive_rebase_dialog(
     app: &AppHandle,
     state: &AppState,
-    root: &str,
-    base: Option<&str>,
-    commits: &[history::RebaseCommit],
-    pin: Option<&RebasePin>,
+    plan: LogRebasePlan,
 ) -> Result<(), RpcError> {
     let props = json!({
-        "root": root,
-        "base": base,
-        "commits": commits.iter().map(|c| json!({
-            "hash": c.hash,
-            "parents": c.parents,
-            "author": c.author,
-            "date": c.date,
-            "subject": c.subject,
-            "body": c.body,
+        "root": plan.root,
+        "base": plan.base,
+        "commits": plan.commits.iter().map(|c| json!({
+            "hash": c.hash, "parents": c.parents, "author": c.author,
+            "date": c.date, "subject": c.subject, "body": c.body,
         })).collect::<Vec<_>>(),
     });
     let dialog_app = app.clone();
-    let root_owned = root.to_string();
-    let base_owned = base.map(str::to_string);
-    let pin = pin.cloned();
-    let known: Arc<Vec<String>> = Arc::new(commits.iter().map(|item| item.hash.clone()).collect());
+    let plan = Arc::new(plan);
     let methods: DialogMethods = Arc::new(move |_dialog_id, method, params| {
         let app = dialog_app.clone();
-        let root = root_owned.clone();
-        let base = base_owned.clone();
-        let pin = pin.clone();
-        let known = Arc::clone(&known);
+        let plan = Arc::clone(&plan);
+        let root = plan.root.clone();
         Box::pin(async move {
             let state = app.state::<AppState>();
             match method.as_str() {
@@ -3137,42 +3241,7 @@ async fn show_interactive_rebase_dialog(
                     if items.is_empty() {
                         return Ok(DialogStep::KeepOpen);
                     }
-                    let mut options = history::InteractiveRebaseOptions::default();
-                    if let Some(pin) = pin {
-                        validate_log_rebase_items(&items, &known)?;
-                        verify_log_rebase_head(&state, &root, &pin).await?;
-                        options.pin = Some(pin);
-                        options.extra_args = [
-                            "--no-update-refs",
-                            "--no-autostash",
-                            "--no-rebase-merges",
-                            "--no-fork-point",
-                        ]
-                        .into_iter()
-                        .map(str::to_owned)
-                        .collect();
-                    }
-                    let entries: Vec<RebaseEntry> =
-                        rebased_core::ops::rebase_editor::entries_from_todo_items(&items);
-                    let outcome = history::interactive_rebase(
-                        &state.executor,
-                        Path::new(&root),
-                        base.as_deref(),
-                        entries,
-                        &options,
-                    )
-                    .await?;
-                    if let Some(repo) = state.repos.get(&root) {
-                        let _ = repo.refresh().await;
-                    }
-                    if options.pin.is_some()
-                        && matches!(
-                            outcome,
-                            OperationOutcome::Error { .. } | OperationOutcome::LocalChanges { .. }
-                        )
-                    {
-                        return Err(invalid(outcome.output().to_owned()));
-                    }
+                    let outcome = submit_dialog_rebase(&state, &plan, &items).await?;
                     if !matches!(outcome, engine::OperationOutcome::Success { .. }) {
                         dialog::open_conflicts_if_any(&app, &state, &root).await?;
                     }
@@ -3862,6 +3931,104 @@ mod tests {
                 .is_err()
         );
         assert_eq!(staged_snapshot(&repo), stopped);
+    }
+
+    #[tokio::test]
+    async fn dialog_rebase_does_not_rewrite_a_replacement_checkout() {
+        use test_support::{commit_all, git, write, Cleanup};
+        let mut cleanup = Cleanup::new();
+        let state = test_state();
+        let a = cleanup.repo("dialog-todo").canonicalize().unwrap();
+        let root = a.to_str().unwrap();
+        git(&a, &["checkout", "-qb", "feature"]);
+        for name in ["first", "second", "third"] {
+            write(&a, name, name);
+            commit_all(&a, name);
+        }
+        git(&a, &["branch", "sibling"]);
+        git(&a, &["checkout", "-q", "main"]);
+        write(&a, "upstream", "A");
+        commit_all(&a, "upstream");
+        git(&a, &["checkout", "-q", "feature"]);
+        crate::handlers::app::open_repo(&state, root).await.unwrap();
+        let base = Some("refs/heads/main");
+        let plan = plan_dialog_rebase(&state, root, base).await.unwrap();
+        let known: Vec<String> = plan.commits.iter().map(|c| c.hash.clone()).collect();
+        let items = serde_json::from_value::<Vec<RebaseTodoItem>>(json!([
+            {"hash":known[1], "action":"pick"},
+            {"hash":known[0], "action":"reword","message":"first revised\n\nbody one"},
+            {"hash":known[2], "action":"drop"}
+        ]))
+        .unwrap();
+        for action in [
+            rebased_types::ops::RebaseTodoAction::Fixup,
+            rebased_types::ops::RebaseTodoAction::Squash,
+        ] {
+            let mut invalid = items.clone();
+            invalid[0].action = rebased_types::ops::RebaseTodoAction::Drop;
+            invalid[1].action = action;
+            invalid[2].action = rebased_types::ops::RebaseTodoAction::Pick;
+            assert!(validate_log_rebase_items(&invalid, &known).is_err());
+        }
+        git(&a, &["checkout", "-q", "sibling"]);
+        let before = git(&a, &["show-ref", "--head"]);
+        let result = submit_dialog_rebase(&state, &plan, &items).await;
+        assert_eq!(git(&a, &["show-ref", "--head"]), before);
+        assert!(result.is_err());
+        git(&a, &["checkout", "-q", "feature"]);
+        let original_base = git(&a, &["rev-parse", "main"]);
+        git(&a, &["branch", "-f", "main", "main^"]);
+        let moved = git(&a, &["show-ref", "--head"]);
+        assert!(submit_dialog_rebase(&state, &plan, &items).await.is_err());
+        assert_eq!(git(&a, &["show-ref", "--head"]), moved);
+        git(&a, &["branch", "-f", "main", original_base.trim()]);
+        git(&a, &["config", "rebase.updateRefs", "true"]);
+        git(&a, &["config", "rebase.autoStash", "true"]);
+        git(&a, &["branch", "neighbor", "HEAD^"]);
+        let b = cleanup.repo("dialog-other").canonicalize().unwrap();
+        write(&b, "a.txt", "unrelated\n");
+        git(&b, &["add", "a.txt"]);
+        write(&b, "a.txt", "unstaged\n");
+        crate::handlers::app::open_repo(&state, b.to_str().unwrap())
+            .await
+            .unwrap();
+        let snapshot = |dir: &Path| {
+            (
+                git(dir, &["show-ref", "--head"]),
+                git(dir, &["ls-files", "--stage"]),
+                std::fs::read(dir.join("a.txt")).unwrap(),
+            )
+        };
+        let untouched = snapshot(&b);
+        write(&a, "a.txt", "unsubmitted\n");
+        let dirty = snapshot(&a);
+        assert!(submit_dialog_rebase(&state, &plan, &items).await.is_err());
+        assert_eq!(snapshot(&a), dirty);
+        assert_eq!(git(&a, &["stash", "list"]), "");
+        write(&a, "a.txt", "hello\n");
+        let result = submit_dialog_rebase(&state, &plan, &items).await.unwrap();
+        assert!(result.is_success(), "{}", result.output());
+        assert_eq!(
+            git(&a, &["log", "--format=%s", "main..HEAD"]).trim(),
+            "first revised\nsecond"
+        );
+        assert_eq!(
+            git(&a, &["log", "-1", "--format=%B"]).trim(),
+            "first revised\n\nbody one"
+        );
+        assert_eq!(git(&a, &["rev-parse", "HEAD~2"]), original_base);
+        assert_eq!(git(&a, &["branch", "--show-current"]).trim(), "feature");
+        assert_eq!(git(&a, &["rev-parse", "sibling"]).trim(), known[2]);
+        assert_eq!(git(&a, &["rev-parse", "neighbor"]).trim(), known[1]);
+        assert_eq!(
+            git(&a, &["ls-tree", "--name-only", "HEAD"]).trim(),
+            "a.txt\nfirst\nsecond\nupstream"
+        );
+        assert_eq!(git(&a, &["show", "HEAD:upstream"]), "A");
+        assert_eq!(git(&a, &["show", "HEAD:first"]), "first");
+        assert_eq!(git(&a, &["show", "HEAD:second"]), "second");
+        assert!(git(&a, &["status", "--porcelain"]).is_empty());
+        assert_eq!(snapshot(&b), untouched);
     }
 
     #[tokio::test]

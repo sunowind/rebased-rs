@@ -1860,10 +1860,7 @@ async fn apply_rebase_smart_policy(
             let outcome = rebased_core::ops::engine::smart_operation(
                 exec,
                 repo_root,
-                || async {
-                    let mut inner_saver = StashSaver::new(true);
-                    history::rebase_branch(exec, repo_root, upstream, rebase_options, &mut inner_saver).await
-                },
+                || history::rebase_dialog_branch(exec, repo_root, upstream, rebase_options),
                 &mut smart_saver,
             )
             .await?;
@@ -2380,7 +2377,7 @@ async fn history_ref_exists(
 
 /// Also validate hand-typed revisions. Git can successfully resolve an
 /// ambiguous shorthand to the tag; force ambiguity diagnostics on for this query.
-async fn validate_history_revision(
+pub(super) async fn validate_history_revision(
     state: &AppState,
     root: &str,
     value: &str,
@@ -2781,6 +2778,91 @@ fn rebase_dialog_preview(state: &AppState, root: &str) -> Result<(HistoryDialog,
     Ok((HistoryDialog::new(&repo, &info), props))
 }
 
+/// Freeze destinations across the optional Smart prompt. A name that
+/// still exists but points to another commit is not the same review.
+#[derive(PartialEq, Eq)]
+struct RebaseSources {
+    upstream: String,
+    onto: Option<String>,
+    source: Option<String>,
+}
+
+async fn rebase_sources(
+    state: &AppState,
+    root: &str,
+    upstream: &str,
+    onto: Option<&str>,
+    source: Option<&str>,
+) -> Result<RebaseSources, RpcError> {
+    Ok(RebaseSources {
+        upstream: validate_history_revision(state, root, upstream, "The rebase upstream").await?,
+        onto: match onto {
+            Some(value) => {
+                Some(validate_history_revision(state, root, value, "The new base").await?)
+            }
+            None => None,
+        },
+        source: match source {
+            Some(branch) => Some(
+                validate_history_revision(
+                    state,
+                    root,
+                    &format!("refs/heads/{branch}"),
+                    "The branch to rebase",
+                )
+                .await?,
+            ),
+            None => None,
+        },
+    })
+}
+
+async fn start_reviewed_rebase(
+    state: &AppState,
+    target: &HistoryDialog,
+    payload: &Value,
+    upstream: &str,
+    options: &history::RebaseBranchOptions,
+) -> Result<OperationOutcome, RpcError> {
+    let _guard = state.commit.lock().await;
+    let root = target.resolve_root(state, payload).await?;
+    let repo = Path::new(&root);
+    if engine::detect_operation(&state.executor, repo).await
+        != rebased_types::OngoingOperation::None
+    {
+        return Err(invalid("Finish the current Git operation before rebasing"));
+    }
+    // Preserve the existing Smart prompt. Do not let rebase.autoStash or
+    // the legacy rebase helper save tracked edits before the user chooses it.
+    let status = state
+        .executor
+        .run(
+            Some(repo),
+            &[
+                "--no-optional-locks",
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--no-renames",
+                "-uno",
+            ],
+        )
+        .await?;
+    if !status.stdout.is_empty() {
+        return Ok(OperationOutcome::LocalChanges {
+            files: status
+                .stdout
+                .split(|&b| b == 0)
+                .filter_map(|line| line.get(3..))
+                .map(|path| String::from_utf8_lossy(path).into_owned())
+                .collect(),
+            output: String::new(),
+            untracked: false,
+        });
+    }
+    Ok(history::rebase_dialog_branch(&state.executor, repo, upstream, options).await?)
+}
+
 /// Opens `ops.rebase` (`Git > Rebase…`).
 pub async fn open_rebase_dialog(
     app: &AppHandle,
@@ -2803,15 +2885,17 @@ pub async fn open_rebase_dialog(
             let upstream = str_field(&payload, "upstream")
                 .map(|upstream| upstream.trim().to_string())
                 .filter(|upstream| !upstream.is_empty());
-            if let Some(upstream_ref) = &upstream {
-                validate_history_revision(&state, &repo_root, upstream_ref, "The rebase upstream")
-                    .await?;
-            }
-            if let Some(base) = &onto {
-                validate_history_revision(&state, &repo_root, base, "The new base").await?;
-            }
             let switch = flags.iter().any(|flag| flag == "switch");
             if flags.iter().any(|flag| flag == "interactive") {
+                if flags
+                    .iter()
+                    .any(|flag| matches!(flag.as_str(), "update-refs" | "rebase-merges"))
+                {
+                    return Err(invalid("The interactive todo cannot preserve merges or update other branches. Remove those options first."));
+                }
+                if upstream.is_none() && !flags.iter().any(|flag| flag == "root") {
+                    return Err(invalid("Select an upstream or explicitly choose --root"));
+                }
                 if switch {
                     return Err(invalid(
                         "Choose a branch before starting interactive rebase.",
@@ -2843,8 +2927,16 @@ pub async fn open_rebase_dialog(
             } else {
                 None
             };
+            let sources = rebase_sources(
+                &state,
+                &repo_root,
+                &upstream,
+                onto.as_deref(),
+                switch_branch.as_deref(),
+            )
+            .await?;
             let rebase_options = history::RebaseBranchOptions {
-                onto,
+                onto: sources.onto.clone(),
                 switch_branch,
                 interactive: false,
                 update_refs: flags.iter().any(|flag| flag == "update-refs"),
@@ -2854,41 +2946,41 @@ pub async fn open_rebase_dialog(
                 entries: Vec::new(),
                 sequence_editor: None,
             };
-            let mut saver = StashSaver::new(true);
-            let mut outcome = history::rebase_branch(
-                &state.executor,
-                Path::new(&repo_root),
-                &upstream,
+            let mut outcome = start_reviewed_rebase(
+                &state,
+                &target,
+                &payload,
+                &sources.upstream,
                 &rebase_options,
-                &mut saver,
             )
             .await?;
             if matches!(outcome, OperationOutcome::LocalChanges { .. }) {
                 let policy =
                     ask_smart_operation(&app, &state, &repo_root, "rebase", &outcome).await?;
+                let _guard = state.commit.lock().await;
                 if policy.is_some() {
                     target.resolve_root(&state, &payload).await?;
-                    if !root_flag {
-                        validate_history_revision(
-                            &state,
-                            &repo_root,
-                            &upstream,
-                            "The rebase upstream",
-                        )
-                        .await?;
-                    }
-                    if let Some(base) = &rebase_options.onto {
-                        validate_history_revision(&state, &repo_root, base, "The new base").await?;
-                    }
-                    if let Some(branch) = &rebase_options.switch_branch {
-                        history_switch_branch(&state, &repo_root, &format!("refs/heads/{branch}"))
-                            .await?;
+                    if rebase_sources(
+                        &state,
+                        &repo_root,
+                        &upstream,
+                        onto.as_deref(),
+                        rebase_options.switch_branch.as_deref(),
+                    )
+                    .await?
+                        != sources
+                        || engine::detect_operation(&state.executor, Path::new(&repo_root)).await
+                            != rebased_types::OngoingOperation::None
+                    {
+                        return Err(invalid(
+                            "The selected rebase refs or operation changed. Reopen the dialog.",
+                        ));
                     }
                 }
                 match apply_rebase_smart_policy(
                     &state.executor,
                     Path::new(&repo_root),
-                    &upstream,
+                    &sources.upstream,
                     &rebase_options,
                     policy,
                 )
@@ -3128,6 +3220,133 @@ mod tests {
 
     /// `--root` comes from `rebaseRoot` / the dialog's `"root"` option; the
     /// `root` key stays the repository path and is never read as a boolean.
+    #[tokio::test]
+    async fn rebase_start_targets_the_reviewed_root_and_preserves_unselected_refs() {
+        use test_support::{commit_all, git, write, Cleanup};
+        let mut cleanup = Cleanup::new();
+        for (update, conflict) in [(false, false), (true, false), (false, true)] {
+            let state = crate::test_state();
+            let a = cleanup.repo("start-rebase-a").canonicalize().unwrap();
+            let b = cleanup.repo("start-rebase-b").canonicalize().unwrap();
+            for (dir, text) in [(&a, "A upstream\n"), (&b, "B upstream\n")] {
+                git(dir, &["checkout", "-qb", "feature"]);
+                write(dir, "a.txt", "reviewed\n");
+                commit_all(dir, "first");
+                git(dir, &["branch", "sibling"]);
+                write(dir, "later.txt", "later\n");
+                commit_all(dir, "second");
+                git(dir, &["checkout", "-q", "main"]);
+                write(dir, if conflict { "a.txt" } else { "upstream.txt" }, text);
+                commit_all(dir, "upstream");
+                git(dir, &["checkout", "-q", "feature"]);
+                git(
+                    dir,
+                    &[
+                        "config",
+                        "rebase.updateRefs",
+                        if update { "false" } else { "true" },
+                    ],
+                );
+                write(dir, "keep", "untracked\n");
+                crate::handlers::app::open_repo(&state, dir.to_str().unwrap())
+                    .await
+                    .unwrap();
+            }
+            let snapshot = |dir: &Path| {
+                (
+                    git(dir, &["show-ref", "--head"]),
+                    git(dir, &["ls-files", "--stage"]),
+                    std::fs::read(dir.join("a.txt")).unwrap(),
+                    std::fs::read(dir.join("keep")).unwrap(),
+                )
+            };
+            let untouched = snapshot(&b);
+            let before = snapshot(&a);
+            let main = git(&a, &["rev-parse", "main"]);
+            let sibling = git(&a, &["rev-parse", "sibling"]);
+            let (target, props) = rebase_dialog_preview(&state, a.to_str().unwrap()).unwrap();
+            let root = props["root"].as_str().unwrap();
+            let upstream = props["refs"][root]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|v| v["label"] == "main")
+                .unwrap()["value"]
+                .as_str()
+                .unwrap();
+            assert_eq!(upstream, "refs/heads/main");
+            let options = history::RebaseBranchOptions {
+                update_refs: update,
+                ..Default::default()
+            };
+            let wrong = json!({"root": b, "upstream": upstream});
+            assert!(
+                start_reviewed_rebase(&state, &target, &wrong, upstream, &options)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(snapshot(&a), before);
+            assert_eq!(snapshot(&b), untouched);
+            let payload = json!({"root": root, "upstream": upstream});
+            if !update && !conflict {
+                write(&a, "a.txt", "unsaved\n");
+                git(&a, &["config", "rebase.autoStash", "true"]);
+                let reviewed = rebase_sources(&state, root, upstream, None, None)
+                    .await
+                    .unwrap();
+                let dirty = snapshot(&a);
+                let refusal = start_reviewed_rebase(&state, &target, &payload, upstream, &options)
+                    .await
+                    .unwrap();
+                assert!(
+                    matches!(refusal, OperationOutcome::LocalChanges { files, .. } if files == ["a.txt"])
+                );
+                assert_eq!(snapshot(&a), dirty);
+                assert!(git(&a, &["stash", "list"]).is_empty());
+                assert_eq!(snapshot(&b), untouched);
+                git(&a, &["branch", "-f", "main", "main^"]);
+                assert!(
+                    rebase_sources(&state, root, upstream, None, None)
+                        .await
+                        .unwrap()
+                        != reviewed
+                );
+                git(&a, &["branch", "-f", "main", main.trim()]);
+                write(&a, "a.txt", "reviewed\n");
+            }
+            let outcome = start_reviewed_rebase(&state, &target, &payload, upstream, &options)
+                .await
+                .unwrap();
+            if conflict {
+                assert!(matches!(outcome, OperationOutcome::Conflicts { .. }));
+                assert_eq!(git(&a, &["rev-parse", "HEAD"]), main);
+                assert_eq!(git(&a, &["ls-files", "-u"]).lines().count(), 3);
+                let (session, props) = dialog::prepare_conflicts_dialog(&state, root)
+                    .await
+                    .unwrap();
+                assert_eq!(props["rows"][0]["root"], root);
+                assert_eq!(props["rows"][0]["path"], "a.txt");
+                dialog::end_conflict_dialog(&state, &session);
+            } else {
+                assert!(outcome.is_success(), "{}", outcome.output());
+                assert_eq!(git(&a, &["branch", "--show-current"]).trim(), "feature");
+                assert_eq!(git(&a, &["rev-parse", "HEAD~2"]), main);
+                assert_eq!(git(&a, &["show", "HEAD:upstream.txt"]), "A upstream\n");
+                assert_eq!(git(&a, &["status", "--porcelain"]), "?? keep\n");
+                assert_eq!(
+                    git(&a, &["rev-parse", "sibling"]),
+                    if update {
+                        git(&a, &["rev-parse", "HEAD^"])
+                    } else {
+                        sibling
+                    }
+                );
+            }
+            assert_eq!(std::fs::read(a.join("keep")).unwrap(), before.3);
+            assert_eq!(snapshot(&b), untouched);
+        }
+    }
+
     #[test]
     fn rebase_root_flag_never_reads_the_repository_path() {
         let direct = json!({ "root": "/repo", "rebaseRoot": true });
@@ -4947,7 +5166,7 @@ mod tests {
         let state = test_state();
         state.repos.open(&dir).await.unwrap().unwrap();
         let (_, merge) = merge_dialog_preview(&state, &root, None).unwrap();
-        let (_, rebase) = rebase_dialog_preview(&state, &root).unwrap();
+        let (target, rebase) = rebase_dialog_preview(&state, &root).unwrap();
         let has = |items: &Value, value: &str| {
             items
                 .as_array()
@@ -5008,17 +5227,28 @@ mod tests {
             .unwrap();
         assert_eq!(switch, "source");
         assert_eq!(git(&dir, &["show-ref", "--head"]), before);
+        let sources = rebase_sources(
+            &state,
+            &root,
+            "refs/tags/topic",
+            Some("refs/heads/topic"),
+            Some(&switch),
+        )
+        .await
+        .unwrap();
+        assert_eq!(sources.upstream, tag.trim());
+        assert_eq!(sources.onto.as_deref(), Some(topic.trim()));
         let options = history::RebaseBranchOptions {
             switch_branch: Some(switch),
-            onto: Some("refs/heads/topic".into()),
+            onto: sources.onto,
             ..Default::default()
         };
-        let result = history::rebase_branch(
-            &state.executor,
-            &dir,
-            "refs/tags/topic",
+        let result = start_reviewed_rebase(
+            &state,
+            &target,
+            &json!({"root":root}),
+            &sources.upstream,
             &options,
-            &mut StashSaver::new(true),
         )
         .await
         .unwrap();
