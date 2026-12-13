@@ -171,7 +171,7 @@ async fn diff(
     Ok(DiffWindowRequest::diff(root, path, before, after))
 }
 
-async fn blob(
+pub(super) async fn blob(
     exec: &rebased_core::exec::GitExecutor,
     root: &str,
     revision: &str,

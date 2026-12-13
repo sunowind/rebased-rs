@@ -50,6 +50,7 @@ mod integrate_ref;
 mod local_ref;
 #[cfg(test)]
 mod parent_preview_tests;
+mod rebase_preview;
 mod remove_commits;
 mod repository_revision;
 mod restore_files;
@@ -3185,7 +3186,7 @@ async fn show_interactive_rebase_dialog(
     });
     let dialog_app = app.clone();
     let plan = Arc::new(plan);
-    let methods: DialogMethods = Arc::new(move |_dialog_id, method, params| {
+    let methods: DialogMethods = Arc::new(move |dialog_id, method, params| {
         let app = dialog_app.clone();
         let plan = Arc::clone(&plan);
         let root = plan.root.clone();
@@ -3195,29 +3196,16 @@ async fn show_interactive_rebase_dialog(
                 // The commits browser of the dialog: changes of the selected
                 // commits (`commitChanges { root, hashes }`).
                 "commitChanges" => {
-                    let root = str_field(&params, "root").unwrap_or(root);
-                    let root = crate::handlers::require_open_repo(&state, &root)?;
-                    let hashes = str_list_field(&params, "hashes");
-                    let changes = load_commit_changes(&state.executor, &root, &hashes).await?;
+                    let changes = rebase_preview::changes(&state, &plan, &params).await?;
                     Ok(DialogStep::Reply(to_json(&changes)?))
                 }
-                // Double clicking a change of the dialog opens it in the
-                // standalone diff window (`showDiff { change, hash }`).
+                // The standalone view must use the same reviewed row and file,
+                // including its actual old path when the row shows a rename.
                 "showDiff" => {
-                    let root = str_field(&params, "root").unwrap_or(root);
-                    let change: Change = params
-                        .get("change")
-                        .cloned()
-                        .ok_or_else(|| invalid("showDiff requires a change"))
-                        .and_then(|value| {
-                            serde_json::from_value(value)
-                                .map_err(|e| invalid(format!("invalid change: {e}")))
-                        })?;
-                    let hash = str_field(&params, "hash")
-                        .ok_or_else(|| invalid("showDiff requires a hash"))?;
-                    let root = crate::handlers::require_open_repo(&state, &root)?;
-                    crate::handlers::validate_repo_relative_path(&root, &change.path)?;
-                    windows::open_diff_window(&app, &commit_diff_request(&root, &change, &hash))?;
+                    let request = rebase_preview::request(&state, &plan, &params).await?;
+                    if state.dialogs.is_pending(&dialog_id) {
+                        windows::open_diff_window(&app, &request)?;
+                    }
                     Ok(DialogStep::Reply(Value::Null))
                 }
                 "submit" => {
