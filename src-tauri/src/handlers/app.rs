@@ -2255,6 +2255,88 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn worktree_browser_targets_reject_missing_and_local_remotes_before_launch() {
+        use crate::handlers::test_support::{commit_all, git, isolated, write, Cleanup};
+
+        if !isolated("handlers::app::tests::worktree_browser_targets_reject_missing_and_local_remotes_before_launch") {
+            return;
+        }
+        let mut cleanup = Cleanup::new();
+        let main = cleanup.repo("worktree-browser").canonicalize().unwrap();
+        let linked = cleanup
+            .dir("linked-browser")
+            .canonicalize()
+            .unwrap()
+            .join("project");
+        git(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "side",
+                linked.to_str().unwrap(),
+            ],
+        );
+        write(&linked, "a.txt", "linked\n");
+        commit_all(&linked, "separate");
+        let snapshot = || {
+            [&main, &linked].map(|path| {
+                (
+                    git(path, &["rev-parse", "HEAD"]),
+                    git(path, &["ls-files", "--stage"]),
+                    std::fs::read(path.join("a.txt")).unwrap(),
+                )
+            })
+        };
+        let before = snapshot();
+        let state = crate::test_state();
+        open_repo(&state, main.to_str().unwrap()).await.unwrap();
+        let rows = rebased_core::ops::worktrees::list_worktrees(&state.executor, &main).await;
+        assert_eq!(rows.len(), 2);
+        assert_ne!(rows[0].head, rows[1].head);
+        for (row, path) in rows.iter().zip([&main, &linked]) {
+            let target = resolve_open_target(&state, Some(row.path.clone()), None)
+                .await
+                .unwrap();
+            assert_eq!(target.absolute, *path);
+            assert_eq!(target.root, path.to_str().unwrap());
+            assert_eq!(
+                row.head.as_deref(),
+                Some(git(path, &["rev-parse", "HEAD"]).trim())
+            );
+            assert_eq!(
+                remote_url_of(&state, &target.root, None)
+                    .await
+                    .unwrap_err()
+                    .code,
+                "notFound"
+            );
+        }
+        // Stop at URL planning; never call the system browser, even if validation regresses.
+        let bare = cleanup.dir("local-browser").canonicalize().unwrap();
+        git(&bare, &["init", "--bare", "--template="]);
+        let local = bare.to_str().unwrap();
+        git(&main, &["remote", "add", "origin", local]);
+        for url in [local.to_owned(), format!("file://{local}")] {
+            git(&main, &["remote", "set-url", "origin", &url]);
+            for row in &rows {
+                let raw = remote_url_of(&state, &row.path, None).await.unwrap();
+                assert_eq!(raw, url);
+                assert_eq!(
+                    remote_web_url(&raw, row.head.as_deref(), None, None)
+                        .unwrap_err()
+                        .code,
+                    "invalid"
+                );
+            }
+        }
+        assert_eq!(snapshot(), before);
+        assert!(git(&bare, &["for-each-ref"]).trim().is_empty());
+    }
+
+    #[tokio::test]
     async fn remote_urls_come_from_the_origin_remote_first() {
         let state = crate::test_state();
         let dir = crate::handlers::test_support::init_repo("remote-url");

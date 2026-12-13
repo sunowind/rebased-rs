@@ -794,6 +794,7 @@
   "Reveal in Finder": "在访达中显示",
   "Open in Terminal": "在终端中打开",
   "Open Remote in Browser": "在浏览器中打开远程仓库",
+  "Could not open the browser. Check that this repository has a web remote.": "无法在浏览器中打开。请检查此仓库是否配置了支持网页访问的远程地址。",
   "External editor": "外部编辑器",
   "External terminal": "外部终端",
   "Command": "命令",
