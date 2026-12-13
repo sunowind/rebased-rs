@@ -75,6 +75,11 @@ function readParams(): { params?: WindowParams; missing: string[] } {
   return { params: { mode, repoRoot: repoRoot!, path: path!, oldPath, before, after, revision }, missing: [] };
 }
 
+// Keep this explicit raw tree-pair marker in sync with core file_diff.rs.
+function isRawTreeRevision(revision: string) {
+  return /^(?:[A-Fa-f0-9]{40}|[A-Fa-f0-9]{64})\^\{tree\}$/.test(revision);
+}
+
 /** Diff window: `diff.getDiff` with the context the viewer asks for (3 collapsed / huge expanded). */
 function DiffWindow({ repoRoot, path, oldPath, before, after, onDirtyChange, onRegisterSave, onError }: {
   repoRoot: string; path: string; oldPath?: string; before: string; after: string;
@@ -86,9 +91,10 @@ function DiffWindow({ repoRoot, path, oldPath, before, after, onDirtyChange, onR
     (context: number) => commands.diffGetDiff({ repoRoot, path, before, after, context }),
     [repoRoot, path, before, after],
   );
-  // A merge comparison is an immutable snapshot, not a link to the file on disk.
-  // Omit repoRoot from the viewer to disable both rich preview and inline editing.
-  const comparison = before.startsWith('MERGE:') || after.startsWith('MERGE:');
+  // Immutable snapshots must not expose the local file in an editor or Finder.
+  // Keep the root for the diff request but omit it from the viewer's source controls.
+  const comparison = before.startsWith('MERGE:') || after.startsWith('MERGE:')
+    || (isRawTreeRevision(before) && isRawTreeRevision(after));
   // Mirror the host's working-tree sentinels; historical previews keep their own revision.
   const editable = ['', 'LOCAL', 'local', 'WORKTREE', 'worktree'].includes(after.trim());
   return <DiffViewer path={path} oldPath={oldPath} fetchDiff={fetchDiff} repoRoot={comparison ? undefined : repoRoot}
