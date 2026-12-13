@@ -44,6 +44,7 @@ use crate::AppState;
 
 mod apply_commits;
 mod checkout;
+mod local_ref;
 mod remove_commits;
 mod selected_changes;
 mod update_ref;
@@ -760,6 +761,11 @@ pub(crate) async fn branch_action(
         crate::handlers::ops::after_dialog_operation(app, state, &root).await;
         return Ok(result);
     }
+    if action_id == "rename"
+        || (action_id == "delete" && kind == rebased_types::BranchRefKind::Local)
+    {
+        return local_ref::run(app, state, args, tab_id, action_id == "delete").await;
+    }
     if action_id == "delete" && kind == rebased_types::branches::BranchRefKind::Remote {
         return super::remote_branch_delete::open(app, state, args).await;
     }
@@ -785,50 +791,7 @@ pub(crate) async fn branch_action(
             let deleted =
                 rebased_core::ops::branches::delete_branch(exec, root_path, &name, kind, false)
                     .await?;
-            if let rebased_core::ops::branches::DeleteBranchOutcome::NotFullyMerged { commits } =
-                &deleted
-            {
-                // `git branch -d` refused: `ops.notFullyMerged` lists the
-                // commits that would be lost and can force the delete.
-                let base = state
-                    .repos
-                    .get(&root)
-                    .and_then(|repo| repo.info().branch)
-                    .unwrap_or_else(|| "HEAD".to_string());
-                if crate::handlers::ops::confirm_force_delete_branch(
-                    app, state, &root, &name, &base, commits,
-                )
-                .await?
-                {
-                    let forced = rebased_core::ops::branches::delete_branch(
-                        exec, root_path, &name, kind, true,
-                    )
-                    .await?;
-                    crate::handlers::ops::after_dialog_operation(app, state, &root).await;
-                    return Ok(json!({ "outcome": format!("{forced:?}") }));
-                }
-                return Ok(Value::Null);
-            }
             Ok(json!({ "outcome": format!("{deleted:?}") }))
-        }
-        "rename" => {
-            // Without an explicit name the host collects it in the text
-            // dialog (F2 / Rename… of the branch menus).
-            let new_name = match str_field(args, "arg") {
-                Some(new_name) => new_name,
-                None => {
-                    match dialog::input_message(app, state, "Rename Branch", &name, "Rename")
-                        .await?
-                    {
-                        Some(new_name) if !new_name.trim().is_empty() => {
-                            new_name.trim().to_string()
-                        }
-                        _ => return Ok(Value::Null),
-                    }
-                }
-            };
-            rebased_core::ops::branches::rename_branch(exec, root_path, &name, &new_name).await?;
-            Ok(Value::Null)
         }
         "trackRemote" => open_tracked_branch_dialog(app, state, &root, &name).await,
         "mergeIntoCurrent" => {

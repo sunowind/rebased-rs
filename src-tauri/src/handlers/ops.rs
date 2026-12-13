@@ -1880,13 +1880,13 @@ async fn apply_rebase_smart_policy(
 pub async fn confirm_force_delete_branch(
     app: &AppHandle,
     state: &AppState,
-    _root: &str,
+    root: &str,
     name: &str,
     base: &str,
     commits: &[engine::UnmergedCommit],
 ) -> Result<bool, RpcError> {
     let props = json!({
-        "branch": name,
+        "root":root, "branch": name,
         "base": base,
         "commits": commits.iter().map(|commit| json!({
             "hash": commit.hash,

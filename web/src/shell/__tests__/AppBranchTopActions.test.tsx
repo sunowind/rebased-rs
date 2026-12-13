@@ -236,6 +236,20 @@ it('C09.11: a double click checks out only the clicked noncurrent row, closes an
   expect(calls('branchesRefActions')).toHaveLength(1);
 });
 
+it.each([['rename', 'Rename…'], ['delete', 'Delete']])('popup %s keeps the exact selected clone and local tip', async (id, label) => {
+  await start();
+  const action = 'ideagittool.branch.' + id;
+  rpcTransport.replies({ branchesRefActions: [{ label, action }], branchesRunRef: undefined });
+  fireEvent.click(pill());
+  const panel = within(popup()!);
+  fireEvent.contextMenu(await panel.findByText('topic'));
+  fireEvent.click(await screen.findByRole('menuitem', { name: label }));
+  expect(calls('branchesRunRef')).toEqual([{
+    action, root: a, type: 'local', name: 'topic',
+    currentBranch: 'main', expectedHead: '1'.repeat(40), expectedHash: 'a'.repeat(40),
+  }]);
+});
+
 it('sends the exact branch snapshot to Update from the popup as well', async () => {
   await start();
   rpcTransport.replies({

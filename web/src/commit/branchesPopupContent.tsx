@@ -212,6 +212,13 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, onRunTo
     onCloseRequest?.();
   };
 
+  const editLocal = (r: Extract<BranchRow, { kind: 'branch' }>, action: string) => {
+    const repo = state?.repos.find(repo => repo.root === r.root);
+    void commands.branchesRunRef({
+      ...address(r), action, currentBranch: repo?.branch, expectedHead: repo?.headHash, expectedHash: r.ref.hash,
+    }).catch(error => onError?.(error));
+  };
+
   const openRefMenu = async (r: Extract<BranchRow, { kind: 'branch' }>, anchor: Anchor) => {
     choose(r.id);
     const request = menuRequest.current;
@@ -223,6 +230,8 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, onRunTo
       action: () => {
         if (it.action?.split('.').pop() === 'checkout') {
           if (request === menuRequest.current && listRef.current) checkout(r);
+        } else if (it.action && r.ref.type === 'local' && /(^|\.)(rename|delete)$/.test(it.action)) {
+          if (request === menuRequest.current && listRef.current) editLocal(r, it.action);
         } else if (it.action?.split('.').pop() === 'update') {
           if (request !== menuRequest.current || !listRef.current) return;
           const repo = state?.repos.find(repo => repo.root === r.root);
@@ -283,7 +292,9 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, onRunTo
       r?.kind === 'branch' && !r.ref.current &&
       (e.key === 'Delete' || (isMac && e.key === 'Backspace')) && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey
     ) {
-      fire(commands.branchesRunRef({ ...address(r), action: 'delete' }));
+      if (r.ref.type === 'local') {
+        if (!e.repeat) editLocal(r, 'delete');
+      } else fire(commands.branchesRunRef({ ...address(r), action: 'delete' }));
       e.preventDefault();
       return;
     }

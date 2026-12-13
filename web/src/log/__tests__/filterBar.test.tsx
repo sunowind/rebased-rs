@@ -1102,6 +1102,49 @@ describe('Log branches pane: two roots sharing branch and tag names', () => {
     expect(paramsOf('action')).toEqual({ command: 'branch', args: { id: 'update', targets: [update(1, current)] } });
   });
 
+  const edit = (id: string, repo = 1) => ({ command: 'branch', args: {
+    id, type: 'local', root: roots[repo], name: 'feature/x', currentBranch: 'main',
+    expectedHead: hash(4 * repo), expectedHash: hash(4 * repo + 1),
+  } });
+
+  it.each([['Rename…', 'rename'], ['Delete', 'delete']])('C08.18/19: %s freezes clone B and its local ref before the menu opens', async (label, id) => {
+    await show();
+    reply('action', undefined);
+    fireEvent.contextMenu(local(1));
+    const item = screen.getByRole('menuitem', { name: label });
+    store!.repos[1].head.hash = hash(91);
+    store!.refs.find(r => r.root === roots[1] && r.fullName === branch)!.hash = hash(92);
+    fireEvent.click(item);
+    expect(callsOf('action')).toHaveLength(1);
+    expect(paramsOf('action')).toEqual(edit(id));
+  });
+
+  it.each([['F2', 'rename'], ['Delete', 'delete']])('tree %s is scoped and leaves the search field alone', async (key, id) => {
+    await show();
+    reply('action', undefined);
+    fireEvent.mouseDown(tree().getAllByText('main')[1]);
+    if (key === 'Delete') fireEvent.keyDown(screen.getByRole('tree'), { key });
+    fireEvent.mouseDown(local(1));
+    fireEvent.keyDown(screen.getByPlaceholderText('Search'), { key });
+    expect(callsOf('action')).toEqual([]);
+    fireEvent.keyDown(screen.getByRole('tree'), { key });
+    expect(callsOf('action')).toHaveLength(1);
+    expect(paramsOf('action')).toEqual(edit(id));
+  });
+
+  it('never edits the first copy of a merged local row', async () => {
+    await show();
+    setting('Group by Directory');
+    fireEvent.click(chip('Expand All'));
+    fireEvent.contextMenu(tree().getByText('x'));
+    for (const name of ['Rename…', 'Delete']) {
+      const item = screen.getByRole('menuitem', { name });
+      expect(item.getAttribute('aria-disabled')).toBe('true');
+      fireEvent.click(item);
+    }
+    expect(callsOf('action')).toEqual([]);
+  });
+
   it('reports a rejected ref checkout exactly once', async () => {
     const onError = await show();
     const error = new Error('Checkout blocked. Commit or stash your changes first.');
@@ -1214,7 +1257,7 @@ describe('Log branches pane: two roots sharing branch and tag names', () => {
     await waitFor(() => expect(store!.selectedRows().map(r => r.h)).toEqual([hash(1)]));
     fireEvent.click(chip('Delete Branch'));
     expect(callsOf('action')).toHaveLength(1);
-    expect(paramsOf('action')).toEqual({ command: 'branch', args: { id: 'delete', type: 'local', name: 'feature/x', root: '/repo' } });
+    expect(paramsOf('action')).toEqual(edit('delete', 0));
   });
 
   it('switches between merged directories and separate repository rows, with independent tags', async () => {

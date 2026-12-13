@@ -8,7 +8,7 @@ pub(crate) struct Target {
     pub hash: String,
     repo: Arc<Repository>,
     worktree: RebaseWorktreePin,
-    head: String,
+    pub(super) head: String,
     branch: Option<String>,
 }
 

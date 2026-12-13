@@ -275,8 +275,27 @@ export function refRoots(store: LogStore, r: MergedRef): string[] {
   return r.all ? r.all.map(x => x.root ?? store.root) : [r.root ?? store.root];
 }
 
+function oneRef(store: LogStore, r: MergedRef) {
+  const roots = refRoots(store, r);
+  const root = roots[0];
+  // Capture one row now. A shared display name is not authority to
+  // check out the first repository (or all of them).
+  const head = roots.length === 1 && (!store.init.multi || r.root)
+    ? store.repos.find(repo => repo.root === root)?.head : undefined;
+  return head?.hash && head.operation === 'none' && (head.detached || head.branch) && r.hash
+    ? { root, type: r.type, name: r.name, expectedHash: r.hash,
+        expectedHead: head.hash, currentBranch: head.detached ? null : head.branch }
+    : undefined;
+}
+
 /** Runs a branch action (`action branch`); a merged ref runs it in each of its repositories. */
 export function sendBranchAction(store: LogStore, id: string, r: MergedRef) {
+  if (r.type === 'local' && (id === 'rename' || id === 'delete')) {
+    if (id === 'delete' && r.current) return;
+    const target = oneRef(store, r);
+    if (!target) return store.cb.onError?.(new Error(t('Select branches from one repository')));
+    return store.sendAction('branch', { id, ...target });
+  }
   // A merged ref is a favorite only when it is one everywhere; toggling flips the repositories that differ from that.
   const roots = id === 'toggleFavorite' && r.all ? r.all.filter(x => !!x.favorite === !!r.favorite).map(x => x.root ?? store.root) : refRoots(store, r);
   store.sendAction('branch', { id, name: r.name, type: r.type, root: roots[0], roots: roots.length > 1 ? roots : undefined });
@@ -313,16 +332,13 @@ export function refActions(store: LogStore, r: MergedRef, current: string | unde
     current = heads.size === 1 ? ([...heads][0] ?? undefined) : undefined;
   } else if (r.root) current = store.repos.find(x => x.root === r.root)?.head.branch ?? current;
   const cur = current ?? 'HEAD';
-  // Capture one row now. A shared display name is not authority to
-  // check out the first repository (or all of them).
-  const head = roots.length === 1 && (!store.init.multi || r.root)
-    ? store.repos.find(repo => repo.root === root)?.head : undefined;
-  const target = head?.hash && head.operation === 'none' && (head.detached || head.branch) && r.hash
-    ? { id: 'checkout', root, type: r.type, name: r.name, expectedHash: r.hash,
-        expectedHead: head.hash, currentBranch: head.detached ? null : head.branch }
-    : undefined;
+  const target = oneRef(store, r);
+  const edit = (id: 'rename' | 'delete') => ({
+    disabled: !target || (id === 'delete' && !!r.current),
+    action: () => { if (target) store.sendAction('branch', { id, ...target }); },
+  });
   const checkout = { label: t('Checkout'), disabled: !target,
-    action: () => { if (target) store.sendAction('branch', target); } };
+    action: () => { if (target) store.sendAction('branch', { id: 'checkout', ...target }); } };
   const update = selectedUpdate(store, [r]);
   const act = (id: string) => () => sendBranchAction(store, id, r);
   const each = (id: string, args: (root: string) => object) => () => roots.forEach(x => store.sendCommand(id, args(x)));
@@ -350,7 +366,7 @@ export function refActions(store: LogStore, r: MergedRef, current: string | unde
       { label: t('Push…'), icon: 'vcs/push', shortcut: 'Ctrl+Shift+K', action: act('push') },
       { label: t('Tracked Branch…'), action: act('trackRemote') },
       { separator: true },
-      { label: t('Rename…'), shortcut: 'F2', action: act('rename') },
+      { label: t('Rename…'), shortcut: 'F2', ...edit('rename') },
       { separator: true },
       { label: r.favorite ? t('Remove from Favorites') : t('Add to Favorites'), icon: r.favorite ? 'nodes/star' : 'nodes/starEmpty', action: act('toggleFavorite') },
     ];
@@ -373,8 +389,8 @@ export function refActions(store: LogStore, r: MergedRef, current: string | unde
       { label: t('Push…'), icon: 'vcs/push', action: act('push') },
       { label: t('Tracked Branch…'), action: act('trackRemote') },
       { separator: true },
-      { label: t('Rename…'), action: act('rename') },
-      { label: t('Delete'), icon: 'general/delete', action: act('delete') },
+      { label: t('Rename…'), ...edit('rename') },
+      { label: t('Delete'), icon: 'general/delete', ...edit('delete') },
     );
   } else {
     entries.push(

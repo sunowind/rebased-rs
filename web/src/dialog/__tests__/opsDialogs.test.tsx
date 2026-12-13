@@ -50,6 +50,23 @@ afterEach(() => {
   cleanup();
 });
 
+it.each(['Cancel', 'Enter', 'Delete'])('C08.19: unmerged confirmation shows the exact repository and tip; %s is explicit', async answer => {
+  const { submit, cancel } = open('ops.notFullyMerged', {
+    branch: 'topic', base: 'main', root: '/b/project',
+    commits: [{ hash: hash(2), subject: 'unmerged work', author: 'Fixture', date: 17 }],
+  });
+  expect(screen.getByText('/b/project')).toBeTruthy();
+  expect(screen.getByText(hash(2))).toBeTruthy();
+  expect(screen.getByText('unmerged work')).toBeTruthy();
+  if (answer === 'Enter') fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Enter' });
+  else fireEvent.click(button(answer));
+  if (answer === 'Delete') expect(submit).toHaveBeenCalledExactlyOnceWith({ button: 'delete' });
+  else {
+    expect(submit).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalledTimes(1);
+  }
+});
+
 describe('ops.remotes', () => {
   const repos = [{ root: '/a/project', name: 'project' }, { root: '/b/project', name: 'project' }];
   const remotes = [
@@ -333,6 +350,27 @@ describe('ops.newBranch', () => {
   };
 
   const nameInput = () => document.querySelector<HTMLInputElement>('input.text-field')!;
+
+  it.each(['Cancel', 'Rename'])('keeps local Rename scoped to the selected repository on %s', async action => {
+    const { submit, cancel } = open('ops.newBranch', {
+      ...props, title: 'Rename Branch', root: '/b/project', mode: 'rename', okLabel: 'Rename',
+      checkout: false, showCheckout: false, showOverwrite: false, initial: 'topic', renaming: 'topic', locals: ['main', 'topic'],
+    });
+    expect(screen.getByText('/b/project')).toBeTruthy();
+    expect(nameInput().value).toBe('topic');
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    fireEvent.input(nameInput(), { target: { value: 'main' } });
+    expect(button('Rename').disabled).toBe(true);
+    fireEvent.input(nameInput(), { target: { value: 'renamed' } });
+    fireEvent.click(button(action));
+    if (action === 'Cancel') {
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(submit).not.toHaveBeenCalled();
+    } else {
+      await waitFor(() => expect(submit).toHaveBeenCalledWith({ name: 'renamed', checkout: false, overwrite: false }));
+      expect(cancel).not.toHaveBeenCalled();
+    }
+  });
 
   it('discards a valid edited draft at a selected non-HEAD log commit on Cancel', () => {
     const title = "New Branch from '" + hash(3) + "'";

@@ -430,7 +430,7 @@ registerDialog<{ method: string; saveChanges: string; repos: string[]; canReset?
 
 // ------------------------------------------------------------------ Branch Was Not Fully Merged
 
-registerDialog<{ branch: string; base: string; commits: { hash: string; subject: string; author: string; date: number }[] }>('ops.notFullyMerged', ({ props, submit, cancel }) => {
+registerDialog<{ root: string; branch: string; base: string; commits: { hash: string; subject: string; author: string; date: number }[] }>('ops.notFullyMerged', ({ props, submit, cancel }) => {
   const [busy, setBusy] = useState(false);
   const ok = async () => {
     if (busy) return;
@@ -446,18 +446,20 @@ registerDialog<{ branch: string; base: string; commits: { hash: string; subject:
       title={t('Branch Was Not Fully Merged')}
       width={620}
       onCancel={cancel}
-      onOk={ok}
+      onOk={cancel}
       okDisabled={busy}
       buttons={
         <>
-          <Button onClick={cancel}>{t('Cancel')}</Button>
-          <Button primary onClick={() => void ok()} disabled={busy}>
+          <Button primary onClick={cancel} disabled={busy}>{t('Cancel')}</Button>
+          <Button onClick={() => void ok()} disabled={busy}>
             {t('Delete')}
           </Button>
         </>
       }
     >
       <div style={{ lineHeight: '20px' }}>
+        <div class="mono" style={{ overflowWrap: 'anywhere' }}>{props.root}</div>
+        <div class="mono">{props.commits[0]?.hash}</div>
         {rich(t('The branch {0} was not fully merged to {1}.'), <b>{props.branch}</b>, <b>{props.base}</b>)}
         <br />
         {t('Below is the list of unmerged commits.')}

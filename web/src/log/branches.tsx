@@ -350,6 +350,7 @@ export function BranchesPanel({ onHide }: { onHide: () => void }) {
           }}
           onOpen={n => filterBy(n)}
           onKeyDown={(e, selected) => {
+            if (selected.length !== 1 || e.isComposing || e.keyCode === 229 || e.repeat) return;
             const r = selected[0]?.data?.ref;
             if ((e.key === 'Delete' || (isMac && e.key === 'Backspace' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey)) && r) {
               sendBranchAction(s, 'delete', r);
