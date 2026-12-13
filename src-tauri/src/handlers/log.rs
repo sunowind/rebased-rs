@@ -2767,7 +2767,7 @@ struct LogRebasePlan {
     pin: RebasePin,
 }
 
-async fn capture_log_rebase_worktree(
+pub(super) async fn capture_log_rebase_worktree(
     state: &AppState,
     root: &str,
 ) -> Result<RebaseWorktreePin, RpcError> {

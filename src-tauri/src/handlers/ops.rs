@@ -15,6 +15,7 @@ use rebased_core::exec::ExecOptions;
 use rebased_core::ops::branches;
 use rebased_core::ops::engine::{self, OperationOutcome, RunOptions, SmartPolicy, StashSaver};
 use rebased_core::ops::history;
+use rebased_core::ops::rebase_editor::RebaseWorktreePin;
 use rebased_core::ops::remote::{self, PullOptions, PushForce, PushSpec, PushTags};
 use rebased_core::ops::update::{self, CleanWorkingTreePolicy, UpdateMethod};
 use rebased_core::ops::worktrees;
@@ -1600,6 +1601,54 @@ pub async fn open_update_project_dialog(
     dialog_host::show_dialog(app, &state.dialogs, "ops.update", props, Some(methods)).await
 }
 
+#[derive(Clone)]
+enum ResetTarget {
+    Log(Arc<super::log::LogResetTarget>, String),
+    Editable(HistoryDialog, RebaseWorktreePin),
+}
+
+impl ResetTarget {
+    async fn apply(
+        &self,
+        state: &AppState,
+        root: &str,
+        payload: &Value,
+    ) -> Result<OperationOutcome, RpcError> {
+        let _guard = state.commit.lock().await;
+        let root = require_open_repo(state, root)?;
+        if payload.get("root").is_some_and(|value| value != &root) {
+            return Err(invalid("Reset repository changed. Reopen the dialog."));
+        }
+        let mode = match str_field(payload, "mode").as_deref() {
+            Some("soft") => history::ResetMode::Soft,
+            Some("mixed") => history::ResetMode::Mixed,
+            Some("hard") => history::ResetMode::Hard,
+            Some("keep") => history::ResetMode::Keep,
+            _ => return Err(invalid("Select a reset mode.")),
+        };
+        let target = str_field(payload, "target")
+            .ok_or_else(|| invalid("ops.reset: select a commit to reset to"))?;
+        validate_git_arg(&target, "The reset target")?;
+        let oid = match self {
+            Self::Log(pin, tab_id) => {
+                pin.verify_reset(state, tab_id, &target, mode).await?;
+                target
+            }
+            Self::Editable(checkout, worktree) => {
+                // A bare filename can be a valid pathspec to mixed reset. Resolve
+                // unambiguous commit-ishes first; only send Git a full commit ID.
+                if checkout.resolve_root(state, payload).await? != root
+                    || super::log::capture_log_rebase_worktree(state, &root).await? != *worktree
+                {
+                    return Err(invalid("The reset worktree changed. Reopen the dialog."));
+                }
+                validate_history_revision(state, &root, &target, "The reset target").await?
+            }
+        };
+        Ok(history::reset_head(&state.executor, Path::new(&root), mode, &oid).await?)
+    }
+}
+
 /// Opens `ops.reset` (`Git > Reset HEAD…`, the log's
 /// `Reset Current Branch to Here…`).
 pub(crate) async fn open_reset_dialog(
@@ -1609,45 +1658,38 @@ pub(crate) async fn open_reset_dialog(
     fixed: Option<(Arc<super::log::LogResetTarget>, String)>,
 ) -> Result<Option<Value>, RpcError> {
     let (root, repo) = require_repo(state, Some(root.to_string()))?;
-    let commits = match &fixed {
-        Some((pin, tab_id)) if pin.root == root => pin.reset_preview(state, tab_id).await?,
+    repo.load_info().await?;
+    let info = repo.info();
+    let editable = fixed.is_none();
+    let (target, commits) = match fixed {
+        Some((pin, tab_id)) if pin.root == root => {
+            let commits = pin.reset_preview(state, &tab_id).await?;
+            (ResetTarget::Log(pin, tab_id), commits)
+        }
         Some(_) => return Err(invalid("Reset repository changed. Reopen the Log menu.")),
-        None => Vec::new(),
+        None => (
+            ResetTarget::Editable(
+                HistoryDialog::new(&repo, &info),
+                RebaseWorktreePin::capture(repo.root(), repo.git_dir())?,
+            ),
+            Vec::new(),
+        ),
     };
     let props = json!({
         "root": root,
         "commits": commits,
-        "branch": repo.info().branch.unwrap_or_else(|| "HEAD".to_string()),
-        "editable": fixed.is_none(),
+        "branch": info.branch.unwrap_or_else(|| "HEAD".to_string()),
+        "editable": editable,
     });
     let app_handle = app.clone();
     let root_owned = root.clone();
     let methods = dialog::submit_operation(move |payload: Value| {
         let app = app_handle.clone();
         let root = root_owned.clone();
-        let fixed = fixed.clone();
+        let target = target.clone();
         async move {
             let state = app.state::<AppState>();
-            let root = require_open_repo(&state, &root)?;
-            let mode = match str_field(&payload, "mode").as_deref() {
-                Some("soft") => history::ResetMode::Soft,
-                Some("hard") => history::ResetMode::Hard,
-                Some("keep") => history::ResetMode::Keep,
-                _ => history::ResetMode::Mixed,
-            };
-            let target = str_field(&payload, "target")
-                .map(|target| target.trim().to_string())
-                .filter(|target| !target.is_empty())
-                .ok_or_else(|| invalid("ops.reset: select a commit to reset to"))?;
-            validate_git_arg(&target, "The reset target")?;
-            if let Some((pin, tab_id)) = fixed {
-                if payload.get("root").is_some_and(|value| value != &root) {
-                    return Err(invalid("Reset repository changed. Reopen the Log menu."));
-                }
-                pin.verify_reset(&state, &tab_id, &target, mode).await?;
-            }
-            let outcome =
-                history::reset_head(&state.executor, Path::new(&root), mode, &target).await?;
+            let outcome = target.apply(&state, &root, &payload).await?;
             dialog::open_conflicts_if_any(&app, &state, &root).await?;
             toast_outcome_error(&app, "Reset HEAD", &outcome);
             after_dialog_operation(&app, &state, &root).await;
@@ -5477,6 +5519,104 @@ mod tests {
         assert!(dialog_onto(&payload, &["onto".into(), "interactive".into()]).is_err());
         let opts = merge_options_from_flags(&[], str_field(&payload, "message"), SmartPolicy::Fail);
         assert!(opts.message.is_none());
+    }
+
+    #[tokio::test]
+    async fn reset_editable_target_pins_checkout_and_applies_only_confirmed_mode() {
+        use test_support::{commit_all, git, isolated, write};
+        if !isolated("handlers::ops::tests::reset_editable_target_pins_checkout_and_applies_only_confirmed_mode") {
+            return;
+        }
+        let mut cleanup = test_support::Cleanup::new();
+        let a = cleanup.repo("reset-neighbor");
+        write(&a, "a.txt", "A staged");
+        git(&a, &["add", "a.txt"]);
+        write(&a, "a.txt", "A unstaged");
+        let snapshot = |dir: &Path| {
+            (
+                git(dir, &["show-ref", "--head"]),
+                git(dir, &["ls-files", "--stage"]),
+                std::fs::read(dir.join("a.txt")).unwrap(),
+            )
+        };
+        let original = snapshot(&a);
+        for mode in ["soft", "mixed", "hard", "keep"] {
+            let b = cleanup.repo("reset-reviewed");
+            let base = git(&b, &["rev-parse", "HEAD"]);
+            git(&b, &["branch", "topic"]);
+            write(&b, "tip", "B committed");
+            commit_all(&b, "B tip");
+            git(&b, &["tag", "topic"]);
+            git(&b, &["branch", "same-tip"]);
+            if mode != "keep" {
+                write(&b, "a.txt", "B staged");
+                git(&b, &["add", "a.txt"]);
+            }
+            write(&b, "a.txt", "B unstaged");
+            let state = test_state();
+            state.repos.open(&a).await.unwrap().unwrap();
+            let repo = state.repos.open(&b).await.unwrap().unwrap();
+            state.set_active_root(Some(root_of(&a)));
+            let root = root_of(&b);
+            let target = ResetTarget::Editable(
+                HistoryDialog::new(&repo, &repo.info()),
+                RebaseWorktreePin::capture(repo.root(), repo.git_dir()).unwrap(),
+            );
+            let before = snapshot(&b);
+            if mode == "mixed" {
+                for bad in [
+                    json!({"mode":"mixed","target":"a.txt"}),
+                    json!({"mode":"hard","target":"topic"}),
+                    json!({"mode":"unknown","target":"HEAD~1"}),
+                    json!({"mode":"hard","target":"HEAD~1","root":root_of(&a)}),
+                ] {
+                    assert!(target.apply(&state, &root, &bad).await.is_err());
+                    assert_eq!(snapshot(&b), before);
+                }
+                git(&b, &["symbolic-ref", "HEAD", "refs/heads/same-tip"]);
+                assert!(target
+                    .apply(&state, &root, &json!({"mode":"hard","target":"HEAD~1"}))
+                    .await
+                    .is_err());
+                assert_eq!(snapshot(&b), before);
+                git(&b, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+            }
+            let selected = if mode == "keep" {
+                "refs/heads/topic"
+            } else {
+                base.trim()
+            };
+            let applied = target
+                .apply(&state, &root, &json!({"mode":mode,"target":selected}))
+                .await
+                .unwrap();
+            assert!(applied.is_success(), "{mode}: {}", applied.output());
+            assert_eq!(git(&b, &["rev-parse", "HEAD"]), base);
+            assert_eq!(git(&b, &["symbolic-ref", "HEAD"]).trim(), "refs/heads/main");
+            assert_eq!(
+                git(&b, &["rev-parse", "same-tip"]),
+                git(&b, &["rev-parse", "refs/tags/topic"])
+            );
+            assert_eq!(
+                git(&b, &["show", ":a.txt"]),
+                if mode == "soft" {
+                    "B staged"
+                } else {
+                    "hello\n"
+                }
+            );
+            assert_eq!(git(&b, &["ls-files", "tip"]).is_empty(), mode != "soft");
+            assert_eq!(
+                std::fs::read_to_string(b.join("a.txt")).unwrap(),
+                if mode == "hard" {
+                    "hello\n"
+                } else {
+                    "B unstaged"
+                }
+            );
+            assert_eq!(b.join("tip").exists(), matches!(mode, "soft" | "mixed"));
+            assert_eq!(snapshot(&a), original);
+        }
     }
 
     #[tokio::test]

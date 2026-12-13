@@ -271,10 +271,10 @@ registerDialog<{ commits: { hash: string; subject: string; author: string; repo:
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const ok = async () => {
-    if (busy) return;
+    if (busy || !target.trim()) return;
     setBusy(true);
     try {
-      setError(await submit({ mode, target }));
+      setError(await submit({ mode, target: target.trim() }));
     } finally {
       setBusy(false);
     }
@@ -285,12 +285,12 @@ registerDialog<{ commits: { hash: string; subject: string; author: string; repo:
       width={540}
       onCancel={cancel}
       onOk={ok}
-      okDisabled={busy}
+      okDisabled={busy || !target.trim()}
       error={error}
       buttons={
         <>
           <Button onClick={cancel}>{t('Cancel')}</Button>
-          <Button primary onClick={() => void ok()} disabled={busy}>
+          <Button primary onClick={() => void ok()} disabled={busy || !target.trim()}>
             {mode === 'hard' ? t('Hard Reset') : t('Reset')}
           </Button>
         </>
@@ -299,13 +299,16 @@ registerDialog<{ commits: { hash: string; subject: string; author: string; repo:
       <div style={{ lineHeight: '20px', whiteSpace: 'pre-line' }}>
         {t('This will reset the current branch head to the selected commit,\nand update the working tree and the index according to the selected mode:')}
       </div>
-      {!props.editable && <>
-        {props.root && <Row label={t('Repository:')}><span class="mono">{props.root}</span></Row>}
-        <Row label={t('Current branch:')}><span class="mono">{props.branch}</span></Row>
-      </>}
+      {props.root && <Row label={t('Repository:')}><span class="mono" style={{ overflowWrap: 'anywhere' }}>{props.root}</span></Row>}
+      <Row label={t('Current branch:')}><span class="mono" style={{ overflowWrap: 'anywhere' }}>{props.branch}</span></Row>
       {props.editable ? (
         <Row label={t('To commit:')}>
-          <input class="text-field mono" value={target} autofocus spellcheck={false} onInput={e => setTarget((e.currentTarget as HTMLInputElement).value)} />
+          <input class="text-field mono" value={target} autofocus spellcheck={false}
+            onInput={e => setTarget((e.currentTarget as HTMLInputElement).value)}
+            onKeyDown={e => {
+              // Editing a ref must not confirm a destructive reset with Enter.
+              if (mode === 'hard' && e.key === 'Enter') e.stopPropagation();
+            }} />
         </Row>
       ) : (
         props.commits.map(c => (
