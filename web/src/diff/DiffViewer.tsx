@@ -285,9 +285,15 @@ export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot, o
   const [editMounted, setEditMounted] = useState(false);
   /** Bumped by a successful save of the embedded editor, so the diff is recomputed. */
   const [diffToken, setDiffToken] = useState(0);
-  const [diff, setDiff] = useState<FileDiffResult | undefined>();
-  const [error, setError] = useState<string | undefined>();
-  const [loading, setLoading] = useState(true);
+  // A new request can reuse the same visible path in a different repository/revision.
+  // Never present the previous request's bytes or error under the new target.
+  const request = useMemo(() => ({ fetchDiff }), [fetchDiff, repoRoot, path, oldPath, rev]);
+  const [loaded, setLoaded] = useState<{ request: typeof request; diff: FileDiffResult }>();
+  const [failure, setFailure] = useState<{ request: typeof request; message: string }>();
+  const [fetching, setFetching] = useState(true);
+  const diff = loaded?.request === request ? loaded.diff : undefined;
+  const error = failure?.request === request ? failure.message : undefined;
+  const loading = fetching || (!diff && error === undefined);
   const [full, setFull] = useState(false);
   const [unified, setUnified] = useState<boolean>(() => persisted('diff.unified', false));
   const [collapseSetting, setCollapseSetting] = useState<boolean>(() => persisted('diff.collapse', true));
@@ -309,7 +315,7 @@ export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot, o
   useEffect(() => {
     setMode('diff');
     setEditMounted(false);
-  }, [path, oldPath, rev]);
+  }, [repoRoot, path, oldPath, rev]);
 
   // The editor stays mounted once it was shown, so an unsaved buffer survives a mode switch.
   useEffect(() => {
@@ -318,20 +324,20 @@ export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot, o
 
   useEffect(() => {
     let live = true;
-    setLoading(true);
-    setError(undefined);
-    fetchDiff(collapse ? COLLAPSED_CONTEXT : FULL_CONTEXT)
-      .then(r => live && setDiff(r))
+    setFetching(true);
+    setFailure(undefined);
+    request.fetchDiff(collapse ? COLLAPSED_CONTEXT : FULL_CONTEXT)
+      .then(diff => live && setLoaded({ request, diff }))
       .catch(e => {
         if (!live) return;
-        setDiff(undefined);
-        setError(e instanceof Error ? e.message : String(e));
+        setLoaded(undefined);
+        setFailure({ request, message: e instanceof Error ? e.message : String(e) });
       })
-      .finally(() => live && setLoading(false));
+      .finally(() => live && setFetching(false));
     return () => {
       live = false;
     };
-  }, [fetchDiff, path, oldPath, collapse, diffToken]);
+  }, [request, collapse, diffToken]);
 
   const aligned = useMemo(
     () => (diff && !diff.binary && !diff.tooLarge ? alignHunks(diff.hunks, diff.oldTotal, diff.newTotal) : undefined),

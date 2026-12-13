@@ -2,7 +2,7 @@
 // historical commit snapshot only `Diff | Preview`, and a non-previewable file keeps the diff view
 // without any switch.
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/preact';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/preact';
 import { EditorView } from '@codemirror/view';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FileDiffResult } from '../../types/bindings';
@@ -88,6 +88,90 @@ describe('DiffViewer mode switch', () => {
     expect(invokeMock).toHaveBeenCalledWith('repoReadFile', { root: '/repo', path: 'docs/readme.md', rev: 'abc1234' });
     // The diff body stays mounted (hidden) so switching back keeps the virtualized scroll state.
     expect(document.querySelector('.diff-body')?.classList.contains('hidden')).toBe(true);
+  });
+
+  it('D-D01.1: Diff segment returns from historical Preview to the same revision and file', async () => {
+    const root = '/B/project';
+    const path = 'docs/readme.md';
+    const revision = 'b'.repeat(40);
+    const fetch = vi.fn(async () => ({ ...diff, hunks: [{ ...diff.hunks[0], lines: [{ t: '+' as const, s: 'B historical hunk' }] }] }));
+    invokeMock.mockResolvedValue({ root, path, kind: 'text', content: '# B historical blob\n', readonly: true });
+    const onOpenFile = vi.fn();
+    render(<DiffViewer path={path} fetchDiff={fetch} repoRoot={root} rev={revision} onOpenFile={onOpenFile} />);
+    const body = () => document.querySelector('.diff-body');
+    await waitFor(() => expect(body()?.textContent).toContain('B historical hunk'));
+    fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+    await waitFor(() => expect(document.querySelector('.preview-markdown h1')?.textContent).toBe('B historical blob'));
+    expect(body()?.classList.contains('hidden')).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Diff' }));
+    expect(screen.getByRole('button', { name: 'Diff' }).getAttribute('aria-pressed')).toBe('true');
+    expect(body()?.classList.contains('hidden')).toBe(false);
+    expect(body()?.textContent).toContain('B historical hunk');
+    expect(document.querySelector('.preview-markdown')).toBeNull();
+    expect(onOpenFile).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(invokeMock.mock.calls).toEqual([['repoReadFile', { root, path, rev: revision }]]);
+  });
+
+  it('D-D01.1: Diff segment preserves the working editor draft and dirty state without auto-save', async () => {
+    const root = '/B/project';
+    const path = 'docs/readme.md';
+    const fetch = vi.fn(fetchDiff);
+    const dirty = vi.fn();
+    const onOpenFile = vi.fn();
+    render(<DiffViewer path={path} fetchDiff={fetch} repoRoot={root} editable onDirtyChange={dirty} onOpenFile={onOpenFile} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    await waitFor(() => expect(document.querySelector('.cm-editor')).not.toBeNull());
+    const view = EditorView.findFromDOM(document.querySelector<HTMLElement>('.cm-editor')!)!;
+    act(() => { view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: '# only B dirty draft\n' } }); });
+    expect(dirty).toHaveBeenLastCalledWith(true);
+    const dirtyCalls = dirty.mock.calls.length;
+    fireEvent.click(screen.getByRole('button', { name: 'Diff' }));
+    expect(screen.getByRole('button', { name: 'Diff' }).getAttribute('aria-pressed')).toBe('true');
+    expect(document.querySelector('.diff-body')?.classList.contains('hidden')).toBe(false);
+    expect(view.dom.closest('.diff-embedded')?.classList.contains('hidden')).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    expect(EditorView.findFromDOM(document.querySelector<HTMLElement>('.cm-editor')!)).toBe(view);
+    expect(view.state.doc.toString()).toBe('# only B dirty draft\n');
+    expect(dirty).toHaveBeenCalledTimes(dirtyCalls);
+    expect(onOpenFile).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(invokeMock.mock.calls).toEqual([['repoReadFile', { root, path }]]);
+  });
+
+  it('D-D01.1: Next File with the same path in another repository hides the stale hunk', async () => {
+    const path = 'docs/readme.md';
+    const rev = 'b'.repeat(40);
+    const inRepo = (label: string): FileDiffResult => ({ ...diff, hunks: [{ ...diff.hunks[0], lines: [{ t: '+', s: label }] }] });
+    let resolveB!: (value: FileDiffResult) => void;
+    const fetchA = vi.fn(async () => inRepo('ONLY A HUNK'));
+    const fetchB = vi.fn(() => new Promise<FileDiffResult>(resolve => { resolveB = resolve; }));
+    invokeMock.mockImplementation(async (_method, { root }) => ({ root, path, kind: 'text', content: `# ${root} preview\n`, readonly: true }));
+    const onOpenFile = vi.fn();
+    const advance = () => rerender(<DiffViewer path={path} fetchDiff={fetchB} repoRoot="/B/project" rev={rev} onOpenFile={onOpenFile} />);
+    const { rerender } = render(<DiffViewer path={path} fetchDiff={fetchA} repoRoot="/A/project" rev={rev} onOpenFile={onOpenFile} onNextFile={advance} canNextFile />);
+    const body = () => document.querySelector('.diff-body');
+    await waitFor(() => expect(body()?.textContent).toContain('ONLY A HUNK'));
+    fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+    await waitFor(() => expect(document.querySelector('.preview-markdown h1')?.textContent).toBe('/A/project preview'));
+    fireEvent.click(screen.getByRole('button', { name: 'Diff' }));
+    expect(body()?.textContent).toContain('ONLY A HUNK');
+    fireEvent.click(screen.getByRole('button', { name: 'Next File' }));
+    expect(screen.getByRole('button', { name: 'Diff' }).getAttribute('aria-pressed')).toBe('true');
+    expect(document.querySelector('.preview-markdown')).toBeNull();
+    expect(body()?.textContent).not.toContain('ONLY A HUNK');
+    expect(body()?.textContent).toContain('Loading');
+    await act(async () => { resolveB(inRepo('ONLY B HUNK')); });
+    expect(body()?.textContent).toContain('ONLY B HUNK');
+    fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+    await waitFor(() => expect(document.querySelector('.preview-markdown h1')?.textContent).toBe('/B/project preview'));
+    fireEvent.click(screen.getByRole('button', { name: 'Diff' }));
+    expect(body()?.textContent).toContain('ONLY B HUNK');
+    expect(onOpenFile).not.toHaveBeenCalled();
+    expect(invokeMock.mock.calls).toEqual([
+      ['repoReadFile', { root: '/A/project', path, rev }],
+      ['repoReadFile', { root: '/B/project', path, rev }],
+    ]);
   });
 
   it('recomputes the diff after a save in the embedded editor', async () => {
