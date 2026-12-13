@@ -1319,6 +1319,13 @@ export function App() {
     const root = activeRepo?.root ?? null;
     const items: PaletteItem[] = [];
 
+    // These palette actions advertise a particular root. Keep the toolbar's busy
+    // guard but surface a rejected request, including failure to open a preview.
+    const scopedAction = (action: 'fetch' | 'push') => {
+      if (!root || activeRootRef.current !== root) return;
+      void runToolbarAction(action, () => commands.branchesRunTop({ action, root }).catch(reportErrorRef.current));
+    };
+
     // ---- Git ----
     items.push(
       {
@@ -1328,11 +1335,7 @@ export function App() {
         enTitle: 'Fetch',
         subtitle: root ?? undefined,
         keywords: ['fetch', 'pull', 'download', 'origin'],
-        // The palette advertises one repository, unlike the workspace-wide toolbar action.
-        run: () => {
-          if (!root || activeRootRef.current !== root) return;
-          void runToolbarAction('fetch', () => commands.branchesRunTop({ action: 'fetch', root }).catch(reportErrorRef.current));
-        },
+        run: () => scopedAction('fetch'),
       },
       {
         id: 'git.updateProject',
@@ -1362,7 +1365,7 @@ export function App() {
         subtitle: root ?? undefined,
         keywords: ['push', 'upload', 'remote'],
         shortcut: 'Cmd+Shift+K',
-        run: () => h.runTopAction('push'),
+        run: () => scopedAction('push'),
       },
       {
         id: 'git.pull',

@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
 import { afterEach, expect, it, vi } from 'vitest';
+import { closePopup } from '../../lib/menu';
 import { installDomShims } from '../../test/dom';
 import { deferred, rpcTransport } from '../../test/rpcMock';
 import { App } from '../App';
@@ -10,6 +11,7 @@ vi.mock('@tauri-apps/api/window', () => ({
 }));
 installDomShims();
 afterEach(() => {
+  closePopup();
   cleanup();
   rpcTransport.reset();
 });
@@ -37,9 +39,9 @@ async function mount() {
         repos: [{ root, name: 'project', head, color: 1 }], me: { name: 'Fixture', email: '' },
         refs: [
           { root, type: 'local', name: 'main', fullName: 'refs/heads/main', current: true, hash },
-          { root, type: 'local', name: 'topic', fullName: 'refs/heads/topic', hash },
+          { root, type: 'local', name: 'topic', fullName: 'refs/heads/topic', hash: (root === a ? 'e' : 'c').repeat(40) },
           { root, type: 'remote', name: 'origin/topic', fullName: 'refs/remotes/origin/topic', remote: 'origin', hash },
-          { root, type: 'tag', name: 'topic', fullName: 'refs/tags/topic', hash },
+          { root, type: 'tag', name: 'topic', fullName: 'refs/tags/topic', hash: 'd'.repeat(40) },
         ],
         settings: { columns: { hash: true }, columnWidths: { hash: 90 }, rightWidth: 400, showDetails: false, showBranches: true, branchesShowTags: true },
       };
@@ -92,4 +94,79 @@ it('C12.02: Fetch in the palette advertises B, cancels without dispatch and neve
   expect(rpcTransport.callsOf('logAction')).toEqual([]);
   await act(async () => pending.reject(new Error(failure)));
   expect(await screen.findByText(failure)).toBeTruthy();
+});
+
+const stale = 'The Push target changed. Reopen Push to review it.';
+
+function pushPaletteItem() {
+  act(() => rpcTransport.emitEvent('appMenuEvent', { name: 'menu:openCommandPalette' }));
+  const palette = within(screen.getByRole('dialog', { name: 'Command Palette' }));
+  const input = palette.getByRole('combobox');
+  fireEvent.input(input, { target: { value: 'Push' } });
+  const item = palette.getByRole('option', { name: /^Git *Push…/ });
+  expect(item.textContent).toContain(b);
+  return { item, input };
+}
+
+it.each([
+  { id: 'C08.16', source: 'topic', target: 'main', hash: 'c'.repeat(40) },
+  { id: 'C12.06', source: 'main', target: 'release', hash: 'b'.repeat(40) },
+])('$id: Push shows the reviewed B branch and target, then cancels without submitting', async ({ id, source, target, hash }) => {
+  const pending = await mount();
+  const isLog = id === 'C08.16';
+  const method = isLog ? 'logAction' : 'branchesRunTop';
+  const title = 'Push — project';
+  const subject = 'B only: ' + source;
+  rpcTransport.replies({
+    [method]: () => {
+      rpcTransport.emitEvent('appDialogOpenEvent', { dialogId: id, kind: 'ops.push', props: {
+        title, tagsMode: 'none', runHooks: true, forceAllowed: true, repos: [{
+          root: b, name: 'project', source, remote: 'team', target, remotes: ['team'],
+          remoteBranches: { team: ['main', 'release'] }, checked: true, isNew: false, hasUpstream: true,
+          commits: [{ hash, subject, author: 'Fixture', date: 1 }],
+        }],
+      } });
+      return pending.promise;
+    },
+    dialogRebaseCommitChanges: [], dialogCancel: () => pending.resolve(),
+  });
+  if (isLog) {
+    const ui = within(pane('B'));
+    fireEvent.contextMenu(ui.getByText('topic'));
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(rpcTransport.callsOf(method)).toEqual([]);
+    fireEvent.contextMenu(ui.getByText('topic'));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Push…' }));
+    expect(rpcTransport.callsOf(method).map(call => [call.scope, call.params])).toEqual([
+      ['B', { command: 'branch', args: { id: 'push', root: b, name: 'topic', type: 'local' } }],
+    ]);
+    expect(rpcTransport.callsOf('branchesRunTop')).toEqual([]);
+  } else {
+    fireEvent.keyDown(pushPaletteItem().input, { key: 'Escape' });
+    expect(rpcTransport.callsOf(method)).toEqual([]);
+    fireEvent.click(pushPaletteItem().item);
+    expect(rpcTransport.callsOf(method).map(c => c.params)).toEqual([{ action: 'push', root: b }]);
+    expect(rpcTransport.callsOf('logAction')).toEqual([]);
+  }
+  const dialog = within(await screen.findByRole('dialog', { name: title }));
+  expect(dialog.getByText(b)).toBeTruthy();
+  expect(dialog.queryByText(a)).toBeNull();
+  for (const label of [source, 'team', target]) expect(dialog.getByText(label)).toBeTruthy();
+  expect(dialog.getByText(subject, { selector: '.subject' })).toBeTruthy();
+  expect(rpcTransport.callsOf('dialogRebaseCommitChanges').map(c => c.args)).toEqual([[id, {
+    root: b, hashes: [hash], pushPreview: { target: 0, selection: 1 },
+  }]]);
+  fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
+  expect(rpcTransport.callsOf('dialogCancel').map(c => c.args)).toEqual([[id]]);
+  expect(rpcTransport.callsOf('dialogSubmit')).toEqual([]);
+  expect(screen.queryByRole('dialog', { name: title })).toBeNull();
+});
+
+it('C12.06: a rejected Push preview is visible, not silently lost or retried', async () => {
+  const pending = await mount();
+  fireEvent.click(pushPaletteItem().item);
+  await act(async () => pending.reject(new Error(stale)));
+  expect(await screen.findByText(stale)).toBeTruthy();
+  expect(rpcTransport.callsOf('branchesRunTop')).toHaveLength(1);
+  expect(rpcTransport.callsOf('dialogSubmit')).toEqual([]);
 });

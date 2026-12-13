@@ -716,6 +716,11 @@ async fn prepare_push_dialog(
     let mut force_allowed = false;
     for (root, branch_override) in targets {
         let (root, repo) = require_repo(state, Some(root.clone()))?;
+        // An external checkout can beat the repository watcher. Only implicit
+        // sources depend on the current branch; explicit context rows do not.
+        if branch_override.is_none() {
+            repo.refresh_checked().await.map_err(|_| stale_push())?;
+        }
         let info = repo.info();
         if single_name.is_none() {
             single_name = Some(info.name.clone());
@@ -6516,6 +6521,101 @@ mod tests {
             f.assert_scoped_push();
         }
     }
+    #[tokio::test]
+    async fn push_entries_review_the_selected_local_ref_or_live_checkout_not_a_namesake() {
+        use test_support::{commit_all, git, isolated, write};
+        if !isolated("handlers::ops::tests::push_entries_review_the_selected_local_ref_or_live_checkout_not_a_namesake") {
+            return;
+        }
+        let f = PushPair::new().await;
+        for (dir, bare) in [(&f.a, &f.bare_a), (&f.b, &f.bare_b)] {
+            git(
+                dir,
+                &[
+                    "remote",
+                    "set-url",
+                    "team",
+                    &format!("file://{}", bare.display()),
+                ],
+            );
+            git(dir, &["switch", "-c", "topic", "refs/remotes/team/main"]);
+            write(dir, "local.txt", &format!("topic {}", dir.display()));
+            commit_all(dir, "topic only");
+            git(dir, &["branch", "--set-upstream-to=team/main", "topic"]);
+            git(dir, &["switch", "main"]);
+            git(dir, &["tag", "topic", "refs/remotes/team/main"]);
+        }
+        let root = root_of(&f.b);
+        let run = |args: &[&str]| git(&f.b, args).trim().to_owned();
+        let main = run(&["rev-parse", "refs/heads/main"]);
+        let topic = run(&["rev-parse", "refs/heads/topic"]);
+        assert_ne!(topic, run(&["rev-parse", "refs/tags/topic"]));
+        assert_ne!(topic, git(&f.a, &["rev-parse", "refs/heads/topic"]).trim());
+        let repo = f.state.repos.get(&root).unwrap();
+        repo.refresh_checked().await.unwrap();
+        assert_eq!(repo.info().branch.as_deref(), Some("main"));
+        let snapshot = || {
+            (
+                f.neighbors(),
+                f.snapshot(),
+                std::fs::read(f.b.join("local.txt")).unwrap(),
+            )
+        };
+        let before = snapshot();
+        for (source, target, oid, branch) in [
+            ("topic", "main", &topic, Some("topic".to_owned())),
+            ("main", "release", &main, None),
+        ] {
+            let (props, previews) = prepare_push_dialog(&f.state, &[(root.clone(), branch)])
+                .await
+                .unwrap();
+            let rows = props["repos"].as_array().unwrap();
+            assert_eq!(rows.len(), 1);
+            let row = &rows[0];
+            assert_eq!(row["root"], root);
+            assert_eq!(row["source"], source);
+            assert_eq!(row["remote"], "team");
+            assert_eq!(row["target"], target);
+            assert_eq!(row["commits"].as_array().unwrap().len(), 1);
+            assert_eq!(row["commits"][0]["hash"], oid.as_str());
+            let mut payload = json!({"repos":[{"root":root,"source":source,"remote":"team","target":target}],"tags":"none","runHooks":true});
+            let requests = reviewed_pushes(&previews, &payload).await.unwrap();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(&requests[0].1.source, oid);
+            payload["repos"][0]["target"] = json!("unreviewed");
+            assert!(reviewed_pushes(&previews, &payload).await.is_err());
+            // Dropping a preview is read-only, like cancelling from the dialog.
+            assert_eq!(snapshot(), before);
+        }
+        // An external checkout can beat the UI's repository notification.
+        run(&["symbolic-ref", "HEAD", "refs/heads/topic"]);
+        let switched = snapshot();
+        let (props, previews) = prepare_push_dialog(&f.state, &[(root.clone(), None)])
+            .await
+            .unwrap();
+        assert_eq!(props["repos"][0]["source"], "topic");
+        assert_eq!(props["repos"][0]["commits"][0]["hash"], topic);
+        assert_eq!(snapshot(), switched);
+        let requests = reviewed_pushes(
+            &previews,
+            &json!({"repos":[{"root":root,"source":"topic","remote":"team","target":"main"}]}),
+        )
+        .await
+        .unwrap();
+        let (plan, spec, _, _) = &requests[0];
+        run(&["update-ref", "refs/heads/topic", &main, &topic]);
+        let moved = snapshot();
+        let error = plan.start(&f.state, spec).await.unwrap_err();
+        assert_eq!(error.message, stale_push().message);
+        assert_eq!(snapshot(), moved);
+        assert!(!f
+            .state
+            .executor
+            .console_history()
+            .iter()
+            .any(|line| line.text.contains("git push ")));
+    }
+
     #[tokio::test]
     async fn push_dialog_refuses_unreviewed_lease_source_drift_and_redirected_remote() {
         use test_support::{commit_all, git, write};
