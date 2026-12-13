@@ -370,7 +370,7 @@ fn stale_push() -> RpcError {
     invalid("The Push target changed. Reopen Push to review it.")
 }
 
-async fn push_url(
+pub(super) async fn push_url(
     state: &AppState,
     root: &str,
     remote: &str,
@@ -6137,6 +6137,140 @@ mod tests {
             }
             assert_eq!(neighbors, f.neighbors());
         }
+    }
+
+    #[tokio::test]
+    async fn push_tag_confirms_one_object_and_one_remote_without_following_other_tags() {
+        if !test_support::isolated(
+            "handlers::ops::tests::push_tag_confirms_one_object_and_one_remote_without_following_other_tags",
+        ) {
+            return;
+        }
+        use crate::handlers::log::TagPush;
+        use test_support::git;
+        for annotated in [true, false] {
+            let f = PushPair::new().await;
+            f.enable_ambient_pushes();
+            let repo = &f.b;
+            git(&f.a, &["tag", "topic"]);
+            git(repo, &["branch", "topic", "HEAD^"]);
+            if annotated {
+                git(repo, &["tag", "-a", "topic", "-m", "public"]);
+            } else {
+                git(repo, &["tag", "topic"]);
+            }
+            git(repo, &["config", "remote.team.mirror", "true"]);
+            let run = |args: &[&str]| git(repo, args).trim().to_owned();
+            let head = run(&["rev-parse", "HEAD"]);
+            let object = run(&["rev-parse", "refs/tags/topic"]);
+            assert_eq!(head == object, !annotated);
+            let request = json!({"type":"tag", "root":root_of(repo), "name":"topic",
+                "currentBranch":"main", "expectedHead":head, "expectedHash":head});
+            let review = TagPush::read(&f.state, &request, None).await.unwrap();
+            let props = review.props();
+            let details = props["details"].as_str().unwrap();
+            for expected in [
+                root_of(repo).as_str(),
+                "team → refs/tags/topic",
+                &object,
+                &head,
+            ] {
+                assert!(details.contains(expected), "{details}");
+            }
+            assert!(!details.contains(f.bare_b.to_str().unwrap()));
+            assert_eq!(props["buttons"][0]["id"], "Cancel");
+            assert_eq!(props["buttons"][0]["primary"], true);
+            let before = f.snapshot();
+            let neighbors = f.neighbors();
+            for cancel in [
+                None,
+                Some(json!({"button":"Cancel"})),
+                Some(json!({"button":"force"})),
+            ] {
+                assert!(!review.finish(&f.state, cancel.as_ref()).await.unwrap());
+            }
+            for (key, value) in [
+                ("roots", json!([root_of(&f.a), root_of(repo)])),
+                ("expectedHash", json!(run(&["rev-parse", "HEAD^"]))),
+                ("name", json!("topic^")),
+                ("type", json!("local")),
+                ("root", Value::Null),
+            ] {
+                let mut bad = request.clone();
+                bad[key] = value;
+                assert!(TagPush::read(&f.state, &bad, None).await.is_err());
+            }
+            assert_eq!(before, f.snapshot());
+            let push = json!({"button":"Push"});
+            assert!(review.finish(&f.state, Some(&push)).await.unwrap());
+            assert_eq!(git(&f.bare_b, &["tag", "--list"]), "topic\n");
+            assert_eq!(
+                git(&f.bare_b, &["rev-parse", "refs/tags/topic"]).trim(),
+                object
+            );
+            let refs = git(&f.bare_b, &["show-ref", "--heads"]);
+            assert_eq!(
+                refs.lines().collect::<Vec<_>>(),
+                before
+                    .1
+                    .lines()
+                    .filter(|s| s.contains(" refs/heads/"))
+                    .collect::<Vec<_>>()
+            );
+            let after = f.snapshot();
+            assert_eq!((before.0, before.2, before.3), (after.0, after.2, after.3));
+            assert_eq!(neighbors, f.neighbors());
+        }
+    }
+
+    #[tokio::test]
+    async fn push_tag_rejects_same_commit_reannotation_and_endpoint_changes_then_remote_refusal() {
+        if !test_support::isolated(
+            "handlers::ops::tests::push_tag_rejects_same_commit_reannotation_and_endpoint_changes_then_remote_refusal",
+        ) {
+            return;
+        }
+        use crate::handlers::log::TagPush;
+        use test_support::git;
+        let f = PushPair::new().await;
+        let repo = &f.b;
+        let head = git(repo, &["rev-parse", "HEAD"]);
+        let request = json!({"type":"tag", "root":root_of(repo), "name":"topic",
+            "currentBranch":"main", "expectedHead":head.trim(), "expectedHash":head.trim()});
+        let push = json!({"button":"Push"});
+        git(&f.bare_b, &["tag", "topic", "refs/heads/main"]);
+        git(repo, &["tag", "-a", "topic", "-m", "first"]);
+        let original = TagPush::read(&f.state, &request, None).await.unwrap();
+        git(repo, &["tag", "-f", "-a", "topic", "-m", "replacement"]);
+        let before = f.snapshot();
+        let neighbors = f.neighbors();
+        assert!(original.finish(&f.state, Some(&push)).await.is_err());
+        let review = TagPush::read(&f.state, &request, None).await.unwrap();
+        git(
+            repo,
+            &["config", "remote.team.pushurl", f.bare_a.to_str().unwrap()],
+        );
+        assert!(review.finish(&f.state, Some(&push)).await.is_err());
+        git(
+            repo,
+            &[
+                "config",
+                "--add",
+                "remote.team.pushurl",
+                f.bare_b.to_str().unwrap(),
+            ],
+        );
+        assert!(TagPush::read(&f.state, &request, None).await.is_err());
+        git(repo, &["config", "--unset-all", "remote.team.pushurl"]);
+        let err = review.finish(&f.state, Some(&push)).await.unwrap_err();
+        assert!(
+            err.message.contains("team/refs/tags/topic"),
+            "{}",
+            err.message
+        );
+        assert!(!err.message.contains(f.bare_b.to_str().unwrap()));
+        assert_eq!(before, f.snapshot());
+        assert_eq!(neighbors, f.neighbors());
     }
 
     #[tokio::test]

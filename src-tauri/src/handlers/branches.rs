@@ -686,7 +686,8 @@ async fn run_ref(app: &AppHandle, state: &AppState, params: &Value) -> Result<Va
     let compare = log::command_id(&action) == "compare";
     let local_edit = address.ref_type == BranchRefKind::Local
         && matches!(log::command_id(&action), "rename" | "delete");
-    if (checkout || update || local_edit || compare) && address.root.is_none() {
+    let push_tag = address.ref_type == BranchRefKind::Tag && log::command_id(&action) == "push";
+    if (checkout || update || local_edit || compare || push_tag) && address.root.is_none() {
         return Err(invalid("Select a branch or tag in one repository."));
     }
     if log::command_id(&action) == "delete"
@@ -712,7 +713,7 @@ async fn run_ref(app: &AppHandle, state: &AppState, params: &Value) -> Result<Va
     if compare {
         return result;
     }
-    if checkout || update || local_edit {
+    if checkout || update || local_edit || push_tag {
         // The callers report rejections in the shell. The host refreshes the model.
         return result;
     }

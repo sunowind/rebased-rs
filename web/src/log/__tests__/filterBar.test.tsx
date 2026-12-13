@@ -1087,6 +1087,35 @@ describe('Log branches pane: two roots sharing branch and tag names', () => {
     } });
   });
 
+  it('C08.23: Push Tag captures the exact tag and repository, not the same-named branch or current root', async () => {
+    await show();
+    reply('action', undefined);
+    fireEvent.contextMenu(local(3));
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(callsOf('action')).toEqual([]);
+    fireEvent.contextMenu(local(3));
+    const item = screen.getByRole('menuitem', { name: 'Push Tag…' });
+    store!.repos[1].head.hash = hash(91);
+    store!.refs.find(r => r.root === roots[1] && r.fullName === tag)!.hash = hash(92);
+    fireEvent.click(item);
+    expect(callsOf('action')).toHaveLength(1);
+    expect(paramsOf('action')).toEqual({ command: 'branch', args: {
+      id: 'push', root: '/other', name: 'feature/x', type: 'tag',
+      currentBranch: 'main', expectedHead: hash(4), expectedHash: hash(7),
+    } });
+  });
+
+  it('C08.23: a merged tag cannot implicitly push to one or both repositories', async () => {
+    await show();
+    setting('Group by Directory');
+    fireEvent.click(chip('Expand All'));
+    fireEvent.contextMenu(tree().getByText('feature/x'));
+    const item = screen.getByRole('menuitem', { name: 'Push Tag…' });
+    expect(item.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(item);
+    expect(callsOf('action')).toEqual([]);
+  });
+
   const update = (repo: number, current = false) => ({
     root: roots[repo], type: 'local', name: current ? 'main' : 'feature/x',
     currentBranch: 'main', expectedHead: hash(repo * 4), expectedHash: hash(repo * 4 + (current ? 0 : 1)),

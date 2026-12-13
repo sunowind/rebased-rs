@@ -239,7 +239,7 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, onRunTo
           if (request === menuRequest.current && listRef.current) checkout(r);
         } else if (it.action && r.ref.type === 'local' && /(^|\.)(rename|delete)$/.test(it.action)) {
           if (request === menuRequest.current && listRef.current) editLocal(r, it.action);
-        } else if (it.action?.split('.').pop() === 'update') {
+        } else if (it.action?.split('.').pop() === 'update' || (it.action === 'ideagittool.tag.push' && r.ref.type === 'tag')) {
           if (request !== menuRequest.current || !listRef.current) return;
           const repo = state?.repos.find(repo => repo.root === r.root);
           void commands.branchesRunRef({

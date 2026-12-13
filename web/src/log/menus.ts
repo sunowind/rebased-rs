@@ -403,7 +403,8 @@ export function refActions(store: LogStore, r: MergedRef, current: string | unde
       { separator: true },
       { label: t("Merge '{0}' into '{1}'", r.name, cur), action: act('mergeIntoCurrent') },
       { separator: true },
-      { label: t('Push Tag…'), action: act('push') },
+      { label: t('Push Tag…'), disabled: !target,
+        action: () => { if (target) store.sendAction('branch', { id: 'push', ...target }); } },
       { separator: true },
       { label: t('Delete'), icon: 'general/delete', action: act('delete') },
     ];

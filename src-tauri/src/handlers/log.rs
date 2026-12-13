@@ -709,6 +709,20 @@ pub(crate) async fn branch_action(
         str_field(args, "name").ok_or_else(|| invalid("log.action branch requires a name"))?;
     let kind = ref_kind_of(args);
     let action_id = command_id(&id);
+    if action_id == "push" && kind == rebased_types::BranchRefKind::Tag {
+        let review = TagPush::read(state, args, tab_id).await?;
+        let answer = show_dialog(app, &state.dialogs, "confirm", review.props(), None).await?;
+        if review.finish(state, answer.as_ref()).await? {
+            crate::handlers::ops::after_dialog_operation(app, state, &review.pin.root).await;
+            events::emit_info_toast(
+                app,
+                "Push Tag",
+                format!("Pushed {} to {}.", review.reference, review.remote),
+            );
+            return Ok(json!({ "ok": true }));
+        }
+        return Ok(Value::Null);
+    }
     if action_id == "checkout" {
         let root = str_field(args, "root").ok_or_else(|| invalid("Missing checkout repository"))?;
         let result = checkout::run_ref(state, args, tab_id).await?;
@@ -836,74 +850,6 @@ pub(crate) async fn branch_action(
                 }
                 validated
             };
-            if kind == rebased_types::branches::BranchRefKind::Tag {
-                let tag_ref = format!("refs/tags/{name}");
-                let multi = target_roots.len() > 1;
-                let mut any_ok = true;
-                for target_root in &target_roots {
-                    let target_path = Path::new(target_root);
-                    let repo_label = state
-                        .repos
-                        .get(target_root)
-                        .map(|r| r.info().name)
-                        .unwrap_or_else(|| target_root.clone());
-                    let title = if multi {
-                        format!("Push Tag '{name}' ({repo_label})")
-                    } else {
-                        format!("Push Tag '{name}'")
-                    };
-                    let remotes =
-                        rebased_core::ops::remote::list_remotes(exec, target_path).await?;
-                    let Some(remote) = rebased_core::ops::remote::default_remote(&remotes) else {
-                        any_ok = false;
-                        events::emit_error_toast(
-                            app,
-                            &title,
-                            "The repository has no remote".to_string(),
-                        );
-                        continue;
-                    };
-                    let spec = rebased_core::ops::remote::PushSpec {
-                        remote: remote.clone(),
-                        source: tag_ref.clone(),
-                        target: tag_ref.clone(),
-                        ..Default::default()
-                    };
-                    match rebased_core::ops::remote::push(
-                        exec,
-                        target_path,
-                        &spec,
-                        &RunOptions::default(),
-                    )
-                    .await
-                    {
-                        Ok(outcome) if outcome.is_ok() => {
-                            crate::handlers::ops::after_dialog_operation(app, state, target_root)
-                                .await;
-                            events::emit_info_toast(
-                                app,
-                                &title,
-                                format!("Pushed tag '{name}' to {remote}."),
-                            );
-                        }
-                        Ok(outcome) => {
-                            any_ok = false;
-                            let detail = outcome
-                                .error
-                                .as_ref()
-                                .map(|e| e.message.trim().to_string())
-                                .filter(|m| !m.is_empty())
-                                .unwrap_or_else(|| outcome.output.trim().to_string());
-                            events::emit_error_toast(app, &title, detail);
-                        }
-                        Err(err) => {
-                            any_ok = false;
-                            events::emit_error_toast(app, &title, err.to_string());
-                        }
-                    }
-                }
-                return Ok(json!({ "ok": any_ok }));
-            }
             if kind != rebased_types::branches::BranchRefKind::Local {
                 return Err(invalid("Only local branches or tags can be pushed"));
             }
@@ -954,6 +900,120 @@ pub(crate) async fn branch_action(
             Ok(outcome_json(&outcome))
         }
         other => Err(invalid(format!("log.action branch: unknown id {other:?}"))),
+    }
+}
+
+/// Keep both the displayed commit and the actual tag object: replacing the
+/// annotation can leave a commit unchanged. Never expose effective URLs.
+pub(super) struct TagPush {
+    pin: checkout::Target,
+    tab: Option<String>,
+    reference: String,
+    object: String,
+    remote: String,
+    url: Vec<u8>,
+}
+
+impl TagPush {
+    pub(super) async fn read(
+        state: &AppState,
+        args: &Value,
+        tab: Option<&str>,
+    ) -> Result<Self, RpcError> {
+        if args["type"] != "tag" {
+            return Err(invalid("Select one tag to push."));
+        }
+        let (pin, reference) = checkout::capture_ref(state, args, tab).await?;
+        if args["root"] != pin.root || args["name"] != &reference["refs/tags/".len()..] {
+            return Err(invalid("Select one tag to push."));
+        }
+        let path = Path::new(&pin.root);
+        let remotes = rebased_core::ops::remote::list_remotes(&state.executor, path).await?;
+        let remote = rebased_core::ops::remote::default_remote(&remotes)
+            .ok_or_else(|| invalid("The repository has no remote"))?;
+        validate_revision_arg(&remote)?;
+        if remote == "." {
+            return Err(invalid("Select a configured remote before pushing."));
+        }
+        let url = crate::handlers::ops::push_url(state, &pin.root, &remote, false).await?;
+        let object = Self::tag_object(state, &pin, &reference).await?;
+        Ok(Self {
+            pin,
+            tab: tab.map(str::to_owned),
+            reference,
+            object,
+            remote,
+            url,
+        })
+    }
+
+    async fn tag_object(
+        state: &AppState,
+        pin: &checkout::Target,
+        reference: &str,
+    ) -> Result<String, RpcError> {
+        let stale = || invalid("The selected tag changed. Refresh and review it again.");
+        let repo = Some(Path::new(&pin.root));
+        let exec = &state.executor;
+        exec.run(repo, &["check-ref-format", reference]).await?;
+        let info = exec.run(repo, &[
+            "for-each-ref",
+            "--format=%(refname)%00%(objectname)%00%(objecttype)%00%(*objectname)%00%(*objecttype)%00%(symref)",
+            "--", reference,
+        ]).await?;
+        let raw = std::str::from_utf8(&info.stdout).map_err(|_| stale())?;
+        let fields: Vec<_> = raw.trim_end_matches('\n').split('\0').collect();
+        match fields.as_slice() {
+            [name, oid, "commit", "", "", ""] if *name == reference && *oid == pin.hash => {
+                Ok((*oid).into())
+            }
+            [name, oid, "tag", peeled, "commit", ""]
+                if *name == reference && *peeled == pin.hash =>
+            {
+                Ok((*oid).into())
+            }
+            _ => Err(stale()),
+        }
+    }
+
+    pub(super) fn props(&self) -> Value {
+        let details = format!(
+            "Repository: {}\nDestination: {} → {}\nTag object: {}\nCommit: {}",
+            self.pin.root, self.remote, self.reference, self.object, self.pin.hash,
+        );
+        dialog::confirm_props(
+            "Push Tag",
+            "Push only this tag to the configured remote?",
+            &[("Cancel", true), ("Push", false)],
+            Some(&details),
+        )
+    }
+
+    pub(super) async fn finish(
+        &self,
+        state: &AppState,
+        answer: Option<&Value>,
+    ) -> Result<bool, RpcError> {
+        if answer.and_then(dialog::chosen_button).as_deref() != Some("Push") {
+            return Ok(false);
+        }
+        self.pin.verify_ref(state, self.tab.as_deref()).await?;
+        if Self::tag_object(state, &self.pin, &self.reference).await? != self.object
+            || crate::handlers::ops::push_url(state, &self.pin.root, &self.remote, false).await?
+                != self.url
+        {
+            return Err(invalid(
+                "The tag or push destination changed. Review Push Tag again.",
+            ));
+        }
+        push_one_ref(
+            &state.executor,
+            Path::new(&self.pin.root),
+            &self.remote,
+            &self.object,
+            &self.reference,
+        )
+        .await
     }
 }
 
@@ -1101,8 +1161,18 @@ async fn finish_push_up_to(
             "The push destination changed. Reopen the Log menu to review it.",
         ));
     }
-    let refspec = format!("{}:{}", plan.source, plan.target);
-    let mirror = format!("remote.{}.mirror=false", plan.remote);
+    push_one_ref(exec, root, &plan.remote, &plan.source, &plan.target).await
+}
+
+async fn push_one_ref(
+    exec: &rebased_core::exec::GitExecutor,
+    root: &Path,
+    remote: &str,
+    source: &str,
+    target: &str,
+) -> Result<bool, RpcError> {
+    let refspec = format!("{}:{}", source, target);
+    let mirror = format!("remote.{}.mirror=false", remote);
     let result = exec
         .run_with(
             Some(root),
@@ -1116,7 +1186,7 @@ async fn finish_push_up_to(
                 "--no-follow-tags",
                 "--recurse-submodules=no",
                 "--",
-                &plan.remote,
+                remote,
                 &refspec,
             ],
             rebased_core::exec::ExecOptions {
@@ -1132,12 +1202,12 @@ async fn finish_push_up_to(
         let message = if outcome.contains("non-fast-forward") || outcome.contains("fetch first") {
             format!(
                 "Push rejected by {}/{}. No merge, rebase or force-push was attempted.",
-                plan.remote, plan.target
+                remote, target
             )
         } else {
             format!(
                 "Push to {}/{} failed. No automatic recovery was attempted.",
-                plan.remote, plan.target
+                remote, target
             )
         };
         return Err(invalid(message));
