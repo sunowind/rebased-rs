@@ -733,7 +733,10 @@ pub(crate) async fn branch_action(
     if matches!(action_id, "checkoutAndRebase" | "checkoutAndUpdate") {
         return compound::run(app, state, args, tab_id).await;
     }
-    if matches!(action_id, "mergeIntoCurrent" | "rebaseCurrentOnto") {
+    if matches!(
+        action_id,
+        "mergeIntoCurrent" | "rebaseCurrentOnto" | "pullMerge" | "pullRebase"
+    ) {
         return integrate_ref::run(app, state, args, tab_id).await;
     }
     if action_id == "checkout" {
@@ -814,29 +817,6 @@ pub(crate) async fn branch_action(
             crate::handlers::ops::open_push_dialog_for_branch(app, state, &target_roots, &name)
                 .await?;
             Ok(Value::Null)
-        }
-        "pullMerge" | "pullRebase" => {
-            if kind != rebased_types::branches::BranchRefKind::Remote {
-                return Err(invalid("log.action pull requires a remote branch"));
-            }
-            let (remote, branch) = name
-                .split_once('/')
-                .ok_or_else(|| invalid(format!("not a remote branch: {name}")))?;
-            let options = rebased_core::ops::remote::PullOptions {
-                rebase: action_id == "pullRebase",
-                ..Default::default()
-            };
-            let result = rebased_core::ops::remote::pull(
-                exec,
-                root_path,
-                remote,
-                branch,
-                &options,
-                &RunOptions::default(),
-            )
-            .await?;
-            dialog::open_conflicts_if_any(app, state, &root).await?;
-            Ok(json!({ "commits": result.commits, "files": result.files }))
         }
         other => Err(invalid(format!("log.action branch: unknown id {other:?}"))),
     }

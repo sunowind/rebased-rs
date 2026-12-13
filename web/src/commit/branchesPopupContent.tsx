@@ -259,7 +259,7 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, onRunTo
         } else if ((it.action && /(^|\.)(update|checkoutAndUpdate)$/.test(it.action)) || (it.action === 'ideagittool.tag.push' && r.ref.type === 'tag')) {
           if (request !== menuRequest.current || !listRef.current) return;
           void commands.branchesRunRef({ ...addr, action: it.action, ...snapshot, arg: upstream }).catch(error => onError?.(error));
-        } else if (it.action && /(^|\.)(compare|mergeIntoCurrent|rebaseCurrentOnto|checkoutAndRebase|newBranchFrom)$/.test(it.action)) {
+        } else if (it.action && /(^|\.)(compare|mergeIntoCurrent|rebaseCurrentOnto|checkoutAndRebase|newBranchFrom|pullMerge|pullRebase)$/.test(it.action)) {
           if (request !== menuRequest.current || !listRef.current) return;
           void commands.branchesRunRef({ ...addr, action: it.action, ...snapshot }).catch(error => onError?.(error));
         } else if (it.action) fire(commands.branchesRunRef({ ...addr, action: it.action }));

@@ -651,7 +651,12 @@ async fn run_ref(app: &AppHandle, state: &AppState, params: &Value) -> Result<Va
     let compare = log::command_id(&action) == "compare";
     let integrate = matches!(
         log::command_id(&action),
-        "mergeIntoCurrent" | "rebaseCurrentOnto" | "checkoutAndRebase" | "checkoutAndUpdate"
+        "mergeIntoCurrent"
+            | "rebaseCurrentOnto"
+            | "checkoutAndRebase"
+            | "checkoutAndUpdate"
+            | "pullMerge"
+            | "pullRebase"
     );
     let local_edit = address.ref_type == BranchRefKind::Local
         && matches!(log::command_id(&action), "rename" | "delete");

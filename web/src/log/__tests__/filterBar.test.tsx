@@ -1406,6 +1406,21 @@ describe('Log branches pane: two roots sharing branch and tag names', () => {
     } });
   });
 
+  it.each([['Merge', 'pullMerge'], ['Rebase', 'pullRebase']])('C08.20/21: Pull using %s pins clone B’s remote row and checkout', async (mode, id) => {
+    await show();
+    reply('action', undefined);
+    fireEvent.contextMenu(tree().getAllByText('main')[3]);
+    const item = screen.getByRole('menuitem', { name: "Pull into 'main' Using " + mode });
+    store!.repos[1].head.hash = hash(91);
+    store!.refs.find(r => r.root === roots[1] && r.type === 'remote')!.hash = hash(92);
+    fireEvent.click(item);
+    expect(callsOf('action')).toHaveLength(1);
+    expect(paramsOf('action')).toEqual({ command: 'branch', args: {
+      id, type: 'remote', name: 'origin/main', root: roots[1], currentBranch: 'main',
+      expectedHead: hash(4), expectedHash: hash(6),
+    } });
+  });
+
   it('C08.13/14: a shared name cannot pick a destination repository', async () => {
     await show();
     setting('Group by Directory');

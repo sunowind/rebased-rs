@@ -409,7 +409,7 @@ export function refActions(store: LogStore, r: MergedRef, current: string | unde
   } else if (r.root) current = store.repos.find(x => x.root === r.root)?.head.branch ?? current;
   const cur = current ?? 'HEAD';
   const target = oneRef(store, r);
-  const integrate = (id: 'mergeIntoCurrent' | 'rebaseCurrentOnto' | 'checkoutAndRebase') => ({
+  const integrate = (id: 'mergeIntoCurrent' | 'rebaseCurrentOnto' | 'checkoutAndRebase' | 'pullMerge' | 'pullRebase') => ({
     disabled: !target?.currentBranch,
     action: () => { if (target?.currentBranch) store.sendAction('branch', { id, ...target }); },
   });
@@ -477,8 +477,8 @@ export function refActions(store: LogStore, r: MergedRef, current: string | unde
     );
   } else {
     entries.push(
-      { label: t("Pull into '{0}' Using Rebase", cur), disabled: !current, action: act('pullRebase') },
-      { label: t("Pull into '{0}' Using Merge", cur), disabled: !current, action: act('pullMerge') },
+      { label: t("Pull into '{0}' Using Rebase", cur), ...integrate('pullRebase') },
+      { label: t("Pull into '{0}' Using Merge", cur), ...integrate('pullMerge') },
       { separator: true },
       { label: t('Delete'), icon: 'general/delete', action: act('delete') },
     );

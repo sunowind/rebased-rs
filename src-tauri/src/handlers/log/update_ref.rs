@@ -78,12 +78,22 @@ pub(super) async fn tracking(
             return Err(invalid("Local changes were not stashed or discarded. Use Update Project to choose how to save them."));
         }
     }
-    // Reject overlapping fetch maps, unsupported upstream namespaces and
-    // symbolic refs: fetching into a symref could change another destination.
-    let (configured, branch) = checkout::tracking_branch(state, root, destination).await?;
-    if configured != *remote || format!("refs/heads/{branch}") != *source {
+    let (mut pin, tip) = remote_pin(state, root, destination).await?;
+    if pin.remote != *remote || pin.source != *source {
         return Err(changed());
     }
+    pin.current = current;
+    Ok((pin, tip))
+}
+
+/// Bind a displayed remote-tracking row to a single name-preserving
+/// fetch mapping, effective URL and non-symbolic local tracking ref.
+pub(super) async fn remote_pin(
+    state: &AppState,
+    root: &Path,
+    destination: &str,
+) -> Result<(Tracking, String), RpcError> {
+    let (remote, branch) = checkout::tracking_branch(state, root, destination).await?;
     let urls = state
         .executor
         .run_with(
@@ -100,7 +110,7 @@ pub(super) async fn tracking(
         .stdout
         .strip_suffix(b"\n")
         .filter(|url| !url.is_empty() && !url.iter().any(u8::is_ascii_control))
-        .ok_or_else(|| invalid("Update Selected requires exactly one fetch URL."))?;
+        .ok_or_else(|| invalid("This action requires exactly one fetch URL."))?;
     let tip = state
         .executor
         .run(
@@ -118,19 +128,123 @@ pub(super) async fn tracking(
     let [actual, target, ""] = fields.as_slice() else {
         return Err(changed());
     };
-    if actual != destination {
+    if *actual != destination {
         return Err(changed());
     }
     Ok((
         Tracking {
-            remote: (*remote).into(),
+            remote: remote.into(),
             fetch_url: fetch_url.into(),
-            source: (*source).into(),
-            destination: (*destination).into(),
-            current,
+            source: format!("refs/heads/{branch}"),
+            destination: destination.into(),
+            current: false,
         },
         (*target).into(),
     ))
+}
+
+impl Tracking {
+    async fn fetch_only(
+        &self,
+        state: &AppState,
+        root: &Path,
+        refspec: &str,
+    ) -> Result<(), RpcError> {
+        // Clear the configured refmap for this invocation. Even an explicit
+        // refspec alone can otherwise fetch extra tags or write sibling refs.
+        state
+            .executor
+            .run_with(
+                Some(root),
+                &[
+                    "-c",
+                    &format!("remote.{}.followRemoteHEAD=never", self.remote),
+                    "fetch",
+                    "--no-tags",
+                    "--no-prune",
+                    "--no-prune-tags",
+                    "--no-write-fetch-head",
+                    "--no-recurse-submodules",
+                    "--refmap=",
+                    "--",
+                    &self.remote,
+                    refspec,
+                ],
+                // Git can include the resolved URL in stderr on failure.
+                ExecOptions {
+                    quiet: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(|_| {
+                invalid("Fetch failed. Check the remote, branch and access before retrying.")
+            })?;
+
+        Ok(())
+    }
+
+    pub(super) fn description(&self) -> String {
+        format!("{} / {}", self.remote, self.source)
+    }
+
+    // Fetch exactly the advertised commit, without implicit writes to other
+    // tracking refs, tags or FETCH_HEAD. Never expose a credentialed URL in
+    // console history or an error returned to the UI.
+    pub(super) async fn fetch_tip(
+        &self,
+        state: &AppState,
+        root: &Path,
+    ) -> Result<String, RpcError> {
+        let quiet = || ExecOptions {
+            quiet: true,
+            ..Default::default()
+        };
+        let error = || {
+            invalid("Pull could not fetch the selected remote branch. Check the branch and access before retrying.")
+        };
+        let advertised = state
+            .executor
+            .run_with(
+                Some(root),
+                &[
+                    "ls-remote",
+                    "--exit-code",
+                    "--refs",
+                    "--",
+                    &self.remote,
+                    &self.source,
+                ],
+                quiet(),
+            )
+            .await
+            .map_err(|_| error())?;
+        let text = std::str::from_utf8(&advertised.stdout).map_err(|_| error())?;
+        let (tip, source) = text
+            .trim_end_matches('\n')
+            .split_once('\t')
+            .ok_or_else(error)?;
+        if source != self.source
+            || !matches!(tip.len(), 40 | 64)
+            || !tip.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(error());
+        }
+        // The advertisement was a network round-trip. Do not follow a
+        // changed URL or remapped remote while downloading that revision.
+        if &remote_pin(state, root, &self.destination).await?.0 != self {
+            return Err(changed());
+        }
+        self.fetch_only(state, root, tip).await?;
+        if engine::rev_parse(&state.executor, root, tip)
+            .await
+            .as_deref()
+            != Some(tip)
+        {
+            return Err(error());
+        }
+        Ok(tip.into())
+    }
 }
 
 async fn apply(state: &AppState, args: &Value, tab_id: Option<&str>) -> Result<String, RpcError> {
@@ -159,32 +273,13 @@ pub(super) async fn fetch_and_apply(
     let root = Path::new(&pin.root);
     let exec = &state.executor;
     pin.verify_ref(state, tab_id).await?;
-    // Clear the configured refmap for this invocation. Even an explicit
-    // refspec alone can otherwise fetch extra tags or write sibling refs.
-    exec.run_with(
-        Some(root),
-        &[
-            "-c",
-            &format!("remote.{}.followRemoteHEAD=never", before.remote),
-            "fetch",
-            "--no-tags",
-            "--no-prune",
-            "--no-prune-tags",
-            "--no-write-fetch-head",
-            "--no-recurse-submodules",
-            "--refmap=",
-            "--",
-            &before.remote,
+    before
+        .fetch_only(
+            state,
+            root,
             &format!("{}:{}", before.source, before.destination),
-        ],
-        // Git can include the resolved URL in stderr on failure.
-        ExecOptions {
-            quiet: true,
-            ..Default::default()
-        },
-    )
-    .await
-    .map_err(|_| invalid("Fetch failed. Check the remote, branch and access before retrying."))?;
+        )
+        .await?;
 
     // Don't hold the Commit lock over the network. Check both ends again
     // before touching a worktree or moving the selected local ref.

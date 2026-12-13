@@ -96,10 +96,12 @@ describe('BranchesPopupContent: fetch indicator', () => {
 
 describe('BranchesPopup: scoped keyboard navigation and dismissal', () => {
   const local = (name: string) => ({ name, fullName: 'refs/heads/' + name, type: 'local' as const, current: name === 'main', hash: 'a'.repeat(40) });
-  const show = async (long = false) => {
+  const show = async (long = false, remote = false) => {
     const repos = ['alpha', 'beta'].map((name, i) => ({
       ...branchesState().repos[0], name, root: '/' + name, headHash: (i ? 'b' : 'c').repeat(40),
-      refs: [local('main'), { ...local('topic'), upstream: 'origin/topic' }, ...(i ? [local('release')] : long ? Array.from({ length: 40 }, (_, n) => local('extra' + (n + 1))) : [])],
+      refs: [local('main'), { ...local('topic'), upstream: 'origin/topic' },
+        ...(remote ? [{ type: 'remote' as const, name: 'origin/topic', fullName: 'refs/remotes/origin/topic', remote: 'origin', hash: (i ? 'd' : 'e').repeat(40) }] : []),
+        ...(i ? [local('release')] : long ? Array.from({ length: 40 }, (_, n) => local('extra' + (n + 1))) : [])],
     }));
     rpcTransport.reply('branchesReady', branchesState({ repos, top: [{ label: 'New Branch…', action: 'create' }] }));
     const close = vi.fn();
@@ -286,6 +288,22 @@ describe('BranchesPopup: scoped keyboard navigation and dismissal', () => {
     expect(rpcTransport.paramsOf('branchesRunRef')).toEqual({
       root: '/beta', type: 'local', name: 'topic', action,
       currentBranch: 'main', expectedHead: 'b'.repeat(40), expectedHash: 'a'.repeat(40), ...extra,
+    });
+  });
+
+  it.each(['Merge', 'Rebase'])('C08.20/21: Pull using %s sends exactly the clicked popup ref to B', async mode => {
+    const { key } = await show(false, true);
+    const label = "Pull into 'main' Using " + mode;
+    const action = 'ideagittool.branch.pull' + mode;
+    rpcTransport.reply('branchesRefActions', [{ label, action }]);
+    rpcTransport.reply('branchesRunRef', null);
+    key('End');
+    await act(async () => { key('Enter'); await Promise.resolve(); });
+    fireEvent.click(await screen.findByRole('menuitem', { name: label }));
+    expect(rpcTransport.callsOf('branchesRunRef')).toHaveLength(1);
+    expect(rpcTransport.paramsOf('branchesRunRef')).toEqual({
+      root: '/beta', type: 'remote', name: 'origin/topic', action,
+      currentBranch: 'main', expectedHead: 'b'.repeat(40), expectedHash: 'd'.repeat(40),
     });
   });
 
