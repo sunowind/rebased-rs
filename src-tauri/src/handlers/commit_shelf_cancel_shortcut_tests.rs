@@ -189,3 +189,141 @@ async fn exact_silent_shelve_and_unshelve_cancel_keep_unrelated_work_and_shelves
         assert_eq!(fs::read(byte_path(shelf)).unwrap(), bytes);
     }
 }
+
+#[tokio::test]
+async fn reviewed_shelf_restore_and_unshelve_do_not_retarget_or_apply_neighbors() {
+    let mut cleanup = Cleanup::new();
+    let mut repo = |tag| {
+        let source = cleanup.repo(tag);
+        let dest = cleanup.dir(tag).join("project");
+        fs::rename(source, &dest).unwrap();
+        dest.canonicalize().unwrap()
+    };
+    let a = repo("restore-a");
+    let b = repo("restore-b");
+    let mut shelves = Vec::new();
+    let state = test_state();
+    for (dir, prefix) in [(&a, "A"), (&b, "B")] {
+        let root = dir.to_str().unwrap();
+        write(dir, "neighbor.txt", "neighbor base\n");
+        commit_all(dir, "neighbor baseline");
+        write(dir, "a.txt", &format!("{prefix} selected edit\n"));
+        write(dir, "neighbor.txt", &format!("{prefix} neighbor edit\n"));
+        crate::handlers::app::open_repo(&state, root).await.unwrap();
+        let files = state.repos.get(root).unwrap().status().changes;
+        let mut commit = state.commit.lock().await;
+        let item = commit
+            .shelve_changes(&files, "same shelf", true)
+            .await
+            .unwrap()
+            .remove(0);
+        commit
+            .delete_shelves(std::slice::from_ref(&item.id), false)
+            .unwrap();
+        shelves.push(item);
+    }
+    crate::handlers::app::set_active_repo(&state, a.to_str().unwrap()).unwrap();
+    let inspect = || {
+        [&a, &b].map(|repo| {
+            (
+                git(repo, &["rev-parse", "HEAD"]),
+                git(repo, &["ls-files", "-s"]),
+                fs::read(repo.join("a.txt")).unwrap(),
+                fs::read(repo.join("neighbor.txt")).unwrap(),
+            )
+        })
+    };
+    let patches = || {
+        shelves
+            .iter()
+            .map(|s| fs::read(state.data_dir.join(format!("{}.patch", s.id))).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let read = || Shelf::new(state.data_dir.clone()).unwrap().list();
+    let mut expected = read();
+    let target = &shelves[1].id;
+    assert!(expected.iter().all(|s| s.deleted == Some(true)));
+    let before = inspect();
+    let originals = patches();
+    let mut commit = state.commit.lock().await;
+    let first = commit
+        .new_changelist("Reviewed", None, false, None)
+        .unwrap();
+    let files = vec!["a.txt".to_owned()];
+    let review = |view: CommitViewState| {
+        UnshelveReview::new(
+            view.shelves.iter().find(|s| &s.id == target).unwrap(),
+            files.clone(),
+            &view,
+        )
+    };
+    let archived = review(commit.build_state().await.unwrap());
+    commit
+        .restore_shelves(std::slice::from_ref(target))
+        .unwrap();
+    expected
+        .iter_mut()
+        .find(|s| &s.id == target)
+        .unwrap()
+        .deleted = None;
+    assert_eq!(read(), expected);
+    assert_eq!(patches(), originals);
+    assert_eq!(inspect(), before, "Restore must not apply a patch");
+    let apply = json!({"changelist":"Reviewed","paths":["a.txt"],"removeApplied":false});
+    drop(commit);
+    let err = archived.submit(&state, &apply).await.unwrap_err();
+    assert!(err.message.contains("shelf changed"));
+    let mut commit = state.commit.lock().await;
+    let reviewed = review(commit.build_state().await.unwrap());
+    commit.remove_changelist(&first).unwrap();
+    let replacement = commit
+        .new_changelist("Reviewed", None, false, None)
+        .unwrap();
+    assert_ne!(first, replacement);
+    drop(commit);
+    let err = reviewed.submit(&state, &apply).await.unwrap_err();
+    assert!(err.message.contains("destination changelist changed"));
+    let mut commit = state.commit.lock().await;
+    let reopened = review(commit.build_state().await.unwrap());
+    let duplicate = commit
+        .new_changelist("Reviewed", None, false, None)
+        .unwrap();
+    drop(commit);
+    assert!(reopened
+        .submit(&state, &apply)
+        .await
+        .unwrap_err()
+        .message
+        .contains("ambiguous"));
+    state
+        .commit
+        .lock()
+        .await
+        .remove_changelist(&duplicate)
+        .unwrap();
+    assert!(reopened
+        .submit(
+            &state,
+            &json!({"changelist":"Reviewed","paths":["neighbor.txt"]})
+        )
+        .await
+        .is_err());
+    assert_eq!(inspect(), before);
+    assert_eq!(read(), expected);
+    assert_eq!(patches(), originals);
+
+    // The same name is valid after reopening against its new ID. Only B/a is assigned.
+    reopened.submit(&state, &apply).await.unwrap();
+    let lists = state.commit.lock().await;
+    assert_eq!(
+        lists
+            .changelists()
+            .list_of(&change_key(b.to_str().unwrap(), "a.txt")),
+        replacement
+    );
+    let mut after = before;
+    after[1].2 = b"B selected edit\n".to_vec();
+    assert_eq!(inspect(), after);
+    assert_eq!(read(), expected);
+    assert_eq!(patches(), originals);
+}

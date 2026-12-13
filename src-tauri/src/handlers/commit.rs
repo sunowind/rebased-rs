@@ -1264,48 +1264,75 @@ async fn unshelve(app: &AppHandle, state: &AppState, params: &Value) -> Result<V
         "changelist": view.changelists.iter().find(|l| l.is_default).map(|l| l.name.as_str()).unwrap_or(""),
     });
     let app_handle = app.clone();
-    let shelf_id = id.clone();
+    let review = UnshelveReview::new(shelf, selected, &view);
     let methods = dialog::submit_operation(move |payload: Value| {
         let app = app_handle.clone();
-        let id = shelf_id.clone();
-        let selected = selected.clone();
-        async move {
-            let paths = scoped_unshelve_paths(payload.get("paths"), &selected)?;
-            let list_name = str_field(&payload, "changelist")
-                .ok_or_else(|| invalid("Select an existing changelist"))?;
-            let remove_applied = payload
-                .get("removeApplied")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
-            let state = app.state::<AppState>();
-            let mut commit = state.commit.lock().await;
-            let current = commit.build_state().await?;
-            let destination = current
-                .changelists
-                .iter()
-                .find(|list| list.name == list_name)
-                .ok_or_else(|| invalid("Select an existing changelist"))?;
-            let shelf = current
-                .shelves
-                .iter()
-                .find(|shelf| shelf.id == id)
-                .ok_or_else(|| not_found(format!("shelf not found: {id}")))?;
-            if paths
-                .iter()
-                .any(|path| !shelf.files.iter().any(|file| file.path == *path))
-            {
-                return Err(invalid(
-                    "The shelf changed. Reopen Unshelve Changes and select the files again.",
-                ));
-            }
-            commit
-                .unshelve_into_changelist(&id, &paths, remove_applied, &destination.id)
-                .await?;
-            Ok(Value::Null)
-        }
+        let review = review.clone();
+        async move { review.submit(&app.state::<AppState>(), &payload).await }
     });
     show_dialog(app, &state.dialogs, "commit.unshelve", props, Some(methods)).await?;
     Ok(Value::Null)
+}
+
+#[derive(Clone)]
+struct UnshelveReview {
+    shelf: ShelfInfo,
+    selected: Vec<String>,
+    destinations: Vec<(String, String)>,
+}
+
+impl UnshelveReview {
+    fn new(shelf: &ShelfInfo, selected: Vec<String>, view: &CommitViewState) -> Self {
+        Self {
+            shelf: shelf.clone(),
+            selected,
+            destinations: view
+                .changelists
+                .iter()
+                .map(|list| (list.id.clone(), list.name.clone()))
+                .collect(),
+        }
+    }
+
+    async fn submit(&self, state: &AppState, payload: &Value) -> Result<Value, RpcError> {
+        let paths = scoped_unshelve_paths(payload.get("paths"), &self.selected)?;
+        let list_name = str_field(payload, "changelist")
+            .ok_or_else(|| invalid("Select an existing changelist"))?;
+        let remove_applied = payload
+            .get("removeApplied")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        // The editable combo submits a name. Bind it to exactly one list shown
+        // when the dialog opened, not a replacement with the same name.
+        let mut matches = self
+            .destinations
+            .iter()
+            .filter(|(_, name)| name == &list_name);
+        let Some((destination, _)) = matches.next() else {
+            return Err(invalid("Select an existing changelist"));
+        };
+        let mut commit = state.commit.lock().await;
+        let lists = commit.changelists();
+        if matches.next().is_some()
+            || lists.name_of(destination).as_deref() != Some(list_name.as_str())
+            || lists
+                .names_except(destination)
+                .contains(&list_name.as_str())
+        {
+            return Err(invalid(
+                "The destination changelist changed or is ambiguous. Reopen Unshelve Changes.",
+            ));
+        }
+        if !commit.shelf().list().contains(&self.shelf) {
+            return Err(invalid(
+                "The shelf changed. Reopen Unshelve Changes and select the files again.",
+            ));
+        }
+        commit
+            .unshelve_into_changelist(&self.shelf.id, &paths, remove_applied, destination)
+            .await?;
+        Ok(Value::Null)
+    }
 }
 
 fn recycled_shelves(

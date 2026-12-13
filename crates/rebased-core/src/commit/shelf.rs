@@ -390,11 +390,15 @@ impl Shelf {
         }
         let mut candidate = self.items.clone();
         candidate[index].name = name.to_string();
+        self.replace_metadata(candidate)
+    }
+
+    fn replace_metadata(&mut self, candidate: Vec<StoredShelf>) -> Result<(), CoreError> {
         let text = serde_json::to_string_pretty(&candidate)
             .map_err(|e| CoreError::Other(format!("shelf not serializable: {e}")))?;
         // Never truncate the previous metadata on a failed write. The temp
         // file stays in this directory so the final replacement is atomic.
-        let temporary = self.dir.join(new_id("shelf-rename-tmp"));
+        let temporary = self.dir.join(new_id("shelf-metadata-tmp"));
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -471,15 +475,23 @@ impl Shelf {
 
     /// Restores shelves from Recently Deleted.
     pub fn restore(&mut self, ids: &[String]) -> Result<(), CoreError> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let mut candidate = self.items.clone();
         for id in ids {
             validate_shelf_id(id)?;
+            let item = candidate
+                .iter_mut()
+                .find(|s| s.id == *id && s.deleted == Some(true))
+                .ok_or_else(|| {
+                    CoreError::Invalid(
+                        "The selected shelves changed. Refresh and try again.".into(),
+                    )
+                })?;
+            item.deleted = None;
         }
-        for id in ids {
-            if let Some(item) = self.items.iter_mut().find(|s| s.id == id.as_str()) {
-                item.deleted = None;
-            }
-        }
-        self.save()
+        self.replace_metadata(candidate)
     }
 
     /// Permanently deletes all applied (Recently Deleted) shelves.
@@ -747,7 +759,20 @@ mod tests {
         // Soft delete → Recently Deleted; restore brings it back.
         shelf.delete(&[item.id.clone()], false).unwrap();
         assert_eq!(shelf.get(&item.id).unwrap().deleted, Some(true));
-        shelf.restore(&[item.id.clone()]).unwrap();
+        // A stale multi-selection must not restore whichever rows survived.
+        let metadata = storage.path().join("shelf.json");
+        let before = fs::read(&metadata).unwrap();
+        assert!(shelf.restore(&[item.id.clone(), "missing".into()]).is_err());
+        assert_eq!(shelf.get(&item.id).unwrap().deleted, Some(true));
+        assert_eq!(fs::read(&metadata).unwrap(), before);
+        let backup = storage.path().join("previous.json");
+        fs::rename(&metadata, &backup).unwrap();
+        fs::create_dir(&metadata).unwrap();
+        assert!(shelf.restore(std::slice::from_ref(&item.id)).is_err());
+        assert_eq!(shelf.get(&item.id).unwrap().deleted, Some(true));
+        fs::remove_dir(&metadata).unwrap();
+        fs::rename(&backup, &metadata).unwrap();
+        shelf.restore(std::slice::from_ref(&item.id)).unwrap();
         assert_eq!(shelf.get(&item.id).unwrap().deleted, None);
 
         // Deleting the last file soft-deletes the shelf; permanent delete

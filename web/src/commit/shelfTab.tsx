@@ -152,14 +152,15 @@ export function ShelfTab({ state, activeRoot }: ShelfTabProps) {
     const { shelves, files } = selected(sel);
     const ids = [...new Set([...shelves, ...files.keys()])];
     const one = ids.length === 1 ? ids[0] : undefined;
-    const isDeleted = ids.some(id => state.shelves.find(s => s.id === id)?.deleted);
+    // Restore operates on whole shelves. A recycled file alone cannot authorize its siblings.
+    const restoreIds = shelves.filter(id => state.shelves.some(s => s.id === id && s.deleted));
     const paths = one && !shelves.length ? files.get(one) : undefined;
     const f = firstFile(sel);
     const renameId = renameTarget(sel);
     const entries: MenuEntry[] = [
       { label: t('Unshelve…'), icon: 'vcs/unshelve', shortcut: 'Ctrl+Shift+U', disabled: !one, action: () => fire(commands.commitUnshelve({ id: one!, paths })) },
       { label: t('Unshelve Silently'), icon: 'vcs/unshelve', shortcut: 'Ctrl+Alt+U', disabled: !ids.length, action: () => unshelveSilently(sel) },
-      ...(isDeleted ? [{ label: t('Restore'), action: () => fire(commands.commitRestoreShelves({ ids })) }] : []),
+      ...(restoreIds.length ? [{ label: t('Restore'), action: () => fire(commands.commitRestoreShelves({ ids: restoreIds })) }] : []),
       { label: t('Show Diff'), icon: 'vcs/diff', shortcut: 'Ctrl+D', disabled: !firstFile(sel, true), action: () => showDiff(sel) },
       { label: t('Compare with Local'), disabled: !f, action: () => f && fire(commands.commitShelfCompareWithLocal(f)) },
       { label: t('Create Patch…'), icon: 'vcs/patch', disabled: !one, action: () => fire(commands.commitShelfCreatePatch({ id: one!, paths })) },

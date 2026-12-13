@@ -179,6 +179,29 @@ describe('ShelfTab', () => {
     expect(rpcTransport.last('commitUnshelve')?.params).toEqual({ id: 'shelf-1', paths: ['src/login.ts'] });
   });
 
+  it('B156: Ctrl+Shift+U opens only one visible shelf or file scope, never a cross-shelf selection', async () => {
+    const second = shelf({ id: 'second', name: 'other shelf', files: [change('only-second.ts')] });
+    expandShelves('shelf:shelf-1', 'shelf:second');
+    rpcTransport.reply('commitUnshelve', undefined);
+    renderShelf(commitState({ shelves: [shelf(), second] }));
+    const open = () => fireEvent.keyDown(screen.getByRole('tree'), { key: 'U', ctrlKey: true, shiftKey: true });
+    fireEvent.mouseDown(treeItem('app.ts'));
+    fireEvent.mouseDown(treeItem('only-second.ts'), { ctrlKey: true });
+    open();
+    fireEvent.mouseDown(treeItem('login fix'));
+    fireEvent.mouseDown(treeItem('other shelf'), { ctrlKey: true });
+    open();
+    expect(rpcTransport.callsOf('commitUnshelve')).toHaveLength(0);
+    fireEvent.mouseDown(treeItem('other shelf'));
+    open();
+    fireEvent.mouseDown(treeItem('login.ts'));
+    open();
+    expect(rpcTransport.callsOf('commitUnshelve').map(c => c.params)).toEqual([
+      { id: second.id }, { id: 'shelf-1', paths: ['src/login.ts'] },
+    ]);
+    expect(rpcTransport.callsOf('commitUnshelveSilently')).toHaveLength(0);
+  });
+
   it('shows the diff of the first selected file', async () => {
     expandShelves('shelf:shelf-1');
     renderShelf(commitState({ shelves: [shelf()] }));
@@ -215,11 +238,21 @@ describe('ShelfTab', () => {
     expect(rpcTransport.paramsOf('commitDeleteShelves')).toEqual({ ids: ['shelf-1'] });
   });
 
-  it('offers Restore for a deleted shelf from the context menu', async () => {
-    renderShelf(commitState({ shelves: [shelf({ id: 'gone', name: 'old shelf', deleted: true })] }));
+  it('B160: Restore only targets explicitly selected deleted shelves, not a file or a live neighbor', async () => {
+    expandShelves('shelf:gone');
+    rpcTransport.reply('commitRestoreShelves', undefined);
+    renderShelf(commitState({ shelves: [shelf(), shelf({ id: 'gone', name: 'old shelf', deleted: true })] }));
+    fireEvent.contextMenu(treeItem('login.ts'));
+    const restore = screen.queryByRole('menuitem', { name: 'Restore' });
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(restore).toBeNull();
+    fireEvent.mouseDown(treeItem('login fix'));
+    fireEvent.mouseDown(treeItem('old shelf'), { ctrlKey: true });
     fireEvent.contextMenu(treeItem('old shelf'));
     await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'Restore' })); });
-    expect(rpcTransport.paramsOf('commitRestoreShelves')).toEqual({ ids: ['gone'] });
+    expect(rpcTransport.callsOf('commitRestoreShelves').map(c => c.params)).toEqual([{ ids: ['gone'] }]);
+    expect(rpcTransport.callsOf('commitUnshelve')).toHaveLength(0);
+    expect(rpcTransport.callsOf('commitUnshelveSilently')).toHaveLength(0);
   });
 
   it('toggles the directory grouping from the view options', async () => {

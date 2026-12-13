@@ -95,3 +95,35 @@ it('preloads the selected Shelf name and cancels a draft without submitting it',
   act(open);
   expect(message().value).toBe(a.name);
 });
+
+it('B166/B176: context Rename opens for the clicked shelf, never its file, and submits the new name to that dialog', async () => {
+  rpcTransport.replies({
+    appGetState: { repos: [], recentRepos: [], activeRepo: null, theme: { themeClass: 'ij-light', dark: false }, settings: {} },
+    appGetConsoleHistory: [], dialogSubmit: { ok: true },
+    commitRenameShelf: ({ id }: { id: string }) => rpcTransport.emitEvent('appDialogOpenEvent', {
+      dialogId: 'rename-' + id, kind: 'log.newCommitMessage',
+      props: { label: '', message: state.shelves.find(s => s.id === id)!.name, shelfRename: true },
+    }),
+  });
+  await act(() => { render(<><App /><ShelfTab state={state} activeRoot={rootA} /></>); });
+  fireEvent.click(screen.getByRole('button', { name: 'Expand All' }));
+  const rename = () => screen.getByRole('menuitem', { name: /^Rename…/ });
+  fireEvent.contextMenu(row('only-b.txt'));
+  expect(rename().getAttribute('aria-disabled') === 'true' || (rename() as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(rename());
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(rpcTransport.callsOf('commitRenameShelf')).toHaveLength(0);
+
+  const shelves = screen.getAllByText(a.name).map(el => el.closest('[role="treeitem"]')!);
+  fireEvent.mouseDown(shelves[0]);
+  fireEvent.contextMenu(shelves[1]);
+  await act(async () => { fireEvent.click(rename()); });
+  expect(rpcTransport.callsOf('commitRenameShelf').map(c => c.params)).toEqual([{ id: b.id }]);
+  const prompt = within(screen.getByRole('dialog', { name: 'Rename Shelved Changelist' }));
+  const input = prompt.getByRole('textbox') as HTMLTextAreaElement;
+  expect(input.value).toBe(b.name);
+  fireEvent.input(input, { target: { value: 'B shelf [reviewed]' } });
+  await act(async () => { fireEvent.click(prompt.getByRole('button', { name: 'Rename' })); });
+  expect(rpcTransport.callsOf('dialogSubmit').map(c => c.args)).toEqual([['rename-B', { message: 'B shelf [reviewed]' }]]);
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
