@@ -411,18 +411,22 @@ registerDialog<{
           'This will reset the current branch head to the selected commit,\nand update the working tree and the index according to the selected mode:',
         )}
       </div>
-      {props.root && (
-        <Row label={t('Repository:')}>
-          <span class="mono" style={{ overflowWrap: 'anywhere' }}>
-            {props.root}
-          </span>
-        </Row>
-      )}
-      <Row label={t('Current branch:')}>
-        <span class="mono" style={{ overflowWrap: 'anywhere' }}>
-          {props.branch}
-        </span>
-      </Row>
+      <dl class="ops-target-summary ops-target-fields">
+        {props.root && (
+          <>
+            <dt>{t('Repository:')}</dt>
+            <dd class="mono">{props.root}</dd>
+          </>
+        )}
+        <dt>{t('Current branch:')}</dt>
+        <dd class="mono">{props.branch}</dd>
+        {!props.editable && (
+          <>
+            <dt>{t('To commit:')}</dt>
+            <dd class="mono">{target}</dd>
+          </>
+        )}
+      </dl>
       {props.editable ? (
         <Row label={t('To commit:')}>
           <input
@@ -466,11 +470,12 @@ registerDialog<{ root: string; branch: string; remote: string; target: string; h
   ({ props, submit, cancel }) => {
     const [remember, setRemember] = useState(false);
     const [busy, setBusy] = useState(false);
+    const [error, setError] = useState<string>();
     const submitChoice = async (button: 'merge' | 'rebase') => {
       if (busy) return;
       setBusy(true);
       try {
-        await submit({ button, remember });
+        setError(await submit({ button, remember }));
       } finally {
         setBusy(false);
       }
@@ -482,6 +487,7 @@ registerDialog<{ root: string; branch: string; remote: string; target: string; h
         onCancel={cancel}
         onOk={() => void submitChoice(props.hasMerges ? 'merge' : 'rebase')}
         okDisabled={busy}
+        error={error}
         buttons={
           <>
             <Button onClick={cancel}>{t('Cancel')}</Button>
@@ -586,18 +592,31 @@ registerDialog<{
         </>
       }
     >
-      {props.repos.length === 1 && (
-        <Row label={t('Git root:')}>
-          <span style={{ overflowWrap: 'anywhere' }}>{props.repos[0]}</span>
-        </Row>
-      )}
-      {props.repos.length === 1 && props.branch && props.upstream && (
-        <div class="mono secondary" style={{ overflowWrap: 'anywhere' }}>
-          {props.branch} ← {props.upstream}
-        </div>
-      )}
-      {props.repos.length > 1 && (
-        <div class="secondary">{t('Update {0} repositories: {1}', props.repos.length, props.repos.join(', '))}</div>
+      {props.repos.length > 0 && (
+        <dl class="ops-target-summary ops-target-fields">
+          <dt>{t('Repository:')}</dt>
+          <dd>
+            <ul class="ops-target-list ops-target-list-scroll">
+              {props.repos.map((repo) => (
+                <li class="mono" key={repo}>
+                  {repo}
+                </li>
+              ))}
+            </ul>
+          </dd>
+          {props.repos.length === 1 && props.branch && (
+            <>
+              <dt>{t('Current branch:')}</dt>
+              <dd class="mono">{props.branch}</dd>
+            </>
+          )}
+          {props.repos.length === 1 && props.upstream && (
+            <>
+              <dt>{t('Upstream branch:')}</dt>
+              <dd class="mono">{props.upstream}</dd>
+            </>
+          )}
+        </dl>
       )}
       <Group title={t('Update Type')}>
         <Radio

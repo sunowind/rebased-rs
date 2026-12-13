@@ -94,13 +94,13 @@ describe('ops.reset busy guard', () => {
     await act(async () => pending.resolve(undefined));
     expect(ok.disabled).toBe(false);
 
-    // A refusal resolves with the host's message; <ops.reset> has no inline error slot, so the only
-    // observable contract is that the button is usable again.
+    // The host's refusal stays visible beside the actions, and the button is usable again.
     const refused = deferred<string | undefined>();
     submit.mockImplementation(() => refused.promise);
     fireEvent.click(ok);
     expect(ok.disabled).toBe(true);
     await act(async () => refused.resolve('reset: working tree is not clean'));
+    expect(screen.getByRole('alert').textContent).toBe('reset: working tree is not clean');
     expect(ok.disabled).toBe(false);
     expect(submit).toHaveBeenCalledTimes(2);
   });

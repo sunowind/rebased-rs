@@ -160,6 +160,11 @@ registerDialog<{ shelf: ShelfInfo; selected: string[]; changelists: string[]; ch
           </>
         }
       >
+        {props.shelf.root && (
+          <Row label={t('Repository:')}>
+            <span class="mono dialog-scope-value">{props.shelf.root}</span>
+          </Row>
+        )}
         <Row label={t('Name:')}>
           <input
             class="text-field"

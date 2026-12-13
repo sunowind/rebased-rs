@@ -1,3 +1,48 @@
+/* Review the operation destination independently from the current tree selection and form controls. */
+.dialog .ops-target-summary {
+  flex: none;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-editor);
+  overflow-wrap: anywhere;
+}
+.dialog .ops-target-heading {
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+.dialog .ops-target-fields {
+  display: grid;
+  grid-template-columns: minmax(80px, max-content) minmax(0, 1fr);
+  gap: 4px 10px;
+}
+.dialog .ops-target-fields dt {
+  font-weight: 600;
+}
+.dialog .ops-target-fields dd {
+  margin: 0;
+}
+.dialog .ops-target-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.dialog .ops-target-list > li + li {
+  margin-top: 4px;
+}
+.dialog .ops-target-list-scroll {
+  max-height: 88px;
+  overflow: auto;
+}
+.dialog .ops-push-destination {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+}
+.dialog .ops-push-ref {
+  color: var(--fg-strong);
+}
 /* Styles for the ops dialogs (push, merge, rebase, interactive rebase, ...), scoped under `.dialog`
    so they never leak into other views. Fonts and colors use the IntelliJ New UI variables of
    web/src/lib/base.css. */

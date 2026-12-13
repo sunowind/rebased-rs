@@ -102,6 +102,10 @@ describe('Push preview owns its repository, destination and files', () => {
         pushPreview: { target: 2 },
       });
       expect(group(1).getByText('release')).toBeTruthy();
+      const scope = within(screen.getByRole('region', { name: 'Push targets' }));
+      expect(scope.getByText(b)).toBeTruthy();
+      expect(scope.getByText('main → team/release')).toBeTruthy();
+      expect(scope.queryByText(a)).toBeNull();
       expect(group(1).getByText(b + ':')).toBeTruthy();
       expect(screen.getByText('outgoing d')).toBeTruthy();
       expect(screen.queryByText('outgoing e')).toBeNull();

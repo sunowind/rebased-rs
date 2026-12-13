@@ -638,7 +638,8 @@ it.each(['merge', 'rebase', 'refused'])(
     );
     expect(dialog.getByText(second.root)).toBeTruthy();
     expect(dialog.queryByText(first.root)).toBeNull();
-    expect(dialog.getByText('main ← refs/remotes/team/release')).toBeTruthy();
+    expect(dialog.getByText('Current branch:').parentElement?.textContent).toContain('main');
+    expect(dialog.getByText('Upstream branch:').parentElement?.textContent).toContain('refs/remotes/team/release');
     const merge = dialog.getByRole('radio', { name: /Merge incoming/ });
     const rebase = dialog.getByRole('radio', { name: /Rebase the current/ });
     expect(merge).toHaveProperty('checked', true);

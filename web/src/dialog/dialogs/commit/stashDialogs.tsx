@@ -29,6 +29,8 @@ function RootRows({
       <Row label={t('Git root:')}>
         <select
           class="combo"
+          aria-label={t('Git root:')}
+          title={root}
           value={root}
           onChange={(e) => setRoot((e.currentTarget as HTMLSelectElement).value)}
           disabled={disabled || repos.length < 2}
@@ -41,7 +43,7 @@ function RootRows({
         </select>
       </Row>
       <Row label={t('Current branch:')}>
-        <span>{repo?.branch ?? ''}</span>
+        <span class="mono dialog-scope-value">{repo?.branch ?? ''}</span>
       </Row>
     </>
   );

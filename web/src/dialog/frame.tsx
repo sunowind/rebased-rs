@@ -178,7 +178,11 @@ export function DialogFrame({
         </button>
       </div>
       <div class="dialog-content">{children}</div>
-      {error && <div class="dialog-error">{error}</div>}
+      {error && (
+        <div class="dialog-error" role="alert">
+          {error}
+        </div>
+      )}
       <div class="dialog-south">
         <div class="dialog-south-left">{left}</div>
         <div class="dialog-buttons">{buttons}</div>

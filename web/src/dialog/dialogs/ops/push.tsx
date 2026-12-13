@@ -12,7 +12,7 @@ import {
 import { fileIconName, Icon } from '../../../lib/icons';
 import { t } from '../../../lib/l10n';
 import { anchorBelow, showMenu } from '../../../lib/menu';
-import { DialogFrame, Row, useEscClaim } from '../../frame';
+import { DialogFrame, useEscClaim } from '../../frame';
 import { commands } from '../../../lib/rpc';
 import { registerDialog } from '../../registry';
 import { formatDate } from './widgets';
@@ -271,11 +271,26 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
         </>
       }
     >
-      {repos.length === 1 && (
-        <Row label={t('Git root:')}>
-          <span style={{ overflowWrap: 'anywhere' }}>{repos[0].root}</span>
-        </Row>
-      )}
+      <section class="ops-target-summary" aria-label={t('Push targets')}>
+        <div class="ops-target-heading">{t('Push targets')}</div>
+        {checked.length === 0 ? (
+          <>
+            <div class="secondary">{t('No push targets selected.')}</div>
+            {repos.length === 1 && <div class="mono">{repos[0].root}</div>}
+          </>
+        ) : (
+          <ul class="ops-target-list ops-target-list-scroll">
+            {checked.map((repo) => (
+              <li class="ops-push-destination" key={repo.root}>
+                <span class="mono">{repo.root}</span>
+                <span class="mono ops-push-ref">
+                  {repo.source} → {repo.remote}/{repo.target}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
       <div class="push-body">
         <div class="push-left" tabIndex={0} ref={leftRef} onKeyDown={onKey}>
           {rows.map((row) => {

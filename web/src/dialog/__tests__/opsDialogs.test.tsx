@@ -423,12 +423,39 @@ describe('ops.checkoutRevision', () => {
   });
 });
 
+describe('ops.update target and refusal', () => {
+  it('keeps the exact repository and both refs visible after a refusal, then cancels without retrying', async () => {
+    const submit = vi.fn(async () => 'Local changes prevented update');
+    const { cancel } = open(
+      'ops.update',
+      {
+        method: 'merge',
+        saveChanges: 'stash',
+        repos: ['/selected/beta'],
+        branch: 'feature/checkout',
+        upstream: 'team/release/next',
+      },
+      submit,
+    );
+    expect(screen.getByText('/selected/beta')).toBeTruthy();
+    expect(screen.getByText('feature/checkout')).toBeTruthy();
+    expect(screen.getByText('team/release/next')).toBeTruthy();
+    fireEvent.click(button('OK'));
+    expect((await screen.findByRole('alert')).textContent).toBe('Local changes prevented update');
+    expect(screen.getByText('team/release/next')).toBeTruthy();
+    fireEvent.click(button('Cancel'));
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(submit).toHaveBeenCalledExactlyOnceWith({ method: 'merge', saveChanges: 'stash' });
+  });
+});
+
 describe('ops.reset from Log', () => {
   it('shows the reviewed commit, branch and repository; changing mode then canceling never submits', () => {
     const commits = [{ hash: hash(3), subject: 'B-target', author: 'Jane Doe', repo: 'beta' }];
     const { submit, cancel } = open('ops.reset', { commits, branch: 'topic', root: '/selected/beta', editable: false });
     expect(screen.getByText('/selected/beta')).toBeTruthy();
     expect(screen.getByText(hash(3).slice(0, 8))).toBeTruthy();
+    expect(screen.getByText(hash(3))).toBeTruthy();
     expect(screen.getByText(/B-target/).textContent).toContain('beta');
     expect(screen.getByText('topic')).toBeTruthy();
     expect(screen.queryByRole('textbox')).toBeNull();

@@ -243,6 +243,21 @@ describe('commit.shelve', () => {
   });
 });
 
+describe('commit.unshelve target', () => {
+  it('shows the shelf repository before selecting where to apply, and Cancel does not submit', () => {
+    const { submit, cancel } = open('commit.unshelve', {
+      shelf: { id: 'shelf-id', root: '/fixture/selected-repo', name: 'Preserved changes', date: 0, files: [] },
+      selected: [],
+      changelists: ['Default'],
+      changelist: 'Default',
+    });
+    expect(screen.getByText('/fixture/selected-repo')).toBeTruthy();
+    fireEvent.click(button('Cancel'));
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(submit).not.toHaveBeenCalled();
+  });
+});
+
 describe('commit.stash', () => {
   const props = { repos: [{ root: '/repo', name: 'rebased', branch: 'main' }], root: '/repo' };
 
@@ -269,10 +284,11 @@ describe('commit.stash', () => {
       ],
       root: '/a',
     });
-    const select = document.querySelector('select.combo') as HTMLSelectElement;
+    const select = screen.getByRole('combobox', { name: 'Git root:' }) as HTMLSelectElement;
     expect(select.disabled).toBe(false);
     fireEvent.change(select, { target: { value: '/b' } });
     await waitFor(() => expect(screen.getByText('dev')).toBeTruthy());
+    expect(select.title).toBe('/b');
     fireEvent.click(button('Create Stash'));
     await waitFor(() =>
       expect(submit).toHaveBeenCalledWith({ root: '/b', message: '', keepIndex: false, includeUntracked: false }),
