@@ -31,9 +31,9 @@ function RepoRow({ repos, root, setRoot }: { repos: RepoChoice[]; root: string; 
 export const MERGE_OPTIONS: OptionDef[] = [
   { id: 'no-ff', flag: '--no-ff', description: t('Create a merge commit even if it can be fast-forwarded'), excludes: ['ff-only', 'squash'] },
   { id: 'ff-only', flag: '--ff-only', description: t('Merge only if it can be fast-forwarded'), excludes: ['no-ff', 'squash', 'commit-msg', 'no-commit'] },
-  { id: 'squash', flag: '--squash', description: t('Create a single commit for all merged changes'), excludes: ['no-ff', 'ff-only', 'commit-msg'] },
+  { id: 'squash', flag: '--squash', description: t('Stage the combined changes without committing'), excludes: ['no-ff', 'ff-only', 'commit-msg'] },
   { id: 'commit-msg', flag: '-m', description: t('Specify a message for the merge commit'), excludes: ['ff-only', 'squash', 'no-commit'] },
-  { id: 'no-commit', flag: '--no-commit', description: t('Do not commit the merge result'), excludes: ['ff-only', 'commit-msg'] },
+  { id: 'no-commit', flag: '--no-commit', description: t('Stop before creating a merge commit; fast-forwards still move the branch'), excludes: ['ff-only', 'commit-msg'] },
   { id: 'no-verify', flag: '--no-verify', description: t('Bypass the pre-merge and commit message hooks') },
   { id: 'allow-unrelated-histories', flag: '--allow-unrelated-histories', description: t('Allow merging histories that do not share a common ancestor.') },
 ];
@@ -201,10 +201,10 @@ registerDialog<PullProps>('ops.pull', ({ props, submit, cancel }) => {
 
 export const REBASE_OPTIONS: OptionDef[] = [
   { id: 'onto', flag: '--onto', description: t('Specify a new base for the rebased commits'), excludes: ['root', 'interactive'] },
-  { id: 'interactive', flag: '--interactive', description: t('Edit commits before rebasing'), excludes: ['onto', 'switch'] },
-  { id: 'update-refs', flag: '--update-refs', description: t('Auto-update branches pointing to rebased commits') },
-  { id: 'rebase-merges', flag: '--rebase-merges', description: t('Recreate commits topology') },
-  { id: 'keep-empty', flag: '--keep-empty', description: t('Do not remove empty commits during rebase') },
+  { id: 'interactive', flag: '--interactive', description: t('Edit commits before rebasing'), excludes: ['onto', 'switch', 'update-refs', 'rebase-merges', 'keep-empty'] },
+  { id: 'update-refs', flag: '--update-refs', description: t('Auto-update branches pointing to rebased commits'), excludes: ['interactive'] },
+  { id: 'rebase-merges', flag: '--rebase-merges', description: t('Recreate commits topology'), excludes: ['interactive'] },
+  { id: 'keep-empty', flag: '--keep-empty', description: t('Keep commits that were empty before the rebase'), excludes: ['interactive'] },
   { id: 'root', flag: '--root', description: t('Rebase all commits in the branch'), excludes: ['onto'] },
   { id: 'switch', flag: t('Select another branch to rebase'), description: t('Select another branch to rebase'), excludes: ['interactive'] },
 ];

@@ -115,6 +115,7 @@ async fn rebase(app: &AppHandle, state: &AppState, params: Value) -> Result<Valu
         interactive: false,
         update_refs: flags.update_refs,
         rebase_merges: flags.rebase_merges,
+        keep_empty: false,
         autosquash: flags.autosquash,
         root: flags.root,
         entries: Vec::new(),
@@ -2945,6 +2946,23 @@ async fn start_reviewed_rebase(
     Ok(history::rebase_dialog_branch(&state.executor, repo, upstream, options).await?)
 }
 
+fn rebase_dialog_options(
+    flags: &[String],
+    onto: Option<String>,
+    switch_branch: Option<String>,
+) -> history::RebaseBranchOptions {
+    let has = |name: &str| flags.iter().any(|flag| flag == name);
+    history::RebaseBranchOptions {
+        onto,
+        switch_branch,
+        update_refs: has("update-refs"),
+        rebase_merges: has("rebase-merges"),
+        keep_empty: has("keep-empty"),
+        root: has("root"),
+        ..Default::default()
+    }
+}
+
 /// Opens `ops.rebase` (`Git > Rebase…`).
 pub async fn open_rebase_dialog(
     app: &AppHandle,
@@ -2960,20 +2978,19 @@ pub async fn open_rebase_dialog(
             let state = app.state::<AppState>();
             let repo_root = target.resolve_root(&state, &payload).await?;
             let flags = str_list_field(&payload, "options");
-            if flags.iter().any(|flag| flag == "keep-empty") {
-                return Err(invalid("ops.rebase: --keep-empty is not supported yet"));
-            }
             let onto = dialog_onto(&payload, &flags)?;
             let upstream = str_field(&payload, "upstream")
                 .map(|upstream| upstream.trim().to_string())
                 .filter(|upstream| !upstream.is_empty());
             let switch = flags.iter().any(|flag| flag == "switch");
             if flags.iter().any(|flag| flag == "interactive") {
-                if flags
-                    .iter()
-                    .any(|flag| matches!(flag.as_str(), "update-refs" | "rebase-merges"))
-                {
-                    return Err(invalid("The interactive todo cannot preserve merges or update other branches. Remove those options first."));
+                if flags.iter().any(|flag| {
+                    matches!(
+                        flag.as_str(),
+                        "update-refs" | "rebase-merges" | "keep-empty"
+                    )
+                }) {
+                    return Err(invalid("Interactive rebase does not support --rebase-merges, --update-refs or --keep-empty. Remove those options first."));
                 }
                 if upstream.is_none() && !flags.iter().any(|flag| flag == "root") {
                     return Err(invalid("Select an upstream or explicitly choose --root"));
@@ -3017,17 +3034,7 @@ pub async fn open_rebase_dialog(
                 switch_branch.as_deref(),
             )
             .await?;
-            let rebase_options = history::RebaseBranchOptions {
-                onto: sources.onto.clone(),
-                switch_branch,
-                interactive: false,
-                update_refs: flags.iter().any(|flag| flag == "update-refs"),
-                rebase_merges: flags.iter().any(|flag| flag == "rebase-merges"),
-                autosquash: false,
-                root: root_flag,
-                entries: Vec::new(),
-                sequence_editor: None,
-            };
+            let rebase_options = rebase_dialog_options(&flags, sources.onto.clone(), switch_branch);
             let mut outcome = start_reviewed_rebase(
                 &state,
                 &target,
@@ -5519,6 +5526,178 @@ mod tests {
         assert!(dialog_onto(&payload, &["onto".into(), "interactive".into()]).is_err());
         let opts = merge_options_from_flags(&[], str_field(&payload, "message"), SmartPolicy::Fail);
         assert!(opts.message.is_none());
+    }
+
+    #[tokio::test]
+    async fn dialog_flags_merge_controls_the_result_in_the_reviewed_checkout() {
+        use test_support::{commit_all, git, isolated, write};
+        if !isolated(
+            "handlers::ops::tests::dialog_flags_merge_controls_the_result_in_the_reviewed_checkout",
+        ) {
+            return;
+        }
+        let mut cleanup = test_support::Cleanup::new();
+        let a = cleanup.repo("merge-options-a");
+        git(&a, &["branch", "topic"]);
+        write(&a, "a.txt", "dirty A");
+        let untouched = || {
+            (
+                git(&a, &["show-ref", "--head"]),
+                git(&a, &["ls-files", "--stage"]),
+                std::fs::read(a.join("a.txt")).unwrap(),
+            )
+        };
+        let original = untouched();
+        for flags in [
+            &["no-ff", "commit-msg", "no-verify"][..],
+            &["squash", "no-commit"],
+            &["no-ff", "no-commit"],
+            &["ff-only"],
+        ] {
+            let b = cleanup.repo("merge-options-b");
+            let before = git(&b, &["rev-parse", "HEAD"]);
+            git(&b, &["switch", "-c", "topic"]);
+            write(&b, "b.txt", "reviewed");
+            commit_all(&b, "B");
+            let topic = git(&b, &["rev-parse", "HEAD"]);
+            git(&b, &["switch", "main"]);
+            let state = test_state();
+            state.repos.open(&a).await.unwrap().unwrap();
+            state.repos.open(&b).await.unwrap().unwrap();
+            state.set_active_root(Some(root_of(&a)));
+            let (target, _) = merge_dialog_preview(&state, &root_of(&b), None).unwrap();
+            let payload = json!({"root":root_of(&b),"options":flags,"branch":"refs/heads/topic","message":"B merge"});
+            let root = target.resolve_root(&state, &payload).await.unwrap();
+            let outcome = apply_merge_smart_policy(
+                &state.executor,
+                Path::new(&root),
+                payload["branch"].as_str().unwrap(),
+                &str_list_field(&payload, "options"),
+                str_field(&payload, "message"),
+                Some(SmartPolicy::Fail),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert!(outcome.is_success(), "{}", outcome.output());
+            let head = git(&b, &["rev-parse", "HEAD"]);
+            if flags.contains(&"no-commit") {
+                assert_eq!(head, before);
+                assert_eq!(
+                    b.join(".git/MERGE_HEAD").is_file(),
+                    !flags.contains(&"squash")
+                );
+            } else if flags.contains(&"ff-only") {
+                assert_eq!(head, topic);
+            } else {
+                assert_eq!(git(&b, &["rev-parse", "HEAD^1"]), before);
+                assert_eq!(git(&b, &["rev-parse", "HEAD^2"]), topic);
+                assert_eq!(git(&b, &["log", "-1", "--format=%s"]).trim(), "B merge");
+            }
+            assert!(state
+                .executor
+                .console_history()
+                .iter()
+                .any(|line| line.text.contains(" merge ")
+                    && line.text.contains("--no-verify") == flags.contains(&"no-verify")));
+            assert_eq!(git(&b, &["show", ":b.txt"]), "reviewed");
+            assert_eq!(std::fs::read(b.join("b.txt")).unwrap(), b"reviewed");
+            assert_eq!(untouched(), original);
+        }
+    }
+
+    #[tokio::test]
+    async fn dialog_flags_rebase_controls_topology_and_retains_empty_commits() {
+        use test_support::{commit_all, git, isolated, write};
+        if !isolated(
+            "handlers::ops::tests::dialog_flags_rebase_controls_topology_and_retains_empty_commits",
+        ) {
+            return;
+        }
+        let mut cleanup = test_support::Cleanup::new();
+        let a = cleanup.repo("topology-a");
+        write(&a, "a.txt", "A staged");
+        git(&a, &["add", "a.txt"]);
+        write(&a, "a.txt", "A unstaged");
+        let untouched = || {
+            (
+                git(&a, &["show-ref", "--head"]),
+                git(&a, &["ls-files", "--stage"]),
+                std::fs::read(a.join("a.txt")).unwrap(),
+            )
+        };
+        let original = untouched();
+        for flags in [
+            &["rebase-merges", "keep-empty"][..],
+            &[],
+            &["root", "keep-empty"],
+        ] {
+            let b = cleanup.repo("topology-b");
+            git(&b, &["switch", "-c", "side"]);
+            write(&b, "side", "side");
+            commit_all(&b, "side");
+            let sibling = git(&b, &["rev-parse", "side"]);
+            git(&b, &["switch", "-c", "topic", "main"]);
+            write(&b, "topic", "topic");
+            commit_all(&b, "topic");
+            git(&b, &["commit", "--allow-empty", "-qm", "intentional empty"]);
+            git(&b, &["merge", "--no-ff", "-m", "combine", "side"]);
+            git(&b, &["switch", "main"]);
+            write(&b, "upstream", "upstream");
+            commit_all(&b, "upstream");
+            let main = git(&b, &["rev-parse", "main"]);
+            git(&b, &["switch", "topic"]);
+            let preserve = flags.contains(&"rebase-merges");
+            git(
+                &b,
+                &[
+                    "config",
+                    "rebase.rebaseMerges",
+                    if preserve { "false" } else { "true" },
+                ],
+            );
+            let state = test_state();
+            state.repos.open(&a).await.unwrap().unwrap();
+            state.repos.open(&b).await.unwrap().unwrap();
+            state.set_active_root(Some(root_of(&a)));
+            let root = root_of(&b);
+            let (target, _) = rebase_dialog_preview(&state, &root).unwrap();
+            let all = flags.contains(&"root");
+            let payload = json!({"root":root,"upstream":if all {""} else {"refs/heads/main"},"options":flags});
+            let upstream = str_field(&payload, "upstream").unwrap_or_else(|| "HEAD".to_owned());
+            let sources = rebase_sources(&state, &root, &upstream, None, None)
+                .await
+                .unwrap();
+            let options = rebase_dialog_options(&str_list_field(&payload, "options"), None, None);
+            let outcome =
+                start_reviewed_rebase(&state, &target, &payload, &sources.upstream, &options)
+                    .await
+                    .unwrap();
+            assert!(outcome.is_success(), "{}", outcome.output());
+            assert_eq!(
+                git(&b, &["rev-list", "--count", "--merges", "HEAD"]).trim(),
+                if preserve { "1" } else { "0" }
+            );
+            assert!(git(&b, &["log", "--format=%s"])
+                .lines()
+                .any(|s| s == "intentional empty"));
+            assert_eq!(git(&b, &["rev-parse", "side"]), sibling);
+            assert_eq!(git(&b, &["rev-parse", "main"]), main);
+            assert_eq!(
+                git(&b, &["symbolic-ref", "HEAD"]).trim(),
+                "refs/heads/topic"
+            );
+            assert_eq!(b.join("upstream").exists(), !all);
+            assert_eq!(git(&b, &["show", ":topic"]), "topic");
+            assert_eq!(std::fs::read(b.join("side")).unwrap(), b"side");
+            assert!(git(&b, &["status", "--porcelain"]).is_empty());
+            assert!(state.executor.console_history().iter().any(|line| line
+                .text
+                .contains(" rebase ")
+                && line.text.contains("--root") == all
+                && line.text.contains("--keep-empty") == flags.contains(&"keep-empty")));
+            assert_eq!(untouched(), original);
+        }
     }
 
     #[tokio::test]

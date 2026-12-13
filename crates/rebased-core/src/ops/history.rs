@@ -742,6 +742,9 @@ pub struct RebaseBranchOptions {
     pub update_refs: bool,
     /// `--rebase-merges`.
     pub rebase_merges: bool,
+    /// Explicitly keep commits that started empty. Omission leaves Git's
+    /// normal default intact; never infer --no-keep-empty from an unchecked box.
+    pub keep_empty: bool,
     /// `--autosquash`.
     pub autosquash: bool,
     /// Rebase the root (`--root`, no upstream).
@@ -851,6 +854,9 @@ fn append_rebase_destination(
     upstream: &str,
     options: &RebaseBranchOptions,
 ) {
+    if options.keep_empty {
+        args.push("--keep-empty".into());
+    }
     if let Some(onto) = &options.onto {
         args.push("--onto".into());
         args.push(onto.clone());
