@@ -9,6 +9,7 @@ import { ActionButton, Separator } from '../lib/components';
 import { Icon } from '../lib/icons';
 import { t } from '../lib/l10n';
 import type { RepoSummary } from '../types/bindings';
+import './shellNavigation.css';
 
 export interface TopToolbarProps {
   repos: RepoSummary[];

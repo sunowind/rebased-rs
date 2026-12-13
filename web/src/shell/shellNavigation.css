@@ -1,0 +1,37 @@
+/* Keep the 24px navigation rows. Selection persists independently of hover and focus:
+   a tinted surface plus an inset marker for selection, a full outline for keyboard focus. */
+.repo-tabs .repo-tab.active,
+.tab-strip .tab.active,
+.side-head .side-switch.selected {
+  color: var(--fg);
+  background: var(--bg-current-branch);
+  box-shadow: inset 0 -2px var(--accent);
+}
+
+.repo-tabs .repo-tab.active:hover,
+.tab-strip .tab.active:hover,
+.side-head .side-switch.selected:hover {
+  background: color-mix(in srgb, var(--bg-current-branch) 76%, var(--bg-action-hover));
+}
+
+/* Increase the actual button box, not just the glyph. A larger box stays inside its own tab,
+   so closing a tab cannot intercept an adjacent tab or cover the drag strip. */
+.repo-tabs .repo-tab .close,
+.tab-strip .tab .tab-close {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
+}
+
+/* An inset ring survives clipping in both horizontal tab scrollers. */
+.repo-tabs .repo-tab:focus-visible,
+.repo-tabs .repo-tab .close:focus-visible,
+.tab-strip .tab:focus-visible,
+.tab-strip .tab .tab-close:focus-visible,
+.side-head .side-switch:focus-visible,
+.side-stripe .side-stripe-button:focus-visible {
+  outline: 2px solid var(--fg-link);
+  outline-offset: -2px;
+}
