@@ -573,6 +573,46 @@ it('takes independent Branches tree local and tag popup routes for the same shor
   ]);
 });
 
+it('C06.08 Edit Source menu only opens the exact live B file and never dispatches an external fallback', async () => {
+  const [a, b] = sameNameRoots;
+  const onOpenFile = vi.fn();
+  reply('context', null);
+  reply('action', undefined);
+  const s = create({ root: a, repos: duplicateRepos, multi: true });
+  await s.start();
+  const edit = change('z/same.txt', { root: b, oldPath: 'z/prior.txt', status: 'R' });
+  const removed = change('z/removed.txt', { root: b, status: 'D' });
+  const duplicate = change(edit.path, { root: a });
+  const loaded = details([duplicate, edit, removed], { right: hash(1) });
+  s.selection = new Set([hash(1)]);
+  s.details = loaded;
+  renderPanel(s, { onOpenFile });
+  const popup = async (item: HTMLElement) => {
+    fireEvent.contextMenu(item);
+    return screen.findByRole('menuitem', { name: /^Edit Source/ });
+  };
+  const same = () => screen.getAllByRole('treeitem').filter(n => n.getAttribute('data-tip')?.startsWith('z/same.txt\n'))[1];
+  const rpcCount = () => callsOf('action').filter(c => (c.params.args as { id: string }).id === 'editSource').length;
+
+  fireEvent.click(await popup(same()));
+  expect(onOpenFile).toHaveBeenCalledExactlyOnceWith(b, edit.path);
+
+  const deleted = await popup(treeItem(removed.path.split('/').at(-1)!));
+  expect(deleted.getAttribute('aria-disabled')).toBe('true');
+  fireEvent.click(deleted);
+  closePopup();
+
+  const stale = await popup(same());
+  act(() => {
+    s.selection = new Set([hash(0)]);
+    s.details = details([duplicate], { right: hash(0) });
+    s.emit(['details', 'selection']);
+  });
+  fireEvent.click(stale);
+  expect(onOpenFile).toHaveBeenCalledExactlyOnceWith(b, edit.path);
+  expect(rpcCount()).toBe(0);
+});
+
 it('keeps deleted files out of preview actions and drops history from an old tab activation', async () => {
   const onFileHistory = vi.fn();
   reply('context', null);

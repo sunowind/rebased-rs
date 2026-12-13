@@ -478,6 +478,12 @@ describe('FilterBar: user chip', () => {
     };
     const expected = ['<jane+dev@example.invalid>', '<john@example.invalid>'];
     fireEvent.input(await open(), { target: { value: '<other@example.invalid>' } });
+    // C02.16: the actual custom selector is a draft text field, not a checkbox checklist.
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect((screen.getByPlaceholderText('me, Jane Doe') as HTMLInputElement).value).toBe('<other@example.invalid>');
+    expect(s.filters).toEqual(before);
+    expect(callsOf('setFilters')).toHaveLength(0);
+    expect(screen.getByRole('button', { name: /^User:/ }).textContent).not.toContain('other@example.invalid');
     fireEvent.click(chip('Cancel'));
     expect(s.filters).toEqual(before);
     expect(callsOf('setFilters')).toHaveLength(0);

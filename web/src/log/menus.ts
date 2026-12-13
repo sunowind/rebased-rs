@@ -536,6 +536,17 @@ export async function changesMenu(store: LogStore, anchor: Anchor, changes: Chan
   const fileDiff = file && range ? { file, ...range } : undefined;
   const history = file ? store.fileHistoryAction([file]) : undefined;
   const previewable = !!fileDiff && !snapshot?.toParents && fileDiff.file.status !== 'D';
+  const sourceSelectionStale = store.selectionGuard();
+  const source = file && snapshot && onOpenFile && !store.detailsLoading &&
+    file.status !== 'D' && file.path && store.repos.some(repo => repo.root === file.root) &&
+    (snapshot.toParents ? snapshot.toParents.some(group => group.changes.includes(file)) : snapshot.changes.includes(file))
+    ? { root: file.root, path: file.path } : undefined;
+  const editSource = source && onOpenFile ? () => {
+    if (!sourceSelectionStale() && snapshot === store.details && store.detailsMatchSelection &&
+        !store.detailsLoading && store.repos.some(repo => repo.root === source.root)) {
+      onOpenFile(source.root, source.path);
+    }
+  } : undefined;
   const openFileDiff = (id: 'compareWithLocal' | 'openRepositoryVersion' | 'get') => () => {
     if (!fileDiff || snapshot?.toParents) return;
     store.sendAction('change', { id, root: fileDiff.file.root, changes: [fileDiff.file], right: fileDiff.right });
@@ -599,15 +610,8 @@ export async function changesMenu(store: LogStore, anchor: Anchor, changes: Chan
         label: t('Edit Source'),
         icon: 'general/edit',
         shortcut: 'F4',
-        disabled: none,
-        // Edit Source (F4) opens the built-in viewer; the host's `editSource` stays the fallback.
-        action:
-          onOpenFile && changes.some(x => x.status !== 'D')
-            ? () => {
-                const target = changes.find(x => x.status !== 'D')!;
-                onOpenFile(target.root ?? repoRootOf(store, store.selectedRows()[0]), target.path);
-              }
-            : c('editSource'),
+        disabled: !editSource,
+        action: editSource,
       },
       { label: t('Open Repository Version'), disabled: !previewable, action: openFileDiff('openRepositoryVersion') },
       { separator: true },
