@@ -278,6 +278,27 @@ export function sendBranchAction(store: LogStore, id: string, r: MergedRef) {
   store.sendAction('branch', { id, name: r.name, type: r.type, root: roots[0], roots: roots.length > 1 ? roots : undefined });
 }
 
+/** Snapshot the exact local rows (including each clone of a merged row)
+ * before a menu opens. Update each root separately, never a roots × refs product. */
+export function selectedUpdate(store: LogStore, refs: MergedRef[]) {
+  const targets = refs.flatMap(r => r.all ?? [r])
+    .filter(r => r.type === 'local')
+    // Advance the checked-out branch last so earlier selections retain their reviewed HEAD.
+    .sort((a, b) => Number(!!a.current) - Number(!!b.current))
+    .map(r => {
+      const root = store.init.multi ? r.root : store.root;
+      const head = store.repos.find(repo => repo.root === root)?.head;
+      return {
+        root, type: r.type, name: r.name, expectedHash: r.hash, arg: r.upstream,
+        currentBranch: head?.detached ? null : head?.branch, expectedHead: head?.hash,
+      };
+    });
+  return {
+    disabled: !targets.length || targets.some(t => !t.root || !t.expectedHash || !t.expectedHead),
+    action: () => store.sendAction('branch', { id: 'update', targets }),
+  };
+}
+
 /** Actions of a branch / tag node (Git.Branch.Backend + branches popup), with IntelliJ texts. */
 export function refActions(store: LogStore, r: MergedRef, current: string | undefined): MenuEntry[] {
   const roots = refRoots(store, r);
@@ -298,6 +319,7 @@ export function refActions(store: LogStore, r: MergedRef, current: string | unde
     : undefined;
   const checkout = { label: t('Checkout'), disabled: !target,
     action: () => { if (target) store.sendAction('branch', target); } };
+  const update = selectedUpdate(store, [r]);
   const act = (id: string) => () => sendBranchAction(store, id, r);
   const each = (id: string, args: (root: string) => object) => () => roots.forEach(x => store.sendCommand(id, args(x)));
   if (r.type === 'tag') {
@@ -320,7 +342,7 @@ export function refActions(store: LogStore, r: MergedRef, current: string | unde
     return [
       { label: t("New Branch from '{0}'…", r.name), action: act('newBranchFrom') },
       { separator: true },
-      { label: t('Update'), icon: 'vcs/update', action: act('update') },
+      { label: t('Update'), icon: 'vcs/update', ...update },
       { label: t('Push…'), icon: 'vcs/push', shortcut: 'Ctrl+Shift+K', action: act('push') },
       { label: t('Tracked Branch…'), action: act('trackRemote') },
       { separator: true },
@@ -343,7 +365,7 @@ export function refActions(store: LogStore, r: MergedRef, current: string | unde
   ];
   if (r.type === 'local') {
     entries.push(
-      { label: t('Update'), icon: 'vcs/update', disabled: !r.upstream, action: act('update') },
+      { label: t('Update'), icon: 'vcs/update', disabled: update.disabled || !(r.all ?? [r]).some(row => row.upstream), action: update.action },
       { label: t('Push…'), icon: 'vcs/push', action: act('push') },
       { label: t('Tracked Branch…'), action: act('trackRemote') },
       { separator: true },

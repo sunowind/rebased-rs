@@ -223,6 +223,13 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, onRunTo
       action: () => {
         if (it.action?.split('.').pop() === 'checkout') {
           if (request === menuRequest.current && listRef.current) checkout(r);
+        } else if (it.action?.split('.').pop() === 'update') {
+          if (request !== menuRequest.current || !listRef.current) return;
+          const repo = state?.repos.find(repo => repo.root === r.root);
+          void commands.branchesRunRef({
+            ...addr, action: it.action, currentBranch: repo?.branch, expectedHead: repo?.headHash,
+            expectedHash: r.ref.hash, arg: r.ref.upstream,
+          }).catch(error => onError?.(error));
         } else if (it.action) fire(commands.branchesRunRef({ ...addr, action: it.action }));
       },
     });

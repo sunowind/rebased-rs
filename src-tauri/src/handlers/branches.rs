@@ -682,7 +682,8 @@ async fn run_ref(app: &AppHandle, state: &AppState, params: &Value) -> Result<Va
         str_field(params, "action").ok_or_else(|| invalid("branches.runRef requires an action"))?;
     let tracked = log::command_id(&action) == "trackRemote";
     let checkout = log::command_id(&action) == "checkout";
-    if checkout && address.root.is_none() {
+    let update = log::command_id(&action) == "update";
+    if (checkout || update) && address.root.is_none() {
         return Err(invalid("Select a branch or tag in one repository."));
     }
     if log::command_id(&action) == "delete"
@@ -704,8 +705,8 @@ async fn run_ref(app: &AppHandle, state: &AppState, params: &Value) -> Result<Va
     };
     let args = ref_action_args(&address, &action, &root, params);
     let result = log::branch_action(app, state, &args, None).await;
-    if checkout {
-        // Both the palette and popup report this rejection in the shell.
+    if checkout || update {
+        // The callers report rejections in the shell. The host refreshes the model.
         return result;
     }
     if let Err(error) = &result {

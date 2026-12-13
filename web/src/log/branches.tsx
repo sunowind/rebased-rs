@@ -9,7 +9,7 @@ import { Icon } from '../lib/icons';
 import { isMac } from '../lib/keys';
 import { t } from '../lib/l10n';
 import { anchorAt, MenuEntry, showMenu } from '../lib/menu';
-import { MergedRef, refActions, refRoots, sendBranchAction } from './menus';
+import { MergedRef, refActions, refRoots, selectedUpdate, sendBranchAction } from './menus';
 import { compareRefNames, RefIcon } from './refs';
 import { useLogStoreSlice } from './store';
 
@@ -283,6 +283,7 @@ export function BranchesPanel({ onHide }: { onHide: () => void }) {
   const navTarget = selectedRows.length === 1 && (selectedRows[0].data?.ref || selectedRows[0].key === 'head')
     ? selectedRows[0] : undefined;
   const sel = expand(rowRefs);
+  const update = selectedUpdate(s, sel);
   const one = rowRefs.length === 1 ? rowRefs[0] : undefined;
   return (
     <div class="branches-panel">
@@ -293,8 +294,8 @@ export function BranchesPanel({ onHide }: { onHide: () => void }) {
         <ActionButton
           icon="vcs/update"
           tip={t('Update Selected')}
-          disabled={!sel.some(r => r.type === 'local')}
-          onClick={() => sel.filter(r => r.type === 'local').forEach(r => sendBranchAction(s, 'update', r))}
+          disabled={update.disabled}
+          onClick={update.action}
         />
         <ActionButton icon="general/delete" tip={sel.length > 1 ? t('Delete Branches') : t('Delete Branch')} disabled={!sel.length || sel.some(r => r.current)} onClick={() => sel.forEach(r => sendBranchAction(s, 'delete', r))} />
         <ActionButton icon="vcs/diff" tip={t('Compare with Current')} shortcut="Ctrl+D" disabled={!one || !!one.current} onClick={() => one && sendBranchAction(s, 'compare', one)} />
@@ -383,7 +384,7 @@ export function BranchesPanel({ onHide }: { onHide: () => void }) {
                   { separator: true },
                   { label: t('Compare Branches'), disabled: !pair, action: () => pair && s.sendCommand('ideagittool.compareRefs', pair) },
                   { label: t('Show Files Diff'), disabled: !pair, action: () => pair && s.sendCommand('ideagittool.compareRefs.files', pair) },
-                  { label: t('Update Selected'), icon: 'vcs/update', disabled: !refs.some(x => x.type === 'local'), action: () => refs.filter(x => x.type === 'local').forEach(x => sendBranchAction(s, 'update', x)) },
+                  { label: t('Update Selected'), icon: 'vcs/update', ...selectedUpdate(s, refs) },
                   { label: t('Delete Branches'), icon: 'general/delete', action: () => refs.filter(x => !x.current).forEach(x => sendBranchAction(s, 'delete', x)) },
                 ],
                 anchorAt(e),

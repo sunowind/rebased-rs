@@ -18,7 +18,7 @@ fn stale() -> RpcError {
 
 /// Neither side of a tracking name has a fixed slash count. Only the
 /// configured fetch destination identifies the remote unambiguously.
-async fn tracking_branch<'a>(
+pub(super) async fn tracking_branch<'a>(
     state: &AppState,
     root: &Path,
     reference: &'a str,
@@ -546,11 +546,11 @@ async fn tracking_matches(
 
 /// The branches tree may point outside the filtered Log page. Bind the
 /// explicit, single-repository ref instead of looking up a commit by row.
-pub(super) async fn run_ref(
+pub(super) async fn capture_ref(
     state: &AppState,
     args: &Value,
     tab_id: Option<&str>,
-) -> Result<Value, RpcError> {
+) -> Result<(Target, String), RpcError> {
     use rebased_types::BranchRefKind;
     let root = str_field(args, "root").ok_or_else(stale)?;
     if ["roots", "force", "smart", "smartPolicy", "policy"]
@@ -558,7 +558,7 @@ pub(super) async fn run_ref(
         .any(|key| !args[key].is_null())
     {
         return Err(invalid(
-            "Select a single repository and check out without forcing local changes.",
+            "Select a single repository without forcing local changes.",
         ));
     }
     let kind: BranchRefKind = serde_json::from_value(args["type"].clone()).map_err(|_| stale())?;
@@ -577,17 +577,6 @@ pub(super) async fn run_ref(
     if repo.root() != Path::new(&root) {
         return Err(stale());
     }
-    if let Some(tab) = tab_id {
-        if !state
-            .log
-            .tab(tab)
-            .ok_or_else(stale)?
-            .contains_repository(&repo)
-            .await
-        {
-            return Err(stale());
-        }
-    }
     let pin = Target {
         worktree: RebaseWorktreePin::capture(repo.root(), repo.git_dir())?,
         head: str_field(args, "expectedHead").ok_or_else(stale)?,
@@ -596,7 +585,38 @@ pub(super) async fn run_ref(
         hash,
         branch,
     };
-    pin.verify_repository(state).await?;
+    pin.verify_ref(state, tab_id).await?;
+    Ok((pin, full))
+}
+
+impl Target {
+    pub(super) async fn verify_ref(
+        &self,
+        state: &AppState,
+        tab_id: Option<&str>,
+    ) -> Result<(), RpcError> {
+        if let Some(tab) = tab_id {
+            if !state
+                .log
+                .tab(tab)
+                .ok_or_else(stale)?
+                .contains_repository(&self.repo)
+                .await
+            {
+                return Err(stale());
+            }
+        }
+
+        self.verify_repository(state).await
+    }
+}
+
+pub(super) async fn run_ref(
+    state: &AppState,
+    args: &Value,
+    tab_id: Option<&str>,
+) -> Result<Value, RpcError> {
+    let (pin, full) = capture_ref(state, args, tab_id).await?;
     let outcome = pin.switch_to(state, Some(&full)).await?;
     if !outcome.is_success() {
         return Err(invalid(format!(

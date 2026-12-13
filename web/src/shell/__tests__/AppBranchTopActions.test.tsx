@@ -31,7 +31,7 @@ const branches: BranchesState = {
     root, name, branch: activeBranch, headHash: (root === a ? '1' : '2').repeat(40), operation: 'none', recent: [],
     refs: [
       { name: activeBranch!, type: 'local', fullName: 'refs/heads/' + activeBranch, current: true, upstream: 'origin/' + activeBranch },
-      { name: 'topic', type: 'local', fullName: 'refs/heads/topic', hash: (root === a ? 'a' : 'b').repeat(40) },
+      { name: 'topic', type: 'local', fullName: 'refs/heads/topic', upstream: 'origin/topic', hash: (root === a ? 'a' : 'b').repeat(40) },
       { name: 'origin/remote-topic', type: 'remote', fullName: 'refs/remotes/origin/remote-topic', remote: 'origin' },
       { name: root === a ? 'tag-a' : 'tag-b', type: 'tag', fullName: root === a ? 'refs/tags/tag-a' : 'refs/tags/tag-b' },
       ...Array.from({ length: root === a ? 0 : 45 }, (_, i) => ({ name: 'extra' + i, type: 'local' as const, fullName: 'refs/heads/extra' + i })),
@@ -234,6 +234,22 @@ it('C09.11: a double click checks out only the clicked noncurrent row, closes an
     currentBranch: 'main', expectedHead: '1'.repeat(40), expectedHash: 'a'.repeat(40),
   }]);
   expect(calls('branchesRefActions')).toHaveLength(1);
+});
+
+it('sends the exact branch snapshot to Update from the popup as well', async () => {
+  await start();
+  rpcTransport.replies({
+    branchesRefActions: [{ label: 'Update', action: 'ideagittool.branch.update' }], branchesRunRef: undefined,
+  });
+  fireEvent.click(pill());
+  const panel = within(popup()!);
+  const topic = await panel.findByText('topic');
+  fireEvent.contextMenu(topic);
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Update' }));
+  expect(calls('branchesRunRef')).toEqual([{
+    action: 'ideagittool.branch.update', root: a, type: 'local', name: 'topic', arg: 'origin/topic',
+    currentBranch: 'main', expectedHead: '1'.repeat(40), expectedHash: 'a'.repeat(40),
+  }]);
 });
 
 it.each([true, false])('a clicked checkout submenu is valid only for the original row snapshot (refresh: %s)', async refresh => {

@@ -983,8 +983,8 @@ describe('Log branches pane: two roots sharing branch and tag names', () => {
   const show = async (sharedHead = false) => {
     const onError = vi.fn();
     const refs = roots.flatMap((root, i) => [
-      { ...init().refs[0], root, hash: hash(4 * i) },
-      { ...init().refs[1], root, hash: hash(4 * i + 1) },
+      { ...init().refs[0], root, hash: hash(4 * i), upstream: 'origin/main' },
+      { ...init().refs[1], root, hash: hash(4 * i + 1), upstream: 'origin/feature/x' },
       { ...init().refs[2], root, hash: hash(4 * i + 2) },
       { type: 'tag' as const, root, fullName: tag, name: 'feature/x', hash: hash(4 * i + 3) },
     ]);
@@ -1046,6 +1046,60 @@ describe('Log branches pane: two roots sharing branch and tag names', () => {
       id: 'checkout', type, name, root: '/other', currentBranch: 'main',
       expectedHead: hash(4), expectedHash: hash(revision),
     } });
+  });
+
+  const update = (repo: number, current = false) => ({
+    root: roots[repo], type: 'local', name: current ? 'main' : 'feature/x',
+    currentBranch: 'main', expectedHead: hash(repo * 4), expectedHash: hash(repo * 4 + (current ? 0 : 1)),
+    arg: current ? 'origin/main' : 'origin/feature/x',
+  });
+
+  it('C07.14: Update Selected captures the tracked local in B, never its namesake in A', async () => {
+    await show();
+    reply('action', undefined);
+    fireEvent.mouseDown(local(1));
+    fireEvent.click(chip('Update Selected'));
+    expect(callsOf('action')).toHaveLength(1);
+    expect(paramsOf('action')).toEqual({ command: 'branch', args: { id: 'update', targets: [update(1)] } });
+  });
+
+  it.each(['menu', 'toolbar'])('C07.27: mixed %s selection retains each selected local once and no remote or tag', async via => {
+    await show();
+    reply('action', undefined);
+    fireEvent.mouseDown(local(0));
+    for (const el of [local(1), local(3), tree().getAllByText('main')[3]]) fireEvent.mouseDown(el, { metaKey: true });
+    if (via === 'menu') menu(local(1), 'Update Selected');
+    else fireEvent.click(chip('Update Selected'));
+    expect(callsOf('action')).toHaveLength(1);
+    expect(paramsOf('action')).toEqual({ command: 'branch', args: { id: 'update', targets: [update(0), update(1)] } });
+  });
+
+  it('C07.27: merged branch context keeps both clones and defers updates to their current branches', async () => {
+    await show();
+    reply('action', undefined);
+    setting('Group by Directory');
+    fireEvent.click(chip('Expand All'));
+    fireEvent.mouseDown(tree().getAllByText('main')[0]);
+    fireEvent.mouseDown(tree().getByText('x'), { metaKey: true });
+    menu(tree().getByText('x'), 'Update Selected');
+    expect(paramsOf('action')).toEqual({ command: 'branch', args: {
+      id: 'update', targets: [update(0), update(1), update(0, true), update(1, true)],
+    } });
+  });
+
+  it.each([false, true])('C08.15: cancellation sends nothing and an open context cannot retarget (current=%s)', async current => {
+    await show();
+    reply('action', undefined);
+    const el = current ? tree().getAllByText('main')[1] : local(1);
+    fireEvent.contextMenu(el);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(callsOf('action')).toEqual([]);
+    fireEvent.contextMenu(el);
+    const item = screen.getByRole('menuitem', { name: 'Update' });
+    store!.repos[1].head.hash = hash(90);
+    store!.refs.find(r => r.root === roots[1] && r.name === (current ? 'main' : 'feature/x'))!.upstream = 'changed';
+    fireEvent.click(item);
+    expect(paramsOf('action')).toEqual({ command: 'branch', args: { id: 'update', targets: [update(1, current)] } });
   });
 
   it('reports a rejected ref checkout exactly once', async () => {
