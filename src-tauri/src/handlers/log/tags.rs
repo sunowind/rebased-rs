@@ -1,4 +1,4 @@
-//! New Tag from a single loaded Log / File History row, never the active root.
+//! New Tag from Log / File History and local deletion from an exact tag menu.
 use super::*;
 use rebased_core::exec::ExecOptions;
 
@@ -217,6 +217,83 @@ pub(super) async fn open(
     Ok(Value::Null)
 }
 
+struct Delete {
+    pin: checkout::Target,
+    tab: Option<String>,
+    reference: String,
+    object: String,
+}
+impl Delete {
+    async fn read(state: &AppState, args: &Value, tab: Option<&str>) -> Result<Self, RpcError> {
+        if args["type"] != "tag" || !args["arg"].is_null() {
+            return Err(invalid("Select one local tag."));
+        }
+        let (pin, reference) = checkout::capture_ref(state, args, tab).await?;
+        if args["root"] != pin.root || args["name"] != &reference["refs/tags/".len()..] {
+            return Err(invalid("Select one local tag."));
+        }
+        let object = TagPush::tag_object(state, &pin, &reference).await?;
+        Ok(Self {
+            pin,
+            tab: tab.map(str::to_owned),
+            reference,
+            object,
+        })
+    }
+
+    fn props(&self) -> Value {
+        let details = format!(
+            "Repository: {}\nLocal tag: {}\nTag object: {}\nCommit: {}",
+            self.pin.root, self.reference, self.object, self.pin.hash
+        );
+        dialog::confirm_props(
+            "Delete Tag",
+            "Delete this local tag?",
+            &[("Cancel", true), ("Delete", false)],
+            Some(&details),
+        )
+    }
+
+    async fn finish(&self, state: &AppState, answer: Option<&Value>) -> Result<bool, RpcError> {
+        if answer.and_then(dialog::chosen_button).as_deref() != Some("Delete") {
+            return Ok(false);
+        }
+        let _guard = state.commit.lock().await;
+        self.pin.verify_ref(state, self.tab.as_deref()).await?;
+        if TagPush::tag_object(state, &self.pin, &self.reference).await? != self.object {
+            return Err(invalid("The tag changed. Review Delete Tag again."));
+        }
+        state
+            .executor
+            .run(
+                Some(Path::new(&self.pin.root)),
+                &[
+                    "update-ref",
+                    "--no-deref",
+                    "-d",
+                    &self.reference,
+                    &self.object,
+                ],
+            )
+            .await?;
+        Ok(true)
+    }
+}
+
+pub(super) async fn delete(
+    app: &AppHandle,
+    state: &AppState,
+    args: &Value,
+    tab: Option<&str>,
+) -> Result<Value, RpcError> {
+    let review = Delete::read(state, args, tab).await?;
+    let answer = show_dialog(app, &state.dialogs, "confirm", review.props(), None).await?;
+    if review.finish(state, answer.as_ref()).await? {
+        crate::handlers::ops::after_dialog_operation(app, state, &review.pin.root).await;
+    }
+    Ok(Value::Null)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -327,10 +404,31 @@ mod tests {
         assert!(query(&["cat-file", "-p", "refs/tags/notes"]).ends_with("\n\ntwo\nlines"));
         assert_eq!(refs(&b), expected);
 
+        let delete_args = json!({"root":b,"type":"tag","name":"release","expectedHash":old,
+            "expectedHead":rev("HEAD"),"currentBranch":"main"});
+        let deletion = Delete::read(&state, &delete_args, None).await.unwrap();
+        let confirm = json!({"button":"Delete"});
+        assert_eq!(
+            deletion.props()["buttons"][0],
+            json!({"id":"Cancel","label":"Cancel","primary":true})
+        );
+        assert!(deletion.props()["details"]
+            .as_str()
+            .unwrap()
+            .contains(&expected["refs/tags/release"]));
+        assert!(!deletion.finish(&state, None).await.unwrap());
+        assert!(!deletion
+            .finish(&state, Some(&json!({"button":"Cancel"})))
+            .await
+            .unwrap());
+        assert_eq!(refs(&b), expected);
+
         // Same peeled commit, different annotation: even Force must stop.
         git(&b, &["tag", "-af", "release", "-m", "independent", &old]);
         assert_eq!(rev("refs/tags/release^{}"), old);
         expected.insert("refs/tags/release".into(), rev("refs/tags/release"));
+        assert!(deletion.finish(&state, Some(&confirm)).await.is_err());
+        assert_eq!(refs(&b), expected);
         let force = payload("release", &source, "reviewed", true);
         assert!(preview.submit(&state, &force).await.is_err());
         assert_eq!(refs(&b), expected);
@@ -354,6 +452,14 @@ mod tests {
             .await
             .unwrap();
         expected.insert("refs/tags/release".into(), rev("HEAD"));
+        assert_eq!(refs(&b), expected);
+        // After an explicit fresh review only the selected local tag can be deleted.
+        assert!(Delete::read(&state, &delete_args, Some(tab)).await.is_err());
+        let mut fresh = delete_args.clone();
+        fresh["expectedHash"] = json!(rev("HEAD"));
+        let review = Delete::read(&state, &fresh, Some(tab)).await.unwrap();
+        assert!(review.finish(&state, Some(&confirm)).await.unwrap());
+        expected.remove("refs/tags/release");
         assert_eq!(refs(&b), expected);
         assert_eq!(snapshot(&b), files);
         assert_eq!((refs(&a), snapshot(&a)), other);

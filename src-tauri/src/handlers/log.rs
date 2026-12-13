@@ -735,6 +735,9 @@ pub(crate) async fn branch_action(
     if action_id == "delete" && kind == rebased_types::branches::BranchRefKind::Remote {
         return super::remote_branch_delete::open(app, state, args).await;
     }
+    if action_id == "delete" && kind == rebased_types::BranchRefKind::Tag {
+        return tags::delete(app, state, args, tab_id).await;
+    }
     if action_id == "compare" {
         if let Some(request) = ref_current_comparison(state, args).await? {
             windows::open_diff_window(app, &request)?;
@@ -761,12 +764,6 @@ pub(crate) async fn branch_action(
         return worktree_action(app, state, &root, &name, args, open).await;
     }
     match action_id {
-        "delete" => {
-            let deleted =
-                rebased_core::ops::branches::delete_branch(exec, root_path, &name, kind, false)
-                    .await?;
-            Ok(json!({ "outcome": format!("{deleted:?}") }))
-        }
         "trackRemote" => open_tracked_branch_dialog(app, state, &root, &name).await,
         "showDiffWithWorkingTree" => {
             if let Some(request) = ref_worktree_request(

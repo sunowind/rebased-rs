@@ -250,7 +250,7 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, onRunTo
     }
   };
 
-  const editLocal = (r: Extract<BranchRow, { kind: 'branch' }>, action: string) => {
+  const editRef = (r: Extract<BranchRow, { kind: 'branch' }>, action: string) => {
     const repo = state?.repos.find(repo => repo.root === r.root);
     void commands.branchesRunRef({
       ...address(r), action, currentBranch: repo?.branch, expectedHead: repo?.headHash, expectedHash: r.ref.hash,
@@ -272,8 +272,9 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, onRunTo
       action: () => {
         if (it.action?.split('.').pop() === 'checkout') {
           if (request === menuRequest.current && listRef.current) checkout(r);
-        } else if (it.action && r.ref.type === 'local' && /(^|\.)(rename|delete)$/.test(it.action)) {
-          if (request === menuRequest.current && listRef.current) editLocal(r, it.action);
+        } else if (it.action && ((r.ref.type === 'local' && /(^|\.)(rename|delete)$/.test(it.action)) ||
+                   (r.ref.type === 'tag' && /(^|\.)delete$/.test(it.action)))) {
+          if (request === menuRequest.current && listRef.current) editRef(r, it.action);
         } else if ((it.action && /(^|\.)(update|checkoutAndUpdate)$/.test(it.action)) || (it.action === 'ideagittool.tag.push' && r.ref.type === 'tag')) {
           if (request !== menuRequest.current || !listRef.current) return;
           void commands.branchesRunRef({ ...addr, action: it.action, ...snapshot, arg: upstream }).catch(error => onError?.(error));
@@ -334,8 +335,8 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, onRunTo
       (e.key === 'Delete' || (isMac && e.key === 'Backspace')) && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey
     ) {
       cancelPendingMenu();
-      if (r.ref.type === 'local') {
-        if (!e.repeat) editLocal(r, 'delete');
+      if (r.ref.type === 'local' || r.ref.type === 'tag') {
+        if (!e.repeat) editRef(r, 'delete');
       } else fire(commands.branchesRunRef({ ...address(r), action: 'delete' }));
       e.preventDefault();
       return;

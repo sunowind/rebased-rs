@@ -577,9 +577,10 @@ async fn run_ref(app: &AppHandle, state: &AppState, params: &Value) -> Result<Va
     );
     let local_edit = address.ref_type == BranchRefKind::Local
         && matches!(log::command_id(&action), "rename" | "delete");
-    let push_tag = address.ref_type == BranchRefKind::Tag && log::command_id(&action) == "push";
+    let tag_edit = address.ref_type == BranchRefKind::Tag
+        && matches!(log::command_id(&action), "push" | "delete");
     let favorite = log::command_id(&action) == "toggleFavorite";
-    if (checkout || update || local_edit || integrate || compare || push_tag || favorite)
+    if (checkout || update || local_edit || integrate || compare || tag_edit || favorite)
         && address.root.is_none()
     {
         return Err(invalid("Select a branch or tag in one repository."));
@@ -607,7 +608,7 @@ async fn run_ref(app: &AppHandle, state: &AppState, params: &Value) -> Result<Va
     if compare {
         return result;
     }
-    if checkout || update || local_edit || integrate || push_tag {
+    if checkout || update || local_edit || integrate || tag_edit {
         // The callers report rejections in the shell. The host refreshes the model.
         return result;
     }

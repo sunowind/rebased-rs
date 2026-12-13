@@ -387,16 +387,20 @@ it('C08.22: Branches Delete confirms the clicked remote row and can cancel witho
   expect(rpcTransport.callsOf('dialogSubmit').map(c => c.args)).toEqual([['remote-delete', { button: 'Cancel', checked: false }]]);
 });
 
-it.each(['Cancel', 'Push'])('C08.23: popup Push Tag shows the reviewed repository and tag before %s', async button => {
+it.each([['Push', 'Cancel'], ['Push', 'Push'], ['Delete', 'Cancel'], ['Delete', 'Delete']])('C08.23/24: popup %s Tag shows the reviewed repository and tag before %s', async (verb, button) => {
   await start();
-  const action = 'ideagittool.tag.push';
-  const details = 'Repository: ' + a + '\nDestination: team → refs/tags/tag-a\nTag object: ' + 'd'.repeat(40) + '\nCommit: ' + '9'.repeat(40);
+  const action = 'ideagittool.tag.' + verb.toLowerCase();
+  const title = verb + ' Tag';
+  const label = verb === 'Push' ? title : verb;
+  const message = verb === 'Push' ? 'Push only this tag to the configured remote?' : 'Delete this local tag?';
+  const destination = verb === 'Push' ? 'Destination: team → ' : 'Local tag: ';
+  const details = 'Repository: ' + a + '\n' + destination + 'refs/tags/tag-a\nTag object: ' + 'd'.repeat(40) + '\nCommit: ' + '9'.repeat(40);
   rpcTransport.replies({
-    branchesRefActions: [{ label: 'Push Tag', action }],
+    branchesRefActions: [{ label, action }],
     branchesRunRef: () => {
-      rpcTransport.emitEvent('appDialogOpenEvent', { dialogId: 'tag-push', kind: 'confirm', props: {
-        title: 'Push Tag', message: 'Push only this tag to the configured remote?', details,
-        buttons: [{ id: 'Cancel', label: 'Cancel', primary: true }, { id: 'Push', label: 'Push' }],
+      rpcTransport.emitEvent('appDialogOpenEvent', { dialogId: 'tag-review', kind: 'confirm', props: {
+        title, message, details,
+        buttons: [{ id: 'Cancel', label: 'Cancel', primary: true }, { id: verb, label: verb }],
       } });
     },
     dialogSubmit: { ok: true },
@@ -404,16 +408,16 @@ it.each(['Cancel', 'Push'])('C08.23: popup Push Tag shows the reviewed repositor
   fireEvent.click(pill());
   const panel = within(popup()!);
   fireEvent.contextMenu(await panel.findByText('tag-a'));
-  await act(async () => { fireEvent.click(await screen.findByRole('menuitem', { name: 'Push Tag' })); });
+  await act(async () => { fireEvent.click(await screen.findByRole('menuitem', { name: label })); });
   expect(calls('branchesRunRef')).toEqual([{
     action, root: a, name: 'tag-a', type: 'tag',
     currentBranch: 'main', expectedHead: '1'.repeat(40), expectedHash: '9'.repeat(40),
   }]);
-  const dialog = within(await screen.findByRole('dialog', { name: 'Push Tag' }));
+  const dialog = within(await screen.findByRole('dialog', { name: title }));
   expect(dialog.getByText(/Repository:/).textContent).toBe(details);
   expect(calls('dialogSubmit')).toEqual([]);
   await act(async () => { fireEvent.click(dialog.getByRole('button', { name: button })); });
-  expect(rpcTransport.callsOf('dialogSubmit').map(c => c.args)).toEqual([['tag-push', { button, checked: false }]]);
+  expect(rpcTransport.callsOf('dialogSubmit').map(c => c.args)).toEqual([['tag-review', { button, checked: false }]]);
 });
 
 function operationPopup(step: string, conflicts = false): BranchesState {

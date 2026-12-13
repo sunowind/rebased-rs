@@ -1280,30 +1280,30 @@ describe('Log branches pane: two roots sharing branch and tag names', () => {
     expect(callsOf('action')).toHaveLength(1);
   });
 
-  it('C08.23: Push Tag captures the exact tag and repository, not the same-named branch or current root', async () => {
+  it.each([['Push Tag…', 'push'], ['Delete', 'delete']])('C08.23/24: %s captures the exact tag and repository instead of the same-named branch or current root', async (label, id) => {
     await show();
     reply('action', undefined);
     fireEvent.contextMenu(local(3));
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(callsOf('action')).toEqual([]);
     fireEvent.contextMenu(local(3));
-    const item = screen.getByRole('menuitem', { name: 'Push Tag…' });
+    const item = screen.getByRole('menuitem', { name: label });
     store!.repos[1].head.hash = hash(91);
     store!.refs.find(r => r.root === roots[1] && r.fullName === tag)!.hash = hash(92);
     fireEvent.click(item);
     expect(callsOf('action')).toHaveLength(1);
     expect(paramsOf('action')).toEqual({ command: 'branch', args: {
-      id: 'push', root: '/other', name: 'feature/x', type: 'tag',
+      id, root: '/other', name: 'feature/x', type: 'tag',
       currentBranch: 'main', expectedHead: hash(4), expectedHash: hash(7),
     } });
   });
 
-  it('C08.23: a merged tag cannot implicitly push to one or both repositories', async () => {
+  it.each(['Push Tag…', 'Delete'])('C08.23/24: %s on a merged tag cannot silently choose a repository', async label => {
     await show();
     setting('Group by Directory');
     fireEvent.click(chip('Expand All'));
     fireEvent.contextMenu(tree().getByText('feature/x'));
-    const item = screen.getByRole('menuitem', { name: 'Push Tag…' });
+    const item = screen.getByRole('menuitem', { name: label });
     expect(item.getAttribute('aria-disabled')).toBe('true');
     fireEvent.click(item);
     expect(callsOf('action')).toEqual([]);

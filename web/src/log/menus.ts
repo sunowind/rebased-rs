@@ -347,7 +347,7 @@ export function compareRef(store: LogStore, ref: MergedRef | undefined) {
 
 /** Runs a branch action (`action branch`); a merged ref runs it in each of its repositories. */
 export function sendBranchAction(store: LogStore, id: string, r: MergedRef) {
-  if (r.type === 'local' && (id === 'rename' || id === 'delete')) {
+  if ((r.type === 'local' && (id === 'rename' || id === 'delete')) || (r.type === 'tag' && id === 'delete')) {
     if (id === 'delete' && r.current) return;
     const target = oneRef(store, r);
     if (!target) return store.cb.onError?.(new Error(t('Select branches from one repository')));
@@ -443,7 +443,7 @@ export function refActions(store: LogStore, r: MergedRef, current: string | unde
       { label: t('Push Tag…'), disabled: !target,
         action: () => { if (target) store.sendAction('branch', { id: 'push', ...target }); } },
       { separator: true },
-      { label: t('Delete'), icon: 'general/delete', action: act('delete') },
+      { label: t('Delete'), icon: 'general/delete', ...edit('delete') },
     ];
   }
   const isCurrent = r.type === 'local' && r.name === current;
