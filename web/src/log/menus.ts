@@ -130,8 +130,9 @@ export async function commitMenu(store: LogStore, anchor: Anchor) {
   const rewrite = replay && replay.expectedBranch && noMergesEditable ? replay : undefined;
   const undo = rewrite && one && hashes[0] === rewrite.expectedHead ? rewrite : undefined;
   const selectedHashes = new Set(hashes);
-  const consecutive = rows.filter(row => row.p.length === 1 && selectedHashes.has(row.p[0])).length === rows.length - 1;
-  const squash = rewrite && rows.length >= 2 && consecutive ? rewrite : undefined;
+  const consecutive = rows.length >= 2
+    && rows.filter(row => row.p?.length === 1 && selectedHashes.has(row.p[0])).length === rows.length - 1;
+  const squash = rewrite && consecutive ? rewrite : undefined;
   const historyEdit = (id: 'undo' | 'drop' | 'squash', reviewed: typeof rewrite) => () => {
     if (reviewed) store.sendAction('commit', { ...reviewed, id });
   };
