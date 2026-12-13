@@ -353,7 +353,7 @@ fn exec_blocking(
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(e) => {
-            return Err(CoreError::Git(GitError {
+            return Err(CoreError::from(GitError {
                 repo_root: repo_root_str,
                 args,
                 exit_code: None,
@@ -511,7 +511,7 @@ fn exec_blocking(
                 format!("git {first} failed with exit code {exit_code}")
             }
         };
-        return Err(CoreError::Git(GitError {
+        return Err(CoreError::from(GitError {
             repo_root: repo_root_str,
             args,
             exit_code: Some(exit_code),
@@ -696,8 +696,13 @@ mod tests {
             .run(Some(&dir), &["rev-parse", "--verify", "HEAD"])
             .await
             .unwrap_err();
+        let wire = serde_json::to_value(&err).unwrap();
         match err {
             CoreError::Git(e) => {
+                assert_eq!(
+                    wire,
+                    serde_json::json!({"code": "git.failed", "message": &e.message})
+                );
                 assert_eq!(e.repo_root.as_deref(), Some(dir.to_string_lossy().as_ref()));
                 assert_eq!(
                     e.args,
