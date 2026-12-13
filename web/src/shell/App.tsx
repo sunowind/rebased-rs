@@ -288,6 +288,7 @@ export function App() {
   const tabsRef = useRef<ShellTab[]>(tabs);
   // Opening a Log allocates a host model even if its loading tab has since closed.
   const pendingLogs = useRef(new Map<string, LogShellTab>());
+  const logRefreshRef = useRef(new Map<string, () => void>());
   const fileDirtyRef = useRef(new Map<string, boolean>());
   const fileSaveRef = useRef(new Map<string, () => Promise<boolean>>());
   const closingConfirmedRef = useRef(false);
@@ -399,6 +400,14 @@ export function App() {
   reportErrorRef.current = reportError;
 
   // ---------------------------------------------------------------- Tab plumbing
+
+  const registerLogRefresh = useCallback((tabId: string, refresh: () => void) => {
+    const handlers = logRefreshRef.current;
+    handlers.set(tabId, refresh);
+    return () => {
+      if (handlers.get(tabId) === refresh) handlers.delete(tabId);
+    };
+  }, []);
 
   const patchLogTab = useCallback((id: string, update: (tab: LogShellTab) => LogShellTab) => {
     setTabs((ts) => ts.map((x) => (x.id === id && isLogTab(x) ? update(x) : x)));
@@ -2035,8 +2044,8 @@ export function App() {
   };
 
   const refreshActiveTab = () => {
-    if (activeTab && isLogTab(activeTab) && activeTab.init)
-      fire(commands.logTabCall(activeTab.init.tabId, { method: 'refresh' }));
+    // Share the mounted store's loading, stale response and error handling with the Log toolbar.
+    if (activeTab && isLogTab(activeTab) && activeTab.init) logRefreshRef.current.get(activeTab.init.tabId)?.();
   };
 
   return (
@@ -2274,6 +2283,7 @@ export function App() {
                           tabId={tab.init.tabId}
                           active={isActive}
                           initial={tab.init}
+                          registerRefresh={registerLogRefresh}
                           onShowInLog={(hash) => selectCommit(tab.root, hash, tab.id)}
                           onFileHistory={(root, path, hash) =>
                             void openLogTab({

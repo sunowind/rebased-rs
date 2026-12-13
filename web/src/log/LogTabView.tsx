@@ -41,6 +41,8 @@ export interface LogTabViewProps {
   onOpenFile?: (root: string, path: string, line?: number) => void;
   /** Opens a file diff in a shell `diff` tab; falls back to the standalone diff window when omitted. */
   onOpenDiff?: (change: Change, left: string, right: string, files?: Change[]) => void;
+  /** Lets the shell tab strip refresh this same store while its view is mounted. */
+  registerRefresh?: (tabId: string, refresh: () => void) => () => void;
   /** Surfaces RPC errors from fire-and-forget log actions. */
   onError?: (error: unknown) => void;
 }
@@ -353,6 +355,7 @@ export function LogTabView({
   onOpenFile,
   onOpenDiff,
   onError,
+  registerRefresh,
 }: LogTabViewProps) {
   const [store] = useState(() => createLogStore(tabId, initial));
 
@@ -363,6 +366,8 @@ export function LogTabView({
       if (active) store.setActive(false);
     };
   }, [store, active]);
+
+  useLayoutEffect(() => registerRefresh?.(tabId, () => store.refresh()), [registerRefresh, tabId, store]);
 
   // Keep the shell callbacks current without re-creating the store.
   useEffect(() => {

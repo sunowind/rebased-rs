@@ -104,7 +104,13 @@ const readRows = (root: string, ...range: string[]) =>
     });
 const context = { refs: [], inHead: true, pushed: false, hasMerges: false, isHead: false, operation: 'none' };
 
-type MountedLog = { rows: ReturnType<typeof readRows>; gen: number; filter: string; holdRows?: Promise<void> };
+type MountedLog = {
+  rows: ReturnType<typeof readRows>;
+  gen: number;
+  filter: string;
+  holdRows?: Promise<void>;
+  refreshError?: Error;
+};
 
 function mount(info?: unknown, showFiles?: boolean): Promise<MountedLog>;
 function mount(info: unknown, showFiles: boolean, beforeOpenB: () => Promise<void>): Promise<void>;
@@ -205,6 +211,7 @@ async function mount(
         return index < 0 ? null : { index, hash: rows[index].h };
       }
       if (method === 'refresh') {
+        if (model.refreshError) return Promise.reject(model.refreshError);
         const head = { hash: rows[0].h, branch: 'main', detached: false, operation: 'none' };
         rpcTransport.emitEvent('logRefreshEvent', {
           tabId: scope,
@@ -438,6 +445,40 @@ it.each(['menu', 'toolbar'])(
 // Exercise the FilterBar itself, not the separate shell tab-strip buttons with the same labels.
 const toolbar = (name: string) => fireEvent.click(within(view()).getByRole('button', { name }));
 const tabStrip = () => within(screen.getByRole('tablist', { name: 'Open tabs' }));
+
+it.each(['tab strip', 'Log toolbar'])(
+  'A20: the %s reports a failed refresh, preserves the selected commit, and retries only B',
+  async (entry) => {
+    const model = await mount();
+    const button = () =>
+      within(
+        entry === 'tab strip' ? screen.getByRole('tablist', { name: 'Open tabs' }).closest('.tab-strip')! : view(),
+      ).getByRole('button', { name: 'Refresh' });
+    const rows = () => [...table().querySelectorAll('.subject-text')].map((el) => el.textContent);
+    const before = ['picked tip B', 'picked ancestor', 'base'];
+    expect(rows()).toEqual(before);
+    model.refreshError = new Error('B refresh temporarily unavailable');
+    await act(async () => {
+      fireEvent.click(button());
+    });
+    expect(await screen.findByText('B refresh temporarily unavailable')).toBeTruthy();
+    expect(rows()).toEqual(before);
+    expect(selection()).toBe('picked ancestor');
+    expect(selection('A')).toBe('picked tip A');
+    expect(calls('refresh').map((c) => c.scope)).toEqual(['B']);
+
+    model.refreshError = undefined;
+    model.rows = readRows(b, nextTip);
+    await act(async () => {
+      fireEvent.click(button());
+    });
+    await waitFor(() => expect(rows()).toEqual(['incoming B', ...before]));
+    expect(selection()).toBe('picked ancestor');
+    expect(selection('A')).toBe('picked tip A');
+    expect(within(table('A')).queryByText('incoming B')).toBeNull();
+    expect(calls('refresh').map((c) => c.scope)).toEqual(['B', 'B']);
+  },
+);
 
 it('C01.13: a newly arrived commit shifts the selection by one without changing its identity or A', async () => {
   const model = await mount();
