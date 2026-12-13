@@ -498,3 +498,117 @@ async fn recent_users_and_paths_preserve_log_primary_and_other_filters() {
     }
     assert_eq!(snapshot(), before);
 }
+
+#[tokio::test]
+async fn cherry_highlight_uses_branch_heads_patch_ids_and_only_the_scoped_root() {
+    if !enter_isolated_graph_test("log::graph_options_tests::cherry_highlight_uses_branch_heads_patch_ids_and_only_the_scoped_root") {
+        return;
+    }
+    let dir = TempDir::new("log-graph-cherry");
+    let mut repos = Vec::new();
+    for (i, side) in ["A", "B"].into_iter().enumerate() {
+        let root = dir.path().join(side).join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let git_dir = init_repo(&root);
+        let run = |args: &[&str]| git(&root, args, None);
+        let commit = |file, message, second| {
+            run(&["add", file]);
+            git(&root, &["commit", "-q", "-m", message], Some(second));
+            run(&["rev-parse", "HEAD"]).trim().to_owned()
+        };
+        let write = |file: &str, text: &str| std::fs::write(root.join(file), text).unwrap();
+        write("base.txt", side);
+        let base = commit("base.txt", "base", 0);
+        run(&["switch", "-qc", "compare"]);
+        write("picked.txt", &format!("{side} equivalent patch"));
+        let picked = commit("picked.txt", "upstream picked", 50 + i as i64);
+        write("not-picked.txt", &format!("{side} not picked"));
+        let unpicked = commit("not-picked.txt", "upstream not picked", 91 + i as i64);
+        run(&["switch", "-q", "main"]);
+        write("picked.txt", &format!("{side} equivalent patch"));
+        let current = commit("picked.txt", "same patch, different hash", 120);
+        assert_ne!(picked, current);
+        run(&["tag", "main", &base]);
+        run(&["tag", "compare", &current]);
+        let legacy = run(&[
+            "rev-list",
+            "--cherry-pick",
+            "--right-only",
+            "--no-merges",
+            "main...compare",
+        ]);
+        assert!(
+            !legacy.lines().any(|line| line == unpicked),
+            "fixture must expose Git's short ref collision: {legacy}"
+        );
+        write("base.txt", &format!("{side} staged"));
+        run(&["add", "base.txt"]);
+        write("base.txt", &format!("{side} worktree"));
+        let snapshot = (
+            run(&["show-ref", "--head"]),
+            std::fs::read(git_dir.join("index")).unwrap(),
+            std::fs::read(root.join("base.txt")).unwrap(),
+        );
+        repos.push((root, git_dir, unpicked, snapshot));
+    }
+    let exec = test_executor();
+    let manager = Arc::new(RepositoryManager::new(exec.clone(), None));
+    for (root, _, _, _) in &repos {
+        manager.open(root).await.unwrap().unwrap();
+    }
+    let service = LogService::new(
+        exec,
+        manager,
+        None,
+        "git".into(),
+        ShellEnv {
+            path: OsString::from("/usr/bin:/bin"),
+            ssh_auth_sock: None,
+            gnupg_home: None,
+        },
+    );
+    let roots = repos
+        .iter()
+        .map(|r| r.0.to_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    let mut filters = initial_filters();
+    filters.branches = vec!["refs/heads/compare".into()];
+    filters.roots = Some(vec![roots[1].clone()]);
+    let init = service
+        .open_tab(OpenTabRequest {
+            mode: LogMode::Log,
+            repo_roots: roots,
+            multi: true,
+            filters,
+            options: default_options(),
+            compare: None,
+            select: None,
+        })
+        .await
+        .unwrap();
+    for branch in ["compare", "refs/heads/compare"] {
+        let res = service
+            .dispatch(&init.tab_id, "cherryPicked", json!({"branch": branch}))
+            .await
+            .unwrap();
+        assert_eq!(res["nonPicked"], json!([repos[1].2]), "{res}");
+    }
+    let tag = service
+        .dispatch(
+            &init.tab_id,
+            "cherryPicked",
+            json!({"branch": "refs/tags/compare"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(tag["nonPicked"], json!([]));
+    for (root, git_dir, _, before) in &repos {
+        let after = (
+            git(root, &["show-ref", "--head"], None),
+            std::fs::read(git_dir.join("index")).unwrap(),
+            std::fs::read(root.join("base.txt")).unwrap(),
+        );
+        assert_eq!(&after, before);
+    }
+}

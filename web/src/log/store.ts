@@ -193,7 +193,8 @@ export class LogStore {
         this.emit(['refs']);
         const keep = [...this.selection];
         this.resetRows(d.total, d.done, d.gen);
-        if (this.cherryPick) void this.loadCherryPicked(this.cherryPick.branch);
+        if (this.head.detached) this.cherryPick = undefined;
+        else if (this.cherryPick) void this.loadCherryPicked(this.cherryPick.branch);
         if (this.myBranches) void this.loadMyBranches();
         await this.ensureRows(0, CHUNK);
         this.loading = false;
@@ -624,12 +625,21 @@ export class LogStore {
 
   /** Commits of `branch` not cherry-picked into the current branch (`log:<tabId>` / `cherryPicked`). */
   async loadCherryPicked(branch: string) {
-    this.cherryPick = { branch };
+    if (this.head.detached) return;
+    const request = { branch };
+    this.cherryPick = request;
     this.emit(['rows']);
-    const res = await this.tabCall<{ nonPicked: string[] }>('cherryPicked', { branch });
-    if (this.cherryPick?.branch === branch) {
-      this.cherryPick = { branch, nonPicked: new Set(res.nonPicked) };
+    try {
+      const res = await this.tabCall<{ nonPicked: string[] }>('cherryPicked', { branch });
+      if (this.cherryPick === request) {
+        this.cherryPick = { branch, nonPicked: new Set(res.nonPicked) };
+        this.emit(['rows']);
+      }
+    } catch (error) {
+      if (this.cherryPick !== request) return;
+      this.cherryPick = undefined;
       this.emit(['rows']);
+      if (this.active) this.cb.onError?.(error);
     }
   }
 

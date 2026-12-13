@@ -71,7 +71,7 @@ const initial: LogInit = {
   me: { name: 'Fixture Author', email: 'qa@example.invalid' },
 };
 
-async function open() {
+async function open(init: LogInit = initial, picked: Promise<{ nonPicked: string[] }> | { nonPicked: string[] } = { nonPicked: [sha(5)] }) {
   let order = date;
   let longEdges = true;
   let gen = 1;
@@ -87,10 +87,15 @@ async function open() {
       longEdges = (query.patch as { showLongEdges?: boolean }).showLongEdges ?? longEdges;
       return undefined;
     }
+    if (method === 'setFilters') {
+      order = [5, 6, 8, 9];
+      return { total: order.length, done: true, gen: ++gen, title: 'Comparison' };
+    }
+    if (method === 'cherryPicked') return picked;
     if (method === 'details') return {};
     throw new Error(`Unexpected Log method: ${method}`);
   });
-  const s = createLogStore(initial.tabId, initial, {});
+  const s = createLogStore(init.tabId, init, {});
   store = s;
   await s.start();
   render(<LogStoreContext.Provider value={s}><FilterBar onGoTo={vi.fn()} /><LogTable /></LogStoreContext.Provider>);
@@ -191,4 +196,38 @@ it.each([true, false])('toggles tag names but keeps tag markers, tooltips and br
   const patches = rpcTransport.callsOf('logTabCall')
     .filter(c => c.params.method === 'setSettings').map(c => c.params.params);
   expect(patches.slice(-2)).toEqual([{ patch: { showTagNames: false } }, { patch: { showTagNames: true } }]);
+});
+
+const comparisonRef = { fullName: 'refs/heads/compare', name: 'compare', type: 'local', hash: sha(5) } as const;
+const comparisonInit = { ...initial, refs: [comparisonRef, { ...comparisonRef, fullName: 'refs/tags/compare', type: 'tag' as const, hash: sha(1) }],
+  filters: { ...initial.filters, users: ['Fixture Author'] },
+};
+const graphCall = (method: string) => rpcTransport.callsOf('logTabCall').filter(c => c.params.method === method).map(c => c.params.params);
+
+it('C03.20 selects the exact source branch and dims only the expected source rows', async () => {
+  await open(comparisonInit);
+  await choose('Not Cherry-Picked Commits', 'View Options');
+  await act(async () => { fireEvent.click(menuItem('compare')); });
+  await expectRows([5, 6, 8, 9]);
+  expect(graphCall('setFilters')).toEqual([{ filters: { ...comparisonInit.filters, branches: ['refs/heads/compare'] } }]);
+  expect(graphCall('cherryPicked')).toEqual([{ branch: 'refs/heads/compare' }]);
+  const dim = (name: string) => screen.getByText(name, { exact: true }).closest('.log-row')?.classList.contains('dim');
+  await waitFor(() => {
+    expect(dim('side-04')).toBe(false);
+    expect(dim('side-03')).toBe(true);
+    expect(dim('side-01')).toBe(true);
+  });
+  await choose('Not Cherry-Picked Commits', 'View Options');
+  expect(dim('side-03')).toBe(false);
+  expect(graphCall('cherryPicked')).toHaveLength(1);
+});
+
+it('C03.20 cannot compare from a detached current HEAD', async () => {
+  await open({ ...comparisonInit, head: { ...comparisonInit.head, detached: true, branch: null } });
+  openMenu('View Options');
+  const item = menuItem('Not Cherry-Picked Commits');
+  expect(item.getAttribute('aria-disabled')).toBe('true');
+  fireEvent.click(item);
+  expect(screen.queryByRole('menuitem', { name: 'compare' })).toBeNull();
+  expect(graphCall('cherryPicked')).toHaveLength(0);
 });

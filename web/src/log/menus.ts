@@ -672,22 +672,37 @@ function toggleCherryPicked(store: LogStore) {
     store.emit();
     return;
   }
-  const f = store.filters.branches;
-  if (f.length === 1 && f[0] !== 'HEAD' && f[0] !== store.currentBranch && store.refs.some(r => r.name === f[0])) {
-    void store.loadCherryPicked(f[0]);
-    return;
-  }
-  const pick = (name: string) => () => {
-    void store.setFilters({ ...store.filters, branches: [name] }).then(() => store.loadCherryPicked(name));
-  };
   const seen = new Set<string>();
-  const refs = store.refs.filter(r => r.type !== 'tag' && r.name !== store.currentBranch && !seen.has(r.name) && seen.add(r.name));
+  const refs = store.refs.filter(r => (r.type === 'local' || r.type === 'remote') &&
+    !(r.type === 'local' && r.name === store.currentBranch) &&
+    !seen.has(r.fullName) && seen.add(r.fullName));
+  const pick = (fullName: string) => async () => {
+    try {
+      if (!(store.filters.branches.length === 1 && store.filters.branches[0] === fullName)) {
+        await store.setFilters({ ...store.filters, branches: [fullName] });
+      }
+      // A newer filter or a checkout can win while the source picker is open.
+      if (!store.head.detached && store.filters.branches.length === 1 && store.filters.branches[0] === fullName) {
+        await store.loadCherryPicked(fullName);
+      }
+    } catch (error) {
+      store.cb.onError?.(error);
+    }
+  };
+  const f = store.filters.branches;
+  if (f.length === 1) {
+    const matching = refs.filter(r => r.fullName === f[0] || (!f[0].startsWith('refs/') && r.name === f[0]));
+    if (matching.length === 1) {
+      void pick(matching[0].fullName)();
+      return;
+    }
+  }
   showMenu(
     [
       { separator: true, label: t('Local') },
-      ...refs.filter(r => r.type === 'local').map(r => ({ label: r.name, action: pick(r.name) })),
+      ...refs.filter(r => r.type === 'local').map(r => ({ label: r.name, action: pick(r.fullName) })),
       { separator: true, label: t('Remote') },
-      ...refs.filter(r => r.type === 'remote').map(r => ({ label: r.name, action: pick(r.name) })),
+      ...refs.filter(r => r.type === 'remote').map(r => ({ label: r.name, action: pick(r.fullName) })),
     ],
     { x: window.innerWidth / 2 - 100, y: 60 },
     { title: t('Select Source Branch') },

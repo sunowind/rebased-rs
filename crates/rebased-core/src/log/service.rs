@@ -668,7 +668,10 @@ impl LogTab {
     /// `cherryPicked { branch }` → the non-picked hashes.
     pub async fn cherry_picked(&self, branch: &str) -> Result<Vec<String>, CoreError> {
         let inner = self.inner.lock().await;
-        inner.model.non_cherry_picked(branch).await
+        inner
+            .model
+            .non_cherry_picked(branch, inner.state.filters.roots.as_deref())
+            .await
     }
 
     /// `myBranches` → full names (multi-root: `"<root>\0<full name>"`).

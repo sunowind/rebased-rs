@@ -729,18 +729,48 @@ impl LogModel {
     /// Not Cherry-Picked Commits highlighter: commits of `branch` whose
     /// changes are not in the current branch yet (`git cherry`-like
     /// comparison by patch id).
-    pub async fn non_cherry_picked(&self, branch: &str) -> Result<Vec<String>, CoreError> {
+    pub async fn non_cherry_picked(
+        &self,
+        branch: &str,
+        roots: Option<&[String]>,
+    ) -> Result<Vec<String>, CoreError> {
         let mut non_picked: Vec<String> = Vec::new();
         for repo in &self.repos {
-            if !repo
-                .refs()
-                .iter()
-                .any(|r| r.name == branch || r.full_name == branch)
-            {
+            let root = repo.root();
+            if roots.is_some_and(|roots| {
+                !roots.is_empty() && !roots.iter().any(|item| root == std::path::Path::new(item))
+            }) {
                 continue;
             }
-            let target = repo.info().branch.unwrap_or_else(|| "HEAD".to_string());
-            let range = format!("{target}...{branch}");
+            let refs = repo.refs();
+            let mut sources = refs.iter().filter(|r| {
+                matches!(r.ref_type, RefType::Local | RefType::Remote)
+                    && (r.full_name == branch || (!branch.starts_with("refs/") && r.name == branch))
+            });
+            let Some(source) = sources.next() else {
+                continue;
+            };
+            if sources.next().is_some() {
+                continue;
+            }
+            let current = self
+                .exec
+                .run_with(
+                    Some(root),
+                    &["symbolic-ref", "--quiet", "HEAD"],
+                    ExecOptions {
+                        quiet: true,
+                        allow_failure: true,
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            if current.exit_code != 0 {
+                continue;
+            }
+            // Anonymous revisions/tags with the same short spelling are not
+            // either side of this branch-only highlight.
+            let range = format!("HEAD...{}", source.full_name);
             let out = self
                 .exec
                 .run_with(
@@ -1471,7 +1501,7 @@ mod tests {
         assert!(!mine.contains(&"refs/heads/other".to_string()), "{mine:?}");
 
         // Commits of `other` not yet in main.
-        let non_picked = m.non_cherry_picked("other").await.unwrap();
+        let non_picked = m.non_cherry_picked("other", None).await.unwrap();
         assert_eq!(non_picked.len(), 1, "{non_picked:?}");
         let other_hash = git(&dir, &["rev-parse", "other"]).trim().to_string();
         assert_eq!(non_picked[0], other_hash);

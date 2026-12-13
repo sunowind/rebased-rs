@@ -256,3 +256,45 @@ it('C13.32–34: Log targets the clicked step in the second same-name repo; Skip
   }
   expect(container.querySelectorAll('[role="alertdialog"]')).toHaveLength(0);
 });
+
+
+it('C03.21 and C03.22 hide and restore the same selected details and inline diff independently', async () => {
+  const saved = mockServer();
+  view('layout-toggles', saved());
+  fireEvent.mouseDown(await screen.findByText('fixture commit 3'));
+  const sidebar = () => within(document.querySelector<HTMLElement>('.log-right')!);
+  const file = () => sidebar().getByText('chosen.txt').closest('[role="treeitem"]')!;
+  await waitFor(() => expect(file()).toBeTruthy());
+  fireEvent.mouseDown(file());
+  const toggle = async (name: string) => {
+    fireEvent.click(sidebar().getByRole('button', { name: 'View Options' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Configure Layout' }));
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name })); });
+  };
+  const target = { root: B, path, left: fileKey(2), right: fileKey(3), context: 3 };
+  const expected = `bytes of ${path} at ${fileKey(3).slice(0, 8)} in ${B}`;
+  const preview = () => document.querySelector('.diff-viewer');
+  await waitFor(() => expect(preview()?.textContent).toContain(expected));
+  const beforeActions = rpcTransport.callsOf('logAction').slice();
+  await toggle('Show Details');
+  expect(document.querySelector('.details')?.textContent).toContain('Detail body 3');
+  await toggle('Show Details');
+  expect(document.querySelector('.details')).toBeNull();
+  expect(preview()?.textContent).toContain(expected);
+  await toggle('Show Details');
+  expect(document.querySelector('.details')?.textContent).toContain('<author-3@example.invalid>');
+  await toggle('Show Diff Preview');
+  expect(preview()).toBeNull();
+  expect(file().getAttribute('aria-selected')).toBe('true');
+  expect(document.querySelector('.details')?.textContent).toContain('Detail body 3');
+  await toggle('Show Diff Preview');
+  await waitFor(() => expect(preview()?.textContent).toContain(expected));
+  expect(calls('setSettings').map(call => call.params.params)).toEqual([
+    { patch: { showDetails: true } }, { patch: { showDetails: false } }, { patch: { showDetails: true } },
+    { patch: { showDiffPreview: false } }, { patch: { showDiffPreview: true } },
+  ]);
+  expect(last('fileDiff')).toMatchObject(target);
+  expect(screen.getByRole('grid').querySelector('[aria-selected="true"] .hash')?.textContent).toBe(fileKey(3).slice(0, 8));
+  expect(saved()).toMatchObject({ showDetails: true, showDiffPreview: true });
+  expect(rpcTransport.callsOf('logAction')).toEqual(beforeActions);
+});

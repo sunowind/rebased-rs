@@ -668,6 +668,22 @@ describe('LogStore: host methods', () => {
     expect(s.cherryPick).toEqual({ branch: 'main', nonPicked: new Set([hash(1), hash(2)]) });
   });
 
+  it('does not let an older request overwrite a newer one for the same cherry-pick source', async () => {
+    const single = create();
+    const old = deferred<{ nonPicked: string[] }>();
+    const newer = deferred<{ nonPicked: string[] }>();
+    let call = 0;
+    reply('cherryPicked', () => ++call === 1 ? old.promise : newer.promise);
+    const first = single.loadCherryPicked('refs/heads/compare');
+    const second = single.loadCherryPicked('refs/heads/compare');
+    old.resolve({ nonPicked: [hash(1)] });
+    await first;
+    expect(single.cherryPick?.nonPicked).toBeUndefined();
+    newer.resolve({ nonPicked: [hash(2)] });
+    await second;
+    expect(single.cherryPick?.nonPicked).toEqual(new Set([hash(2)]));
+  });
+
   it('loads the "my branches" set and emits the refs slice', async () => {
     reply('myBranches', ['refs/heads/main']);
     const s = create();
