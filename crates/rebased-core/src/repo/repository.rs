@@ -439,22 +439,25 @@ impl RepoInner {
         let mut info = self.cache.lock().expect("repo cache").info.clone();
         info.operation = self.detect_operation();
 
-        // Branch: symbolic-ref fails on a detached HEAD.
+        // --short may return "heads/topic" when a tag named "topic" exists.
+        // Strip only the namespace, retaining actual branches named heads/….
         let head = self
             .exec
             .run_with(
                 Some(&self.root),
-                &["symbolic-ref", "-q", "--short", "HEAD"],
+                &["symbolic-ref", "-q", "HEAD"],
                 exec_opts(true, true),
             )
             .await?;
-        if head.exit_code == 0 {
-            let branch = head.stdout_utf8().trim().to_string();
-            info.branch = (!branch.is_empty()).then_some(branch);
+        info.branch = if head.exit_code == 0 {
+            head.stdout_utf8()
+                .trim_end()
+                .strip_prefix("refs/heads/")
+                .map(str::to_owned)
         } else {
-            info.branch = None;
-        }
-        info.detached = head.exit_code != 0;
+            None
+        };
+        info.detached = info.branch.is_none();
 
         let hash = self
             .exec
@@ -977,6 +980,35 @@ mod tests {
         assert_eq!(summary.ahead, 0);
         assert_eq!(summary.behind, 0);
         assert!(!summary.has_tracked_changes);
+    }
+
+    #[tokio::test]
+    async fn head_keeps_the_branch_name_when_a_tag_has_the_same_name() {
+        let dir = temp_dir("branch-tag");
+        let exec = test_executor();
+        init_repo(&exec, &dir).await;
+        let repo = open_repo(&exec, &dir);
+        fs::write(dir.join("a.txt"), "base").unwrap();
+        commit_all(&exec, &dir, "base").await;
+        for name in ["topic", "heads/nested"] {
+            exec.run(Some(&dir), &["switch", "-c", name]).await.unwrap();
+            exec.run(Some(&dir), &["tag", name]).await.unwrap();
+            repo.load_info().await.unwrap();
+            assert_eq!(repo.info().branch.as_deref(), Some(name));
+            assert_eq!(
+                crate::ops::engine::current_branch(&exec, &dir)
+                    .await
+                    .as_deref(),
+                Some(name)
+            );
+        }
+        exec.run(Some(&dir), &["switch", "--detach", "HEAD"])
+            .await
+            .unwrap();
+        repo.load_info().await.unwrap();
+        assert!(repo.info().detached);
+        assert_eq!(repo.info().branch, None);
+        assert_eq!(crate::ops::engine::current_branch(&exec, &dir).await, None);
     }
 
     #[tokio::test]

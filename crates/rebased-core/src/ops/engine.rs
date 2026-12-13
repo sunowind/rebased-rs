@@ -378,19 +378,21 @@ pub async fn is_ancestor(exec: &GitExecutor, root: &Path, a: &str, b: &str) -> b
     matches!(out, Ok(o) if o.exit_code == 0)
 }
 
-/// Current branch short name, `None` in detached HEAD.
+/// Local branch name without refs/heads/. Git --short adds heads/ on tag collisions.
 pub async fn current_branch(exec: &GitExecutor, root: &Path) -> Option<String> {
     let out = exec
         .run_with(
             Some(root),
-            &["symbolic-ref", "-q", "--short", "HEAD"],
+            &["symbolic-ref", "-q", "HEAD"],
             quiet_allow_opts(),
         )
         .await
         .ok()?;
     if out.exit_code == 0 {
-        let b = out.stdout_utf8().trim().to_string();
-        (!b.is_empty()).then_some(b)
+        out.stdout_utf8()
+            .trim_end()
+            .strip_prefix("refs/heads/")
+            .map(str::to_owned)
     } else {
         None
     }
