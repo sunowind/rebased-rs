@@ -171,10 +171,9 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, ini
 
   // A new file (or an explicit refresh) always starts from the disk content.
   useLayoutEffect(() => {
-    generation.current++;
+    const gen = ++generation.current;
     savingRef.current = false;
     setSaving(false);
-    let live = true;
     setState({ status: 'loading' });
     setConflict(false);
     setReloadError(undefined);
@@ -188,18 +187,17 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, ini
     if (!raster) {
       void commands.repoReadFile({ root, path }).then(
         file => {
-          if (live) setState({ status: 'ready', file });
+          if (gen === generation.current) setState({ status: 'ready', file });
         },
         (e: unknown) => {
-          if (!live) return;
+          if (gen !== generation.current) return;
           setState({ status: 'error', message: errorText(e) });
           callbacks.current.onError?.(e);
         },
       );
     }
     return () => {
-      live = false;
-      // Invalidate a silent reload still in flight for the old path / tab.
+      // Invalidate all reads still in flight for the old path / tab.
       generation.current++;
     };
   }, [root, path, reloadToken, raster, previewable, initialEdit]);
@@ -327,6 +325,9 @@ export function FileViewer({ root, path, line, lineToken = 0, active = true, ini
       // A stale answer (tab closed, file switched or refreshed meanwhile) must not touch this view.
       if (gen !== generation.current || reloadGen !== reloadGeneration.current || !activeRef.current) return;
       if (dirtyRef.current || savingRef.current) return;
+      // Only a refresh that actually publishes may supersede the initial read.
+      // A failed or abandoned refresh must not strand the tab in Loading.
+      generation.current++;
       if (file.kind !== 'text') {
         setState({ status: 'ready', file });
         return;

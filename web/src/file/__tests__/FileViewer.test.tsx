@@ -7,6 +7,7 @@ import { insertNewlineAndIndent } from '@codemirror/commands';
 import { EditorView } from '@codemirror/view';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RepoReadFileResult, RepoWriteFileResult } from '../../types/bindings';
+import { deferred } from '../../test/rpcMock';
 import { FileViewer } from '../FileViewer';
 
 // jsdom has no layout engine; CodeMirror only needs the observer API to exist.
@@ -312,6 +313,42 @@ describe('FileViewer external changes', () => {
       expect(button('Refresh').disabled).toBe(true);
       expect(invokeMock.mock.calls).toEqual(Array(3).fill(['repoReadFile', { root, path: PATH }]));
     } finally { now.mockRestore(); }
+  });
+
+  it.each(['binary', 'error', 'readonly'])('ignores a late %s bootstrap after activation published an editable file', async result => {
+    const first = deferred<RepoReadFileResult>();
+    const onError = vi.fn();
+    const onDirtyChange = vi.fn();
+    route({ read: n => n === 1 ? first.promise : readResult({ content: 'current', mtimeMs: 456 }) });
+    const tab = (active: boolean) => <FileViewer root={ROOT} path={PATH} active={active} onDirtyChange={onDirtyChange} onError={onError} />;
+    const { rerender } = render(tab(false));
+    rerender(tab(true));
+    await waitFor(() => expect(editorView().state.doc.toString()).toBe('current'));
+    fireEvent.click(button('Edit'));
+    act(() => typeInEditor('new unsaved draft'));
+    const view = editorView();
+    await act(async () => {
+      if (result === 'error') first.reject(new Error('stale failure'));
+      else first.resolve(readResult(result === 'binary' ? { kind: 'binary' } : { readonly: true }));
+    });
+    expect(onError).not.toHaveBeenCalled();
+    expect(editorView()).toBe(view);
+    expect(view.state.doc.toString()).toBe('new unsaved draft');
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+    expect(invokeMock.mock.calls).toEqual(Array(2).fill(['repoReadFile', { root: ROOT, path: PATH }]));
+    fireEvent.click(button('Save'));
+    await waitFor(() => expect(onDirtyChange).toHaveBeenLastCalledWith(false));
+    expect(invokeMock).toHaveBeenLastCalledWith('repoWriteFile', { root: ROOT, path: PATH, content: 'new unsaved draft', expectedMtimeMs: 456 });
+  });
+
+  it('still publishes the bootstrap when the overlapping activation fails', async () => {
+    const first = deferred<RepoReadFileResult>();
+    route({ read: n => n === 1 ? first.promise : Promise.reject(new Error('transient')) });
+    const { rerender } = render(<FileViewer root={ROOT} path={PATH} active={false} />);
+    await act(async () => { rerender(<FileViewer root={ROOT} path={PATH} />); });
+    expect(readCalls()).toBe(2);
+    await act(async () => { first.resolve(readResult({ content: 'available' })); });
+    expect(editorView().state.doc.toString()).toBe('available');
   });
 
   it('ignores an older focus response even when a new activation reads unchanged bytes', async () => {
