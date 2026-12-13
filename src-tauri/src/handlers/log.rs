@@ -1560,8 +1560,12 @@ async fn commit_log_patch(state: &AppState, args: &Value) -> Result<String, RpcE
             .take_while(|line| !line.is_empty())
             .filter_map(|line| line.strip_prefix("parent "));
         let parent = links.next().map(str::to_owned);
-        if links.next().is_some() {
-            return Err(invalid("Create Patch does not support merge commits"));
+        // Preserve the existing first-parent patch for one merge commit.
+        // Mixed selections with a merge do not have unambiguous patch scope.
+        if links.next().is_some() && hashes.len() > 1 {
+            return Err(invalid(
+                "Select a merge commit by itself to create its first-parent patch",
+            ));
         }
         parents.insert(hash, parent);
     }
@@ -4923,6 +4927,46 @@ mod tests {
                 format!("{role} WORKTREE neighbor\n")
             );
         }
+    }
+
+    #[tokio::test]
+    async fn single_merge_log_patch_uses_its_first_parent() {
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup.repo("log-patch-merge-parent");
+        test_support::write(&dir, "base", "base\n");
+        test_support::commit_all(&dir, "base");
+        let branch = test_support::git(&dir, &["branch", "--show-current"]);
+        test_support::git(&dir, &["checkout", "-b", "side"]);
+        test_support::write(&dir, "side", "selected merge contribution\n");
+        test_support::commit_all(&dir, "side change");
+        let side = test_support::git(&dir, &["rev-parse", "HEAD"]);
+        test_support::git(&dir, &["checkout", branch.trim()]);
+        test_support::write(&dir, "main-only", "already in first parent\n");
+        test_support::commit_all(&dir, "first-parent change");
+        test_support::git(&dir, &["merge", "--no-ff", "-m", "merge side", "side"]);
+        let head = test_support::git(&dir, &["rev-parse", "HEAD"]);
+        let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let state = test_state();
+        crate::handlers::app::open_repo(&state, &root)
+            .await
+            .unwrap();
+        let before = std::fs::read(dir.join(".git/index")).unwrap();
+        let patch = commit_log_patch(&state, &json!({"root":root,"hashes":[head.trim()]}))
+            .await
+            .unwrap();
+        assert!(
+            patch.contains("+selected merge contribution") && !patch.contains("main-only"),
+            "{patch}"
+        );
+        let err = commit_log_patch(
+            &state,
+            &json!({"root":root,"hashes":[head.trim(),side.trim()]}),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.message.contains("by itself"));
+        assert_eq!(std::fs::read(dir.join(".git/index")).unwrap(), before);
+        assert_eq!(test_support::git(&dir, &["rev-parse", "HEAD"]), head);
     }
 
     #[tokio::test]
