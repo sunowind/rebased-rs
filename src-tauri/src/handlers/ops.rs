@@ -2120,18 +2120,39 @@ impl RemoteState {
             else {
                 continue;
             };
+            if remote != old
+                && (overlap(remote, old) || new.is_some_and(|name| overlap(remote, name)))
+            {
+                return Err(collision());
+            }
+            // Negative and source-only fetch specs don't own a destination.
+            if field != "fetch" || value.starts_with('^') {
+                continue;
+            }
+            let Some((_, dst)) = value.split_once(':').filter(|(_, dst)| !dst.is_empty()) else {
+                continue;
+            };
             if remote == old {
-                if field == "fetch"
-                    && !value.starts_with('^')
-                    && !value
-                        .split_once(':')
-                        .is_some_and(|(_, dst)| dst.starts_with(&format!("refs/remotes/{old}/")))
-                {
+                if !dst.starts_with(&format!("refs/remotes/{old}/")) {
                     return Err(invalid(
                         "Cannot safely change a remote with a custom fetch destination.",
                     ));
                 }
-            } else if overlap(remote, old) || new.is_some_and(|name| overlap(remote, name)) {
+                continue;
+            }
+            // A differently named remote can own refs in either namespace.
+            // For wildcard destinations, only the literal prefix is certain.
+            let shares = |name: &str| {
+                let namespace = format!("refs/remotes/{name}");
+                match dst.split_once('*') {
+                    Some((prefix, _)) => {
+                        namespace.starts_with(prefix)
+                            || prefix.starts_with(&format!("{namespace}/"))
+                    }
+                    None => overlap(dst, &namespace),
+                }
+            };
+            if shares(old) || new.is_some_and(shares) {
                 return Err(collision());
             }
         }
@@ -4368,10 +4389,29 @@ mod tests {
     async fn remotes_write_refuses_replacement_collision_or_locked_config_without_partial_changes()
     {
         use test_support::git;
-        for case in ["url", "tracking", "collision", "locked", "custom"] {
+        for case in [
+            "shared-old",
+            "shared-new",
+            "url",
+            "tracking",
+            "collision",
+            "locked",
+            "custom",
+        ] {
             let f = PushPair::new().await;
             git(&f.b, &["remote", "rename", "team", "origin"]);
-            if case == "collision" {
+            if case.starts_with("shared-") {
+                git(
+                    &f.b,
+                    &["remote", "add", "backup", f.bare_a.to_str().unwrap()],
+                );
+                let spec = if case == "shared-old" {
+                    "+refs/heads/*:refs/remotes/origin/*"
+                } else {
+                    "refs/heads/main:refs/remotes/destination/main"
+                };
+                git(&f.b, &["config", "--add", "remote.backup.fetch", spec]);
+            } else if case == "collision" {
                 git(
                     &f.b,
                     &["update-ref", "refs/remotes/destination/main", "HEAD"],
@@ -4409,7 +4449,7 @@ mod tests {
                 review.apply(&f.state, "editRemote", &edit).await.is_err(),
                 "{case}"
             );
-            if case != "collision" {
+            if !matches!(case, "collision" | "shared-new") {
                 let remove = json!({"root":root,"name":"origin"});
                 assert!(
                     review
@@ -4420,6 +4460,40 @@ mod tests {
                 );
             }
             assert_eq!(before, (f.snapshot(), f.neighbors()), "{case}");
+        }
+    }
+
+    #[test]
+    fn remotes_mapping_guards_only_positive_destinations() {
+        let config = |spec: &str| RemoteState {
+            config: format!("remote.backup.fetch\n{spec}\0remote.origin.fetch\nrefs/heads/main\0")
+                .into_bytes(),
+            tracking: String::new(),
+        };
+        for allowed in [
+            "^refs/heads/private/*",
+            "refs/heads/main",
+            "refs/heads/main:",
+            "+refs/heads/*:refs/remotes/origin-other/*",
+        ] {
+            assert!(
+                config(allowed)
+                    .verify_namespace("origin", Some("replacement"))
+                    .is_ok(),
+                "{allowed}"
+            );
+        }
+        for shared in [
+            "refs/heads/main:refs/remotes/origin/main",
+            "+refs/heads/*:refs/remotes/rep*/feature",
+            "refs/heads/*:refs/remotes/*",
+        ] {
+            assert!(
+                config(shared)
+                    .verify_namespace("origin", Some("replacement"))
+                    .is_err(),
+                "{shared}"
+            );
         }
     }
 
