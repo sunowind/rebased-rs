@@ -32,6 +32,15 @@ function showInLog(store: LogStore, hash: string) {
   else store.sendAction('commit', { id: 'showInLog', root: store.root, hashes: [hash] });
 }
 
+export function historyPreviewTarget(store: LogStore, rows = store.selectedRows()) {
+  const initial = store.init.filters?.paths;
+  const path = initial?.length === 1 ? initial[0] : undefined;
+  return store.init.mode === 'history' && !store.init.multi && path && store.filters.paths.length === 1
+    && store.filters.paths[0] === path && comparisonRoot(store, rows) === store.root
+    && rows.length >= 1 && rows.length <= 2
+    ? { root: store.root, path, hashes: rows.map(r => r.h) } : undefined;
+}
+
 export function runCommitAction(store: LogStore, id: string, arg?: string) {
   const rows = store.selectedRows();
   const hashes = rows.map(r => r.h);
@@ -42,6 +51,11 @@ export function runCommitAction(store: LogStore, id: string, arg?: string) {
     return store.sendAction('commit', { ...target, id });
   }
   if (id === 'showInLog' && hashes.length === 1) return showInLog(store, hashes[0]);
+  if (id === 'historyDiff') {
+    const target = historyPreviewTarget(store, rows);
+    if (target) return store.sendAction('commit', { id, ...target });
+    return;
+  }
   if (id === 'showDiff') {
     const root = comparisonRoot(store, rows);
     if (!root) return store.cb.onError?.(new Error(t('Select commits from one repository')));
@@ -98,13 +112,9 @@ export async function commitMenu(store: LogStore, anchor: Anchor) {
   const pushRoot = rows.length === 1 ? repoRootOf(store, rows[0]) : undefined;
   const pushBranch = store.repos.find(repo => repo.root === pushRoot && !repo.head.detached)?.head.branch;
   const diffRoot = comparisonRoot(store, rows);
-  const historyPaths = store.init.mode === 'history' ? store.init.filters?.paths : undefined;
-  const historyPath = historyPaths?.length === 1 ? historyPaths[0] : undefined;
-  // A history popup can remain open while rows refresh or the active repo changes.
-  const annotateTarget = store.init.mode === 'history' && !store.init.multi && rows.length === 1
-    && diffRoot === store.root && historyPath && store.filters.paths.length === 1 && store.filters.paths[0] === historyPath
-    ? { root: store.root, path: historyPath, hashes: [hashes[0]] }
-    : undefined;
+  // Read-only File History actions use this snapshot, not the selection after the menu opens.
+  const historyTarget = historyPreviewTarget(store, rows);
+  const annotateTarget = historyTarget?.hashes.length === 1 ? historyTarget : undefined;
   const capturedReplay = replayTarget(store, rows);
   const info = await store.contextInfo(hashes);
   const compareRoot = info.mixedRoots ? undefined : diffRoot;
@@ -226,14 +236,18 @@ export async function commitMenu(store: LogStore, anchor: Anchor) {
     { separator: true },
     ...externalToolEntries({ root: repoRootOf(store, rows[0]), hash: one ? hashes[0] : undefined }),
   );
-  showMenu(store.init.mode === 'history' ? historyMenu(store, info, hashes, a, stagedRewrite, applyCommit, annotateTarget) : entries, anchor);
+  showMenu(store.init.mode === 'history' ? historyMenu(store, info, hashes, a, stagedRewrite, applyCommit, historyTarget, annotateTarget) : entries, anchor);
 }
 
 /** Vcs.FileHistory.ContextMenu */
-function historyMenu(store: LogStore, info: ContextInfo, hashes: string[], a: (id: string) => () => void, stagedRewrite: (id: 'fixup' | 'squashInto') => MenuEntry, applyCommit: (id: 'cherryPick' | 'revert') => MenuEntry, annotateTarget?: { root: string, path: string, hashes: string[] }): MenuEntry[] {
+function historyMenu(store: LogStore, info: ContextInfo, hashes: string[], a: (id: string) => () => void, stagedRewrite: (id: 'fixup' | 'squashInto') => MenuEntry, applyCommit: (id: 'cherryPick' | 'revert') => MenuEntry, historyTarget?: ReturnType<typeof historyPreviewTarget>, annotateTarget?: ReturnType<typeof historyPreviewTarget>): MenuEntry[] {
   const count = hashes.length;
   const one = count === 1;
   const getHash = one ? hashes[0] : undefined;
+  const preview = (id: 'historyShowFile' | 'historyCompareWithLocal' | 'historyDiff') => ({
+    disabled: !historyTarget || (id !== 'historyDiff' && !one),
+    action: () => { if (historyTarget && (id === 'historyDiff' || one)) store.sendAction('commit', { id, ...historyTarget }); },
+  });
   const entries: MenuEntry[] = [
     { label: t('Copy Revision Number'), icon: 'general/copy', shortcut: 'Ctrl+C', action: a('copy') },
     {
@@ -247,9 +261,9 @@ function historyMenu(store: LogStore, info: ContextInfo, hashes: string[], a: (i
       // Get writes a file, so keep the revision that this menu was opened for.
       action: () => { if (getHash) store.sendAction('commit', { id: 'historyGet', hashes: [getHash] }); },
     },
-    { label: t('Show File at Revision'), disabled: !one, action: a('historyShowFile') },
-    { label: t('Compare with Local'), disabled: !one, action: a('historyCompareWithLocal') },
-    { label: t('Show Diff'), icon: 'vcs/diff', shortcut: 'Ctrl+D', action: a('historyDiff') },
+    { label: t('Show File at Revision'), ...preview('historyShowFile') },
+    { label: t('Compare with Local'), ...preview('historyCompareWithLocal') },
+    { label: t('Show Diff'), icon: 'vcs/diff', shortcut: 'Ctrl+D', ...preview('historyDiff') },
     { label: t('Show All Affected Files'), icon: 'vcs/changes', disabled: !one,
       action: () => { if (one) void store.showAllAffectedFiles(hashes[0]); } },
     {

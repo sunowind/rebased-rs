@@ -443,3 +443,46 @@ it('C04.17 refuses a selection that skips an intervening revision', async () => 
   fireEvent.click(squash);
   expect(rpcTransport.callsOf('logAction')).toHaveLength(0);
 });
+
+it.each([
+  ['C05.05', 'Show File at Revision', 'historyShowFile'],
+  ['C05.06', 'Compare with Local', 'historyCompareWithLocal'],
+  ['C05.07', 'Show Diff', 'historyDiff'],
+])('%s: %s keeps the original file, root and revision after selection changes', async (_, label, id) => {
+  const { row, hash } = await mount();
+  fireEvent.contextMenu(row);
+  const original = await screen.findByRole('menuitem', { name: new RegExp('^' + label) });
+  fireEvent.mouseDown(within(history()).getByText('tip B'));
+  expect(selected('history-B')).toBe('tip B');
+  fireEvent.click(original);
+  expect(rpcTransport.callsOf('logAction').map(c => [c.scope, c.params])).toEqual([
+    ['history-B', { command: 'commit', args: { id, root: roots[1], path, hashes: [hash] } }],
+  ]);
+});
+
+it.each(['menu', 'toolbar'])('C05.07/.16: %s compares both selected revisions and not the active repository', async entry => {
+  const { row, hash } = await mount();
+  const tip = within(history()).getByText('tip B');
+  const head = git(roots[1], 'rev-parse', 'HEAD');
+  fireEvent.mouseDown(tip, { metaKey: true, ctrlKey: true });
+  expect(toolbar('Show in VCS Log').hasAttribute('disabled')).toBe(true);
+  if (entry === 'menu') {
+    fireEvent.contextMenu(row);
+    fireEvent.click(await screen.findByRole('menuitem', { name: /^Show Diff/ }));
+  } else fireEvent.click(toolbar('Show Diff'));
+  expect(rpcTransport.callsOf('logAction').map(c => [c.scope, c.params])).toEqual([
+    ['history-B', { command: 'commit', args: { id: 'historyDiff', root: roots[1], path, hashes: [head, hash] } }],
+  ]);
+});
+
+it('C05.16/.19: empty history selection disables both toolbar routes', async () => {
+  const { row } = await mount();
+  fireEvent.mouseDown(row, { metaKey: true, ctrlKey: true });
+  expect(selected('history-B')).toBeUndefined();
+  for (const label of ['Show Diff', 'Show in VCS Log']) {
+    expect(toolbar(label).hasAttribute('disabled')).toBe(true);
+    fireEvent.click(toolbar(label));
+  }
+  expect(rpcTransport.callsOf('logAction')).toHaveLength(0);
+  expect(rpcTransport.callsOf('logSelectRow')).toHaveLength(0);
+});

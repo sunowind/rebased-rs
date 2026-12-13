@@ -44,6 +44,7 @@ use crate::AppState;
 
 mod apply_commits;
 mod checkout;
+mod history_preview;
 mod local_ref;
 mod remove_commits;
 mod restore_files;
@@ -420,6 +421,14 @@ async fn commit_action(
     if id == "historyGet" {
         return history_get(state, tab_id, args).await;
     }
+    if matches!(
+        id.as_str(),
+        "historyShowFile" | "historyCompareWithLocal" | "historyDiff"
+    ) {
+        let request = history_preview::request(state, tab_id, args, &id).await?;
+        windows::open_diff_window(app, &request)?;
+        return Ok(Value::Null);
+    }
     if id == "historyAnnotate" {
         let request = history_annotation_request(state, tab_id, args).await?;
         windows::open_diff_window(app, &request)?;
@@ -509,33 +518,6 @@ async fn commit_action(
             )?;
             Ok(Value::Null)
         }
-        // File History: `Show File at Revision` / `Compare with
-        // Local` / `Show in VCS Log`.
-        "historyShowFile" => {
-            let hash = hashes
-                .first()
-                .cloned()
-                .ok_or_else(|| invalid("historyShowFile requires a hash"))?;
-            let path = resolve_action_path(state, &root, args, &hashes).await?;
-            // The content at the revision: the empty tree is the "before".
-            windows::open_diff_window(
-                app,
-                &DiffWindowRequest::diff(&root, &path, rebased_core::log::EMPTY_TREE, &hash),
-            )?;
-            Ok(Value::Null)
-        }
-        "historyCompareWithLocal" => {
-            let hash = hashes
-                .first()
-                .cloned()
-                .ok_or_else(|| invalid("historyCompareWithLocal requires a hash"))?;
-            let path = resolve_action_path(state, &root, args, &hashes).await?;
-            windows::open_diff_window(
-                app,
-                &DiffWindowRequest::diff(&root, &path, &hash, "WORKTREE"),
-            )?;
-            Ok(Value::Null)
-        }
         "showInLog" => {
             let hash = hashes
                 .first()
@@ -543,18 +525,6 @@ async fn commit_action(
                 .ok_or_else(|| invalid("showInLog requires a hash"))?;
             let _ = tab_id;
             show_in_log(state, &root, &hash).await
-        }
-        "historyDiff" => {
-            let hash = hashes
-                .first()
-                .cloned()
-                .ok_or_else(|| invalid("log.action showDiff requires a hash"))?;
-            let path = resolve_action_path(state, &root, args, &hashes).await?;
-            windows::open_diff_window(
-                app,
-                &DiffWindowRequest::diff(&root, &path, &format!("{hash}^"), &hash),
-            )?;
-            Ok(Value::Null)
         }
         "reword" => {
             let hash = hashes

@@ -400,7 +400,11 @@ pub async fn read_revision_text(
     if rev == EMPTY_TREE {
         return Ok(String::new());
     }
-    let spec = format!("{rev}:{path}");
+    let spec = if is_blob_revision(rev) {
+        rev.to_string()
+    } else {
+        format!("{rev}:{path}")
+    };
     let out = exec
         .run_with(
             Some(root),

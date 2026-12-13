@@ -9,7 +9,7 @@ import { Icon } from '../lib/icons';
 import { t } from '../lib/l10n';
 import { Anchor, anchorBelow, MenuEntry, showMenu, showPopup } from '../lib/menu';
 import { mergeByName } from './branches';
-import { graphOptionsMenu, runCommitAction, viewOptionsMenu } from './menus';
+import { graphOptionsMenu, historyPreviewTarget, runCommitAction, viewOptionsMenu } from './menus';
 import { focusLogTable } from './table';
 import { useLogStoreSlice, type LogStore } from './store';
 
@@ -569,7 +569,7 @@ export function FilterBar({ onGoTo }: { onGoTo: () => void }) {
       {history ? (
         <>
           <ActionButton icon="general/refresh" tip={t('Refresh')} onClick={() => s.refresh()} />
-          <ActionButton icon="vcs/diff" tip={t('Show Diff')} shortcut="Ctrl+D" disabled={!s.selection.size} onClick={() => runCommitAction(s, 'historyDiff')} />
+          <ActionButton icon="vcs/diff" tip={t('Show Diff')} shortcut="Ctrl+D" disabled={!historyPreviewTarget(s)} onClick={() => runCommitAction(s, 'historyDiff')} />
           <ActionButton icon="vcs/changes" tip={t('Show All Affected Files')} disabled={s.selection.size !== 1} onClick={() => { if (s.selection.size === 1) void s.showAllAffectedFiles([...s.selection][0]); }} />
           <ActionButton icon="general/show" tip={t('View Options')} menu={() => viewOptionsMenu(s)} />
           <ActionButton icon="toolwindows/vcs" tip={t('Show in VCS Log')} disabled={s.selection.size !== 1} onClick={() => runCommitAction(s, 'showInLog')} />
