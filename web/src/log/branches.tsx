@@ -9,7 +9,7 @@ import { Icon } from '../lib/icons';
 import { isMac } from '../lib/keys';
 import { t } from '../lib/l10n';
 import { anchorAt, MenuEntry, showMenu } from '../lib/menu';
-import { MergedRef, refActions, refRoots, selectedDelete, selectedUpdate, sendBranchAction } from './menus';
+import { compareRef, MergedRef, refActions, refRoots, selectedDelete, selectedUpdate, sendBranchAction } from './menus';
 import { compareRefNames, RefIcon } from './refs';
 import { useLogStoreSlice } from './store';
 
@@ -287,6 +287,7 @@ export function BranchesPanel({ onHide }: { onHide: () => void }) {
   const update = selectedUpdate(s, sel);
   const remove = selectedDelete(s, selectedRows.map(n => n.data?.ref), true);
   const one = rowRefs.length === 1 ? rowRefs[0] : undefined;
+  const comparison = compareRef(s, one);
   return (
     <div class="branches-panel">
       <Toolbar vertical class="branches-toolbar">
@@ -300,7 +301,7 @@ export function BranchesPanel({ onHide }: { onHide: () => void }) {
           onClick={update.action}
         />
         <ActionButton icon="general/delete" tip={selectedRows.length > 1 ? t('Delete Branches') : t('Delete Branch')} disabled={remove.disabled} onClick={remove.action} />
-        <ActionButton icon="vcs/diff" tip={t('Compare with Current')} shortcut="Ctrl+D" disabled={!one || !!one.current} onClick={() => one && sendBranchAction(s, 'compare', one)} />
+        <ActionButton icon="vcs/diff" tip={t('Compare with Current')} shortcut="Ctrl+D" disabled={comparison.disabled || !!one?.current} onClick={comparison.action} />
         <ActionButton
           icon="general/search"
           tip={t('Show My Branches')}

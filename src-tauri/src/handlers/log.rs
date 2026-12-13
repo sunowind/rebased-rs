@@ -760,6 +760,14 @@ pub(crate) async fn branch_action(
     if action_id == "delete" && kind == rebased_types::branches::BranchRefKind::Remote {
         return super::remote_branch_delete::open(app, state, args).await;
     }
+    if action_id == "compare" {
+        if let Some(request) = ref_current_comparison(state, args).await? {
+            windows::open_diff_window(app, &request)?;
+        } else {
+            events::emit_info_toast(app, "Compare with Current", "No file differences.".into());
+        }
+        return Ok(Value::Null);
+    }
     let root = if action_id == "trackRemote" {
         tracked_branch_root(args)?
     } else if action_id == "showDiffWithWorkingTree" {
@@ -844,26 +852,6 @@ pub(crate) async fn branch_action(
             .await?
             {
                 windows::open_diff_window(app, &request)?;
-            }
-            Ok(Value::Null)
-        }
-        "compare" => {
-            let before = str_field(args, "currentBranch").unwrap_or_else(|| "HEAD".into());
-            let after = name.clone();
-            // Repository-level comparison: without a single `path` the first
-            // changed file of the range is diffed (never an error).
-            let path = match str_field(args, "path") {
-                Some(path) => {
-                    validate_repo_relative_path(&root, &path)?;
-                    Some(path)
-                }
-                None => first_changed_path(exec, &root, &before, &after).await?,
-            };
-            if let Some(path) = path {
-                windows::open_diff_window(
-                    app,
-                    &DiffWindowRequest::diff(&root, &path, &before, &after),
-                )?;
             }
             Ok(Value::Null)
         }
@@ -2526,19 +2514,16 @@ pub async fn first_changed_path(
         .map(str::to_string))
 }
 
-/// Bind the typed ref before discovering the first path; a short name
-/// can otherwise resolve to a different ref type and drift after opening.
-async fn ref_worktree_request(
+/// Resolve only the selected full branch/tag name, never Git's short-name DWIM.
+async fn typed_ref_commit(
     state: &AppState,
     root: &str,
     name: &str,
     kind: rebased_types::branches::BranchRefKind,
-    path: Option<&str>,
-) -> Result<Option<DiffWindowRequest>, RpcError> {
+) -> Result<String, RpcError> {
     validate_revision_arg(name)?;
     let full = crate::handlers::branches::full_ref_name_of(name, kind);
-    let root = require_open_repo(state, root)?;
-    let repo = Path::new(&root);
+    let repo = Path::new(root);
     let target = state
         .executor
         .run_with(
@@ -2559,10 +2544,65 @@ async fn ref_worktree_request(
     {
         return Err(invalid("The selected ref no longer exists"));
     }
-    let oid = engine::rev_parse(&state.executor, repo, hash)
+    engine::rev_parse(&state.executor, repo, hash)
         .await
-        .ok_or_else(|| invalid("The selected ref does not resolve to a commit"))?;
+        .ok_or_else(|| invalid("The selected ref does not resolve to a commit"))
+}
+
+async fn ref_current_comparison(
+    state: &AppState,
+    args: &Value,
+) -> Result<Option<DiffWindowRequest>, RpcError> {
+    use rebased_types::branches::BranchRefKind;
+    let stale = || {
+        invalid(
+            "The comparison's repository, ref or current checkout changed. Refresh and try again.",
+        )
+    };
+    let root = str_field(args, "root").ok_or_else(stale)?;
     let root = require_open_repo(state, &root)?;
+    if !args["roots"].is_null() {
+        return Err(stale());
+    }
+    let kind = match args["type"].as_str() {
+        Some("local") => BranchRefKind::Local,
+        Some("remote") => BranchRefKind::Remote,
+        Some("tag") => BranchRefKind::Tag,
+        _ => return Err(stale()),
+    };
+    let name = str_field(args, "name").ok_or_else(stale)?;
+    let after = typed_ref_commit(state, &root, &name, kind).await?;
+    let repo = state.repos.get(&root).ok_or_else(stale)?;
+    repo.load_info().await?;
+    let info = repo.info();
+    let before = info.head_hash.as_deref().ok_or_else(stale)?;
+    if args["expectedHash"].as_str() != Some(after.as_str())
+        || args["expectedHead"].as_str() != Some(before)
+        || args["currentBranch"].as_str() != info.branch.as_deref()
+    {
+        return Err(stale());
+    }
+    checked_comparison_request(
+        state,
+        &root,
+        before,
+        &after,
+        str_field(args, "path").as_deref(),
+    )
+    .await
+}
+
+/// Bind the typed ref before discovering the first path; a short name
+/// can otherwise resolve to a different ref type and drift after opening.
+async fn ref_worktree_request(
+    state: &AppState,
+    root: &str,
+    name: &str,
+    kind: rebased_types::branches::BranchRefKind,
+    path: Option<&str>,
+) -> Result<Option<DiffWindowRequest>, RpcError> {
+    let root = require_open_repo(state, root)?;
+    let oid = typed_ref_commit(state, &root, name, kind).await?;
     let request = checked_comparison_request(state, &root, &oid, "WORKTREE", path).await?;
     if let Some(request) = &request {
         require_local_diff_leaf(state, &root, &request.path).await?;
@@ -4437,6 +4477,9 @@ mod tests {
 
     #[tokio::test]
     async fn selected_changed_file_and_typed_refs_use_their_own_worktree_and_snapshot() {
+        if !test_support::isolated("handlers::log::tests::selected_changed_file_and_typed_refs_use_their_own_worktree_and_snapshot") {
+            return;
+        }
         use rebased_types::branches::BranchRefKind;
         let mut cleanup = test_support::Cleanup::new();
         let parent = cleanup.dir("log-read-scope");
@@ -4490,6 +4533,64 @@ mod tests {
             .to_string();
         let ambiguous = test_support::git(b, &["show", "shared:z/selected.txt"]);
         assert!(ambiguous.contains("B-TAG"), "{ambiguous}");
+        let head = test_support::git(b, &["rev-parse", "HEAD"])
+            .trim()
+            .to_owned();
+        let all_refs = test_support::git(b, &["show-ref", "--head"]);
+        for (kind, oid, label) in [("local", &branch, "BRANCH"), ("tag", &tag, "TAG")] {
+            let args = json!({"root":root_b,"type":kind,"name":"shared","currentBranch":"main",
+                "expectedHead":head,"expectedHash":oid});
+            let req = ref_current_comparison(&state, &args)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                (
+                    req.repo_root.as_str(),
+                    req.path.as_str(),
+                    req.before.as_deref(),
+                    req.after.as_deref()
+                ),
+                (
+                    root_b.as_str(),
+                    neighbor,
+                    Some(head.as_str()),
+                    Some(oid.as_str())
+                )
+            );
+            let diff = state
+                .log
+                .get_diff(root_b, neighbor, &head, oid, 0)
+                .await
+                .unwrap();
+            let diff = serde_json::to_string(&diff).unwrap();
+            assert!(
+                diff.contains("B-NEIGHBOR-HEAD") && diff.contains(&format!("B-NEIGHBOR-{label}")),
+                "{diff}"
+            );
+            assert!(
+                !diff.contains("A-NEIGHBOR")
+                    && !diff.contains("WORKTREE")
+                    && !diff.contains("INDEX")
+            );
+            for (field, value) in [
+                ("root", json!(root_a)),
+                ("root", Value::Null),
+                ("expectedHead", json!(branch)),
+                ("expectedHash", json!(head)),
+                ("currentBranch", json!("different")),
+                ("type", json!("unexpected")),
+            ] {
+                let mut stale = args.clone();
+                stale[field] = value;
+                assert!(
+                    ref_current_comparison(&state, &stale).await.is_err(),
+                    "{stale}"
+                );
+            }
+        }
+        assert_eq!(test_support::git(b, &["show-ref", "--head"]), all_refs);
+        assert_eq!(std::fs::read(b.join(".git/index")).unwrap(), repos[1].2);
         let files = load_commit_changes(&state.executor, root_b, &[tag.clone()])
             .await
             .unwrap();

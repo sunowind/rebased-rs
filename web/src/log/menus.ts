@@ -288,6 +288,23 @@ function oneRef(store: LogStore, r: MergedRef) {
     : undefined;
 }
 
+export function compareRef(store: LogStore, ref: MergedRef | undefined) {
+  const targets = (ref?.all ?? (ref ? [ref] : [])).map(row => {
+    const root = row.root ?? (store.init.multi ? undefined : store.root);
+    const head = store.repos.find(repo => repo.root === root)?.head;
+    return root && row.hash && head?.hash && (head.detached || head.branch)
+      ? { root, type: row.type, name: row.name, currentBranch: head.detached ? null : head.branch,
+          expectedHead: head.hash, expectedHash: row.hash }
+      : undefined;
+  });
+  const disabled = targets.length === 0 || targets.some(target => !target);
+  const heads = new Set(targets.map(target => target?.currentBranch));
+  const label = t("Compare with '{0}'", (heads.size === 1 ? [...heads][0] : undefined) ?? 'HEAD');
+  return { label, disabled, action: () => {
+    if (!disabled) for (const target of targets) store.sendAction('branch', { id: 'compare', ...target });
+  } };
+}
+
 /** Runs a branch action (`action branch`); a merged ref runs it in each of its repositories. */
 export function sendBranchAction(store: LogStore, id: string, r: MergedRef) {
   if (r.type === 'local' && (id === 'rename' || id === 'delete')) {
@@ -359,6 +376,7 @@ export function refActions(store: LogStore, r: MergedRef, current: string | unde
   const checkout = { label: t('Checkout'), disabled: !target,
     action: () => { if (target) store.sendAction('branch', { id: 'checkout', ...target }); } };
   const update = selectedUpdate(store, [r]);
+  const comparison = compareRef(store, r);
   const act = (id: string) => () => sendBranchAction(store, id, r);
   const each = (id: string, args: (root: string) => object) => () => roots.forEach(x => store.sendCommand(id, args(x)));
   if (r.type === 'tag') {
@@ -366,7 +384,7 @@ export function refActions(store: LogStore, r: MergedRef, current: string | unde
       checkout,
       { label: t("New Branch from '{0}'…", r.name), action: () => store.sendCommand('ideagittool.createBranch', roots.length > 1 ? { roots, startPoint: r.name } : { root, startPoint: r.name }) },
       { separator: true },
-      { label: t("Compare with '{0}'", cur), action: each('ideagittool.compareRefs', x => ({ root: x, ref: r.name, with: cur })) },
+      comparison,
       { label: t('Show Diff with Working Tree'), action: each('ideagittool.branch.showDiffWithWorkingTree', x => ({ root: x, name: r.name, type: 'tag' })) },
       { separator: true },
       { label: t("Merge '{0}' into '{1}'", r.name, cur), action: act('mergeIntoCurrent') },
@@ -395,7 +413,7 @@ export function refActions(store: LogStore, r: MergedRef, current: string | unde
     { label: t("New Branch from '{0}'…", r.name), action: act('newBranchFrom') },
     { label: t("Checkout and Rebase onto '{0}'", cur), disabled: !current, action: act('checkoutAndRebase') },
     { separator: true },
-    { label: t("Compare with '{0}'", cur), action: act('compare') },
+    comparison,
     { label: t('Show Diff with Working Tree'), action: act('showDiffWithWorkingTree') },
     { separator: true },
     { label: t("Rebase '{0}' onto '{1}'", cur, r.name), disabled: !current, action: act('rebaseCurrentOnto') },

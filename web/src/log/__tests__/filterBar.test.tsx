@@ -1050,6 +1050,41 @@ describe('Log branches pane: two roots sharing branch and tag names', () => {
     } });
   });
 
+  it.each([
+    ['C07.16', 'toolbar', 'local', 1, 5],
+    ['C08.09', 'context', 'local', 1, 5],
+    ['C08.10', 'context', 'tag', 3, 7],
+  ])('%s: compare from %s binds the B %s and its current checkout', async (_, entry, type, index, revision) => {
+    await show();
+    reply('action', undefined);
+    const row = local(index);
+    if (entry === 'toolbar') {
+      fireEvent.mouseDown(row);
+      fireEvent.click(chip('Compare with Current'));
+    } else {
+      fireEvent.contextMenu(row);
+      const item = screen.getByRole('menuitem', { name: "Compare with 'main'" });
+      store!.repos[1].head.hash = hash(90);
+      fireEvent.click(item);
+    }
+    expect(callsOf('action')).toHaveLength(1);
+    expect(paramsOf('action')).toEqual({ command: 'branch', args: {
+      id: 'compare', root: '/other', type, name: 'feature/x',
+      expectedHead: hash(4), expectedHash: hash(revision), currentBranch: 'main',
+    } });
+  });
+
+  it('compares a detached secondary root to its own HEAD, not the primary branch label', async () => {
+    await show();
+    reply('action', undefined);
+    store!.repos[1].head.detached = true;
+    store!.repos[1].head.branch = null;
+    menu(local(1), "Compare with 'HEAD'");
+    expect(paramsOf('action')).toMatchObject({ command: 'branch', args: {
+      id: 'compare', root: '/other', currentBranch: null, expectedHead: hash(4), expectedHash: hash(5),
+    } });
+  });
+
   const update = (repo: number, current = false) => ({
     root: roots[repo], type: 'local', name: current ? 'main' : 'feature/x',
     currentBranch: 'main', expectedHead: hash(repo * 4), expectedHash: hash(repo * 4 + (current ? 0 : 1)),

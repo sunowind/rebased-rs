@@ -95,10 +95,10 @@ describe('BranchesPopupContent: fetch indicator', () => {
 });
 
 describe('BranchesPopup: scoped keyboard navigation and dismissal', () => {
-  const local = (name: string) => ({ name, fullName: 'refs/heads/' + name, type: 'local' as const, current: name === 'main' });
+  const local = (name: string) => ({ name, fullName: 'refs/heads/' + name, type: 'local' as const, current: name === 'main', hash: 'a'.repeat(40) });
   const show = async (long = false) => {
     const repos = ['alpha', 'beta'].map((name, i) => ({
-      ...branchesState().repos[0], name, root: '/' + name,
+      ...branchesState().repos[0], name, root: '/' + name, headHash: (i ? 'b' : 'c').repeat(40),
       refs: [local('main'), local('topic'), ...(i ? [local('release')] : long ? Array.from({ length: 40 }, (_, n) => local('extra' + (n + 1))) : [])],
     }));
     rpcTransport.reply('branchesReady', branchesState({ repos, top: [{ label: 'New Branch…', action: 'create' }] }));
@@ -207,7 +207,9 @@ describe('BranchesPopup: scoped keyboard navigation and dismissal', () => {
     expect(screen.queryByRole('menu')).toBeNull();
     expect(rpcTransport.callsOf('branchesRunRef')).toHaveLength(ime.key === 'Enter' ? 1 : 0);
     if (ime.key === 'Enter') {
-      expect(rpcTransport.paramsOf('branchesRunRef')).toEqual({ root: '/beta', type: 'local', name: 'topic', action: 'compare' });
+      expect(rpcTransport.paramsOf('branchesRunRef')).toEqual({ root: '/beta', type: 'local', name: 'topic', action: 'compare',
+        currentBranch: 'main', expectedHead: 'b'.repeat(40), expectedHash: 'a'.repeat(40),
+      });
     }
     expect(close).not.toHaveBeenCalled();
   });
