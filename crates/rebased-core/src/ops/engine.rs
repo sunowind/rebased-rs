@@ -33,6 +33,35 @@ pub fn non_interactive_env() -> HashMap<String, String> {
     ])
 }
 
+/// A merge, rebase or Smart save can replace ignored files without Git
+/// reporting a conflict. Checking only status, or only the final tree,
+/// misses paths installed by intermediate commits during replay.
+pub async fn ensure_no_ignored_files(exec: &GitExecutor, root: &Path) -> Result<(), CoreError> {
+    let ignored = exec
+        .run_with(
+            Some(root),
+            &[
+                "--no-optional-locks",
+                "ls-files",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                "-z",
+            ],
+            ExecOptions {
+                quiet: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+    if !ignored.stdout.is_empty() {
+        return Err(CoreError::Other(
+            "Git may overwrite ignored files. Back them up and move them out of the worktree before retrying.".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Extra options of one conflict-aware git invocation.
 #[derive(Default, Clone)]
 pub struct RunOptions {
