@@ -753,6 +753,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn preview_reads_only_the_selected_worktree_not_the_index_or_other_clone() {
+        use crate::commit::testutil::{commit_all, init_repo, out, TempDir};
+        let base = TempDir::new("preview-same-path");
+        let exec = test_exec();
+        let path = "src/nested/[x] 笔记.txt";
+        let neighbor = "src/nested/x 笔记.txt";
+        let roots = [base.path().join("a/project"), base.path().join("b/project")];
+        for (i, root) in roots.iter().enumerate() {
+            fs::create_dir_all(root.join("src/nested")).unwrap();
+            init_repo(&exec, root).await;
+            fs::write(root.join(path), format!("base {i}\n")).unwrap();
+            fs::write(root.join(neighbor), "neighbor\n").unwrap();
+            commit_all(&exec, root, "initial").await;
+            fs::write(root.join(path), format!("staged {i}\n")).unwrap();
+            exec.run(Some(root), &["add", "-A"]).await.unwrap();
+            fs::write(root.join(path), format!("worktree {i}\n")).unwrap();
+            fs::write(root.join(neighbor), "another path\n").unwrap();
+        }
+        let snapshot = || {
+            roots.each_ref().map(|root| {
+                [".git/index", path, neighbor].map(|name| fs::read(root.join(name)).unwrap())
+            })
+        };
+        let before = snapshot();
+        let heads = [
+            out(&exec, &roots[0], &["rev-parse", "HEAD"]).await,
+            out(&exec, &roots[1], &["rev-parse", "HEAD"]).await,
+        ];
+        for i in [1, 0, 1] {
+            let root = &roots[i];
+            let diff = file_diff(&exec, root, path, None, None, "HEAD", WORKTREE, 3)
+                .await
+                .unwrap();
+            assert_eq!(diff.path, path);
+            let lines: Vec<_> = diff
+                .hunks
+                .iter()
+                .flat_map(|h| &h.lines)
+                .map(|line| line.s.clone())
+                .collect();
+            assert_eq!(lines, [format!("base {i}"), format!("worktree {i}")]);
+            assert_eq!(snapshot(), before);
+            assert_eq!(out(&exec, root, &["rev-parse", "HEAD"]).await, heads[i]);
+        }
+    }
+
+    #[tokio::test]
     async fn untracked_diff_preserves_index_and_uses_literal_paths() {
         let (dir, _, _) = temp_repo("untracked").await;
         let exec = test_exec();

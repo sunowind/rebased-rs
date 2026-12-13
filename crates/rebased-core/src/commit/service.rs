@@ -2668,6 +2668,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn preview_preference_survives_reopening_the_commit_service_and_store() {
+        let storage = TempDir::new("svc-preview");
+        let exec = test_executor();
+        let open = || {
+            CommitService::new(
+                exec.clone(),
+                Arc::new(RepositoryManager::new(exec.clone(), None)),
+                Arc::new(Store::open(&storage.path().join("view.sqlite")).unwrap()),
+                storage.path().join("shelf"),
+                "test",
+            )
+            .unwrap()
+        };
+        for enabled in [true, false] {
+            let mut service = open();
+            let mut settings = service.settings().unwrap();
+            assert_ne!(settings.show_diff_preview, enabled);
+            settings.show_diff_preview = enabled;
+            service.set_settings(&settings).unwrap();
+            drop(service);
+            assert_eq!(open().ready().await.unwrap().0.settings, settings);
+        }
+    }
+
+    #[tokio::test]
     async fn settings_and_options_persist_and_apply() {
         let dir = TempDir::new("svc-settings");
         let shelf_dir = TempDir::new("svc-settings-storage");

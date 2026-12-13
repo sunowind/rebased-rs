@@ -127,6 +127,108 @@ function checkReads(action: 'diff' | 'source' | 'blame' | 'history' | 'none', ro
 }
 
 describe('Commit tree through the application shell', () => {
+  const showPreview = (enabled: boolean) => {
+    const tabs = within(document.querySelector<HTMLElement>('.commit-sidebar .tw-tabs')!);
+    fireEvent.click(tabs.getByRole('button', { name: 'Options' }));
+    const option = screen.getByRole('menuitem', { name: 'Show Diff Preview' });
+    expect(!!option.querySelector('.menu-icon > *')).toBe(!enabled);
+    fireEvent.click(option);
+    expect(rpcTransport.paramsOf('commitSetSettings')).toEqual({ showDiffPreview: enabled });
+    const state = workspace('diff');
+    state.settings.showDiffPreview = enabled;
+    rpcTransport.reply('commitReady', { state, draft: '' });
+    act(() => rpcTransport.emitEvent('commitStateEvent', { state }));
+  };
+  const previewBody = () => document.querySelector('.tab-view.active .diff-body')?.textContent;
+  const advancePreview = async () => {
+    act(() => { vi.advanceTimersByTime(200); });
+    // The debounced shell update mounts DiffViewer, which fetches in its own effect.
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  };
+  const diff = (file: string, text: string) => ({
+    path: file, oldTotal: 1, newTotal: 1, binary: false,
+    hunks: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: [{ t: '-', s: 'base' }, { t: '+', s: text }] }],
+  });
+
+  it('B012: Options follows selection, survives a sidebar remount and cancels pending work when disabled', async () => {
+    await mount('diff');
+    rpcTransport.reply('diffGetDiff', ({ path: file }: { path: string }) => diff(file, 'current ' + file));
+    vi.useFakeTimers();
+    try {
+      await advancePreview();
+      expect(calls('diffGetDiff')).toEqual([]);
+      showPreview(true);
+      await advancePreview();
+      expect(previewBody()).toContain('current ' + other);
+      expect(calls('diffGetDiff')).toEqual([expect.objectContaining({ repoRoot: second.root, path: other })]);
+      const panel = within(document.querySelector<HTMLElement>('.shell-sidebar')!);
+      fireEvent.click(panel.getByRole('button', { name: 'Hide' }));
+      expect(tree()).toBeNull();
+      const rail = within(document.querySelector<HTMLElement>('.side-stripe')!);
+      await act(async () => { fireEvent.click(rail.getByRole('button', { name: 'Commit' })); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(calls('commitReady')).toHaveLength(2);
+      fireEvent.mouseDown(row());
+      await advancePreview();
+      expect(previewBody()).toContain('current ' + path);
+      const reads = calls('diffGetDiff');
+      expect(reads.at(-1)).toMatchObject({ repoRoot: second.root, path });
+      fireEvent.mouseDown(row('neighbor.txt'));
+      showPreview(false);
+      await advancePreview();
+      // Turning off auto-follow must not close or replace an existing, potentially editable tab.
+      expect(previewBody()).toContain('current ' + path);
+      expect(calls('diffGetDiff')).toEqual(reads);
+      expect(calls('commitSetSettings')).toEqual([{ showDiffPreview: true }, { showDiffPreview: false }]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('B023: the last selected file wins over delayed replies and queued previews from the other repository', async () => {
+    await mount('diff');
+    const late = deferred<ReturnType<typeof diff>>();
+    rpcTransport.reply('diffGetDiff', ({ repoRoot, path: file }: { repoRoot: string; path: string }) =>
+      file === other ? late.promise : diff(file, repoRoot === first.root ? 'A working bytes' : 'B working bytes'));
+    vi.useFakeTimers();
+    try {
+      showPreview(true);
+      await advancePreview();
+      expect(calls('diffGetDiff')[0]).toMatchObject({ repoRoot: second.root, path: other });
+      fireEvent.mouseDown(row());
+      await advancePreview();
+      expect(previewBody()).toContain('B working bytes');
+      await act(async () => { late.resolve(diff(other, 'late neighbor')); });
+      expect(previewBody()).not.toContain('late neighbor');
+      expect(previewBody()).toContain('B working bytes');
+      fireEvent.mouseDown(row('neighbor.txt'));
+      await act(async () => { rpcTransport.emitEvent('appActiveRepoEvent', { root: first.root }); });
+      fireEvent.mouseDown(row());
+      await advancePreview();
+      expect(selectedRepo()).toBe(first.root);
+      expect(previewBody()).toContain('A working bytes');
+      expect(previewBody()).not.toContain('B working bytes');
+      expect(calls('diffGetDiff').map(p => [p.repoRoot, p.path, p.before, p.after])).toEqual([
+        [second.root, other, 'HEAD', ''], [second.root, path, 'HEAD', ''], [first.root, path, 'HEAD', ''],
+      ]);
+      expect(rpcTransport.methods().filter(m => /^(commitAddToVcs|commitSetIncluded|commitCommit|repoWriteFile)/.test(m))).toEqual([]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('B063: Jump to Source opens the right-clicked working file, not the previous selection or deleted path', async () => {
+    await mount('diff');
+    rpcTransport.reply('repoReadFile', ({ root, path: file }: { root: string; path: string }) => ({
+      root, path: file, content: 'working ' + root, kind: 'text', size: 26, mtimeMs: 123, readonly: false,
+    }));
+    fireEvent.contextMenu(row('deleted.txt'));
+    expect(screen.queryByRole('menuitem', { name: /^Jump to Source/ })).toBeNull();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    fireEvent.mouseDown(row('neighbor.txt'));
+    fireEvent.contextMenu(row());
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: /^Jump to Source/ })); });
+    await waitFor(() => expect(document.querySelector('.tab-view.active .cm-content')?.textContent).toBe('working ' + second.root));
+    checkReads('source');
+    expect(selectedRepo()).toBe(second.root);
+  });
+
   it.each([
     { mode: 'diff', entry: 'double-click' }, { mode: 'diff', entry: 'Enter' },
     { mode: 'source', entry: 'double-click' }, { mode: 'source', entry: 'Enter' },
