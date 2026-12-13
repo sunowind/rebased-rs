@@ -95,9 +95,13 @@ describe('SettingsModal', () => {
   });
 
   it.each([
+    ['A32', 'External editor', 'externalEditor', 'auto', 'Auto (VS Code / Zed / Cursor)', 'editor'],
+    ['A33', 'External editor', 'externalEditor', 'vscode', 'VS Code', 'editor'],
+    ['A34', 'External editor', 'externalEditor', 'zed', 'Zed', 'editor'],
     ['A35', 'External editor', 'externalEditor', 'cursor', 'Cursor', 'editor'],
     ['A38', 'External terminal', 'externalTerminal', 'auto', 'Auto (Herdr / Ghostty / iTerm2 / Terminal)', 'terminal'],
     ['A39', 'External terminal', 'externalTerminal', 'herdr', 'Herdr', 'terminal'],
+    ['A40', 'External terminal', 'externalTerminal', 'ghostty', 'Ghostty', 'terminal'],
     ['A41', 'External terminal', 'externalTerminal', 'iterm2', 'iTerm2', 'terminal'],
     ['A42', 'External terminal', 'externalTerminal', 'terminal', 'Terminal', 'terminal'],
   ] as const)('%s sends and reopens the selected %s value', async (_case, field, key, value, label, customKind) => {
@@ -125,10 +129,42 @@ describe('SettingsModal', () => {
     expect((command() as HTMLInputElement)?.value).toBe('fixture ' + customKind);
   });
 
-  it('refuses a non-positive console line limit', async () => {
+  it('A36/A43 saves and reopens both custom command templates without swapping them', async () => {
+    const { close, onSave } = renderModal();
+    const editor = () => document.querySelector<HTMLInputElement>('#settings-editor-command');
+    const terminal = () => document.querySelector<HTMLInputElement>('#settings-terminal-command');
+    const editorValue = 'fixture-editor --goto "{path}:{line}"';
+    const terminalValue = 'fixture-terminal --cwd "{dir}"';
+    expect(editor()).toBeNull();
+    expect(terminal()).toBeNull();
+    fireEvent.change(screen.getByLabelText('External editor'), { target: { value: 'custom' } });
+    fireEvent.input(editor()!, { target: { value: ' ' + editorValue + ' ' } });
+    expect(terminal()).toBeNull();
+    fireEvent.change(screen.getByLabelText('External terminal'), { target: { value: 'custom' } });
+    fireEvent.input(terminal()!, { target: { value: ' ' + terminalValue + ' ' } });
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(close).toHaveBeenCalledOnce());
+    expect(onSave).toHaveBeenCalledExactlyOnceWith(appSettings({
+      externalEditor: 'custom', externalTerminal: 'custom',
+      customEditorCommand: editorValue, customTerminalCommand: terminalValue,
+    }));
+    cleanup();
+    renderModal(appSettings(onSave.mock.calls[0][0]));
+    expect((screen.getByLabelText('External editor') as HTMLSelectElement).value).toBe('custom');
+    expect((screen.getByLabelText('External terminal') as HTMLSelectElement).value).toBe('custom');
+    expect(editor()?.value).toBe(editorValue);
+    expect(terminal()?.value).toBe(terminalValue);
+    fireEvent.change(screen.getByLabelText('External terminal'), { target: { value: 'auto' } });
+    expect(terminal()).toBeNull();
+    expect(editor()?.value).toBe(editorValue);
+  });
+
+  it.each(['', '0', '-1', '1.5', '4294967296'])('A31 refuses the out-of-range console line limit %j', async value => {
     const { onSave } = renderModal();
-    fireEvent.input(lineLimit(), { target: { value: '0' } });
-    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Console line limit must be a positive integer'));
+    fireEvent.input(lineLimit(), { target: { value } });
+    expect(screen.getByRole('alert').textContent).toBe(
+      value === '4294967296' ? 'Console line limit cannot exceed 4294967295' : 'Console line limit must be a positive integer',
+    );
     expect(saveButton().disabled).toBe(true);
     expect(lineLimit().getAttribute('aria-invalid')).toBe('true');
 
@@ -138,12 +174,6 @@ describe('SettingsModal', () => {
     fireEvent.input(lineLimit(), { target: { value: '12' } });
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
     expect(saveButton().disabled).toBe(false);
-  });
-
-  it('treats a non-numeric line limit as invalid', async () => {
-    renderModal();
-    fireEvent.input(lineLimit(), { target: { value: '1.5' } });
-    await waitFor(() => expect(saveButton().disabled).toBe(true));
   });
 
   it('stays open and re-enables Save when the host refuses the update', async () => {

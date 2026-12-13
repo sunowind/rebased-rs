@@ -55,7 +55,8 @@ export function SettingsModal({ settings, onSave, close }: SettingsModalProps) {
   const savingRef = useRef(false);
 
   const parsed = Number.parseInt(limit, 10);
-  const limitValid = /^\d+$/.test(limit.trim()) && Number.isSafeInteger(parsed) && parsed > 0;
+  const exceedsHostLimit = parsed > 0xffff_ffff; // AppSettings.consoleLineLimit is a u32.
+  const limitValid = /^\d+$/.test(limit.trim()) && Number.isSafeInteger(parsed) && parsed > 0 && !exceedsHostLimit;
 
   const save = async () => {
     if (!limitValid || savingRef.current) return;
@@ -131,7 +132,7 @@ export function SettingsModal({ settings, onSave, close }: SettingsModalProps) {
           />
           {!limitValid && (
             <span id="settings-line-limit-error" class="form-error" role="alert">
-              {t('Console line limit must be a positive integer')}
+              {exceedsHostLimit ? t('Console line limit cannot exceed 4294967295') : t('Console line limit must be a positive integer')}
             </span>
           )}
         </div>

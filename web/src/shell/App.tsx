@@ -206,6 +206,10 @@ interface OpenLogRequest {
   closable?: boolean;
 }
 
+function boundedHistory(lines: ConsoleLineEvent[], limit?: number) {
+  return limit && lines.length > limit ? lines.slice(-limit) : lines;
+}
+
 export function App() {
   const [repos, setRepos] = useState<RepoSummary[]>([]);
   const [activeRoot, setActiveRoot] = useState<string | null>(null);
@@ -792,11 +796,7 @@ export function App() {
     );
     offs.push(
       listenEvent(events.appConsoleEvent, p =>
-        setConsoleLines(lines => {
-          const next = [...lines, p.line];
-          const limit = settingsRef.current?.consoleLineLimit;
-          return limit && next.length > limit ? next.slice(next.length - limit) : next;
-        }),
+        setConsoleLines(lines => boundedHistory([...lines, p.line], settingsRef.current?.consoleLineLimit)),
       ),
     );
     offs.push(
@@ -833,7 +833,9 @@ export function App() {
           setSettings(state.settings);
           settingsRef.current = state.settings;
           const history = await commands.appGetConsoleHistory();
-          if (clearEpoch === consoleClearEpoch.current) setConsoleLines(history);
+          if (clearEpoch === consoleClearEpoch.current) {
+            setConsoleLines(boundedHistory(history, settingsRef.current?.consoleLineLimit));
+          }
         } catch (e) {
           reportError(e);
         }
@@ -1073,7 +1075,9 @@ export function App() {
   const saveSettings = async (partial: Partial<AppSettings>): Promise<boolean> => {
     try {
       const merged = await commands.appUpdateSettings(partial);
+      settingsRef.current = merged;
       setSettings(merged);
+      setConsoleLines(lines => boundedHistory(lines, merged.consoleLineLimit));
       pushToast({ id: nextToastId(), level: 'success', title: t('Settings saved') });
       return true;
     } catch (e) {

@@ -441,17 +441,20 @@ mod tests {
         use rebased_types::{ExternalEditor, ExternalTerminal};
 
         let path = temp_db_path("persist-external-tools");
-        for terminal in [
-            ExternalTerminal::Herdr,
-            ExternalTerminal::Auto,
-            ExternalTerminal::Iterm2,
-            ExternalTerminal::Terminal,
+        for (editor, terminal) in [
+            (ExternalEditor::Cursor, ExternalTerminal::Herdr),
+            (ExternalEditor::Auto, ExternalTerminal::Auto),
+            (ExternalEditor::Vscode, ExternalTerminal::Iterm2),
+            (ExternalEditor::Zed, ExternalTerminal::Terminal),
+            (ExternalEditor::Cursor, ExternalTerminal::Ghostty),
+            (ExternalEditor::Custom, ExternalTerminal::Custom),
         ] {
             let settings = AppSettings {
-                external_editor: ExternalEditor::Cursor,
+                external_editor: editor,
                 external_terminal: terminal,
-                custom_editor_command: Some("fixture editor".into()),
-                custom_terminal_command: Some("fixture terminal".into()),
+                custom_editor_command: Some(r#"fixture-editor --goto "{path}:{line}""#.into()),
+                custom_terminal_command: Some(r#"fixture-terminal --cwd "{dir}""#.into()),
+                console_line_limit: 2,
                 ..AppSettings::default()
             };
             Store::open(&path)

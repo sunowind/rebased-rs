@@ -771,6 +771,7 @@
   "Dismiss": "关闭通知",
   "Repository cloned": "仓库已克隆",
   "Saving…": "正在保存…",
+  "Console line limit cannot exceed 4294967295": "控制台行数上限不能超过 4294967295",
   "Console line limit must be a positive integer": "控制台行数上限必须为正整数",
   "Rebased can stash the changes, {0} and unstash them after that.": "Rebased 可以暂存这些更改，{0}，然后再恢复暂存。",
   "Select a folder for the cloned repository": "选择克隆仓库的存放文件夹",
