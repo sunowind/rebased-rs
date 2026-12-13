@@ -257,6 +257,8 @@ export function App() {
   const settingsRef = useRef(settings);
   const activeRootRef = useRef(activeRoot);
   const tabsRef = useRef<ShellTab[]>(tabs);
+  // Opening a Log allocates a host model even if its loading tab has since closed.
+  const pendingLogs = useRef(new Map<string, LogShellTab>());
   const fileDirtyRef = useRef(new Map<string, boolean>());
   const fileSaveRef = useRef(new Map<string, () => Promise<boolean>>());
   const closingConfirmedRef = useRef(false);
@@ -378,6 +380,7 @@ export function App() {
   const dropTab = useCallback((id: string) => {
     const tab = tabsRef.current.find(x => x.id === id);
     if (!tab) return;
+    pendingLogs.current.delete(id);
     // Log tabs own a host model: release it before dropping the view.
     if (isLogTab(tab) && tab.init) fire(commands.logCloseTab({ tabId: tab.init.tabId }));
     fileDirtyRef.current.delete(id);
@@ -497,6 +500,7 @@ export function App() {
         compare: req.compare,
         select: req.select,
       };
+      pendingLogs.current.set(id, tab);
       setTabs(ts => [...ts.filter(x => x.id !== id), tab]);
       activateTabForRoot(req.root, id);
       try {
@@ -509,9 +513,15 @@ export function App() {
           compare: req.compare,
           select: req.select,
         });
+        if (pendingLogs.current.get(id) !== tab) {
+          fire(commands.logCloseTab({ tabId: init.tabId }));
+          return;
+        }
         patchLogTab(id, x => ({ ...x, status: 'ready', init, title: init.title || x.title }));
       } catch (e) {
-        patchLogTab(id, x => ({ ...x, status: 'unavailable', error: errorText(e) }));
+        if (pendingLogs.current.get(id) === tab) patchLogTab(id, x => ({ ...x, status: 'unavailable', error: errorText(e) }));
+      } finally {
+        if (pendingLogs.current.get(id) === tab) pendingLogs.current.delete(id);
       }
     },
     [patchLogTab],
@@ -843,6 +853,7 @@ export function App() {
     }
     return () => {
       recentRequest.current++;
+      pendingLogs.current.clear();
       offs.forEach(off => off());
     };
   }, []);
@@ -863,6 +874,7 @@ export function App() {
       if (ts.every(x => roots.has(x.root))) return ts;
       for (const tab of ts) {
         if (!roots.has(tab.root)) {
+          pendingLogs.current.delete(tab.id);
           fileDirtyRef.current.delete(tab.id);
           fileSaveRef.current.delete(tab.id);
           activeTabByRootRef.current.delete(tab.root);

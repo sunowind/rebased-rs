@@ -35,6 +35,7 @@ const snapshot = () => [a, b].map(root => [
 ]);
 let before: ReturnType<typeof snapshot>;
 let target: string;
+let nextTip: string;
 beforeAll(() => {
   for (const root of [a, b]) {
     mkdirSync(root, { recursive: true });
@@ -52,6 +53,8 @@ beforeAll(() => {
   }
   target = git(b, 'rev-parse', 'HEAD~1');
   expect(git(a, 'rev-parse', 'HEAD~1')).toBe(target);
+  // Synthetic fetched tip: create an object only, without advancing any ref or touching the index.
+  nextTip = git(b, 'commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'incoming B');
   before = snapshot();
 });
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -78,7 +81,7 @@ async function mount(info: unknown = context, showFiles = false) {
   const repos = [a, b].map(root => ({
     root, name: 'project', activeBranch: 'main', headShort: null, ahead: 0, behind: 0, hasTrackedChanges: true,
   }));
-  const models = new Map<string, { rows: ReturnType<typeof readRows>; gen: number; filter: string }>();
+  const models = new Map<string, { rows: ReturnType<typeof readRows>; gen: number; filter: string; holdRows?: Promise<void> }>();
   rpcTransport.persistedValue('app', 'shell.sidebarVisible', false);
   rpcTransport.replies({
     appGetState: { repos, activeRepo: repos[0], recentRepos: [], theme: { themeClass: 'ij-light', dark: false }, settings: {} },
@@ -98,13 +101,14 @@ async function mount(info: unknown = context, showFiles = false) {
         settings: { columns: { hash: true }, columnWidths: { hash: 90 }, rightWidth: 400, showDetails: false },
       };
     },
-    logTabCall: ({ method, params }: { method: string; params: { start: number; count: number; filters: LogFilters; hashes: string[] } }, { scope }: { scope: string }) => {
+    logTabCall: ({ method, params }: { method: string; params: { start: number; count: number; query: string; filters: LogFilters; hashes: string[] } }, { scope }: { scope: string }) => {
       const model = models.get(scope)!;
       if (method === 'setFilters') model.filter = params.filters.text;
       const rows = model.rows.filter(row => row.s.includes(model.filter));
       if (method === 'rows') {
         const { start, count } = params;
-        return { start, rows: rows.slice(start, start + count), total: rows.length, done: true, gen: model.gen };
+        const page = { start, rows: rows.slice(start, start + count), total: rows.length, done: true, gen: model.gen };
+        return model.holdRows ? model.holdRows.then(() => page) : page;
       }
       if (method === 'setFilters') return { title: scope, gen: ++model.gen, total: rows.length, done: true };
       if (showFiles && method === 'details' && scope === 'B' && params.hashes[0] === target) {
@@ -112,7 +116,10 @@ async function mount(info: unknown = context, showFiles = false) {
       }
       if (method === 'details') return { details: [], changes: [] };
       if (method === 'context') return info;
-      if (method === 'findCommit') return null;
+      if (method === 'findCommit') {
+        const index = rows.findIndex(row => row.h === params.query);
+        return index < 0 ? null : { index, hash: rows[index].h };
+      }
       if (method === 'refresh') {
         const head = { hash: rows[0].h, branch: 'main', detached: false, operation: 'none' };
         rpcTransport.emitEvent('logRefreshEvent', { tabId: scope, event: {
@@ -133,6 +140,7 @@ async function mount(info: unknown = context, showFiles = false) {
   table().focus();
   expect(document.activeElement).toBe(table());
   await waitFor(() => expect(selection()).toBe('picked ancestor'));
+  return models.get('B')!;
 }
 
 it.each(['C01.08 F2', 'C04.13 menu'])('%s opens one reword editor for the displayed non-HEAD revision; Cancel never submits', async entry => {
@@ -293,4 +301,127 @@ it.each(['menu', 'toolbar'])('History Up to Here: %s opens an inclusive, single-
   ]);
   expect(within(table('B2')).queryByText('picked tip B')).toBeNull();
   for (const call of rpcTransport.callsOf('logAction')) expect(call.params).toMatchObject({ args: { id: 'followDiff' } });
+});
+
+// Exercise the FilterBar itself, not the separate shell tab-strip buttons with the same labels.
+const toolbar = (name: string) => fireEvent.click(within(view()).getByRole('button', { name }));
+const tabStrip = () => within(screen.getByRole('tablist', { name: 'Open tabs' }));
+
+it('C01.13: a newly arrived commit shifts the selection by one without changing its identity or A', async () => {
+  const model = await mount();
+  model.rows = readRows(b, nextTip);
+  await act(async () => { toolbar('Refresh'); });
+  expect(calls('refresh').map(c => c.scope)).toEqual(['B']);
+  expect([...table().querySelectorAll('.subject-text')].map(e => e.textContent))
+    .toEqual(['incoming B', 'picked tip B', 'picked ancestor', 'base']);
+  expect(selection()).toBe('picked ancestor');
+  await waitFor(() => expect(calls('details').filter(c => c.scope === 'B').at(-1)?.params.params).toMatchObject({ hashes: [target] }));
+  expect(selection('A')).toBe('picked tip A');
+  expect(within(table('A')).queryByText('incoming B')).toBeNull();
+  const after = calls('rows').length;
+  await act(async () => {
+    rpcTransport.emitEvent('logRefreshEvent', { tabId: 'B', event: {
+      refs: [], repos: [], head: { hash: target, branch: 'main', detached: false, operation: 'none' },
+      gen: 1, total: 0, done: true,
+    } });
+  });
+  expect(calls('rows')).toHaveLength(after);
+  expect(within(table()).getByText('incoming B')).toBeTruthy();
+  expect(selection()).toBe('picked ancestor');
+  expect(rpcTransport.callsOf('logOpenTab')).toHaveLength(2);
+});
+
+it('C01.13: a late page from the first Refresh cannot reselect over a newer user choice', async () => {
+  const model = await mount();
+  const late = deferred<void>();
+  model.holdRows = late.promise;
+  const prior = calls('rows').length;
+  await act(async () => { toolbar('Refresh'); });
+  expect(calls('rows')).toHaveLength(prior + 1);
+  model.holdRows = undefined;
+  model.rows = readRows(b, nextTip);
+  await act(async () => { toolbar('Refresh'); });
+  expect(calls('refresh').map(c => c.scope)).toEqual(['B', 'B']);
+  await waitFor(() => expect(calls('details').filter(c => c.scope === 'B').at(-1)?.params.params).toMatchObject({ hashes: [target] }));
+  fireEvent.mouseDown(within(table()).getByText('incoming B'));
+  await waitFor(() => expect(selection()).toBe('incoming B'));
+  await waitFor(() => expect(calls('details').filter(c => c.scope === 'B').at(-1)?.params.params).toMatchObject({ hashes: [nextTip] }));
+  await act(async () => {
+    late.resolve();
+    await new Promise(resolve => setTimeout(resolve, 0));
+  });
+  expect(selection()).toBe('incoming B');
+  expect(selection('A')).toBe('picked tip A');
+  expect(calls('details').filter(c => c.scope === 'B').at(-1)?.params.params).toMatchObject({ hashes: [nextTip] });
+});
+
+it('C01.13: a valid selection shifted onto the final page still owns the details pane', async () => {
+  const model = await mount();
+  // Simulate a fetched stretch of history crossing the 200-row bridge boundary.
+  const first = model.rows[0];
+  const prefix = Array.from({ length: 199 }, (_, index) => ({
+    ...first, h: (1000 - index).toString(16).padStart(40, '0'), s: 'incoming ' + index,
+    p: [index === 198 ? first.h : (999 - index).toString(16).padStart(40, '0')],
+  }));
+  model.rows = [...prefix, ...model.rows];
+  const prior = calls('rows').length;
+  await act(async () => { toolbar('Refresh'); });
+  expect(calls('refresh').map(c => c.scope)).toEqual(['B']);
+  await waitFor(() => expect(calls('rows').slice(prior).map(c => [c.scope, c.params.params])).toEqual([
+    ['B', { start: 0, count: 200 }], ['B', { start: 200, count: 200 }],
+  ]));
+  await waitFor(() => expect(calls('details').filter(c => c.scope === 'B').at(-1)?.params.params).toMatchObject({ hashes: [target] }));
+  expect(calls('findCommit').map(c => [c.scope, c.params.params])).toEqual([['B', { query: target }]]);
+  await waitFor(() => expect(table().scrollTop).toBeGreaterThan(1000));
+  fireEvent.scroll(table());
+  await waitFor(() => expect(selection()).toBe('picked ancestor'));
+  expect(table().querySelector('.log-row.selected')?.getAttribute('data-index')).toBe('200');
+  expect(selection('A')).toBe('picked tip A');
+});
+
+it('C01.16: Open New Git Log Tab clones the B filter, not selection, and closing it leaves both originals intact', async () => {
+  await mount();
+  rpcTransport.reply('logCloseTab', null);
+  const filter = within(view()).getByPlaceholderText('Text or hash');
+  fireEvent.input(filter, { target: { value: 'picked' } });
+  await act(async () => { fireEvent.keyDown(filter, { key: 'Enter' }); });
+  await act(async () => { toolbar('Open New Git Log Tab'); });
+  await waitFor(() => expect(selection('B2')).toBe('picked tip B'));
+  expect(rpcTransport.callsOf('logOpenTab')).toHaveLength(3);
+  expect(rpcTransport.paramsOf('logOpenTab')).toMatchObject({ mode: 'log', repoRoots: [b], multi: false, filters: { text: 'picked' } });
+  expect(tabStrip().getByRole('tab', { selected: true }).textContent).toContain('B2');
+  expect(view('B2').closest('.tab-view.active')).not.toBeNull();
+  const clone = within(view('B2')).getByPlaceholderText('Text or hash');
+  expect(clone).toHaveProperty('value', 'picked');
+  fireEvent.input(clone, { target: { value: 'base' } });
+  await act(async () => { fireEvent.keyDown(clone, { key: 'Enter' }); });
+  await waitFor(() => expect(selection('B2')).toBe('base'));
+  expect(calls('setFilters').map(c => c.scope)).toEqual(['B', 'B2']);
+  expect(selection()).toBe('picked ancestor');
+  expect(filter).toHaveProperty('value', 'picked');
+  expect(selection('A')).toBe('picked tip A');
+  await act(async () => { fireEvent.click(tabStrip().getByRole('button', { name: 'Close B2' })); });
+  expect(rpcTransport.callsOf('logCloseTab').map(c => c.params)).toEqual([{ tabId: 'B2' }]);
+  expect(view('B2')).toBeNull();
+  expect(view().closest('.tab-view.active')).not.toBeNull();
+  expect(selection()).toBe('picked ancestor');
+  expect(rpcTransport.callsOf('logAction')).toEqual([]);
+});
+
+it('C01.16: closing a still-opening tab releases its late host model without touching the live Log', async () => {
+  await mount();
+  const late = deferred<{ tabId: string }>();
+  rpcTransport.replies({ logOpenTab: late.promise, logCloseTab: null });
+  await act(async () => { toolbar('Open New Git Log Tab'); });
+  expect(tabStrip().getAllByRole('tab')).toHaveLength(2);
+  await act(async () => { fireEvent.click(tabStrip().getByRole('button', { name: 'Close Log' })); });
+  expect(tabStrip().getAllByRole('tab')).toHaveLength(1);
+  expect(rpcTransport.callsOf('logCloseTab')).toEqual([]);
+  fireEvent.mouseDown(within(table()).getByText('base'));
+  await act(async () => { late.resolve({ tabId: 'late-B2' }); });
+  expect(rpcTransport.callsOf('logCloseTab').map(c => c.params)).toEqual([{ tabId: 'late-B2' }]);
+  expect(calls('rows').some(c => c.scope === 'late-B2')).toBe(false);
+  expect(view().closest('.tab-view.active')).not.toBeNull();
+  expect(selection()).toBe('base');
+  expect(selection('A')).toBe('picked tip A');
 });

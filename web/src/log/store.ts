@@ -188,19 +188,41 @@ export class LogStore {
       listenEvent(events.logRefreshEvent, async p => {
         if (p.tabId !== this.tabId) return;
         const d = p.event;
+        if (this.modelGen !== undefined && d.gen < this.modelGen) return;
         this.refs = d.refs;
         this.head = d.head;
         this.repos = d.repos;
         this.emit(['refs']);
-        const keep = [...this.selection];
         this.resetRows(d.total, d.done, d.gen);
+        const { generation, selection } = this;
+        const keep = [...selection];
+        const stale = () => generation !== this.generation || selection !== this.selection;
         if (this.head.detached) this.cherryPick = undefined;
         else if (this.cherryPick) void this.loadCherryPicked(this.cherryPick.branch);
         if (this.settings.showMyBranches) void this.loadMyBranches();
-        await this.ensureRows(0, CHUNK);
-        this.loading = false;
-        // Keep the selection on the same commits when they are still loaded.
-        this.reselect(keep);
+        try {
+          await this.ensureRows(0, CHUNK);
+          if (stale()) return;
+          // A fetch can move a selected commit beyond page one. Search only for an
+          // unambiguous single SHA; findCommit can expand a collapsed graph.
+          const hash = keep[0];
+          if (keep.length === 1 && !this.init.multi && !this.options.collapseLinear && !this.error
+              && this.indexOfHash(hash) < 0 && (!this.done || this.rows.size < this.total)) {
+            const hit = await this.findCommit(hash).catch(() => undefined);
+            if (stale()) return;
+            if (hit?.hash === hash) {
+              await this.ensureRows(hit.index, hit.index + 1);
+              if (stale()) return;
+              if (this.rows.get(hit.index)?.h === hash) this.scrollTo = hit.index;
+            }
+          }
+          this.reselect(keep);
+        } finally {
+          if (generation === this.generation) {
+            this.loading = false;
+            this.emit(['loading']);
+          }
+        }
       }),
       listenEvent(events.logSelectCommitEvent, p => {
         if (p.tabId !== this.tabId) return;
@@ -262,6 +284,8 @@ export class LogStore {
   stop() {
     this.myBranchesRequest++;
     this.setActive(false);
+    this.generation++;
+    this.pending.clear();
     this.unsubs.forEach(u => u());
     this.unsubs = [];
     clearTimeout(this.detailsTimer);
@@ -386,7 +410,7 @@ export class LogStore {
   /** Applies new graph / sort options (`log:<tabId>` / `setOptions`). */
   async setOptions(options: LogOptions) {
     // Only a sort change preserves the search space. In collapsed graphs findCommit
-    // may expand hidden rows, so do not use it there or during ordinary refreshes.
+    // may expand hidden rows, so do not use it there.
     const anchor = options.sort !== this.options.sort && this.rangeAnchor && this.selection.has(this.rangeAnchor.hash)
       ? this.rangeAnchor : undefined;
     const { selection, viewEpoch } = this;
