@@ -4431,6 +4431,11 @@ mod tests {
             }
             let root = root_of(&f.b);
             let mut review = RemoteReview::read(&f.state).await.unwrap();
+            let props = remotes_dialog_props(&f.state, &json!({"root":root,"remote":"origin"}))
+                .await
+                .unwrap();
+            assert_eq!(props["initialRoot"], root);
+            assert_eq!(props["initialRemote"], "origin");
             match case {
                 "url" => {
                     git(
@@ -4505,6 +4510,8 @@ mod tests {
             let f = PushPair::new().await;
             for repo in [&f.a, &f.b] {
                 git(repo, &["remote", "rename", "team", "origin"]);
+                git(repo, &["tag", "topic"]);
+                git(repo, &["branch", "topic"]);
                 write(repo, "local.txt", "staged");
                 git(repo, &["add", "local.txt"]);
                 write(repo, "local.txt", "working");
@@ -4529,7 +4536,16 @@ mod tests {
                     git(&f.a, &["show-ref", "--head"]),
                     git(&f.bare_a, &["show-ref", "--head"]),
                     git(&f.bare_b, &["show-ref", "--head"]),
-                    git(&f.b, &["rev-parse", "HEAD", "refs/remotes/backup/main"]),
+                    git(
+                        &f.b,
+                        &[
+                            "rev-parse",
+                            "HEAD",
+                            "refs/heads/topic",
+                            "refs/tags/topic",
+                            "refs/remotes/backup/main",
+                        ],
+                    ),
                     git(&f.b, &["config", "--get-regexp", "^remote[.]backup[.]"]),
                     [&f.a, &f.b].map(|repo| {
                         (
@@ -4548,7 +4564,32 @@ mod tests {
                     "refs/remotes/origin/release",
                 ],
             );
-            let mut review = RemoteReview::read(&f.state).await.unwrap();
+            // C07.31: requesting Remove Remote in Log only opens the selected row.
+            // Closing the manager before its explicit Remove sends no mutation.
+            let before = f.snapshot();
+            let config = std::fs::read(f.b.join(".git/config")).unwrap();
+            let open = async || {
+                let review = RemoteReview::read(&f.state).await.unwrap();
+                let props = remotes_dialog_props(&f.state, &json!({"root":root,"remote":"origin"}))
+                    .await
+                    .unwrap();
+                assert_eq!(props["initialRoot"], root);
+                assert_eq!(props["initialRemote"], "origin");
+                assert_eq!(props["edit"], false);
+                assert!(props["remotes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|row| row["root"] == root
+                        && row["name"] == "origin"
+                        && row["url"] == f.bare_b.to_str().unwrap()));
+                review
+            };
+            drop(open().await);
+            assert_eq!(f.snapshot(), before);
+            assert_eq!(std::fs::read(f.b.join(".git/config")).unwrap(), config);
+            assert_eq!(snapshot(), unchanged);
+            let mut review = open().await;
             let mut selected = "origin";
             if rename {
                 let edit = json!({"root":root,"name":"destination","oldName":"origin","url":f.bare_a.to_str().unwrap()});

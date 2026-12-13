@@ -11,6 +11,8 @@ import { installDomShims } from '../../test/dom';
 import { closePopup } from '../../lib/menu';
 import { FilterBar } from '../filterBar';
 import { BranchesPanel } from '../branches';
+import { DialogView } from '../../dialog/frame';
+import '../../dialog/dialogs/ops/remotes';
 import { LogTable } from '../table';
 import { createLogStore, LogStoreContext, type LogStore, type LogStoreCallbacks } from '../store';
 
@@ -1300,15 +1302,60 @@ describe('Log branches pane: two roots sharing branch and tag names', () => {
     { level: 'repository', args: { root: '/other' } },
     { level: 'manage', args: { root: '/other', remote: 'origin' } },
     { level: 'origin', args: { root: '/other', remote: 'origin', edit: true } },
-    { level: 'remove', args: { root: '/other', remote: 'origin' } },
   ])('routes $level to the requested remote without mutating configuration', async ({ level, args }) => {
     await show();
     reply('action', undefined);
     if (level === 'all') menu(tree().getByText('Remote'), 'Manage Remotes…');
     else if (level === 'repository') menu(tree().getAllByText('beta')[1], 'Manage Remotes…');
-    else menu(tree().getAllByText('origin')[1], level === 'origin' ? 'Edit Remote…' : level === 'manage' ? 'Manage Remotes…' : 'Remove Remote');
+    else menu(tree().getAllByText('origin')[1], level === 'origin' ? 'Edit Remote…' : 'Manage Remotes…');
     expect(callsOf('action')).toHaveLength(1);
     expect(paramsOf('action')).toEqual({ command: 'command', args: { id: 'ideagittool.remotes', args } });
+  });
+
+  it.each(['Close', 'Refused', 'Remove'])('C07.31: Remove Remote only reveals B/origin until an explicit second action: %s', async choice => {
+    await show();
+    const cancel = vi.fn();
+    const submit = vi.fn(async () => undefined);
+    const repos = roots.map(root => ({ root, name: 'project' }));
+    const remotes = roots.map(root => ({ root, name: 'origin', repo: 'project', url: root + '/bare.git' }));
+    reply('action', ({ args }: Record<string, unknown>) => {
+      // Model the host's read-only remotes_dialog_props routing, not a native window.
+      const target = (args as { args: { root: string; remote: string; edit?: boolean } }).args;
+      render(<DialogView kind="ops.remotes" dialogId="targeted" onCancel={cancel} onSubmit={submit}
+        props={{ repos, remotes, initialRoot: target.root, initialRemote: target.remote, edit: target.edit }} />);
+    });
+    menu(tree().getAllByText('origin')[1], 'Remove Remote');
+    const dialog = within(await screen.findByRole('dialog', { name: 'Git Remotes' }));
+    expect(callsOf('action').map(c => c.params)).toEqual([{
+      command: 'command', args: { id: 'ideagittool.remotes', args: { root: roots[1], remote: 'origin' } },
+    }]);
+    const selected = () => [...document.querySelectorAll('.remote-table tr.selected td')].map(td => td.textContent);
+    expect(selected()).toEqual([roots[1], 'origin', remotes[1].url]);
+    expect(rpcTransport.callsOf('dialogMethod')).toHaveLength(0);
+    if (choice === 'Close') {
+      fireEvent.click(dialog.getByRole('button', { name: 'Close' }));
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(rpcTransport.callsOf('dialogMethod')).toHaveLength(0);
+    } else {
+      const reason = 'Remote tracking names overlap. Review remote configuration before continuing.';
+      rpcTransport.reply('dialogMethod', () => {
+        if (choice === 'Refused') throw new Error(reason);
+        return [remotes[0]];
+      });
+      await act(async () => { fireEvent.click(dialog.getByRole('button', { name: 'Remove' })); });
+      expect(rpcTransport.callsOf('dialogMethod').map(c => c.args)).toEqual([
+        ['targeted', 'removeRemote', { root: roots[1], name: 'origin' }],
+      ]);
+      if (choice === 'Refused') {
+        expect(await dialog.findByText(reason, { selector: '.dialog-error' })).toBeTruthy();
+        expect(selected()).toEqual([roots[1], 'origin', remotes[1].url]);
+      } else {
+        await waitFor(() => expect(dialog.queryByText(remotes[1].url)).toBeNull());
+        expect(dialog.getByRole('button', { name: 'Remove' })).toHaveProperty('disabled', true);
+      }
+      expect(dialog.getByText(remotes[0].url)).toBeTruthy();
+    }
+    expect(submit).not.toHaveBeenCalled();
   });
 
   it('never borrows the first root for an origin merged across repositories', async () => {
