@@ -64,6 +64,28 @@ fn has_patch_change(section: &str) -> bool {
         || (has("copy from ") && has("copy to "))
 }
 
+// Git leaves spaces unquoted, including a literal " b/" in either name.
+// Enumerate possible splits; callers must match a unique complete pair.
+fn header_pairs(section: &str) -> impl Iterator<Item = (String, String)> + '_ {
+    let header = section
+        .lines()
+        .next()
+        .and_then(|s| s.strip_prefix("diff --git "))
+        .unwrap_or_default();
+    header.match_indices(' ').filter_map(move |(i, _)| {
+        let right = &header[i + 1..];
+        if !right.starts_with("b/") && !right.starts_with("\"b/") {
+            return None;
+        }
+        let old = unquote(&header[..i]);
+        let new = unquote(right);
+        Some((
+            old.strip_prefix("a/")?.to_owned(),
+            new.strip_prefix("b/")?.to_owned(),
+        ))
+    })
+}
+
 // A non-empty raw diff does not prove the patch holds every change.
 // Validate the whole shelf before even a partial apply: archiving the
 // selected paths also rewrites the remaining sections.
@@ -84,22 +106,9 @@ fn checked_sections(patch: &str, files: &[PatchFile]) -> Result<Vec<(String, Str
     }
     let mut seen = HashSet::new();
     for (path, section) in &mut sections {
-        // Git leaves spaces unquoted, including a literal " b/" within
-        // either name. Match both sides against raw metadata rather than
-        // guessing which separator begins the destination (also for renames).
-        let header = section
-            .lines()
-            .next()
-            .and_then(|h| h.strip_prefix("diff --git "))
-            .ok_or_else(invalid)?;
-        let mut pairs = header.match_indices(' ').filter_map(|(i, _)| {
-            let right = &header[i + 1..];
-            if !right.starts_with("b/") && !right.starts_with("\"b/") {
-                return None;
-            }
-            let new = unquote(right);
-            let (key, old) = expected.get_key_value(new.strip_prefix("b/")?)?;
-            (unquote(&header[..i]).strip_prefix("a/") == Some(*old)).then_some(*key)
+        let mut pairs = header_pairs(section).filter_map(|(old, new)| {
+            let (key, source) = expected.get_key_value(new.as_str())?;
+            (old == *source).then_some(*key)
         });
         let key = pairs.next().ok_or_else(invalid)?;
         if key.is_empty()
@@ -658,35 +667,45 @@ impl Shelf {
     }
 
     fn import_entry(root: &str, name: &str, patch: &str) -> Result<StoredShelf, CoreError> {
-        let sections = split_patch(patch);
-        let mut seen = HashSet::new();
-        if sections.is_empty()
-            || sections.iter().any(|(path, section)| {
-                path.is_empty() || !seen.insert(path) || !has_patch_change(section)
-            })
-        {
-            return Err(CoreError::Invalid(format!(
-                "{name} does not contain complete Git patch file sections. Choose a patch created by Git or Rebased."
-            )));
-        }
-        let mut files: Vec<PatchFile> = Vec::new();
-        for (path, section) in sections {
-            let status = if section.lines().any(|l| l.starts_with("new file mode")) {
-                ChangeStatus::Added
-            } else if section.lines().any(|l| l.starts_with("deleted file mode")) {
-                ChangeStatus::Deleted
-            } else if let Some(old) = section.lines().find_map(|l| {
-                l.strip_prefix("rename from ")
-                    .or_else(|| l.strip_prefix("copy from "))
-            }) {
-                let _ = old;
-                ChangeStatus::Renamed
-            } else {
-                ChangeStatus::Modified
+        let invalid = || {
+            CoreError::Invalid(format!(
+            "{name} does not contain complete, unambiguous Git patch file sections. Choose a patch created by Git or Rebased."
+        ))
+        };
+        let mut files = Vec::new();
+        for (_, section) in split_patch(patch) {
+            let field = |prefix: &str| {
+                section
+                    .lines()
+                    .find_map(|l| l.strip_prefix(prefix).map(unquote))
             };
-            let old_path = section
-                .lines()
-                .find_map(|l| l.strip_prefix("rename from ").map(str::to_string));
+            let (path, old_path, status) = match (
+                field("rename from "),
+                field("rename to "),
+                field("copy from "),
+                field("copy to "),
+            ) {
+                (Some(old), Some(path), None, None) => (path, Some(old), ChangeStatus::Renamed),
+                (None, None, Some(old), Some(path)) => (path, Some(old), ChangeStatus::Copied),
+                (None, None, None, None) => {
+                    // Without raw index records, only the symmetric pair is
+                    // admissible when Git did not record a rename or copy.
+                    let mut same = header_pairs(&section).filter(|(old, new)| old == new);
+                    let (_, path) = same.next().ok_or_else(invalid)?;
+                    if same.next().is_some() {
+                        return Err(invalid());
+                    }
+                    let status = if section.lines().any(|l| l.starts_with("new file mode")) {
+                        ChangeStatus::Added
+                    } else if section.lines().any(|l| l.starts_with("deleted file mode")) {
+                        ChangeStatus::Deleted
+                    } else {
+                        ChangeStatus::Modified
+                    };
+                    (path, None, status)
+                }
+                _ => return Err(invalid()),
+            };
             let (old_blob, new_blob) = section
                 .lines()
                 .find_map(|l| l.strip_prefix("index "))
@@ -701,6 +720,7 @@ impl Shelf {
                 binary: None,
             });
         }
+        checked_sections(patch, &files).map_err(|_| invalid())?;
         Ok(StoredShelf {
             id: new_id("shelf"),
             root: root.to_string(),
@@ -903,6 +923,15 @@ mod tests {
             || [".git/HEAD", ".git/index", "b b/c", "c"].map(|p| fs::read(root.join(p)).unwrap());
         let before = snapshot();
         let mut shelf = Shelf::new(storage.path().to_path_buf()).unwrap();
+        let ambiguous = exec
+            .run(Some(root), &["diff", "--cached", "--binary", "-M", "HEAD"])
+            .await
+            .unwrap()
+            .stdout_utf8();
+        assert_eq!(ambiguous.matches("diff --git a/a b/b b/c\n").count(), 2);
+        assert!(shelf
+            .import_patch(&root.to_string_lossy(), "ambiguous", &ambiguous)
+            .is_err());
         let result = shelf
             .shelve(&exec, &repo, &changes, "ambiguous", true)
             .await;
@@ -1234,6 +1263,86 @@ mod tests {
         assert!(!has_patch_change(
             "diff --git a/data b/data\nGIT binary patch\n"
         ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn import_and_reopen_preserve_git_quoted_renames_copies_and_literal_path_separators() {
+        let exec = test_executor();
+        let source = TempDir::new("shelf-git-source");
+        let target = TempDir::new("shelf-git-target");
+        let storage = TempDir::new("shelf-git-import");
+        for dir in [source.path(), target.path()] {
+            init_repo(&exec, dir).await;
+            fs::create_dir(dir.join("nested b")).unwrap();
+            for file in ["原名", "复制", "nested b/f", "f"] {
+                fs::write(dir.join(file), format!("base {file}\n")).unwrap();
+            }
+            commit_all(&exec, dir, "base").await;
+        }
+        let src = source.path();
+        fs::rename(src.join("原名"), src.join("renamed")).unwrap();
+        fs::copy(src.join("复制"), src.join("nested b/copied")).unwrap();
+        fs::write(src.join("nested b/f"), "new\n").unwrap();
+        exec.run(Some(src), &["add", "-A"]).await.unwrap();
+        let patch = exec
+            .run(
+                Some(src),
+                &[
+                    "-c",
+                    "core.quotePath=true",
+                    "diff",
+                    "--cached",
+                    "--binary",
+                    "-M",
+                    "-C",
+                    "--find-copies-harder",
+                    "HEAD",
+                ],
+            )
+            .await
+            .unwrap()
+            .stdout_utf8();
+        assert!(patch.contains("rename from \"") && patch.contains("copy from \""));
+        let root = target.path();
+        let path = storage.path().join("changes.patch");
+        fs::write(&path, &patch).unwrap();
+        let shelf_dir = storage.path().join("shelves");
+        let mut shelf = Shelf::new(shelf_dir.clone()).unwrap();
+        import_patch_files(&mut shelf, &root.to_string_lossy(), &[path])
+            .await
+            .unwrap();
+        let mut shelf = Shelf::new(shelf_dir).unwrap();
+        let item = shelf.list().remove(0);
+        let repo = open_repo(&exec, root);
+        assert!(!shelf
+            .unshelve(&exec, &repo, &item.id, None, false)
+            .await
+            .unwrap());
+        assert_eq!(
+            fs::read_to_string(root.join("renamed")).unwrap(),
+            "base 原名\n"
+        );
+        assert!(!root.join("原名").exists());
+        for path in ["复制", "nested b/copied"] {
+            assert_eq!(fs::read_to_string(root.join(path)).unwrap(), "base 复制\n");
+        }
+        assert_eq!(
+            fs::read_to_string(root.join("nested b/f")).unwrap(),
+            "new\n"
+        );
+        assert_eq!(fs::read_to_string(root.join("f")).unwrap(), "base f\n");
+        let copied = item
+            .files
+            .iter()
+            .find(|f| f.path == "nested b/copied")
+            .unwrap();
+        assert_eq!(copied.old_path.as_deref(), Some("复制"));
+        assert_eq!(copied.status, ChangeStatus::Copied);
+        assert!(item
+            .files
+            .iter()
+            .any(|f| f.path == "renamed" && f.old_path.as_deref() == Some("原名")));
     }
 
     #[tokio::test]
