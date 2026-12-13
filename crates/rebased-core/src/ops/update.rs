@@ -350,20 +350,7 @@ pub async fn update_repository(
         }
         _ => None,
     };
-    integrate_update(
-        exec,
-        root,
-        method,
-        saver,
-        up,
-        Integration::Configured(force_pushed),
-    )
-    .await
-}
-
-enum Integration {
-    Configured(Option<ForcePushed>),
-    Reviewed,
+    integrate_update(exec, root, method, saver, up, force_pushed).await
 }
 
 async fn integrate_update(
@@ -372,12 +359,8 @@ async fn integrate_update(
     method: UpdateMethod,
     mut saver: Option<&mut dyn ChangesSaver>,
     up: String,
-    scope: Integration,
+    force_pushed: Option<ForcePushed>,
 ) -> Result<UpdateResult, CoreError> {
-    let (force_pushed, reviewed) = match scope {
-        Integration::Configured(force_pushed) => (force_pushed, false),
-        Integration::Reviewed => (None, true),
-    };
     let opts = RunOptions::default();
     let before = engine::rev_parse(exec, root, "HEAD").await;
     let incoming = engine::count_commits(exec, root, &format!("HEAD..{up}")).await;
@@ -395,7 +378,13 @@ async fn integrate_update(
     }
     // Neither a stash nor a shelf protects ignored files. Guard before
     // touching local changes, and recheck after a save can change .gitignore.
-    let mut preflight = engine::ensure_no_ignored_files(exec, root).await;
+    // With Git's own autostash we cannot recheck between the save and
+    // integration. Restoring HEAD's .gitignore can hide untracked files.
+    let mut preflight = if saver.is_some() {
+        engine::ensure_no_ignored_files(exec, root).await
+    } else {
+        engine::ensure_no_untracked_files(exec, root).await
+    };
     let mut saved = false;
     if preflight.is_ok() {
         if let Some(saver) = saver.as_deref_mut() {
@@ -405,31 +394,17 @@ async fn integrate_update(
             }
         }
     }
-    let auto: &[&str] = if saver.is_some() {
-        &[]
+    // Explicit savers own recovery; don't also apply merge/rebase.autoStash.
+    let auto = if saver.is_some() {
+        "--no-autostash"
     } else {
-        &["--autostash"]
+        "--autostash"
     };
-    let args: Vec<String> = match method {
-        UpdateMethod::Rebase => {
-            let mut a = vec!["rebase".to_string()];
-            if reviewed {
-                // The dialog names one checkout, never every branch pointing at replayed commits.
-                a.push("--no-update-refs".into());
-            }
-            a.extend(auto.iter().map(|s| s.to_string()));
-            a.push(up.clone());
-            a
-        }
-        UpdateMethod::Merge => {
-            let mut a = vec!["merge".to_string()];
-            a.extend(auto.iter().map(|s| s.to_string()));
-            a.push("--no-edit".into());
-            a.push(up.clone());
-            a
-        }
+    // Updating the current checkout never authorizes moving sibling branches.
+    let arg_refs = match method {
+        UpdateMethod::Rebase => ["rebase", "--no-update-refs", auto, up.as_str()],
+        UpdateMethod::Merge => ["merge", "--no-edit", auto, up.as_str()],
     };
-    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     // Report the blocked root like a failed integration so siblings can
     // still update and a completed save follows the ordinary restore path.
     let (commits, mut operation) = match preflight {
@@ -737,17 +712,9 @@ pub async fn update_reviewed(
     // short name as either the current branch or its upstream.
     let mut result = match saver.as_mut() {
         Some(boxed) => {
-            integrate_update(
-                exec,
-                root,
-                method,
-                Some(boxed.as_mut()),
-                target,
-                Integration::Reviewed,
-            )
-            .await?
+            integrate_update(exec, root, method, Some(boxed.as_mut()), target, None).await?
         }
-        None => integrate_update(exec, root, method, None, target, Integration::Reviewed).await?,
+        None => integrate_update(exec, root, method, None, target, None).await?,
     };
     if let UpdateOutcome::Operation(OperationOutcome::Conflicts {
         output,
@@ -1166,6 +1133,60 @@ mod tests {
                 })
             })
         }
+    }
+
+    async fn check_autostash_ignore_change(method: UpdateMethod) {
+        let (_bare, a, b, exec) = remote_setup("dirty-ignore").await;
+        commit_file(&exec, b.path(), "secret", "incoming").await;
+        sh(&exec, b.path(), &["push", "-q"]).await;
+        let remote = sh(&exec, b.path(), &["rev-parse", "HEAD"]).await;
+        std::fs::write(a.path().join(".gitignore"), "secret.txt\n").unwrap();
+        commit_all(&exec, a.path(), "ignore secret").await;
+        let head = sh(&exec, a.path(), &["rev-parse", "HEAD"]).await;
+        std::fs::write(a.path().join(".gitignore"), "# local\n").unwrap();
+        std::fs::write(a.path().join("secret.txt"), b"private\0bytes").unwrap();
+        assert_eq!(
+            sh(
+                &exec,
+                a.path(),
+                &["ls-files", "--others", "--exclude-standard"]
+            )
+            .await,
+            "secret.txt"
+        );
+        let index = std::fs::read(a.path().join(".git/index")).unwrap();
+
+        let result = update_repository(&exec, a.path(), method, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(a.path().join("secret.txt")).unwrap(),
+            b"private\0bytes"
+        );
+        assert!(!result.outcome.is_success());
+        assert!(result.outcome.output().contains("untracked"));
+        assert_eq!(result.commits, 0);
+        assert_eq!(sh(&exec, a.path(), &["rev-parse", "HEAD"]).await, head);
+        assert_eq!(
+            sh(&exec, a.path(), &["rev-parse", "origin/master"]).await,
+            remote
+        );
+        assert_eq!(std::fs::read(a.path().join(".git/index")).unwrap(), index);
+        assert_eq!(
+            std::fs::read(a.path().join(".gitignore")).unwrap(),
+            b"# local\n"
+        );
+        assert_eq!(sh(&exec, a.path(), &["stash", "list"]).await, "");
+    }
+
+    #[tokio::test]
+    async fn autostash_merge_does_not_overwrite_a_newly_ignored_file() {
+        check_autostash_ignore_change(UpdateMethod::Merge).await;
+    }
+
+    #[tokio::test]
+    async fn autostash_rebase_does_not_overwrite_a_newly_ignored_file() {
+        check_autostash_ignore_change(UpdateMethod::Rebase).await;
     }
 
     #[tokio::test]
@@ -1634,10 +1655,18 @@ mod tests {
         sh(&exec, b.path(), &["push", "-q"]).await;
         commit_file(&exec, a.path(), "y", "from a").await;
 
+        let old = sh(&exec, a.path(), &["rev-parse", "HEAD"]).await;
+        sh(&exec, a.path(), &["branch", "neighbor"]).await;
+        sh(&exec, a.path(), &["config", "rebase.updateRefs", "true"]).await;
+
         let up = update_repository(&exec, a.path(), UpdateMethod::Rebase, None)
             .await
             .unwrap();
         assert!(up.outcome.is_success(), "{}", up.outcome.output());
+        assert_eq!(
+            sh(&exec, a.path(), &["rev-parse", "refs/heads/neighbor"]).await,
+            old
+        );
         assert_eq!(
             subjects(&exec, a.path()).await,
             vec!["from a", "from b", "base"]
