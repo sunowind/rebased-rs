@@ -389,7 +389,11 @@ async fn integrate_update(
     if preflight.is_ok() {
         if let Some(saver) = saver.as_deref_mut() {
             saved = saver.save(exec, root, "update").await?;
-            if saved {
+            if method == UpdateMethod::Rebase {
+                // A tracked-only or no-op stash can leave untracked files.
+                // Upstream ignore rules may hide them during intermediate replay.
+                preflight = engine::ensure_no_untracked_files(exec, root).await;
+            } else if saved {
                 preflight = engine::ensure_no_ignored_files(exec, root).await;
             }
         }
@@ -1135,6 +1139,78 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn explicit_update_rebase_checks_files_left_by_the_saver_before_replay() {
+        let (_bare, a, b, exec) = remote_setup("intermediate-secret").await;
+        std::fs::write(b.path().join(".gitignore"), "secret.txt\n").unwrap();
+        commit_all(&exec, b.path(), "start ignoring secret").await;
+        sh(&exec, b.path(), &["push", "-q"]).await;
+
+        let root = a.path();
+        commit_file(&exec, root, "secret", "tracked only during replay").await;
+        sh(&exec, root, &["mv", "secret.txt", "archived.txt"]).await;
+        commit_all(&exec, root, "move tracked file").await;
+        std::fs::write(root.join("secret.txt"), b"private\0bytes").unwrap();
+        let preview = ResetPreview::read(&exec, root).await.unwrap();
+        let update = async |policy| {
+            update_reviewed(&exec, &preview, UpdateMethod::Rebase, policy, || true)
+                .await
+                .unwrap()
+        };
+
+        // A tracked-only stash may have nothing to save, or may save and
+        // need to restore another edit. Neither case protects secret.txt.
+        for dirty in [false, true] {
+            let content = if dirty { "tracked draft\n" } else { "base\n" };
+            if dirty {
+                std::fs::write(root.join("base.txt"), content).unwrap();
+            }
+            let result = update(CleanWorkingTreePolicy::Stash).await;
+            assert_eq!(
+                std::fs::read(root.join("secret.txt")).unwrap(),
+                b"private\0bytes"
+            );
+            assert_eq!(
+                std::fs::read(root.join("archived.txt")).unwrap(),
+                b"secret\n"
+            );
+            assert_eq!(
+                std::fs::read(root.join("base.txt")).unwrap(),
+                content.as_bytes()
+            );
+            assert_eq!(
+                sh(&exec, root, &["rev-parse", "HEAD"]).await,
+                preview.head()
+            );
+            assert!(!result.outcome.is_success());
+            assert!(result.outcome.output().contains("untracked"));
+            assert_eq!(result.commits, 0);
+            assert_eq!(result.restore.is_some_and(|o| o.is_success()), dirty);
+        }
+
+        // The Shelve fallback includes untracked files, so integration can
+        // safely proceed and recover both the draft and the private bytes.
+        let result = update(CleanWorkingTreePolicy::Shelve).await;
+        assert!(result.outcome.is_success(), "{}", result.outcome.output());
+        assert!(result.restore.is_some_and(|o| o.is_success()));
+        assert_eq!(
+            sh(&exec, root, &["rev-parse", "HEAD~2"]).await,
+            sh(&exec, b.path(), &["rev-parse", "HEAD"]).await
+        );
+        assert_eq!(
+            std::fs::read(root.join("secret.txt")).unwrap(),
+            b"private\0bytes"
+        );
+        assert_eq!(
+            std::fs::read(root.join("archived.txt")).unwrap(),
+            b"secret\n"
+        );
+        assert_eq!(
+            std::fs::read(root.join("base.txt")).unwrap(),
+            b"tracked draft\n"
+        );
+    }
+
     async fn check_autostash_ignore_change(method: UpdateMethod) {
         let (_bare, a, b, exec) = remote_setup("dirty-ignore").await;
         commit_file(&exec, b.path(), "secret", "incoming").await;
@@ -1773,7 +1849,8 @@ mod tests {
         sh(&exec, a.path(), &["add", "base.txt"]).await;
         std::fs::write(a.path().join("base.txt"), b"base\nstaged\nunstaged\n").unwrap();
         std::fs::write(a.path().join("untracked"), b"untracked\n").unwrap();
-        let mut saver = StashSaver::new(false);
+        // Successful replay requires a checkpoint that covers the untracked file too.
+        let mut saver = StashSaver::new(true);
         let result = update_repository(&exec, a.path(), UpdateMethod::Rebase, Some(&mut saver))
             .await
             .unwrap();
@@ -1786,6 +1863,10 @@ mod tests {
         assert_eq!(
             subjects(&exec, a.path()).await,
             vec!["mine", "remote", "base"]
+        );
+        assert_eq!(
+            sh(&exec, a.path(), &["show", "refs/stash^3:untracked"]).await,
+            "untracked"
         );
         assert_eq!(sh(&exec, a.path(), &["rev-parse", "stash@{1}"]).await, old);
         assert_eq!(
