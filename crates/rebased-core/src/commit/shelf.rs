@@ -15,8 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::commit::git_ops::{self, delete_files_only, rollback_changes};
 use crate::commit::patch::{
-    apply_patch, build_patch, read_patch_utf8, split_patch, unquote, PatchFile, PatchPurpose,
-    PatchResult,
+    apply_patch, build_patch, read_patch_utf8, split_patch, PatchFile, PatchPurpose, PatchResult,
 };
 use crate::commit::{new_id, unix_now_secs};
 use crate::error::CoreError;
@@ -64,6 +63,44 @@ fn has_patch_change(section: &str) -> bool {
         || (has("copy from ") && has("copy to "))
 }
 
+// These names become literal Git pathspecs after apply. Unlike a display
+// decoder, never drop an escape or substitute a replacement character.
+fn shelf_git_path(value: &str) -> Option<String> {
+    if !value.starts_with('"') {
+        return (!value.is_empty() && !value.contains(['\\', '"', '\0'])).then(|| value.to_owned());
+    }
+    let mut input = value.strip_prefix('"')?.strip_suffix('"')?.bytes();
+    let mut bytes = Vec::with_capacity(value.len());
+    while let Some(byte) = input.next() {
+        bytes.push(match byte {
+            b'"' => return None,
+            b'\\' => match input.next()? {
+                b'a' => 7,
+                b'b' => 8,
+                b't' => b'\t',
+                b'n' => b'\n',
+                b'v' => 11,
+                b'f' => 12,
+                b'r' => b'\r',
+                c @ (b'"' | b'\\') => c,
+                high @ b'0'..=b'3' => {
+                    let (mid @ b'0'..=b'7', low @ b'0'..=b'7') = (input.next()?, input.next()?)
+                    else {
+                        return None;
+                    };
+                    (high - b'0') * 64 + (mid - b'0') * 8 + (low - b'0')
+                }
+                _ => return None,
+            },
+            c => c,
+        });
+    }
+    if bytes.is_empty() || bytes.contains(&0) {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
 // Git leaves spaces unquoted, including a literal " b/" in either name.
 // Enumerate possible splits; callers must match a unique complete pair.
 fn header_pairs(section: &str) -> impl Iterator<Item = (String, String)> + '_ {
@@ -77,8 +114,8 @@ fn header_pairs(section: &str) -> impl Iterator<Item = (String, String)> + '_ {
         if !right.starts_with("b/") && !right.starts_with("\"b/") {
             return None;
         }
-        let old = unquote(&header[..i]);
-        let new = unquote(right);
+        let old = shelf_git_path(&header[..i])?;
+        let new = shelf_git_path(right)?;
         Some((
             old.strip_prefix("a/")?.to_owned(),
             new.strip_prefix("b/")?.to_owned(),
@@ -677,13 +714,15 @@ impl Shelf {
             let field = |prefix: &str| {
                 section
                     .lines()
-                    .find_map(|l| l.strip_prefix(prefix).map(unquote))
+                    .find_map(|l| l.strip_prefix(prefix))
+                    .map(|value| shelf_git_path(value).ok_or_else(invalid))
+                    .transpose()
             };
             let (path, old_path, status) = match (
-                field("rename from "),
-                field("rename to "),
-                field("copy from "),
-                field("copy to "),
+                field("rename from ")?,
+                field("rename to ")?,
+                field("copy from ")?,
+                field("copy to ")?,
             ) {
                 (Some(old), Some(path), None, None) => (path, Some(old), ChangeStatus::Renamed),
                 (None, None, Some(old), Some(path)) => (path, Some(old), ChangeStatus::Copied),
@@ -1263,6 +1302,71 @@ mod tests {
         assert!(!has_patch_change(
             "diff --git a/data b/data\nGIT binary patch\n"
         ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn imported_git_escapes_never_retarget_the_plain_name_neighbor() {
+        let exec = test_executor();
+        let source = TempDir::new("shelf-quoted-source");
+        let target = TempDir::new("shelf-quoted-target");
+        let storage = TempDir::new("shelf-quoted-store");
+        for dir in [source.path(), target.path()] {
+            init_repo(&exec, dir).await;
+            fs::write(dir.join("old\rx"), "source\n").unwrap();
+            fs::write(dir.join("oldrx"), "neighbor\n").unwrap();
+            commit_all(&exec, dir, "base").await;
+        }
+        exec.run(Some(source.path()), &["mv", "old\rx", "renamed"])
+            .await
+            .unwrap();
+        let patch = exec
+            .run(
+                Some(source.path()),
+                &["diff", "--binary", "--cached", "-M", "HEAD"],
+            )
+            .await
+            .unwrap()
+            .stdout_utf8();
+        assert!(patch.contains("rename from \"old\\rx\""));
+        let dir = target.path();
+        fs::write(dir.join("oldrx"), "index only\n").unwrap();
+        exec.run(Some(dir), &["add", "--", "oldrx"]).await.unwrap();
+        fs::write(dir.join("oldrx"), "unstaged neighbor\n").unwrap();
+        let neighbor = ["ls-files", "--stage", "-z", "--", "oldrx"];
+        let index_before = exec.run(Some(dir), &neighbor).await.unwrap().stdout;
+        let mut shelf = Shelf::new(storage.path().to_path_buf()).unwrap();
+        let root = dir.to_string_lossy();
+        let repo = open_repo(&exec, dir);
+        shelf.import_patch(&root, "quoted", &patch).unwrap();
+        let row = shelf.list().remove(0);
+        assert!(!shelf
+            .unshelve(&exec, &repo, &row.id, None, false)
+            .await
+            .unwrap());
+        assert_eq!(
+            exec.run(Some(dir), &neighbor).await.unwrap().stdout,
+            index_before
+        );
+        assert_eq!(out(&exec, dir, &["show", ":oldrx"]).await, "index only");
+        assert_eq!(fs::read(dir.join("oldrx")).unwrap(), b"unstaged neighbor\n");
+        assert_eq!(row.files[0].old_path.as_deref(), Some("old\rx"));
+        assert!(!dir.join("old\rx").exists());
+        assert_eq!(fs::read(dir.join("renamed")).unwrap(), b"source\n");
+        assert_eq!(out(&exec, dir, &["show", ":renamed"]).await, "source");
+        assert_eq!(out(&exec, dir, &["ls-files", "--", "old\rx"]).await, "");
+    }
+
+    #[test]
+    fn shelf_rejects_lossy_or_invalid_git_path_escapes_before_publishing() {
+        let storage = TempDir::new("shelf-quoted-invalid");
+        let mut shelf = Shelf::new(storage.path().to_path_buf()).unwrap();
+        for bad in ["\\377", "\\777", "\\0", "\\000", "\\q", "\\12"] {
+            let patch = format!("diff --git \"a/name{bad}\" b/new\nsimilarity index 100%\nrename from \"name{bad}\"\nrename to new\n");
+            assert!(shelf.import_patch("/fixture", "bad", &patch).is_err());
+        }
+        assert!(shelf.list().is_empty());
+        assert!(fs::read_dir(storage.path()).unwrap().next().is_none());
     }
 
     #[cfg(unix)]
