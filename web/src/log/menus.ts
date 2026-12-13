@@ -536,12 +536,12 @@ export async function changesMenu(store: LogStore, anchor: Anchor, changes: Chan
   const fileDiff = file && range ? { file, ...range } : undefined;
   const history = file ? store.fileHistoryAction([file]) : undefined;
   const previewable = !!fileDiff && !snapshot?.toParents && fileDiff.file.status !== 'D';
-  const sourceSelectionStale = store.selectionGuard();
   const source = file && snapshot && onOpenFile && !store.detailsLoading &&
     file.status !== 'D' && file.path && store.repos.some(repo => repo.root === file.root) &&
     (snapshot.toParents ? snapshot.toParents.some(group => group.changes.includes(file)) : snapshot.changes.includes(file))
     ? { root: file.root, path: file.path } : undefined;
-  const editSource = source && onOpenFile ? () => {
+  const sourceSelectionStale = source ? store.selectionGuard() : undefined;
+  const editSource = source && onOpenFile && sourceSelectionStale ? () => {
     if (!sourceSelectionStale() && snapshot === store.details && store.detailsMatchSelection &&
         !store.detailsLoading && store.repos.some(repo => repo.root === source.root)) {
       onOpenFile(source.root, source.path);
