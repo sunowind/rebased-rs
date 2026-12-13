@@ -34,6 +34,8 @@ describe('Log tracked branch picker', () => {
     expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe(first);
     expect((screen.getByRole('button', { name: 'OK' }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Enter' });
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: second } });
+    expect((screen.getByRole('button', { name: 'OK' }) as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(cancel).toHaveBeenCalledOnce();
     expect(submit).not.toHaveBeenCalled();

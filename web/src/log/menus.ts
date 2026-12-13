@@ -426,6 +426,11 @@ export function refActions(store: LogStore, r: MergedRef, current: string | unde
   const checkout = { label: t('Checkout'), disabled: !target,
     action: () => { if (target) store.sendAction('branch', { id: 'checkout', ...target }); } };
   const create = { label: t("New Branch from '{0}'…", r.name), ...newBranchFrom(store, r) };
+  const upstream = r.upstream;
+  const track = {
+    disabled: !target,
+    action: () => { if (target) store.sendAction('branch', { id: 'trackRemote', ...target, arg: upstream }); },
+  };
   const update = selectedUpdate(store, [r]);
   const comparison = compareRef(store, r);
   const act = (id: string) => () => sendBranchAction(store, id, r);
@@ -453,7 +458,7 @@ export function refActions(store: LogStore, r: MergedRef, current: string | unde
       { separator: true },
       { label: t('Update'), icon: 'vcs/update', ...update },
       { label: t('Push…'), icon: 'vcs/push', shortcut: 'Ctrl+Shift+K', action: act('push') },
-      { label: t('Tracked Branch…'), action: act('trackRemote') },
+      { label: t('Tracked Branch…'), ...track },
       { separator: true },
       { label: t('Rename…'), shortcut: 'F2', ...edit('rename') },
       { separator: true },
@@ -476,7 +481,7 @@ export function refActions(store: LogStore, r: MergedRef, current: string | unde
     entries.push(
       { label: t('Update'), icon: 'vcs/update', disabled: update.disabled || !(r.all ?? [r]).some(row => row.upstream), action: update.action },
       { label: t('Push…'), icon: 'vcs/push', action: act('push') },
-      { label: t('Tracked Branch…'), action: act('trackRemote') },
+      { label: t('Tracked Branch…'), ...track },
       { separator: true },
       { label: t('Rename…'), ...edit('rename') },
       { label: t('Delete'), icon: 'general/delete', ...edit('delete') },

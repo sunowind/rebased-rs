@@ -1315,6 +1315,18 @@ describe('Log branches pane: two roots sharing branch and tag names', () => {
     arg: current ? 'origin/main' : 'origin/feature/x',
   });
 
+  it('C09.22: the Log and popup use the same pinned local branch and upstream', async () => {
+    await show();
+    reply('action', undefined);
+    fireEvent.contextMenu(local(1));
+    const item = screen.getByRole('menuitem', { name: 'Tracked Branch…' });
+    store!.repos[1].head.hash = hash(90);
+    store!.refs.find(r => r.root === roots[1] && r.name === 'feature/x' && r.type === 'local')!.upstream = 'origin/other';
+    fireEvent.click(item);
+    expect(callsOf('action')).toHaveLength(1);
+    expect(paramsOf('action')).toEqual({ command: 'branch', args: { id: 'trackRemote', ...update(1) } });
+  });
+
   it('C07.14: Update Selected captures the tracked local in B, never its namesake in A', async () => {
     await show();
     reply('action', undefined);

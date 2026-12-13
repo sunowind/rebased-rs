@@ -195,6 +195,38 @@ describe('BranchesPopup: scoped keyboard navigation and dismissal', () => {
     expect(rpcTransport.methods()).toEqual(['branchesReady']);
   });
 
+  it.each([
+    ["Tracked Branch 'origin/topic'…", 'ideagittool.branch.trackRemote'],
+    ['Push…', 'ideagittool.branch.push'],
+    ['Update', 'ideagittool.branch.update'],
+  ])('C09.22/23: %s opens only for the focused non-current branch in the second clone', async (label, action) => {
+    const { key, selected, list } = await show(true);
+    rpcTransport.reply('branchesRefActions', [{ label, action }]);
+    rpcTransport.reply('branchesRunRef', null);
+    list.focus();
+    key('End');
+    expect(list.scrollTop).toBeGreaterThan(0);
+    const addr = { root: '/beta', type: 'local', name: 'topic' };
+    const open = async () => {
+      await act(async () => { key('Enter'); await Promise.resolve(); });
+      expect(selected()).toBe('/beta|local|refs/heads/topic');
+      expect(rpcTransport.paramsOf('branchesRefActions')).toEqual(addr);
+      return screen.findByRole('menuitem', { name: label });
+    };
+    await open();
+    key('Escape');
+    expect(document.activeElement).toBe(list);
+    expect(rpcTransport.callsOf('branchesRunRef')).toHaveLength(0);
+    fireEvent.click(await open());
+    expect(rpcTransport.callsOf('branchesRunRef')).toHaveLength(1);
+    expect(rpcTransport.paramsOf('branchesRunRef')).toEqual({
+      ...addr, action,
+      ...(label === 'Push…' ? {} : {
+        currentBranch: 'main', expectedHead: 'b'.repeat(40), expectedHash: 'a'.repeat(40), arg: 'origin/topic',
+      }),
+    });
+  });
+
   it('pages through a virtual list and back while the list retains focus', async () => {
     const { key, selected, list } = await show(true);
     list.focus();

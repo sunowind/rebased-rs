@@ -272,6 +272,11 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, onRunTo
       action: () => {
         if (it.action?.split('.').pop() === 'checkout') {
           if (request === menuRequest.current && listRef.current) checkout(r);
+        } else if (it.action && r.ref.type === 'local' && /(^|\.)trackRemote$/.test(it.action)) {
+          // runRef already reports picker errors. Don't retarget a stale menu.
+          if (request === menuRequest.current && listRef.current) {
+            fire(commands.branchesRunRef({ ...addr, action: it.action, ...snapshot, arg: upstream }));
+          }
         } else if (it.action && ((r.ref.type === 'local' && /(^|\.)(rename|delete)$/.test(it.action)) ||
                    (r.ref.type === 'tag' && /(^|\.)delete$/.test(it.action)))) {
           if (request === menuRequest.current && listRef.current) editRef(r, it.action);

@@ -764,7 +764,7 @@ pub(crate) async fn branch_action(
         return worktree_action(app, state, &root, &name, args, open).await;
     }
     match action_id {
-        "trackRemote" => open_tracked_branch_dialog(app, state, &root, &name).await,
+        "trackRemote" => open_tracked_branch_dialog(app, state, args, tab_id).await,
         "showDiffWithWorkingTree" => {
             if let Some(request) = ref_worktree_request(
                 state,
@@ -1165,92 +1165,150 @@ fn tracked_branch_root(args: &Value) -> Result<String, RpcError> {
         .ok_or_else(|| invalid("Select a local branch in one repository"))
 }
 
-async fn tracked_branch_refs(
-    exec: &rebased_core::exec::GitExecutor,
-    root: &Path,
-    branch: &str,
-) -> Result<(Option<String>, Vec<rebased_types::Ref>), RpcError> {
-    let refs = engine::list_refs(exec, root, &Default::default()).await?;
-    let current = refs
-        .iter()
-        .find(|reference| {
-            reference.ref_type == rebased_types::RefType::Local && reference.name == branch
-        })
-        .ok_or_else(|| not_found(format!("Local branch not found: {branch}")))?
-        .upstream
-        .clone();
-    let mut remotes: Vec<_> = refs
-        .into_iter()
-        .filter(|reference| reference.ref_type == rebased_types::RefType::Remote)
-        .collect();
-    remotes.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok((current, remotes))
+struct TrackedBranch {
+    pin: checkout::Target,
+    tab: Option<String>,
+    name: String,
+    refs: TrackingRefs,
 }
 
-async fn apply_tracked_branch_choice(
-    exec: &rebased_core::exec::GitExecutor,
-    root: &Path,
-    branch: &str,
-    expected_upstream: Option<&str>,
-    payload: &Value,
-) -> Result<(), RpcError> {
-    let upstream = str_field(payload, "upstream")
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| invalid("Select an upstream"))?;
-    let (current, remotes) = tracked_branch_refs(exec, root, branch).await?;
-    if current.as_deref() != expected_upstream {
-        return Err(invalid(
-            "The tracked branch changed. Reopen the dialog to review the current branch.",
-        ));
-    }
-    if !remotes
-        .iter()
-        .any(|reference| reference.full_name == upstream)
+struct TrackingRefs {
+    // Short names are for display only. Git may disambiguate by returning
+    // "remotes/origin/main" when a tag called "origin/main" exists.
+    current: String,
+    upstream: String,
+    choices: std::collections::BTreeMap<String, String>,
+}
+
+fn tracking_changed() -> RpcError {
+    invalid(
+        "The branch or its upstream changed. Reopen the dialog to review the current references.",
+    )
+}
+
+async fn tracked_branch_refs(
+    state: &AppState,
+    pin: &checkout::Target,
+    name: &str,
+) -> Result<TrackingRefs, RpcError> {
+    let full = format!("refs/heads/{name}");
+    let output = state
+        .executor
+        .run(
+            Some(Path::new(&pin.root)),
+            &[
+                "for-each-ref",
+                "--format=%(refname)%00%(objectname)%00%(symref)%00%(upstream:short)%00%(upstream)",
+                "--",
+                &full,
+                "refs/remotes",
+            ],
+        )
+        .await?;
+    let mut local = None;
+    let mut choices = std::collections::BTreeMap::new();
+    for line in std::str::from_utf8(&output.stdout)
+        .map_err(|_| tracking_changed())?
+        .lines()
     {
-        return Err(invalid("The selected remote branch is unavailable"));
+        let parts: Vec<_> = line.split('\0').collect();
+        let [reference, oid, symbolic, short, upstream] = parts.as_slice() else {
+            return Err(tracking_changed());
+        };
+        if !symbolic.is_empty() {
+            continue;
+        }
+        if *reference == full && *oid == pin.hash {
+            local = Some((short.to_string(), upstream.to_string()));
+        } else if reference.starts_with("refs/remotes/") && !reference.ends_with("/HEAD") {
+            choices.insert(reference.to_string(), oid.to_string());
+        }
     }
-    rebased_core::ops::branches::track_remote(exec, root, branch, &upstream).await?;
-    Ok(())
+    let (current, upstream) = local.ok_or_else(tracking_changed)?;
+    Ok(TrackingRefs {
+        current,
+        upstream,
+        choices,
+    })
+}
+
+impl TrackedBranch {
+    async fn capture(state: &AppState, args: &Value, tab: Option<&str>) -> Result<Self, RpcError> {
+        let (pin, full) = checkout::capture_ref(state, args, tab).await?;
+        let name = full
+            .strip_prefix("refs/heads/")
+            .ok_or_else(tracking_changed)?
+            .to_owned();
+        if engine::is_valid_branch_name(&name).is_some() {
+            return Err(tracking_changed());
+        }
+        let refs = tracked_branch_refs(state, &pin, &name).await?;
+        if refs.current != str_field(args, "arg").unwrap_or_default() {
+            return Err(tracking_changed());
+        }
+        Ok(Self {
+            pin,
+            tab: tab.map(str::to_owned),
+            name,
+            refs,
+        })
+    }
+
+    fn props(&self) -> Value {
+        let refs = &self.refs;
+        let choices: Vec<_> = refs.choices.keys().map(|reference| json!({
+            "value":reference, "label":reference.strip_prefix("refs/remotes/").unwrap_or(reference)
+        })).collect();
+        let initial = refs
+            .choices
+            .contains_key(&refs.upstream)
+            .then_some(&refs.upstream);
+        json!({
+            "root":self.pin.root, "branch":self.name, "current":refs.current,
+            "initial":initial, "choices":choices,
+        })
+    }
+
+    async fn apply(&self, state: &AppState, payload: &Value) -> Result<(), RpcError> {
+        let upstream = str_field(payload, "upstream")
+            .filter(|value| !value.is_empty() && value != &self.refs.upstream)
+            .ok_or_else(|| invalid("Select a different upstream"))?;
+        let expected = self
+            .refs
+            .choices
+            .get(&upstream)
+            .ok_or_else(|| invalid("The selected remote branch is unavailable"))?;
+        let _guard = state.commit.lock().await;
+        self.pin.verify_ref(state, self.tab.as_deref()).await?;
+        let root = Path::new(&self.pin.root);
+        checkout::tracking_branch(state, root, &upstream).await?;
+        let latest = tracked_branch_refs(state, &self.pin, &self.name).await?;
+        if latest.upstream != self.refs.upstream || latest.choices.get(&upstream) != Some(expected)
+        {
+            return Err(tracking_changed());
+        }
+        rebased_core::ops::branches::track_remote(&state.executor, root, &self.name, &upstream)
+            .await?;
+        Ok(())
+    }
 }
 
 async fn open_tracked_branch_dialog(
     app: &AppHandle,
     state: &AppState,
-    root: &str,
-    branch: &str,
+    args: &Value,
+    tab: Option<&str>,
 ) -> Result<Value, RpcError> {
-    let (current, remotes) = tracked_branch_refs(&state.executor, Path::new(root), branch).await?;
-    let choices: Vec<_> = remotes
-        .iter()
-        .map(|reference| json!({ "value": reference.full_name, "label": reference.name }))
-        .collect();
-    let initial = remotes
-        .iter()
-        .find(|reference| Some(reference.name.as_str()) == current.as_deref())
-        .map(|reference| reference.full_name.as_str());
-    let props = json!({
-        "root": root, "branch": branch, "current": current, "initial": initial, "choices": choices,
-    });
+    let target = Arc::new(TrackedBranch::capture(state, args, tab).await?);
+    let props = target.props();
     let app_handle = app.clone();
-    let root_owned = root.to_string();
-    let branch_owned = branch.to_string();
     let methods = dialog::submit_operation(move |payload| {
         let app = app_handle.clone();
-        let root = root_owned.clone();
-        let branch = branch_owned.clone();
-        let current = current.clone();
+        let target = target.clone();
         async move {
             let state = app.state::<AppState>();
-            let root = require_open_repo(&state, &root)?;
-            apply_tracked_branch_choice(
-                &state.executor,
-                Path::new(&root),
-                &branch,
-                current.as_deref(),
-                &payload,
-            )
-            .await?;
-            crate::handlers::ops::after_dialog_operation(&app, &state, &root).await;
+            target.apply(&state, &payload).await?;
+            crate::handlers::ops::after_dialog_operation(&app, &state, &target.pin.root).await;
             Ok(Value::Null)
         }
     });
@@ -5769,6 +5827,98 @@ mod tests {
         assert!(git(&other, &["for-each-ref"]).is_empty());
     }
 
+    #[tokio::test]
+    async fn tracked_branch_prefills_the_upstream_when_a_tag_shares_its_name() {
+        use test_support::{commit_all, git, write};
+        if !test_support::isolated(
+            "handlers::log::tests::tracked_branch_prefills_the_upstream_when_a_tag_shares_its_name",
+        ) {
+            return;
+        }
+        let mut cleanup = test_support::Cleanup::new();
+        let a = cleanup.repo("track-a").canonicalize().unwrap();
+        let b = cleanup.repo("track-b").canonicalize().unwrap();
+        let state = test_state();
+        for repo in [&a, &b] {
+            let run = |args: &[&str]| git(repo, args);
+            run(&["remote", "add", "origin", "/unused-fixture-origin"]);
+            run(&["remote", "add", "team/review", "/unused-fixture-team"]);
+            run(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+            run(&["tag", "topic"]);
+            write(repo, "a.txt", repo.to_str().unwrap());
+            commit_all(repo, "other tip");
+            run(&["branch", "topic"]);
+            run(&["branch", "-u", "refs/remotes/origin/main", "topic"]);
+            run(&["update-ref", "refs/remotes/team/review/release/v2", "HEAD"]);
+            run(&["tag", "origin/main"]);
+            run(&["tag", "team/review/release/v2", "HEAD^"]);
+            write(repo, "a.txt", "staged");
+            run(&["add", "a.txt"]);
+            write(repo, "a.txt", "unstaged");
+            state.repos.open(repo).await.unwrap().unwrap();
+        }
+        state.set_active_root(Some(a.to_string_lossy().into_owned()));
+        let run = |args: &[&str]| git(&b, args);
+        let snapshot = |repo: &Path| {
+            (
+                git(repo, &["show-ref", "--head"]),
+                git(repo, &["symbolic-ref", "HEAD"]),
+                std::fs::read(repo.join(".git/index")).unwrap(),
+                std::fs::read(repo.join("a.txt")).unwrap(),
+            )
+        };
+        let config = |repo: &Path| std::fs::read(repo.join(".git/config")).unwrap();
+        let a_before = (snapshot(&a), config(&a));
+        let b_before = snapshot(&b);
+        let old = config(&b);
+        let request = json!({"type":"local","name":"topic","root":b,"currentBranch":"main",
+            "expectedHash":run(&["rev-parse","refs/heads/topic"]).trim(),"expectedHead":run(&["rev-parse","HEAD"]).trim(),
+            "arg":run(&["for-each-ref","--format=%(upstream:short)","refs/heads/topic"]).trim()});
+        let target = TrackedBranch::capture(&state, &request, None)
+            .await
+            .unwrap();
+        let props = target.props();
+        assert_eq!(props["root"], json!(b));
+        assert_eq!(props["branch"], "topic");
+        assert_eq!(props["initial"], "refs/remotes/origin/main");
+        let selected = "refs/remotes/team/review/release/v2";
+        assert!(props["choices"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"value":selected,"label":"team/review/release/v2"})));
+        assert_eq!(config(&b), old);
+        let payload = json!({"upstream":selected});
+        run(&["update-ref", selected, "HEAD^"]);
+        assert!(target.apply(&state, &payload).await.is_err());
+        assert_eq!(config(&b), old);
+        run(&["update-ref", selected, "HEAD"]);
+        run(&["update-ref", "refs/heads/topic", "HEAD^"]);
+        assert!(target.apply(&state, &payload).await.is_err());
+        assert!(TrackedBranch::capture(&state, &request, None)
+            .await
+            .is_err());
+        assert_eq!(config(&b), old);
+        run(&["update-ref", "refs/heads/topic", "HEAD"]);
+        let target = TrackedBranch::capture(&state, &request, None)
+            .await
+            .unwrap();
+        target.apply(&state, &payload).await.unwrap();
+        assert_eq!(
+            run(&["config", "branch.topic.remote"]).trim(),
+            "team/review"
+        );
+        assert_eq!(
+            run(&["config", "branch.topic.merge"]).trim(),
+            "refs/heads/release/v2"
+        );
+        assert_eq!(
+            run(&["for-each-ref", "--format=%(upstream)", "refs/heads/topic"]).trim(),
+            selected
+        );
+        assert_eq!(snapshot(&b), b_before);
+        assert_eq!((snapshot(&a), config(&a)), a_before);
+    }
+
     #[test]
     fn tracked_branch_action_requires_one_explicit_local_repository() {
         for args in [
@@ -5787,7 +5937,11 @@ mod tests {
 
     #[tokio::test]
     async fn tracked_branch_requires_an_explicit_available_choice_to_change_config() {
-        let dir = crate::handlers::test_support::init_repo("tracked-branch-choice");
+        let mut cleanup = test_support::Cleanup::new();
+        let dir = cleanup
+            .repo("tracked-branch-choice")
+            .canonicalize()
+            .unwrap();
         let git = |args: &[&str]| crate::handlers::test_support::git(&dir, args);
         git(&["remote", "add", "origin", "/unused-fixture-origin"]);
         git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
@@ -5795,47 +5949,37 @@ mod tests {
         git(&["branch", "feature"]);
         git(&["branch", "-u", "origin/main", "feature"]);
         let state = test_state();
-
-        let payloads = [
+        state.repos.open(&dir).await.unwrap().unwrap();
+        let head = git(&["rev-parse", "HEAD"]);
+        let request = json!({"type":"local","root":dir,"name":"feature","currentBranch":"main",
+            "expectedHash":head.trim(),"expectedHead":head.trim(),"arg":"origin/main"});
+        let target = TrackedBranch::capture(&state, &request, None)
+            .await
+            .unwrap();
+        for payload in [
             json!({}),
             json!({ "upstream": "" }),
             json!({ "upstream": "refs/remotes/origin/missing" }),
+            json!({ "upstream": "refs/remotes/origin/main" }),
             json!({ "upstream": "refs/heads/main" }),
-        ];
-        for payload in payloads {
-            assert!(apply_tracked_branch_choice(
-                &state.executor,
-                &dir,
-                "feature",
-                Some("origin/main"),
-                &payload,
-            )
-            .await
-            .is_err());
+        ] {
+            assert!(target.apply(&state, &payload).await.is_err());
             assert_eq!(
                 git(&["config", "--get", "branch.feature.merge"]).trim(),
                 "refs/heads/main"
             );
         }
         let change = json!({ "upstream": "refs/remotes/origin/develop" });
-        assert!(apply_tracked_branch_choice(
-            &state.executor,
-            &dir,
-            "feature",
-            Some("origin/stale"),
-            &change,
-        )
-        .await
-        .is_err());
-        apply_tracked_branch_choice(
-            &state.executor,
-            &dir,
-            "feature",
-            Some("origin/main"),
-            &change,
-        )
-        .await
-        .unwrap();
+        git(&["branch", "--unset-upstream", "feature"]);
+        assert!(target.apply(&state, &change).await.is_err());
+        assert!(TrackedBranch::capture(&state, &request, None)
+            .await
+            .is_err());
+        let mut unset = request;
+        unset["arg"] = Value::Null;
+        let new = TrackedBranch::capture(&state, &unset, None).await.unwrap();
+        assert_eq!(new.props()["initial"], Value::Null);
+        new.apply(&state, &change).await.unwrap();
         assert_eq!(
             git(&["config", "--get", "branch.feature.merge"]).trim(),
             "refs/heads/develop"
