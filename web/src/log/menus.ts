@@ -453,9 +453,21 @@ export async function changesMenu(store: LogStore, anchor: Anchor, changes: Chan
   const single = store.selection.size === 1;
   const merge = single && (store.selectedRows()[0]?.p.length ?? 0) > 1;
   // In-memory editing (GitSingleCommitEditingAction): one commit of the current branch, no merges, no operation in progress.
-  const info = single ? await store.contextInfo(store.selectedRows().map(r => r.h)) : undefined;
-  const editable = !!info && info.inHead && !info.hasMerges && info.operation === 'none' && !none;
-  const all = changes.length >= (store.details?.changes.length ?? 0);
+  const rows = store.selectedRows();
+  const listed = snapshot && patch && rows.length === 1 && rows[0].h === patchCommit?.hash
+    && store.init.mode === 'log' && changes.length === selectedFiles.length
+    && selectedFiles.every(f => snapshot.changes.includes(f) && !f.oldPath && ['A', 'M', 'D'].includes(f.status))
+    ? replayTarget(store, rows) : undefined;
+  const reviewed = listed?.expectedBranch && listed.root === patch?.root ? listed : undefined;
+  const info = single ? await store.contextInfo(rows.map(r => r.h)) : undefined;
+  const editable = !!reviewed && !!info && info.inHead && !info.hasMerges && !info.mixedRoots && info.operation === 'none';
+  const all = selectedFiles.length >= (snapshot?.changes.length ?? 0);
+  const edit = (id: 'dropSelected' | 'extractSelected') => () => {
+    if (!editable || !reviewed || !snapshot || store.details !== snapshot ||
+        !store.detailsMatchSelection || !canRestoreSelectedFiles(store, selectedFiles) ||
+        (id === 'extractSelected' && all)) return;
+    store.sendAction('change', { ...reviewed, id, changes: selectedFiles, left: snapshot.left, right: snapshot.right });
+  };
   const first = changes[0];
   const hash = store.selectedRows()[0]?.h;
   showMenu(
@@ -490,8 +502,8 @@ export async function changesMenu(store: LogStore, anchor: Anchor, changes: Chan
       { separator: true },
       { label: t('Restore Selected Files from Parent'), icon: 'vcs/revert', disabled: !canRestoreSelectedFiles(store, selectedFiles), action: restore('revertSelected') },
       { label: t('Restore Selected Files from Commit'), disabled: !canRestoreSelectedFiles(store, selectedFiles), action: restore('applySelected') },
-      { label: t('Drop Selected Changes'), disabled: !editable, action: c('dropSelected') },
-      { label: t('Extract Selected Changes to Separate Commit…'), disabled: !editable || all, action: c('extractSelected') },
+      { label: t('Drop Selected Changes'), disabled: !editable, action: edit('dropSelected') },
+      { label: t('Extract Selected Changes to Separate Commit…'), disabled: !editable || all, action: edit('extractSelected') },
       { label: t('Create Patch…'), icon: 'vcs/patch', disabled: !patch,
         action: () => { if (patch) store.sendAction('change', patch); } },
       { label: t('Get (Preview Only)'), icon: 'general/download', disabled: !previewable, action: openFileDiff('get') },

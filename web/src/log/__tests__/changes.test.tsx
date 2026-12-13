@@ -592,3 +592,73 @@ it('keeps deleted files out of preview actions and drops history from an old tab
   fireEvent.click(history);
   expect(onFileHistory).not.toHaveBeenCalled();
 });
+
+describe('Changed Files scoped history edit', () => {
+  const selected = change('[x] task', { root: '/B/project' });
+  const neighbor = change('x task', { root: '/B/project' });
+  const labels = ['Drop Selected Changes', 'Extract Selected Changes to Separate Commit…'];
+  const enabled = { refs: [], inHead: true, pushed: false, hasMerges: false, operation: 'none', isHead: false };
+  const edits = () => callsOf('action').map(c => c.params).filter(p =>
+    ['extractSelected', 'dropSelected'].includes((p.args as { id: string }).id));
+  async function open() {
+    reply('action', null);
+    reply('context', enabled);
+    reply('rows', { start: 0, rows: [row(2, { r: 0 }), row(1, { r: 1 })], total: 2, done: true, gen: 1 });
+    const s = create({
+      root: '/A/project', multi: true, repos: ['/A/project', '/B/project'].map((root, i) =>
+        ({ root, name: 'project', color: i, head: { branch: 'main', hash: hash(8 + i), detached: false, operation: 'none' } })),
+    });
+    await s.start();
+    s.selection = new Set([hash(1)]);
+    s.details = details([selected, neighbor], { left: hash(0), right: hash(1) });
+    s.details.details[0].root = selected.root;
+    renderPanel(s);
+    return s;
+  }
+
+  it.each(labels)('C06.14/15 %s pins B and only its clicked file, not the previously selected row', async name => {
+    await open();
+    fireEvent.mouseDown(treeItem(neighbor.path));
+    fireEvent.contextMenu(treeItem(selected.path));
+    const item = await screen.findByRole('menuitem', { name });
+    expect(item.getAttribute('aria-disabled')).not.toBe('true');
+    fireEvent.click(item);
+    expect(edits()).toEqual([{ command: 'change', args: {
+      id: name === labels[0] ? 'dropSelected' : 'extractSelected',
+      root: selected.root, hashes: [hash(1)], left: hash(0), right: hash(1),
+      expectedHead: hash(9), expectedBranch: 'main', changes: [selected],
+    } }]);
+  });
+
+  it.each(labels)('C06.14/15 %s never combines stale B paths with a new selected hash', async name => {
+    const s = await open();
+    fireEvent.contextMenu(treeItem(selected.path));
+    const item = await screen.findByRole('menuitem', { name });
+    act(() => {
+      s.selection = new Set([hash(2)]);
+      s.details = details([change('different')], { right: hash(2), left: hash(1) });
+      s.emit(['selection', 'details']);
+    });
+    fireEvent.click(item);
+    expect(edits()).toHaveLength(0);
+  });
+
+  it('C06.15 refuses extracting every file; both actions reject group rows and ineligible context', async () => {
+    await open();
+    fireEvent.mouseDown(treeItem(selected.path));
+    fireEvent.mouseDown(treeItem(neighbor.path), { metaKey: true });
+    fireEvent.contextMenu(treeItem(selected.path));
+    expect((await screen.findByRole('menuitem', { name: labels[1] })).getAttribute('aria-disabled')).toBe('true');
+    closePopup();
+    fireEvent.contextMenu(treeItem('2 files'));
+    for (const name of labels) expect((await screen.findByRole('menuitem', { name })).getAttribute('aria-disabled')).toBe('true');
+    closePopup();
+    for (const extra of [{ operation: 'merge' }, { hasMerges: true }, { inHead: false }, { mixedRoots: true }]) {
+      reply('context', { ...enabled, ...extra });
+      fireEvent.contextMenu(treeItem(selected.path));
+      for (const name of labels) expect((await screen.findByRole('menuitem', { name })).getAttribute('aria-disabled')).toBe('true');
+      closePopup();
+    }
+    expect(edits()).toHaveLength(0);
+  });
+});

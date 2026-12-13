@@ -45,6 +45,7 @@ use crate::AppState;
 mod apply_commits;
 mod checkout;
 mod remove_commits;
+mod selected_changes;
 mod update_ref;
 pub(crate) use checkout::Target as LogResetTarget;
 
@@ -392,7 +393,7 @@ pub async fn action(
             Ok(Value::Null)
         }
         "commit" => commit_action(app, state, tab_id, &args).await,
-        "change" => change_action(app, state, &args).await,
+        "change" => change_action(app, state, tab_id, &args).await,
         "branch" => branch_action(app, state, &args, Some(tab_id)).await,
         "command" => host_command(app, state, &args).await,
         other => Err(invalid(format!("log.action: unknown command {other:?}"))),
@@ -633,7 +634,12 @@ async fn commit_action(
     }
 }
 
-async fn change_action(app: &AppHandle, state: &AppState, args: &Value) -> Result<Value, RpcError> {
+async fn change_action(
+    app: &AppHandle,
+    state: &AppState,
+    tab_id: &str,
+    args: &Value,
+) -> Result<Value, RpcError> {
     let id = str_field(args, "id").ok_or_else(|| invalid("log.action change requires id"))?;
     let changes: Vec<Change> = args
         .get("changes")
@@ -642,6 +648,9 @@ async fn change_action(app: &AppHandle, state: &AppState, args: &Value) -> Resul
         .transpose()
         .map_err(|e| invalid(format!("invalid changes payload: {e}")))?
         .unwrap_or_default();
+    if matches!(id.as_str(), "dropSelected" | "extractSelected") {
+        return selected_changes::open(app, state, tab_id, args, changes).await;
+    }
     if id == "createPatch" {
         let patch = changed_files_patch(state, args, &changes).await?;
         write_clipboard(app, &patch)?;
@@ -691,35 +700,6 @@ async fn change_action(app: &AppHandle, state: &AppState, args: &Value) -> Resul
                 open_external_path(&root, &change.path)?;
             }
             Ok(Value::Null)
-        }
-        // In-memory editing of one commit (Git 2.38 `commit-tree`): the
-        // selected files are dropped from the commit, never from the local
-        // working copy.
-        "dropSelected" => {
-            let hash = selected_commit(args)?;
-            let value = drop_selected_changes(state, &root, &hash, &changes).await?;
-            refresh_repo(state, &root).await;
-            Ok(value)
-        }
-        "extractSelected" => {
-            let hash = selected_commit(args)?;
-            let Some(message) = dialog::input_message(
-                app,
-                state,
-                "Extract Changes to Separate Commit",
-                "Extracted changes",
-                "OK",
-            )
-            .await?
-            else {
-                return Ok(Value::Null);
-            };
-            if message.trim().is_empty() {
-                return Err(invalid("the commit message cannot be empty"));
-            }
-            let value = extract_selected_changes(state, &root, &hash, &changes, &message).await?;
-            refresh_repo(state, &root).await;
-            Ok(value)
         }
         // Snapshot restoration is not a reverse patch or a cherry-pick.
         "revertSelected" | "applySelected" => {
@@ -1810,14 +1790,6 @@ async fn historical_patch(
         return Err(invalid("The selected patch range changed before export"));
     }
     Ok(result.patch)
-}
-
-/// The commit a change action operates on (`hashes[0]`, newest first).
-fn selected_commit(args: &Value) -> Result<String, RpcError> {
-    str_list_field(args, "hashes")
-        .first()
-        .cloned()
-        .ok_or_else(|| invalid("log.action requires the commit hash"))
 }
 
 /// Ref kind of a `log.action branch` / `branches.runRef` argument: anything

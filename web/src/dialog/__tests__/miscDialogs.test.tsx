@@ -166,3 +166,23 @@ describe('dialog registry', () => {
     expect(rpcTransport.calls).toHaveLength(0);
   });
 });
+
+it('C06.15 shows the reviewed paths and only explicit Extract returns a message to the rewrite', async () => {
+  const props = {
+    extract: true, label: 'Split this commit?', details: 'Repository: /B\nSelected files:\ntask[1].txt',
+    okText: 'Extract Selected Changes', message: 'Extracted changes',
+  };
+  const first = open('log.newCommitMessage', props);
+  expect(screen.getByText(/task\[1\].txt/).textContent).toBe(props.details);
+  fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter', metaKey: true });
+  expect(first.cancel).toHaveBeenCalledOnce();
+  expect(first.submit).not.toHaveBeenCalled();
+  cleanup();
+  const second = open('log.newCommitMessage', props);
+  const area = screen.getByRole('textbox');
+  fireEvent.input(area, { target: { value: '   ' } });
+  expect(button(props.okText).disabled).toBe(true);
+  fireEvent.input(area, { target: { value: 'Only selected' } });
+  fireEvent.click(button(props.okText));
+  await waitFor(() => expect(second.submit).toHaveBeenCalledExactlyOnceWith({ button: props.okText, message: 'Only selected' }));
+});

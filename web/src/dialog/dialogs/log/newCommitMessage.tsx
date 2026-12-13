@@ -11,6 +11,7 @@ export interface NewCommitMessageProps {
   okText?: string;
   shelfRename?: boolean;
   squash?: boolean;
+  extract?: boolean;
   details?: string;
 }
 
@@ -18,9 +19,10 @@ export interface NewCommitMessageProps {
 registerDialog<NewCommitMessageProps>('log.newCommitMessage', ({ props, submit, cancel }) => {
   const [message, setMessage] = useState(props.message);
   const [error, setError] = useState<string>();
+  const review = props.squash ? 'Squash Commits' : props.extract ? 'Extract Selected Changes' : undefined;
   const ok = async () => {
     if (!message.trim()) return;
-    const e = await submit(props.squash ? { button: 'Squash Commits', message } : { message });
+    const e = await submit(review ? { button: review, message } : { message });
     if (e !== undefined) setError(e || undefined);
   };
   return (
@@ -28,19 +30,19 @@ registerDialog<NewCommitMessageProps>('log.newCommitMessage', ({ props, submit, 
       title={props.squash ? t('Squash Commits…') : props.shelfRename ? t('Rename Shelved Changelist') : t('New Commit Message')}
       width={600}
       onCancel={cancel}
-      onOk={props.squash ? cancel : ok}
+      onOk={review ? cancel : ok}
       error={error}
       buttons={
         <>
-          <Button primary={props.squash} onClick={cancel}>{t('Cancel')}</Button>
-          <Button primary={!props.squash} onClick={ok} disabled={!message.trim()}>
+          <Button primary={!!review} onClick={cancel}>{t('Cancel')}</Button>
+          <Button primary={!review} onClick={ok} disabled={!message.trim()}>
             {props.squash ? t('Squash Commits…') : props.shelfRename ? t('Rename') : props.okText ?? t('OK')}
           </Button>
         </>
       }
     >
       {props.label && <div style={{ padding: '2px 0 4px' }}>{props.label}</div>}
-      {props.squash && props.details && <pre class="mono secondary" style={{ whiteSpace: 'pre-wrap', maxHeight: '150px', overflow: 'auto', userSelect: 'text' }}>{props.details}</pre>}
+      {review && props.details && <pre class="mono secondary" style={{ whiteSpace: 'pre-wrap', maxHeight: '150px', overflow: 'auto', userSelect: 'text' }}>{props.details}</pre>}
       <textarea
         class="text-area mono"
         rows={12}
