@@ -770,11 +770,12 @@ export function App() {
             setPalettePrefix(prev => (prev === null ? '' : prev));
             break;
           case 'menu:reload':
-            // Do not supersede a closing decision, including one saving several tabs.
-            if (modalsRef.current.some(modal => modal.key.startsWith('confirm-close:'))) break;
+            // Native menu commands must respect a modal's ownership just like keyboard events.
+            if (modalsRef.current.length) break;
             protectFileTabs(() => true, () => window.location.reload(), t('Discard & Reload'));
             break;
           case 'menu:closeTab': {
+            if (modalsRef.current.length) break;
             // ⌘W closes the active tab; the main log tab is permanent, so it falls back to closing the repo.
             const tab = tabsRef.current.find(x => x.id === activeTabIdRef.current && x.root === activeRootRef.current);
             if (tab?.closable) closeTab(tab.id);

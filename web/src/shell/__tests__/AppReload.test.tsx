@@ -277,6 +277,34 @@ it('does not stack another Reload prompt after the first of two files saves', as
   expect(editor.state.doc.toString()).toBe('other draft');
 });
 
+it.each(['menu:reload', 'menu:closeTab'] as const)('keeps the current host modal and draft on %s', async (name) => {
+  rpcTransport.replies({
+    appGetState: { repos: [repo], activeRepo: repo, recentRepos: [], theme: { themeClass: 'ij-light', dark: false }, settings: {} },
+    appGetConsoleHistory: [],
+    repoListFiles: { root, files: [path] },
+    repoReadFile: { root, path, kind: 'text', content: 'original\n', size: 9, mtimeMs: 111, mime: 'text/plain', readonly: false } satisfies RepoReadFileResult,
+  });
+  await act(() => { render(<App />); });
+  const editor = await editFile(path, draft);
+  await act(async () => {
+    rpcTransport.emitEvent('appDialogOpenEvent', {
+      dialogId: 'keep-reviewed-checkout', kind: 'ops.checkoutRevision', props: { root, refs: [{ value: 'refs/heads/main' }] },
+    });
+  });
+  const input = screen.getByPlaceholderText('Reference or hash');
+  fireEvent.input(input, { target: { value: 'refs/heads/main' } });
+  act(() => rpcTransport.emitEvent('appMenuEvent', { name }));
+  expect(screen.queryByText('Discard & Reload')).toBeNull();
+  expect(screen.queryByText('Discard & Close')).toBeNull();
+  expect(screen.getByPlaceholderText('Reference or hash')).toBe(input);
+  expect((input as HTMLInputElement).value).toBe('refs/heads/main');
+  expect(editor.state.doc.toString()).toBe(draft);
+  expect(rpcTransport.callsOf('dialogSubmit')).toHaveLength(0);
+  expect(rpcTransport.callsOf('dialogCancel')).toHaveLength(0);
+  expect(rpcTransport.callsOf('appCloseRepo')).toHaveLength(0);
+  expect(rpcTransport.callsOf('repoWriteFile')).toHaveLength(0);
+});
+
 /** jsdom does not navigate, but emits this diagnostic if the browser reload API is called. */
 function observeReload() {
   const { virtualConsole } = (globalThis as unknown as {
