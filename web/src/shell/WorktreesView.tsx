@@ -15,7 +15,7 @@ import { externalToolEntries, openInEditor, openInTerminal, revealInFinder } fro
 import { Icon } from '../lib/icons';
 import { t } from '../lib/l10n';
 import { anchorAt, showMenu } from '../lib/menu';
-import { commands } from '../lib/rpc';
+import { commands, RpcCallError } from '../lib/rpc';
 import type { OpsWorktreesParams, WorktreeInfo } from '../types/bindings';
 
 export interface WorktreesViewProps {
@@ -157,14 +157,19 @@ export function WorktreesView({ root, onOpenWorktree }: WorktreesViewProps) {
       if (!root || activeRoot.current !== root) return;
       const visit = visitRef.current;
       const isCurrent = () => activeRoot.current === root && visit === visitRef.current;
-      const showFailure = (message: string, output = '') => {
+      const showFailure = (message: string, output = '', code?: string) => {
         if (!isCurrent()) return;
         if (params.op === 'remove' && params.path) {
           // Git executes with LC_ALL=C. Keep other failures (for example locked worktrees) distinct.
           const dirty = [message, output].some((text) => text.includes('contains modified or untracked files'));
           setRemoveError({
             path: params.path,
-            message: dirty ? t('This worktree has modified or untracked files. It was not removed.') : message,
+            message:
+              code === 'worktree.ignoredFiles'
+                ? t('This worktree contains ignored files. It was not removed.')
+                : dirty
+                  ? t('This worktree has modified or untracked files. It was not removed.')
+                  : message,
           });
         } else setError(message);
       };
@@ -181,7 +186,7 @@ export function WorktreesView({ root, onOpenWorktree }: WorktreesViewProps) {
         setError(undefined);
         load(true);
       } catch (e) {
-        showFailure(e instanceof Error ? e.message : String(e));
+        showFailure(e instanceof Error ? e.message : String(e), '', e instanceof RpcCallError ? e.code : undefined);
       }
     },
     [root, load],

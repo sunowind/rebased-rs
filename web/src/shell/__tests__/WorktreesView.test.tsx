@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WorktreeInfo } from '../../types/bindings';
 import { WorktreesView } from '../WorktreesView';
 import { closePopup, showMenu } from '../../lib/menu';
+import { RpcCallError } from '../../lib/rpc';
 import { installDomShims } from '../../test/dom';
 
 installDomShims();
@@ -253,8 +254,8 @@ describe('WorktreesView', () => {
     expect(screen.queryByText('Error')).toBeNull();
   });
 
-  it.each(['outcome', 'rejection'])(
-    'keeps the list and offers to open the exact worktree after a dirty refusal (%s)',
+  it.each(['outcome', 'rejection', 'ignored files'])(
+    'keeps the list and offers to open the exact worktree after a removal refusal (%s)',
     async (kind) => {
       const onOpenWorktree = vi.fn();
       render(<WorktreesView root="/repo" onOpenWorktree={onOpenWorktree} />);
@@ -270,13 +271,18 @@ describe('WorktreesView', () => {
       expect(request.params).toEqual({ root: '/repo', op: 'remove', path: linked });
       const error = `fatal: '${linked}' contains modified or untracked files, use --force to delete it`;
       await act(async () => {
-        if (kind === 'rejection') request.reject(new Error(error));
+        if (kind === 'ignored files') request.reject(new RpcCallError('worktree.ignoredFiles', 'host refusal', false));
+        else if (kind === 'rejection') request.reject(new Error(error));
         else request.resolve({ status: 'error', message: 'git worktree remove failed', output: error });
       });
 
       expect(screen.getByText('/repo')).toBeTruthy();
       expect(screen.getByText('/other')).toBeTruthy();
-      expect(within(row).getByRole('alert').textContent).toContain('modified or untracked');
+      expect(within(row).getByRole('alert').textContent).toBe(
+        kind === 'ignored files'
+          ? 'This worktree contains ignored files. It was not removed.'
+          : 'This worktree has modified or untracked files. It was not removed.',
+      );
       expect(screen.queryByText(error)).toBeNull();
       const recovery = within(row).getByRole('button', { name: 'Open Worktree' });
       fireEvent.click(recovery);

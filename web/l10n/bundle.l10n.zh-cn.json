@@ -940,6 +940,7 @@
   "Difference navigation": "差异导航",
   "File navigation": "文件导航",
   "Difference {0} of {1}": "第 {0} 处差异，共 {1} 处",
+  "This worktree contains ignored files. It was not removed.": "此工作树包含被 Git 忽略的文件，未移除。",
   "This worktree has modified or untracked files. It was not removed.": "此工作树有已修改或未跟踪的文件，未移除。",
   "The directory is deleted from disk. The branch itself is kept.": "该目录将从磁盘删除，分支本身会保留。"
 }

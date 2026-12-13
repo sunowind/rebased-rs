@@ -208,6 +208,109 @@ pub async fn create_worktree(
     run_conflict_aware(exec, root, &arg_refs, opts).await
 }
 
+/// Resolve the exact registered linked worktree before probing its Git state.
+async fn inspect_removal_target(
+    exec: &GitExecutor,
+    root: &Path,
+    wt_path: &str,
+    opts: &RunOptions,
+) -> Result<PathBuf, CoreError> {
+    let requested = Path::new(wt_path);
+    let invalid_target = || {
+        CoreError::Invalid("The linked worktree could not be verified. It was not removed.".into())
+    };
+    if !requested.is_absolute() {
+        return Err(invalid_target());
+    }
+    let target = requested.canonicalize().map_err(|_| invalid_target())?;
+    let quiet = || ExecOptions {
+        quiet: true,
+        env: opts.env.clone(),
+        cancel: opts.cancel.clone(),
+        ..Default::default()
+    };
+    let registered = exec
+        .run_with(
+            Some(root),
+            &["worktree", "list", "--porcelain", "-z"],
+            quiet(),
+        )
+        .await?;
+    let paths = std::str::from_utf8(&registered.stdout).map_err(|_| invalid_target())?;
+    // The first record is the main worktree. Never let Git expand a suffix match
+    // or probe a directory that is not a registered linked checkout.
+    if !paths.split("\0\0").skip(1).any(|record| {
+        record
+            .split('\0')
+            .next()
+            .and_then(|field| field.strip_prefix("worktree "))
+            .and_then(|path| Path::new(path).canonicalize().ok())
+            .as_ref()
+            == Some(&target)
+    }) {
+        return Err(invalid_target());
+    }
+
+    // A stale record may point at a directory that is no longer this checkout.
+    let common_dir_args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+    let common = exec.run_with(Some(root), &common_dir_args, quiet()).await?;
+    let identity = exec
+        .run_with(
+            Some(&target),
+            &[
+                "rev-parse",
+                "--path-format=absolute",
+                "--show-toplevel",
+                "--git-common-dir",
+            ],
+            quiet(),
+        )
+        .await?;
+    let common = std::str::from_utf8(&common.stdout).map_err(|_| invalid_target())?;
+    let identity = std::str::from_utf8(&identity.stdout).map_err(|_| invalid_target())?;
+    let actual = identity
+        .strip_suffix('\n')
+        .and_then(|text| text.rsplit_once('\n'));
+    let valid = actual.is_some_and(|(top, dir)| {
+        Path::new(top).canonicalize().ok().as_ref() == Some(&target)
+            && common.strip_suffix('\n').is_some_and(|expected| {
+                Path::new(dir)
+                    .canonicalize()
+                    .ok()
+                    .is_some_and(|actual| Path::new(expected).canonicalize().ok() == Some(actual))
+            })
+    });
+    if !valid {
+        return Err(invalid_target());
+    }
+
+    // Git's non-forced removal already guards tracked changes and untracked
+    // files, but it deliberately skips files matched by ignore rules.
+    let ignored = exec
+        .run_with(
+            Some(&target),
+            &[
+                "ls-files",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                "--directory",
+                "-z",
+            ],
+            quiet(),
+        )
+        .await?;
+    if !ignored.stderr.is_empty() {
+        return Err(CoreError::Other(
+            "The worktree could not be fully inspected. It was not removed.".into(),
+        ));
+    }
+    if !ignored.stdout.is_empty() {
+        return Err(CoreError::WorktreeIgnoredFiles);
+    }
+    Ok(target)
+}
+
 /// `git worktree remove` (`--force` deletes local changes).
 pub async fn remove_worktree(
     exec: &GitExecutor,
@@ -220,7 +323,16 @@ pub async fn remove_worktree(
     if force {
         args.push("--force".into());
     }
-    args.push(wt_path.to_string());
+    let checked_path;
+    let path = if force {
+        wt_path
+    } else {
+        checked_path = inspect_removal_target(exec, root, wt_path, opts).await?;
+        checked_path
+            .to_str()
+            .ok_or_else(|| CoreError::Invalid("Worktree path is not UTF-8.".into()))?
+    };
+    args.extend(["--".into(), path.into()]);
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     run_conflict_aware(exec, root, &arg_refs, opts).await
 }
@@ -728,6 +840,93 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn remove_worktree_preserves_ignored_files_and_only_removes_clean_targets() {
+        let (dir, exec) = make_repo("remove-ignored", &["base"]).await;
+        let root = dir.path();
+        std::fs::write(root.join(".gitignore"), ".env\ncache/\n").unwrap();
+        sh(&exec, root, &["add", ".gitignore"]).await;
+        sh(&exec, root, &["commit", "-qm", "ignore local files"]).await;
+        let (_holder, target) = new_worktree_path("remove target");
+        let (_neighbor_holder, neighbor) = new_worktree_path("neighbor");
+        for (path, branch) in [(&target, "target"), (&neighbor, "neighbor")] {
+            sh(&exec, root, &["worktree", "add", "-qb", branch, path]).await;
+        }
+        let path = Path::new(&target);
+        let env = path.join(".env");
+        let cache = path.join("cache/nested/local");
+        std::fs::write(Path::new(&neighbor).join(".env"), b"other worktree").unwrap();
+        let refs = sh(&exec, root, &["show-ref"]).await;
+        let index = std::fs::read(root.join(".git/index")).unwrap();
+        let target_index_path = sh(
+            &exec,
+            path,
+            &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+        )
+        .await;
+        let target_index = std::fs::read(&target_index_path).unwrap();
+
+        for (file, bytes) in [
+            (&env, b"local settings".as_slice()),
+            (&cache, b"local data".as_slice()),
+        ] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, bytes).unwrap();
+            let removal =
+                remove_worktree(&exec, root, &target, false, &RunOptions::default()).await;
+            assert!(removal.is_err(), "an ignored file alone must block removal");
+            assert_eq!(
+                removal.unwrap_err().to_rpc_error().code,
+                "worktree.ignoredFiles"
+            );
+            assert_eq!(std::fs::read(file).unwrap(), bytes);
+            assert_eq!(list_worktrees(&exec, root).await.len(), 3);
+            assert_eq!(sh(&exec, root, &["show-ref"]).await, refs);
+            assert_eq!(std::fs::read(root.join(".git/index")).unwrap(), index);
+            assert_eq!(std::fs::read(&target_index_path).unwrap(), target_index);
+            std::fs::remove_file(file).unwrap();
+        }
+        std::fs::remove_dir_all(path.join("cache")).unwrap();
+
+        let removed = remove_worktree(&exec, root, &target, false, &RunOptions::default())
+            .await
+            .unwrap();
+        assert!(removed.is_success(), "{}", removed.output());
+        assert!(!path.exists());
+        assert_eq!(list_worktrees(&exec, root).await.len(), 2);
+        assert_eq!(sh(&exec, root, &["show-ref"]).await, refs);
+        assert_eq!(std::fs::read(root.join(".git/index")).unwrap(), index);
+        assert_eq!(
+            std::fs::read(Path::new(&neighbor).join(".env")).unwrap(),
+            b"other worktree"
+        );
+    }
+
+    #[tokio::test]
+    async fn remove_worktree_refuses_a_stale_path_now_occupied_by_another_repo() {
+        let (dir, exec) = make_repo("stale-worktree", &["base"]).await;
+        let root = dir.path();
+        let (holder, target) = new_worktree_path("stale");
+        sh(&exec, root, &["worktree", "add", "-qb", "topic", &target]).await;
+        let path = Path::new(&target);
+        let old = holder.path().join("old");
+        std::fs::rename(path, &old).unwrap();
+        std::fs::create_dir(path).unwrap();
+        init_repo(&exec, path).await;
+        commit_file(&exec, path, "unrelated", "keep this checkout").await;
+        let refs = sh(&exec, root, &["show-ref"]).await;
+
+        let removal = remove_worktree(&exec, root, &target, false, &RunOptions::default()).await;
+        assert!(removal.is_err(), "a different checkout must not be removed");
+        assert_eq!(
+            std::fs::read(path.join("unrelated.txt")).unwrap(),
+            b"unrelated\n"
+        );
+        assert!(old.join(".git").is_file());
+        assert_eq!(sh(&exec, root, &["show-ref"]).await, refs);
+        assert_eq!(list_worktrees(&exec, root).await.len(), 2);
+    }
+
+    #[tokio::test]
     async fn remove_worktree_rejects_the_main_tree_and_unknown_paths() {
         let (_bare, dir, exec) = repo_with_origin("remove-edge").await;
         let main_path = dir.path().to_string_lossy().into_owned();
@@ -743,13 +942,8 @@ mod tests {
 
         let (_holder, missing) = new_worktree_path("missing");
         let missing_removal =
-            remove_worktree(&exec, dir.path(), &missing, false, &RunOptions::default())
-                .await
-                .unwrap();
-        assert!(
-            !missing_removal.is_success(),
-            "unknown path reported as failure"
-        );
+            remove_worktree(&exec, dir.path(), &missing, false, &RunOptions::default()).await;
+        assert!(missing_removal.is_err(), "unknown path reported as failure");
     }
 
     #[tokio::test]

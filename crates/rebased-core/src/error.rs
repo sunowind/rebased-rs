@@ -69,6 +69,8 @@ pub enum CoreError {
     Invalid(String),
     #[error("{0}")]
     NotFound(String),
+    #[error("This worktree contains ignored files. It was not removed.")]
+    WorktreeIgnoredFiles,
     #[error("{0}")]
     Other(String),
 }
@@ -92,6 +94,7 @@ impl CoreError {
             CoreError::Store(e) => (codes::STORE_FAILED, e.to_string(), None),
             CoreError::Invalid(msg) => (codes::INVALID, msg.clone(), None),
             CoreError::NotFound(msg) => (codes::NOT_FOUND, msg.clone(), None),
+            CoreError::WorktreeIgnoredFiles => ("worktree.ignoredFiles", self.to_string(), None),
             CoreError::Other(msg) => (codes::UNKNOWN, msg.clone(), None),
         };
         RpcError {
