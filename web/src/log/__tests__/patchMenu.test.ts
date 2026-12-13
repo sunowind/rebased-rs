@@ -68,3 +68,45 @@ it('File History → Create Patch uses the captured row, not the current selecti
   patchItem()?.click();
   expect(sendAction).toHaveBeenCalledExactlyOnceWith('commit', { id: 'createPatch', hashes: [original] });
 });
+
+it('Log → Create Patch keeps its same-repo commits when the visible selection changes', async () => {
+  const bound = [{ h: later, p: [original], r: 1 }, { h: original, p: [parent], r: 1 }] as RowData[];
+  let selection = bound;
+  let finish!: (result: ContextInfo) => void;
+  const sendAction = vi.fn();
+  const head = { branch: 'main', detached: false };
+  const repos = [{ root: '/other', head }, { root, head }];
+  const store = {
+    init: { mode: 'log', repos, multi: true }, root: '/other', repos, head,
+    selectedRows: () => selection,
+    contextInfo: () => new Promise<ContextInfo>(resolve => { finish = resolve; }),
+    sendAction,
+  } as unknown as LogStore;
+  const popup = commitMenu(store, anchor);
+  selection = [{ ...bound[0], h: parent, p: [], r: 0 }];
+  finish(info);
+  await popup;
+  const item = patchItem();
+  expect(item).toBeDefined();
+  item?.click();
+  expect(sendAction).toHaveBeenCalledExactlyOnceWith('commit', { id: 'createPatch', root, hashes: [later, original] });
+});
+
+it('Log → Create Patch disables a cross-repository selection rather than borrowing an active root', async () => {
+  const head = { branch: 'main', detached: false };
+  const repos = [{ root: '/other', head }, { root, head }];
+  const sendAction = vi.fn();
+  const store = {
+    init: { mode: 'log', repos, multi: true }, root: '/other', repos, head,
+    selectedRows: () => [{ h: later, p: [parent], r: 0 }, { h: original, p: [parent], r: 1 }],
+    contextInfo: async () => ({ ...info, mixedRoots: true }),
+    sendAction,
+  } as unknown as LogStore;
+  await commitMenu(store, anchor);
+  const item = [...document.querySelectorAll<HTMLElement>('[role=menuitem]')]
+    .find(el => el.querySelector('.menu-text')?.firstChild?.textContent === 'Create Patch…');
+  expect(item?.getAttribute('aria-disabled')).toBe('true');
+  expect(item?.textContent).toContain('Select commits from one repository');
+  item?.click();
+  expect(sendAction).not.toHaveBeenCalled();
+});

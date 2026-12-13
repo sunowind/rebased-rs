@@ -167,7 +167,11 @@ export async function commitMenu(store: LogStore, anchor: Anchor) {
 
   const entries: MenuEntry[] = [
     { label: t('Copy Revision Number'), icon: 'general/copy', shortcut: 'Ctrl+C', action: a('copy') },
-    { label: t('Create Patch…'), icon: 'vcs/patch', action: a('createPatch') },
+    {
+      label: t('Create Patch…'), icon: 'vcs/patch', disabled: !compareRoot,
+      hint: !compareRoot ? t('Select commits from one repository') : undefined,
+      action: () => { if (compareRoot) store.sendAction('commit', { id: 'createPatch', root: compareRoot, hashes }); },
+    },
     applyCommit('cherryPick'),
     { separator: true },
     one ? checkoutEntry : { label: t('Checkout'), disabled: true },

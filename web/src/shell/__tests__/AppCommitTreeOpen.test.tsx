@@ -160,6 +160,23 @@ describe('Commit tree through the application shell', () => {
     expect(selectedRepo()).toBe(second.root);
   });
 
+  it('B080 opens the actual Copy as Patch item and sends only explicitly selected keys to the host', async () => {
+    await mount('source');
+    rpcTransport.reply('commitCopyPatch', undefined);
+    fireEvent.mouseDown(row(), { metaKey: true });
+    fireEvent.contextMenu(row());
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(calls('commitCopyPatch')).toEqual([]);
+    fireEvent.contextMenu(row());
+    fireEvent.click(screen.getByRole('menuitem', { name: /^Copy as Patch to Clipboard/ }));
+    expect(calls('commitCopyPatch')).toHaveLength(1);
+    expect(calls('commitCopyPatch')[0].keys).toEqual(
+      expect.arrayContaining([second.root + '\0' + path, second.root + '\0' + other]),
+    );
+    expect(calls('commitCopyPatch')[0].keys).toHaveLength(2);
+    expect(calls('dialogSubmit')).toEqual([]);
+  });
+
   it('hides single-file actions on multi-selection and history/blame on untracked files', async () => {
     await mount('source');
     fireEvent.mouseDown(row(), { metaKey: true });

@@ -427,11 +427,13 @@ async fn commit_action(
             .log
             .tab(tab_id)
             .ok_or_else(|| not_found(format!("no log tab: {tab_id}")))?;
-        if tab.is_file_history().await {
-            let patch = file_history_patch(state, &tab, args).await?;
-            write_clipboard(app, &patch)?;
-            return Ok(Value::Null);
-        }
+        let patch = if tab.is_file_history().await {
+            file_history_patch(state, &tab, args).await?
+        } else {
+            commit_log_patch(state, args).await?
+        };
+        write_clipboard(app, &patch)?;
+        return Ok(Value::Null);
     }
     if matches!(id.as_str(), "fixup" | "squashInto") {
         let plan = plan_staged_rewrite(state, tab_id, args).await?;
@@ -497,14 +499,6 @@ async fn commit_action(
         "copy" => {
             let text = str_field(args, "arg").unwrap_or_else(|| hashes.join("\n"));
             write_clipboard(app, &text)?;
-            Ok(Value::Null)
-        }
-        "createPatch" => {
-            let commit = state.commit.lock().await;
-            let patch = commit
-                .create_patch_from_commits(&root, &hashes, None, false)
-                .await?;
-            write_clipboard(app, &patch.patch)?;
             Ok(Value::Null)
         }
         "showRepositoryAtRevision" => {
@@ -1571,6 +1565,132 @@ async fn host_command(app: &AppHandle, state: &AppState, args: &Value) -> Result
 // ---------------------------------------------------------------- commit-edit helpers
 
 /// Build an export from the selected commit, never from local status or index data.
+/// An ordinary patch represents a contiguous tree delta. Arbitrary selections
+/// cannot use oldest^..newest without silently including unselected commits.
+async fn commit_log_patch(state: &AppState, args: &Value) -> Result<String, RpcError> {
+    let root = args
+        .get("root")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("Select commits from one repository for the patch"))?;
+    let root = require_open_repo(state, root)?;
+    let hashes = args
+        .get("hashes")
+        .and_then(Value::as_array)
+        .filter(|items| !items.is_empty())
+        .ok_or_else(|| invalid("Select commits for the patch"))?;
+    let repo = Path::new(&root);
+    let exec = &state.executor;
+    let mut parents = HashMap::new();
+    for hash in hashes {
+        let hash = hash
+            .as_str()
+            .filter(|h| matches!(h.len(), 40 | 64) && h.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or_else(|| invalid("Patch export requires full commit hashes"))?;
+        if parents.contains_key(hash) {
+            return Err(invalid("Patch export requires unique selected commits"));
+        }
+        let peeled = exec
+            .run(
+                Some(repo),
+                &[
+                    "--no-replace-objects",
+                    "rev-parse",
+                    "--verify",
+                    "--end-of-options",
+                    &format!("{hash}^{{commit}}"),
+                ],
+            )
+            .await
+            .map_err(|_| invalid("A selected commit is unavailable in the patch repository"))?;
+        if peeled.stdout_utf8().trim() != hash {
+            return Err(invalid("Patch export requires the exact selected commits"));
+        }
+        let out = exec
+            .run(
+                Some(repo),
+                &["--no-replace-objects", "cat-file", "commit", hash],
+            )
+            .await?;
+        let raw = out.stdout_utf8();
+        let mut links = raw
+            .lines()
+            .take_while(|line| !line.is_empty())
+            .filter_map(|line| line.strip_prefix("parent "));
+        let parent = links.next().map(str::to_owned);
+        if links.next().is_some() {
+            return Err(invalid("Create Patch does not support merge commits"));
+        }
+        parents.insert(hash, parent);
+    }
+    let linked: std::collections::HashSet<_> =
+        parents.values().flatten().map(String::as_str).collect();
+    let gap = || invalid("Select consecutive commits from one branch to create a patch");
+    let mut heads = parents
+        .keys()
+        .copied()
+        .filter(|commit| !linked.contains(commit));
+    let newest = heads.next().ok_or_else(gap)?;
+    if heads.next().is_some() {
+        return Err(gap());
+    }
+    let mut cursor = newest;
+    let mut seen = 1;
+    while let Some(parent) = parents[cursor]
+        .as_deref()
+        .filter(|p| parents.contains_key(p))
+    {
+        cursor = parent;
+        seen += 1;
+        if seen > parents.len() {
+            return Err(gap());
+        }
+    }
+    if seen != parents.len() {
+        return Err(gap());
+    }
+    let base = match parents[cursor].as_deref() {
+        Some(parent) => {
+            exec.run(
+                Some(repo),
+                &[
+                    "--no-replace-objects",
+                    "cat-file",
+                    "-e",
+                    &format!("{parent}^{{commit}}"),
+                ],
+            )
+            .await
+            .map_err(|_| {
+                invalid("The selected commit's parent is unavailable; deepen the repository first")
+            })?;
+            parent
+        }
+        None if newest.len() == 40 => rebased_core::log::EMPTY_TREE,
+        None => {
+            return Err(invalid(
+                "Create Patch is unavailable for an initial commit in this Git object format",
+            ))
+        }
+    };
+    let result = exec
+        .run(
+            Some(repo),
+            &[
+                "--no-replace-objects",
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--binary",
+                base,
+                newest,
+                "--",
+            ],
+        )
+        .await?;
+    String::from_utf8(result.stdout).map_err(|_| invalid("The selected patch is not valid UTF-8"))
+}
+
 async fn changed_files_patch(
     state: &AppState,
     args: &Value,
@@ -4727,6 +4847,147 @@ mod tests {
         assert!(error.message.contains("renamed or copied"), "{error:?}");
         assert_eq!(std::fs::read(dir.join("renamed.txt")).unwrap(), b"hello\n");
         assert_eq!(test_support::git(&dir, &["rev-parse", "HEAD"]), hash);
+    }
+
+    #[tokio::test]
+    async fn patch_exports_bind_exact_log_commits_and_local_changes_without_clipboard() {
+        let mut cleanup = test_support::Cleanup::new();
+        let a = cleanup.repo("logpatch-active-a");
+        let b = cleanup.repo("logpatch-target-b");
+        let mut selections = Vec::new();
+        let state = test_state();
+        for (repo, role) in [(&a, "A"), (&b, "B")] {
+            for file in [
+                "old.txt",
+                "middle.txt",
+                "new.txt",
+                "local-target.txt",
+                "local-neighbor.txt",
+            ] {
+                test_support::write(repo, file, &format!("{role} OLD {file}\n"));
+            }
+            test_support::commit_all(repo, &format!("{role} before"));
+            let mut hashes = Vec::new();
+            for file in ["old.txt", "middle.txt", "new.txt"] {
+                test_support::write(repo, file, &format!("{role} COMMIT {file}\n"));
+                test_support::commit_all(repo, file);
+                hashes.push(
+                    test_support::git(repo, &["rev-parse", "HEAD"])
+                        .trim()
+                        .to_string(),
+                );
+            }
+            test_support::write(
+                repo,
+                "local-neighbor.txt",
+                &format!("{role} INDEX neighbor\n"),
+            );
+            test_support::git(repo, &["add", "--", "local-neighbor.txt"]);
+            test_support::write(
+                repo,
+                "local-neighbor.txt",
+                &format!("{role} WORKTREE neighbor\n"),
+            );
+            test_support::write(
+                repo,
+                "local-target.txt",
+                &format!("{role} WORKTREE target\n"),
+            );
+            let root = repo.canonicalize().unwrap().to_string_lossy().into_owned();
+            crate::handlers::app::open_repo(&state, &root)
+                .await
+                .unwrap();
+            selections.push((
+                root,
+                hashes,
+                std::fs::read(repo.join(".git/index")).unwrap(),
+            ));
+        }
+        let (a_root, a_hashes, a_index) = &selections[0];
+        let (b_root, b_hashes, b_index) = &selections[1];
+        crate::handlers::app::set_active_repo(&state, a_root).unwrap();
+        let skipped = [b_hashes[2].clone(), b_hashes[0].clone()];
+        let baseline = state
+            .commit
+            .lock()
+            .await
+            .create_patch_from_commits(b_root, &skipped, None, false)
+            .await
+            .unwrap();
+        assert!(
+            baseline.patch.contains("+B COMMIT middle.txt"),
+            "old exporter includes the omitted middle commit"
+        );
+        let error = commit_log_patch(&state, &json!({"root":b_root, "hashes":skipped}))
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("consecutive commits"), "{error:?}");
+        let patch = commit_log_patch(
+            &state,
+            &json!({"root":b_root, "hashes":[b_hashes[2], b_hashes[1]]}),
+        )
+        .await
+        .unwrap();
+        assert!(
+            patch.contains("+B COMMIT middle.txt") && patch.contains("+B COMMIT new.txt"),
+            "{patch}"
+        );
+        assert!(
+            !patch.contains("old.txt") && !patch.contains("local-") && !patch.contains("A COMMIT"),
+            "{patch}"
+        );
+        let single = commit_log_patch(&state, &json!({"root":b_root, "hashes":[b_hashes[0]]}))
+            .await
+            .unwrap();
+        assert!(
+            single.contains("+B COMMIT old.txt") && !single.contains("middle.txt"),
+            "{single}"
+        );
+        for bad in [
+            json!({"hashes":[b_hashes[0]]}),
+            json!({"root":a_root,"hashes":[b_hashes[0]]}),
+            json!({"root":b_root,"hashes":[b_hashes[0], a_hashes[0]]}),
+            json!({"root":b_root,"hashes":[b_hashes[0], b_hashes[0]]}),
+            json!({"root":b_root,"hashes":["HEAD"]}),
+        ] {
+            assert!(commit_log_patch(&state, &bad).await.is_err(), "{bad}");
+        }
+        let local = state
+            .commit
+            .lock()
+            .await
+            .create_patch(
+                &[rebased_core::commit::change_key(b_root, "local-target.txt")],
+                false,
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(
+            local.contains("-B OLD local-target.txt") && local.contains("+B WORKTREE target"),
+            "{local}"
+        );
+        assert!(
+            !local.contains("local-neighbor.txt") && !local.contains("A WORKTREE"),
+            "{local}"
+        );
+        for (repo, hashes, index, role) in
+            [(&a, a_hashes, a_index, "A"), (&b, b_hashes, b_index, "B")]
+        {
+            assert_eq!(
+                test_support::git(repo, &["rev-parse", "HEAD"]).trim(),
+                hashes[2]
+            );
+            assert_eq!(&std::fs::read(repo.join(".git/index")).unwrap(), index);
+            assert_eq!(
+                std::fs::read_to_string(repo.join("local-target.txt")).unwrap(),
+                format!("{role} WORKTREE target\n")
+            );
+            assert_eq!(
+                std::fs::read_to_string(repo.join("local-neighbor.txt")).unwrap(),
+                format!("{role} WORKTREE neighbor\n")
+            );
+        }
     }
 
     #[tokio::test]
