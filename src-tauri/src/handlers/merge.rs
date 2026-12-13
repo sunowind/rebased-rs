@@ -662,6 +662,104 @@ mod tests {
         assert_eq!(git(&dir, &["ls-files", "--stage"]), index);
     }
 
+    #[tokio::test]
+    async fn transient_editor_never_overwrites_an_external_edit_or_a_replaced_conflict() {
+        use test_support::{commit_all, git, git_may_fail, isolated, write};
+        if !isolated("handlers::merge::tests::transient_editor_never_overwrites_an_external_edit_or_a_replaced_conflict") {
+            return;
+        }
+        let mut cleanup = test_support::Cleanup::new();
+        for rebase in [true, false] {
+            let dir = cleanup.repo("transient-editor");
+            if rebase {
+                git(&dir, &["switch", "-c", "topic"]);
+                write(&dir, "a.txt", "topic\n");
+                commit_all(&dir, "topic");
+                git(&dir, &["switch", "main"]);
+            } else {
+                write(&dir, "a.txt", "stashed\n");
+                git(&dir, &["stash", "push", "-m", "wip"]);
+            }
+            write(&dir, "a.txt", "main\n");
+            commit_all(&dir, "main");
+            let conflict = if rebase {
+                git(&dir, &["switch", "topic"]);
+                git_may_fail(&dir, &["rebase", "main"])
+            } else {
+                git_may_fail(&dir, &["stash", "pop"])
+            };
+            assert!(conflict.contains("CONFLICT"), "{conflict}");
+            let root = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+            let state = test_state();
+            let repo = state.repos.open(&dir).await.unwrap().unwrap();
+            let context = (!rebase).then(|| rebased_core::conflicts::SessionContext {
+                description: "Stash restore".into(),
+                left_title: vec![],
+                right_title: vec![],
+                reverse: true,
+            });
+            let svc = &state.conflicts;
+            let id = svc.start_session(&repo, context).await.unwrap().session_id;
+            let win = entry(&id, &root, "a.txt", Some("conflict"), false);
+            let (init, version) = svc.open_editor(&id, "a.txt").await.unwrap();
+            let save = |text: &str, event| {
+                let snapshot = MergeEditorSnapshot {
+                    editor_version: version,
+                    finish: MergeFinish {
+                        result: MergeResult::Cancel,
+                        content_modified: true,
+                        lines: vec![text.into(), String::new()],
+                        states: init
+                            .progress
+                            .as_ref()
+                            .map(|p| p.states.clone())
+                            .unwrap_or_default(),
+                    },
+                };
+                after_merge_event(&state, &win, snapshot, event)
+            };
+            let path = dir.join("a.txt");
+            let baseline = std::fs::read(&path).unwrap();
+            let snapshot = || {
+                (
+                    git(&dir, &["show-ref", "--head"]),
+                    git(&dir, &["ls-files", "--stage"]),
+                    std::fs::read(&path).unwrap(),
+                )
+            };
+            write(&dir, "a.txt", "outside editor\n");
+            let before = snapshot();
+            let result = save("first", MergeEvent::Progress).await;
+            assert_eq!(snapshot(), before, "rebase={rebase}");
+            assert!(result.is_err());
+            std::fs::write(&path, &baseline).unwrap();
+            for text in ["first", "second"] {
+                save(text, MergeEvent::Progress).await.unwrap();
+                assert_eq!(
+                    std::fs::read(&path).unwrap(),
+                    format!("{text}\n").as_bytes()
+                );
+                assert_eq!(git(&dir, &["ls-files", "--stage"]), before.1);
+            }
+            write(&dir, "a.txt", "outside again\n");
+            let changed = snapshot();
+            assert!(save("third", MergeEvent::Finish).await.is_err());
+            assert_eq!(snapshot(), changed);
+
+            // The bytes alone would match; the reviewed conflict is gone.
+            if rebase {
+                git(&dir, &["rebase", "--abort"]);
+            }
+            write(&dir, "a.txt", "second\n");
+            if !rebase {
+                git(&dir, &["add", "--", "a.txt"]);
+            }
+            let ended = snapshot();
+            assert!(save("stale", MergeEvent::Finish).await.is_err());
+            assert_eq!(snapshot(), ended);
+        }
+    }
+
     /// A Stash / Shelf restore reverses "yours" and "theirs" while no
     /// ongoing operation is reported by the repository, so `merge.compare`
     /// must take the direction from the owning Conflicts session.

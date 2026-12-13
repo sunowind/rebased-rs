@@ -1672,6 +1672,41 @@ impl ConflictsService {
             }
             None
         };
+        // A rebase or stash/shelf editor has no durable draft identity. Do not
+        // bless whatever bytes happen to be on disk at the next debounce.
+        let transient_before = if draft.is_none() && should_write {
+            let before = match planned_start {
+                Some(PlannedStart::Worktree(bytes)) => bytes,
+                Some(PlannedStart::Managed(..)) => return Err(stale_editor(path)),
+                None => {
+                    // The last accepted result, including its original line
+                    // endings, is the new baseline until the next save/revert.
+                    let saved = read_file(&sess, path, |file| {
+                        if !file.saved {
+                            return None;
+                        }
+                        let progress = file.saved_progress.as_ref()?;
+                        Some(join_text(&progress.lines, file.crlf).into_bytes())
+                    })
+                    .flatten();
+                    if let Some(bytes) = saved {
+                        bytes
+                    } else {
+                        let PlannedStart::Worktree(bytes) =
+                            self.opening_baseline(&sess, path).await?
+                        else {
+                            return Err(stale_editor(path));
+                        };
+                        bytes
+                    }
+                }
+            };
+            sess.source
+                .check(&self.conflict_source(&sess.repo).await?, path)?;
+            Some(before)
+        } else {
+            None
+        };
         // Apply the payload and save, under one lock.
         {
             let mut st = sess.state.lock().expect("conflicts session state");
@@ -1778,11 +1813,10 @@ impl ConflictsService {
                     },
                     f.crlf,
                 );
-                let before = match planned_start {
-                    Some(PlannedStart::Worktree(bytes)) => bytes,
-                    _ => draft_worktree(&sess.root, &f.path)?,
-                };
-                replace_draft(&sess.root, &f.path, &before, content.as_bytes())?;
+                let before = transient_before
+                    .as_deref()
+                    .ok_or_else(|| stale_editor(path))?;
+                replace_draft(&sess.root, &f.path, before, content.as_bytes())?;
                 f.saved = true;
             }
             if !finish.lines.is_empty() {
@@ -1825,7 +1859,7 @@ impl ConflictsService {
             || (has_original && !self.is_pristine_conflict(&sess.repo, path, &bytes).await?)
         {
             return Err(CoreError::Invalid(format!(
-                "The working tree changed for {path}. Review it before accepting a side."
+                "The working tree changed for {path}. Keep your edits and review the file before continuing."
             )));
         }
         Ok(PlannedStart::Worktree(bytes))
