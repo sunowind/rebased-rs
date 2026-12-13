@@ -186,10 +186,12 @@ describe('ops.remotes', () => {
     expect(cancel).not.toHaveBeenCalled();
   });
 
-  it.each([true, false])('prevents row changes or dismissal until remove settles (success: %s)', async success => {
+  it.each([true, false])('C11.06 prevents row changes or dismissal until remove settles (success: %s)', async success => {
     const pending = deferred<typeof remotes>();
     rpcTransport.reply('dialogMethod', pending.promise);
     const { submit, cancel } = open('ops.remotes', { ...props, initialRemote: 'origin' });
+    fireEvent.mouseDown(screen.getByText('/a.git'));
+    fireEvent.mouseDown(screen.getByText('/b.git'));
     fireEvent.click(button('Remove'));
     for (const name of ['Add', 'Edit', 'Remove', 'OK']) expect(button(name).disabled).toBe(true);
     fireEvent.mouseDown(screen.getByText('/a.git'));
@@ -202,25 +204,29 @@ describe('ops.remotes', () => {
     await act(async () => success ? pending.resolve(remotes.slice(0, 2)) : pending.reject(new Error('remove refused')));
     if (!success) expect(screen.getByText('remove refused')).toBeTruthy();
     expect(selected()).toBe(success ? '/backup.git' : '/b.git');
+    expect(screen.getByText('/a.git')).toBeTruthy();
+    if (success) expect(screen.queryByText('/b.git')).toBeNull();
     expect(button('Edit').disabled).toBe(false);
     expect(submit).not.toHaveBeenCalled();
     expect(cancel).not.toHaveBeenCalled();
   });
 
-  it('retains the edited remote across reordering and closes with OK without replaying the edit', async () => {
+  it('C11.10 retains the edited remote across reordering and closes with OK without replaying the edit', async () => {
     const { submit } = open('ops.remotes', { ...props, initialRemote: 'origin' });
     expect(selected()).toBe('/b.git');
     fireEvent.click(button('Edit'));
     fireEvent.input(fields()[0], { target: { value: 'alpha' } });
-    rpcTransport.reply('dialogMethod', [remotes[0], { ...remotes[2], name: 'alpha' }, remotes[1]]);
+    fireEvent.input(fields()[1], { target: { value: '/replacement.git' } });
+    rpcTransport.reply('dialogMethod', [remotes[0], { ...remotes[2], name: 'alpha', url: '/replacement.git' }, remotes[1]]);
     fireEvent.click(button('OK'));
-    await waitFor(() => expect(selected()).toBe('/b.git'));
+    await waitFor(() => expect(selected()).toBe('/replacement.git'));
+    expect(screen.getByText('/a.git')).toBeTruthy();
     expect(screen.getByText('alpha').closest('tr')?.classList.contains('selected')).toBe(true);
     expect(submit).not.toHaveBeenCalled();
     fireEvent.click(button('OK'));
     expect(submit).toHaveBeenCalledExactlyOnceWith({});
     expect(rpcTransport.calls.map(c => c.args)).toEqual([['d1', 'editRemote', {
-      root: '/b/project', oldName: 'origin', name: 'alpha', url: '/b.git',
+      root: '/b/project', oldName: 'origin', name: 'alpha', url: '/replacement.git',
     }]]);
   });
 });

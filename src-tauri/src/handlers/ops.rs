@@ -2047,53 +2047,207 @@ async fn edit_dialog_remote(state: &AppState, payload: &Value) -> Result<String,
     Ok(root)
 }
 
+// Keep configuration (which can contain private URLs) strictly host-side.
+// Compare only the chosen repository. A background refresh in A must not
+// redirect, or silently authorize a different operation in B.
+#[derive(PartialEq, Eq)]
+struct RemoteState {
+    config: Vec<u8>,
+    tracking: String,
+}
+
+impl RemoteState {
+    async fn read(state: &AppState, root: &Path) -> Result<Self, RpcError> {
+        let config = state
+            .executor
+            .run_with(
+                Some(root),
+                &[
+                    "config",
+                    "--null",
+                    "--get-regexp",
+                    r"^(remote\.|branch\..*\.(remote|merge|pushremote)$)",
+                ],
+                ExecOptions {
+                    quiet: true,
+                    allow_failure: true,
+                    ..Default::default()
+                },
+            )
+            .await?;
+        if !matches!(config.exit_code, 0 | 1) {
+            return Err(invalid("Cannot verify remote configuration."));
+        }
+        let refs = state
+            .executor
+            .run_with(
+                Some(root),
+                &[
+                    "for-each-ref",
+                    "--format=%(refname)%00%(objectname)%00%(symref)",
+                    "refs/remotes/",
+                ],
+                ExecOptions {
+                    quiet: true,
+                    ..Default::default()
+                },
+            )
+            .await?;
+        Ok(Self {
+            config: config.stdout,
+            tracking: String::from_utf8(refs.stdout)
+                .map_err(|_| invalid("Cannot verify remote tracking refs."))?,
+        })
+    }
+
+    fn verify_namespace(&self, old: &str, new: Option<&str>) -> Result<(), RpcError> {
+        // Git renames the config *before* attempting the ref transaction, and
+        // remove can delete refs matched by a custom fetch outside this remote.
+        let overlap = |left: &str, right: &str| {
+            left == right
+                || left.starts_with(&format!("{right}/"))
+                || right.starts_with(&format!("{left}/"))
+        };
+        let collision = || {
+            invalid("Remote tracking names overlap. Review remote configuration before continuing.")
+        };
+        let config = std::str::from_utf8(&self.config).map_err(|_| collision())?;
+        for item in config.split_terminator('\0') {
+            let (key, value) = item.split_once('\n').unwrap_or((item, ""));
+            let Some((remote, field)) = key
+                .strip_prefix("remote.")
+                .and_then(|key| key.rsplit_once('.'))
+            else {
+                continue;
+            };
+            if remote == old {
+                if field == "fetch"
+                    && !value.starts_with('^')
+                    && !value
+                        .split_once(':')
+                        .is_some_and(|(_, dst)| dst.starts_with(&format!("refs/remotes/{old}/")))
+                {
+                    return Err(invalid(
+                        "Cannot safely change a remote with a custom fetch destination.",
+                    ));
+                }
+            } else if overlap(remote, old) || new.is_some_and(|name| overlap(remote, name)) {
+                return Err(collision());
+            }
+        }
+        if let Some(name) = new {
+            for line in self.tracking.lines() {
+                let reference = line.split('\0').next().unwrap_or_default();
+                if reference
+                    .strip_prefix("refs/remotes/")
+                    .is_some_and(|r| overlap(r, name))
+                {
+                    return Err(collision());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+struct RemoteReview(
+    std::collections::HashMap<String, (Arc<rebased_core::repo::Repository>, RemoteState)>,
+);
+
+impl RemoteReview {
+    async fn read(state: &AppState) -> Result<Self, RpcError> {
+        let mut reviews = std::collections::HashMap::new();
+        for repo in state.repos.repositories() {
+            let root = repo.root().to_string_lossy().into_owned();
+            let snapshot = RemoteState::read(state, repo.root()).await?;
+            reviews.insert(root, (repo.clone(), snapshot));
+        }
+        Ok(Self(reviews))
+    }
+
+    async fn apply(
+        &mut self,
+        state: &AppState,
+        method: &str,
+        payload: &Value,
+    ) -> Result<(String, Vec<Value>), RpcError> {
+        let repo_root = require_open_repo(state, &str_field(payload, "root").unwrap_or_default())?;
+        let stale =
+            || invalid("Remote configuration or tracking refs changed. Reopen Git Remotes.");
+        let (repo, review) = self.0.get(&repo_root).ok_or_else(stale)?;
+        if !state
+            .repos
+            .get(&repo_root)
+            .is_some_and(|current| Arc::ptr_eq(&current, repo))
+            || &RemoteState::read(state, repo.root()).await? != review
+        {
+            return Err(stale());
+        }
+        if repo
+            .common_dir()
+            .join("config.lock")
+            .try_exists()
+            .unwrap_or(true)
+        {
+            return Err(invalid("Git configuration is locked. No changes made."));
+        }
+        let name = payload["name"].as_str().ok_or_else(stale)?;
+        validate_git_arg(name, "The remote name")?;
+        match method {
+            "addRemote" => {
+                let url = str_field(payload, "url").unwrap_or_default();
+                validate_remote(name, &url)?;
+                remote::add_remote(&state.executor, repo.root(), name, url.trim()).await?;
+            }
+            "editRemote" => {
+                let old = payload["oldName"].as_str().ok_or_else(stale)?;
+                validate_git_arg(old, "The original remote name")?;
+                if old != name {
+                    review.verify_namespace(old, Some(name))?;
+                }
+                edit_dialog_remote(state, payload).await?;
+            }
+            "removeRemote" => {
+                review.verify_namespace(name, None)?;
+                remote::remove_remote(&state.executor, repo.root(), name).await?;
+            }
+            _ => return Err(stale()),
+        }
+        let (review, rows) = async {
+            let review = Self::read(state).await?;
+            let rows = remote_rows(state).await?;
+            Ok::<_, RpcError>((review, rows))
+        }
+        .await
+        .map_err(|_| {
+            invalid("Remote changed but refresh failed. Reopen Git Remotes before retrying.")
+        })?;
+        *self = review;
+        Ok((repo_root, rows))
+    }
+}
+
 pub(super) async fn open_targeted_remotes_dialog(
     app: &AppHandle,
     state: &AppState,
     target: &Value,
 ) -> Result<Option<Value>, RpcError> {
+    let review = Arc::new(tokio::sync::Mutex::new(RemoteReview::read(state).await?));
     let props = remotes_dialog_props(state, target).await?;
     let app_handle = app.clone();
     let methods: DialogMethods = Arc::new(move |_id, method, payload| {
         let app = app_handle.clone();
+        let review = review.clone();
         Box::pin(async move {
-            let state = app.state::<AppState>();
-            let repo_root = match method.as_str() {
+            match method.as_str() {
                 "submit" => return Ok(DialogStep::Resolve(Value::Null)),
-                "addRemote" => {
-                    let repo_root = require_open_repo(
-                        &state,
-                        &str_field(&payload, "root").unwrap_or_default(),
-                    )?;
-                    let name = str_field(&payload, "name").unwrap_or_default();
-                    let url = str_field(&payload, "url").unwrap_or_default();
-                    validate_remote(&name, &url)?;
-                    remote::add_remote(
-                        &state.executor,
-                        Path::new(&repo_root),
-                        name.trim(),
-                        url.trim(),
-                    )
-                    .await?;
-                    repo_root
-                }
-                "editRemote" => edit_dialog_remote(&state, &payload).await?,
-                "removeRemote" => {
-                    let repo_root = require_open_repo(
-                        &state,
-                        &str_field(&payload, "root").unwrap_or_default(),
-                    )?;
-                    let name = str_field(&payload, "name")
-                        .ok_or_else(|| invalid("removeRemote requires a name"))?;
-                    validate_git_arg(name.trim(), "The remote name")?;
-                    remote::remove_remote(&state.executor, Path::new(&repo_root), name.trim())
-                        .await?;
-                    repo_root
-                }
+                "editRemote" | "removeRemote" | "addRemote" => {}
                 _ => return Ok(DialogStep::KeepOpen),
-            };
-            after_dialog_operation(&app, &state, &repo_root).await;
-            Ok(DialogStep::Reply(json!(remote_rows(&state).await?)))
+            }
+            let state = app.state::<AppState>();
+            let (root, rows) = review.lock().await.apply(&state, &method, &payload).await?;
+            after_dialog_operation(&app, &state, &root).await;
+            Ok(DialogStep::Reply(json!(rows)))
         })
     });
     dialog_host::show_dialog(app, &state.dialogs, "ops.remotes", props, Some(methods)).await
@@ -4208,6 +4362,184 @@ mod tests {
         assert_eq!(after[1].0, before[1].0);
         assert_eq!(after[1].2, before[1].2);
         assert_eq!(after[1].3, before[1].3);
+    }
+
+    #[tokio::test]
+    async fn remotes_write_refuses_replacement_collision_or_locked_config_without_partial_changes()
+    {
+        use test_support::git;
+        for case in ["url", "tracking", "collision", "locked", "custom"] {
+            let f = PushPair::new().await;
+            git(&f.b, &["remote", "rename", "team", "origin"]);
+            if case == "collision" {
+                git(
+                    &f.b,
+                    &["update-ref", "refs/remotes/destination/main", "HEAD"],
+                );
+            } else if case == "custom" {
+                git(
+                    &f.b,
+                    &[
+                        "config",
+                        "--add",
+                        "remote.origin.fetch",
+                        "+refs/heads/*:refs/remotes/backup/*",
+                    ],
+                );
+                git(&f.b, &["update-ref", "refs/remotes/backup/main", "HEAD"]);
+            }
+            let root = root_of(&f.b);
+            let mut review = RemoteReview::read(&f.state).await.unwrap();
+            match case {
+                "url" => {
+                    git(
+                        &f.b,
+                        &["remote", "set-url", "origin", f.bare_a.to_str().unwrap()],
+                    );
+                }
+                "tracking" => {
+                    git(&f.b, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+                }
+                "locked" => test_support::write(&f.b, ".git/config.lock", "locked"),
+                _ => {}
+            }
+            let before = (f.snapshot(), f.neighbors());
+            let edit = json!({"root":root,"name":"destination","oldName":"origin","url":f.bare_b.to_str().unwrap()});
+            assert!(
+                review.apply(&f.state, "editRemote", &edit).await.is_err(),
+                "{case}"
+            );
+            if case != "collision" {
+                let remove = json!({"root":root,"name":"origin"});
+                assert!(
+                    review
+                        .apply(&f.state, "removeRemote", &remove)
+                        .await
+                        .is_err(),
+                    "{case}"
+                );
+            }
+            assert_eq!(before, (f.snapshot(), f.neighbors()), "{case}");
+        }
+    }
+
+    #[tokio::test]
+    async fn remotes_dialog_edits_and_removes_only_the_selected_origin_without_fetch() {
+        use test_support::{git, write};
+        for rename in [false, true] {
+            let f = PushPair::new().await;
+            for repo in [&f.a, &f.b] {
+                git(repo, &["remote", "rename", "team", "origin"]);
+                write(repo, "local.txt", "staged");
+                git(repo, &["add", "local.txt"]);
+                write(repo, "local.txt", "working");
+            }
+            git(
+                &f.b,
+                &["remote", "add", "backup", f.bare_a.to_str().unwrap()],
+            );
+            git(&f.b, &["update-ref", "refs/remotes/backup/main", "HEAD"]);
+            git(
+                &f.b,
+                &[
+                    "config",
+                    "remote.origin.pushurl",
+                    f.bare_b.to_str().unwrap(),
+                ],
+            );
+            let root = root_of(&f.b);
+            let snapshot = || {
+                (
+                    std::fs::read(f.a.join(".git/config")).unwrap(),
+                    git(&f.a, &["show-ref", "--head"]),
+                    git(&f.bare_a, &["show-ref", "--head"]),
+                    git(&f.bare_b, &["show-ref", "--head"]),
+                    git(&f.b, &["rev-parse", "HEAD", "refs/remotes/backup/main"]),
+                    git(&f.b, &["config", "--get-regexp", "^remote[.]backup[.]"]),
+                    [&f.a, &f.b].map(|repo| {
+                        (
+                            git(repo, &["ls-files", "--stage"]),
+                            std::fs::read(repo.join("local.txt")).unwrap(),
+                        )
+                    }),
+                )
+            };
+            let unchanged = snapshot();
+            let original = git(
+                &f.b,
+                &[
+                    "rev-parse",
+                    "refs/remotes/origin/main",
+                    "refs/remotes/origin/release",
+                ],
+            );
+            let mut review = RemoteReview::read(&f.state).await.unwrap();
+            let mut selected = "origin";
+            if rename {
+                let edit = json!({"root":root,"name":"destination","oldName":"origin","url":f.bare_a.to_str().unwrap()});
+                let (_, rows) = review.apply(&f.state, "editRemote", &edit).await.unwrap();
+                assert!(rows.iter().any(|row| row["root"] == root
+                    && row["name"] == "destination"
+                    && row["url"] == f.bare_a.to_str().unwrap()));
+                assert!(!rows
+                    .iter()
+                    .any(|row| row["root"] == root && row["name"] == "origin"));
+                assert_eq!(
+                    git(
+                        &f.b,
+                        &[
+                            "rev-parse",
+                            "refs/remotes/destination/main",
+                            "refs/remotes/destination/release"
+                        ]
+                    ),
+                    original
+                );
+                assert_eq!(
+                    git(&f.b, &["config", "--get", "branch.main.remote"]).trim(),
+                    "destination"
+                );
+                assert_eq!(
+                    git(&f.b, &["config", "--get", "remote.destination.pushurl"]).trim(),
+                    f.bare_b.to_str().unwrap()
+                );
+                assert_eq!(snapshot(), unchanged);
+                selected = "destination";
+            }
+            let (_, rows) = review
+                .apply(
+                    &f.state,
+                    "removeRemote",
+                    &json!({"root":root,"name":selected}),
+                )
+                .await
+                .unwrap();
+            assert_eq!(rows.len(), 2);
+            assert!(rows
+                .iter()
+                .any(|row| row["root"] == root && row["name"] == "backup"));
+            assert!(rows
+                .iter()
+                .any(|row| row["root"] == root_of(&f.a) && row["name"] == "origin"));
+            let keys = git(&f.b, &["config", "--local", "--name-only", "--list"]);
+            assert!(
+                !keys.contains("remote.origin.")
+                    && !keys.contains("remote.destination.")
+                    && !keys.contains("branch.main.remote")
+                    && !keys.contains("branch.main.merge"),
+                "{keys}"
+            );
+            assert_eq!(
+                git(
+                    &f.b,
+                    &["for-each-ref", "--format=%(refname)", "refs/remotes"]
+                )
+                .trim(),
+                "refs/remotes/backup/main"
+            );
+            assert_eq!(snapshot(), unchanged);
+            assert!(!f.b.join(".git/FETCH_HEAD").exists());
+        }
     }
 
     #[tokio::test]
