@@ -246,6 +246,7 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, onRunTo
     if (!addr.root) return onError?.(new Error(t('Select branches from one repository')));
     const repo = state?.repos.find(repo => repo.root === addr.root);
     const snapshot = { currentBranch: repo?.branch, expectedHead: repo?.headHash, expectedHash: r.ref.hash };
+    const upstream = r.ref.upstream;
     const items = await commands.branchesRefActions(addr).catch(() => [] as ActionItem[]);
     if (request !== menuRequest.current || !listRef.current) return;
     const entries: MenuEntry[] = items.map(it => it.separator ? { separator: true } : {
@@ -255,14 +256,10 @@ export function BranchesPopupContent({ autoFocus = true, onCloseRequest, onRunTo
           if (request === menuRequest.current && listRef.current) checkout(r);
         } else if (it.action && r.ref.type === 'local' && /(^|\.)(rename|delete)$/.test(it.action)) {
           if (request === menuRequest.current && listRef.current) editLocal(r, it.action);
-        } else if (it.action?.split('.').pop() === 'update' || (it.action === 'ideagittool.tag.push' && r.ref.type === 'tag')) {
+        } else if ((it.action && /(^|\.)(update|checkoutAndUpdate)$/.test(it.action)) || (it.action === 'ideagittool.tag.push' && r.ref.type === 'tag')) {
           if (request !== menuRequest.current || !listRef.current) return;
-          const repo = state?.repos.find(repo => repo.root === r.root);
-          void commands.branchesRunRef({
-            ...addr, action: it.action, currentBranch: repo?.branch, expectedHead: repo?.headHash,
-            expectedHash: r.ref.hash, arg: r.ref.upstream,
-          }).catch(error => onError?.(error));
-        } else if (it.action && /(^|\.)(compare|mergeIntoCurrent|rebaseCurrentOnto)$/.test(it.action)) {
+          void commands.branchesRunRef({ ...addr, action: it.action, ...snapshot, arg: upstream }).catch(error => onError?.(error));
+        } else if (it.action && /(^|\.)(compare|mergeIntoCurrent|rebaseCurrentOnto|checkoutAndRebase)$/.test(it.action)) {
           if (request !== menuRequest.current || !listRef.current) return;
           void commands.branchesRunRef({ ...addr, action: it.action, ...snapshot }).catch(error => onError?.(error));
         } else if (it.action) fire(commands.branchesRunRef({ ...addr, action: it.action }));

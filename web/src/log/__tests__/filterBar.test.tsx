@@ -1340,12 +1340,29 @@ describe('Log branches pane: two roots sharing branch and tag names', () => {
     } });
   });
 
+  it.each([
+    ['local', 'feature/x', 1, 5], ['remote', 'origin/main', 3, 6],
+  ] as const)('C08.07: Checkout and Rebase onto main from %s snapshots both sides in clone B', async (type, name, index, revision) => {
+    await show();
+    reply('action', undefined);
+    fireEvent.contextMenu(type === 'remote' ? tree().getAllByText('main')[index] : local(index));
+    const item = screen.getByRole('menuitem', { name: "Checkout and Rebase onto 'main'" });
+    store!.repos[1].head.hash = hash(91);
+    store!.refs.find(r => r.root === roots[1] && r.type === type && r.name === name)!.hash = hash(92);
+    fireEvent.click(item);
+    expect(callsOf('action')).toHaveLength(1);
+    expect(paramsOf('action')).toEqual({ command: 'branch', args: {
+      id: 'checkoutAndRebase', type, name, root: roots[1], currentBranch: 'main',
+      expectedHead: hash(4), expectedHash: hash(revision),
+    } });
+  });
+
   it('C08.13/14: a shared name cannot pick a destination repository', async () => {
     await show();
     setting('Group by Directory');
     fireEvent.click(chip('Expand All'));
     fireEvent.contextMenu(tree().getByText('x'));
-    for (const name of ["Rebase 'main' onto 'feature/x'", "Merge 'feature/x' into 'main'"]) {
+    for (const name of ["Checkout and Rebase onto 'main'", "Rebase 'main' onto 'feature/x'", "Merge 'feature/x' into 'main'"]) {
       const item = screen.getByRole('menuitem', { name });
       expect(item.getAttribute('aria-disabled')).toBe('true');
       fireEvent.click(item);

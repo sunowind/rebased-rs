@@ -417,6 +417,21 @@ impl Target {
         // Serialize preparation and the switch with Commit/Amend and other
         // guarded writers. This does not lock out external Git processes.
         let _guard = state.commit.lock().await;
+        self.switch_locked(state, reference).await
+    }
+
+    // Compound actions hold the same guard from their final preflight through
+    // checkout. Keep the original worktree identity for the follow-up checks.
+    pub(super) fn expect_checked_out(&mut self, local: &str) {
+        self.head.clone_from(&self.hash);
+        self.branch = Some(local.to_owned());
+    }
+
+    pub(super) async fn switch_locked(
+        &self,
+        state: &AppState,
+        reference: Option<&str>,
+    ) -> Result<OperationOutcome, RpcError> {
         let exec = &state.executor;
         let root = self.repo.root();
         let mut command = vec!["switch", "--no-guess", "--no-overwrite-ignore"];
@@ -537,7 +552,7 @@ pub(super) async fn run(
     Ok(outcome_json(&outcome))
 }
 
-async fn tracking_matches(
+pub(super) async fn tracking_matches(
     state: &AppState,
     root: &Path,
     remote: &str,

@@ -99,7 +99,7 @@ describe('BranchesPopup: scoped keyboard navigation and dismissal', () => {
   const show = async (long = false) => {
     const repos = ['alpha', 'beta'].map((name, i) => ({
       ...branchesState().repos[0], name, root: '/' + name, headHash: (i ? 'b' : 'c').repeat(40),
-      refs: [local('main'), local('topic'), ...(i ? [local('release')] : long ? Array.from({ length: 40 }, (_, n) => local('extra' + (n + 1))) : [])],
+      refs: [local('main'), { ...local('topic'), upstream: 'origin/topic' }, ...(i ? [local('release')] : long ? Array.from({ length: 40 }, (_, n) => local('extra' + (n + 1))) : [])],
     }));
     rpcTransport.reply('branchesReady', branchesState({ repos, top: [{ label: 'New Branch…', action: 'create' }] }));
     const close = vi.fn();
@@ -269,6 +269,23 @@ describe('BranchesPopup: scoped keyboard navigation and dismissal', () => {
     expect(rpcTransport.paramsOf('branchesRunRef')).toEqual({
       root: '/beta', type: 'local', name: 'topic', action,
       currentBranch: 'main', expectedHead: 'b'.repeat(40), expectedHash: 'a'.repeat(40),
+    });
+  });
+
+  it.each([
+    ["Checkout and Rebase onto 'main'", 'ideagittool.branch.checkoutAndRebase', {}],
+    ['Checkout and Update', 'ideagittool.branch.checkoutAndUpdate', { arg: 'origin/topic' }],
+  ] as const)('C08.07/08: %s pins the checkout and its intended second operation', async (label, action, extra) => {
+    const { key } = await show();
+    rpcTransport.reply('branchesRefActions', [{ label, action }]);
+    rpcTransport.reply('branchesRunRef', null);
+    key('End');
+    await act(async () => { key('Enter'); await Promise.resolve(); });
+    fireEvent.click(await screen.findByRole('menuitem', { name: label }));
+    expect(rpcTransport.callsOf('branchesRunRef')).toHaveLength(1);
+    expect(rpcTransport.paramsOf('branchesRunRef')).toEqual({
+      root: '/beta', type: 'local', name: 'topic', action,
+      currentBranch: 'main', expectedHead: 'b'.repeat(40), expectedHash: 'a'.repeat(40), ...extra,
     });
   });
 

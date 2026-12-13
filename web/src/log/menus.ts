@@ -396,7 +396,7 @@ export function refActions(store: LogStore, r: MergedRef, current: string | unde
   } else if (r.root) current = store.repos.find(x => x.root === r.root)?.head.branch ?? current;
   const cur = current ?? 'HEAD';
   const target = oneRef(store, r);
-  const integrate = (id: 'mergeIntoCurrent' | 'rebaseCurrentOnto') => ({
+  const integrate = (id: 'mergeIntoCurrent' | 'rebaseCurrentOnto' | 'checkoutAndRebase') => ({
     disabled: !target?.currentBranch,
     action: () => { if (target?.currentBranch) store.sendAction('branch', { id, ...target }); },
   });
@@ -443,7 +443,7 @@ export function refActions(store: LogStore, r: MergedRef, current: string | unde
   const entries: MenuEntry[] = [
     checkout,
     { label: t("New Branch from '{0}'…", r.name), action: act('newBranchFrom') },
-    { label: t("Checkout and Rebase onto '{0}'", cur), disabled: !current, action: act('checkoutAndRebase') },
+    { label: t("Checkout and Rebase onto '{0}'", cur), ...integrate('checkoutAndRebase') },
     { separator: true },
     comparison,
     { label: t('Show Diff with Working Tree'), action: act('showDiffWithWorkingTree') },

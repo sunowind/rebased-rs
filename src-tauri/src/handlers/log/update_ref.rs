@@ -7,18 +7,18 @@ fn changed() -> RpcError {
 }
 
 #[derive(PartialEq, Eq)]
-struct Tracking {
+pub(super) struct Tracking {
     remote: String,
     // Compare only. Effective URLs may contain credentials and must stay out of logs.
     fetch_url: Vec<u8>,
     source: String,
-    destination: String,
-    current: bool,
+    pub(super) destination: String,
+    pub(super) current: bool,
 }
 
 /// Read the actual configured upstream, not a guess from the short display name.
 /// In particular a ref in a linked worktree is *not* a free local branch.
-async fn tracking(
+pub(super) async fn tracking(
     state: &AppState,
     root: &Path,
     full: &str,
@@ -144,8 +144,20 @@ async fn apply(state: &AppState, args: &Value, tab_id: Option<&str>) -> Result<S
         return Err(changed());
     }
     let root = Path::new(&pin.root);
-    let exec = &state.executor;
     let (before, _) = tracking(state, root, &full, &pin.hash, &upstream).await?;
+    fetch_and_apply(state, pin, full, upstream, before, tab_id).await
+}
+
+pub(super) async fn fetch_and_apply(
+    state: &AppState,
+    pin: checkout::Target,
+    full: String,
+    upstream: String,
+    before: Tracking,
+    tab_id: Option<&str>,
+) -> Result<String, RpcError> {
+    let root = Path::new(&pin.root);
+    let exec = &state.executor;
     pin.verify_ref(state, tab_id).await?;
     // Clear the configured refmap for this invocation. Even an explicit
     // refspec alone can otherwise fetch extra tags or write sibling refs.
@@ -338,6 +350,312 @@ mod tests {
         root
     }
 
+    fn compound_args(repo: &Path, update: bool) -> Value {
+        let refs = refs(repo);
+        json!({"id":if update {"ideagittool.branch.checkoutAndUpdate"} else {"checkoutAndRebase"},
+            "root":repo,"name":"topic","type":"local","currentBranch":"main",
+            "expectedHead":refs["refs/heads/main"],"expectedHash":refs["refs/heads/topic"],
+            "arg":update.then_some("origin/topic")})
+    }
+
+    async fn review_in_menu(state: &AppState, args: &Value, tab: Option<&str>) -> compound::Review {
+        let repo = Path::new(args["root"].as_str().unwrap());
+        let before = (
+            refs(repo),
+            work(repo),
+            std::fs::read(repo.join(".git/index")).unwrap(),
+        );
+        let items = rebased_core::ops::branches::ref_actions(
+            &state.executor,
+            repo,
+            "topic",
+            rebased_types::BranchRefKind::Local,
+            true,
+            true,
+        )
+        .await
+        .unwrap();
+        let command = command_id(args["id"].as_str().unwrap());
+        assert!(items
+            .iter()
+            .any(|item| item.action.as_deref().map(command_id) == Some(command)));
+        for choice in [None, Some(json!({"button":"Cancel"}))] {
+            let review = compound::Review::capture(state, args, tab).await.unwrap();
+            let props = review.props();
+            assert_eq!(
+                props["buttons"][0],
+                json!({"id":"Cancel","primary":true,"label":"Cancel"})
+            );
+            let details = props["details"].as_str().unwrap();
+            for bit in [
+                repo.to_str().unwrap(),
+                "refs/heads/main",
+                "refs/heads/topic",
+                args["expectedHead"].as_str().unwrap(),
+                args["expectedHash"].as_str().unwrap(),
+            ] {
+                assert!(details.contains(bit), "{details}");
+            }
+            if command == "checkoutAndUpdate" {
+                assert!(details.contains("refs/remotes/origin/topic"));
+            }
+            assert!(review
+                .finish(state, tab, choice.as_ref())
+                .await
+                .unwrap()
+                .is_none());
+            assert_eq!(
+                (
+                    refs(repo),
+                    work(repo),
+                    std::fs::read(repo.join(".git/index")).unwrap()
+                ),
+                before
+            );
+        }
+        compound::Review::capture(state, args, tab).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn checkout_then_update_only_the_reviewed_tracking_ref() {
+        if !isolated(
+            "handlers::log::update_ref::tests::checkout_then_update_only_the_reviewed_tracking_ref",
+        ) {
+            return;
+        }
+        let mut cleanup = Cleanup::new();
+        let a = fixture(&mut cleanup, "other");
+        let b = fixture(&mut cleanup, "chosen");
+        let state = crate::test_state();
+        for repo in [&a, &b] {
+            state.repos.open(repo).await.unwrap().unwrap();
+        }
+        state.set_active_root(Some(a.to_string_lossy().into_owned()));
+        let untouched = (refs(&a), work(&a));
+        let mut expected = refs(&b);
+        let tip = expected["refs/heads/incoming"].clone();
+        let args = compound_args(&b, true);
+        let confirmed = review_in_menu(&state, &args, None).await;
+        let outcome = confirmed
+            .finish(&state, None, Some(&json!({"button":"Checkout and Update"})))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(outcome
+            .output()
+            .contains("Fast-forwarded from origin/topic."));
+        expected.insert("refs/heads/topic".to_string(), tip.clone());
+        expected.insert("refs/remotes/origin/topic".to_string(), tip);
+        assert_eq!(
+            git(&b, &["symbolic-ref", "HEAD"]).trim(),
+            "refs/heads/topic"
+        );
+        assert_eq!(refs(&b), expected);
+        assert_eq!((refs(&a), work(&a)), untouched);
+        assert_eq!(std::fs::read(b.join("a.txt")).unwrap(), b"chosen advanced");
+    }
+
+    #[tokio::test]
+    async fn checkout_then_rebase_onto_the_reviewed_current_commit() {
+        if !isolated("handlers::log::update_ref::tests::checkout_then_rebase_onto_the_reviewed_current_commit") { return; }
+        let mut cleanup = Cleanup::new();
+        let a = fixture(&mut cleanup, "other");
+        let b = fixture(&mut cleanup, "chosen");
+        git(&b, &["tag", "main"]);
+        git(&b, &["update-ref", "refs/heads/topic", "incoming"]);
+        git(&b, &["config", "rebase.updateRefs", "true"]);
+        write(&b, "current.txt", "base side");
+        commit_all(&b, "current advanced");
+        let state = crate::test_state();
+        for repo in [&a, &b] {
+            state.repos.open(repo).await.unwrap().unwrap();
+        }
+        state.set_active_root(Some(a.to_string_lossy().into_owned()));
+        let untouched = (refs(&a), work(&a));
+        let mut expected = refs(&b);
+        let tip = expected["refs/heads/main"].clone();
+        let args = compound_args(&b, false);
+        let multi = open_tab(&state, json!({"mode":"log","repoRoots":[a,b],"multi":true}))
+            .await
+            .unwrap();
+        let tab = multi["tabId"].as_str().unwrap();
+        let confirmed = review_in_menu(&state, &args, Some(tab)).await;
+        let result = confirmed
+            .finish(
+                &state,
+                Some(tab),
+                Some(&json!({"button":"Checkout and Rebase"})),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(result.is_success(), "{result:?}");
+        let rewritten = git(&b, &["rev-parse", "HEAD"]).trim().to_string();
+        assert_ne!(rewritten, expected["refs/heads/topic"]);
+        assert_eq!(git(&b, &["rev-parse", "HEAD^"]).trim(), tip);
+        assert_eq!(git(&b, &["log", "-1", "--format=%s"]).trim(), "upstream");
+        assert_eq!(std::fs::read(b.join("a.txt")).unwrap(), b"chosen advanced");
+        expected.insert("refs/heads/topic".to_string(), rewritten);
+        assert_eq!(
+            git(&b, &["symbolic-ref", "HEAD"]).trim(),
+            "refs/heads/topic"
+        );
+        assert_eq!(refs(&b), expected);
+        assert_eq!((refs(&a), work(&a)), untouched);
+        assert_eq!(std::fs::read(b.join("current.txt")).unwrap(), b"base side");
+    }
+
+    #[tokio::test]
+    async fn compound_actions_verify_before_switch_and_expose_partial_failure() {
+        if !isolated("handlers::log::update_ref::tests::compound_actions_verify_before_switch_and_expose_partial_failure") {
+            return;
+        }
+        let mut cleanup = Cleanup::new();
+        let b = fixture(&mut cleanup, "blocked");
+        let state = crate::test_state();
+        state.repos.open(&b).await.unwrap().unwrap();
+        let snapshot = || {
+            (
+                refs(&b),
+                work(&b),
+                std::fs::read(b.join(".git/index")).unwrap(),
+            )
+        };
+        for update in [true, false] {
+            let accept =
+                json!({"button":if update {"Checkout and Update"} else {"Checkout and Rebase"}});
+            let args = compound_args(&b, update);
+            let pending = compound::Review::capture(&state, &args, None)
+                .await
+                .unwrap();
+            git(&b, &["switch", "linked"]);
+            let before = snapshot();
+            assert!(pending.finish(&state, None, Some(&accept)).await.is_err());
+            assert_eq!(snapshot(), before);
+            git(&b, &["switch", "main"]);
+            let pending = compound::Review::capture(&state, &args, None)
+                .await
+                .unwrap();
+            write(&b, "a.txt", "unsaved");
+            let before = snapshot();
+            assert!(pending.finish(&state, None, Some(&accept)).await.is_err());
+            assert_eq!(snapshot(), before);
+            assert!(git(&b, &["stash", "list"]).is_empty());
+            write(&b, "a.txt", "blocked base");
+        }
+        let accept = json!({"button":"Checkout and Update"});
+        let args = compound_args(&b, true);
+        let pending = compound::Review::capture(&state, &args, None)
+            .await
+            .unwrap();
+        git(&b, &["config", "branch.topic.mergeOptions", "--squash"]);
+        let before = snapshot();
+        assert!(pending.finish(&state, None, Some(&accept)).await.is_err());
+        assert_eq!(snapshot(), before);
+        git(&b, &["config", "--unset", "branch.topic.mergeOptions"]);
+        let pending = compound::Review::capture(&state, &args, None)
+            .await
+            .unwrap();
+        git(&b, &["config", "branch.topic.merge", "refs/heads/linked"]);
+        let before = snapshot();
+        assert!(pending.finish(&state, None, Some(&accept)).await.is_err());
+        assert_eq!(snapshot(), before);
+        git(&b, &["config", "branch.topic.merge", "refs/heads/topic"]);
+        let pending = compound::Review::capture(&state, &args, None)
+            .await
+            .unwrap();
+        let missing = b.join("missing.git");
+        git(
+            &b,
+            &["remote", "set-url", "origin", missing.to_str().unwrap()],
+        );
+        let before = snapshot();
+        assert!(pending.finish(&state, None, Some(&accept)).await.is_err());
+        assert_eq!(snapshot(), before);
+        let retry = compound::Review::capture(&state, &args, None)
+            .await
+            .unwrap();
+        let error = retry.finish(&state, None, Some(&accept)).await.unwrap_err();
+        assert!(
+            error.message.contains("Checked out 'topic'") && error.message.contains("Fetch failed"),
+            "{}",
+            error.message
+        );
+        assert!(error.message.contains(b.to_str().unwrap()));
+        assert!(!error.message.contains("missing.git"));
+        assert_eq!(
+            git(&b, &["symbolic-ref", "HEAD"]).trim(),
+            "refs/heads/topic"
+        );
+        assert_eq!(refs(&b), before.0);
+        assert_eq!(std::fs::read(b.join("a.txt")).unwrap(), b"blocked base");
+    }
+
+    #[tokio::test]
+    async fn selected_remote_rebases_its_own_local_branch_and_reports_conflict() {
+        if !isolated("handlers::log::update_ref::tests::selected_remote_rebases_its_own_local_branch_and_reports_conflict") {
+            return;
+        }
+        let mut cleanup = Cleanup::new();
+        let a = fixture(&mut cleanup, "elsewhere");
+        let b = fixture(&mut cleanup, "target");
+        write(&b, "a.txt", "current side");
+        commit_all(&b, "local main");
+        git(&b, &["update-ref", "refs/remotes/origin/topic", "incoming"]);
+        let state = crate::test_state();
+        for repo in [&a, &b] {
+            state.repos.open(repo).await.unwrap().unwrap();
+        }
+        state.set_active_root(Some(a.to_string_lossy().into_owned()));
+        let other = (refs(&a), work(&a));
+        let before = (refs(&b), work(&b));
+        let mut args = compound_args(&b, false);
+        args["type"] = json!("remote");
+        args["name"] = json!("origin/topic");
+        args["expectedHash"] = json!(before.0["refs/remotes/origin/topic"]);
+        // The local namesake is at a different revision. Never silently rebase it.
+        assert!(compound::Review::capture(&state, &args, None)
+            .await
+            .is_err());
+        assert_eq!((refs(&b), work(&b)), before);
+        git(&b, &["update-ref", "refs/heads/topic", "incoming"]);
+        let expected = refs(&b);
+        let review = compound::Review::capture(&state, &args, None)
+            .await
+            .unwrap();
+        let outcome = review
+            .finish(&state, None, Some(&json!({"button":"Checkout and Rebase"})))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(outcome, OperationOutcome::Conflicts { .. }),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            git(&b, &["rev-parse", "HEAD"]).trim(),
+            expected["refs/heads/main"]
+        );
+        assert_eq!(
+            git(&b, &["rev-parse", "REBASE_HEAD"]).trim(),
+            expected["refs/heads/topic"]
+        );
+        assert_eq!(
+            std::fs::read_to_string(b.join(".git/rebase-merge/head-name"))
+                .unwrap()
+                .trim(),
+            "refs/heads/topic"
+        );
+        assert_eq!(git(&b, &["show", ":2:a.txt"]), "current side");
+        assert_eq!(git(&b, &["show", ":3:a.txt"]), "target advanced");
+        let (_, payload) = dialog::prepare_conflicts_dialog(&state, b.to_str().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(payload["rows"][0]["root"], json!(b));
+        assert_eq!(payload["rows"][0]["path"], "a.txt");
+        assert_eq!(refs(&b), expected);
+        assert_eq!((refs(&a), work(&a)), other);
+    }
     #[tokio::test]
     async fn update_rechecks_source_and_the_effective_fetch_destination() {
         if !isolated("handlers::log::update_ref::tests::update_rechecks_source_and_the_effective_fetch_destination") { return; }

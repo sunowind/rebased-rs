@@ -17,7 +17,7 @@ use std::sync::Arc;
 use rebased_core::log::filters::empty_filters;
 use rebased_core::log::model::default_options;
 use rebased_core::log::service::{LogTabEvent, OpenTabRequest};
-use rebased_core::ops::engine::{self, OperationOutcome, RunOptions, SmartPolicy, StashSaver};
+use rebased_core::ops::engine::{self, OperationOutcome, RunOptions, SmartPolicy};
 use rebased_core::ops::history;
 use rebased_core::ops::rebase_editor::{RebaseEntry, RebasePin, RebaseWorktreePin};
 use rebased_core::repo::relative_to_root;
@@ -44,6 +44,7 @@ use crate::AppState;
 
 mod apply_commits;
 mod checkout;
+mod compound;
 mod history_preview;
 mod integrate_ref;
 mod local_ref;
@@ -724,6 +725,9 @@ pub(crate) async fn branch_action(
         }
         return Ok(Value::Null);
     }
+    if matches!(action_id, "checkoutAndRebase" | "checkoutAndUpdate") {
+        return compound::run(app, state, args, tab_id).await;
+    }
     if matches!(action_id, "mergeIntoCurrent" | "rebaseCurrentOnto") {
         return integrate_ref::run(app, state, args, tab_id).await;
     }
@@ -774,28 +778,6 @@ pub(crate) async fn branch_action(
             Ok(json!({ "outcome": format!("{deleted:?}") }))
         }
         "trackRemote" => open_tracked_branch_dialog(app, state, &root, &name).await,
-        "checkoutAndRebase" => {
-            let mut saver = StashSaver::new(true);
-            let outcome = rebased_core::ops::branches::checkout_and_rebase(
-                exec, root_path, &name, kind, &mut saver,
-            )
-            .await?;
-            dialog::open_conflicts_if_any(app, state, &root).await?;
-            Ok(outcome_json(&outcome))
-        }
-        "checkoutAndUpdate" => {
-            let outcome = rebased_core::ops::branches::checkout_and_update(
-                exec,
-                root_path,
-                &name,
-                kind,
-                rebased_core::ops::update::UpdateMethodChoice::BranchDefault,
-                Some(&state.store),
-            )
-            .await?;
-            dialog::open_conflicts_if_any(app, state, &root).await?;
-            Ok(json!({ "outcome": format!("{outcome:?}") }))
-        }
         "showDiffWithWorkingTree" => {
             if let Some(request) = ref_worktree_request(
                 state,
