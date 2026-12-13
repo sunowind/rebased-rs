@@ -45,6 +45,18 @@ describe('SettingsModal', () => {
     expect((screen.getByRole('radio', { name: 'Auto (follow system)' }) as HTMLInputElement).checked).toBe(false);
   });
 
+  it('groups appearance, Git and Console, and external tools by their visible headings', () => {
+    renderModal();
+    const appearance = within(screen.getByRole('region', { name: 'Appearance' }));
+    expect(appearance.getByRole('radiogroup', { name: 'Theme' })).toBeTruthy();
+    const git = within(screen.getByRole('region', { name: 'Git and Console' }));
+    expect(git.getByLabelText('Git executable path')).toBeTruthy();
+    expect(git.getByLabelText('Console line limit')).toBeTruthy();
+    const tools = within(screen.getByRole('region', { name: 'External Tools' }));
+    expect(tools.getByLabelText('External editor')).toBeTruthy();
+    expect(tools.getByLabelText('External terminal')).toBeTruthy();
+  });
+
   it('falls back to the defaults when no settings are loaded yet', () => {
     renderModal(null);
     expect(gitPath().value).toBe('');
@@ -86,7 +98,7 @@ describe('SettingsModal', () => {
         customTerminalCommand: 'ghostty',
       }),
     );
-    const command = screen.getByLabelText('Command', { selector: '#settings-editor-command' });
+    const command = screen.getByLabelText('Editor command');
     fireEvent.input(command, { target: { value: '   ' } });
     fireEvent.input(gitPath(), { target: { value: '   ' } });
     fireEvent.click(saveButton());
@@ -101,11 +113,12 @@ describe('SettingsModal', () => {
 
   it('reveals the custom command rows only for the Custom choices', () => {
     renderModal();
-    expect(screen.queryByLabelText('Command')).toBeNull();
+    expect(screen.queryByLabelText('Editor command')).toBeNull();
+    expect(screen.queryByLabelText('Terminal command')).toBeNull();
     fireEvent.change(screen.getByLabelText('External editor'), { target: { value: 'custom' } });
-    expect(document.querySelector('#settings-editor-command')).toBeTruthy();
+    expect(screen.getByLabelText('Editor command')).toBeTruthy();
     fireEvent.change(screen.getByLabelText('External terminal'), { target: { value: 'custom' } });
-    expect(document.querySelector('#settings-terminal-command')).toBeTruthy();
+    expect(screen.getByLabelText('Terminal command')).toBeTruthy();
     // The editor command field is prefilled from the settings when present.
     fireEvent.input(document.querySelector<HTMLInputElement>('#settings-editor-command')!, {
       target: { value: 'code --goto {path}:{line}' },
@@ -195,6 +208,8 @@ describe('SettingsModal', () => {
     );
     expect(saveButton().disabled).toBe(true);
     expect(lineLimit().getAttribute('aria-invalid')).toBe('true');
+    expect(lineLimit().nextElementSibling).toBe(screen.getByRole('alert'));
+    expect(lineLimit().getAttribute('aria-describedby')).toBe(screen.getByRole('alert').id);
 
     fireEvent.click(saveButton());
     expect(onSave).not.toHaveBeenCalled();

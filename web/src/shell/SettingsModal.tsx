@@ -6,6 +6,7 @@ import { Button, Radio } from '../lib/components';
 import { Icon } from '../lib/icons';
 import { t } from '../lib/l10n';
 import type { AppSettings, ExternalEditor, ExternalTerminal, ThemeMode } from '../types/bindings';
+import './settingsLayout.css';
 
 const DEFAULT_SETTINGS: AppSettings = {
   gitPath: null,
@@ -98,111 +99,131 @@ export function SettingsModal({ settings, onSave, close }: SettingsModalProps) {
         </button>
       </div>
       <div class="modal-body">
-        <div class="form-row">
-          <label for="settings-git-path">{t('Git executable path')}</label>
-          <input
-            id="settings-git-path"
-            class="text-field"
-            placeholder={t('Auto-detected')}
-            value={gitPath}
-            onInput={(e) => setGitPath((e.currentTarget as HTMLInputElement).value)}
-          />
-        </div>
-        <div class="form-row">
-          <label>{t('Theme')}</label>
-          <div class="form-controls">
-            <Radio
-              name="settings-theme"
-              checked={themeMode === 'auto'}
-              onChange={() => setThemeMode('auto')}
-              label={t('Auto (follow system)')}
-            />
-            <Radio
-              name="settings-theme"
-              checked={themeMode === 'light'}
-              onChange={() => setThemeMode('light')}
-              label={t('Light')}
-            />
-            <Radio
-              name="settings-theme"
-              checked={themeMode === 'dark'}
-              onChange={() => setThemeMode('dark')}
-              label={t('Dark')}
-            />
-          </div>
-        </div>
-        <div class="form-row">
-          <label for="settings-line-limit">{t('Console line limit')}</label>
-          <input
-            id="settings-line-limit"
-            class="text-field narrow"
-            type="number"
-            min={1}
-            step={1}
-            inputMode="numeric"
-            value={limit}
-            aria-invalid={!limitValid}
-            aria-describedby={limitValid ? undefined : 'settings-line-limit-error'}
-            onInput={(e) => setLimit((e.currentTarget as HTMLInputElement).value)}
-          />
-          {!limitValid && (
-            <span id="settings-line-limit-error" class="form-error" role="alert">
-              {exceedsHostLimit
-                ? t('Console line limit cannot exceed 4294967295')
-                : t('Console line limit must be a positive integer')}
+        <section class="settings-section" aria-labelledby="settings-section-appearance">
+          <h2 id="settings-section-appearance" class="settings-section-heading">
+            {t('Appearance')}
+          </h2>
+          <div class="form-row">
+            <span id="settings-theme-label" class="settings-row-label">
+              {t('Theme')}
             </span>
+            <div class="form-controls" role="radiogroup" aria-labelledby="settings-theme-label">
+              <Radio
+                name="settings-theme"
+                checked={themeMode === 'auto'}
+                onChange={() => setThemeMode('auto')}
+                label={t('Auto (follow system)')}
+              />
+              <Radio
+                name="settings-theme"
+                checked={themeMode === 'light'}
+                onChange={() => setThemeMode('light')}
+                label={t('Light')}
+              />
+              <Radio
+                name="settings-theme"
+                checked={themeMode === 'dark'}
+                onChange={() => setThemeMode('dark')}
+                label={t('Dark')}
+              />
+            </div>
+          </div>
+        </section>
+        <section class="settings-section" aria-labelledby="settings-section-git">
+          <h2 id="settings-section-git" class="settings-section-heading">
+            {t('Git and Console')}
+          </h2>
+          <div class="form-row">
+            <label for="settings-git-path">{t('Git executable path')}</label>
+            <input
+              id="settings-git-path"
+              data-dialog-initial-focus
+              class="text-field"
+              placeholder={t('Auto-detected')}
+              value={gitPath}
+              onInput={(e) => setGitPath((e.currentTarget as HTMLInputElement).value)}
+            />
+          </div>
+          <div class="form-row">
+            <label for="settings-line-limit">{t('Console line limit')}</label>
+            <div class="settings-field-stack">
+              <input
+                id="settings-line-limit"
+                class="text-field narrow"
+                type="number"
+                min={1}
+                step={1}
+                inputMode="numeric"
+                value={limit}
+                aria-invalid={!limitValid}
+                aria-describedby={limitValid ? undefined : 'settings-line-limit-error'}
+                onInput={(e) => setLimit((e.currentTarget as HTMLInputElement).value)}
+              />
+              {!limitValid && (
+                <span id="settings-line-limit-error" class="form-error" role="alert">
+                  {exceedsHostLimit
+                    ? t('Console line limit cannot exceed 4294967295')
+                    : t('Console line limit must be a positive integer')}
+                </span>
+              )}
+            </div>
+          </div>
+        </section>
+        <section class="settings-section" aria-labelledby="settings-section-tools">
+          <h2 id="settings-section-tools" class="settings-section-heading">
+            {t('External Tools')}
+          </h2>
+          <div class="form-row">
+            <label for="settings-external-editor">{t('External editor')}</label>
+            <select
+              id="settings-external-editor"
+              class="text-field select-field"
+              value={editor}
+              onChange={(e) => setEditor((e.currentTarget as HTMLSelectElement).value as ExternalEditor)}
+            >
+              {EDITORS.map((o) => (
+                <option value={o.value}>{o.label}</option>
+              ))}
+            </select>
+          </div>
+          {editor === 'custom' && (
+            <div class="form-row">
+              <label for="settings-editor-command">{t('Editor command')}</label>
+              <input
+                id="settings-editor-command"
+                class="text-field mono"
+                placeholder="code --goto {path}:{line}"
+                value={editorCommand}
+                onInput={(e) => setEditorCommand((e.currentTarget as HTMLInputElement).value)}
+              />
+            </div>
           )}
-        </div>
-        <div class="form-row">
-          <label for="settings-external-editor">{t('External editor')}</label>
-          <select
-            id="settings-external-editor"
-            class="text-field select-field"
-            value={editor}
-            onChange={(e) => setEditor((e.currentTarget as HTMLSelectElement).value as ExternalEditor)}
-          >
-            {EDITORS.map((o) => (
-              <option value={o.value}>{o.label}</option>
-            ))}
-          </select>
-        </div>
-        {editor === 'custom' && (
           <div class="form-row">
-            <label for="settings-editor-command">{t('Command')}</label>
-            <input
-              id="settings-editor-command"
-              class="text-field mono"
-              placeholder="code --goto {path}:{line}"
-              value={editorCommand}
-              onInput={(e) => setEditorCommand((e.currentTarget as HTMLInputElement).value)}
-            />
+            <label for="settings-external-terminal">{t('External terminal')}</label>
+            <select
+              id="settings-external-terminal"
+              class="text-field select-field"
+              value={terminal}
+              onChange={(e) => setTerminal((e.currentTarget as HTMLSelectElement).value as ExternalTerminal)}
+            >
+              {TERMINALS.map((o) => (
+                <option value={o.value}>{o.label}</option>
+              ))}
+            </select>
           </div>
-        )}
-        <div class="form-row">
-          <label for="settings-external-terminal">{t('External terminal')}</label>
-          <select
-            id="settings-external-terminal"
-            class="text-field select-field"
-            value={terminal}
-            onChange={(e) => setTerminal((e.currentTarget as HTMLSelectElement).value as ExternalTerminal)}
-          >
-            {TERMINALS.map((o) => (
-              <option value={o.value}>{o.label}</option>
-            ))}
-          </select>
-        </div>
-        {terminal === 'custom' && (
-          <div class="form-row">
-            <label for="settings-terminal-command">{t('Command')}</label>
-            <input
-              id="settings-terminal-command"
-              class="text-field mono"
-              placeholder="ghostty --working-directory={dir}"
-              value={terminalCommand}
-              onInput={(e) => setTerminalCommand((e.currentTarget as HTMLInputElement).value)}
-            />
-          </div>
-        )}
+          {terminal === 'custom' && (
+            <div class="form-row">
+              <label for="settings-terminal-command">{t('Terminal command')}</label>
+              <input
+                id="settings-terminal-command"
+                class="text-field mono"
+                placeholder="ghostty --working-directory={dir}"
+                value={terminalCommand}
+                onInput={(e) => setTerminalCommand((e.currentTarget as HTMLInputElement).value)}
+              />
+            </div>
+          )}
+        </section>
       </div>
       <div class="modal-footer">
         <Button onClick={close} disabled={saving}>

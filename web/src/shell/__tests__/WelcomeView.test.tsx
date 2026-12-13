@@ -24,7 +24,10 @@ describe('WelcomeView', () => {
     renderWelcome();
     expect(screen.getByText('Rebased')).toBeTruthy();
     expect(screen.getByText('A native Git workbench')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Open Repository…' })).toBeTruthy();
+    const open = screen.getByRole('button', { name: 'Open Repository…' });
+    expect(open).toBe(screen.getAllByRole('button')[0]);
+    expect(open.classList.contains('welcome-action-primary')).toBe(true);
+    expect(document.querySelectorAll('.welcome-action-primary')).toHaveLength(1);
     expect(screen.getByRole('button', { name: 'Clone from VCS…' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Create New Repository…' })).toBeTruthy();
   });

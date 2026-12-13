@@ -70,6 +70,15 @@ describe('CommandPalette rendering', () => {
     expect(screen.getByRole('status').textContent).toBe('No matching commands');
   });
 
+  it('distinguishes an empty branch or repository scope from one that is still loading', () => {
+    const { rerender, onClose } = setup({ initialPrefix: '@', loadingBranches: true, items: [] });
+    expect(screen.getByRole('status').textContent).toBe('Loading…');
+    rerender(<CommandPalette items={[]} onClose={onClose} />);
+    expect(screen.getByRole('status').textContent).toBe('No matching branches');
+    fireEvent.input(input(), { target: { value: '#missing-repo' } });
+    expect(screen.getByRole('status').textContent).toBe('No matching repositories');
+  });
+
   it('switches the scope with the mode chips and the keyboard prefixes', () => {
     setup();
     fireEvent.click(screen.getByRole('button', { name: /> Actions/ }));

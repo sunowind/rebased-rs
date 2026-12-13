@@ -1,0 +1,92 @@
+.modal-frame:has(> .settings-modal) {
+  min-width: 0;
+  max-width: calc(100vw - 28px);
+}
+
+.settings-modal {
+  display: flex;
+  flex-direction: column;
+  width: min(560px, calc(100vw - 28px));
+  min-width: 0;
+  min-height: 0;
+  container-type: inline-size;
+}
+
+.settings-modal .modal-header,
+.settings-modal .modal-footer {
+  flex: none;
+}
+
+.settings-modal .modal-body {
+  min-height: 0;
+  gap: 16px;
+}
+
+.settings-section {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 6px;
+}
+
+.settings-section + .settings-section {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 12px;
+}
+
+.settings-section-heading {
+  margin: 0 0 2px;
+  color: var(--fg);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.settings-section .form-row {
+  display: grid;
+  grid-template-columns: minmax(110px, 148px) minmax(0, 1fr);
+  align-items: start;
+  gap: 8px 12px;
+}
+
+.settings-section .form-row > label,
+.settings-row-label {
+  width: auto;
+  padding-block: 5px;
+  color: var(--fg-secondary);
+  overflow-wrap: anywhere;
+}
+
+.settings-section .form-row .text-field {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.settings-section .form-controls {
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  min-height: 28px;
+}
+
+.settings-field-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+}
+
+.settings-field-stack .form-error {
+  overflow-wrap: anywhere;
+}
+
+@container (max-width: 410px) {
+  .settings-section .form-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 3px;
+  }
+
+  .settings-section .form-row > label,
+  .settings-row-label {
+    padding-block: 2px;
+  }
+}

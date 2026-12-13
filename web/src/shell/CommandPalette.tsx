@@ -90,6 +90,7 @@ export function CommandPalette({
 
   const results = useMemo(() => filterPaletteItems(items, value, mruIds), [items, value, mruIds]);
   const mode = parsePaletteQuery(value).mode;
+  const branchLoading = loadingBranches && (mode === 'all' || mode === 'branch');
 
   // Auto-focus the query field on open and hand the focus back on cancel (never steal focus moved by a command).
   useEffect(() => {
@@ -257,11 +258,17 @@ export function CommandPalette({
           >
             <span class="palette-prefix">#</span> {t('Repositories')}
           </button>
-          {loadingBranches && <span class="palette-loading">{t('Loading…')}</span>}
+          {branchLoading && results.length > 0 && <span class="palette-loading">{t('Loading…')}</span>}
         </div>
         {results.length === 0 ? (
           <div class="palette-empty" role="status">
-            {t('No matching commands')}
+            {branchLoading
+              ? t('Loading…')
+              : mode === 'branch'
+                ? t('No matching branches')
+                : mode === 'repo'
+                  ? t('No matching repositories')
+                  : t('No matching commands')}
           </div>
         ) : (
           <div ref={listRef} id={LISTBOX_ID} class="palette-list" role="listbox" aria-label={t('Commands')}>

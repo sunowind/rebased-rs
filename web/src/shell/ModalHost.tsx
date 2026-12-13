@@ -85,7 +85,11 @@ export function ModalHost({
     // later, which wins for the IntelliJ dialogs).
     const frame = topRef.current;
     if (frame) {
-      (frame.querySelector<HTMLElement>('input, select, textarea') ?? frame).focus();
+      (
+        frame.querySelector<HTMLElement>('[data-dialog-initial-focus]') ??
+        frame.querySelector<HTMLElement>('input, select, textarea') ??
+        frame
+      ).focus();
     }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {

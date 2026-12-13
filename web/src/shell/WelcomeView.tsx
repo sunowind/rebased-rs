@@ -6,6 +6,7 @@
 import { Icon } from '../lib/icons';
 import { t } from '../lib/l10n';
 import type { RecentRepo } from '../types/bindings';
+import './welcomeLayout.css';
 
 export interface WelcomeViewProps {
   recent: RecentRepo[];
@@ -19,12 +20,12 @@ export interface WelcomeViewProps {
 
 export function WelcomeView({ recent, onPick, onOpen, onClone, onCreate }: WelcomeViewProps) {
   return (
-    <div class="welcome">
+    <div class="welcome welcome-layout">
       <div class="welcome-hero">
         <div class="welcome-logo">{t('Rebased')}</div>
         <div class="welcome-subtitle">{t('A native Git workbench')}</div>
         <div class="welcome-actions">
-          <button type="button" class="welcome-action" onClick={onPick}>
+          <button type="button" class="welcome-action welcome-action-primary" onClick={onPick}>
             <Icon name="general/open" size={20} />
             <span>{t('Open Repository…')}</span>
           </button>
