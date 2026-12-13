@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.3.3
+
+This release replaces the v0.3.2 draft and includes its [stability improvements](#v032).
+
+- Fixed incomplete macOS app signing. The complete app bundle is now ad-hoc signed before packaging.
+- Release builds verify the app's signature from the final disk image before uploading it.
+
+**Download:** Apple Silicon macOS only. The app is ad-hoc signed, without Developer ID signing or Apple notarization. Verify the download with `shasum -a 256 -c Rebased_0.3.3_aarch64.dmg.sha256`.
+
+### 中文摘要
+
+本版本替代 v0.3.2 草稿，包含该版本的多仓库、Diff、Merge 和 Git 操作修复。完整 App 在打包前进行 ad-hoc 签名，发布时从最终 DMG 验证签名。只支持 Apple Silicon Mac，没有 Developer ID 签名或 Apple 公证。请同时下载校验文件并核对 SHA-256。
+
 ## v0.3.2
 
 A stability update for working across repositories and reviewing or resolving Git changes.
