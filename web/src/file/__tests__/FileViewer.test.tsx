@@ -488,6 +488,46 @@ describe('FileViewer rich media preview', () => {
     URL.revokeObjectURL = blobUrls.revoke as unknown as typeof URL.revokeObjectURL;
   });
 
+  it.each([
+    ['docs/locked.md', '# Snapshot\n', 'Snapshot'],
+    ['docs/locked.csv', 'name,score\nSnapshot,42\n', 'Snapshot'],
+  ])('D-F11.3: Code opens %s as read-only and Preview preserves the document', async (path, content, label) => {
+    route({ read: () => readResult({ path, content, readonly: true }) });
+    render(<FileViewer root={ROOT} path={path} />);
+    await screen.findByText(label);
+    await waitFor(() => expect(document.querySelector('.cm-editor')).not.toBeNull());
+    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
+    fireEvent.click(button('Code'));
+    expect(document.querySelector('.preview-root')).toBeNull();
+    expect(document.querySelector('.file-viewer-cm')?.classList.contains('hidden')).toBe(false);
+    expect(editorView().state.doc.toString()).toBe(content);
+    expect(editorView().state.readOnly).toBe(true);
+    expect(editorView().contentDOM.getAttribute('contenteditable')).toBe('false');
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+    fireEvent.click(button('Preview'));
+    expect(document.querySelector('.preview-root')?.textContent).toContain(label);
+    expect(invokeMock).toHaveBeenCalledExactlyOnceWith('repoReadFile', { root: ROOT, path });
+  });
+
+  it.each([
+    ['draft.md', '# Old', '# Current draft'],
+    ['draft.csv', 'name,id\nOld,1', 'name,id\nCurrent draft,1'],
+  ])('D-F11.3: %s Preview uses the unsaved buffer without writing it', async (path, original, draft) => {
+    route({ read: () => readResult({ path, content: original }) });
+    render(<FileViewer root={ROOT} path={path} />);
+    await waitFor(() => expect(document.querySelector('.cm-editor')).not.toBeNull());
+    expect(screen.queryByRole('button', { name: 'Code' })).toBeNull();
+    fireEvent.click(button('Edit'));
+    await waitFor(() => expect(editorView().state.readOnly).toBe(false));
+    typeInEditor(draft);
+    fireEvent.click(button('Preview'));
+    expect(document.querySelector('.preview-root')?.textContent).toContain('Current draft');
+    expect(document.querySelector('.file-dirty-dot')).not.toBeNull();
+    expect(invokeMock.mock.calls.map(call => call[0])).toEqual(['repoReadFile']);
+    fireEvent.click(button('Edit'));
+    expect(editorView().state.doc.toString()).toBe(draft);
+  });
+
   it('opens a Markdown file in the preview and switches to the editor and back', async () => {
     route({ read: () => readResult({ path: 'docs/readme.md', content: '# Title\n\nbody\n', mtimeMs: 111 }) });
     render(<FileViewer root={ROOT} path="docs/readme.md" />);

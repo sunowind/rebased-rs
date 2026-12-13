@@ -67,7 +67,7 @@ export function MermaidBlock({ code, class: cls }: MermaidBlockProps) {
   const [size, setSize] = useState<{ width: number; height: number } | undefined>();
   const [error, setError] = useState<string | undefined>();
   const [rendering, setRendering] = useState(true);
-  const [zoomed, setZoomed] = useState(false);
+  const [zoomTrigger, setZoomTrigger] = useState<HTMLButtonElement | null>(null);
   /** The Blob URL currently shown; the single owner of its `revokeObjectURL`. */
   const urlRef = useRef<string | undefined>(undefined);
   const idRef = useRef(`rebased-mermaid-${++diagramSeq}`);
@@ -106,6 +106,7 @@ export function MermaidBlock({ code, class: cls }: MermaidBlockProps) {
       })
       .catch((e: unknown) => {
         if (!live) return;
+        setZoomTrigger(null);
         applyUrl(undefined);
         setError(e instanceof Error ? e.message : String(e));
       })
@@ -153,10 +154,10 @@ export function MermaidBlock({ code, class: cls }: MermaidBlockProps) {
       )}
       {url && (
         <>
-          <button type="button" class="preview-mermaid-canvas" onClick={() => setZoomed(true)} data-tip={t('Zoom')} aria-label={t('Mermaid diagram')}>
+          <button type="button" class="preview-mermaid-canvas" onClick={event => setZoomTrigger(event.currentTarget)} data-tip={t('Zoom')} aria-label={t('Mermaid diagram')}>
             <img src={url} alt={t('Mermaid diagram')} width={size?.width} height={size?.height} draggable={false} />
           </button>
-          {zoomed && <Lightbox src={url} alt={t('Mermaid diagram')} caption={t('Mermaid diagram')} vector onClose={() => setZoomed(false)} />}
+          {zoomTrigger && <Lightbox trigger={zoomTrigger} src={url} alt={t('Mermaid diagram')} caption={t('Mermaid diagram')} vector onClose={() => setZoomTrigger(null)} />}
         </>
       )}
     </div>

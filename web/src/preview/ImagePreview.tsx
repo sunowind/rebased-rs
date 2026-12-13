@@ -33,7 +33,7 @@ type ImageState =
 
 export function ImagePreview({ root, path, rev, contentOverride, mimeOverride }: ImagePreviewProps) {
   const [state, setState] = useState<ImageState>({ status: 'loading' });
-  const [zoomed, setZoomed] = useState(false);
+  const [zoomTrigger, setZoomTrigger] = useState<HTMLButtonElement | null>(null);
   const caption = rev ? `${path} @ ${rev}` : path;
   /** The URL of the current state, revoked when it is replaced (see `apply`). */
   const urlRef = useRef<string | undefined>(undefined);
@@ -48,7 +48,7 @@ export function ImagePreview({ root, path, rev, contentOverride, mimeOverride }:
 
   useEffect(() => {
     let live = true;
-    setZoomed(false);
+    setZoomTrigger(null);
     setState({ status: 'loading' });
     if (contentOverride !== undefined) {
       // An edited SVG: render the buffer as-is, no round trip to the host.
@@ -157,10 +157,10 @@ export function ImagePreview({ root, path, rev, contentOverride, mimeOverride }:
           </span>
         ))}
       </div>
-      <button type="button" class="preview-image-canvas" onClick={() => setZoomed(true)} data-tip={t('Zoom')} aria-label={t('Zoom')}>
+      <button type="button" class="preview-image-canvas" onClick={event => setZoomTrigger(event.currentTarget)} data-tip={t('Zoom')} aria-label={t('Zoom')}>
         <img src={state.url} alt={caption} draggable={false} onLoad={onLoad} />
       </button>
-      {zoomed && <Lightbox src={state.url} alt={caption} caption={caption} onClose={() => setZoomed(false)} />}
+      {zoomTrigger && <Lightbox trigger={zoomTrigger} src={state.url} alt={caption} caption={caption} onClose={() => setZoomTrigger(null)} />}
     </div>
   );
 }

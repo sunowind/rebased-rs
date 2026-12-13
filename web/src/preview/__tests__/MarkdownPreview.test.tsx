@@ -1,8 +1,9 @@
 // Markdown preview: the token -> VNode rendering (zero raw markup), the link scheme gate, the
 // repository image fetch with its Blob URL lifetime, and the lazy Mermaid block.
 
-import { cleanup, render, screen, waitFor } from '@testing-library/preact';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FilePreview } from '../FilePreview';
 import { MarkdownPreview } from '../MarkdownPreview';
 
 const transport = vi.hoisted(() => ({ invoke: vi.fn() }));
@@ -105,6 +106,22 @@ describe('MarkdownPreview safety', () => {
     expect(screen.getByText('click me')).toBeTruthy();
   });
 
+  it('D-F20: routes only the permitted destinations without leaving the preview', () => {
+    const destinations: string[][] = [];
+    const { container } = md('[jump](#chapter) [site](https://docs.invalid/a?x=1#part) [file](notes.md) [unsafe](data:text/plain,test)');
+    container.addEventListener('click', e => {
+      e.preventDefault();
+      const anchor = (e.target as Element).closest('a');
+      if (anchor) destinations.push([anchor.getAttribute('href')!, anchor.target, anchor.rel]);
+    });
+    for (const label of ['jump', 'site', 'file', 'unsafe']) fireEvent.click(screen.getByText(label));
+    expect(destinations).toEqual([
+      ['#chapter', '', ''],
+      ['https://docs.invalid/a?x=1#part', '_blank', 'noopener noreferrer'],
+    ]);
+    expect(invokeMock).not.toHaveBeenCalled();
+  });
+
   it('keeps fragment links in place, without a new window', () => {
     md('[top](#section)');
     const link = document.querySelector('a.preview-link');
@@ -169,5 +186,52 @@ describe('MarkdownPreview mermaid', () => {
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('The Mermaid diagram could not be rendered.'));
     expect(document.querySelector('.preview-mermaid-source')?.textContent).toContain('not a diagram');
     expect(document.querySelector('.preview-mermaid-canvas')).toBeNull();
+  });
+});
+
+describe('FilePreview zoom', () => {
+  it.each([
+    ['diagram.mmd', 'graph TD; A-->B;', 'Mermaid diagram'],
+    ['image.svg', '<svg xmlns="http://www.w3.org/2000/svg"/>', 'Zoom'],
+  ])('D-F18, D-F19.1/.3: %s returns to the original preview after Close and backdrop', async (path, content, name) => {
+    const { unmount } = render(<FilePreview root="/repo" path={path} content={content} />);
+    const trigger = await screen.findByRole('button', { name });
+    const original = within(trigger).getByRole('img');
+    for (const via of ['Close', 'backdrop']) {
+      trigger.focus();
+      fireEvent.click(trigger);
+      const box = screen.getByRole('dialog');
+      const image = within(box).getByRole('img');
+      expect(image.getAttribute('src')).toBe(original.getAttribute('src'));
+      expect(image.classList.contains('vector')).toBe(path.endsWith('.mmd'));
+      const close = within(box).getByRole('button', { name: 'Close' });
+      expect(document.activeElement === close).toBe(true);
+      expect(fireEvent.keyDown(close, { key: 'Tab', shiftKey: via === 'backdrop' })).toBe(false);
+      fireEvent.click(image);
+      expect(screen.getByRole('dialog')).toBe(box);
+      fireEvent.click(via === 'Close' ? close : box);
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(document.activeElement === trigger).toBe(true);
+      expect(within(trigger).getByRole('img')).toBe(original);
+      expect(urlApi.revoke).not.toHaveBeenCalled();
+    }
+    unmount();
+    expect(urlApi.revoke).toHaveBeenCalledExactlyOnceWith('blob:mock-1');
+  });
+
+  it('D-F18: an invalid diagram cannot leave a stale zoom or auto-open the next diagram', async () => {
+    const preview = (content: string) => <FilePreview root="/repo" path="diagram.mmd" content={content} />;
+    const { rerender } = render(preview('graph TD; A-->B;'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Mermaid diagram' }));
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    mermaidApi.render.mockRejectedValueOnce(new Error('invalid diagram'));
+    rerender(preview('bad graph'));
+    await screen.findByRole('alert');
+    expect(screen.getByText('bad graph')).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('button')).toBeNull();
+    rerender(preview('graph TD; C-->D;'));
+    await screen.findByRole('button', { name: 'Mermaid diagram' });
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 });
