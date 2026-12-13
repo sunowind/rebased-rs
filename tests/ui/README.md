@@ -11,6 +11,7 @@ tests/ui/02-new-tag-dialog.toml            commit context menu → `ops.tag` dia
 tests/ui/03-commit-and-stash.toml          Commit tool window: add the untracked file, commit the working tree, pop the fixture stash
 tests/ui/04-standalone-diff-window.toml    "Open in New Window" diff window + Blame view of the main window
 tests/ui/05-merge-conflict-handshake.toml  merge feature/conflict → Conflicts dialog → 3-way merge window request → close
+tests/ui/06-log-new-branch.toml           New Branch from the Log sidebar → cancel; branch and refs stay unchanged
 ```
 
 ## Prerequisites
@@ -23,6 +24,8 @@ tests/ui/05-merge-conflict-handshake.toml  merge feature/conflict → Conflicts 
 
    Configure and verify isolation before running. Set `TAURI_PILOT_SOCKET` to the isolated
    instance's socket and `UI_TEST_ISOLATED=1`. The runner refuses socket auto-discovery.
+   Before running, verify the socket belongs to the expected PID and the app data directory is
+   separate, as described in [UI verification](../../.agents/skills/ui-verify/SKILL.md).
    Start with no existing `diff-` or `merge-` windows: reused window labels cannot prove that
    the current scenario opened a new window and are reported as failures.
 3. **English UI** — Settings → Appearance → Language → English. The scenarios assert the English
@@ -111,15 +114,17 @@ which scenario 03 does not commit, so `Pop` applies cleanly *after* the commit s
 `run` command is attached to. The runner therefore checks them from the outside:
 
 ```bash
-~/.cargo/bin/tauri-pilot windows
-~/.cargo/bin/tauri-pilot --window diff-<id>  assert visible ".diff-body.side"
-~/.cargo/bin/tauri-pilot --window merge-<id> assert count ".mg-pane" 3
+# Set TAURI_PILOT_SOCKET to the verified isolated socket first.
+tauri-pilot --socket "${TAURI_PILOT_SOCKET:?set the verified isolated socket}" windows
+# Set DIFF_WINDOW and MERGE_WINDOW to the labels returned by windows.
+tauri-pilot --socket "${TAURI_PILOT_SOCKET:?}" --window "${DIFF_WINDOW:?}" assert visible ".diff-body.side"
+tauri-pilot --socket "${TAURI_PILOT_SOCKET:?}" --window "${MERGE_WINDOW:?}" assert count ".mg-pane" 3
 ```
 
-They stay open after the run (closing them is the manual close handshake: closing a merge window with
-unsaved result lines asks "Save and Close" first). Close them by hand or restart the app before the
-next run; the fixture reset deletes their files, and a stale window then only shows its already loaded
-buffer.
+Close any secondary windows left open or restart the isolated app before the next run.
+The fixture reset deletes their files, so stale windows can show already-loaded content. See
+[Focused native Merge draft lifecycle](#focused-native-merge-draft-lifecycle) for the difference
+between the native close button and the in-editor Save and Close control.
 
 ## Maintenance notes
 
@@ -127,11 +132,13 @@ buffer.
   same change — the selector is the contract. Prefer a stable `aria-label` / `data-tip` over a
   positional selector, and prefer an `eval` text check over a CSS `:nth-child` guess.
 - **Never `git add` the fixture.** It lives in `/tmp`, never in the repository.
-- Static validation without a running app (the CLI validates the step schema before it connects):
+- Check the shell script and run the harness self-tests without Rebased. These do not run the
+  desktop scenarios. Do not use `tauri-pilot run` as a static check: without an explicit socket it
+  can connect to an already-running debug app.
 
   ```bash
   bash -n scripts/run-ui-tests.sh
-  ~/.cargo/bin/tauri-pilot run tests/ui/01-log-and-diff.toml   # fails at "No tauri-pilot socket found" when the schema is valid
+  python3 scripts/test_ui_fixture.py && python3 scripts/test_ui_runner.py
   ```
 
 - Screenshots of failed steps land in `/tmp/rebased-ui-failures` (`UI_TEST_SCREENSHOTS` overrides it).

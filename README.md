@@ -1,17 +1,24 @@
 # Rebased-rs
 
 [![Checks](https://github.com/sunowind/rebased-rs/actions/workflows/checks.yml/badge.svg)](https://github.com/sunowind/rebased-rs/actions/workflows/checks.yml)
-[![Release](https://img.shields.io/github/v/release/sunowind/rebased-rs?include_prereleases)](https://github.com/sunowind/rebased-rs/releases)
+[![Release](https://img.shields.io/github/v/release/sunowind/rebased-rs)](https://github.com/sunowind/rebased-rs/releases/latest)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE) · [简体中文](README.zh-CN.md)
 
 A lightweight macOS Git client inspired by IntelliJ. Select files for a commit, inspect history and resolve conflicts without leaving the desktop app.
+
+**[Download the latest release (Apple Silicon)](https://github.com/sunowind/rebased-rs/releases/latest)**
 
 ![Rebased showing a selected change, branch graph and commit details in a sample repository](.github/assets/rebased.png)
 
 ## Install
 
 1. Install Git if needed (`xcode-select --install`). Git 2.40+ is recommended for history editing.
-2. Download the Apple Silicon DMG from [GitHub Releases](https://github.com/sunowind/rebased-rs/releases). Check the pre-release label. If a checksum is available, save both files together and run `shasum -a 256 -c Rebased_VERSION_aarch64.dmg.sha256` with the actual version.
+2. Download the Apple Silicon DMG and its `.sha256` file from the [latest stable release](https://github.com/sunowind/rebased-rs/releases/latest). Save both files in the same directory, replace `VERSION` with the downloaded version, and run:
+
+   ```sh
+   shasum -a 256 -c Rebased_VERSION_aarch64.dmg.sha256
+   ```
+
 3. Open the DMG and drag Rebased into Applications.
 
 Builds use **ad-hoc signing**, not Developer ID signing or Apple notarization. Gatekeeper may block the first launch. If you trust the download and have checked it, follow [Apple’s Open Anyway instructions](https://support.apple.com/en-us/102445) in System Settings → Privacy & Security. Stop if the checksum fails or macOS reports malware.
@@ -42,21 +49,24 @@ pnpm --dir web install --frozen-lockfile --ignore-scripts
 pnpm dev
 ```
 
-Run `pnpm build` for the ARM64 DMG in `target/aarch64-apple-darwin/release/bundle/dmg/`. Run `bash scripts/verify-dmg.sh 0.3.2` with the current version to test a temporary installation and generate the checksum. Optionally run `bash scripts/install-cli.sh` for the `rebased .` launcher.
+Run `pnpm build` for the ARM64 DMG in `target/aarch64-apple-darwin/release/bundle/dmg/`. Run `bash scripts/verify-dmg.sh "$(node -p "require('./package.json').version")"` to verify the app copy, signature and architecture in the current DMG and generate its checksum. This does not launch the GUI. Optionally run `bash scripts/install-cli.sh` for the `rebased .` launcher.
 
 Running `pnpm install` at the repository root enables Husky. Build WASM before the first type check. Before each commit, Husky checks Rust formatting, TypeScript and translations across the working tree. Unstaged changes can block a commit. The hook leaves files and staging untouched. Pushing runs no local checks.
 
-The [Checks workflow](.github/workflows/checks.yml) runs on code pushes and pull requests to main and on manual dispatch. It builds the production web app, verifies bindings, runs both Python harness tests and runs the full Rust and frontend test suites. Tag builds run Vite through Tauri when packaging the DMG. Run the checks locally with the following commands.
+The [Checks workflow](.github/workflows/checks.yml) runs on code pushes and pull requests to main and on manual dispatch. It builds the production web app, checks formatting, lint and binding drift, and runs both Python harness tests and the full Rust and frontend test suites. The Python harness tests do not launch the app; see the [desktop test guide](tests/ui/README.md) for native verification. Tag builds run Vite through Tauri when packaging the DMG. Run the checks locally with the following commands.
 
 ```sh
 cargo fmt --all -- --check
+pnpm --dir web format:check
+pnpm --dir web lint
 pnpm --dir web build:wasm
 pnpm --dir web exec vite build
 pnpm typecheck
 pnpm l10n-check
-pnpm gen-types --check
 python3 scripts/test_ui_fixture.py && python3 scripts/test_ui_runner.py
-pnpm test
+unset REBASED_TYPES_WRITE
+cargo test --locked --workspace  # includes the binding drift check
+pnpm --dir web test
 cargo clippy --locked --workspace --all-targets
 git diff --exit-code -- Cargo.lock pnpm-lock.yaml web/pnpm-lock.yaml
 ```

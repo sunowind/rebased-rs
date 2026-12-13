@@ -1,17 +1,24 @@
 # Rebased-rs
 
 [![Checks](https://github.com/sunowind/rebased-rs/actions/workflows/checks.yml/badge.svg)](https://github.com/sunowind/rebased-rs/actions/workflows/checks.yml)
-[![Release](https://img.shields.io/github/v/release/sunowind/rebased-rs?include_prereleases)](https://github.com/sunowind/rebased-rs/releases)
+[![Release](https://img.shields.io/github/v/release/sunowind/rebased-rs)](https://github.com/sunowind/rebased-rs/releases/latest)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE) · [English](README.md)
 
 一款借鉴 IntelliJ 工作流的轻量 macOS Git 客户端。可以在同一个窗口勾选要提交的文件、浏览分支历史和查看提交详情。
+
+**[下载最新版（Apple Silicon）](https://github.com/sunowind/rebased-rs/releases/latest)**
 
 ![示例仓库中勾选的修改、分支图和提交详情](.github/assets/rebased.png)
 
 ## 下载与安装
 
 1. 需要 Git。可运行 `xcode-select --install` 安装命令行工具。编辑提交历史时建议使用 Git 2.40 或更高版本。
-2. 从 [GitHub Releases](https://github.com/sunowind/rebased-rs/releases) 下载 Apple Silicon 版 DMG，留意预发布标记。如果提供了校验文件，将两个文件放在同一目录，把以下命令中的 VERSION 换成实际版本号后运行 `shasum -a 256 -c Rebased_VERSION_aarch64.dmg.sha256`。
+2. 从[最新正式版](https://github.com/sunowind/rebased-rs/releases/latest)下载 Apple Silicon 版 DMG 及配套的 `.sha256` 文件。将两个文件放在同一目录，把命令中的 `VERSION` 换成下载的版本号，再运行：
+
+   ```sh
+   shasum -a 256 -c Rebased_VERSION_aarch64.dmg.sha256
+   ```
+
 3. 打开 DMG，将 Rebased 拖入「应用程序」。
 
 安装包使用 **ad-hoc 签名**，没有 Developer ID 签名或 Apple 公证，Gatekeeper 可能阻止首次启动。确认来源可信并完成校验后，可按 [Apple 指引](https://support.apple.com/zh-cn/102445) 在「系统设置 → 隐私与安全性」中选择「仍要打开」。如果校验失败或系统报告恶意软件，请停止安装。
@@ -42,21 +49,24 @@ pnpm --dir web install --frozen-lockfile --ignore-scripts
 pnpm dev
 ```
 
-运行 `pnpm build`，ARM64 安装包会生成到 `target/aarch64-apple-darwin/release/bundle/dmg/`。使用当前版本号运行 `bash scripts/verify-dmg.sh 0.3.2` 可验证临时安装并生成校验文件。可选运行 `bash scripts/install-cli.sh` 安装启动器，之后用 `rebased .` 打开仓库。
+运行 `pnpm build`，ARM64 安装包会生成到 `target/aarch64-apple-darwin/release/bundle/dmg/`。运行 `bash scripts/verify-dmg.sh "$(node -p "require('./package.json').version")"` 可检查当前版本 DMG 中的应用副本、签名和架构，并生成校验文件；不会启动桌面界面。可选运行 `bash scripts/install-cli.sh` 安装启动器，之后用 `rebased .` 打开仓库。
 
 在根目录运行 `pnpm install` 会启用 Husky。首次检查类型前先构建 WASM。每次提交前，Husky 会检查整个工作区的 Rust 格式、TypeScript 类型和翻译。未暂存的改动也可能阻止提交，钩子不会改写文件或暂存区。推送时不运行本地检查。
 
-向 main 推送代码、向 main 提交 PR 或手动触发 [Checks](.github/workflows/checks.yml) 时，CI 会构建生产版前端、检查绑定、运行两项 Python 测试工具自测以及完整的 Rust 和前端测试。标签构建由 Tauri 在打包 DMG 时调用 Vite。可在本地运行以下检查。
+向 main 推送代码、向 main 提交 PR 或手动触发 [Checks](.github/workflows/checks.yml) 时，CI 会构建生产版前端、检查格式、lint 和类型绑定是否有差异，并运行两项 Python 测试工具自测以及完整的 Rust 和前端测试。两项 Python 自测不会启动桌面应用；实际原生验收见[桌面测试指南](tests/ui/README.md)。标签构建由 Tauri 在打包 DMG 时调用 Vite。可在本地运行以下检查。
 
 ```sh
 cargo fmt --all -- --check
+pnpm --dir web format:check
+pnpm --dir web lint
 pnpm --dir web build:wasm
 pnpm --dir web exec vite build
 pnpm typecheck
 pnpm l10n-check
-pnpm gen-types --check
 python3 scripts/test_ui_fixture.py && python3 scripts/test_ui_runner.py
-pnpm test
+unset REBASED_TYPES_WRITE
+cargo test --locked --workspace  # 包含类型绑定差异检查
+pnpm --dir web test
 cargo clippy --locked --workspace --all-targets
 git diff --exit-code -- Cargo.lock pnpm-lock.yaml web/pnpm-lock.yaml
 ```
