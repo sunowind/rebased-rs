@@ -139,6 +139,38 @@ describe('DiffViewer mode switch', () => {
     expect(invokeMock.mock.calls).toEqual([['repoReadFile', { root, path }]]);
   });
 
+  it('refetches a rename that became untracked without unmounting its working draft', async () => {
+    const root = '/repo';
+    const path = diff.path;
+    const dirty = vi.fn();
+    const register = vi.fn();
+    const replacement = { ...diff, hunks: [{ ...diff.hunks[0], lines: [{ t: '+' as const, s: 'untracked bytes' }] }] };
+    const fetch = vi.fn(fetchDiff).mockResolvedValueOnce(diff).mockResolvedValue(replacement);
+    const props = { repoRoot: root, path, editable: true, onOpenFile: vi.fn(), fetchDiff: fetch, onDirtyChange: dirty, onRegisterSave: register };
+    const { rerender } = render(<DiffViewer {...props} oldPath="before.md" />);
+    await waitFor(() => expect(document.querySelector('.diff-body')?.textContent).toContain('hello'));
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    await waitFor(() => expect(document.querySelector('.cm-editor')).not.toBeNull());
+    const view = EditorView.findFromDOM(document.querySelector<HTMLElement>('.cm-editor')!)!;
+    act(() => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: '# keep this draft' } }));
+    expect(dirty).toHaveBeenLastCalledWith(true);
+    const save = register.mock.calls.at(-1)![0];
+    expect(save).toBeTypeOf('function');
+
+    await act(async () => { rerender(<DiffViewer {...props} />); });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(document.querySelector('.diff-body')?.textContent).toContain('untracked bytes'));
+    expect(document.querySelector('.cm-editor')).toBe(view.dom);
+    expect(view.state.doc.toString()).toBe('# keep this draft');
+    expect(dirty).toHaveBeenLastCalledWith(true);
+    expect(register).toHaveBeenLastCalledWith(save);
+    expect(invokeMock.mock.calls).toEqual([['repoReadFile', { root, path }]]);
+    invokeMock.mockResolvedValueOnce({ root, path, size: 17, mtimeMs: 22 });
+    await act(async () => { expect(await save()).toBe(true); });
+    expect(invokeMock).toHaveBeenLastCalledWith('repoWriteFile', { root, path, content: '# keep this draft', expectedMtimeMs: 1 });
+    expect(dirty).toHaveBeenLastCalledWith(false);
+  });
+
   it('D-D01.1: Next File with the same path in another repository hides the stale hunk', async () => {
     const path = 'docs/readme.md';
     const rev = 'b'.repeat(40);

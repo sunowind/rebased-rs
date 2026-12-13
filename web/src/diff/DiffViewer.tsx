@@ -311,11 +311,12 @@ export function DiffViewer({ path, oldPath, fetchDiff, onOpenWindow, repoRoot, o
   // A new file / revision pair starts collapsed again (embedded preview switches in place).
   useEffect(() => setFull(false), [fetchDiff, path, oldPath]);
 
-  // A different file or revision always opens on the diff itself, with a fresh embedded editor.
+  // oldPath belongs to the comparison, not the writable document. A rename becoming
+  // untracked must refresh the hunks above without discarding edits to the same file.
   useEffect(() => {
     setMode('diff');
     setEditMounted(false);
-  }, [repoRoot, path, oldPath, rev]);
+  }, [repoRoot, path, rev]);
 
   // The editor stays mounted once it was shown, so an unsaved buffer survives a mode switch.
   useEffect(() => {
