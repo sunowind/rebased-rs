@@ -5,10 +5,9 @@
 # socket). See tests/ui/README.md for the coverage of each scenario and the selector conventions.
 #
 # Prerequisites:
-#   1. a debug build of the app is running (tauri_plugin_pilot is debug-only), ideally opened on the
-#      fixture repository so the first scenario step does not have to wait for a fresh checkout:
-#          pnpm tauri dev -- -- /tmp/rebased-ui-fixture
-#   2. `tauri-pilot` is installed:  cargo install tauri-pilot-cli
+#   1. A separately launched debug app is verified: distinct app data, PID and socket.
+#      See tests/ui/README.md and set UI_TEST_ISOLATED=1 and TAURI_PILOT_SOCKET.
+#   2. The matching upstream CLI is installed. See tests/ui/README.md for the pinned version.
 #   3. the UI language is English (Settings → Appearance → Language): the scenarios assert the
 #      English menu / tooltip labels (aria-label, data-tip) of the IntelliJ texts.
 #
@@ -71,7 +70,7 @@ resolve_pilot() {
 	return 1
 }
 
-PILOT="$(resolve_pilot)" || die "tauri-pilot not found — install it with 'cargo install tauri-pilot-cli' or set TAURI_PILOT=/path/to/tauri-pilot"
+PILOT="$(resolve_pilot)" || die "tauri-pilot not found; see tests/ui/README.md for the pinned CLI or set TAURI_PILOT=/path/to/tauri-pilot"
 
 [ -d "$SCENARIO_DIR" ] || die "no scenario directory at $SCENARIO_DIR"
 [ -x "$FIXTURE_SCRIPT" ] || [ -f "$FIXTURE_SCRIPT" ] || die "missing $FIXTURE_SCRIPT"
@@ -88,10 +87,8 @@ if ! "$PILOT" ping >/dev/null 2>&1; then
 	cat <<'EOF'
 error: the app is not answering on the tauri-pilot socket.
 
-Start the desktop app in a debug build (the pilot plugin is compiled out of release builds):
-    pnpm tauri dev -- -- /tmp/rebased-ui-fixture
-
-and keep it running in another terminal. `tauri-pilot ping` must answer before the suite starts.
+Check the separately launched debug instance and its dedicated socket.
+Follow the isolation prerequisites in tests/ui/README.md; do not fall back to a normal app.
 EOF
 	printf '%s' "$RESET"
 	exit 2

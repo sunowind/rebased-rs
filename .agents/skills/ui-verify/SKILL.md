@@ -7,7 +7,7 @@ allowed-tools: Read, Grep, Glob, Bash
 
 # Rebased-rs UI Verification
 
-This skill owns the verification scope and handoff. Follow [AGENTS.md](../../../AGENTS.md) for repository-wide gates and redlines; this skill does not replace them. Use [tauri-pilot](../tauri-pilot/SKILL.md) for CLI commands and socket/window targeting.
+This skill owns the verification scope and handoff. Follow [AGENTS.md](../../../AGENTS.md) for repository-wide gates and redlines; this skill does not replace them. For native WebView checks, use the repository-owned [tauri-pilot](../tauri-pilot/SKILL.md) after verifying isolation below. Do not substitute an upstream-installed skill.
 
 ## 1. Set the acceptance check
 

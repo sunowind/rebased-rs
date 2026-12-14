@@ -16,8 +16,13 @@ tests/ui/06-log-new-branch.toml           New Branch from the Log sidebar → ca
 
 ## Prerequisites
 
-1. **`tauri-pilot`** — `cargo install tauri-pilot-cli` (the runner also looks in `$HOME/.cargo/bin`;
-   override with `TAURI_PILOT=/path/to/tauri-pilot`).
+1. **`tauri-pilot` 0.8.2**, matching the plugin in [Cargo.lock](../../Cargo.lock).
+   From an already reviewed installation, check `tauri-pilot --version` before use and pass its
+   absolute path via `TAURI_PILOT`. If installing intentionally, use
+   `cargo install tauri-pilot-cli --version '=0.8.2' --locked` with an isolated `--root`.
+   The [Rebased Pilot Skill](../../.agents/skills/tauri-pilot/SKILL.md) is checked into this
+   repository; skip upstream agent-skill installation. When updating Pilot, review the
+   CLI and plugin changes together and verify isolated scenarios before updating this pin.
 2. **A separate debug instance and its dedicated pilot socket.** Do not point the runner at an
    instance in use: scenarios reset the fixture and manipulate open windows. The pilot plugin is registered behind
    `#[cfg(debug_assertions)]` (`src-tauri/src/lib.rs`), so a release build exposes no socket.
