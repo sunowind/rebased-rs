@@ -93,7 +93,7 @@ bash scripts/verify-dmg.sh "$(node -p "require('./package.json').version")"
 
 The verification copies the app to a temporary location and checks the signature and architecture without launching the GUI. Optionally run `bash scripts/install-cli.sh` to install the `rebased .` launcher.
 
-Version tags trigger a verified **draft** release. Packaging waits for Checks to pass on the exact tagged commit on main instead of rerunning the test suites. If path filters skip Checks, run Checks manually on main while it still points to that commit. Review the installation and core Git workflows before publishing.
+Version tags trigger a verified **draft** release. Packaging waits for Checks to pass on the exact tagged commit on main instead of rerunning the test suites. If path filters skip Checks, run Checks manually on main while it still points to that commit. Review the installation and core Git workflows before publishing. To verify Windows packaging without a release, manually run the Release workflow on main. It uploads the Windows installer as an Actions artifact only.
 
 </details>
 

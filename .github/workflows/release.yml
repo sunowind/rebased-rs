@@ -3,6 +3,7 @@ name: Release
 on:
   push:
     tags: ['v*']
+  workflow_dispatch: # Windows artifact only on main; never creates a release.
 
 permissions:
   contents: read
@@ -13,6 +14,7 @@ concurrency:
 
 jobs:
   verify-checks:
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 42
     permissions:
@@ -59,6 +61,9 @@ jobs:
   windows-package:
     # Independent of the macOS draft. A Windows failure never blocks that draft.
     needs: verify-checks
+    if: >-
+      ${{ !cancelled() && (needs.verify-checks.result == 'success' ||
+        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) }}
     runs-on: windows-2025
     timeout-minutes: 60
     env:
@@ -78,11 +83,22 @@ jobs:
             pnpm-lock.yaml
             web/pnpm-lock.yaml
       - uses: taiki-e/install-action@89d893ea7f2791b937e5148498037319df5f780f # wasm-pack
+      - name: Verify package version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            tag="v$(node -p "require('./package.json').version")"
+          else
+            tag="$GITHUB_REF_NAME"
+          fi
+          python scripts/check-version.py "$tag"
+          echo "number=${tag#v}" >> "$GITHUB_OUTPUT"
       - name: Build experimental Windows x64 installer (no tests)
         shell: bash
         run: |
           set -euo pipefail
-          python scripts/check-version.py "$GITHUB_REF_NAME"
           rustup toolchain install --no-self-update
           rustup target add wasm32-unknown-unknown
           pnpm install --frozen-lockfile
@@ -94,8 +110,10 @@ jobs:
           git diff --exit-code -- Cargo.lock pnpm-lock.yaml web/pnpm-lock.yaml
       - name: Stage installer and SHA-256
         shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.number }}
         run: |
-          $version = $env:GITHUB_REF_NAME.Substring(1)
+          $version = $env:VERSION
           $bundle = 'target/x86_64-pc-windows-msvc/release/bundle/nsis'
           $installers = @(Get-ChildItem -LiteralPath $bundle -Filter '*-setup.exe' -File)
           if ($installers.Count -ne 1 -or $installers[0].Length -eq 0) {
@@ -115,6 +133,7 @@ jobs:
           overwrite: true
 
   release:
+    if: github.event_name == 'push'
     needs: build
     runs-on: macos-15
     timeout-minutes: 10
@@ -160,6 +179,7 @@ jobs:
           fi
 
   attach-windows:
+    if: github.event_name == 'push'
     needs: [release, windows-package]
     runs-on: macos-15
     timeout-minutes: 10
