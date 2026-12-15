@@ -20,7 +20,7 @@ Press **⌘P** to browse files or **⇧⌘P** to find actions.
 
 ## Download and install
 
-Official support is for Apple Silicon macOS. If a release includes a Windows x64 installer, it is unsigned and experimental; packaging alone does not verify installation or runtime. No Intel macOS or Linux binaries are provided.
+Rebased downloads are available for Apple Silicon macOS only.
 
 1. Install Git if needed (`xcode-select --install`). Git 2.40+ is recommended for history editing.
 2. Download the Apple Silicon DMG and its `.sha256` file from the [latest stable release](https://github.com/sunowind/rebased-rs/releases/latest). Save both files in the same directory, replace `VERSION` with the downloaded version, and run:
@@ -93,7 +93,7 @@ bash scripts/verify-dmg.sh "$(node -p "require('./package.json').version")"
 
 The verification copies the app to a temporary location and checks the signature and architecture without launching the GUI. Optionally run `bash scripts/install-cli.sh` to install the `rebased .` launcher.
 
-Version tags trigger a verified **draft** release. Packaging waits for Checks to pass on the exact tagged commit on main instead of rerunning the test suites. If path filters skip Checks, run Checks manually on main while it still points to that commit. Review the installation and core Git workflows before publishing. To verify Windows packaging without a release, manually run the Release workflow on main. It uploads the Windows installer as an Actions artifact only.
+Version tags trigger a verified **draft** release. Packaging waits for Checks to pass on the exact tagged commit on main instead of rerunning the test suites. If path filters skip Checks, run Checks manually on main while it still points to that commit. Review the installation and core Git workflows before publishing.
 
 </details>
 

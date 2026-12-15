@@ -20,7 +20,7 @@ Rebased 是一款独立的 macOS Git 客户端，借鉴 IntelliJ IDEA 的 Git �
 
 ## 下载与安装
 
-正式支持 Apple Silicon Mac。如果某个版本提供 Windows x64 安装包，它是未签名的实验包，仅验证打包，未验证安装或运行。不提供 Intel Mac 或 Linux 安装包。
+仅提供 Apple Silicon Mac 安装包。
 
 1. 需要 Git。可运行 `xcode-select --install` 安装命令行工具。编辑提交历史时建议使用 Git 2.40 或更高版本。
 2. 从[最新正式版](https://github.com/sunowind/rebased-rs/releases/latest)下载 Apple Silicon 版 DMG 及配套的 `.sha256` 文件。将两个文件放在同一目录，把命令中的 `VERSION` 换成下载的版本号，再运行：
@@ -93,7 +93,7 @@ bash scripts/verify-dmg.sh "$(node -p "require('./package.json').version")"
 
 验证脚本会把应用复制到临时目录，检查签名和架构，不启动桌面界面。需要用 `rebased .` 打开仓库时，可以运行 `bash scripts/install-cli.sh` 安装启动器。
 
-推送版本标签后，工作流通过验证才会生成发布**草稿**。正式发布前需确认安装体验和核心 Git 操作。 打包前会等待标签对应提交在 main 上通过 Checks，不会重复跑测试。若路径过滤跳过了 Checks，请在 main 仍指向该提交时手动运行 Checks。 要单独验证 Windows 打包，可在 main 上手动运行 Release，仅上传 Actions 构件，不创建发布。
+推送版本标签后，工作流通过验证才会生成发布**草稿**。正式发布前需确认安装体验和核心 Git 操作。打包前会等待标签对应提交在 main 上通过 Checks，不会重复跑测试。若路径过滤跳过了 Checks，请在 main 仍指向该提交时手动运行 Checks。
 
 </details>
 
