@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.3.5
+
+This release adds an experimental Windows packaging path alongside the existing Apple Silicon macOS release. It also includes improved English and Chinese download instructions and clearer guidance for isolated desktop UI testing.
+
+### Downloads
+
+- **Apple Silicon macOS:** Download `Rebased_0.3.5_aarch64.dmg` and its `.sha256` file. From the download directory, run `shasum -a 256 -c Rebased_0.3.5_aarch64.dmg.sha256`. The app is ad-hoc signed, without Developer ID signing or Apple notarization.
+- **Windows x64 (experimental, if available):** Download `Rebased_0.3.5_x64-experimental-setup.exe` and its `.sha256` file. Compare the published hash to `(Get-FileHash .\Rebased_0.3.5_x64-experimental-setup.exe -Algorithm SHA256).Hash` in PowerShell. The installer is unsigned. Only packaging is verified; installation, app launch and Git workflows have not been tested. An absent asset means no Windows installer is available for this release.
+- No Linux or Intel macOS installer is provided.
+
+### 中文摘要
+
+- 新增 Windows x64 实验版打包；Windows 任务失败不会阻塞 macOS 发布草稿。
+- 更新中英文下载说明，并简化 Rebased 的隔离 UI 测试指引。
+- Apple Silicon Mac 使用 DMG，未经 Apple 公证。Windows 安装包如有提供，为未签名实验版，仅验证打包，未验证安装、启动和 Git 操作。请核对对应的 SHA-256 文件。
+
 ## v0.3.4
 
 A stability and usability update for Apple Silicon Macs. Includes the fixes documented under [v0.3.3](#v033) and [v0.3.2](#v032).
