@@ -1,0 +1,19 @@
+name: Set up web build
+description: Install the pinned web build tools and locked dependencies.
+runs:
+  using: composite
+  steps:
+    - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+    - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      with:
+        node-version: '26.13.1'
+        cache: pnpm
+        cache-dependency-path: |
+          pnpm-lock.yaml
+          web/pnpm-lock.yaml
+    - uses: taiki-e/install-action@89d893ea7f2791b937e5148498037319df5f780f # wasm-pack
+    - name: Install JavaScript dependencies
+      shell: bash
+      run: |
+        pnpm install --frozen-lockfile
+        pnpm --dir web install --frozen-lockfile --ignore-scripts

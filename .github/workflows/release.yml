@@ -12,13 +12,53 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  verify-checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 42
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Wait for Checks on the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/wait-for-release-checks.sh
+
   build:
-    uses: ./.github/workflows/checks.yml
-    with:
-      package: true
+    needs: verify-checks
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      HUSKY: '0'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: |
+          python3 scripts/check-version.py "$GITHUB_REF_NAME"
+          test "$(uname -m)" = arm64
+          rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: ./.github/actions/setup-web
+      - name: Package and verify the macOS DMG
+        run: |
+          pnpm build
+          bash scripts/verify-dmg.sh "${GITHUB_REF_NAME#v}"
+          git diff --exit-code -- Cargo.lock pnpm-lock.yaml web/pnpm-lock.yaml
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: macos-arm64
+          path: target/aarch64-apple-darwin/release/bundle/dmg/*.dmg*
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
 
   windows-package:
     # Independent of the macOS draft. A Windows failure never blocks that draft.
+    needs: verify-checks
     runs-on: windows-2025
     timeout-minutes: 60
     env:
