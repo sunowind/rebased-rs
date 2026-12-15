@@ -1,0 +1,10 @@
+{
+  "bundle": {
+    "icon": ["icons/icon.ico"],
+    "resources": {
+      "../LICENSE": "LICENSE",
+      "../NOTICE": "NOTICE",
+      "../target/THIRD-PARTY.txt": "THIRD-PARTY.txt"
+    }
+  }
+}

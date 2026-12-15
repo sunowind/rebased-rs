@@ -17,6 +17,63 @@ jobs:
     with:
       package: true
 
+  windows-package:
+    # Independent of the macOS draft. A Windows failure never blocks that draft.
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      HUSKY: '0'
+      PYTHONIOENCODING: utf-8
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '26.13.1'
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            web/pnpm-lock.yaml
+      - uses: taiki-e/install-action@89d893ea7f2791b937e5148498037319df5f780f # wasm-pack
+      - name: Build experimental Windows x64 installer (no tests)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/check-version.py "$GITHUB_REF_NAME"
+          rustup toolchain install --no-self-update
+          rustup target add wasm32-unknown-unknown
+          pnpm install --frozen-lockfile
+          pnpm --dir web install --frozen-lockfile --ignore-scripts
+          mkdir -p target
+          pnpm --dir web list --prod --depth Infinity --json |
+            python scripts/notices.py --target x86_64-pc-windows-msvc --frontend-stdin > target/THIRD-PARTY.txt
+          pnpm exec tauri build --target x86_64-pc-windows-msvc --bundles nsis -- --locked
+          git diff --exit-code -- Cargo.lock pnpm-lock.yaml web/pnpm-lock.yaml
+      - name: Stage installer and SHA-256
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME.Substring(1)
+          $bundle = 'target/x86_64-pc-windows-msvc/release/bundle/nsis'
+          $installers = @(Get-ChildItem -LiteralPath $bundle -Filter '*-setup.exe' -File)
+          if ($installers.Count -ne 1 -or $installers[0].Length -eq 0) {
+            throw 'Expected exactly one nonempty NSIS installer'
+          }
+          $dir = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'rebased-windows-release')
+          $file = Join-Path $dir.FullName "Rebased_${version}_x64-experimental-setup.exe"
+          Copy-Item -LiteralPath $installers[0].FullName -Destination $file
+          (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() |
+            Set-Content -LiteralPath "$file.sha256" -Encoding ascii
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-x64-experimental
+          path: ${{ runner.temp }}/rebased-windows-release/
+          if-no-files-found: error
+          retention-days: 3
+          overwrite: true
+
   release:
     needs: build
     runs-on: macos-15
@@ -24,6 +81,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: macos-arm64
@@ -46,7 +106,42 @@ jobs:
             fi
             gh release upload "$tag" "$dmg" "$dmg.sha256" --clobber
           else
+            notes="$RUNNER_TEMP/rebased-release-notes.md"
+            awk -v heading="## $tag" '
+              $0 == heading { found = 1; next }
+              found && /^## / { exit }
+              found { print }
+            ' CHANGELOG.md > "$notes"
+            if ! grep -q '[^[:space:]]' "$notes"; then
+              printf '%s\n' "Apple Silicon macOS: ad-hoc signed and not notarized. Verify the adjacent SHA-256 file before installing. Any Windows x64 asset is unsigned and experimental; installation and runtime are unverified." > "$notes"
+            fi
             gh release create "$tag" "$dmg" "$dmg.sha256" --draft --verify-tag \
-              --title "Rebased-rs $tag" --generate-notes \
-              --notes "Apple Silicon macOS only. Ad-hoc signed (no Developer ID) and not notarized. Verify with shasum -a 256 -c $dmg.sha256 before installing."
+              --title "Rebased-rs $tag" --notes-file "$notes"
           fi
+
+  attach-windows:
+    needs: [release, windows-package]
+    runs-on: macos-15
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-x64-experimental
+      - name: Attach only to an existing draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          test "$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
+          installer="Rebased_${tag#v}_x64-experimental-setup.exe"
+          test -s "$installer"
+          test "$(shasum -a 256 "$installer" | cut -d ' ' -f1)" = "$(tr -d '\r\n' < "$installer.sha256")"
+          if [[ $(gh release view "$tag" --json isDraft --jq .isDraft) != true ]]; then
+            echo "Published release left unchanged."
+            exit 0
+          fi
+          gh release upload "$tag" "$installer" "$installer.sha256" --clobber

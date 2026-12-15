@@ -20,7 +20,7 @@ Press **⌘P** to browse files or **⇧⌘P** to find actions.
 
 ## Download and install
 
-Official builds are for Apple Silicon. No Intel binaries are provided, and Windows and Linux are unsupported.
+Official support is for Apple Silicon macOS. If a release includes a Windows x64 installer, it is unsigned and experimental; packaging alone does not verify installation or runtime. No Intel macOS or Linux binaries are provided.
 
 1. Install Git if needed (`xcode-select --install`). Git 2.40+ is recommended for history editing.
 2. Download the Apple Silicon DMG and its `.sha256` file from the [latest stable release](https://github.com/sunowind/rebased-rs/releases/latest). Save both files in the same directory, replace `VERSION` with the downloaded version, and run:

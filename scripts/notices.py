@@ -1,7 +1,9 @@
-"""Collect notices from the locked dependency trees for the macOS bundle."""
+"""Collect notices from the locked dependency trees for a desktop bundle."""
+import argparse
 import json
 from pathlib import Path
 import subprocess
+import sys
 
 
 def output(*args):
@@ -47,9 +49,16 @@ def frontend(tree):
         frontend(dep)
 
 
-frontend(output('pnpm', '--dir', 'web', 'list', '--prod', '--depth', 'Infinity', '--json')[0])
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--target', default='aarch64-apple-darwin')
+parser.add_argument('--frontend-stdin', action='store_true',
+                    help='read the pnpm JSON listing from stdin')
+args = parser.parse_args()
+frontend_tree = json.load(sys.stdin) if args.frontend_stdin else output(
+    'pnpm', '--dir', 'web', 'list', '--prod', '--depth', 'Infinity', '--json')
+frontend(frontend_tree[0])
 packages = output('cargo', 'metadata', '--locked', '--format-version', '1',
-                  '--filter-platform', 'aarch64-apple-darwin')['packages']
+                  '--filter-platform', args.target)['packages']
 mpl = next(Path(p['manifest_path']).parent / 'LICENSE' for p in packages if p['name'] == 'cssparser')
 for package in packages:
     if package['source']:
