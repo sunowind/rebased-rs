@@ -428,10 +428,7 @@
   flex: 1;
   min-height: 0;
 }
-/* The floating <BranchesPopup /> host sizes itself; this is the shared body sizing (loading + loaded). */
-.branches-tab.is-popup {
-  width: min(420px, calc(100vw - 16px));
-}
+/* The popup owns the width; its flex column stretches the body and the list. */
 .branches-tab.is-popup .branches-list {
   max-height: min(440px, calc(100vh - 100px));
   min-height: 160px;

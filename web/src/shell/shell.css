@@ -460,10 +460,6 @@
   background: linear-gradient(225deg, transparent 50%, var(--fg-secondary) 50%);
 }
 
-.branches-popup .branches-tab {
-  width: 100%;
-}
-
 .branch-pill.open {
   border-color: var(--focus);
   background: var(--bg-hover);
