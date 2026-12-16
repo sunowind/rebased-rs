@@ -47,6 +47,11 @@
   border: none;
   font-family: inherit;
 }
+/* Latin reads bottom-to-top on the left rail. Chinese reads top-to-bottom with upright glyphs. */
+.branches-stripe .stripe-label:lang(zh) {
+  text-orientation: upright;
+  transform: none;
+}
 .branches-stripe .stripe-label:hover,
 .branches-stripe .stripe-toggle:hover {
   background: var(--bg-action-hover);

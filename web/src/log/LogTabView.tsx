@@ -9,7 +9,7 @@ import { Split } from '../lib/components';
 import { GitOperationBanner } from '../lib/gitOperationBanner';
 import { Icon } from '../lib/icons';
 import { shortcutKey } from '../lib/keys';
-import { t } from '../lib/l10n';
+import { getLanguage, t } from '../lib/l10n';
 import { onThemeChange } from '../lib/theme';
 import { BranchesPanel } from './branches';
 import { DiffPreview, RightPanel } from './changes';
@@ -325,6 +325,7 @@ function LogTabBody({ onOpenFile }: { onOpenFile?: (root: string, path: string, 
           <button
             type="button"
             class="stripe-label"
+            lang={getLanguage()}
             data-tip={t('Show Branches')}
             aria-expanded={false}
             onClick={() => s.updateSettings({ showBranches: true })}
