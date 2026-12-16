@@ -345,6 +345,150 @@ async fn graph_options_follow_exact_git_projections_and_keep_refs_and_checked_ou
     assert_eq!(snapshot(), before);
 }
 
+#[tokio::test]
+async fn compare_paths_keep_direction_and_other_tab_state() {
+    if !enter_isolated_graph_test(
+        "log::graph_options_tests::compare_paths_keep_direction_and_other_tab_state",
+    ) {
+        return;
+    }
+    let dir = TempDir::new("compare-paths");
+    let root = dir.path().canonicalize().unwrap();
+    init_repo(&root);
+    let commit = |path: &str, subject: &str, second: i64| {
+        let file = root.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, subject).unwrap();
+        git(&root, &["add", "--", path], None);
+        git(&root, &["commit", "-qm", subject], Some(second));
+        git(&root, &["rev-parse", "HEAD"], None).trim().to_owned()
+    };
+    let base = commit("base.txt", "shared", 0);
+    let local_file = commit("src/shared.txt", "local source", 1);
+    let local_other = commit("docs/local.txt", "local docs", 2);
+    git(&root, &["checkout", "--detach", &base], None);
+    let remote_file = commit("src/shared.txt", "remote source", 3);
+    let remote_other = commit("docs/remote.txt", "remote docs", 4);
+    git(
+        &root,
+        &[
+            "update-ref",
+            "refs/remotes/origin/main",
+            remote_other.as_str(),
+        ],
+        None,
+    );
+    git(&root, &["checkout", "main"], None);
+    git(&root, &["tag", "main", &base], None);
+    git(&root, &["branch", "origin/main", &base], None);
+    let exec = test_executor();
+    let manager = Arc::new(RepositoryManager::new(exec.clone(), None));
+    manager.open(&root).await.unwrap().unwrap();
+    let service = LogService::new(
+        exec,
+        manager,
+        None,
+        "git".into(),
+        ShellEnv {
+            path: OsString::from("/usr/bin:/bin"),
+            ssh_auth_sock: None,
+            gnupg_home: None,
+        },
+    );
+    let open = |reference: &str, with: &str| {
+        service.open_tab(OpenTabRequest {
+            mode: LogMode::Compare,
+            repo_roots: vec![root.to_string_lossy().into_owned()],
+            multi: false,
+            filters: initial_filters(),
+            options: default_options(),
+            compare: Some(rebased_types::LogCompare {
+                ref_name: reference.into(),
+                with: with.into(),
+            }),
+            select: None,
+        })
+    };
+    let local = open("refs/heads/main", "refs/remotes/origin/main")
+        .await
+        .unwrap();
+    let remote = open("refs/remotes/origin/main", "refs/heads/main")
+        .await
+        .unwrap();
+    let local = service.tab(&local.tab_id).unwrap();
+    let remote = service.tab(&remote.tab_id).unwrap();
+    let hashes = |rows: rebased_types::RowsResult| {
+        assert!(rows.done && rows.error.is_none(), "{rows:?}");
+        rows.rows.into_iter().map(|row| row.h).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        hashes(local.rows(0, 30).await),
+        [local_other.as_str(), local_file.as_str()]
+    );
+    assert_eq!(
+        hashes(remote.rows(0, 30).await),
+        [remote_other.as_str(), remote_file.as_str()]
+    );
+
+    for path in ["src/shared.txt", "src"] {
+        let mut filter = initial_filters();
+        filter.paths.push(path.into());
+        local.set_filters(filter).await.unwrap();
+        assert_eq!(hashes(local.rows(0, 30).await), [local_file.as_str()]);
+        assert_eq!(
+            hashes(remote.rows(0, 30).await),
+            [remote_other.as_str(), remote_file.as_str()]
+        );
+    }
+
+    let mut overlap = initial_filters();
+    overlap.paths.push("docs".into());
+    overlap.text = "local source".into();
+    local.set_filters(overlap).await.unwrap();
+    assert!(hashes(local.rows(0, 30).await).is_empty());
+
+    // A Branch chip-style request cannot replace the pinned comparison.
+    let mut invalid = initial_filters();
+    invalid.branches.push("origin/main".into());
+    assert!(local.set_filters(invalid).await.is_err());
+    assert!(hashes(local.rows(0, 30).await).is_empty());
+
+    local.set_filters(initial_filters()).await.unwrap();
+    assert_eq!(
+        hashes(local.rows(0, 30).await),
+        [local_other.as_str(), local_file.as_str()]
+    );
+    assert_eq!(
+        hashes(remote.rows(0, 30).await),
+        [remote_other.as_str(), remote_file.as_str()]
+    );
+    // A ref move after opening neither retargets a live comparison nor changes
+    // the exact directional cutoff when settings/reload rebuild the model.
+    git(
+        &root,
+        &["update-ref", "refs/remotes/origin/main", &base],
+        None,
+    );
+    local
+        .set_options(LogOptions {
+            first_parent: true,
+            ..default_options()
+        })
+        .await
+        .unwrap();
+    remote.refresh().await.unwrap();
+    assert_eq!(
+        hashes(local.rows(0, 30).await),
+        [local_other.as_str(), local_file.as_str()]
+    );
+    assert_eq!(
+        hashes(remote.rows(0, 30).await),
+        [remote_other.as_str(), remote_file.as_str()]
+    );
+    assert_eq!(git(&root, &["rev-parse", "HEAD"], None).trim(), local_other);
+    assert!(git(&root, &["status", "--porcelain"], None).is_empty());
+}
+
 /// Mirrors the FilterBar User/Paths entries with active B but log primary A.
 /// Every timestamp is distinct, so an incorrect merge also fails the SHA check.
 #[tokio::test]

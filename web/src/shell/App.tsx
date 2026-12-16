@@ -2003,10 +2003,16 @@ export function App() {
     if (!activeTab || !isLogTab(activeTab) || !activeTab.init) return undefined;
     const { head, refs } = activeTab.init;
     if (head.detached || !head.branch) return undefined;
-    const local = refs.find((r) => r.type === 'local' && r.name === head.branch);
-    const upstream = local?.upstream ? refs.find((r) => r.name === local.upstream) : undefined;
-    const other = upstream ?? refs.find((r) => (r.type === 'local' || r.type === 'remote') && r.name !== head.branch);
-    return other ? { ref: head.branch, with: other.name } : undefined;
+    const tabRefs = refs.filter((r) => !r.root || r.root === activeTab.root);
+    const local = tabRefs.find((r) => r.type === 'local' && r.name === head.branch);
+    if (!local) return undefined;
+    const upstream = local.upstream
+      ? (tabRefs.find((r) => r.type === 'remote' && r.name === local.upstream) ??
+        tabRefs.find((r) => r.type === 'local' && r.name === local.upstream))
+      : undefined;
+    const other =
+      upstream ?? tabRefs.find((r) => (r.type === 'local' || r.type === 'remote') && r.fullName !== local.fullName);
+    return other ? { ref: local.fullName, with: other.fullName } : undefined;
   })();
   const activeLogReady =
     activeTab !== null && isLogTab(activeTab) && activeTab.status === 'ready' && activeTab.init !== undefined;
@@ -2027,9 +2033,10 @@ export function App() {
       {
         label: t('Compare Branches'),
         icon: TAB_ICON.compare,
-        disabled: !root || !compareTarget,
+        disabled: !compareTarget,
         action: () => {
-          if (root && compareTarget) void openLogTab({ kind: 'compare', root, compare: compareTarget });
+          if (activeTab && isLogTab(activeTab) && compareTarget)
+            void openLogTab({ kind: 'compare', root: activeTab.root, compare: compareTarget });
         },
       },
       {

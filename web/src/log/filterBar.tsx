@@ -631,17 +631,19 @@ export function FilterBar({ onGoTo }: { onGoTo: () => void }) {
     <div class="filter-bar">
       <div class="filters">
         <SearchField />
-        <FilterChip
-          name={t('Branch')}
-          tip={t('Filter by Branch')}
-          value={branchText}
-          fullValue={f.branches.join(', ')}
-          onOpen={(el) => {
-            const anchor = anchorBelow(el);
-            showMenu(branchMenu(s, anchor), anchor);
-          }}
-          onClear={() => setFilter(s, { branches: [] })}
-        />
+        {s.init.mode !== 'compare' && (
+          <FilterChip
+            name={t('Branch')}
+            tip={t('Filter by Branch')}
+            value={branchText}
+            fullValue={f.branches.join(', ')}
+            onOpen={(el) => {
+              const anchor = anchorBelow(el);
+              showMenu(branchMenu(s, anchor), anchor);
+            }}
+            onClear={() => setFilter(s, { branches: [] })}
+          />
+        )}
         {!history && (
           <FilterChip
             name={t('User')}

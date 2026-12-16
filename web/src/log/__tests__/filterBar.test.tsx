@@ -847,6 +847,42 @@ describe('FilterBar: User and Paths history in a multi-root log', () => {
     expect(s.persisted('recent:paths', [])).toEqual([[literal]]);
   });
 
+  it('applies and clears Paths on only the active comparison store', async () => {
+    const first = create({ mode: 'compare', compare: { ref: 'main', with: 'origin/main' } });
+    const second = createLogStore(
+      't2',
+      init({
+        tabId: 't2',
+        mode: 'compare',
+        compare: { ref: 'origin/main', with: 'main' },
+        filters: filters({ paths: ['docs'], text: 'remote' }),
+      }),
+      {},
+    );
+    try {
+      const view = renderBar(first);
+      expect(screen.queryByRole('button', { name: /^Branch/ })).toBeNull();
+      reply('pickPaths', ['src']);
+      await select(/^Paths/, 'Select Folders…');
+      expect(last('pickPaths')?.args).toEqual(['t1', { root: '/repo', directories: true }]);
+      expect(last('setFilters')?.args?.[0]).toBe('t1');
+      expect(applied()).toEqual(filters({ paths: ['src'] }));
+      await clear('Paths');
+      expect(last('setFilters')?.args?.[0]).toBe('t1');
+      expect(applied()).toEqual(filters({ roots: [] }));
+      expect(first.init.compare).toEqual({ ref: 'main', with: 'origin/main' });
+
+      view.unmount();
+      renderBar(second);
+      expect(screen.getByRole('button', { name: /^Paths:.*docs/ })).toBeTruthy();
+      expect(second.filters).toEqual(filters({ paths: ['docs'], text: 'remote' }));
+      expect(second.init.compare).toEqual({ ref: 'origin/main', with: 'main' });
+      expect(callsOf('setFilters')).toHaveLength(2);
+    } finally {
+      second.stop();
+    }
+  });
+
   it('uses the folder picker and keeps a sibling directory scoped to its own root', async () => {
     const s = setup({ users });
     s.cb.onError = vi.fn();

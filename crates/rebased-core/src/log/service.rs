@@ -203,6 +203,7 @@ struct TabState {
     filters: LogFilters,
     options: LogOptions,
     compare: Option<LogCompare>,
+    compare_range: Option<String>,
     select: Option<String>,
 }
 
@@ -225,7 +226,13 @@ impl TabInner {
             LogMode::History => format!("History: {}", filters_title(&self.state.filters)),
             LogMode::Compare if self.state.compare.is_some() => {
                 let c = self.state.compare.as_ref().expect("checked");
-                format!("{} vs {}", c.ref_name, c.with)
+                fn label(revision: &str) -> &str {
+                    revision
+                        .strip_prefix("refs/heads/")
+                        .or_else(|| revision.strip_prefix("refs/remotes/"))
+                        .unwrap_or(revision)
+                }
+                format!("{} vs {}", label(&c.ref_name), label(&c.with))
             }
             _ => {
                 let t = filters_title(&self.state.filters);
@@ -353,8 +360,14 @@ impl TabInner {
         } else if !self.me.name.is_empty() {
             me_authors.push(self.me.name.clone());
         }
+        // Compare endpoints are immutable tab state, not a user-editable
+        // Branch filter. Path/date/user/text filters narrow this range.
+        let mut filters = self.state.filters.clone();
+        if let Some(range) = &self.state.compare_range {
+            filters.branches = vec![range.clone()];
+        }
         self.model
-            .reset(&self.state.filters, &self.state.options, Some(&me_authors))
+            .reset(&filters, &self.state.options, Some(&me_authors))
             .await
     }
 }
@@ -741,6 +754,11 @@ impl LogTab {
     /// `setFilters { filters }` — resets the model, like the reference.
     pub async fn set_filters(&self, filters: LogFilters) -> Result<SetFiltersResult, CoreError> {
         let mut inner = self.inner.lock().await;
+        if inner.state.compare_range.is_some() && !filters.branches.is_empty() {
+            return Err(CoreError::Invalid(
+                "Compare tabs have a fixed branch range".into(),
+            ));
+        }
         inner.state.filters = filters;
         inner.reset_model().await?;
         Ok(SetFiltersResult {
@@ -925,7 +943,41 @@ impl LogService {
             self.shared.repos.get(primary_root).ok_or_else(|| {
                 CoreError::NotFound(format!("repository not open: {primary_root}"))
             })?;
-        let repos = tab_repos(&self.shared, &primary, req.multi);
+        let compare_range = if matches!(req.mode, LogMode::Compare) {
+            let compare = req
+                .compare
+                .as_ref()
+                .ok_or_else(|| CoreError::Invalid("Compare requires two revisions".into()))?;
+            if !req.filters.branches.is_empty() {
+                return Err(CoreError::Invalid(
+                    "Compare tabs have a fixed branch range".into(),
+                ));
+            }
+            let resolve = |name: &str| {
+                let spec = format!("{name}^{{commit}}");
+                let exec = &self.shared.exec;
+                let root = primary.root();
+                async move {
+                    exec.run_with(
+                        Some(root),
+                        &["rev-parse", "--verify", "--end-of-options", &spec],
+                        ExecOptions {
+                            quiet: true,
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .map(|r| r.stdout_utf8().trim().to_owned())
+                }
+            };
+            let with = resolve(&compare.with).await?;
+            let reference = resolve(&compare.ref_name).await?;
+            Some(format!("{with}..{reference}"))
+        } else {
+            None
+        };
+        let multi = req.multi && compare_range.is_none();
+        let repos = tab_repos(&self.shared, &primary, multi);
         let name = primary.get_config("user.name").await?.unwrap_or_default();
         let email = primary.get_config("user.email").await?.unwrap_or_default();
         let me = LogMe { name, email };
@@ -956,10 +1008,11 @@ impl LogService {
                 _ => None,
             },
             root: primary.root().to_string_lossy().into_owned(),
-            multi: req.multi,
+            multi,
             filters: req.filters,
             options: req.options,
             compare: req.compare,
+            compare_range,
             select: req.select,
         };
         let tab = Arc::new(LogTab {

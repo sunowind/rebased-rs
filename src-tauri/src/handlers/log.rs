@@ -6636,20 +6636,19 @@ mod tests {
 
         let init = open_tab(
             &state,
-            json!({ "mode": "compareRefs", "repoRoot": root, "refs": ["HEAD^", "HEAD"] }),
+            json!({ "mode": "compareRefs", "repoRoot": root, "refs": ["HEAD", "HEAD^"] }),
         )
         .await
         .unwrap();
-        assert_eq!(init["title"], "HEAD^ vs HEAD");
+        assert_eq!(init["title"], "HEAD vs HEAD^");
         let tab_id = init["tabId"].as_str().expect("tab id").to_string();
         let rows = tab_call(&state, &tab_id, "rows", json!({ "start": 0, "count": 10 }))
             .await
             .unwrap();
         let list = rows["rows"].as_array().expect("rows").clone();
-        assert_eq!(list.len(), 2);
+        assert_eq!(list.len(), 1);
         assert_eq!(list[0]["s"], "second");
-        // The engine keeps the whole history of the tab's repository.
-        assert_eq!(rows["total"], 2);
+        assert_eq!(rows["total"], 1);
         test_support::assert_clean(&dir);
     }
 }

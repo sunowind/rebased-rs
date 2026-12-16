@@ -125,10 +125,11 @@ function CompareBanner() {
   const s = useLogStoreSlice(['refs']);
   const c = s.init.compare;
   if (!c) return null;
+  const label = (ref: string) => ref.replace(/^refs\/(heads|remotes)\//, '');
   return (
     <div class="banner compare-banner">
       <Icon name="vcs/diff" />
-      <span>{commitsNotIn(c.ref, c.with)}</span>
+      <span>{commitsNotIn(label(c.ref), label(c.with))}</span>
       <span class="spacer" />
       <button
         type="button"
@@ -190,7 +191,8 @@ function LogTabBody({ onOpenFile }: { onOpenFile?: (root: string, path: string, 
   const [goTo, setGoTo] = useState(false);
   const settings = s.settings;
   const history = s.init.mode === 'history';
-  const showBranches = settings.showBranches && !history;
+  const allowBranches = !history && s.init.mode !== 'compare';
+  const showBranches = settings.showBranches && allowBranches;
   const tabId = s.init.tabId;
   const root = useRef<HTMLDivElement>(null);
   const [compact, setCompact] = useState(false);
@@ -308,7 +310,7 @@ function LogTabBody({ onOpenFile }: { onOpenFile?: (root: string, path: string, 
 
   return (
     <div class={`log-root${compact ? ' log-root-compact' : ''}`} ref={root}>
-      {!history && !showBranches && (
+      {allowBranches && !showBranches && (
         <div class="branches-stripe">
           <button
             type="button"
