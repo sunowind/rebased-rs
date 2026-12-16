@@ -683,7 +683,7 @@ export function BranchesPopupContent({
                     <Icon name={refIcon(ref)} />
                   </span>
                 )}
-                <span class="branches-label" data-tip={ref.upstream ? `${ref.name} → ${ref.upstream}` : undefined}>
+                <span class="branches-label" data-tip={ref.upstream ? `${ref.name} → ${ref.upstream}` : ref.name}>
                   <Highlighted text={r.label} match={r.match} />
                 </span>
                 {ref.behind || ref.ahead ? (

@@ -4,7 +4,7 @@
 // (which clears the search first and only then asks the host to close). The popup body is the
 // reusable <BranchesPopupContent /> of the Commit feature (routed `branches` scope).
 
-import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { BranchesPopupContent } from '../commit';
 import { t } from '../lib/l10n';
 import type { BranchesPopupContentProps } from '../commit/branchesPopupContent';
@@ -12,6 +12,19 @@ import type { BranchesPopupContentProps } from '../commit/branchesPopupContent';
 const GAP = 6;
 /** Minimum distance the popup keeps to the window edges, px. */
 const INSET = 8;
+const DEFAULT_WIDTH = 420;
+const MIN_WIDTH = 320;
+const WIDTH_KEY = 'rebased:app:shell.branchesPopupWidth';
+
+function storedWidth(): number {
+  try {
+    const width = Number(localStorage.getItem(WIDTH_KEY));
+    if (Number.isFinite(width) && width >= MIN_WIDTH) return width;
+  } catch {
+    // The popup works without local storage.
+  }
+  return DEFAULT_WIDTH;
+}
 
 export interface BranchesPopupProps {
   /** Rect of the anchor (the branch pill) in viewport coordinates. */
@@ -39,6 +52,50 @@ function place(el: HTMLElement, anchor: DOMRect): void {
 
 export function BranchesPopup({ anchor, onClose, onRunTop, root, onOperation, onError }: BranchesPopupProps) {
   const ref = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(storedWidth);
+  const drag = useRef<{
+    id: number;
+    startX: number;
+    startWidth: number;
+    initialWidth: number;
+    width: number;
+    direction: number;
+  } | null>(null);
+
+  useEffect(() => {
+    const move = (e: PointerEvent) => {
+      const current = drag.current;
+      if (!current || current.id !== e.pointerId) return;
+      const max = Math.max(0, window.innerWidth - 2 * INSET);
+      current.width =
+        max < MIN_WIDTH || e.clientX === current.startX
+          ? current.initialWidth
+          : Math.min(max, Math.max(MIN_WIDTH, current.startWidth + current.direction * (e.clientX - current.startX)));
+      setWidth(current.width);
+    };
+    const finish = (e: PointerEvent) => {
+      const current = drag.current;
+      if (!current || current.id !== e.pointerId) return;
+      drag.current = null;
+      if (e.type === 'pointercancel') {
+        setWidth(current.initialWidth);
+        return;
+      }
+      try {
+        localStorage.setItem(WIDTH_KEY, String(current.width));
+      } catch {
+        // Storage is optional.
+      }
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', finish);
+    window.addEventListener('pointercancel', finish);
+    return () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', finish);
+      window.removeEventListener('pointercancel', finish);
+    };
+  }, []);
 
   // Anchored below the pill; flips above it (or clamps) when the window is too short. Re-run when
   // the branch list finishes loading (size change) or the window is resized / shrunk to 1024x680.
@@ -54,7 +111,7 @@ export function BranchesPopup({ anchor, onClose, onRunTop, root, onOperation, on
       observer?.disconnect();
       window.removeEventListener('resize', reposition);
     };
-  }, [anchor]);
+  }, [anchor, width]);
 
   useEffect(() => {
     const el = ref.current;
@@ -93,7 +150,7 @@ export function BranchesPopup({ anchor, onClose, onRunTop, root, onOperation, on
       class="popup branches-popup"
       role="dialog"
       aria-label={t('Branches')}
-      style={{ left: `${anchor.left}px`, top: `${anchor.bottom + GAP}px` }}
+      style={{ left: `${anchor.left}px`, top: `${anchor.bottom + GAP}px`, width: `${width}px` }}
     >
       <BranchesPopupContent
         autoFocus
@@ -104,6 +161,25 @@ export function BranchesPopup({ anchor, onClose, onRunTop, root, onOperation, on
         onRunTop={onRunTop}
         onError={onError}
       />
+      {(['right', 'left'] as const).map((edge) => (
+        <span
+          key={edge}
+          class={`branches-popup-resizer branches-popup-resizer-${edge}`}
+          aria-hidden="true"
+          onPointerDown={(e) => {
+            if (e.button !== 0 || drag.current || !ref.current) return;
+            e.preventDefault();
+            drag.current = {
+              id: e.pointerId,
+              startX: e.clientX,
+              startWidth: ref.current.offsetWidth,
+              initialWidth: width,
+              width,
+              direction: edge === 'right' ? 1 : -1,
+            };
+          }}
+        />
+      ))}
     </div>
   );
 }

@@ -428,14 +428,40 @@
 }
 
 /* ---------- Floating branches popup ---------- */
-/* <BranchesPopupContent /> sizes itself (420px); the host only anchors and clips it. */
 .branches-popup {
   display: flex;
   flex-direction: column;
   padding: 0;
   max-height: calc(100vh - 16px);
+  min-width: 0;
+  max-width: calc(100vw - 16px);
+  box-sizing: border-box;
   overflow: hidden;
   z-index: var(--z-branches-popup);
+}
+
+.branches-popup-resizer {
+  position: absolute;
+  bottom: 0;
+  width: 14px;
+  height: 14px;
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+.branches-popup-resizer-right {
+  right: 0;
+  background: linear-gradient(135deg, transparent 50%, var(--fg-secondary) 50%);
+}
+
+.branches-popup-resizer-left {
+  left: 0;
+  background: linear-gradient(225deg, transparent 50%, var(--fg-secondary) 50%);
+}
+
+.branches-popup .branches-tab {
+  width: 100%;
 }
 
 .branch-pill.open {
