@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.3.7
+
+- **Branch picker:** The search bar, rows, and scrollbar now resize with the popup. Widening it shows more of long branch names instead of leaving blank space on the right.
+- **Git Log:** The Chinese label in the collapsed Branches sidebar now reads upright from top to bottom. The English label is unchanged.
+
+**Download:** Apple Silicon macOS only. The DMG is ad-hoc signed and not notarized. Verify it with `shasum -a 256 -c Rebased_0.3.7_aarch64.dmg.sha256`.
+
+### 中文摘要
+
+- 拖宽分支弹窗时，搜索栏、列表和滚动条同步调整，不再在右侧留出一块空白。长分支名能显示得更完整。
+- Git Log 折叠侧栏中的「分支」改为正向竖排，英文显示不变。
+- 仅提供 Apple Silicon macOS 版 DMG。安装包未经 Apple 公证，可用随附的 SHA-256 文件校验。
+
 ## v0.3.6
 
 - **Branch comparisons:** Git Log now shows only commits in the selected branch that are not in the comparison branch. Path filters narrow those results without changing the comparison or affecting another tab.
