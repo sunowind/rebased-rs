@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.3.6
+
+- **Branch comparisons:** Git Log now shows only commits in the selected branch that are not in the comparison branch. Path filters narrow those results without changing the comparison or affecting another tab.
+- **Path filters:** File and folder pickers start in the repository for the current Log. Cancel keeps the current filter; clearing it restores the original results.
+- **Branch picker:** Resize the popup horizontally to read long branch names. Rebased remembers the width.
+
+**Download:** Apple Silicon macOS only. The DMG is ad-hoc signed and not notarized. Verify it with `shasum -a 256 -c Rebased_0.3.6_aarch64.dmg.sha256`.
+
+### 中文摘要
+
+- 分支对比只显示当前比较方向的独有提交。路径筛选不会改变对比范围，也不会影响其他标签页。
+- 文件和文件夹选择器从当前 Log 的仓库打开。取消保留筛选，清除恢复原结果。
+- 分支弹窗支持横向拖宽，记住上次宽度，方便辨认长分支名。
+- 仅提供 Apple Silicon macOS 版 DMG，未经 Apple 公证。请核对随附的 SHA-256 文件。
+
 ## v0.3.5
 
 Updated English and Chinese download instructions and clarified the isolated desktop UI testing guide.
