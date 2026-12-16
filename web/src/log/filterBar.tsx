@@ -551,7 +551,7 @@ function pathsMenu(store: LogStore): MenuEntry[] {
       if (!/^(?:[A-Za-z]:)?\//.test(file)) return store.repos.some((r) => r.root === store.root);
       return store.repos.some((r) => file.startsWith(r.root.replace(/\\/g, '/').replace(/\/$/, '') + '/'));
     });
-    if (!valid) return store.cb.onError?.(new Error(t('Select files from repositories in this log.')));
+    if (!valid) return store.cb.onError?.(new Error(t('Select paths from repositories in this log.')));
     if (save) remember(store, 'paths', paths);
     setFilter(store, { paths });
   };
@@ -560,6 +560,13 @@ function pathsMenu(store: LogStore): MenuEntry[] {
       label: t('Select…'),
       action: async () => {
         const v = await store.pickPaths();
+        if (v?.length) apply(v, true);
+      },
+    },
+    {
+      label: t('Select Folders…'),
+      action: async () => {
+        const v = await store.pickPaths(true);
         if (v?.length) apply(v, true);
       },
     },

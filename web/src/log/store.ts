@@ -804,13 +804,16 @@ export class LogStore {
     return this.tabCall<string[]>('authors');
   }
 
-  /** Native multi-file picker; undefined when the host cancels it. */
-  async pickPaths(): Promise<string[] | undefined> {
+  /** Native file or folder picker; undefined when the host cancels it. */
+  async pickPaths(directories = false): Promise<string[] | undefined> {
     // The log interprets relative paths against its primary, not whichever
     // repository happens to be active in the application shell.
     const { viewEpoch, filters } = this;
     try {
-      const paths = await commands.logPickPaths(this.tabId, { root: this.root });
+      const paths = await commands.logPickPaths(this.tabId, {
+        root: this.root,
+        ...(directories ? { directories: true } : {}),
+      });
       if (this.active && viewEpoch === this.viewEpoch && filters === this.filters) return paths ?? undefined;
     } catch (error) {
       if (this.active && viewEpoch === this.viewEpoch) this.cb.onError?.(error);

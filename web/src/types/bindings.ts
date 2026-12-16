@@ -1177,6 +1177,7 @@ export type LogOptionsChangedEvent = {
 };
 
 export type LogPickPathsParams = {
+	directories?: boolean | null,
 	root?: string | null,
 };
 

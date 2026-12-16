@@ -847,6 +847,28 @@ describe('FilterBar: User and Paths history in a multi-root log', () => {
     expect(s.persisted('recent:paths', [])).toEqual([[literal]]);
   });
 
+  it('uses the folder picker and keeps a sibling directory scoped to its own root', async () => {
+    const s = setup({ users });
+    s.cb.onError = vi.fn();
+    const directory = '/other/src/shared';
+    reply('pickPaths', [directory]);
+    await select(/^Paths/, 'Select Folders…');
+    expect(last('pickPaths')?.args).toEqual(['t1', { root: '/repo', directories: true }]);
+    expect(applied()).toEqual(filters({ ...base, users, paths: [directory] }));
+
+    reply('pickPaths', null);
+    await select(/^Paths:/, 'Select Folders…');
+    expect(s.cb.onError).not.toHaveBeenCalled();
+
+    // Picking the repository root itself must not silently clear the filter.
+    reply('pickPaths', ['']);
+    await select(/^Paths:/, 'Select Folders…');
+    expect(s.cb.onError).toHaveBeenCalledTimes(1);
+    expect(callsOf('setFilters')).toHaveLength(1);
+    expect(s.filters).toEqual(filters({ ...base, users, paths: [directory] }));
+    expect(s.persisted('recent:paths', [])).toEqual([[directory]]);
+  });
+
   it('uses tab primary to normalize paths, replays the first same-named file and clears both path predicates', async () => {
     const s = setup({ users });
     // The application is active in B. The host relativizes against params.root

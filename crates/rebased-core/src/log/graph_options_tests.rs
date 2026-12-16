@@ -471,6 +471,7 @@ async fn recent_users_and_paths_preserve_log_primary_and_other_filters() {
         (&users[..], vec![pick(b)], only_b, vec![7, 4]),
         (&users[..], vec![], vec![], vec![7, 6, 4, 3, 2, 0]),
         (&[][..], vec![relative(a, "dir")], vec![], vec![1, 0]),
+        (&[][..], vec![relative(b, "dir")], vec![], vec![5, 4]),
         (
             &[][..],
             vec![relative(a, extras[0]), relative(b, extras[2])],

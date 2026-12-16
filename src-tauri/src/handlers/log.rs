@@ -222,13 +222,23 @@ pub async fn tab_call(
         .map_err(Into::into)
 }
 
-/// `pickPaths`: native multi-file picker, returned repository-relative.
+/// `pickPaths`: native file or folder picker, starting at the log repository.
 async fn pick_paths(app: &AppHandle, state: &AppState, params: &Value) -> Result<Value, RpcError> {
     let root = require_root(state, str_field(params, "root"))?;
+    let directories = params
+        .get("directories")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let start = root.clone();
     let dialog_app = app.clone();
     let picked = tauri::async_runtime::spawn_blocking(move || {
         use tauri_plugin_dialog::DialogExt;
-        dialog_app.dialog().file().blocking_pick_files()
+        let picker = dialog_app.dialog().file().set_directory(start);
+        if directories {
+            picker.blocking_pick_folders()
+        } else {
+            picker.blocking_pick_files()
+        }
     })
     .await
     .map_err(|e| RpcError::new("unknown", format!("file picker task failed: {e}")))?;
@@ -3388,6 +3398,9 @@ pub struct LogOpenBlameParams {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct LogPickPathsParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub directories: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub root: Option<String>,
