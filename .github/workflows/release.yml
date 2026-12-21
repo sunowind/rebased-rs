@@ -58,7 +58,7 @@ jobs:
 
   release:
     needs: build
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
@@ -79,7 +79,7 @@ jobs:
           test "$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
           dmg="Rebased_${tag#v}_aarch64.dmg"
           test -s "$dmg"
-          test "$(shasum -a 256 "$dmg")" = "$(cat "$dmg.sha256")"
+          test "$(sha256sum "$dmg")" = "$(cat "$dmg.sha256")"
           # A rerun may replace draft assets, never published downloads or edited notes.
           if draft=$(gh release view "$tag" --json isDraft --jq .isDraft); then
             if [[ "$draft" != true ]]; then

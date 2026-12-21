@@ -1,4 +1,11 @@
 set -e
-cargo fmt --all -- --check
-pnpm typecheck
-pnpm l10n-check
+staged=$(git diff --cached --name-only)
+if printf '%s\n' "$staged" | grep -qE '(\.rs$|(^|/)Cargo\.(toml|lock)$|^rust-toolchain\.toml$)'; then
+  cargo fmt --all -- --check
+fi
+if printf '%s\n' "$staged" | grep -qE '^(web/|package\.json$|pnpm-lock\.yaml$)'; then
+  pnpm typecheck
+fi
+if printf '%s\n' "$staged" | grep -qE '^(web/src/.*\.tsx?$|web/l10n/|scripts/l10n-check\.mjs$)'; then
+  pnpm l10n-check
+fi
