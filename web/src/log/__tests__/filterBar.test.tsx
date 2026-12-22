@@ -13,7 +13,7 @@ import { FilterBar } from '../filterBar';
 import { BranchesPanel } from '../branches';
 import { DialogView } from '../../dialog/frame';
 import '../../dialog/dialogs/ops/remotes';
-import { LogTable } from '../table';
+import { LogTable, rootColor } from '../table';
 import { createLogStore, LogStoreContext, type LogStore, type LogStoreCallbacks } from '../store';
 
 // Exercise the macOS Backspace alias in the rendered component, not physical keyboard input.
@@ -931,6 +931,214 @@ describe('FilterBar: User and Paths history in a multi-root log', () => {
     expect(applied()).toEqual(filters({ ...base, users, paths: [], roots: [] }));
     expect(callsOf('pickPaths')).toHaveLength(3);
     expect(callsOf('setFilters')).toHaveLength(5);
+  });
+
+  it('shows color swatches on Roots entries matching the log root palette', async () => {
+    const s = create({
+      multi: true,
+      filters: filters({ ...base }),
+      repos: ['/repo', '/other'].map((root, i) => ({ ...init().repos[0], root, name: i ? 'beta' : 'alpha', color: i })),
+    });
+    renderBar(s);
+    fireEvent.click(screen.getByRole('button', { name: /^Paths/ }));
+    const alpha = screen.getByRole('menuitem', { name: /alpha\/repo/ });
+    const other = screen.getByRole('menuitem', { name: /beta\/other/ });
+    const alphaDot = alpha.querySelector<HTMLElement>('.menu-color-dot')!;
+    const otherDot = other.querySelector<HTMLElement>('.menu-color-dot')!;
+    expect(alphaDot).toBeTruthy();
+    expect(otherDot).toBeTruthy();
+    expect(alphaDot.style.background).not.toBe('');
+    expect(otherDot.style.background).not.toBe('');
+    expect(alphaDot.style.background).not.toBe(otherDot.style.background);
+    // Match the light theme colors used by table.tsx for color indices 0 and 1.
+    const probe = document.createElement('span');
+    probe.style.background = rootColor(0, false);
+    expect(alphaDot.style.background).toBe(probe.style.background);
+    probe.style.background = rootColor(1, false);
+    expect(otherDot.style.background).toBe(probe.style.background);
+  });
+
+  it('scopes identical relative paths per root in Select in Tree… and respects active roots filter', async () => {
+    const s = setup({ users: ['alice'], roots: [] });
+    rpcTransport.reply('repoListFiles', (params: { root: string }) => ({
+      root: params.root,
+      files: ['src/app.ts', 'docs/readme.md', '.GIT/config'],
+    }));
+    await select(/^Paths/, 'Select in Tree…');
+    const tree = await screen.findByRole('tree', { name: 'Filter by Paths' });
+    await within(tree).findAllByText('src');
+    // `.GIT` segments must never appear in the selector.
+    expect(within(tree).queryByText('.GIT')).toBeNull();
+    expect(document.querySelectorAll('.path-tree-color-dot')).toHaveLength(2);
+
+    // Expand `src` under both repositories and pick both identical relative paths independently.
+    const srcExpanders = within(tree).getAllByRole('button', { name: 'Expand src' });
+    expect(srcExpanders).toHaveLength(2);
+    for (const btn of srcExpanders) fireEvent.click(btn);
+    fireEvent.click(within(tree).getByRole('checkbox', { name: '/repo: src/app.ts' }));
+    fireEvent.click(within(tree).getByRole('checkbox', { name: '/other: src/app.ts' }));
+    fireEvent.click(screen.getByRole('button', { name: 'OK' }));
+
+    await waitFor(() =>
+      expect(applied()).toEqual(
+        filters({
+          ...base,
+          users: ['alice'],
+          roots: [],
+          paths: ['/repo/src/app.ts', '/other/src/app.ts'],
+        }),
+      ),
+    );
+    expect(s.filters.paths).toEqual(['/repo/src/app.ts', '/other/src/app.ts']);
+
+    // Narrowing to one root scopes Select in Tree… to that root only.
+    act(() => {
+      s.filters = filters({ roots: ['/other'] });
+      s.emit(['filters']);
+    });
+    const beforeNarrow = rpcTransport.callsOf('repoListFiles').length;
+    await select(/^Paths/, 'Select in Tree…');
+    await waitFor(() => expect(rpcTransport.callsOf('repoListFiles')).toHaveLength(beforeNarrow + 1));
+    expect(rpcTransport.callsOf('repoListFiles')[beforeNarrow]?.params).toEqual({ root: '/other' });
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  });
+});
+
+describe('FilterBar: Select in Tree… states and comparison parity', () => {
+  beforeEach(() => {
+    installTabCall();
+    reply('setFilters', () => ({ total: 0, done: true, title: 'Log', gen: 2 }));
+  });
+
+  const makeStore = (overrides: Partial<LogInit> = {}) =>
+    createLogStore(
+      't1',
+      init({
+        tabId: 't1',
+        mode: 'log',
+        root: '/repo',
+        multi: false,
+        title: 'Log',
+        head: { detached: false, branch: 'main', hash: hash(1), operation: 'none' },
+        repos: [
+          {
+            root: '/repo',
+            name: 'repo',
+            color: 0,
+            head: { detached: false, branch: 'main', hash: hash(1), operation: 'none' },
+          },
+        ],
+        refs: [],
+        filters: { branches: [], users: [], paths: [], text: '', regex: false, matchCase: false },
+        options: { sort: 'date', firstParent: false },
+        settings,
+        ...overrides,
+      }),
+      {},
+    );
+
+  const renderFor = (s: LogStore) =>
+    render(
+      <LogStoreContext.Provider value={s}>
+        <FilterBar onGoTo={() => {}} />
+      </LogStoreContext.Provider>,
+    );
+
+  const openTree = async (chipPattern = /^Paths/) => {
+    fireEvent.click(screen.getByRole('button', { name: chipPattern }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Select in Tree…' }));
+  };
+
+  it('supports search, folder/file multi-select, pre-selection, Clear+Cancel, and Clear+OK in a compare tab', async () => {
+    const compareStore = makeStore({
+      mode: 'compare',
+      compare: { ref: 'main', with: 'origin/main' },
+      filters: { branches: [], users: [], paths: ['src/keep.ts'], text: 'feat', regex: false, matchCase: false },
+    });
+    const otherStore = makeStore({
+      tabId: 't2',
+      mode: 'compare',
+      compare: { ref: 'origin/main', with: 'main' },
+      filters: { branches: [], users: [], paths: ['docs'], text: 'other', regex: false, matchCase: false },
+    });
+    rpcTransport.reply('repoListFiles', { root: '/repo', files: ['src/keep.ts', 'src/new.ts', 'README.md'] });
+    renderFor(compareStore);
+    try {
+      await openTree(/^Paths:/);
+      const tree = await screen.findByRole('tree', { name: 'Filter by Paths' });
+      const keep = (await within(tree).findByRole('checkbox', { name: 'src/keep.ts' })) as HTMLInputElement;
+      expect(keep.checked).toBe(true);
+
+      const popup = () => within(document.querySelector<HTMLElement>('.path-tree-popup')!);
+
+      // Clear + Cancel leaves the existing filter untouched.
+      fireEvent.click(popup().getByRole('button', { name: 'Clear' }));
+      expect(keep.checked).toBe(false);
+      fireEvent.click(popup().getByRole('button', { name: 'Cancel' }));
+      expect(callsOf('setFilters')).toHaveLength(0);
+      expect(compareStore.filters.paths).toEqual(['src/keep.ts']);
+
+      // Search + select directory & file + OK narrows the comparison tab while preserving compare range and other tabs.
+      await openTree(/^Paths:/);
+      await screen.findByRole('checkbox', { name: 'src/keep.ts' });
+      fireEvent.click(popup().getByRole('checkbox', { name: 'src' }));
+      fireEvent.input(popup().getByPlaceholderText('Filter paths'), { target: { value: 'readme' } });
+      expect(popup().queryByRole('checkbox', { name: 'src/new.ts' })).toBeNull();
+      fireEvent.click(popup().getByRole('checkbox', { name: 'README.md' }));
+      fireEvent.click(popup().getByRole('button', { name: 'OK' }));
+      await waitFor(() => expect(compareStore.filters.paths).toEqual(['src/keep.ts', 'src', 'README.md']));
+      expect(compareStore.init.compare).toEqual({ ref: 'main', with: 'origin/main' });
+      expect(compareStore.filters.text).toBe('feat');
+      expect(otherStore.filters.paths).toEqual(['docs']);
+
+      // Clear + OK clears paths cleanly while keeping comparison metadata.
+      await openTree(/^Paths:/);
+      await screen.findByRole('checkbox', { name: 'README.md' });
+      fireEvent.click(popup().getByRole('button', { name: 'Clear' }));
+      fireEvent.click(popup().getByRole('button', { name: 'OK' }));
+      await waitFor(() => expect(compareStore.filters.paths).toEqual([]));
+      expect(compareStore.init.compare).toEqual({ ref: 'main', with: 'origin/main' });
+    } finally {
+      compareStore.stop();
+      otherStore.stop();
+    }
+  });
+
+  it('distinguishes loading, error, and empty states and ignores stale loads after close', async () => {
+    const s = makeStore();
+    const pending = deferred<{ root: string; files: string[] }>();
+    rpcTransport.reply('repoListFiles', () => pending.promise);
+    renderFor(s);
+    try {
+      await openTree();
+      expect(screen.getByText('Loading files…')).toBeTruthy();
+      expect((screen.getByRole('button', { name: 'OK' }) as HTMLButtonElement).disabled).toBe(true);
+
+      // Closing while pending drops the late resolution.
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      await act(async () => {
+        pending.resolve({ root: '/repo', files: ['late.ts'] });
+        await pending.promise;
+      });
+      expect(screen.queryByRole('tree')).toBeNull();
+      expect(callsOf('setFilters')).toHaveLength(0);
+
+      // Error state disables OK and renders alert text.
+      rpcTransport.reply('repoListFiles', () => Promise.reject(new Error('git ls-files failed')));
+      await openTree();
+      expect((await screen.findByRole('alert')).textContent).toContain('git ls-files failed');
+      expect((screen.getByRole('button', { name: 'OK' }) as HTMLButtonElement).disabled).toBe(true);
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+      // Empty repository renders empty state distinct from errors.
+      rpcTransport.reply('repoListFiles', { root: '/repo', files: [] });
+      await openTree();
+      expect(await screen.findByText('No files found')).toBeTruthy();
+      expect(screen.queryByRole('alert')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    } finally {
+      s.stop();
+    }
   });
 });
 

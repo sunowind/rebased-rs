@@ -229,6 +229,82 @@
   width: 300px;
   padding: 8px 10px 10px;
 }
+.popup.path-tree-popup-host {
+  width: 380px;
+  max-width: calc(100vw - 24px);
+}
+.path-tree-list {
+  max-height: 280px;
+}
+.path-tree-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  height: 24px;
+  padding: 0 6px 0 4px;
+  border-radius: 4px;
+  color: var(--fg);
+  cursor: pointer;
+  user-select: none;
+}
+.path-tree-row:hover {
+  background: var(--bg-action-hover);
+}
+.path-tree-row.selected {
+  background: var(--bg-action-pressed);
+}
+.path-tree-root {
+  font-weight: 600;
+}
+.path-tree-twistie,
+.path-tree-twistie-spacer {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+.path-tree-twistie {
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--fg-secondary);
+  cursor: pointer;
+}
+.path-tree-twistie:hover {
+  background: var(--bg-action-hover);
+  color: var(--fg);
+}
+.path-tree-checkbox {
+  margin: 0;
+  flex: none;
+}
+.path-tree-color-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 24%, transparent);
+}
+.path-tree-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.path-tree-state {
+  padding: 10px 8px;
+}
+.path-tree-actions {
+  align-items: center;
+}
+.path-tree-actions-spacer {
+  flex: 1;
+}
 .filter-popup {
   display: flex;
   flex-direction: column;

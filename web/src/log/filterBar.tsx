@@ -8,9 +8,11 @@ import { ActionButton } from '../lib/components';
 import { Icon } from '../lib/icons';
 import { t } from '../lib/l10n';
 import { type Anchor, anchorBelow, type MenuEntry, showMenu, showPopup } from '../lib/menu';
+import { theme } from '../lib/theme';
 import { mergeByName } from './branches';
 import { graphOptionsMenu, historyPreviewTarget, runCommitAction, viewOptionsMenu } from './menus';
-import { focusLogTable } from './table';
+import { PathTreePicker } from './pathTreePicker';
+import { focusLogTable, rootColor } from './table';
 import { useLogStoreSlice, type LogStore } from './store';
 import './filterChip.css';
 
@@ -540,16 +542,25 @@ function dateMenu(store: LogStore, anchor: Anchor): MenuEntry[] {
   ];
 }
 
-function pathsMenu(store: LogStore): MenuEntry[] {
+function pathsMenu(store: LogStore, anchor: Anchor): MenuEntry[] {
   const rec = recent(store, 'paths');
   const apply = (paths: string[], save: boolean) => {
     // An absolute file from a sibling root must stay absolute. Reject a stale
     // or external group as a whole rather than silently dropping some files.
     const valid = paths.every((path) => {
       const file = path.replace(/\\/g, '/');
-      if (!file || file.split('/').includes('..')) return false;
-      if (!/^(?:[A-Za-z]:)?\//.test(file)) return store.repos.some((r) => r.root === store.root);
-      return store.repos.some((r) => file.startsWith(r.root.replace(/\\/g, '/').replace(/\/$/, '') + '/'));
+      if (!file) return false;
+      const hasUnsafeSegment = (rel: string) => {
+        const parts = rel.split('/');
+        return parts.includes('..') || parts.some((seg) => seg.toLowerCase() === '.git');
+      };
+      if (!/^(?:[A-Za-z]:)?\//.test(file)) {
+        return !hasUnsafeSegment(file) && store.repos.some((r) => r.root === store.root);
+      }
+      return store.repos.some((r) => {
+        const rootPrefix = `${r.root.replace(/\\/g, '/').replace(/\/$/, '')}/`;
+        return file.startsWith(rootPrefix) && !hasUnsafeSegment(file.slice(rootPrefix.length));
+      });
     });
     if (!valid) return store.cb.onError?.(new Error(t('Select paths from repositories in this log.')));
     if (save) remember(store, 'paths', paths);
@@ -570,6 +581,13 @@ function pathsMenu(store: LogStore): MenuEntry[] {
         if (v?.length) apply(v, true);
       },
     },
+    {
+      label: t('Select in Tree…'),
+      action: () =>
+        showPopup((close) => <PathTreePicker store={store} onApply={(v) => apply(v, true)} close={close} />, anchor, {
+          class: 'filter-popup-host path-tree-popup-host',
+        }),
+    },
   ];
   if (rec.length) {
     entries.push({ separator: true, label: t('Recent') });
@@ -585,6 +603,7 @@ function pathsMenu(store: LogStore): MenuEntry[] {
       entries.push({
         label: r.name,
         checked: on,
+        color: rootColor(r.color, theme.dark),
         hint: r.root,
         action: () => {
           const next = on ? shown.filter((x) => x !== r.root) : [...shown, r.root];
@@ -673,7 +692,11 @@ export function FilterBar({ onGoTo }: { onGoTo: () => void }) {
             name={t('Paths')}
             tip={t('Filter by Paths')}
             value={pathsText(s, f)}
-            onOpen={(el) => showMenu(pathsMenu(s), anchorBelow(el))}
+            fullValue={f.paths.length ? f.paths.join(', ') : undefined}
+            onOpen={(el) => {
+              const anchor = anchorBelow(el);
+              showMenu(pathsMenu(s, anchor), anchor);
+            }}
             onClear={() => setFilter(s, { paths: [], roots: [] })}
           />
         )}

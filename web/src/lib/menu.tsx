@@ -12,6 +12,8 @@ export interface MenuItem {
   disabled?: boolean;
   /** Shows a check mark (toggle actions). */
   checked?: boolean;
+  /** Optional color swatch dot (for example, repository root colors). */
+  color?: string;
   /** Secondary text after the label. */
   hint?: string;
   children?: MenuEntry[];
@@ -329,6 +331,7 @@ function MenuList({
             <span class="menu-icon">
               {e.checked ? <Icon name="actions/checked" /> : e.icon ? <Icon name={e.icon} /> : null}
             </span>
+            {e.color && <span class="menu-color-dot" style={{ background: e.color }} aria-hidden="true" />}
             <span class="menu-text">
               {e.label}
               {e.hint && (

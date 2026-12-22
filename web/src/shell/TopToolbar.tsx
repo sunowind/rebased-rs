@@ -93,7 +93,7 @@ export function TopToolbar(props: TopToolbarProps) {
           class={`branch-pill ${props.branchesOpen ? 'open' : ''}`}
           aria-haspopup="dialog"
           aria-expanded={props.branchesOpen}
-          data-tip={t('Branches…')}
+          data-tip={`${active.activeBranch ?? t('Detached HEAD')} — ${t('Branches…')}`}
           data-shortcut="Ctrl+V"
           onClick={props.onToggleBranches}
         >

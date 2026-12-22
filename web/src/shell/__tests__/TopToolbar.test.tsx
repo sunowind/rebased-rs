@@ -49,4 +49,75 @@ describe('repository tab keyboard activation', () => {
     expect(onSelectRepo).toHaveBeenCalledExactlyOnceWith(root);
     expect(onCloseRepo).toHaveBeenCalledTimes(1);
   });
+
+  it('exposes the full branch name in the top toolbar pill tooltip', () => {
+    const longBranch = 'feature/very-long-branch-name-that-would-exceed-280px-easily';
+    render(
+      <TopToolbar
+        repos={[
+          {
+            root: '/repo/alpha',
+            name: 'alpha',
+            activeBranch: longBranch,
+            headShort: null,
+            ahead: 1,
+            behind: 2,
+            hasTrackedChanges: false,
+          },
+        ]}
+        activeRoot="/repo/alpha"
+        consoleVisible={false}
+        branchesOpen={false}
+        branchPillRef={createRef<HTMLButtonElement>()}
+        onSelectRepo={vi.fn()}
+        onCloseRepo={vi.fn()}
+        onPickRepo={vi.fn()}
+        onToggleBranches={vi.fn()}
+        onFetch={vi.fn()}
+        onUpdateProject={vi.fn()}
+        onCommit={vi.fn()}
+        onPush={vi.fn()}
+        onToggleConsole={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+    const pill = document.querySelector<HTMLButtonElement>('.branch-pill')!;
+    expect(pill.textContent).toContain(longBranch);
+    expect(pill.getAttribute('data-tip')).toContain(longBranch);
+  });
+
+  it('exposes Detached HEAD in the branch pill tooltip when HEAD is detached', () => {
+    render(
+      <TopToolbar
+        repos={[
+          {
+            root: '/repo/alpha',
+            name: 'alpha',
+            activeBranch: null,
+            headShort: 'abc1234',
+            ahead: 0,
+            behind: 0,
+            hasTrackedChanges: false,
+          },
+        ]}
+        activeRoot="/repo/alpha"
+        consoleVisible={false}
+        branchesOpen={false}
+        branchPillRef={createRef<HTMLButtonElement>()}
+        onSelectRepo={vi.fn()}
+        onCloseRepo={vi.fn()}
+        onPickRepo={vi.fn()}
+        onToggleBranches={vi.fn()}
+        onFetch={vi.fn()}
+        onUpdateProject={vi.fn()}
+        onCommit={vi.fn()}
+        onPush={vi.fn()}
+        onToggleConsole={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+    const pill = document.querySelector<HTMLButtonElement>('.branch-pill')!;
+    expect(pill.textContent).toContain('Detached HEAD');
+    expect(pill.getAttribute('data-tip')).toContain('Detached HEAD');
+  });
 });

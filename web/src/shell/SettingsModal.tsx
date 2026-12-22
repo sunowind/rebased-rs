@@ -4,7 +4,7 @@
 import { useRef, useState } from 'preact/hooks';
 import { Button, Radio } from '../lib/components';
 import { Icon } from '../lib/icons';
-import { t } from '../lib/l10n';
+import { type Locale, t } from '../lib/l10n';
 import type { AppSettings, ExternalEditor, ExternalTerminal, ThemeMode } from '../types/bindings';
 import './settingsLayout.css';
 
@@ -18,8 +18,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   customTerminalCommand: null,
 };
 
-/** Editor / terminal choices of the two external tool selects, in menu order. */
-const EDITORS: { value: ExternalEditor; label: string }[] = [
+/** Editor / terminal choices of the two external tool selects, in menu order (evaluated per render for l10n). */
+const editorOptions = (): { value: ExternalEditor; label: string }[] => [
   { value: 'auto', label: t('Auto (VS Code / Zed / Cursor)') },
   { value: 'vscode', label: t('VS Code') },
   { value: 'zed', label: t('Zed') },
@@ -27,7 +27,7 @@ const EDITORS: { value: ExternalEditor; label: string }[] = [
   { value: 'custom', label: t('Custom') },
 ];
 
-const TERMINALS: { value: ExternalTerminal; label: string }[] = [
+const terminalOptions = (): { value: ExternalTerminal; label: string }[] => [
   { value: 'auto', label: t('Auto (Herdr / Ghostty / iTerm2 / Terminal)') },
   { value: 'herdr', label: t('Herdr') },
   { value: 'ghostty', label: t('Ghostty') },
@@ -38,15 +38,20 @@ const TERMINALS: { value: ExternalTerminal; label: string }[] = [
 
 export interface SettingsModalProps {
   settings: AppSettings | null;
+  /** Currently selected UI language (`shell.locale`). */
+  locale?: Locale;
+  /** Applied only after Save succeeds so Cancel discards language changes. */
+  onLocaleChange?: (locale: Locale) => void;
   /** Saves the partial settings; resolves to true on success (errors are toasted by the caller). */
   onSave: (partial: Partial<AppSettings>) => Promise<boolean>;
   close: () => void;
 }
 
-export function SettingsModal({ settings, onSave, close }: SettingsModalProps) {
+export function SettingsModal({ settings, locale = 'system', onLocaleChange, onSave, close }: SettingsModalProps) {
   const current = settings ?? DEFAULT_SETTINGS;
   const [gitPath, setGitPath] = useState(current.gitPath ?? '');
   const [themeMode, setThemeMode] = useState<ThemeMode>(current.themeMode);
+  const [selectedLocale, setSelectedLocale] = useState<Locale>(locale);
   const [limit, setLimit] = useState(String(current.consoleLineLimit));
   const [editor, setEditor] = useState<ExternalEditor>(current.externalEditor ?? 'auto');
   const [editorCommand, setEditorCommand] = useState(current.customEditorCommand ?? '');
@@ -73,7 +78,10 @@ export function SettingsModal({ settings, onSave, close }: SettingsModalProps) {
     savingRef.current = true;
     setSaving(true);
     try {
-      if (await onSave(partial)) close();
+      if (await onSave(partial)) {
+        if (selectedLocale !== locale) onLocaleChange?.(selectedLocale);
+        close();
+      }
     } finally {
       savingRef.current = false;
       setSaving(false);
@@ -126,6 +134,36 @@ export function SettingsModal({ settings, onSave, close }: SettingsModalProps) {
                 onChange={() => setThemeMode('dark')}
                 label={t('Dark')}
               />
+            </div>
+          </div>
+          <div class="form-row">
+            <span id="settings-language-label" class="settings-row-label">
+              {t('Language')}
+            </span>
+            <div class="settings-field-stack">
+              <div class="form-controls" role="radiogroup" aria-labelledby="settings-language-label">
+                <Radio
+                  name="settings-language"
+                  checked={selectedLocale === 'system'}
+                  onChange={() => setSelectedLocale('system')}
+                  label={t('Follow system')}
+                />
+                <Radio
+                  name="settings-language"
+                  checked={selectedLocale === 'en'}
+                  onChange={() => setSelectedLocale('en')}
+                  label={t('English')}
+                />
+                <Radio
+                  name="settings-language"
+                  checked={selectedLocale === 'zh-cn'}
+                  onChange={() => setSelectedLocale('zh-cn')}
+                  label={t('Simplified Chinese')}
+                />
+              </div>
+              <span class="settings-row-note">
+                {t('Applies immediately to the workspace. Native macOS menu bar items remain in English.')}
+              </span>
             </div>
           </div>
         </section>
@@ -181,7 +219,7 @@ export function SettingsModal({ settings, onSave, close }: SettingsModalProps) {
               value={editor}
               onChange={(e) => setEditor((e.currentTarget as HTMLSelectElement).value as ExternalEditor)}
             >
-              {EDITORS.map((o) => (
+              {editorOptions().map((o) => (
                 <option value={o.value}>{o.label}</option>
               ))}
             </select>
@@ -206,7 +244,7 @@ export function SettingsModal({ settings, onSave, close }: SettingsModalProps) {
               value={terminal}
               onChange={(e) => setTerminal((e.currentTarget as HTMLSelectElement).value as ExternalTerminal)}
             >
-              {TERMINALS.map((o) => (
+              {terminalOptions().map((o) => (
                 <option value={o.value}>{o.label}</option>
               ))}
             </select>

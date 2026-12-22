@@ -48,20 +48,31 @@ const ROOT_COLORS: [string, string][] = [
   ['#EBECF0', '#494B57'],
 ];
 
-function rootColor(index: number, dark: boolean) {
+export function rootColor(index: number, dark: boolean) {
   const c = ROOT_COLORS[index % ROOT_COLORS.length];
   return dark ? c[1] : c[0];
 }
 
-const SIGNATURE_TEXT: Record<string, string> = {
-  G: t('Verified signature'),
-  U: t('Signature with unknown validity'),
-  X: t('Expired signature'),
-  Y: t('Signature made by an expired key'),
-  R: t('Signature made by a revoked key'),
-  E: t('Signature cannot be checked'),
-  B: t('Bad signature'),
-};
+function signatureText(status: string): string {
+  switch (status) {
+    case 'G':
+      return t('Verified signature');
+    case 'U':
+      return t('Signature with unknown validity');
+    case 'X':
+      return t('Expired signature');
+    case 'Y':
+      return t('Signature made by an expired key');
+    case 'R':
+      return t('Signature made by a revoked key');
+    case 'E':
+      return t('Signature cannot be checked');
+    case 'B':
+      return t('Bad signature');
+    default:
+      return t('Signed');
+  }
+}
 
 /**
  * GPG Signature column cell (git4idea GitCommitSignatureLogColumn). Subscribes to the signature slice
@@ -71,7 +82,7 @@ function SignatureCell({ hash }: { hash: string }) {
   const sig = useLogSignature(hash);
   const text =
     sig && sig.status !== 'N'
-      ? `${SIGNATURE_TEXT[sig.status] ?? t('Signed')}${sig.signer ? `\n${sig.signer}` : ''}${sig.key ? `\n${t('Key: {0}', sig.key)}` : ''}`
+      ? `${signatureText(sig.status)}${sig.signer ? `\n${sig.signer}` : ''}${sig.key ? `\n${t('Key: {0}', sig.key)}` : ''}`
       : undefined;
   return (
     <div class="cell signature" style={{ width: 'var(--w-signature)' }} data-tip={text} role="gridcell">

@@ -276,7 +276,13 @@ export function App() {
     const saved = persisted<Locale>('shell.locale', 'system');
     return saved === 'en' || saved === 'zh-cn' ? saved : 'system';
   });
+  const localeRef = useRef(locale);
   const [tabs, setTabs] = useState<ShellTab[]>([]);
+  const [tabOrder, setTabOrder] = useState<Record<string, string[]>>({});
+  const [draggingTabId, setDraggingTabId] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<{ id: string; after: boolean } | null>(null);
+  const dragTabRef = useRef<{ root: string; id: string } | null>(null);
+  const dragFromCloseRef = useRef(false);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const savedTabIdRef = useRef<string | null>(persisted<string | null>('shell.activeTabId', null));
 
@@ -327,10 +333,45 @@ export function App() {
   }, []);
 
   const activeRepo = repos.find((r) => r.root === activeRoot) ?? repos[0] ?? null;
-  const visibleTabs = useMemo(
-    () => (activeRepo ? tabs.filter((x) => x.root === activeRepo.root) : []),
-    [tabs, activeRepo?.root],
-  );
+  const visibleTabs = useMemo(() => {
+    if (!activeRepo) return [];
+    const rootTabs = tabs.filter((x) => x.root === activeRepo.root);
+    const order = tabOrder[activeRepo.root];
+    if (!order?.length) return rootTabs;
+    const rank = new Map(order.map((id, i) => [id, i]));
+    return [...rootTabs].sort(
+      (a, b) => (rank.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (rank.get(b.id) ?? Number.MAX_SAFE_INTEGER),
+    );
+  }, [tabs, activeRepo?.root, tabOrder]);
+
+  const reorderTab = useCallback((root: string, fromId: string, toId: string, after: boolean) => {
+    if (fromId === toId) return;
+    setTabOrder((prev) => {
+      const rootTabs = tabsRef.current.filter((x) => x.root === root);
+      const current = prev[root];
+      const rank = current?.length ? new Map(current.map((id, i) => [id, i])) : null;
+      const ids = (
+        rank
+          ? [...rootTabs].sort(
+              (a, b) => (rank.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (rank.get(b.id) ?? Number.MAX_SAFE_INTEGER),
+            )
+          : rootTabs
+      ).map((x) => x.id);
+      const fromIdx = ids.indexOf(fromId);
+      if (fromIdx < 0 || !ids.includes(toId)) return prev;
+      ids.splice(fromIdx, 1);
+      const targetIdx = ids.indexOf(toId);
+      ids.splice(after ? targetIdx + 1 : targetIdx, 0, fromId);
+      return { ...prev, [root]: ids };
+    });
+  }, []);
+
+  const clearTabDrag = useCallback(() => {
+    dragTabRef.current = null;
+    dragFromCloseRef.current = false;
+    setDraggingTabId(null);
+    setDropTarget(null);
+  }, []);
 
   // ---------------------------------------------------------------- Toasts
 
@@ -427,6 +468,11 @@ export function App() {
     fileDirtyRef.current.delete(id);
     fileSaveRef.current.delete(id);
     setTabs((ts) => ts.filter((x) => x.id !== id));
+    setTabOrder((prev) => {
+      const order = prev[tab.root];
+      if (!order?.includes(id)) return prev;
+      return { ...prev, [tab.root]: order.filter((x) => x !== id) };
+    });
   }, []);
 
   const protectFileTabs = useCallback(
@@ -919,7 +965,13 @@ export function App() {
                     {
                       key: 'settings',
                       render: (close) => (
-                        <SettingsModal settings={settingsRef.current} onSave={saveSettings} close={close} />
+                        <SettingsModal
+                          settings={settingsRef.current}
+                          locale={localeRef.current}
+                          onLocaleChange={setLocaleState}
+                          onSave={saveSettings}
+                          close={close}
+                        />
                       ),
                     },
                   ],
@@ -1076,11 +1128,16 @@ export function App() {
   const [appliedLang, setAppliedLang] = useState<Language>(() => getLanguage());
   useEffect(() => onLocaleChange(setAppliedLang), []);
 
-  // The UI language of the workbench (palette "Language: …" entries; 'system' follows the OS).
+  // The UI language of the workbench (palette "Language: …" entries and Settings; 'system' follows the OS).
   useEffect(() => {
+    localeRef.current = locale;
     persist('shell.locale', locale);
     void setLocale(locale);
   }, [locale]);
+
+  useEffect(() => {
+    document.documentElement.lang = appliedLang === 'zh-cn' ? 'zh-CN' : 'en';
+  }, [appliedLang]);
 
   // The palette lists the branches of the open repositories: fetched only while it is open (and again
   // when the active repository changed), so the workbench never pays for the popup's model up front.
@@ -1299,7 +1356,18 @@ export function App() {
     if (modals.some((m) => m.key === 'settings')) return;
     setModals((m) => [
       ...m,
-      { key: 'settings', render: (close) => <SettingsModal settings={settings} onSave={saveSettings} close={close} /> },
+      {
+        key: 'settings',
+        render: (close) => (
+          <SettingsModal
+            settings={settings}
+            locale={locale}
+            onLocaleChange={setLocaleState}
+            onSave={saveSettings}
+            close={close}
+          />
+        ),
+      },
     ]);
   };
 
@@ -2179,44 +2247,105 @@ export function App() {
             <div class="shell-main">
               <div class="tab-strip">
                 <div class="tabs" role="tablist" aria-label={t('Open tabs')}>
-                  {visibleTabs.map((tab) => (
-                    <div
-                      key={tab.id}
-                      role="tab"
-                      tabIndex={0}
-                      aria-selected={tab.id === activeTabId}
-                      class={`tab ${tab.id === activeTabId ? 'active' : ''}`}
-                      data-tip={repos.length > 1 && activeRepo ? `${activeRepo.name}: ${tab.title}` : tab.title}
-                      onMouseDown={() => activateTabForRoot(tab.root, tab.id)}
-                      onKeyDown={(e) => {
-                        if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
-                          e.preventDefault();
+                  {visibleTabs.map((tab) => {
+                    const dropClass =
+                      dropTarget?.id === tab.id ? (dropTarget.after ? 'tab-drop-after' : 'tab-drop-before') : '';
+                    return (
+                      <div
+                        key={tab.id}
+                        role="tab"
+                        tabIndex={0}
+                        draggable
+                        aria-selected={tab.id === activeTabId}
+                        class={`tab ${tab.id === activeTabId ? 'active' : ''} ${draggingTabId === tab.id ? 'tab-dragging' : ''} ${dropClass}`}
+                        data-tip={repos.length > 1 && activeRepo ? `${activeRepo.name}: ${tab.title}` : tab.title}
+                        onMouseDown={() => {
+                          dragFromCloseRef.current = false;
                           activateTabForRoot(tab.root, tab.id);
-                        }
-                      }}
-                    >
-                      <Icon name={TAB_ICON[tab.kind]} size={14} />
-                      <span class="tab-title">{tab.title}</span>
-                      {tab.kind === 'file' && tab.dirty && (
-                        <span class="tab-dirty-dot" aria-label={t('Unsaved changes')} data-tip={t('Unsaved changes')} />
-                      )}
-                      {tab.closable && (
-                        <button
-                          type="button"
-                          class="tab-close"
-                          aria-label={t('Close {0}', tab.title)}
-                          data-tip={t('Close {0}', tab.title)}
-                          onMouseDown={(e) => e.stopPropagation()}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            closeTab(tab.id);
-                          }}
-                        >
-                          <Icon name="general/closeSmall" size={12} />
-                        </button>
-                      )}
-                    </div>
-                  ))}
+                        }}
+                        onDragStart={(e) => {
+                          if (dragFromCloseRef.current) {
+                            e.preventDefault();
+                            dragFromCloseRef.current = false;
+                            return;
+                          }
+                          dragTabRef.current = { root: tab.root, id: tab.id };
+                          setDraggingTabId(tab.id);
+                          setDropTarget(null);
+                          if (e.dataTransfer) {
+                            e.dataTransfer.effectAllowed = 'move';
+                            e.dataTransfer.setData('text/plain', tab.id);
+                          }
+                        }}
+                        onDragOver={(e) => {
+                          const dragging = dragTabRef.current;
+                          if (!dragging || dragging.root !== tab.root || dragging.id === tab.id) return;
+                          e.preventDefault();
+                          if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          const after = e.clientX >= rect.left + rect.width / 2;
+                          setDropTarget((prev) =>
+                            prev?.id === tab.id && prev.after === after ? prev : { id: tab.id, after },
+                          );
+                        }}
+                        onDragLeave={(e) => {
+                          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                            setDropTarget((prev) => (prev?.id === tab.id ? null : prev));
+                          }
+                        }}
+                        onDrop={(e) => {
+                          const dragging = dragTabRef.current;
+                          if (!dragging || dragging.root !== tab.root || dragging.id === tab.id) return;
+                          e.preventDefault();
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          const after = e.clientX >= rect.left + rect.width / 2;
+                          reorderTab(tab.root, dragging.id, tab.id, after);
+                          clearTabDrag();
+                        }}
+                        onDragEnd={clearTabDrag}
+                        onKeyDown={(e) => {
+                          if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+                            e.preventDefault();
+                            activateTabForRoot(tab.root, tab.id);
+                          }
+                        }}
+                      >
+                        <Icon name={TAB_ICON[tab.kind]} size={14} />
+                        <span class="tab-title">{tab.title}</span>
+                        {tab.kind === 'file' && tab.dirty && (
+                          <span
+                            class="tab-dirty-dot"
+                            aria-label={t('Unsaved changes')}
+                            data-tip={t('Unsaved changes')}
+                          />
+                        )}
+                        {tab.closable && (
+                          <button
+                            type="button"
+                            class="tab-close"
+                            draggable={false}
+                            aria-label={t('Close {0}', tab.title)}
+                            data-tip={t('Close {0}', tab.title)}
+                            onMouseDown={(e) => {
+                              dragFromCloseRef.current = true;
+                              e.stopPropagation();
+                            }}
+                            onDragStart={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                            }}
+                            onClick={(e) => {
+                              dragFromCloseRef.current = false;
+                              e.stopPropagation();
+                              closeTab(tab.id);
+                            }}
+                          >
+                            <Icon name="general/closeSmall" size={12} />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
                 <ActionButton icon="general/add" tip={t('Open New Git Log Tab')} menu={plusMenu} />
                 <span class="tab-strip-spacer" />

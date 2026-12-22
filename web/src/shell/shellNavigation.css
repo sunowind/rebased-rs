@@ -25,6 +25,30 @@
   min-height: 24px;
 }
 
+.tab-strip .tab.tab-dragging {
+  opacity: 0.55;
+}
+
+.tab-strip .tab.tab-drop-before {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.tab-strip .tab.tab-drop-after {
+  box-shadow: inset -2px 0 0 var(--accent);
+}
+
+.tab-strip .tab.active.tab-drop-before {
+  box-shadow:
+    inset 0 -2px var(--accent),
+    inset 2px 0 0 var(--accent);
+}
+
+.tab-strip .tab.active.tab-drop-after {
+  box-shadow:
+    inset 0 -2px var(--accent),
+    inset -2px 0 0 var(--accent);
+}
+
 /* An inset ring survives clipping in both horizontal tab scrollers. */
 .repo-tabs .repo-tab:focus-visible,
 .repo-tabs .repo-tab .close:focus-visible,

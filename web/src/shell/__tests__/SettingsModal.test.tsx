@@ -5,6 +5,7 @@ import { deferred } from '../../test/rpcMock';
 
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { setLocale } from '../../lib/l10n';
 import type { AppSettings } from '../../types/bindings';
 import { SettingsModal } from '../SettingsModal';
 
@@ -256,5 +257,79 @@ describe('SettingsModal', () => {
     expect(close).toHaveBeenCalledTimes(2);
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     expect(close).toHaveBeenCalledTimes(3);
+  });
+
+  it('seeds Language from locale, discards changes on Cancel, and applies on Save without touching AppSettings', async () => {
+    const onSave = vi.fn(async (_partial: Partial<AppSettings>) => true);
+    const onLocaleChange = vi.fn();
+    const close = vi.fn();
+    render(
+      <SettingsModal
+        settings={appSettings()}
+        locale="en"
+        onLocaleChange={onLocaleChange}
+        onSave={onSave}
+        close={close}
+      />,
+    );
+    const language = within(screen.getByRole('radiogroup', { name: 'Language' }));
+    expect((language.getByRole('radio', { name: 'English' }) as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByText(/Native macOS menu bar items remain in English/)).toBeTruthy();
+
+    fireEvent.click(language.getByRole('radio', { name: 'Simplified Chinese' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(onLocaleChange).not.toHaveBeenCalled();
+
+    cleanup();
+    render(
+      <SettingsModal
+        settings={appSettings()}
+        locale="en"
+        onLocaleChange={onLocaleChange}
+        onSave={onSave}
+        close={close}
+      />,
+    );
+    const reopened = within(screen.getByRole('radiogroup', { name: 'Language' }));
+    fireEvent.click(reopened.getByRole('radio', { name: 'Simplified Chinese' }));
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(onLocaleChange).toHaveBeenCalledExactlyOnceWith('zh-cn'));
+    expect(onSave.mock.calls[0]?.[0]).not.toHaveProperty('locale');
+  });
+
+  it('updates editor and terminal option labels after switching locale to zh-cn', async () => {
+    const zh = (await import('../../../l10n/bundle.l10n.zh-cn.json')).default;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({ ok: true, json: async () => zh })),
+    );
+    await setLocale('zh-cn');
+    try {
+      renderModal();
+      expect(screen.getByRole('option', { name: zh['Terminal'] })).toBeTruthy();
+      expect(screen.getByRole('option', { name: zh['Auto (VS Code / Zed / Cursor)'] })).toBeTruthy();
+    } finally {
+      await setLocale('en');
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('does not apply Language when Save fails', async () => {
+    const onSave = vi.fn(async () => false);
+    const onLocaleChange = vi.fn();
+    render(
+      <SettingsModal
+        settings={appSettings()}
+        locale="en"
+        onLocaleChange={onLocaleChange}
+        onSave={onSave}
+        close={vi.fn()}
+      />,
+    );
+    const language = within(screen.getByRole('radiogroup', { name: 'Language' }));
+    fireEvent.click(language.getByRole('radio', { name: 'Simplified Chinese' }));
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(onSave).toHaveBeenCalledOnce());
+    expect(onLocaleChange).not.toHaveBeenCalled();
   });
 });

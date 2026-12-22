@@ -943,5 +943,17 @@
   "Difference {0} of {1}": "第 {0} 处差异，共 {1} 处",
   "This worktree contains ignored files. It was not removed.": "此工作树包含被 Git 忽略的文件，未移除。",
   "This worktree has modified or untracked files. It was not removed.": "此工作树有已修改或未跟踪的文件，未移除。",
-  "The directory is deleted from disk. The branch itself is kept.": "该目录将从磁盘删除，分支本身会保留。"
+  "The directory is deleted from disk. The branch itself is kept.": "该目录将从磁盘删除，分支本身会保留。",
+  "Language": "语言",
+  "Follow system": "跟随系统",
+  "English": "英语",
+  "Simplified Chinese": "简体中文",
+  "Applies immediately to the workspace. Native macOS menu bar items remain in English.": "更改会立即应用于工作区界面；macOS 原生菜单栏目前保持英文。",
+  "Select in Tree…": "在树中选择…",
+  "Filter paths": "筛选路径",
+  "Loading files…": "正在加载文件…",
+  "No files found": "未找到文件",
+  "Failed to load repository files": "加载仓库文件失败",
+  "Expand {0}": "展开 {0}",
+  "Collapse {0}": "折叠 {0}"
 }

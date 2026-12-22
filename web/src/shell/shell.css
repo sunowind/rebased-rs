@@ -31,7 +31,7 @@
 }
 
 .top-toolbar .drag-fill {
-  flex: 1;
+  flex: 1 0 48px;
   height: 100%;
   /* Always keep a draggable strip of the overlay title bar, even with the toolbar full of repos. */
   min-width: 48px;
@@ -118,11 +118,15 @@
   cursor: pointer;
   font: inherit;
   font-variant-numeric: tabular-nums;
-  max-width: 280px;
-  flex: none;
+  min-width: 0;
+  flex: 0 1 auto;
   transition:
     background-color 120ms ease-out,
     border-color 120ms ease-out;
+}
+
+.branch-pill > svg {
+  flex: none;
 }
 
 .branch-pill:hover {
@@ -131,12 +135,14 @@
 }
 
 .branch-pill .name {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .branch-pill .ahead-behind {
+  flex: none;
   color: var(--fg-secondary);
   font-size: 12px;
   display: inline-flex;
