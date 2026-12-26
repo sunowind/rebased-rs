@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.3.9
+
+- Local macOS builds reuse unchanged web assets and license notices. Run `pnpm build:app` to build the signed app without creating a disk image.
+- CI runs independent checks in parallel. Two repository skills cover Tauri IPC and macOS packaging.
+- Upgrading from 0.3.7 also brings the command line installer, language settings, Git Log path picker and draggable tabs.
+
+**Download** — Apple Silicon macOS only. The DMG is ad-hoc signed and not notarized. Verify it with `shasum -a 256 -c Rebased_0.3.9_aarch64.dmg.sha256`.
+
+### 中文摘要
+
+- macOS 重复打包时复用内容未变的前端资源和许可清单。运行 `pnpm build:app` 可直接构建签名应用，跳过磁盘镜像制作。
+- CI 并行运行独立检查，仓库新增 Tauri IPC 和 macOS 打包两项技能。
+- 从 0.3.7 升级还可获得命令行安装、语言设置、Git Log 路径选择和标签页拖拽功能。
+- 仅提供 Apple Silicon macOS 版 DMG。安装包使用临时签名，未经 Apple 公证，请用随附的 SHA-256 文件校验。
+
 ## v0.3.8
 
 - **Command line tool:** Added **Rebased → Install Command Line…** to the macOS app menu. It installs the `rebased` launcher to `~/.local/bin/rebased` without `sudo`, refuses to overwrite unrelated files, and reports whether `~/.local/bin` is already on your `PATH`.
