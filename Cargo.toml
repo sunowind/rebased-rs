@@ -48,6 +48,14 @@ rebased-types = { path = "crates/rebased-types" }
 rebased-merge = { path = "crates/rebased-merge" }
 rebased-core = { path = "crates/rebased-core" }
 
+[profile.dev.package."*"]
+# Skip debuginfo for third-party dependencies while keeping full debuginfo for workspace crates.
+debug = false
+
+# Reduce incremental artifact copy overhead on the Tauri crate without regressing Tauri-only rebuilds.
+[profile.dev.package.rebased-rs]
+codegen-units = 64
+
 [profile.release]
 codegen-units = 1
 lto = "thin"
