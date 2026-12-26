@@ -1016,7 +1016,6 @@ class MockHost {
   private readonly callbacks = new Map<number, (data: unknown) => void>();
   private readonly listeners = new Map<string, number[]>();
   private readonly consoleHistory: ConsoleLineEvent[];
-  private readonly uiState = new Map<string, unknown>();
   private nextCallback = 1;
   private tabSeq = 0;
   private readonly tabs = new Map<string, { mode: 'log' | 'history' | 'compare'; title: string }>();
@@ -1243,7 +1242,7 @@ class MockHost {
   // ------------------------------------------------------------ domain handlers
 
   private app(method: string, params: Params): unknown {
-    const { repo, refs } = this.world;
+    const { repo } = this.world;
     switch (method) {
       case 'getState':
         return this.appState();
@@ -1254,13 +1253,6 @@ class MockHost {
         this.appSettings = { ...this.appSettings, ...patch };
         return this.appSettings;
       }
-      case 'kvGet': {
-        const key = str(params.key) ?? '';
-        return this.uiState.get(key) ?? null;
-      }
-      case 'kvSet':
-        this.uiState.set(str(params.key) ?? '', params.value);
-        return null;
       case 'setActiveRepo': {
         const root = str(params.root) ?? repo.root;
         this.emit('app', 'activeRepo', root);
@@ -1276,8 +1268,6 @@ class MockHost {
       case 'clearConsole':
         this.consoleHistory.length = 0;
         return null;
-      case 'getBranches':
-        return refs;
       default:
         return null;
     }
@@ -1666,14 +1656,12 @@ class MockHost {
   }
 
   private commit(method: string, params: Params): unknown {
-    const { commits, repo, head } = this.world;
+    const { commits, head } = this.world;
     switch (method) {
       case 'ready':
         return { state: this.commitState(), draft: '' };
       case 'identity':
         return this.identity();
-      case 'defaultAuthor':
-        return `${ME.name} <${ME.email}>`;
       case 'amendMessage':
         return this.world.rows[0].s;
       case 'amendCandidates': {
@@ -1704,14 +1692,11 @@ class MockHost {
         return { ok: true, error: undefined, hookFailed: false };
       case 'saveDraft':
       case 'setOptions':
-      case 'setSetting':
       case 'setSettings':
       case 'setIncluded':
       case 'setIncludedExactly':
       case 'setActiveChangelist':
         return null;
-      case 'repos':
-        return [{ root: repo.root, name: repo.name, branch: head.branch }];
       default:
         return null;
     }
@@ -1751,12 +1736,12 @@ class MockHost {
       refs: branchRefs,
     };
     const top: ActionItem[] = [
-      { label: 'Update Project', icon: 'vcs/updateProject', shortcut: '⌘T', action: 'updateProject' },
+      { label: 'Update Project', icon: 'vcs/update', shortcut: '⌘T', action: 'updateProject' },
       { label: 'Commit…', icon: 'vcs/commit', shortcut: '⌘K', action: 'commit' },
       { label: 'Push…', icon: 'vcs/push', shortcut: '⇧⌘K', action: 'push' },
       { separator: true, label: 'Git' },
-      { label: 'New Branch…', icon: 'vcs/branch', action: 'newBranch' },
-      { label: 'Checkout Tag or Revision…', icon: 'vcs/checkout', action: 'checkoutRevision' },
+      { label: 'New Branch…', icon: 'general/add', action: 'newBranch' },
+      { label: 'Checkout Tag or Revision…', icon: 'general/vcs', action: 'checkoutRevision' },
     ];
     const settings: BranchesSettings = {
       groupByDirectory: false,
@@ -1776,9 +1761,9 @@ class MockHost {
       case 'refActions': {
         const name = str(params.name) ?? 'main';
         return [
-          { label: `Checkout '${name}'`, icon: 'vcs/checkout', action: 'checkout' },
+          { label: `Checkout '${name}'`, icon: 'general/vcs', action: 'checkout' },
           { label: `Merge '${name}' into 'main'`, icon: 'vcs/merge', action: 'mergeIntoCurrent' },
-          { label: `New Branch from '${name}'…`, icon: 'vcs/branch', action: 'newBranch' },
+          { label: `New Branch from '${name}'…`, icon: 'general/add', action: 'newBranch' },
           { label: `Delete '${name}'`, icon: 'general/delete', action: 'delete' },
         ] satisfies ActionItem[];
       }
@@ -1786,7 +1771,6 @@ class MockHost {
         return null;
       case 'runTop':
       case 'runRef':
-      case 'toggleFavorite':
         return null;
       default:
         return null;

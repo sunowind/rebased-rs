@@ -1,8 +1,13 @@
 # 05 · Merge conflict handshake (branches pane → merge → Conflicts dialog → 3-way window)
 #
-# Merges `feature/conflict` into `main` from the branches pane of the log tab. Both branches change
-# line 3 of `src/conflict.txt`, so the merge stops with one conflict:
-#   * the host opens the iterative Conflicts dialog (`commit.conflicts`) on top of the workbench,
+# Merges `feature/conflict` into `main` from the branches pane of the log tab. Because the fixture
+# working tree carries a modified tracked file (`src/app.txt`) and an untracked file
+# (`notes/scratch.txt`) for scenarios 01–04, this scenario cleans both through the Commit tool
+# window first so `integrate_ref.rs`'s clean-worktree precondition for a non-fast-forward merge is
+# satisfied. Both branches change line 3 of `src/conflict.txt`, so the merge stops with one conflict:
+#   * clicking Merge first opens the `Merge` confirmation dialog stating the clean precondition,
+#   * after confirming Merge, the host opens the iterative Conflicts dialog (`commit.conflicts`) on
+#     top of the workbench,
 #   * the changes tree of the Commit tool window shows the in-progress merge / conflict banner,
 #   * "Resolve Manually" asks the host to open the 3-way merge window (`merge-<id>` webview) and the
 #     dialog must stay interactive afterwards (the open handshake must not hang),
@@ -52,6 +57,211 @@ name = "the log table is rendered"
 action = "wait"
 selector = ".tab-view.active .log-table"
 timeout_ms = 20000
+
+# ---------------------------------------------------------------- clean fixture working tree
+[[step]]
+name = "show the Commit tool window"
+action = "eval"
+timeout_ms = 20000
+script = '''
+(async () => {
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const stripe = document.querySelector('.side-stripe-button[aria-label="Commit"]');
+  if (stripe && !document.querySelector('.commit-sidebar')) stripe.click();
+  await wait(250);
+  const sideSwitch = document.querySelector('.side-head .side-switch[aria-label="Commit"]');
+  if (sideSwitch && !document.querySelector('.commit-sidebar')) sideSwitch.click();
+  await wait(150);
+  const deadline = Date.now() + 6000;
+  while (Date.now() < deadline) {
+    const tab = [...document.querySelectorAll('.commit-tabs .tw-tab')].find(button => (button.textContent || '').trim().startsWith('Commit'));
+    if (tab) {
+      tab.click();
+      await wait(150);
+      return (tab.textContent || '').trim();
+    }
+    await wait(150);
+  }
+  throw new Error('the Commit tab of the tool window is missing');
+})()
+'''
+
+[[step]]
+name = "the Commit changes tree is mounted"
+action = "wait"
+selector = ".commit-sidebar .tab-body .changes-tree"
+timeout_ms = 15000
+
+[[step]]
+name = "open Rollback Changes for src/app.txt"
+action = "eval"
+timeout_ms = 20000
+script = '''
+(async () => {
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const rows = () => [...document.querySelectorAll('.commit-sidebar .tab-body .changes-tree [role="treeitem"]')]
+    .filter(row => row.getClientRects().length > 0 && getComputedStyle(row).visibility === 'visible');
+  const byLabel = label => rows().find(row => row.querySelector('.label')?.textContent?.trim() === label);
+  const deadline = Date.now() + 6000;
+  let expandedChanges = false;
+  let row;
+  while (Date.now() < deadline) {
+    row = byLabel('app.txt');
+    if (row) break;
+    if (!expandedChanges) {
+      const group = byLabel('Changes');
+      if (group && group.getAttribute('aria-expanded') === 'false') {
+        const chevron = group.querySelector('.chevron');
+        if (chevron) chevron.click();
+        expandedChanges = true;
+      }
+    }
+    await wait(150);
+  }
+  if (!row) throw new Error('src/app.txt is not listed in the Commit tree');
+  const box = row.getBoundingClientRect();
+  const at = { bubbles: true, cancelable: true, button: 2, clientX: box.left + 30, clientY: box.top + 6 };
+  row.dispatchEvent(new MouseEvent('mousedown', at));
+  row.dispatchEvent(new MouseEvent('contextmenu', at));
+
+  const label = item => (((item.querySelector('.menu-text') || {}).textContent) || '').trim();
+  const until = Date.now() + 6000;
+  while (Date.now() < until) {
+    const item = [...document.querySelectorAll('.popup .menu-item')].find(candidate => {
+      const text = label(candidate);
+      return text === 'Rollback…' || text === 'Rollback File…';
+    });
+    if (item) {
+      if (item.getAttribute('aria-disabled') === 'true') throw new Error('the Rollback action is disabled for src/app.txt');
+      item.click();
+      return label(item);
+    }
+    await wait(150);
+  }
+  throw new Error('the Rollback action never appeared for src/app.txt');
+})()
+'''
+
+[[step]]
+name = "the Rollback Changes dialog opens"
+action = "wait"
+selector = ".modal-frame .dialog[aria-label=\"Rollback Changes\"]"
+timeout_ms = 15000
+
+[[step]]
+name = "confirm rolling back src/app.txt"
+action = "eval"
+script = '''
+(() => {
+  const dialog = document.querySelector('.modal-frame .dialog[aria-label="Rollback Changes"]');
+  if (!dialog) throw new Error('the Rollback Changes dialog is missing');
+  const button = [...dialog.querySelectorAll('.dialog-south .btn')].find(candidate => (candidate.textContent || '').trim() === 'Rollback');
+  if (!button) throw new Error('the Rollback button is missing');
+  if (button.disabled) throw new Error('the Rollback button is disabled');
+  button.click();
+  return 'rollback confirmed';
+})()
+'''
+
+[[step]]
+name = "the Rollback Changes dialog closes"
+action = "wait"
+selector = ".modal-frame .dialog[aria-label=\"Rollback Changes\"]"
+gone = true
+timeout_ms = 15000
+
+[[step]]
+name = "open Delete Files for untracked notes/scratch.txt"
+action = "eval"
+timeout_ms = 20000
+script = '''
+(async () => {
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const rows = () => [...document.querySelectorAll('.commit-sidebar .tab-body .changes-tree [role="treeitem"]')]
+    .filter(row => row.getClientRects().length > 0 && getComputedStyle(row).visibility === 'visible');
+  const byLabel = label => rows().find(row => row.querySelector('.label')?.textContent?.trim() === label);
+  const waitFor = async (find, description) => {
+    const deadline = Date.now() + 6000;
+    while (Date.now() < deadline) {
+      const result = find();
+      if (result) return result;
+      await wait(150);
+    }
+    throw new Error(description + '; visible rows: ' + rows().map(row => row.textContent.trim()).join(', '));
+  };
+  const group = await waitFor(() => byLabel('Unversioned Files'), 'the Unversioned Files group did not become visible');
+  if (group.getAttribute('aria-expanded') === 'false') {
+    const chevron = group.querySelector('.chevron');
+    if (!chevron) throw new Error('the Unversioned Files group has no expansion control');
+    chevron.click();
+  }
+  await waitFor(() => byLabel('Unversioned Files')?.getAttribute('aria-expanded') === 'true', 'the Unversioned Files group did not expand');
+  const row = await waitFor(() => byLabel('scratch.txt'), 'notes/scratch.txt is not listed in the Commit tree');
+  const box = row.getBoundingClientRect();
+  const at = { bubbles: true, cancelable: true, button: 2, clientX: box.left + 30, clientY: box.top + 6 };
+  row.dispatchEvent(new MouseEvent('mousedown', at));
+  row.dispatchEvent(new MouseEvent('contextmenu', at));
+
+  const label = item => (((item.querySelector('.menu-text') || {}).textContent) || '').trim();
+  const until = Date.now() + 6000;
+  while (Date.now() < until) {
+    const item = [...document.querySelectorAll('.popup .menu-item')].find(candidate => label(candidate) === 'Delete');
+    if (item) {
+      if (item.getAttribute('aria-disabled') === 'true') throw new Error('the Delete action is disabled for notes/scratch.txt');
+      item.click();
+      return 'Delete clicked';
+    }
+    await wait(150);
+  }
+  throw new Error('the Delete action never appeared for notes/scratch.txt');
+})()
+'''
+
+[[step]]
+name = "the Delete Files dialog opens"
+action = "wait"
+selector = ".modal-frame .dialog[aria-label=\"Delete Files\"]"
+timeout_ms = 15000
+
+[[step]]
+name = "confirm deleting notes/scratch.txt"
+action = "eval"
+script = '''
+(() => {
+  const dialog = document.querySelector('.modal-frame .dialog[aria-label="Delete Files"]');
+  if (!dialog) throw new Error('the Delete Files dialog is missing');
+  const button = [...dialog.querySelectorAll('.dialog-south .btn')].find(candidate => (candidate.textContent || '').trim() === 'Delete');
+  if (!button) throw new Error('the Delete button is missing');
+  if (button.disabled) throw new Error('the Delete button is disabled');
+  button.click();
+  return 'delete confirmed';
+})()
+'''
+
+[[step]]
+name = "the Delete Files dialog closes"
+action = "wait"
+selector = ".modal-frame .dialog[aria-label=\"Delete Files\"]"
+gone = true
+timeout_ms = 15000
+
+[[step]]
+name = "the working tree is clean before merging"
+action = "eval"
+timeout_ms = 20000
+script = '''
+(async () => {
+  const deadline = Date.now() + 7000;
+  let text = '';
+  while (Date.now() < deadline) {
+    const body = document.querySelector('.commit-sidebar .tab-body');
+    text = body ? body.textContent || '' : '';
+    if (text.includes('No files') || text.includes('No changes')) return 'clean';
+    await new Promise(resolve => setTimeout(resolve, 200));
+  }
+  throw new Error('the working tree is still dirty before Merge: ' + text);
+})()
+'''
 
 # ---------------------------------------------------------------- merge from the branches pane
 [[step]]
@@ -127,6 +337,39 @@ script = '''
   throw new Error('the merge action of feature/conflict never appeared in the context menu');
 })()
 '''
+
+# ---------------------------------------------------------------- merge confirmation dialog
+[[step]]
+name = "the Merge confirmation dialog opens"
+action = "wait"
+selector = ".modal-frame .dialog[aria-label=\"Merge\"]"
+timeout_ms = 20000
+
+[[step]]
+name = "confirm the Merge dialog"
+action = "eval"
+script = '''
+(() => {
+  const dialog = document.querySelector('.modal-frame .dialog[aria-label="Merge"]');
+  if (!dialog) throw new Error('the Merge confirmation dialog is missing');
+  const text = dialog.textContent || '';
+  if (!text.includes('The index and tracked files must be clean.')) {
+    throw new Error('the Merge confirmation dialog is missing the clean-worktree notice: ' + text);
+  }
+  const button = [...dialog.querySelectorAll('.dialog-south .btn')].find(candidate => (candidate.textContent || '').trim() === 'Merge');
+  if (!button) throw new Error('the Merge button is missing from the confirmation dialog');
+  if (button.disabled) throw new Error('the Merge button is disabled');
+  button.click();
+  return 'merge confirmed';
+})()
+'''
+
+[[step]]
+name = "the Merge confirmation dialog closes"
+action = "wait"
+selector = ".modal-frame .dialog[aria-label=\"Merge\"]"
+gone = true
+timeout_ms = 20000
 
 # ---------------------------------------------------------------- conflicts dialog
 [[step]]

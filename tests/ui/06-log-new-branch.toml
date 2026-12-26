@@ -67,7 +67,7 @@ script = '''
 [[step]]
 name = "naming dialog opens before any change in the branch state"
 action = "wait"
-selector = ".modal-frame .dialog[aria-label=\"New Branch from 'main'\"] input.text-field"
+selector = ".modal-frame .dialog[aria-label=\"New Branch from 'HEAD'\"] input.text-field"
 timeout_ms = 8000
 
 [[step]]
@@ -98,7 +98,7 @@ script = '''
 [[step]]
 name = "Cancel dismisses the dialog"
 action = "wait"
-selector = ".modal-frame .dialog[aria-label=\"New Branch from 'main'\"]"
+selector = ".modal-frame .dialog[aria-label=\"New Branch from 'HEAD'\"]"
 gone = true
 timeout_ms = 8000
 
