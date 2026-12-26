@@ -18,6 +18,7 @@ use rebased_types::OngoingOperation;
 
 use crate::error::CoreError;
 use crate::exec::{ExecOptions, GitExecutor};
+use crate::git_args;
 use crate::ops::engine::{
     self, is_ancestor, rev_parse, run_conflict_aware, with_smart_operation, OperationOutcome,
     RunOptions, SmartPolicy,
@@ -72,6 +73,9 @@ pub async fn load_rebase_commits(
     root: &Path,
     base: Option<&str>,
 ) -> Result<Vec<RebaseCommit>, CoreError> {
+    if let Some(base) = base {
+        git_args::positional(base)?;
+    }
     let range = match base {
         Some(base) => format!("{base}..HEAD"),
         None => "HEAD".to_string(),
@@ -151,6 +155,7 @@ pub async fn sort_oldest_first(
     root: &Path,
     hashes: &[String],
 ) -> Result<Vec<String>, CoreError> {
+    git_args::revisions(hashes)?;
     if hashes.len() < 2 {
         return Ok(hashes.to_vec());
     }
@@ -187,6 +192,7 @@ pub async fn commit_messages(
     root: &Path,
     hashes: &[String],
 ) -> Result<Vec<RebaseCommit>, CoreError> {
+    git_args::revisions(hashes)?;
     let mut args: Vec<String> = vec![
         "log".into(),
         "--no-walk=unsorted".into(),
@@ -751,6 +757,7 @@ pub async fn merge_branch(
     options: &MergeBranchOptions,
     saver: &mut dyn engine::ChangesSaver,
 ) -> Result<OperationOutcome, CoreError> {
+    git_args::positional(branch)?;
     if options.smart_policy == SmartPolicy::Force {
         return Err(CoreError::Other(
             "Force merge is unavailable because it could discard unrelated changes. Use Smart Merge or preserve your changes first.".into(),
@@ -821,6 +828,7 @@ pub async fn rebase_branch(
     options: &RebaseBranchOptions,
     saver: &mut dyn engine::ChangesSaver,
 ) -> Result<OperationOutcome, CoreError> {
+    validate_rebase_destination(upstream, options)?;
     // This legacy route only stashes tracked files. A later replay step
     // may install new ignore rules before re-creating an untracked path.
     let status = checked_stash_status(exec, root).await?;
@@ -841,9 +849,13 @@ pub async fn rebase_branch(
     // branch checked out via the todo's base args).
     if !options.interactive {
         if let Some(branch) = &options.switch_branch {
-            let checkout =
-                run_conflict_aware(exec, root, &["checkout", branch], &RunOptions::default())
-                    .await?;
+            let checkout = run_conflict_aware(
+                exec,
+                root,
+                &["checkout", branch, "--"],
+                &RunOptions::default(),
+            )
+            .await?;
             if !checkout.is_success() {
                 return Ok(checkout);
             }
@@ -926,6 +938,20 @@ pub async fn rebase_branch(
     engine::finish_saved_operation(exec, root, &mut tracked_saver, saved, result).await
 }
 
+// Check before either the preliminary checkout or the interactive path.
+fn validate_rebase_destination(
+    upstream: &str,
+    options: &RebaseBranchOptions,
+) -> Result<(), CoreError> {
+    if !options.root || !upstream.is_empty() {
+        git_args::positional(upstream)?;
+    }
+    for value in options.onto.iter().chain(&options.switch_branch) {
+        git_args::positional(value)?;
+    }
+    Ok(())
+}
+
 fn append_rebase_destination(
     args: &mut Vec<String>,
     upstream: &str,
@@ -957,6 +983,7 @@ pub async fn rebase_dialog_branch(
     upstream: &str,
     options: &RebaseBranchOptions,
 ) -> Result<OperationOutcome, CoreError> {
+    validate_rebase_destination(upstream, options)?;
     // Check again after Smart's include-untracked checkpoint, or directly
     // before replay for the ordinary path. Upstream can introduce ignores.
     engine::ensure_no_untracked_files(exec, root).await?;
@@ -1024,6 +1051,7 @@ pub async fn reset_head(
     mode: ResetMode,
     target: &str,
 ) -> Result<OperationOutcome, CoreError> {
+    git_args::positional(target)?;
     run_conflict_aware(
         exec,
         root,
@@ -1042,6 +1070,10 @@ pub async fn create_tag(
     commit: Option<&str>,
     force: bool,
 ) -> Result<(), CoreError> {
+    git_args::positional(name)?;
+    if let Some(commit) = commit {
+        git_args::positional(commit)?;
+    }
     let mut args: Vec<String> = vec!["tag".into()];
     if force {
         args.push("-f".into());
@@ -1055,6 +1087,7 @@ pub async fn create_tag(
         args.push("-F".into());
         args.push(file.to_string_lossy().into_owned());
     }
+    args.push("--".into());
     args.push(name.to_string());
     if let Some(commit) = commit {
         args.push(commit.to_string());
@@ -1072,6 +1105,7 @@ pub async fn checkout_revision(
     policy: SmartPolicy,
     saver: &mut dyn engine::ChangesSaver,
 ) -> Result<OperationOutcome, CoreError> {
+    git_args::positional(revision)?;
     let run_opts = RunOptions::default();
     with_smart_operation(
         exec,

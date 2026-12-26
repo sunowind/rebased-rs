@@ -20,6 +20,7 @@ pub mod conflicts;
 pub mod env;
 pub mod error;
 pub mod exec;
+mod git_args;
 pub mod graph;
 pub mod log;
 pub mod ops;

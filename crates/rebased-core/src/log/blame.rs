@@ -10,6 +10,7 @@ use rebased_types::BlameLine;
 
 use crate::error::CoreError;
 use crate::exec::{ExecOptions, GitExecutor};
+use crate::git_args;
 
 /// The not-yet-committed pseudo hash.
 pub const ZERO_HASH: &str = "0000000000000000000000000000000000000000";
@@ -163,6 +164,7 @@ pub async fn blame_file(
     revision: Option<&str>,
     opts: BlameOptions,
 ) -> Result<Vec<BlameLine>, CoreError> {
+    super::file_diff::safe_worktree_path(root, path)?;
     let rev = revision.unwrap_or("");
     let mut args: Vec<String> = vec!["blame".into(), "--porcelain".into()];
     if opts.ignore_whitespace {
@@ -175,6 +177,7 @@ pub async fn blame_file(
         args.push("-C".into());
     }
     if !rev.is_empty() && rev != "WORKTREE" {
+        git_args::positional(rev)?;
         args.push(rev.to_string());
     }
     args.push("--".into());

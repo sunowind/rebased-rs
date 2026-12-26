@@ -64,7 +64,8 @@ fn author_pattern(user: &str, filters: &LogFilters) -> String {
 
 /// Translates the filters and options into `git log` arguments (without the
 /// leading `log` subcommand).
-pub fn log_args(f: &LogFilters, o: &LogOptions) -> Vec<String> {
+pub fn log_args(f: &LogFilters, o: &LogOptions) -> Result<Vec<String>, crate::error::CoreError> {
+    crate::git_args::revisions(&f.branches)?;
     let mut args: Vec<String> = Vec::new();
     args.push(
         if o.sort == LogSort::Topo {
@@ -137,7 +138,7 @@ pub fn log_args(f: &LogFilters, o: &LogOptions) -> Vec<String> {
             args.extend(f.paths.iter().map(|p| format!(":(literal){p}")));
         }
     }
-    args
+    Ok(args)
 }
 
 /// Filters for one repository of a multi-repository log, or `None` when the
@@ -177,6 +178,9 @@ pub fn filters_for_repo(
 /// A branch filter item applies when it is `HEAD`, a revision range
 /// (`..` / `^` / `~`), a commit hash, or a ref known in the repository.
 fn branch_applies(b: &str, refs: &[Ref]) -> bool {
+    if crate::git_args::positional(b).is_err() {
+        return false;
+    }
     b == "HEAD"
         || b.contains("..")
         || b.contains('^')
@@ -252,6 +256,25 @@ fn basename(p: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn rejects_options_disguised_as_ranges_and_preserves_revisions() {
+        let mut f = empty_filters();
+        let options = opts(LogSort::Topo, false);
+        for bad in ["--output=x..y", "--all", "main\n..HEAD"] {
+            f.branches = vec![bad.into()];
+            assert!(filters_for_repo(&f, "r", &[], "r").is_none());
+            assert!(log_args(&f, &options).is_err());
+        }
+        for valid in ["a..b", "HEAD~1", "^ref"] {
+            f.branches = vec![valid.into()];
+            let filtered = filters_for_repo(&f, "r", &[], "r").unwrap();
+            assert!(log_args(&filtered, &options)
+                .unwrap()
+                .contains(&valid.to_string()));
+        }
+    }
+
     use super::*;
     use rebased_types::{LogLineRange, RefType};
 
@@ -321,7 +344,7 @@ mod tests {
         let mut f = empty_filters();
         f.text = "^(feat|fix):".into();
         f.regex = true;
-        let args = log_args(&f, &opts(LogSort::Topo, false));
+        let args = log_args(&f, &opts(LogSort::Topo, false)).unwrap();
         let output = std::process::Command::new("git")
             .arg("log")
             .arg("--format=%s")
@@ -337,7 +360,7 @@ mod tests {
         f.text.clear();
         f.paths = vec!["new.txt".into()];
         f.follow = Some(true);
-        let args = log_args(&f, &opts(LogSort::Topo, false));
+        let args = log_args(&f, &opts(LogSort::Topo, false)).unwrap();
         let output = std::process::Command::new("git")
             .arg("log")
             .arg("--format=%s")
@@ -356,7 +379,7 @@ mod tests {
     #[test]
     fn default_log_shows_all_refs_in_topological_order() {
         assert_eq!(
-            log_args(&empty_filters(), &opts(LogSort::Topo, false)),
+            log_args(&empty_filters(), &opts(LogSort::Topo, false)).unwrap(),
             vec![
                 "--topo-order",
                 "--branches",
@@ -372,7 +395,7 @@ mod tests {
     fn text_filter_is_case_insensitive_fixed_string_by_default() {
         let mut f = empty_filters();
         f.text = "fix (a".into();
-        let a = log_args(&f, &opts(LogSort::Date, false));
+        let a = log_args(&f, &opts(LogSort::Date, false)).unwrap();
         assert!(
             a.contains(&"--grep=fix (a".to_string())
                 && a.contains(&"-i".to_string())
@@ -383,7 +406,7 @@ mod tests {
         f.text = "fi.x".into();
         f.regex = true;
         f.match_case = true;
-        let b = log_args(&f, &opts(LogSort::Topo, false));
+        let b = log_args(&f, &opts(LogSort::Topo, false)).unwrap();
         assert!(b.contains(&"-E".to_string()) && !b.contains(&"-i".to_string()));
     }
 
@@ -394,7 +417,7 @@ mod tests {
         f.users = vec!["bob".into()];
         f.since = Some(100);
         f.paths = vec!["src/a.ts".into()];
-        let a = log_args(&f, &opts(LogSort::Topo, true));
+        let a = log_args(&f, &opts(LogSort::Topo, true)).unwrap();
         assert_eq!(
             a,
             vec![
@@ -421,7 +444,7 @@ mod tests {
         let mut f = empty_filters();
         f.paths = vec!["a.ts".into()];
         f.follow = Some(true);
-        let a = log_args(&f, &opts(LogSort::Date, false));
+        let a = log_args(&f, &opts(LogSort::Date, false)).unwrap();
         assert!(a.contains(&"--follow".to_string()) && !a.contains(&"--parents".to_string()));
         assert_eq!(a.last().map(String::as_str), Some("a.ts"));
     }
@@ -436,7 +459,7 @@ mod tests {
             no_merges: Some(true),
             collapse_linear: None,
         };
-        let a = log_args(&f, &o);
+        let a = log_args(&f, &o).unwrap();
         assert!(a.contains(&"--no-merges".to_string()));
         assert!(a.contains(&"--until=200".to_string()));
         // `no_merges: Some(false)` is falsy in the reference.
@@ -444,7 +467,9 @@ mod tests {
             no_merges: Some(false),
             ..o
         };
-        assert!(!log_args(&f, &o).contains(&"--no-merges".to_string()));
+        assert!(!log_args(&f, &o)
+            .unwrap()
+            .contains(&"--no-merges".to_string()));
     }
 
     #[test]
@@ -455,7 +480,7 @@ mod tests {
             start: 3,
             end: 7,
         });
-        let a = log_args(&f, &opts(LogSort::Topo, false));
+        let a = log_args(&f, &opts(LogSort::Topo, false)).unwrap();
         assert_eq!(
             a,
             vec![

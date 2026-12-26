@@ -11,6 +11,7 @@ use std::path::Path;
 
 use crate::error::{CoreError, GitError};
 use crate::exec::{ExecOptions, GitExecutor};
+use crate::git_args;
 use crate::ops::engine::{
     count_commits, current_branch, list_refs, rev_parse, run_conflict_aware, RunOptions,
 };
@@ -152,6 +153,9 @@ async fn send_push(
     opts: &RunOptions,
     scope: PushScope<'_>,
 ) -> Result<PushOutcome, CoreError> {
+    git_args::remote(&spec.remote)?;
+    git_args::positional(&spec.source)?;
+    git_args::positional(&spec.target)?;
     let mut args: Vec<String> = vec!["push".into(), "--porcelain".into(), "--progress".into()];
     match scope {
         PushScope::Configured => match spec.force {
@@ -196,6 +200,7 @@ async fn send_push(
         format!("refs/heads/{}", spec.target)
     };
     let refspec = format!("{src}:{dst}");
+    args.push("--".into());
     args.push(spec.remote.clone());
     args.push(refspec);
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -348,6 +353,9 @@ pub async fn outgoing_commits(
     remote: &str,
     target: &str,
 ) -> Result<(Vec<OutgoingCommit>, bool), CoreError> {
+    git_args::remote(remote)?;
+    git_args::positional(source)?;
+    git_args::positional(target)?;
     let remote_ref = format!("refs/remotes/{remote}/{target}");
     let exists = rev_parse(exec, root, &remote_ref).await.is_some();
     let is_new = !exists;
@@ -364,6 +372,7 @@ pub async fn outgoing_commits(
         args.push("--not".into());
         args.push(format!("--remotes={remote}"));
     }
+    args.push("--".into());
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let out = exec
         .run_with(
@@ -407,6 +416,9 @@ pub async fn build_push_plan(
     branch: Option<&str>,
     up_to: Option<&str>,
 ) -> Result<PushPlanInfo, CoreError> {
+    for value in branch.into_iter().chain(up_to) {
+        git_args::positional(value)?;
+    }
     let refs = list_refs(exec, root, &Default::default()).await?;
     let branch = match branch.map(str::to_string) {
         Some(b) => Some(b),
@@ -540,7 +552,11 @@ pub async fn fetch(
     }
     match remote {
         FetchRemote::All => args.push("--all".into()),
-        FetchRemote::One(name) => args.push(name.clone()),
+        FetchRemote::One(name) => {
+            git_args::remote(name)?;
+            args.push("--".into());
+            args.push(name.clone());
+        }
     }
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let mut run_opts = RunOptions::default();
@@ -596,7 +612,9 @@ pub struct PullOptions {
     pub autostash: bool,
 }
 
-fn pull_args(remote: &str, branch: &str, options: &PullOptions) -> Vec<String> {
+fn pull_args(remote: &str, branch: &str, options: &PullOptions) -> Result<Vec<String>, CoreError> {
+    git_args::remote(remote)?;
+    git_args::positional(branch)?;
     let mut args: Vec<String> = vec!["pull".into(), "--progress".into(), "--no-edit".into()];
     if options.rebase {
         args.push("--rebase".into());
@@ -621,9 +639,10 @@ fn pull_args(remote: &str, branch: &str, options: &PullOptions) -> Vec<String> {
     if options.autostash {
         args.push("--autostash".into());
     }
+    args.push("--".into());
     args.push(remote.to_string());
     args.push(branch.to_string());
-    args
+    Ok(args)
 }
 
 /// Result of a pull: the conflict-aware outcome plus the "Project updated:
@@ -646,7 +665,7 @@ pub async fn pull(
     options: &PullOptions,
     opts: &RunOptions,
 ) -> Result<PullResult, CoreError> {
-    run_pull(exec, root, pull_args(remote, branch, options), opts).await
+    run_pull(exec, root, pull_args(remote, branch, options)?, opts).await
 }
 
 /// The Pull dialog and explicit Push recovery authorize one checkout only.
@@ -663,7 +682,7 @@ pub async fn pull_reviewed(
     opts: &RunOptions,
 ) -> Result<PullResult, CoreError> {
     crate::ops::engine::ensure_no_untracked_files(exec, root).await?;
-    let mut args = pull_args(remote, branch, options);
+    let mut args = pull_args(remote, branch, options)?;
     if options.rebase {
         args.splice(0..0, ["-c".into(), "rebase.updateRefs=false".into()]);
     }
@@ -747,7 +766,10 @@ pub async fn add_remote(
     name: &str,
     url: &str,
 ) -> Result<(), CoreError> {
-    exec.run(Some(root), &["remote", "add", name, url]).await?;
+    git_args::positional(name)?;
+    git_args::remote(url)?;
+    exec.run(Some(root), &["remote", "add", "--", name, url])
+        .await?;
     let _ = fetch(
         exec,
         root,
@@ -767,18 +789,23 @@ pub async fn edit_remote(
     new_name: &str,
     url: &str,
 ) -> Result<(), CoreError> {
+    git_args::positional(old_name)?;
+    git_args::positional(new_name)?;
+    git_args::remote(url)?;
     if old_name != new_name {
-        exec.run(Some(root), &["remote", "rename", old_name, new_name])
+        exec.run(Some(root), &["remote", "rename", "--", old_name, new_name])
             .await?;
     }
-    exec.run(Some(root), &["remote", "set-url", new_name, url])
+    exec.run(Some(root), &["remote", "set-url", "--", new_name, url])
         .await?;
     Ok(())
 }
 
 /// `git remote remove`.
 pub async fn remove_remote(exec: &GitExecutor, root: &Path, name: &str) -> Result<(), CoreError> {
-    exec.run(Some(root), &["remote", "remove", name]).await?;
+    git_args::positional(name)?;
+    exec.run(Some(root), &["remote", "remove", "--", name])
+        .await?;
     Ok(())
 }
 
@@ -790,12 +817,15 @@ pub async fn clone_repo(
     depth: Option<u32>,
     opts: &RunOptions,
 ) -> Result<(), CoreError> {
-    let mut args: Vec<String> = vec!["clone".into(), "--progress".into(), url.into()];
+    git_args::remote(url)?;
+    let dir = dir.to_string_lossy();
+    git_args::positional(&dir)?;
+    let mut args: Vec<String> = vec!["clone".into(), "--progress".into()];
     if let Some(depth) = depth {
         args.push("--depth".into());
         args.push(depth.to_string());
     }
-    args.push(dir.to_string_lossy().into_owned());
+    args.extend(["--".into(), url.into(), dir.into_owned()]);
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let mut run_opts = RunOptions::default();
     run_opts.env = opts.env.clone();
@@ -1594,7 +1624,8 @@ mod tests {
                     no_verify: true,
                     autostash: true,
                 },
-            ),
+            )
+            .unwrap(),
             vec![
                 "pull",
                 "--progress",
@@ -1606,6 +1637,7 @@ mod tests {
                 "--no-commit",
                 "--no-verify",
                 "--autostash",
+                "--",
                 "origin",
                 "main",
             ]
@@ -1624,7 +1656,8 @@ mod tests {
                     no_verify: true,
                     autostash: true,
                 },
-            ),
+            )
+            .unwrap(),
             vec![
                 "pull",
                 "--progress",
@@ -1632,6 +1665,7 @@ mod tests {
                 "--rebase",
                 "--no-verify",
                 "--autostash",
+                "--",
                 "origin",
                 "main",
             ]

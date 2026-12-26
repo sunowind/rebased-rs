@@ -64,8 +64,7 @@ impl Store {
                     last_opened_at: row.get(2)?,
                 })
             })?
-            .map(Result::unwrap)
-            .collect();
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(repos)
     }
 
@@ -73,7 +72,8 @@ impl Store {
     /// refreshes its `last_opened_at` in the recent list. `name` is the
     /// repository directory name.
     pub fn add_open_repo(&self, root: &str) -> Result<(), CoreError> {
-        let conn = self.lock()?;
+        let mut connection = self.lock()?;
+        let conn = connection.transaction()?;
         let now = now_ms();
         let name = repo_name_of(root);
         let next_sort: i64 = conn.query_row(
@@ -94,6 +94,7 @@ impl Store {
              SET name = excluded.name, last_opened_at = excluded.last_opened_at",
             rusqlite::params![root, name, now],
         )?;
+        conn.commit()?;
         Ok(())
     }
 
@@ -119,8 +120,7 @@ impl Store {
                     last_opened_at: row.get(2)?,
                 })
             })?
-            .map(Result::unwrap)
-            .collect();
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(repos)
     }
 
@@ -252,6 +252,26 @@ impl<T> RowOptional<T> for Result<T, rusqlite::Error> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn failed_recent_insert_rolls_back_open_and_bad_rows_return_errors() {
+        let store = Store::open_in_memory().unwrap();
+        store.lock().unwrap().execute_batch("CREATE TRIGGER fail BEFORE INSERT ON recent_repos BEGIN SELECT RAISE(ABORT, 'fail'); END;").unwrap();
+        assert!(store.add_open_repo("/repo").is_err());
+        assert!(store.list_open_repos().unwrap().is_empty());
+        store
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "DROP TRIGGER fail;
+            INSERT INTO open_repos VALUES ('a','a',0,'bad');
+            INSERT INTO recent_repos VALUES ('b','b','bad');",
+            )
+            .unwrap();
+        assert!(store.list_open_repos().is_err());
+        assert!(store.list_recent_repos().is_err());
+    }
+
     use super::*;
     use std::time::Duration;
 

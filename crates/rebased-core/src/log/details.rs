@@ -12,6 +12,7 @@ use rebased_types::{Change, ChangeStatus, CommitDetails, ParentChanges, Remote, 
 
 use crate::error::CoreError;
 use crate::exec::{split_nul, ExecOptions, GitExecutor};
+use crate::git_args;
 use crate::log::stream::{parse_log_record, LOG_FORMAT};
 
 /// The empty tree object (diff base of root commits).
@@ -30,6 +31,7 @@ pub async fn load_details(
     root: &Path,
     hashes: &[String],
 ) -> Result<Vec<CommitDetails>, CoreError> {
+    git_args::revisions(hashes)?;
     if hashes.is_empty() {
         return Ok(Vec::new());
     }
@@ -155,6 +157,7 @@ pub async fn load_changes(
     hashes: &[String],
     mut parents_of: impl FnMut(&str) -> Option<Vec<String>>,
 ) -> Result<(Vec<Change>, String, String), CoreError> {
+    git_args::revisions(hashes)?;
     let newest = hashes
         .first()
         .ok_or_else(|| CoreError::Invalid("load_changes: no hashes".into()))?;
@@ -181,6 +184,7 @@ pub async fn load_changes(
                 .collect()
         }
     };
+    git_args::revisions(&parents)?;
     let left = parents
         .first()
         .cloned()
@@ -216,6 +220,8 @@ pub async fn load_changes_to_parents(
     hash: &str,
     parents: &[String],
 ) -> Result<Vec<ParentChanges>, CoreError> {
+    git_args::positional(hash)?;
+    git_args::revisions(parents)?;
     let root_str = root.to_string_lossy().into_owned();
     let mut result = Vec::new();
     for p in parents {
@@ -253,6 +259,7 @@ pub async fn containing_branches(
     root: &Path,
     hash: &str,
 ) -> Result<Vec<String>, CoreError> {
+    git_args::positional(hash)?;
     let out = exec
         .run_with(
             Some(root),
@@ -297,6 +304,7 @@ pub async fn load_signatures(
     root: &Path,
     hashes: &[String],
 ) -> Result<Vec<(String, SignatureInfo)>, CoreError> {
+    git_args::revisions(hashes)?;
     let mut args: Vec<String> = vec!["show".into(), "-s".into()];
     args.push("--format=%H%x00%G?%x00%GS%x00%GK%x01".into());
     args.extend(hashes.iter().cloned());

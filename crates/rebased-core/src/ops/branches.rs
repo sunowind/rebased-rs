@@ -13,6 +13,7 @@ use serde_json::json;
 
 use crate::error::CoreError;
 use crate::exec::GitExecutor;
+use crate::git_args;
 use crate::ops::engine::{
     self, checkout as git_checkout, current_branch, is_ancestor, list_refs, rev_parse,
     run_conflict_aware, validate_new_branch, with_smart_operation, CheckoutSpec, OperationOutcome,
@@ -699,6 +700,7 @@ pub async fn checkout_ref(
     options: &CheckoutRefOptions,
     store: Option<&Store>,
 ) -> Result<CheckoutRefOutcome, CoreError> {
+    git_args::positional(name)?;
     let refs = list_refs(exec, root, &Default::default()).await?;
     let reference = refs.iter().find(|r| {
         r.name == name
@@ -716,6 +718,7 @@ pub async fn checkout_ref(
     {
         let remote = reference.remote.clone().unwrap_or_default();
         let local_name = name[remote.len() + 1..].to_string();
+        git_args::positional(&local_name)?;
         let local = refs
             .iter()
             .find(|r| r.ref_type == RefType::Local && r.name == local_name);
@@ -823,7 +826,7 @@ pub async fn checkout_ref(
                     let _ = exec
                         .run_with(
                             Some(root),
-                            &["branch", "-f", &local_name, name],
+                            &["branch", "-f", "--", &local_name, name],
                             crate::exec::ExecOptions {
                                 quiet: true,
                                 allow_failure: true,
@@ -899,6 +902,10 @@ pub async fn create_branch(
     options: &CreateBranchOptions<'_>,
     store: Option<&Store>,
 ) -> Result<OperationOutcome, CoreError> {
+    git_args::positional(options.name)?;
+    if let Some(from) = options.from {
+        git_args::positional(from)?;
+    }
     let refs = list_refs(exec, root, &Default::default()).await?;
     validate_new_branch(&refs, options.name, options.overwrite)
         .map_err(|e| CoreError::Invalid(e))?;
@@ -908,6 +915,7 @@ pub async fn create_branch(
         if options.overwrite {
             args.push("-f");
         }
+        args.push("--");
         args.push(options.name);
         args.push(from);
         exec.run(Some(root), &args).await?;
@@ -958,6 +966,7 @@ pub async fn checkout_and_rebase(
     kind: BranchRefKind,
     saver: &mut dyn engine::ChangesSaver,
 ) -> Result<OperationOutcome, CoreError> {
+    git_args::positional(name)?;
     let current = current_branch(exec, root).await.ok_or_else(|| {
         CoreError::Invalid("Rebase is not possible in the detached HEAD state".into())
     })?;
@@ -970,18 +979,24 @@ pub async fn checkout_and_rebase(
         if let Some(reference) = reference {
             let remote = reference.remote.clone().unwrap_or_default();
             branch = name[remote.len() + 1..].to_string();
+            git_args::positional(&branch)?;
             let local_exists = refs
                 .iter()
                 .any(|r| r.ref_type == RefType::Local && r.name == branch);
             if !local_exists {
-                exec.run(Some(root), &["branch", "--track", &branch, name])
+                exec.run(Some(root), &["branch", "--track", "--", &branch, name])
                     .await?;
             }
         }
     }
     // git checkout <branch> && git rebase <current>
-    let checkout =
-        run_conflict_aware(exec, root, &["checkout", &branch], &RunOptions::default()).await?;
+    let checkout = run_conflict_aware(
+        exec,
+        root,
+        &["checkout", &branch, "--"],
+        &RunOptions::default(),
+    )
+    .await?;
     if !checkout.is_success() {
         return Ok(checkout);
     }
@@ -1143,6 +1158,7 @@ pub async fn update_branch(
     name: &str,
     method: UpdateMethodChoice,
 ) -> Result<UpdateBranchOutcome, CoreError> {
+    git_args::positional(name)?;
     if Some(name.to_string()) == current_branch(exec, root).await {
         let mut results = update::update_project(
             exec,
@@ -1188,13 +1204,22 @@ pub async fn update_branch(
         )));
     };
     let remote_branch = upstream[remote.len() + 1..].to_string();
+    git_args::remote(&remote)?;
+    git_args::positional(&remote_branch)?;
     let refspec = format!("refs/heads/{remote_branch}:refs/heads/{name}");
     let tracking_refspec =
         format!("+refs/heads/{remote_branch}:refs/remotes/{remote}/{remote_branch}");
     let out = exec
         .run_with(
             Some(root),
-            &["fetch", "--progress", &remote, &refspec, &tracking_refspec],
+            &[
+                "fetch",
+                "--progress",
+                "--",
+                &remote,
+                &refspec,
+                &tracking_refspec,
+            ],
             crate::exec::ExecOptions {
                 allow_failure: true,
                 ..Default::default()
@@ -1219,11 +1244,13 @@ pub async fn rename_branch(
     old_name: &str,
     new_name: &str,
 ) -> Result<(), CoreError> {
+    git_args::positional(old_name)?;
+    git_args::positional(new_name)?;
     if old_name != new_name {
         let refs = list_refs(exec, root, &Default::default()).await?;
         validate_new_branch(&refs, new_name, false).map_err(CoreError::Invalid)?;
     }
-    exec.run(Some(root), &["branch", "-m", old_name, new_name])
+    exec.run(Some(root), &["branch", "-m", "--", old_name, new_name])
         .await?;
     Ok(())
 }
@@ -1250,6 +1277,7 @@ pub async fn delete_branch(
     kind: BranchRefKind,
     force: bool,
 ) -> Result<DeleteBranchOutcome, CoreError> {
+    git_args::positional(name)?;
     match kind {
         BranchRefKind::Remote => {
             let remotes = remote::list_remotes(exec, root).await?;
@@ -1257,11 +1285,13 @@ pub async fn delete_branch(
             let Some(remote) = remote::remote_of(&names, name) else {
                 return Err(CoreError::Invalid(format!("{name} is not a remote branch")));
             };
+            git_args::remote(&remote)?;
             let branch = name[remote.len() + 1..].to_string();
+            git_args::positional(&branch)?;
             let out = exec
                 .run_with(
                     Some(root),
-                    &["push", "--progress", &remote, "--delete", &branch],
+                    &["push", "--progress", "--delete", "--", &remote, &branch],
                     crate::exec::ExecOptions {
                         allow_failure: true,
                         ..Default::default()
@@ -1278,7 +1308,7 @@ pub async fn delete_branch(
             let out = exec
                 .run_with(
                     Some(root),
-                    &["tag", "-d", name],
+                    &["tag", "-d", "--", name],
                     crate::exec::ExecOptions {
                         allow_failure: true,
                         ..Default::default()
@@ -1302,7 +1332,7 @@ pub async fn delete_branch(
             let out = exec
                 .run_with(
                     Some(root),
-                    &["branch", flag, name],
+                    &["branch", flag, "--", name],
                     crate::exec::ExecOptions {
                         allow_failure: true,
                         ..Default::default()
@@ -1330,6 +1360,8 @@ pub async fn track_remote(
     branch: &str,
     remote_branch: &str,
 ) -> Result<(), CoreError> {
+    git_args::positional(branch)?;
+    git_args::positional(remote_branch)?;
     exec.run(Some(root), &["branch", "-u", remote_branch, "--", branch])
         .await?;
     Ok(())
@@ -1345,6 +1377,7 @@ pub async fn checkout_tag(
     policy: SmartPolicy,
     saver: &mut dyn engine::ChangesSaver,
 ) -> Result<OperationOutcome, CoreError> {
+    git_args::positional(name)?;
     let reference = format!("refs/tags/{name}");
     history::checkout_revision(exec, root, &reference, policy, saver).await
 }
@@ -1356,6 +1389,7 @@ pub async fn merge_tag(
     name: &str,
     saver: &mut dyn engine::ChangesSaver,
 ) -> Result<OperationOutcome, CoreError> {
+    git_args::positional(name)?;
     let reference = format!("refs/tags/{name}");
     history::merge_branch(
         exec,
@@ -1375,13 +1409,15 @@ pub async fn push_tag(
     remote: &str,
     opts: &RunOptions,
 ) -> Result<remote::PushOutcome, CoreError> {
+    git_args::positional(name)?;
+    git_args::remote(remote)?;
     let reference = format!("refs/tags/{name}");
     // `git push remote <tag>` does not use --porcelain refspec output for
     // tags; run it directly and wrap the result.
     let out = exec
         .run_with(
             Some(root),
-            &["push", "--progress", remote, &reference],
+            &["push", "--progress", "--", remote, &reference],
             crate::exec::ExecOptions {
                 allow_failure: true,
                 env: opts.env.clone(),
@@ -1423,13 +1459,17 @@ pub async fn delete_tag(
     name: &str,
     delete_on_remotes: &[String],
 ) -> Result<(), CoreError> {
-    exec.run(Some(root), &["tag", "-d", name]).await?;
+    git_args::positional(name)?;
+    for remote in delete_on_remotes {
+        git_args::remote(remote)?;
+    }
+    exec.run(Some(root), &["tag", "-d", "--", name]).await?;
     for remote in delete_on_remotes {
         let reference = format!("refs/tags/{name}");
         let out = exec
             .run_with(
                 Some(root),
-                &["push", remote, "--delete", &reference],
+                &["push", "--delete", "--", remote, &reference],
                 crate::exec::ExecOptions {
                     allow_failure: true,
                     ..Default::default()
@@ -1453,6 +1493,7 @@ pub async fn checkout_tag_or_revision(
     policy: SmartPolicy,
     saver: &mut dyn engine::ChangesSaver,
 ) -> Result<Option<OperationOutcome>, CoreError> {
+    git_args::positional(revision)?;
     if rev_parse(exec, root, revision).await.is_none() {
         return Ok(None);
     }

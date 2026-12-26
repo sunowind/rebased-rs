@@ -401,7 +401,7 @@ impl LogModel {
                 &git_path,
                 &self.shell_env,
                 repo.root(),
-                &log_args(&f, options),
+                &log_args(&f, options)?,
                 self.console.clone(),
             )?);
         }

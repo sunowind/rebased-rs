@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::CoreError;
 use crate::exec::{split_nul, ExecOptions, GitExecutor};
+use crate::git_args;
 use crate::repo::Repository;
 
 /// One file changed in a stash, with the diff-side revisions
@@ -229,6 +230,7 @@ pub async fn stash_apply_or_pop(
     pop: bool,
     reinstate_index: bool,
 ) -> Result<StashApplyOutcome, CoreError> {
+    git_args::positional(ref_name)?;
     let subcommand = if pop { "pop" } else { "apply" };
     let mut args: Vec<String> = vec!["stash".into(), subcommand.into()];
     if reinstate_index {
@@ -313,6 +315,7 @@ pub async fn stash_drop(
     repo: &Repository,
     ref_name: &str,
 ) -> Result<(), CoreError> {
+    git_args::positional(ref_name)?;
     exec.run(Some(repo.root()), &["stash", "drop", ref_name])
         .await?;
     Ok(())

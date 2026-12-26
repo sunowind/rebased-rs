@@ -274,10 +274,24 @@ impl Repository {
     where
         F: Future<Output = Result<T, CoreError>>,
     {
-        coord_suspend(&self.inner);
-        let result = f.await;
-        // The reference refreshes in a `finally`: also when `f` failed.
-        let outermost = coord_resume(&self.inner);
+        struct ResumeOnDrop<'a> {
+            inner: &'a RepoInner,
+            outermost: &'a mut bool,
+        }
+        impl Drop for ResumeOnDrop<'_> {
+            fn drop(&mut self) {
+                *self.outermost = coord_resume(self.inner);
+            }
+        }
+        let mut outermost = false;
+        let result = {
+            coord_suspend(&self.inner);
+            let _guard = ResumeOnDrop {
+                inner: &self.inner,
+                outermost: &mut outermost,
+            };
+            f.await
+        };
         if outermost {
             // The mutation may already have completed. A later refresh failure
             // is reported through repository health, not as a failed mutation.
@@ -784,6 +798,24 @@ async fn do_refresh(inner: &RepoInner) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[tokio::test]
+    async fn cancelled_batch_releases_refresh_suspension() {
+        let dir = crate::ops::test_support::TempDir::new("batch-cancel");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        let repo = open_repo(&exec, dir.path());
+        let mut batch = Box::pin(repo.batch::<(), _>(std::future::pending()));
+        tokio::select! {
+            biased;
+            _ = &mut batch => panic!("unexpected completion"),
+            _ = std::future::ready(()) => {}
+        }
+        assert_eq!(repo.inner.coord.lock().unwrap().suspend_depth, 1);
+        drop(batch);
+        assert_eq!(repo.inner.coord.lock().unwrap().suspend_depth, 0);
+    }
+
     use super::*;
     use crate::env::ShellEnv;
     use rebased_types::{AppSettings, ChangeStatus, ThemeMode};

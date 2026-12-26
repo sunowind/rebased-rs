@@ -88,15 +88,18 @@ impl ShellEnv {
     pub fn resolve(timeout: Duration) -> ShellEnv {
         let shell = std::env::var_os("SHELL").unwrap_or_else(|| OsString::from("/bin/zsh"));
         let mut cmd = Command::new(&shell);
-        cmd.args(["-ilc", "env -0"])
-            .stdin(Stdio::null())
+        cmd.args(["-ilc", "env -0"]);
+        Self::resolve_command(cmd, timeout)
+    }
+
+    fn resolve_command(mut cmd: Command, timeout: Duration) -> ShellEnv {
+        cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         let vars = match cmd.spawn() {
             Ok(mut child) => {
                 let stdout = child.stdout.take();
-                // Blocking read on a helper thread; killed children close the
-                // pipe, so the thread always terminates.
+                // Descendants can keep stdout open even after the shell exits.
                 let reader = std::thread::spawn(move || {
                     let mut buf = Vec::new();
                     if let Some(mut pipe) = stdout {
@@ -108,16 +111,21 @@ impl ShellEnv {
                 let status = loop {
                     if Instant::now() >= deadline {
                         let _ = child.kill();
+                        let _ = child.wait();
+                        break None;
                     }
                     match child.try_wait() {
-                        Ok(Some(status)) => break Some(status),
-                        Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+                        Ok(Some(status)) if !status.success() || reader.is_finished() => {
+                            break Some(status)
+                        }
+                        Ok(Some(_)) | Ok(None) => std::thread::sleep(Duration::from_millis(5)),
                         Err(_) => break None,
                     }
                 };
-                let output = reader.join().unwrap_or_default();
                 match status {
-                    Some(status) if status.success() => Some(parse_nul_env(&output)),
+                    Some(status) if status.success() => {
+                        reader.join().ok().map(|output| parse_nul_env(&output))
+                    }
                     _ => None,
                 }
             }
@@ -149,6 +157,17 @@ impl ShellEnv {
 
 #[cfg(test)]
 mod tests {
+
+    #[cfg(unix)]
+    #[test]
+    fn timeout_does_not_join_reader_held_by_descendant() {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "sleep 3 & wait"]);
+        let start = Instant::now();
+        ShellEnv::resolve_command(cmd, Duration::from_millis(100));
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
     use super::*;
 
     #[test]

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::error::CoreError;
 use crate::exec::{ExecOptions, GitExecutor};
+use crate::git_args;
 use crate::ops::engine::{list_refs, run_conflict_aware, OperationOutcome, RunOptions};
 use rebased_types::ops::WorktreeInfo;
 use rebased_types::{Ref, RefType};
@@ -176,6 +177,11 @@ pub async fn create_worktree(
     request: &CreateWorktreeRequest,
     opts: &RunOptions,
 ) -> Result<OperationOutcome, CoreError> {
+    git_args::positional(&request.path)?;
+    git_args::positional(&request.reference)?;
+    if let Some(branch) = &request.new_branch {
+        git_args::positional(branch)?;
+    }
     let mut args: Vec<String> = vec!["worktree".into(), "add".into()];
     if request.force {
         args.push("--force".into());
@@ -198,10 +204,12 @@ pub async fn create_worktree(
                 let local = request.reference[remote.len() + 1..].to_string();
                 args.push("--track".into());
                 args.push("-b".into());
+                git_args::positional(&local)?;
                 args.push(local);
             }
         }
     }
+    args.push("--".into());
     args.push(request.path.clone());
     args.push(request.reference.clone());
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -359,6 +367,7 @@ pub async fn set_worktree_lock(
     lock: bool,
     reason: Option<&str>,
 ) -> Result<(), CoreError> {
+    git_args::positional(wt_path)?;
     let mut args: Vec<String> = vec!["worktree".into()];
     if lock {
         args.push("lock".into());
@@ -369,6 +378,7 @@ pub async fn set_worktree_lock(
     } else {
         args.push("unlock".into());
     }
+    args.push("--".into());
     args.push(wt_path.to_string());
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     exec.run(Some(root), &arg_refs).await?;

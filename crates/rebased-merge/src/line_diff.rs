@@ -105,7 +105,8 @@ fn myers(a: &[String], b: &[String]) -> Vec<DiffBlock> {
     let mut trace: Vec<Vec<i32>> = Vec::new();
     let mut found: i64 = -1;
     'outer: for d in 0..=(max.min(MAX_D)) as i64 {
-        trace.push(v.clone());
+        // Backtracking at distance d only reads diagonals in [-d, d].
+        trace.push(v[(off - d) as usize..=(off + d) as usize].to_vec());
         let mut k = -d;
         while k <= d {
             let x = if k == -d || (k != d && v[(off + k - 1) as usize] < v[(off + k + 1) as usize])
@@ -143,13 +144,12 @@ fn myers(a: &[String], b: &[String]) -> Vec<DiffBlock> {
     for d in (1..=found).rev() {
         let vv = &trace[d as usize];
         let k = x - y;
-        let prev_k =
-            if k == -d || (k != d && vv[(off + k - 1) as usize] < vv[(off + k + 1) as usize]) {
-                k + 1
-            } else {
-                k - 1
-            };
-        let prev_x = vv[(off + prev_k) as usize] as i64;
+        let prev_k = if k == -d || (k != d && vv[(d + k - 1) as usize] < vv[(d + k + 1) as usize]) {
+            k + 1
+        } else {
+            k - 1
+        };
+        let prev_x = vv[(d + prev_k) as usize] as i64;
         let prev_y = prev_x - prev_k;
         while x > prev_x && y > prev_y {
             x -= 1;
@@ -322,6 +322,53 @@ pub fn unified_diff_default(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn myers_preserves_ambiguous_match_order_and_edge_diagonals() {
+        assert_eq!(
+            myers(&l("a,b,a"), &l("b,a,b")),
+            vec![
+                DiffBlock {
+                    a0: 0,
+                    a1: 1,
+                    b0: 0,
+                    b1: 0
+                },
+                DiffBlock {
+                    a0: 3,
+                    a1: 3,
+                    b0: 2,
+                    b1: 3
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn large_input_with_sparse_changes() {
+        // Full-width snapshots would require over 3 GiB.
+        let a = vec![String::from("a"); 200_000];
+        let mut b = a.clone();
+        b[..1000].fill("b".into());
+        assert_eq!(
+            myers(&a, &b),
+            vec![
+                DiffBlock {
+                    a0: 0,
+                    a1: 0,
+                    b0: 0,
+                    b1: 1000
+                },
+                DiffBlock {
+                    a0: 199_000,
+                    a1: 200_000,
+                    b0: 200_000,
+                    b1: 200_000
+                }
+            ]
+        );
+    }
+
     use super::*;
 
     fn l(s: &str) -> Vec<String> {

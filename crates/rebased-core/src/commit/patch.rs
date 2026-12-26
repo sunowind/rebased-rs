@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::commit::{arg_refs, change_paths, nul_list, TempPath};
 use crate::error::CoreError;
 use crate::exec::{split_nul, ExecOptions, GitExecutor};
+use crate::git_args;
 use crate::repo::path_relative;
 use crate::repo::Repository;
 
@@ -758,6 +759,8 @@ pub async fn create_patch_from_commits(
         "--topo-order".into(),
         "--reverse".into(),
     ];
+    git_args::revisions(hashes)?;
+    rev_args.push("--end-of-options".into());
     rev_args.extend(hashes.iter().cloned());
     let order_out = exec
         .run_with(

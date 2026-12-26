@@ -936,7 +936,34 @@ pub async fn remove_from_vcs(
 /// Adds patterns to the `.gitignore` of the repository root.
 pub fn add_to_gitignore(repo: &Repository, rel_paths: &[String]) -> Result<(), CoreError> {
     let file = repo.root().join(".gitignore");
-    let mut text = std::fs::read_to_string(&file).unwrap_or_default();
+    use std::io::{Read, Write};
+    for path in rel_paths {
+        validate_rel_path(path)?;
+    }
+    if rel_paths.is_empty() {
+        return Ok(());
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).append(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x00200000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
+    let mut handle = options.open(&file)?;
+    if !handle.metadata()?.is_file() {
+        return Err(CoreError::Invalid(
+            "Expected a regular .gitignore file".into(),
+        ));
+    }
+    let mut text = String::new();
+    handle.read_to_string(&mut text)?;
+    let original_len = text.len();
     let lines: HashSet<String> = text.lines().map(String::from).collect();
     let add: Vec<String> = rel_paths
         .iter()
@@ -956,7 +983,7 @@ pub fn add_to_gitignore(repo: &Repository, rel_paths: &[String]) -> Result<(), C
         text.push_str(p);
     }
     text.push('\n');
-    std::fs::write(&file, text)?;
+    handle.write_all(&text.as_bytes()[original_len..])?;
     Ok(())
 }
 
@@ -1212,6 +1239,35 @@ fn is_executable(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    #[tokio::test]
+    async fn ignore_validates_before_writing_and_preserves_existing_bytes() {
+        let dir = TempDir::new("ignore-invalid");
+        let exec = test_executor();
+        init_repo(&exec, dir.path()).await;
+        let repo = open_repo(&exec, dir.path());
+        let path = dir.path().join(".gitignore");
+        fs::write(&path, "existing").unwrap();
+        for bad in ["a\nb", "a\rb", "a\0b", "../a", ".GiT/config"] {
+            assert!(add_to_gitignore(&repo, &["ok".into(), bad.into()]).is_err());
+        }
+        add_to_gitignore(&repo, &["valid".into()]).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "existing\n/valid\n");
+        fs::write(&path, [0xff]).unwrap();
+        assert!(add_to_gitignore(&repo, &["x".into()]).is_err());
+        assert_eq!(fs::read(&path).unwrap(), [0xff]);
+        #[cfg(unix)]
+        {
+            let outside = TempDir::new("outside-ignore");
+            let target = outside.path().join("target");
+            fs::rename(&path, &target).unwrap();
+            fs::write(&target, "safe").unwrap();
+            std::os::unix::fs::symlink(&target, &path).unwrap();
+            assert!(add_to_gitignore(&repo, &["x".into()]).is_err());
+            assert_eq!(fs::read_to_string(target).unwrap(), "safe");
+        }
+    }
+
     use super::*;
     use crate::commit::testutil::{
         commit_all, find, init_repo, open_repo, out, test_executor, TempDir,

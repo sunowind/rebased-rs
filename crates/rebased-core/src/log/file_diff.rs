@@ -8,6 +8,7 @@ use rebased_types::{ChangeStatus, DiffHunk, DiffLine, DiffLineKind, FileDiffResu
 
 use crate::error::CoreError;
 use crate::exec::{ExecOptions, GitExecutor};
+use crate::git_args;
 use crate::log::details::{EMPTY_TREE, REV_EMPTY};
 
 /// The working tree as a revision sentinel (`right == "WORKTREE"`).
@@ -20,7 +21,7 @@ const MAX_LINES: usize = 20000;
 /// of it: empty paths, absolute paths and `..` components are rejected
 /// outright, and an existing target must canonicalize inside the canonical
 /// root (so a symlink cannot redirect a read outside the repository).
-fn safe_worktree_path(root: &Path, rel_path: &str) -> Result<PathBuf, CoreError> {
+pub(super) fn safe_worktree_path(root: &Path, rel_path: &str) -> Result<PathBuf, CoreError> {
     crate::commit::git_ops::validate_rel_path(rel_path)?;
     let full = root.join(rel_path);
     if full.exists() {
@@ -132,6 +133,7 @@ async fn line_count(
     path: &str,
     raw_blobs: bool,
 ) -> Result<u32, CoreError> {
+    git_args::positional(rev)?;
     if rev == EMPTY_TREE {
         return Ok(0);
     }
@@ -209,6 +211,8 @@ pub async fn file_diff(
 ) -> Result<FileDiffResult, CoreError> {
     let left_rev = normalize_rev(left);
     let right_rev = normalize_rev(right);
+    git_args::positional(&left_rev)?;
+    git_args::positional(&right_rev)?;
     // Only files below the repository root may be diffed / read.
     safe_worktree_path(root, path)?;
     if let Some(old) = old_path {
@@ -414,6 +418,7 @@ pub async fn read_revision_text(
     if rev.is_empty() || rev == REV_EMPTY || rev == WORKTREE {
         worktree_path = Some(safe_worktree_path(root, path)?);
     } else {
+        git_args::positional(rev)?;
         // A revision is read through git, but the path still has to be one
         // of the repository (no `..`, no absolute path).
         safe_worktree_path(root, path)?;

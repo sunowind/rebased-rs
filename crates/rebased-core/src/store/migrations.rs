@@ -70,9 +70,13 @@ const MIGRATIONS: &[&str] = &[
 
 /// Applies pragmas and migrates the connection up to [`SCHEMA_VERSION`].
 /// Idempotent: already-applied versions are skipped.
-pub fn init(conn: &Connection) -> Result<(), rusqlite::Error> {
+pub fn init(conn: &Connection) -> Result<(), crate::error::CoreError> {
     // WAL is persistent; on `:memory:` databases SQLite keeps `memory`.
-    conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")?;
+    conn.execute_batch(
+        "PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;",
+    )?;
+    let conn =
+        rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
 
     // Bootstrap table first (migration v1 creates it, but a fresh database
     // needs it to record anything at all — CREATE IF NOT EXISTS makes both
@@ -84,13 +88,16 @@ pub fn init(conn: &Connection) -> Result<(), rusqlite::Error> {
         );",
     )?;
 
-    let current: i64 = conn
-        .query_row(
-            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap_or(0);
+    let current: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+        [],
+        |row| row.get(0),
+    )?;
+    if current > SCHEMA_VERSION {
+        return Err(crate::error::CoreError::Invalid(format!(
+            "Database schema version {current} is newer than supported version {SCHEMA_VERSION}"
+        )));
+    }
 
     for (i, sql) in MIGRATIONS.iter().enumerate() {
         let version = (i + 1) as i64;
@@ -103,6 +110,7 @@ pub fn init(conn: &Connection) -> Result<(), rusqlite::Error> {
             rusqlite::params![version, now_ms()],
         )?;
     }
+    conn.commit()?;
     Ok(())
 }
 
@@ -115,6 +123,26 @@ fn now_ms() -> i64 {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn rejects_newer_schema_and_rolls_back_failed_migration() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(MIGRATIONS[0]).unwrap();
+        conn.execute_batch("INSERT INTO schema_migrations VALUES (1,0);
+            CREATE TRIGGER fail BEFORE INSERT ON schema_migrations BEGIN SELECT RAISE(ABORT,'fail'); END;").unwrap();
+        assert!(init(&conn).is_err());
+        assert!(table_exists(&conn, "favorites"));
+        assert_eq!(max_version(&conn), 1);
+        conn.execute_batch("DROP TRIGGER fail; UPDATE schema_migrations SET version=999;")
+            .unwrap();
+        assert!(init(&conn).unwrap_err().to_string().contains("999"));
+        assert_eq!(
+            conn.query_row("PRAGMA busy_timeout", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            5000
+        );
+    }
+
     use super::*;
 
     fn table_exists(conn: &Connection, table: &str) -> bool {
@@ -139,8 +167,8 @@ mod tests {
             .unwrap()
             .query_map([], |r| r.get(0))
             .unwrap()
-            .map(Result::unwrap)
-            .collect()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
     }
 
     #[test]
