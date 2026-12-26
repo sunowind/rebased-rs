@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.3.11
+
+- Dev builds now skip debuginfo for third-party dependencies while keeping it for workspace crates, and use `codegen-units = 64` for `rebased-rs` to reduce incremental rebuild overhead.
+- Split diff filename and full-path checks in the UI test suite.
+
+**Download** — Apple Silicon macOS only. The DMG is ad-hoc signed and not notarized. Run `shasum -a 256 -c Rebased_0.3.11_aarch64.dmg.sha256` alongside the DMG.
+
+### 中文摘要
+
+- 开发构建跳过第三方依赖的 debuginfo，保留工作区 crate 的完整 debuginfo，并为 `rebased-rs` 设置 `codegen-units = 64`，降低增量重编开销。
+- UI 测试拆分校验 diff 文件名和完整路径。
+- 仅支持 Apple Silicon macOS，使用临时签名，未经 Apple 公证。请用随附的 SHA-256 文件校验。
+
 ## v0.3.10
 
 - Release builds now wait for the newest matching Checks run and stop early on failure or cancellation. CI checks version consistency before building. Local `pnpm test` uses the committed Rust lockfile.
