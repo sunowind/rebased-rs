@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.3.8
+
+- **Command line tool:** Added **Rebased → Install Command Line…** to the macOS app menu. It installs the `rebased` launcher to `~/.local/bin/rebased` without `sudo`, refuses to overwrite unrelated files, and reports whether `~/.local/bin` is already on your `PATH`.
+- **Language:** Added a **Language** selector in Settings (Follow system, English, Simplified Chinese) that applies immediately to the workspace.
+- **Git Log & tabs:** Added a **Select in Tree…** path picker in the Log filter bar and drag-to-reorder support for open tabs.
+
+**Download:** Apple Silicon macOS only. The DMG is ad-hoc signed and not notarized. Verify it with `shasum -a 256 -c Rebased_0.3.8_aarch64.dmg.sha256`.
+
+### 中文摘要
+
+- 在左上角 **Rebased** 菜单中新增 **Install Command Line…**，无需 `sudo` 即可将 `rebased` 启动脚本安装到 `~/.local/bin/rebased`，不会覆盖无关文件，并会提示 `~/.local/bin` 是否已加入 `PATH`。
+- 设置中新增语言切换（跟随系统 / 英语 / 简体中文），更改后立即生效。
+- Git Log 筛选栏新增「在树中选择…」路径选择器，并支持标签页拖拽排序。
+- 仅提供 Apple Silicon macOS 版 DMG。安装包未经 Apple 公证，可用随附的 SHA-256 文件校验。
+
 ## v0.3.7
 
 - **Branch picker:** The search bar, rows, and scrollbar now resize with the popup. Widening it shows more of long branch names instead of leaving blank space on the right.
