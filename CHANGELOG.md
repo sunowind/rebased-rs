@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.3.10
+
+- Release builds now wait for the newest matching Checks run and stop early on failure or cancellation. CI checks version consistency before building. Local `pnpm test` uses the committed Rust lockfile.
+- Upgrading from v0.3.7 includes the command line installer, language settings, Git Log path picker, draggable tabs and faster repeat builds.
+
+**Download** — Apple Silicon macOS only. The DMG is ad-hoc signed and not notarized. Run `shasum -a 256 -c Rebased_0.3.10_aarch64.dmg.sha256` alongside the DMG.
+
+### 中文摘要
+
+- 发版依据同一提交最新的 Checks 结果，失败或取消时提前退出。CI 提前检查版本一致性，本地 `pnpm test` 使用已提交的 Cargo.lock。
+- 从 v0.3.7 升级还可获得命令行安装、语言设置、Git Log 路径选择、标签页拖拽和重复构建加速。
+- 仅支持 Apple Silicon macOS，使用临时签名，未经 Apple 公证。请用随附的 SHA-256 文件校验。
+
 ## v0.3.9
 
 - Local macOS builds reuse unchanged web assets and license notices. Run `pnpm build:app` to build the signed app without creating a disk image.

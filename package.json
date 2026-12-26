@@ -2,7 +2,7 @@
   "name": "rebased-rs",
   "private": true,
   "packageManager": "pnpm@12.27.0",
-  "version": "0.3.9",
+  "version": "0.3.10",
   "license": "Apache-2.0",
   "scripts": {
     "prepare": "husky",
@@ -14,7 +14,7 @@
     "l10n-check": "node scripts/l10n-check.mjs",
     "test:ui": "bash scripts/run-ui-tests.sh",
     "bump": "node scripts/bump-version.mjs",
-    "test": "cargo test --workspace && pnpm --dir web test"
+    "test": "cargo test --locked --workspace && pnpm --dir web test"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2",
