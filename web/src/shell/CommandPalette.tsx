@@ -213,7 +213,7 @@ export function CommandPalette({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div ref={dialogRef} class="palette" role="dialog" aria-modal="true" aria-label={t('Command Palette')}>
+      <div ref={dialogRef} class="shell-palette" role="dialog" aria-modal="true" aria-label={t('Command Palette')}>
         <div class="palette-search">
           <input
             ref={inputRef}

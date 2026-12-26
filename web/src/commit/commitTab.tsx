@@ -595,7 +595,7 @@ export function CommitTab({
     if (e.ctrlKey !== e.metaKey && e.altKey && !e.shiftKey) {
       const letter = shortcutKey(e);
       if (letter === 'a' || letter === 'z') {
-        if (e.defaultPrevented || e.repeat || document.querySelector('.modal-backdrop, .palette-backdrop, .popup'))
+        if (e.defaultPrevented || e.repeat || document.querySelector('.modal-backdrop, .palette-backdrop, .ui-popup'))
           return true;
         if (letter === 'z') rollback();
         else {
@@ -635,7 +635,7 @@ export function CommitTab({
         e.ctrlKey !== (e.key === ' ') ||
         e.target !== e.currentTarget ||
         document.activeElement !== e.currentTarget ||
-        document.querySelector('.modal-backdrop, .palette-backdrop, .popup')
+        document.querySelector('.modal-backdrop, .palette-backdrop, .ui-popup')
       )
         return true;
       const actions = listActions(sel);
@@ -761,12 +761,12 @@ export function CommitTab({
         />
       ))}
       {state.conflicts.length > 0 && ops.length === 0 && (
-        <div class="banner warning">
+        <div class="ui-banner warning">
           <span>{t('Cannot proceed due to merge conflicts')}</span>
           <span class="spacer" />
           <button
             type="button"
-            class="link"
+            class="ui-link"
             onClick={() => fire(commands.commitResolveConflicts({ root: activeRoot }))}
           >
             {t('Resolve…')}
@@ -809,7 +809,7 @@ export function CommitTab({
           emptyText={
             <>
               <div>{t('No changes')}</div>
-              <div class="secondary" style={{ marginTop: '4px' }}>
+              <div class="ui-secondary" style={{ marginTop: '4px' }}>
                 {t('Modified files will appear here')}
               </div>
             </>

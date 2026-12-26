@@ -22,7 +22,7 @@ export function Icon({
   const src = iconUrl(name, dark);
   return (
     <img
-      class={`icon s${size} ${cls ?? ''}`}
+      class={`ui-icon s${size} ${cls ?? ''}`}
       src={src}
       alt=""
       aria-hidden="true"

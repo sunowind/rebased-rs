@@ -322,7 +322,7 @@ describe('StashTab', () => {
   it('shows a spinner while the stash files load and "No changes" for an empty stash', async () => {
     rpcTransport.reply('commitStashFiles', []);
     const { container } = renderStash(commitState({ stashes: [stash()] }));
-    expect(container.querySelector('.spinner')).toBeTruthy();
+    expect(container.querySelector('.ui-spinner')).toBeTruthy();
     await waitFor(() => expect(container.textContent).toContain('No changes'));
   });
 

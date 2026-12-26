@@ -365,7 +365,13 @@ export function QuickOpenModal({ root, onOpenFile, onClose }: QuickOpenModalProp
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div ref={dialogRef} class="palette quick-open" role="dialog" aria-modal="true" aria-label={t('Quick Open File')}>
+      <div
+        ref={dialogRef}
+        class="shell-palette quick-open"
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('Quick Open File')}
+      >
         <div class="palette-search">
           <input
             ref={inputRef}

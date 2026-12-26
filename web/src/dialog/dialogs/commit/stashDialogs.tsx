@@ -43,7 +43,7 @@ function RootRows({
         </select>
       </Row>
       <Row label={t('Current branch:')}>
-        <span class="mono dialog-scope-value">{repo?.branch ?? ''}</span>
+        <span class="ui-mono dialog-scope-value">{repo?.branch ?? ''}</span>
       </Row>
     </>
   );
@@ -242,7 +242,7 @@ registerDialog<{ repos: RepoChoice[]; root: string; hash?: string; stashes: Stas
           />
           <Row label={t('Stashes:')} top>
             <div class="panel-box" style={{ flex: 1, height: '220px', overflow: 'auto' }} tabIndex={0}>
-              <table class="table">
+              <table class="ui-table">
                 <tbody>
                   {stashes.map((s) => (
                     <tr
@@ -256,7 +256,7 @@ registerDialog<{ repos: RepoChoice[]; root: string; hash?: string; stashes: Stas
                       }}
                       onDblClick={() => void view(s)}
                     >
-                      <td class="mono" style={{ width: '1%' }}>
+                      <td class="ui-mono" style={{ width: '1%' }}>
                         {s.ref}
                       </td>
                       <td>

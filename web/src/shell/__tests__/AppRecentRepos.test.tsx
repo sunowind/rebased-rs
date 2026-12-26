@@ -65,7 +65,7 @@ it('shows a just-closed repository on Welcome and opens it again without a reloa
   expect(screen.getByText('No recent repositories')).toBeTruthy();
   await act(() => {
     fireEvent.click(
-      screen.getAllByRole('button', { name: 'Open Repository…' }).find((button) => button.closest('.welcome'))!,
+      screen.getAllByRole('button', { name: 'Open Repository…' }).find((button) => button.closest('.shell-welcome'))!,
     );
   });
   expect(screen.getByRole('tab', { name: /project/ }).getAttribute('aria-selected')).toBe('true');

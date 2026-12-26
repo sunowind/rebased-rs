@@ -96,8 +96,8 @@ which scenario 03 does not commit, so `Pop` applies cleanly *after* the commit s
   for re-renders that follow a host round trip.
 - **Selectors come from the components**, not from guesses: `.log-table` / `.log-row` /
   `.subject-text` (`log/table.tsx`), `.diff-body.side` / `.diff-row` / `.code.right`
-  (`diff/DiffViewer.tsx`), `.commit-panel` / `.commit-buttons .btn.primary` (`commit/commitPanel.tsx`),
-  `.dialog[aria-label="…"]` (`dialog/frame.tsx`), `.conflicts-table`
+  (`diff/DiffViewer.tsx`), `.commit-panel` / `.commit-buttons .ui-btn.primary` (`commit/commitPanel.tsx`),
+  `.dialog-root[aria-label="…"]` (`dialog/frame.tsx`), `.conflicts-table`
   (`dialog/dialogs/commit/conflictsDialog.tsx`), `.mg-pane` (`merge/main.tsx`).
 - Every scenario opens with the same **setup step**: it closes every open repository, reopens
   `/tmp/rebased-ui-fixture`, activates it, dismisses stale balloons and installs an error collector

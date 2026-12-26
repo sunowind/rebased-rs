@@ -85,7 +85,7 @@ function SignatureCell({ hash }: { hash: string }) {
       ? `${signatureText(sig.status)}${sig.signer ? `\n${sig.signer}` : ''}${sig.key ? `\n${t('Key: {0}', sig.key)}` : ''}`
       : undefined;
   return (
-    <div class="cell signature" style={{ width: 'var(--w-signature)' }} data-tip={text} role="gridcell">
+    <div class="log-cell signature" style={{ width: 'var(--w-signature)' }} data-tip={text} role="gridcell">
       {sig && sig.status === 'G' && <Icon name="git/verified" />}
       {sig && sig.status !== 'G' && sig.status !== 'N' && <Icon name="git/signed" />}
     </div>
@@ -188,14 +188,14 @@ function LogRow({
     >
       {repo && (
         <div
-          class={`cell root ${settings.showRootNames ? 'named' : ''} ${joinedTop ? 'joined-top' : ''} ${joinedBottom ? 'joined-bottom' : ''}`}
+          class={`log-cell root ${settings.showRootNames ? 'named' : ''} ${joinedTop ? 'joined-top' : ''} ${joinedBottom ? 'joined-bottom' : ''}`}
           style={{ background: rootColor(repo.color, dark) }}
           data-tip={`${repo.name}\n${repo.root}`}
         >
           {settings.showRootNames ? repo.name : ''}
         </div>
       )}
-      <div class="cell subject" role="gridcell">
+      <div class="log-cell subject" role="gridcell">
         <GraphCell
           row={r.g}
           width={gw}
@@ -210,7 +210,7 @@ function LogRow({
       </div>
       {cols.author && (
         <div
-          class="cell author"
+          class="log-cell author"
           style={{ width: 'var(--w-author)' }}
           data-tip={`${r.an} <${r.ae}>${r.an !== r.cn ? `\n${t('committed by {0}', r.cn)}` : ''}`}
           role="gridcell"
@@ -219,12 +219,12 @@ function LogRow({
         </div>
       )}
       {cols.date && (
-        <div class="cell date" style={{ width: 'var(--w-date)' }} role="gridcell">
+        <div class="log-cell date" style={{ width: 'var(--w-date)' }} role="gridcell">
           {formatDate(date)}
         </div>
       )}
       {cols.hash && (
-        <div class="cell hash" style={{ width: 'var(--w-hash)' }} role="gridcell">
+        <div class="log-cell hash" style={{ width: 'var(--w-hash)' }} role="gridcell">
           {r.h.slice(0, 8)}
         </div>
       )}
@@ -517,27 +517,27 @@ export function LogTable() {
       >
         {/* Sticky header inside the scroll container: its widths and the resize handles cannot drift from the rows. */}
         <div class="log-header" role="row" style={{ height: `${HEADER_H}px` }}>
-          {multiRoot && <div class={`cell root-head ${settings.showRootNames ? 'named' : ''}`} />}
-          <div class="cell subject" role="columnheader">
+          {multiRoot && <div class={`log-cell root-head ${settings.showRootNames ? 'named' : ''}`} />}
+          <div class="log-cell subject" role="columnheader">
             {t('Subject')}
           </div>
           {cols.author && (
-            <div class="cell author" style={{ width: 'var(--w-author)' }} role="columnheader">
+            <div class="log-cell author" style={{ width: 'var(--w-author)' }} role="columnheader">
               {t('Author')}
             </div>
           )}
           {cols.date && (
-            <div class="cell date" style={{ width: 'var(--w-date)' }} role="columnheader">
+            <div class="log-cell date" style={{ width: 'var(--w-date)' }} role="columnheader">
               {t('Date')}
             </div>
           )}
           {cols.hash && (
-            <div class="cell hash" style={{ width: 'var(--w-hash)' }} role="columnheader">
+            <div class="log-cell hash" style={{ width: 'var(--w-hash)' }} role="columnheader">
               {t('Hash')}
             </div>
           )}
           {cols.signature && (
-            <div class="cell signature" style={{ width: 'var(--w-signature)' }} role="columnheader">
+            <div class="log-cell signature" style={{ width: 'var(--w-signature)' }} role="columnheader">
               {t('Signature')}
             </div>
           )}
@@ -601,7 +601,7 @@ export function LogTable() {
               <br />
               <button
                 type="button"
-                class="link"
+                class="ui-link"
                 onClick={() =>
                   void s.setFilters({
                     ...s.filters,
@@ -622,7 +622,7 @@ export function LogTable() {
             <>
               {t('No changes committed.')}
               <br />
-              <button type="button" class="link" onClick={() => s.sendCommand('ideagittool.commit')}>
+              <button type="button" class="ui-link" onClick={() => s.sendCommand('ideagittool.commit')}>
                 {t('Commit local changes')}
               </button>
             </>

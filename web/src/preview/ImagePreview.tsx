@@ -108,7 +108,7 @@ export function ImagePreview({ root, path, rev, contentOverride, mimeOverride }:
   if (state.status === 'loading') {
     return (
       <div class="preview-notice" role="status">
-        <span class="spinner" />
+        <span class="ui-spinner" />
         <div class="preview-notice-title">{t('Loading…')}</div>
         <div class="preview-notice-text">{path}</div>
       </div>

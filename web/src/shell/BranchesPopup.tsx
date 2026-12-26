@@ -120,7 +120,7 @@ export function BranchesPopup({ anchor, onClose, onRunTop, root, onOperation, on
       if (!target || el?.contains(target)) return;
       // Clicks inside the popup host, a nested menu / popup or on the branch pill itself must not
       // close the branches popup (the pill toggles through its own click handler).
-      if (target.closest('.popup') || target.closest('.branch-pill')) return;
+      if (target.closest('.ui-popup') || target.closest('.branch-pill')) return;
       onClose();
     };
     // Escape is consumed by <BranchesPopupContent /> (it clears the search first, then calls
@@ -147,7 +147,7 @@ export function BranchesPopup({ anchor, onClose, onRunTop, root, onOperation, on
   return (
     <div
       ref={ref}
-      class="popup branches-popup"
+      class="ui-popup branches-popup"
       role="dialog"
       aria-label={t('Branches')}
       style={{ left: `${anchor.left}px`, top: `${anchor.bottom + GAP}px`, width: `${width}px` }}

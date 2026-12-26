@@ -72,7 +72,7 @@ export function TabStrip({
               tabIndex={0}
               draggable
               aria-selected={tab.id === activeTabId}
-              class={`tab ${tab.id === activeTabId ? 'active' : ''} ${draggingTabId === tab.id ? 'tab-dragging' : ''} ${dropClass}`}
+              class={`shell-tab ${tab.id === activeTabId ? 'active' : ''} ${draggingTabId === tab.id ? 'tab-dragging' : ''} ${dropClass}`}
               data-tip={repoCount > 1 && activeRepo ? `${activeRepo.name}: ${tab.title}` : tab.title}
               onMouseDown={() => {
                 dragFromCloseRef.current = false;
@@ -408,12 +408,12 @@ export function UnsavedChangesDialog({
       </div>
       <div class="shell-confirm-hint">{t('The editor has changes that are not saved to disk yet.')}</div>
       <div class="shell-confirm-actions">
-        <button type="button" class="btn" disabled={saving} onClick={onCancel}>
+        <button type="button" class="ui-btn" disabled={saving} onClick={onCancel}>
           {t('Cancel')}
         </button>
         <button
           type="button"
-          class="btn"
+          class="ui-btn"
           disabled={saving}
           onClick={() => {
             setSaving(true);
@@ -422,7 +422,7 @@ export function UnsavedChangesDialog({
         >
           {t('Save')}
         </button>
-        <button type="button" class="btn primary" disabled={saving} onClick={onDiscard}>
+        <button type="button" class="ui-btn primary" disabled={saving} onClick={onDiscard}>
           {discardLabel ?? t('Discard & Close')}
         </button>
       </div>

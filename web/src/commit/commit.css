@@ -109,7 +109,7 @@
   min-height: 26px;
   min-width: 0;
 }
-.amend-row .checkbox {
+.amend-row .ui-checkbox {
   gap: 6px;
   flex: none;
 }
@@ -155,7 +155,7 @@
   outline: 2px solid var(--focus);
   outline-offset: -2px;
 }
-.amend-target .icon {
+.amend-target .ui-icon {
   width: 14px;
   height: 14px;
   flex: none;
@@ -278,7 +278,7 @@
   margin-left: auto;
   flex: none;
 }
-.commit-buttons .btn {
+.commit-buttons .ui-btn {
   min-width: 0;
   flex: 0 0 auto;
   max-width: 100%;
@@ -331,12 +331,12 @@
 .commit-abort-warning {
   overflow-wrap: anywhere;
 }
-.operation-banner .link {
+.operation-banner .ui-link {
   margin-left: 4px;
 }
-/* Banner links are <button class="link">s: keep the link look, drop the native button chrome. */
-.banner > button.link,
-.operation-banner > button.link {
+/* Banner links are <button class="ui-link">s: keep the link look, drop the native button chrome. */
+.ui-banner > button.ui-link,
+.operation-banner > button.ui-link {
   appearance: none;
   background: none;
   border: none;
@@ -344,14 +344,14 @@
   padding: 0;
   color: var(--fg-link);
 }
-.banner > button.link:focus-visible,
-.operation-banner > button.link:focus-visible {
+.ui-banner > button.ui-link:focus-visible,
+.operation-banner > button.ui-link:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 1px;
   border-radius: 2px;
 }
-/* Empty-state links are <button class="link">s as well: keep the link look, drop the native chrome. */
-.empty-text > button.link {
+/* Empty-state links are <button class="ui-link">s as well: keep the link look, drop the native chrome. */
+.empty-text > button.ui-link {
   appearance: none;
   background: none;
   border: none;
@@ -400,14 +400,14 @@
   min-width: 14px;
   text-align: right;
 }
-.banner {
+.ui-banner {
   flex-wrap: wrap;
   row-gap: 2px;
 }
-.banner .link {
+.ui-banner .ui-link {
   white-space: nowrap;
 }
-.banner > span:first-child {
+.ui-banner > span:first-child {
   min-width: 0;
 }
 .changes-tree .tree-row {
@@ -442,7 +442,7 @@
   flex: none;
   border-bottom: 1px solid var(--border-subtle);
 }
-.branches-search > .icon {
+.branches-search > .ui-icon {
   opacity: 0.85;
 }
 .branches-search-input {

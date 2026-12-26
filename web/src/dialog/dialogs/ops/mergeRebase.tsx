@@ -122,13 +122,13 @@ registerDialog<MergeProps>('ops.merge', ({ props, submit, cancel }) => {
         <OptionsLink title={t('Add Merge Options')} options={MERGE_OPTIONS} selected={options} onChange={setOptions} />
       </div>
       {props.repos.length === 1 ? (
-        <div class="mono secondary" style={{ overflowWrap: 'anywhere' }}>
+        <div class="ui-mono ui-secondary" style={{ overflowWrap: 'anywhere' }}>
           {root}
         </div>
       ) : (
         <RepoRow repos={props.repos} root={root} setRoot={setRoot} />
       )}
-      <Row label={<span class="mono">merge</span>}>
+      <Row label={<span class="ui-mono">merge</span>}>
         <ComboField
           value={branch}
           onChange={setBranch}
@@ -139,9 +139,9 @@ registerDialog<MergeProps>('ops.merge', ({ props, submit, cancel }) => {
         />
       </Row>
       {options.includes('commit-msg') && (
-        <Row label={<span class="mono">-m</span>} top>
+        <Row label={<span class="ui-mono">-m</span>} top>
           <textarea
-            class="text-area mono"
+            class="text-area ui-mono"
             rows={3}
             value={message}
             placeholder={t('Commit message')}
@@ -248,7 +248,7 @@ registerDialog<PullProps>('ops.pull', ({ props, submit, cancel }) => {
         <OptionsLink title={t('Add Pull Options')} options={PULL_OPTIONS} selected={options} onChange={setOptions} />
       </div>
       {props.repos.length === 1 ? (
-        <div class="mono secondary" style={{ overflowWrap: 'anywhere' }}>
+        <div class="ui-mono ui-secondary" style={{ overflowWrap: 'anywhere' }}>
           <span>{root}</span> · <strong>{repo.branch}</strong>
         </div>
       ) : (
@@ -260,7 +260,7 @@ registerDialog<PullProps>('ops.pull', ({ props, submit, cancel }) => {
           )}
         />
       )}
-      <Row label={<span class="mono">pull</span>}>
+      <Row label={<span class="ui-mono">pull</span>}>
         <select
           class="combo"
           style={{ flex: 'none', width: '140px' }}
@@ -409,10 +409,10 @@ registerDialog<RebaseProps>('ops.rebase', ({ props, submit, cancel }) => {
         />
       </div>
       <RepoRow repos={props.repos} root={root} setRoot={setRoot} />
-      <Row label={<span class="mono">rebase</span>}>
+      <Row label={<span class="ui-mono">rebase</span>}>
         {hasOnto && (
           <>
-            <span class="mono secondary">--onto</span>
+            <span class="ui-mono ui-secondary">--onto</span>
             <ComboField
               value={onto}
               onChange={setOnto}
@@ -431,7 +431,7 @@ registerDialog<RebaseProps>('ops.rebase', ({ props, submit, cancel }) => {
             autofocus={!hasOnto}
           />
         )}
-        {isRoot && <span class="mono secondary">--root</span>}
+        {isRoot && <span class="ui-mono ui-secondary">--root</span>}
         {options.includes('switch') && (
           <ComboField
             value={branch}
@@ -449,19 +449,19 @@ registerDialog<RebaseProps>('ops.rebase', ({ props, submit, cancel }) => {
       <section aria-label={t('Rebase target')}>
         <dl class="ops-target-summary ops-target-fields">
           <dt>{t('Repository:')}</dt>
-          <dd class="mono">{root}</dd>
+          <dd class="ui-mono">{root}</dd>
           <dt>{t('Branch to rebase:')}</dt>
-          <dd class="mono">{(options.includes('switch') ? branch.trim() : repo.branch) || '—'}</dd>
+          <dd class="ui-mono">{(options.includes('switch') ? branch.trim() : repo.branch) || '—'}</dd>
           {!isRoot && (
             <>
               <dt>{t('Upstream:')}</dt>
-              <dd class="mono">{upstream.trim() || '—'}</dd>
+              <dd class="ui-mono">{upstream.trim() || '—'}</dd>
             </>
           )}
           {hasOnto && (
             <>
               <dt>{t('New base:')}</dt>
-              <dd class="mono">{onto.trim() || '—'}</dd>
+              <dd class="ui-mono">{onto.trim() || '—'}</dd>
             </>
           )}
         </dl>

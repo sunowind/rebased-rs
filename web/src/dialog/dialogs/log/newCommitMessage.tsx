@@ -52,14 +52,14 @@ registerDialog<NewCommitMessageProps>('log.newCommitMessage', ({ props, submit, 
       {props.label && <div style={{ padding: '2px 0 4px' }}>{props.label}</div>}
       {review && props.details && (
         <pre
-          class="mono secondary"
+          class="ui-mono ui-secondary"
           style={{ whiteSpace: 'pre-wrap', maxHeight: '150px', overflow: 'auto', userSelect: 'text' }}
         >
           {props.details}
         </pre>
       )}
       <textarea
-        class="text-area mono"
+        class="text-area ui-mono"
         rows={12}
         autofocus
         spellcheck={false}

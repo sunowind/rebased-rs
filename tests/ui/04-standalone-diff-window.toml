@@ -63,7 +63,7 @@ script = '''
   if (!options) throw new Error('the View Options button of the changes browser is missing');
   options.click();
   await wait(250);
-  const items = () => [...document.querySelectorAll('.popup .menu-item')];
+  const items = () => [...document.querySelectorAll('.ui-popup .menu-item')];
   const label = item => (((item.querySelector('.menu-text') || {}).textContent) || '').trim();
   const layout = items().find(item => label(item).startsWith('Configure Layout'));
   if (!layout) throw new Error('the Configure Layout menu entry is missing');
@@ -142,7 +142,7 @@ script = '''
 [[step]]
 name = "no error balloon is shown"
 action = "assert-hidden"
-target = ".toast.error"
+target = ".shell-toast.error"
 
 # ---------------------------------------------------------------- blame in the main window
 [[step]]
@@ -182,7 +182,7 @@ script = '''
   row.dispatchEvent(new MouseEvent('contextmenu', at));
 
   const label = item => (((item.querySelector('.menu-text') || {}).textContent) || '').trim();
-  const find = text => [...document.querySelectorAll('.popup .menu-item')].find(item => label(item) === text);
+  const find = text => [...document.querySelectorAll('.ui-popup .menu-item')].find(item => label(item) === text);
 
   // "Annotate with Git Blame" lives in the "Git" submenu of the changes-tree context menu.
   let deadline = Date.now() + 6000;
@@ -233,7 +233,7 @@ expected = "src/app.txt"
 [[step]]
 name = "no error balloon is shown after the blame view"
 action = "assert-hidden"
-target = ".toast.error"
+target = ".shell-toast.error"
 
 [[step]]
 name = "no page error was logged"

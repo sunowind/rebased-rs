@@ -76,12 +76,12 @@ registerDialog<{ operation: string; files: string[]; untracked: boolean; root?: 
       >
         {props.root && (
           <Row label={t('Repository:')}>
-            <span class="mono">{props.root}</span>
+            <span class="ui-mono">{props.root}</span>
           </Row>
         )}
         {props.revision && (
           <Row label={t('Revision:')}>
-            <span class="mono" style={{ overflowWrap: 'anywhere' }}>
+            <span class="ui-mono" style={{ overflowWrap: 'anywhere' }}>
               {props.revision}
             </span>
           </Row>
@@ -197,11 +197,11 @@ registerDialog<NewBranchProps>('ops.newBranch', ({ props, submit, cancel }) => {
     >
       {props.root && (
         <Row label={t('Repository:')}>
-          <span class="mono">{props.root}</span>
+          <span class="ui-mono">{props.root}</span>
         </Row>
       )}
       {props.startHash && (
-        <span class="mono" style={{ marginLeft: '124px' }}>
+        <span class="ui-mono" style={{ marginLeft: '124px' }}>
           {props.startHash}
         </span>
       )}
@@ -225,7 +225,7 @@ registerDialog<NewBranchProps>('ops.newBranch', ({ props, submit, cancel }) => {
         </div>
       )}
       {exists && props.showOverwrite && props.overwriteTips?.[name] && (
-        <div class="mono" style={{ marginLeft: '124px' }}>
+        <div class="ui-mono" style={{ marginLeft: '124px' }}>
           {props.overwriteTips[name]}
         </div>
       )}
@@ -291,7 +291,7 @@ registerDialog<{
     >
       <Row label={t('Git root:')}>
         <span>{props.repoName}</span>
-        <span class="mono">{props.root}</span>
+        <span class="ui-mono">{props.root}</span>
       </Row>
       <Row label={t('Current branch:')}>
         <span>{props.currentBranch}</span>
@@ -317,7 +317,7 @@ registerDialog<{
         />
       </Row>
       {exists && props.tagObjects?.[name] && (
-        <div class="mono" style={{ marginLeft: '98px' }}>
+        <div class="ui-mono" style={{ marginLeft: '98px' }}>
           {props.tagObjects[name]}
         </div>
       )}
@@ -328,7 +328,7 @@ registerDialog<{
       )}
       <Row label={t('Commit:')}>
         <input
-          class="text-field mono"
+          class="text-field ui-mono"
           value={commit}
           placeholder="HEAD"
           spellcheck={false}
@@ -341,7 +341,7 @@ registerDialog<{
       </Row>
       <Row label={t('Message:')} top>
         <textarea
-          class="text-area mono"
+          class="text-area ui-mono"
           rows={5}
           value={message}
           onInput={(e) => setMessage((e.currentTarget as HTMLTextAreaElement).value)}
@@ -415,22 +415,22 @@ registerDialog<{
         {props.root && (
           <>
             <dt>{t('Repository:')}</dt>
-            <dd class="mono">{props.root}</dd>
+            <dd class="ui-mono">{props.root}</dd>
           </>
         )}
         <dt>{t('Current branch:')}</dt>
-        <dd class="mono">{props.branch}</dd>
+        <dd class="ui-mono">{props.branch}</dd>
         {!props.editable && (
           <>
             <dt>{t('To commit:')}</dt>
-            <dd class="mono">{target}</dd>
+            <dd class="ui-mono">{target}</dd>
           </>
         )}
       </dl>
       {props.editable ? (
         <Row label={t('To commit:')}>
           <input
-            class="text-field mono"
+            class="text-field ui-mono"
             value={target}
             autofocus
             spellcheck={false}
@@ -443,8 +443,8 @@ registerDialog<{
         </Row>
       ) : (
         props.commits.map((c) => (
-          <div class="secondary" key={c.hash} style={{ padding: '4px 0 2px', lineHeight: '18px' }}>
-            <span class="mono">{c.hash.slice(0, 8)}</span>{' '}
+          <div class="ui-secondary" key={c.hash} style={{ padding: '4px 0 2px', lineHeight: '18px' }}>
+            <span class="ui-mono">{c.hash.slice(0, 8)}</span>{' '}
             {c.repo ? t('"{0}" by {1} in {2}', c.subject, c.author, c.repo) : t('"{0}" by {1}', c.subject, c.author)}
           </div>
         ))
@@ -598,7 +598,7 @@ registerDialog<{
           <dd>
             <ul class="ops-target-list ops-target-list-scroll">
               {props.repos.map((repo) => (
-                <li class="mono" key={repo}>
+                <li class="ui-mono" key={repo}>
                   {repo}
                 </li>
               ))}
@@ -607,13 +607,13 @@ registerDialog<{
           {props.repos.length === 1 && props.branch && (
             <>
               <dt>{t('Current branch:')}</dt>
-              <dd class="mono">{props.branch}</dd>
+              <dd class="ui-mono">{props.branch}</dd>
             </>
           )}
           {props.repos.length === 1 && props.upstream && (
             <>
               <dt>{t('Upstream branch:')}</dt>
-              <dd class="mono">{props.upstream}</dd>
+              <dd class="ui-mono">{props.upstream}</dd>
             </>
           )}
         </dl>
@@ -673,10 +673,10 @@ registerDialog<{
       }
     >
       <div style={{ lineHeight: '20px' }}>
-        <div class="mono" style={{ overflowWrap: 'anywhere' }}>
+        <div class="ui-mono" style={{ overflowWrap: 'anywhere' }}>
           {props.root}
         </div>
-        <div class="mono">{props.commits[0]?.hash}</div>
+        <div class="ui-mono">{props.commits[0]?.hash}</div>
         {rich(t('The branch {0} was not fully merged to {1}.'), <b>{props.branch}</b>, <b>{props.base}</b>)}
         <br />
         {t('Below is the list of unmerged commits.')}
@@ -687,8 +687,8 @@ registerDialog<{
             <span class="subject" style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>
               {c.subject}
             </span>
-            <span class="secondary">{c.author}</span>
-            <span class="secondary" style={{ width: '120px', textAlign: 'right' }}>
+            <span class="ui-secondary">{c.author}</span>
+            <span class="ui-secondary" style={{ width: '120px', textAlign: 'right' }}>
               {formatDate(c.date)}
             </span>
           </div>
@@ -735,7 +735,7 @@ registerDialog<{ root: string; refs: ComboItem[] }>('ops.checkoutRevision', ({ p
       }
     >
       <Row label={t('Repository:')}>
-        <span class="mono">{props.root}</span>
+        <span class="ui-mono">{props.root}</span>
       </Row>
       <div>{t('Enter reference (branch, tag) name or commit hash:')}</div>
       <ComboField

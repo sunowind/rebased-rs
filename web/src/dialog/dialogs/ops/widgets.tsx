@@ -230,7 +230,7 @@ export function OptionsLink({
   return (
     <span
       ref={ref}
-      class="link modify-options"
+      class="ui-link modify-options"
       onClick={() =>
         showMenu(
           options.map((o) => {

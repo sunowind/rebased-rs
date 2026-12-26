@@ -70,7 +70,12 @@ export function useDiffWindowClose(enabled: boolean, path: string | undefined) {
   useEffect(() => {
     if (!enabled) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || prompt.current?.open || document.querySelector('.popup'))
+      if (
+        event.key !== 'Escape' ||
+        event.defaultPrevented ||
+        prompt.current?.open ||
+        document.querySelector('.ui-popup')
+      )
         return;
       event.preventDefault();
       requestClose();
@@ -124,7 +129,7 @@ export function useDiffWindowClose(enabled: boolean, path: string | undefined) {
         <span>
           {t('Error')}: {failure}
         </span>
-        <button type="button" class="btn" onClick={() => setFailure(undefined)}>
+        <button type="button" class="ui-btn" onClick={() => setFailure(undefined)}>
           {t('Dismiss')}
         </button>
       </div>
@@ -142,13 +147,13 @@ export function useDiffWindowClose(enabled: boolean, path: string | undefined) {
         <h2 id="diff-close-title">{t('Unsaved changes in {0}', path ?? '')}</h2>
         <p>{t('The editor has changes that are not saved to disk yet.')}</p>
         <div class="diff-close-actions">
-          <button type="button" class="btn" autofocus disabled={busy} onClick={cancel}>
+          <button type="button" class="ui-btn" autofocus disabled={busy} onClick={cancel}>
             {t('Cancel')}
           </button>
-          <button type="button" class="btn" disabled={busy} onClick={discard}>
+          <button type="button" class="ui-btn" disabled={busy} onClick={discard}>
             {t('Discard & Close')}
           </button>
-          <button type="button" class="btn primary" disabled={busy} onClick={() => void saveAndClose()}>
+          <button type="button" class="ui-btn primary" disabled={busy} onClick={() => void saveAndClose()}>
             {t('Save and Close')}
           </button>
         </div>

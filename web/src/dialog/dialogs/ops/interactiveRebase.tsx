@@ -311,7 +311,7 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
     showPopup(
       () => (
         <pre
-          class="mono"
+          class="ui-mono"
           style={{ margin: 0, padding: '8px 14px', userSelect: 'text', maxWidth: '640px', whiteSpace: 'pre-wrap' }}
         >
           {entries
@@ -422,7 +422,7 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
               <span style={{ flex: 1 }} />
               {modified && (
                 <span
-                  class="link"
+                  class="ui-link"
                   style={{ marginRight: '8px' }}
                   onClick={() => {
                     setEntries(initial());
@@ -513,10 +513,10 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
                       <span class="subject">{e.message !== undefined ? e.message.split('\n')[0] : e.subject}</span>
                     )}
                     {e.action !== 'pick' && <span class="irebase-action">{ACTION_NAMES[e.action]}</span>}
-                    <span class="secondary" style={{ width: '120px', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    <span class="ui-secondary" style={{ width: '120px', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                       {c.author}
                     </span>
-                    <span class="secondary" style={{ width: '110px', textAlign: 'right' }}>
+                    <span class="ui-secondary" style={{ width: '110px', textAlign: 'right' }}>
                       {formatDate(c.date)}
                     </span>
                   </div>
@@ -534,7 +534,7 @@ registerDialog<InteractiveRebaseProps>('ops.interactiveRebase', ({ props, submit
                 }}
               >
                 <textarea
-                  class="text-area mono irebase-reword-area"
+                  class="text-area ui-mono irebase-reword-area"
                   rows={5}
                   value={rewording.text}
                   onInput={(ev) =>
@@ -642,8 +642,9 @@ function CommitDetails({
         {message.includes('\n') && (
           <div style={{ marginBottom: '6px' }}>{message.split('\n').slice(1).join('\n').trim()}</div>
         )}
-        <div class="secondary">
-          <span class="mono">{commit.hash.slice(0, 8)}</span> {t('{0} on {1}', commit.author, formatDate(commit.date))}
+        <div class="ui-secondary">
+          <span class="ui-mono">{commit.hash.slice(0, 8)}</span>{' '}
+          {t('{0} on {1}', commit.author, formatDate(commit.date))}
         </div>
       </div>
     </div>

@@ -89,7 +89,7 @@ export function FilePreview({ root, path, rev, content, onError }: FilePreviewPr
     if (source.status === 'loading') {
       body = (
         <div class="preview-notice" role="status">
-          <span class="spinner" />
+          <span class="ui-spinner" />
           <div class="preview-notice-title">{t('Loading…')}</div>
           <div class="preview-notice-text">{path}</div>
         </div>

@@ -115,11 +115,11 @@ registerDialog<{ files: Change[]; selected: string[]; name: string; groupByDirec
           onIncludedChange={setIncluded}
           groupByDirectory={props.groupByDirectory}
         />
-        <label class="secondary" style={{ marginTop: '6px' }}>
+        <label class="ui-secondary" style={{ marginTop: '6px' }}>
           {t('Commit Message')}
         </label>
         <textarea
-          class="text-area mono"
+          class="text-area ui-mono"
           style={{ height: '110px', flex: 'none', userSelect: 'text' }}
           placeholder={t('Commit Message')}
           value={name}
@@ -162,7 +162,7 @@ registerDialog<{ shelf: ShelfInfo; selected: string[]; changelists: string[]; ch
       >
         {props.shelf.root && (
           <Row label={t('Repository:')}>
-            <span class="mono dialog-scope-value">{props.shelf.root}</span>
+            <span class="ui-mono dialog-scope-value">{props.shelf.root}</span>
           </Row>
         )}
         <Row label={t('Name:')}>

@@ -230,7 +230,9 @@ it('docks the inspector and preview on narrow panes, then restores the saved lay
     expect(previewSplit?.classList.contains('vertical')).toBe(compact);
     expect(!!previewSplit?.querySelector('.log-right')).toBe(!compact);
     const layout = inspector().closest('.log-root')!;
-    const inspectorSplit = compact ? layout.querySelector('.split.vertical') : previewSplit?.querySelector('.split');
+    const inspectorSplit = compact
+      ? layout.querySelector('.ui-split.vertical')
+      : previewSplit?.querySelector('.ui-split');
     expect(inspectorSplit?.lastElementChild?.contains(inspector())).toBe(true);
     expect(row().getAttribute('aria-selected')).toBe('true');
     expect(screen.getByText('fixture commit 2').closest('.log-row')?.getAttribute('aria-selected')).toBe('true');
@@ -263,7 +265,7 @@ it('moves the one live preview between Bottom and Right without changing selecte
   await act(async () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Show Details' }));
   });
-  const commitDetails = () => within(document.querySelector<HTMLElement>('.details')!);
+  const commitDetails = () => within(document.querySelector<HTMLElement>('.log-details')!);
   const assertDetails = (i: number) => {
     expect(commitDetails().getByText(`Detail subject ${i}`)).toBeTruthy();
     expect(commitDetails().getByText(`Detail body ${i}`)).toBeTruthy();
@@ -313,7 +315,7 @@ it('moves the one live preview between Bottom and Right without changing selecte
     expect(commitDetails().queryByText('Detail subject 2')).toBeNull();
     expect(commitDetails().queryByText('Detail body 2')).toBeNull();
     expect(commitDetails().queryByText('<author-2@example.invalid>')).toBeNull();
-    expect(document.querySelector('.details [data-tip="Copy Revision Number"]')).toBeNull();
+    expect(document.querySelector('.log-details [data-tip="Copy Revision Number"]')).toBeNull();
   };
   assertPendingDetails();
   await layout('Right');
@@ -450,9 +452,12 @@ it('C13.32–34: Log targets the clicked step in the second same-name repo; Skip
   const { container } = view('rebase', saved(), true);
   await screen.findByText('fixture commit 2');
   const clicked = (name: string) =>
-    within(screen.getByText('Rebasing is in progress in ' + B).closest<HTMLElement>('.banner')!).getByRole('button', {
-      name,
-    });
+    within(screen.getByText('Rebasing is in progress in ' + B).closest<HTMLElement>('.ui-banner')!).getByRole(
+      'button',
+      {
+        name,
+      },
+    );
   const expected = { root: B, expectedOperation: 'rebase', rebaseAbortToken: 'step-1' };
   await act(async () => {
     fireEvent.click(clicked('Continue'));
@@ -506,16 +511,16 @@ it('C03.21 and C03.22 hide and restore the same selected details and inline diff
   await waitFor(() => expect(preview()?.textContent).toContain(expected));
   const beforeActions = rpcTransport.callsOf('logAction').slice();
   await toggle('Show Details');
-  expect(document.querySelector('.details')?.textContent).toContain('Detail body 3');
+  expect(document.querySelector('.log-details')?.textContent).toContain('Detail body 3');
   await toggle('Show Details');
-  expect(document.querySelector('.details')).toBeNull();
+  expect(document.querySelector('.log-details')).toBeNull();
   expect(preview()?.textContent).toContain(expected);
   await toggle('Show Details');
-  expect(document.querySelector('.details')?.textContent).toContain('<author-3@example.invalid>');
+  expect(document.querySelector('.log-details')?.textContent).toContain('<author-3@example.invalid>');
   await toggle('Show Diff Preview');
   expect(preview()).toBeNull();
   expect(file().getAttribute('aria-selected')).toBe('true');
-  expect(document.querySelector('.details')?.textContent).toContain('Detail body 3');
+  expect(document.querySelector('.log-details')?.textContent).toContain('Detail body 3');
   await toggle('Show Diff Preview');
   await waitFor(() => expect(preview()?.textContent).toContain(expected));
   expect(calls('setSettings').map((call) => call.params.params)).toEqual([

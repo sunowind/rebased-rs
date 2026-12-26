@@ -120,7 +120,7 @@ function PopupFrame({
   }, [anchor]);
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
-      if (!ref.current?.contains(e.target as Node) && !(e.target as Element).closest?.('.popup')) close();
+      if (!ref.current?.contains(e.target as Node) && !(e.target as Element).closest?.('.ui-popup')) close();
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
@@ -145,7 +145,7 @@ function PopupFrame({
     };
   }, [close]);
   return (
-    <div class={`popup ${cls ?? ''}`} ref={ref} tabIndex={-1}>
+    <div class={`ui-popup ${cls ?? ''}`} ref={ref} tabIndex={-1}>
       {children}
     </div>
   );
@@ -234,7 +234,7 @@ function MenuList({
         return;
       }
       const row = listRef.current?.querySelector(`[data-index="${i}"]`);
-      const popup = listRef.current?.closest('.popup');
+      const popup = listRef.current?.closest('.ui-popup');
       if (row && popup)
         setSubmenu({ index: i, row: row.getBoundingClientRect(), parent: popup.getBoundingClientRect() });
       return;
@@ -335,7 +335,7 @@ function MenuList({
             <span class="menu-text">
               {e.label}
               {e.hint && (
-                <span class="secondary" style={{ marginLeft: 8 }}>
+                <span class="ui-secondary" style={{ marginLeft: 8 }}>
                   {e.hint}
                 </span>
               )}
@@ -381,7 +381,7 @@ function SubmenuPopup({
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => placeSubmenu(ref.current!, row, parent), [row, parent]);
   return (
-    <div class="popup" ref={ref} onMouseDown={(e) => e.stopPropagation()} onMouseEnter={onEnter}>
+    <div class="ui-popup" ref={ref} onMouseDown={(e) => e.stopPropagation()} onMouseEnter={onEnter}>
       <MenuList
         entries={entries}
         depth={depth}

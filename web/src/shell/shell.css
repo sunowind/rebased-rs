@@ -328,7 +328,7 @@
   flex: 1;
 }
 
-.tab {
+.shell-tab {
   flex: none;
   height: 24px;
   max-width: 240px;
@@ -344,18 +344,18 @@
     color 120ms ease-out;
 }
 
-.tab:hover {
+.shell-tab:hover {
   background: var(--bg-action-hover);
   color: var(--fg);
 }
 
-.tab.active {
+.shell-tab.active {
   background: var(--bg-hover);
   color: var(--fg);
   box-shadow: inset 0 0 0 1px var(--border-control);
 }
 
-.tab .tab-title {
+.shell-tab .tab-title {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -472,7 +472,7 @@
 }
 
 /* ---------- Worktrees tool window ---------- */
-.worktrees {
+.shell-worktrees {
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -776,7 +776,7 @@
 }
 
 /* ---------- Welcome view ---------- */
-.welcome {
+.shell-welcome {
   flex: 1;
   display: flex;
   align-items: center;
@@ -1015,7 +1015,7 @@
   max-width: 360px;
 }
 
-.toast {
+.shell-toast {
   display: flex;
   gap: 10px;
   padding: 10px 12px;
@@ -1026,31 +1026,32 @@
   animation: toast-in 0.18s ease-out;
 }
 
-.toast .icon {
+.shell-toast .ui-icon {
   margin-top: 1px;
 }
 
-.toast.info {
+.shell-toast.info {
+  color: var(--fg-info);
   border-left: 3px solid var(--fg-link);
 }
 
-.toast.success {
+.shell-toast.success {
   border-left: 3px solid var(--fg-success);
 }
 
-.toast.warning {
+.shell-toast.warning {
   border-left: 3px solid var(--fg-warning);
 }
 
-.toast.error {
+.shell-toast.error {
   border-left: 3px solid var(--fg-error);
 }
 
-.toast.progress {
+.shell-toast.progress {
   border-left: 3px solid var(--accent);
 }
 
-.toast .toast-body {
+.shell-toast .toast-body {
   flex: 1;
   min-width: 0;
 }
@@ -1076,11 +1077,11 @@
   color: var(--fg);
 }
 
-.toast .toast-title {
+.shell-toast .toast-title {
   font-weight: 600;
 }
 
-.toast .toast-message {
+.shell-toast .toast-message {
   color: var(--fg-secondary);
   margin-top: 2px;
   word-break: break-word;
@@ -1133,7 +1134,7 @@
 
 /* Respect the system's reduced-motion preference: balloons appear instantly, bars do not slide. */
 @media (prefers-reduced-motion: reduce) {
-  .toast {
+  .shell-toast {
     animation: none;
   }
   .toast-bar .fill {
@@ -1148,7 +1149,7 @@
 .repo-tab:focus-visible,
 .repo-tab .close:focus-visible,
 .branch-pill:focus-visible,
-.tab:focus-visible,
+.shell-tab:focus-visible,
 .tab-close:focus-visible,
 .side-switch:focus-visible,
 .side-stripe-button:focus-visible,
@@ -1166,7 +1167,7 @@
 .branch-pill,
 .side-switch,
 .side-stripe-button,
-.tab,
+.shell-tab,
 .tab-close,
 .welcome-action:not(:disabled),
 .welcome-recent-item,
@@ -1224,7 +1225,7 @@
   backdrop-filter: blur(2px);
 }
 
-.palette {
+.shell-palette {
   width: min(620px, 100%);
   max-height: min(72vh, 560px);
   display: flex;

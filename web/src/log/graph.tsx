@@ -132,7 +132,7 @@ export function GraphCell({
   onJump?: (hash: string, toParent: boolean) => void;
 }) {
   return (
-    <svg class="graph" width={width} height={ROW_H} viewBox={`0 0 ${width} ${ROW_H}`} aria-hidden="true">
+    <svg class="log-graph" width={width} height={ROW_H} viewBox={`0 0 ${width} ${ROW_H}`} aria-hidden="true">
       {row.edges.map((e, i) => {
         const color = laneColor(e.color);
         const line = (

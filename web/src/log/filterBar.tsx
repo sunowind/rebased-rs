@@ -649,7 +649,7 @@ export function FilterBar({ onGoTo }: { onGoTo: () => void }) {
   const selectedNotInHead = s.selectedRows().some((r) => !r.b);
   return (
     <div class="filter-bar">
-      <div class="filters">
+      <div class="log-filters">
         <SearchField />
         {s.init.mode !== 'compare' && (
           <FilterChip

@@ -264,7 +264,7 @@ export function WorktreesView({ root, onOpenWorktree }: WorktreesViewProps) {
             <Icon name="nodes/folder" size={14} />
             <div class="worktrees-text">
               <div class="worktrees-branch">{worktreeName(wt)}</div>
-              <div class="worktrees-path mono" data-tip={wt.path} title={wt.path}>
+              <div class="worktrees-path ui-mono" data-tip={wt.path} title={wt.path}>
                 <bdi dir="ltr">{wt.path}</bdi>
               </div>
               {(wt.locked || wt.prunable) && (
@@ -324,7 +324,7 @@ export function WorktreesView({ root, onOpenWorktree }: WorktreesViewProps) {
     );
 
   return (
-    <div class="worktrees">
+    <div class="shell-worktrees">
       <Toolbar class="worktrees-toolbar">
         <span class="title">{t('Worktrees')}</span>
         <span class="spacer" />
@@ -346,7 +346,7 @@ export function WorktreesView({ root, onOpenWorktree }: WorktreesViewProps) {
       {confirm && (
         <div class="worktrees-confirm" role="alertdialog" aria-label={t('Remove Worktree')}>
           <div class="worktrees-confirm-title">{t('Remove worktree “{0}”?', worktreeName(confirm))}</div>
-          <div class="worktrees-path mono">{confirm.path}</div>
+          <div class="worktrees-path ui-mono">{confirm.path}</div>
           <div class="worktrees-confirm-hint">
             {t('The directory is deleted from disk. The branch itself is kept.')}
           </div>

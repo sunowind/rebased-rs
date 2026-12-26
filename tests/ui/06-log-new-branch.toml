@@ -67,7 +67,7 @@ script = '''
 [[step]]
 name = "naming dialog opens before any change in the branch state"
 action = "wait"
-selector = ".modal-frame .dialog[aria-label=\"New Branch from 'HEAD'\"] input.text-field"
+selector = ".modal-frame .dialog-root[aria-label=\"New Branch from 'HEAD'\"] input.text-field"
 timeout_ms = 8000
 
 [[step]]
@@ -87,7 +87,7 @@ name = "cancel the naming dialog"
 action = "eval"
 script = '''
 (() => {
-  const dialog = document.querySelector('.modal-frame .dialog');
+  const dialog = document.querySelector('.modal-frame .dialog-root');
   const cancel = [...dialog.querySelectorAll('button')].find(button => button.textContent.trim() === 'Cancel');
   if (!cancel) throw new Error('Cancel is missing');
   cancel.click();
@@ -98,7 +98,7 @@ script = '''
 [[step]]
 name = "Cancel dismisses the dialog"
 action = "wait"
-selector = ".modal-frame .dialog[aria-label=\"New Branch from 'HEAD'\"]"
+selector = ".modal-frame .dialog-root[aria-label=\"New Branch from 'HEAD'\"]"
 gone = true
 timeout_ms = 8000
 

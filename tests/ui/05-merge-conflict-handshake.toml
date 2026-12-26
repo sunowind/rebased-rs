@@ -127,7 +127,7 @@ script = '''
   const label = item => (((item.querySelector('.menu-text') || {}).textContent) || '').trim();
   const until = Date.now() + 6000;
   while (Date.now() < until) {
-    const item = [...document.querySelectorAll('.popup .menu-item')].find(candidate => {
+    const item = [...document.querySelectorAll('.ui-popup .menu-item')].find(candidate => {
       const text = label(candidate);
       return text === 'Rollback…' || text === 'Rollback File…';
     });
@@ -145,7 +145,7 @@ script = '''
 [[step]]
 name = "the Rollback Changes dialog opens"
 action = "wait"
-selector = ".modal-frame .dialog[aria-label=\"Rollback Changes\"]"
+selector = ".modal-frame .dialog-root[aria-label=\"Rollback Changes\"]"
 timeout_ms = 15000
 
 [[step]]
@@ -153,9 +153,9 @@ name = "confirm rolling back src/app.txt"
 action = "eval"
 script = '''
 (() => {
-  const dialog = document.querySelector('.modal-frame .dialog[aria-label="Rollback Changes"]');
+  const dialog = document.querySelector('.modal-frame .dialog-root[aria-label="Rollback Changes"]');
   if (!dialog) throw new Error('the Rollback Changes dialog is missing');
-  const button = [...dialog.querySelectorAll('.dialog-south .btn')].find(candidate => (candidate.textContent || '').trim() === 'Rollback');
+  const button = [...dialog.querySelectorAll('.dialog-south .ui-btn')].find(candidate => (candidate.textContent || '').trim() === 'Rollback');
   if (!button) throw new Error('the Rollback button is missing');
   if (button.disabled) throw new Error('the Rollback button is disabled');
   button.click();
@@ -166,7 +166,7 @@ script = '''
 [[step]]
 name = "the Rollback Changes dialog closes"
 action = "wait"
-selector = ".modal-frame .dialog[aria-label=\"Rollback Changes\"]"
+selector = ".modal-frame .dialog-root[aria-label=\"Rollback Changes\"]"
 gone = true
 timeout_ms = 15000
 
@@ -205,7 +205,7 @@ script = '''
   const label = item => (((item.querySelector('.menu-text') || {}).textContent) || '').trim();
   const until = Date.now() + 6000;
   while (Date.now() < until) {
-    const item = [...document.querySelectorAll('.popup .menu-item')].find(candidate => label(candidate) === 'Delete');
+    const item = [...document.querySelectorAll('.ui-popup .menu-item')].find(candidate => label(candidate) === 'Delete');
     if (item) {
       if (item.getAttribute('aria-disabled') === 'true') throw new Error('the Delete action is disabled for notes/scratch.txt');
       item.click();
@@ -220,7 +220,7 @@ script = '''
 [[step]]
 name = "the Delete Files dialog opens"
 action = "wait"
-selector = ".modal-frame .dialog[aria-label=\"Delete Files\"]"
+selector = ".modal-frame .dialog-root[aria-label=\"Delete Files\"]"
 timeout_ms = 15000
 
 [[step]]
@@ -228,9 +228,9 @@ name = "confirm deleting notes/scratch.txt"
 action = "eval"
 script = '''
 (() => {
-  const dialog = document.querySelector('.modal-frame .dialog[aria-label="Delete Files"]');
+  const dialog = document.querySelector('.modal-frame .dialog-root[aria-label="Delete Files"]');
   if (!dialog) throw new Error('the Delete Files dialog is missing');
-  const button = [...dialog.querySelectorAll('.dialog-south .btn')].find(candidate => (candidate.textContent || '').trim() === 'Delete');
+  const button = [...dialog.querySelectorAll('.dialog-south .ui-btn')].find(candidate => (candidate.textContent || '').trim() === 'Delete');
   if (!button) throw new Error('the Delete button is missing');
   if (button.disabled) throw new Error('the Delete button is disabled');
   button.click();
@@ -241,7 +241,7 @@ script = '''
 [[step]]
 name = "the Delete Files dialog closes"
 action = "wait"
-selector = ".modal-frame .dialog[aria-label=\"Delete Files\"]"
+selector = ".modal-frame .dialog-root[aria-label=\"Delete Files\"]"
 gone = true
 timeout_ms = 15000
 
@@ -326,7 +326,7 @@ script = '''
   const label = item => (((item.querySelector('.menu-text') || {}).textContent) || '').trim();
   const until = Date.now() + 6000;
   while (Date.now() < until) {
-    const item = [...document.querySelectorAll('.popup .menu-item')].find(candidate => label(candidate).startsWith("Merge 'feature/conflict'"));
+    const item = [...document.querySelectorAll('.ui-popup .menu-item')].find(candidate => label(candidate).startsWith("Merge 'feature/conflict'"));
     if (item) {
       if (item.getAttribute('aria-disabled') === 'true') throw new Error('the merge action is disabled');
       item.click();
@@ -342,7 +342,7 @@ script = '''
 [[step]]
 name = "the Merge confirmation dialog opens"
 action = "wait"
-selector = ".modal-frame .dialog[aria-label=\"Merge\"]"
+selector = ".modal-frame .dialog-root[aria-label=\"Merge\"]"
 timeout_ms = 20000
 
 [[step]]
@@ -350,13 +350,13 @@ name = "confirm the Merge dialog"
 action = "eval"
 script = '''
 (() => {
-  const dialog = document.querySelector('.modal-frame .dialog[aria-label="Merge"]');
+  const dialog = document.querySelector('.modal-frame .dialog-root[aria-label="Merge"]');
   if (!dialog) throw new Error('the Merge confirmation dialog is missing');
   const text = dialog.textContent || '';
   if (!text.includes('The index and tracked files must be clean.')) {
     throw new Error('the Merge confirmation dialog is missing the clean-worktree notice: ' + text);
   }
-  const button = [...dialog.querySelectorAll('.dialog-south .btn')].find(candidate => (candidate.textContent || '').trim() === 'Merge');
+  const button = [...dialog.querySelectorAll('.dialog-south .ui-btn')].find(candidate => (candidate.textContent || '').trim() === 'Merge');
   if (!button) throw new Error('the Merge button is missing from the confirmation dialog');
   if (button.disabled) throw new Error('the Merge button is disabled');
   button.click();
@@ -367,7 +367,7 @@ script = '''
 [[step]]
 name = "the Merge confirmation dialog closes"
 action = "wait"
-selector = ".modal-frame .dialog[aria-label=\"Merge\"]"
+selector = ".modal-frame .dialog-root[aria-label=\"Merge\"]"
 gone = true
 timeout_ms = 20000
 
@@ -375,7 +375,7 @@ timeout_ms = 20000
 [[step]]
 name = "the Conflicts dialog opens"
 action = "wait"
-selector = ".modal-frame .dialog[aria-label=\"Conflicts\"]"
+selector = ".modal-frame .dialog-root[aria-label=\"Conflicts\"]"
 timeout_ms = 30000
 
 [[step]]
@@ -383,7 +383,7 @@ name = "the dialog lists the conflicting file"
 action = "eval"
 script = '''
 (() => {
-  const dialog = document.querySelector('.modal-frame .dialog[aria-label="Conflicts"]');
+  const dialog = document.querySelector('.modal-frame .dialog-root[aria-label="Conflicts"]');
   if (!dialog) throw new Error('the Conflicts dialog is missing');
   const rows = dialog.querySelectorAll('.conflicts-table tbody tr[data-key]');
   if (!rows.length) throw new Error('the conflicts table has no file rows');
@@ -402,7 +402,7 @@ script = '''
   const deadline = Date.now() + 6000;
   let banners = [];
   while (Date.now() < deadline) {
-    banners = [...document.querySelectorAll('.commit-sidebar .banner')].map(banner => (banner.textContent || '').trim());
+    banners = [...document.querySelectorAll('.commit-sidebar .ui-banner')].map(banner => (banner.textContent || '').trim());
     if (banners.some(text => /conflict|merge/i.test(text))) return banners.join(' | ');
     await wait(200);
   }
@@ -416,9 +416,9 @@ name = "resolve the conflict manually (opens the 3-way merge window)"
 action = "eval"
 script = '''
 (() => {
-  const dialog = document.querySelector('.modal-frame .dialog[aria-label="Conflicts"]');
+  const dialog = document.querySelector('.modal-frame .dialog-root[aria-label="Conflicts"]');
   if (!dialog) throw new Error('the Conflicts dialog is missing');
-  const button = [...dialog.querySelectorAll('.dialog-south .btn')].find(candidate => (candidate.textContent || '').trim() === 'Resolve Manually');
+  const button = [...dialog.querySelectorAll('.dialog-south .ui-btn')].find(candidate => (candidate.textContent || '').trim() === 'Resolve Manually');
   if (!button) throw new Error('the "Resolve Manually" button is missing');
   if (button.disabled) throw new Error('the "Resolve Manually" button is disabled');
   button.click();
@@ -435,7 +435,7 @@ script = '''
   const deadline = Date.now() + 8000;
   let state = '';
   while (Date.now() < deadline) {
-    const dialog = document.querySelector('.modal-frame .dialog[aria-label="Conflicts"]');
+    const dialog = document.querySelector('.modal-frame .dialog-root[aria-label="Conflicts"]');
     if (!dialog) throw new Error('the Conflicts dialog disappeared while opening the merge window');
     state = (dialog.textContent || '').slice(0, 120);
     // The dialog disables its table while `dialog.open` runs; it must come back.
@@ -452,9 +452,9 @@ name = "close the Conflicts dialog"
 action = "eval"
 script = '''
 (() => {
-  const dialog = document.querySelector('.modal-frame .dialog[aria-label="Conflicts"]');
+  const dialog = document.querySelector('.modal-frame .dialog-root[aria-label="Conflicts"]');
   if (!dialog) throw new Error('the Conflicts dialog is missing');
-  const button = [...dialog.querySelectorAll('.dialog-south .btn')].find(candidate => (candidate.textContent || '').trim() === 'Close');
+  const button = [...dialog.querySelectorAll('.dialog-south .ui-btn')].find(candidate => (candidate.textContent || '').trim() === 'Close');
   if (!button) throw new Error('the Close button of the Conflicts dialog is missing');
   button.click();
   return 'close requested';
@@ -464,7 +464,7 @@ script = '''
 [[step]]
 name = "the modal closes cleanly"
 action = "wait"
-selector = ".modal-frame .dialog[aria-label=\"Conflicts\"]"
+selector = ".modal-frame .dialog-root[aria-label=\"Conflicts\"]"
 gone = true
 timeout_ms = 20000
 
@@ -477,7 +477,7 @@ target = ".modal-frame"
 [[step]]
 name = "no error balloon is shown"
 action = "assert-hidden"
-target = ".toast.error"
+target = ".shell-toast.error"
 
 [[step]]
 name = "no page error was logged"

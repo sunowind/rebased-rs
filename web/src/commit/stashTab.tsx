@@ -125,7 +125,7 @@ export function StashTab({ state, activeRoot, onOpenFile }: StashTabProps) {
       key: stashKey(s),
       label: s.message,
       text: s.message,
-      prefix: <span class="secondary stash-ref">{s.ref.replace(/^stash@\{(\d+)\}$/, '$1')}</span>,
+      prefix: <span class="ui-secondary stash-ref">{s.ref.replace(/^stash@\{(\d+)\}$/, '$1')}</span>,
       hint: `${s.branch ?? ''}`,
       tip: s.branch
         ? t('{0} created on {1} at {2}', s.ref, s.branch, formatDate(s.date))
@@ -272,7 +272,7 @@ export function StashTab({ state, activeRoot, onOpenFile }: StashTabProps) {
       <div class="empty-text">
         {t('No stashes or shelves added.')}
         <br />
-        <button type="button" class="link" disabled={!createRoot} onClick={createStash}>
+        <button type="button" class="ui-link" disabled={!createRoot} onClick={createStash}>
           {t('Stash Changes…')}
         </button>
       </div>
@@ -329,7 +329,7 @@ export function StashTab({ state, activeRoot, onOpenFile }: StashTabProps) {
             ) : files ? (
               t('No changes')
             ) : (
-              <span class="spinner" style={{ display: 'inline-block' }} />
+              <span class="ui-spinner" style={{ display: 'inline-block' }} />
             )
           }
         />

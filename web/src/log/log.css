@@ -79,7 +79,7 @@
   outline-offset: -1px;
 }
 
-.center {
+.log-center {
   min-height: 0;
   flex: 1;
   min-width: 0;
@@ -101,7 +101,7 @@
   min-width: 0;
   border-bottom: 1px solid var(--border-subtle);
 }
-.filter-bar .filters {
+.filter-bar .log-filters {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -128,7 +128,7 @@
 /* Narrow windows (e.g. 1024x680): tighter toolbar gaps so the filter bar keeps one row. */
 @media (max-width: 1200px) {
   .filter-bar,
-  .filter-bar .filters {
+  .filter-bar .log-filters {
     gap: 1px;
     row-gap: 2px;
   }
@@ -225,11 +225,11 @@
 
 /* ---------- Filter popovers (Branch / User / Date "Select…") ---------- */
 /* The anchored popup frame of lib/menu sets a vertical-only padding; the filter forms need a box. */
-.popup.filter-popup-host {
+.ui-popup.filter-popup-host {
   width: 300px;
   padding: 8px 10px 10px;
 }
-.popup.path-tree-popup-host {
+.ui-popup.path-tree-popup-host {
   width: 380px;
   max-width: calc(100vw - 24px);
 }
@@ -444,20 +444,20 @@
   border-bottom: 1px solid var(--border-subtle);
   user-select: none;
 }
-.log-header .cell {
+.log-header .log-cell {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.log-header .cell.root-head {
+.log-header .log-cell.root-head {
   width: 6px;
   flex: none;
   margin-right: 4px;
 }
-.log-header .cell.root-head.named {
+.log-header .log-cell.root-head.named {
   width: 96px;
 }
-.log-header .cell.signature {
+.log-header .log-cell.signature {
   justify-content: flex-start;
 }
 .log-table {
@@ -502,27 +502,27 @@
   --row-bg: var(--bg-selection);
 }
 .log-row.dim .subject-text,
-.log-row.dim .cell {
+.log-row.dim .log-cell {
   color: var(--fg-secondary);
 }
 .log-row.bold .subject-text {
   font-weight: 600;
 }
-/* Interactive text buttons of the log tab (status links, banners) keep the .link look. */
-button.link {
+/* Interactive text buttons of the log tab (status links, banners) keep the .ui-link look. */
+button.ui-link {
   border: none;
   background: none;
   padding: 0;
   font: inherit;
   text-align: left;
 }
-.cell {
+.log-cell {
   overflow: hidden;
   text-overflow: ellipsis;
   padding: 0 6px;
   flex: none;
 }
-.cell.subject {
+.log-cell.subject {
   flex: 1;
   min-width: 80px;
   display: flex;
@@ -538,12 +538,12 @@ button.link {
   /* Primary information of the row: full-contrast foreground, slightly firmer weight. */
   font-weight: 450;
 }
-.graph {
+.log-graph {
   flex: none;
   /* Multi-lane graphs stay inside their column instead of overlapping the commit subject. */
   overflow: hidden;
 }
-.refs {
+.log-refs {
   display: flex;
   gap: 6px;
   /* References keep their natural width (up to a share of the row) and the subject text gives way first: the
@@ -556,7 +556,7 @@ button.link {
   justify-content: flex-start;
   margin-left: 8px;
 }
-.refs.left {
+.log-refs.left {
   margin-left: 0;
   margin-right: 6px;
   order: -1;
@@ -576,7 +576,7 @@ button.link {
   text-overflow: ellipsis;
 }
 /* Above base.css `.ref-label .ref-icon` (10px): the ref pill is 14px like the IntelliJ branch label. */
-.refs .ref-label .ref-icon {
+.log-refs .ref-label .ref-icon {
   width: 14px;
   height: 14px;
   flex: none;
@@ -598,30 +598,30 @@ button.link {
 .ref-icon.multi {
   background: linear-gradient(90deg, var(--c1) 50%, var(--c2) 50%);
 }
-.cell.author {
+.log-cell.author {
   color: var(--fg-secondary);
 }
-.cell.date,
-.cell.hash,
+.log-cell.date,
+.log-cell.hash,
 .ab-counts {
   font-variant-numeric: tabular-nums;
 }
-.cell.date,
-.cell.hash {
+.log-cell.date,
+.log-cell.hash {
   color: var(--fg-secondary);
 }
-.cell.hash {
+.log-cell.hash {
   font-family: "JetBrains Mono", "SF Mono", Menlo, monospace;
   font-size: 12px;
   letter-spacing: 0.01em;
 }
-.log-row.selected .cell,
+.log-row.selected .log-cell,
 .log-row.selected .subject-text {
   color: var(--fg);
 }
-.log-row:hover:not(.selected) .cell.author,
-.log-row:hover:not(.selected) .cell.date,
-.log-row:hover:not(.selected) .cell.hash {
+.log-row:hover:not(.selected) .log-cell.author,
+.log-row:hover:not(.selected) .log-cell.date,
+.log-row:hover:not(.selected) .log-cell.hash {
   color: var(--fg-info);
 }
 .col-resizer {
@@ -668,7 +668,7 @@ button.link {
 .filter-chip:focus-visible,
 .inline-toggle:focus-visible,
 .log-row:focus-visible,
-button.link:focus-visible {
+button.ui-link:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: -1px;
   border-radius: 4px;
@@ -689,7 +689,7 @@ button.link:focus-visible {
   height: 100%;
   background: var(--bg-editor);
 }
-.details {
+.log-details {
   overflow: auto;
   overscroll-behavior: contain;
   padding: 12px 16px 18px;
@@ -698,47 +698,47 @@ button.link:focus-visible {
   flex: 1;
   min-height: 0;
 }
-.details .subject-line {
+.log-details .subject-line {
   font-family: "JetBrains Mono", "SF Mono", Menlo, monospace;
   font-weight: 600;
   white-space: pre-wrap;
   word-break: break-word;
   margin-bottom: 12px;
 }
-.details .body {
+.log-details .body {
   font-family: "JetBrains Mono", "SF Mono", Menlo, monospace;
   white-space: pre-wrap;
   word-break: break-word;
   margin: -6px 0 14px;
 }
-.details .meta {
+.log-details .meta {
   color: var(--fg-secondary);
 }
-.details .meta .hash {
+.log-details .meta .hash {
   cursor: pointer;
   font-family: "JetBrains Mono", "SF Mono", Menlo, monospace;
   font-variant-numeric: tabular-nums;
 }
-.details .meta .committer {
+.log-details .meta .committer {
   color: var(--fg-secondary);
 }
-.details .section {
+.log-details .section {
   margin-top: 14px;
 }
-.details .commit-sep {
+.log-details .commit-sep {
   border-top: 1px solid var(--separator);
   margin: 14px 0;
 }
-.details .branch-list {
+.log-details .branch-list {
   word-break: break-word;
 }
 /* References of the Details panel wrap instead of being clipped. */
-.details .refs {
+.log-details .log-refs {
   flex-wrap: wrap;
   max-width: 100%;
   overflow: visible;
 }
-.details .sig {
+.log-details .sig {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -785,7 +785,7 @@ button.link:focus-visible {
   flex: 1;
   margin: 0;
 }
-.star {
+.log-star {
   width: 16px;
   height: 16px;
   flex: none;
@@ -826,7 +826,7 @@ button.link:focus-visible {
 
 /* Root color strip of the multi-root log (VcsLogColorManager), with names when "Root Names" is on. Consecutive
    commits of one repository form a single strip: only its ends are inset and rounded. */
-.cell.root {
+.log-cell.root {
   width: 6px;
   align-self: stretch;
   padding: 0;
@@ -834,17 +834,17 @@ button.link:focus-visible {
   border-radius: 2px;
   flex: none;
 }
-.cell.root.joined-top {
+.log-cell.root.joined-top {
   margin-top: 0;
   border-top-left-radius: 0;
   border-top-right-radius: 0;
 }
-.cell.root.joined-bottom {
+.log-cell.root.joined-bottom {
   margin-bottom: 0;
   border-bottom-left-radius: 0;
   border-bottom-right-radius: 0;
 }
-.cell.root.named {
+.log-cell.root.named {
   width: 96px;
   padding: 0 6px;
   display: flex;
@@ -852,7 +852,7 @@ button.link:focus-visible {
   color: var(--fg);
   font-size: 12px;
 }
-.cell.signature {
+.log-cell.signature {
   display: flex;
   align-items: center;
   justify-content: center;

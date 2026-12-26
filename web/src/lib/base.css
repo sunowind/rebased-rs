@@ -176,32 +176,29 @@ body {
   flex-direction: column;
 }
 
-.mono {
+.ui-mono {
   font-family: "JetBrains Mono", "SF Mono", Menlo, monospace;
 }
 
 a,
-.link {
+.ui-link {
   color: var(--fg-link);
   text-decoration: none;
   cursor: pointer;
 }
 a:hover,
-.link:hover {
+.ui-link:hover {
   text-decoration: underline;
 }
 a:focus-visible,
-.link:focus-visible {
+.ui-link:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 1px;
   border-radius: 2px;
 }
 
-.secondary {
+.ui-secondary {
   color: var(--fg-secondary);
-}
-.info {
-  color: var(--fg-info);
 }
 .error-text {
   color: var(--fg-error);
@@ -227,7 +224,7 @@ a:focus-visible,
 }
 
 /* ---------- Icons ---------- */
-.icon {
+.ui-icon {
   width: 16px;
   height: 16px;
   flex: none;
@@ -235,21 +232,21 @@ a:focus-visible,
   vertical-align: middle;
   pointer-events: none;
 }
-.icon.s12 {
+.ui-icon.s12 {
   width: 12px;
   height: 12px;
 }
-.icon.s14 {
+.ui-icon.s14 {
   width: 14px;
   height: 14px;
 }
-.icon.s20 {
+.ui-icon.s20 {
   width: 20px;
   height: 20px;
 }
 
 /* ---------- Toolbar & action buttons (ActionButton: 26x26 hit area, 4px arc) ---------- */
-.toolbar {
+.ui-toolbar {
   display: flex;
   align-items: center;
   gap: 2px;
@@ -257,11 +254,11 @@ a:focus-visible,
   min-height: 34px;
   flex: none;
 }
-.toolbar.vertical {
+.ui-toolbar.vertical {
   flex-direction: column;
   padding: 6px 0;
 }
-.toolbar .spacer {
+.ui-toolbar .spacer {
   flex: 1;
 }
 .toolbar-separator {
@@ -318,7 +315,7 @@ a:focus-visible,
 }
 
 /* ---------- Buttons (Button: 28px height, 6px arc — slightly softer than the 4px grid) ---------- */
-.btn {
+.ui-btn {
   height: 28px;
   min-width: 72px;
   padding: 0 14px;
@@ -338,39 +335,39 @@ a:focus-visible,
     border-color 120ms ease-out,
     color 120ms ease-out;
 }
-.btn:hover:not(:disabled) {
+.ui-btn:hover:not(:disabled) {
   background: var(--bg-btn-hover);
   border-color: var(--border-btn-hover);
 }
-.btn.primary {
+.ui-btn.primary {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--accent-fg);
   box-shadow: 0 1px 2px color-mix(in srgb, var(--accent) 35%, transparent);
 }
-.btn.primary:hover:not(:disabled) {
+.ui-btn.primary:hover:not(:disabled) {
   background: var(--bg-btn-primary-hover);
   border-color: var(--bg-btn-primary-hover);
 }
-.btn:disabled {
+.ui-btn:disabled {
   color: var(--fg-disabled);
   border-color: var(--border-subtle);
 }
-.btn.primary:disabled {
+.ui-btn.primary:disabled {
   background: var(--bg);
 }
-.btn:focus-visible {
+.ui-btn:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
 .btn-split {
   display: inline-flex;
 }
-.btn-split .btn:first-child {
+.btn-split .ui-btn:first-child {
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
 }
-.btn-split .btn.arrow {
+.btn-split .ui-btn.arrow {
   min-width: 0;
   width: 26px;
   padding: 0;
@@ -379,12 +376,12 @@ a:focus-visible,
   border-left: 1px solid var(--border-control);
   margin-left: -1px;
 }
-.btn-split .btn.primary.arrow {
+.btn-split .ui-btn.primary.arrow {
   border-left-color: rgba(255, 255, 255, 0.3);
 }
 
 /* ---------- Segmented mode switch ---------- */
-.segmented {
+.ui-segmented {
   display: inline-flex;
   align-items: center;
   flex: none;
@@ -394,7 +391,7 @@ a:focus-visible,
   background: var(--bg-input);
 }
 
-.segmented > button {
+.ui-segmented > button {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -409,22 +406,22 @@ a:focus-visible,
   cursor: pointer;
 }
 
-.segmented > button:hover:not(:disabled) {
+.ui-segmented > button:hover:not(:disabled) {
   color: var(--fg);
   background: var(--bg-hover);
 }
 
-.segmented > button.selected {
+.ui-segmented > button.selected {
   color: var(--fg);
   background: var(--bg-selection);
 }
 
-.segmented > button:disabled {
+.ui-segmented > button:disabled {
   color: var(--fg-disabled);
   cursor: default;
 }
 
-.segmented > button:focus-visible {
+.ui-segmented > button:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: -1px;
 }
@@ -467,14 +464,14 @@ select.combo {
   padding: 0 4px;
 }
 
-.checkbox {
+.ui-checkbox {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   cursor: pointer;
   min-height: 24px;
 }
-.checkbox input,
+.ui-checkbox input,
 .tree-check {
   appearance: none;
   -webkit-appearance: none;
@@ -487,13 +484,13 @@ select.combo {
   flex: none;
   position: relative;
 }
-.checkbox input:checked,
+.ui-checkbox input:checked,
 .tree-check:checked,
 .tree-check.indeterminate {
   background: var(--accent);
   border-color: var(--accent);
 }
-.checkbox input:checked::after,
+.ui-checkbox input:checked::after,
 .tree-check:checked::after {
   content: "";
   position: absolute;
@@ -514,28 +511,28 @@ select.combo {
   height: 2px;
   background: #fff;
 }
-.checkbox input:focus-visible,
+.ui-checkbox input:focus-visible,
 .tree-check:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
-.checkbox.disabled {
+.ui-checkbox.disabled {
   color: var(--fg-disabled);
 }
-.checkbox.disabled input,
-.checkbox input:disabled {
+.ui-checkbox.disabled input,
+.ui-checkbox input:disabled {
   opacity: 0.45;
 }
 /* Light theme: a disabled checkbox must stay a visible outline on #ffffff / #f3f4f6 instead of
  * dissolving into the surface (45% opacity alone leaves ~1.05:1 on the box border). */
-.ij-light .checkbox.disabled input,
-.ij-light .checkbox input:disabled {
+.ij-light .ui-checkbox.disabled input,
+.ij-light .ui-checkbox input:disabled {
   opacity: 0.7;
   outline: 1px solid var(--border-control);
   outline-offset: 1px;
 }
 /* Same for disabled text fields / buttons: the light hairline tokens are too faint to read a control. */
-.ij-light .btn:disabled {
+.ij-light .ui-btn:disabled {
   border-color: var(--border-control);
 }
 .ij-light input:disabled,
@@ -544,23 +541,23 @@ select.combo {
   border-color: var(--border-control);
 }
 
-.radio {
+.ui-radio {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   min-height: 24px;
 }
-.radio input {
+.ui-radio input {
   accent-color: var(--accent);
   margin: 0;
 }
-.radio input:focus-visible {
+.ui-radio input:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 
 /* ---------- Tree / list rows (rowHeight 24) ---------- */
-.tree {
+.ui-tree {
   outline: none;
   overflow: auto;
   overscroll-behavior: contain;
@@ -568,7 +565,7 @@ select.combo {
   flex: 1;
   min-height: 0;
 }
-.tree:focus-visible {
+.ui-tree:focus-visible {
   outline: 1px solid var(--focus);
   outline-offset: -1px;
 }
@@ -589,8 +586,8 @@ select.combo {
 .tree-row.selected {
   background: var(--bg-selection-inactive);
 }
-.tree:focus .tree-row.selected,
-.tree:focus-within .tree-row.selected {
+.ui-tree:focus .tree-row.selected,
+.ui-tree:focus-within .tree-row.selected {
   background: var(--bg-selection);
 }
 .tree-row .chevron {
@@ -634,7 +631,7 @@ select.combo {
 }
 
 /* ---------- Popup / context menu ---------- */
-.popup {
+.ui-popup {
   position: fixed;
   z-index: var(--z-menu);
   background: var(--bg-popup);
@@ -724,7 +721,7 @@ select.combo {
 }
 
 /* ---------- Tooltip ---------- */
-.tooltip {
+.ui-tooltip {
   position: fixed;
   z-index: var(--z-tooltip);
   background: var(--bg-tooltip);
@@ -736,42 +733,42 @@ select.combo {
   pointer-events: none;
   white-space: pre-wrap;
 }
-.tooltip .shortcut {
+.ui-tooltip .shortcut {
   color: var(--fg-info);
   margin-left: 8px;
 }
 
 /* ---------- Splitters ---------- */
-.split {
+.ui-split {
   display: flex;
   flex: 1;
   min-height: 0;
   min-width: 0;
 }
-.split.vertical {
+.ui-split.vertical {
   flex-direction: column;
 }
-.split > .pane {
+.ui-split > .pane {
   overflow: hidden;
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
 }
-.splitter {
+.ui-splitter {
   flex: none;
   background: var(--border);
   position: relative;
 }
-.split:not(.vertical) > .splitter {
+.ui-split:not(.vertical) > .ui-splitter {
   width: 1px;
   cursor: col-resize;
 }
-.split.vertical > .splitter {
+.ui-split.vertical > .ui-splitter {
   height: 1px;
   cursor: row-resize;
 }
-.splitter::after {
+.ui-splitter::after {
   content: "";
   position: absolute;
   inset: -3px;
@@ -805,7 +802,7 @@ select.combo {
 }
 
 /* ---------- Banner (EditorNotificationPanel / ongoing operation banner) ---------- */
-.banner {
+.ui-banner {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -814,13 +811,13 @@ select.combo {
   border-bottom: 1px solid var(--border);
   flex: none;
 }
-.banner.warning {
+.ui-banner.warning {
   background: var(--bg-banner-warning);
 }
-.banner.error {
+.ui-banner.error {
   background: var(--bg-banner-error);
 }
-.banner .spacer {
+.ui-banner .spacer {
   flex: 1;
 }
 
@@ -829,13 +826,13 @@ select.combo {
   text-align: center;
   padding: 24px 12px;
 }
-.empty-text .link {
+.empty-text .ui-link {
   display: inline-block;
   margin-top: 4px;
 }
 
 /* Loading spinner (AnimatedIcon "dots") */
-.spinner {
+.ui-spinner {
   width: 14px;
   height: 14px;
   border-radius: 50%;
@@ -915,20 +912,20 @@ a,
 button,
 select,
 summary,
-label.checkbox,
-label.radio,
+label.ui-checkbox,
+label.ui-radio,
 input[type="checkbox"],
 input[type="radio"],
 [role="button"],
-.link,
+.ui-link,
 .action-button,
-.btn,
+.ui-btn,
 .tw-tab,
 .menu-item,
 .tree-row,
 .tree-row .chevron,
 .tree-check,
-.table tbody tr,
+.ui-table tbody tr,
 .log-row,
 .ref-label,
 .graph-arrow,
@@ -962,10 +959,11 @@ textarea,
   cursor: text;
 }
 :disabled,
-.disabled,
+.amend-target.disabled,
+.conflicts-box.disabled,
 .menu-item.disabled,
-.checkbox.disabled,
-.btn:disabled,
+.ui-checkbox.disabled,
+.ui-btn:disabled,
 .action-button:disabled {
   cursor: default;
 }
@@ -977,7 +975,7 @@ textarea,
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .spinner {
+  .ui-spinner {
     animation: none;
   }
   /* Motion is opt-in only: transitions snap, looping animations run once. */

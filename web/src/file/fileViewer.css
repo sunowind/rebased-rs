@@ -144,7 +144,7 @@
   white-space: nowrap;
 }
 
-.file-conflict-banner .link {
+.file-conflict-banner .ui-link {
   flex: none;
   white-space: nowrap;
   color: var(--fg-link);
@@ -155,11 +155,11 @@
   cursor: pointer;
 }
 
-.file-conflict-banner .link:hover {
+.file-conflict-banner .ui-link:hover {
   text-decoration: underline;
 }
 
-.file-conflict-banner .link:focus-visible {
+.file-conflict-banner .ui-link:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
   border-radius: 3px;

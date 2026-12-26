@@ -38,7 +38,7 @@ registerDialog<ConfirmProps>('confirm', ({ props, submit, cancel }) => {
       </div>
       {props.details && (
         <pre
-          class="mono secondary"
+          class="ui-mono ui-secondary"
           style={{ whiteSpace: 'pre-wrap', margin: 0, maxHeight: '240px', overflow: 'auto', userSelect: 'text' }}
         >
           {props.details}

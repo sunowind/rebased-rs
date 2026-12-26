@@ -600,7 +600,7 @@ describe('CommitTab: changes tree', () => {
     for (const { root } of [b, a]) {
       rerender(<CommitSidebar activeRoot={root} />);
       const resolve = await screen.findByRole('button', { name: 'Resolve…' });
-      expect(resolve.closest('.banner')).not.toBeNull();
+      expect(resolve.closest('.ui-banner')).not.toBeNull();
       expect(screen.queryByRole('button', { name: 'Continue Rebase' })).toBeNull();
       await act(async () => {
         fireEvent.click(resolve);
@@ -1513,7 +1513,7 @@ describe('CommitPanel', () => {
           fireEvent.input(author(), { target: { value } });
           press('Enter');
         };
-        const buttons = () => Array.from(document.querySelectorAll<HTMLButtonElement>('.commit-buttons button.btn'));
+        const buttons = () => Array.from(document.querySelectorAll<HTMLButtonElement>('.commit-buttons button.ui-btn'));
         const expectBlocked = () => {
           expect(buttons().map((button) => button.disabled)).toEqual([true, true]);
           for (const button of buttons()) button.click();

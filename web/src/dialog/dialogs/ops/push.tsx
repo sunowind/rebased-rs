@@ -301,15 +301,15 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
         <div class="ops-target-heading">{t('Push targets')}</div>
         {checked.length === 0 ? (
           <>
-            <div class="secondary">{t('No push targets selected.')}</div>
-            {repos.length === 1 && <div class="mono">{repos[0].root}</div>}
+            <div class="ui-secondary">{t('No push targets selected.')}</div>
+            {repos.length === 1 && <div class="ui-mono">{repos[0].root}</div>}
           </>
         ) : (
           <ul class="ops-target-list ops-target-list-scroll">
             {checked.map((repo) => (
               <li class="ops-push-destination" key={repo.root}>
-                <span class="mono">{repo.root}</span>
-                <span class="mono ops-push-ref">
+                <span class="ui-mono">{repo.root}</span>
+                <span class="ui-mono ops-push-ref">
                   {repo.source} → {repo.remote}/{repo.target}
                 </span>
               </li>
@@ -350,7 +350,7 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
                   )}
                   <span class="push-target" style={{ fontWeight: 'normal' }}>
                     <span>{r.source}</span>
-                    <span class="secondary">&nbsp;→&nbsp;</span>
+                    <span class="ui-secondary">&nbsp;→&nbsp;</span>
                     {r.problem ? (
                       <span class="error-text">{r.problem}</span>
                     ) : editing?.root === r.root && editing.what === 'target' ? (
@@ -386,7 +386,7 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
                         >
                           {r.target}
                         </span>
-                        {r.previewPending && <span class="secondary">{t('Loading…')}</span>}
+                        {r.previewPending && <span class="ui-secondary">{t('Loading…')}</span>}
                         {r.previewError && <span class="error-text">{r.previewError}</span>}
                         {r.isNew && (
                           <span class="push-tag" style={{ marginLeft: '6px' }}>
@@ -428,15 +428,15 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
               <ul class="ops-target-list">
                 {previewRepos.map((r) => (
                   <li key={r.root} title={r.root}>
-                    <span class="mono">{repoLabel(r)}</span>
-                    {!checkedRoots.has(r.root) && <span class="secondary">{t('Not selected for push')}</span>}
+                    <span class="ui-mono">{repoLabel(r)}</span>
+                    {!checkedRoots.has(r.root) && <span class="ui-secondary">{t('Not selected for push')}</span>}
                   </li>
                 ))}
               </ul>
             </section>
           )}
-          <div class="toolbar" style={{ minHeight: '30px', borderBottom: '1px solid var(--border-subtle)' }}>
-            <span class="secondary">
+          <div class="ui-toolbar" style={{ minHeight: '30px', borderBottom: '1px solid var(--border-subtle)' }}>
+            <span class="ui-secondary">
               {changes.length ? (changes.length === 1 ? t('1 file') : t('{0} files', changes.length)) : ''}
             </span>
             <span class="spacer" />
@@ -472,8 +472,8 @@ registerDialog<PushProps>('ops.push', ({ props, submit, cancel, dialogId }) => {
               {detailsCommit.body && detailsCommit.body !== detailsCommit.subject && (
                 <div style={{ marginBottom: '6px' }}>{detailsCommit.body.split('\n').slice(1).join('\n').trim()}</div>
               )}
-              <div class="secondary">
-                <span class="mono">{detailsCommit.hash.slice(0, 8)}</span>{' '}
+              <div class="ui-secondary">
+                <span class="ui-mono">{detailsCommit.hash.slice(0, 8)}</span>{' '}
                 {t(
                   '{0} on {1}',
                   detailsCommit.authorEmail

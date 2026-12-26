@@ -1,72 +1,72 @@
-/* Commit feature dialogs (web/src/dialog/dialogs/commit). All rules are scoped under `.dialog`. */
+/* Commit feature dialogs (web/src/dialog/dialogs/commit). All rules are scoped under `.dialog-root`. */
 
 /* Conflicts dialog (IterativeMergeFlowDelegate). */
-.dialog .conflicts-description {
+.dialog-root .conflicts-description {
   display: flex;
   align-items: center;
   gap: 6px;
   margin: 8px 0 4px;
 }
-.dialog .conflicts-actions {
+.dialog-root .conflicts-actions {
   display: flex;
   align-items: center;
   gap: 8px;
 }
-.dialog .conflicts-magic {
+.dialog-root .conflicts-magic {
   display: inline-flex;
   align-items: center;
   gap: 6px;
 }
-.dialog .conflicts-status {
+.dialog-root .conflicts-status {
   flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.dialog .conflicts-box {
+.dialog-root .conflicts-box {
   flex: 1;
   min-height: 0;
   overflow: auto;
   position: relative;
 }
-.dialog .conflicts-box.disabled::after {
+.dialog-root .conflicts-box.disabled::after {
   content: "";
   position: absolute;
   inset: 0;
   background: var(--bg-banner-info);
   opacity: 0.4;
 }
-.dialog .conflicts-table thead th {
+.dialog-root .conflicts-table thead th {
   color: var(--fg-secondary);
   font-weight: normal;
 }
-.dialog .conflicts-table tbody tr {
+.dialog-root .conflicts-table tbody tr {
   height: 28px;
 }
-.dialog .conflicts-node {
+.dialog-root .conflicts-node {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   white-space: nowrap;
 }
-.dialog .conflicts-group .conflicts-node .secondary {
+.dialog-root .conflicts-group .conflicts-node .ui-secondary {
   margin-left: 4px;
 }
-.dialog .conflicts-side {
+.dialog-root .conflicts-side {
   white-space: nowrap;
   padding-left: 6px;
 }
-.dialog .conflicts-side-label {
+.dialog-root .conflicts-side-label {
   margin-right: 8px;
 }
-.dialog .btn.conflicts-accept {
+.dialog-root .ui-btn.conflicts-accept {
   height: 20px;
   min-width: 0;
   padding: 0 10px;
   font-size: 12px;
 }
-.dialog .conflicts-badge {
+.dialog-root .conflicts-badge {
   margin-left: 6px;
   padding: 0 7px;
   border-radius: 8px;
@@ -76,7 +76,7 @@
   color: var(--fg-secondary);
   background: color-mix(in srgb, var(--fg-secondary) 16%, transparent);
 }
-.dialog .conflicts-badge.modified {
+.dialog-root .conflicts-badge.modified {
   color: var(--status-modified);
   background: color-mix(in srgb, var(--status-modified) 16%, transparent);
 }

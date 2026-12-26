@@ -161,7 +161,7 @@ async function mount(mode: 'editor' | 'welcome' | 'rail' | 'log' = 'editor') {
     render(<App />);
   });
   if (empty) {
-    expect(document.querySelector('.welcome')).toBeTruthy();
+    expect(document.querySelector('.shell-welcome')).toBeTruthy();
     focus(screen.getByRole('button', { name: 'Git Console' }));
     return;
   }
@@ -479,7 +479,7 @@ it('A75–86: welcome protects repository-only actions but still offers palette,
     press(keys.open);
   });
   expect(calls('appPickAndOpenRepo')).toHaveLength(1);
-  expect(document.querySelector('.welcome')).toBeTruthy();
+  expect(document.querySelector('.shell-welcome')).toBeTruthy();
 });
 
 it('AC-4B.1: menu:gitCommit / menu:gitPush / menu:gitBranches route to shell handlers without JS eval', async () => {

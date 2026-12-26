@@ -1,16 +1,16 @@
 /* Keep the existing chip geometry; give the two native controls independent
    focus and hover states inside the active filter tint. */
-.filters .filter-chip {
+.log-filters .filter-chip {
   padding: 0;
   gap: 0;
   cursor: default;
 }
 
-.filters .filter-chip:hover {
+.log-filters .filter-chip:hover {
   background: transparent;
 }
 
-.filters .filter-chip.active {
+.log-filters .filter-chip.active {
   background: var(--bg-current-branch);
 }
 

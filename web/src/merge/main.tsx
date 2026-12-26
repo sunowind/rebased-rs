@@ -557,7 +557,7 @@ export function MergeApp({ init, winId }: { init: MergeEditorInit; winId: string
         }
         return;
       }
-      if (document.querySelector('.popup')) return;
+      if (document.querySelector('.ui-popup')) return;
       if (e.key === 'F7' && !e.ctrlKey && !e.altKey && !e.metaKey) {
         e.preventDefault();
         c.navigate(e.shiftKey ? -1 : 1);
@@ -675,7 +675,7 @@ export function MergeApp({ init, winId }: { init: MergeEditorInit; winId: string
             <Icon name="general/greenCheckmark" />
             <div>
               <div class="mg-balloon-title">{t('All changes have been processed')}</div>
-              <button type="button" class="link" onClick={() => void finish('RESOLVED')}>
+              <button type="button" class="ui-link" onClick={() => void finish('RESOLVED')}>
                 {t('Apply Result')}
               </button>
             </div>

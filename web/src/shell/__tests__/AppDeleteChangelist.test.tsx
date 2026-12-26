@@ -175,7 +175,7 @@ const editItem = () => screen.queryByRole('menuitem', { name: /^Edit Changelist/
 const setItem = () => screen.queryByRole('menuitem', { name: /^Set Active Changelist/ });
 const reviewScope = { id: 'cl-review', root: b, keys: [b + '\0a.txt'] };
 
-const treeAt = (name: string) => item(name).closest<HTMLElement>('.tree')!;
+const treeAt = (name: string) => item(name).closest<HTMLElement>('.ui-tree')!;
 const activateKey = { key: ' ', code: 'Space', ctrlKey: true };
 const editKey = { key: 'F2', code: 'F2' };
 
@@ -385,7 +385,7 @@ it('the shared F2 and Ctrl+Space routes retain the same selected file owner', as
   rpcTransport.replies({ commitEditChangelist: undefined, commitSetActiveChangelist: undefined });
   await screen.findByText('a.txt', { selector: '.tree-row *' });
   fireEvent.mouseDown(item('a.txt'));
-  const tree = item('a.txt').closest<HTMLElement>('.tree')!;
+  const tree = item('a.txt').closest<HTMLElement>('.ui-tree')!;
   tree.focus();
   expect(document.activeElement).toBe(tree);
   fireEvent.keyDown(tree, { key: 'F2' });
@@ -569,7 +569,7 @@ it('B083 Git Commit Files: a late success cannot steal focus or apply B’s chec
   act(() => rpcTransport.emitEvent('appActiveRepoEvent', { root: a }));
   await screen.findByText('a.txt', { selector: '.tree-row *' });
   expect(item('Peer')).toBeTruthy();
-  const tree = item('Peer').closest<HTMLElement>('.tree')!;
+  const tree = item('Peer').closest<HTMLElement>('.ui-tree')!;
   tree.focus();
   await act(async () => {
     pending.resolve();

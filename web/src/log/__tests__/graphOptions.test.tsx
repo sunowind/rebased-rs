@@ -240,7 +240,7 @@ it('switches real SVG graph rows between through-line and jump stub without chan
   const s = await open();
   await expectRows(date);
   const graph = (subject: string) =>
-    screen.getByText(subject, { exact: true }).closest('[role="row"]')!.querySelector('svg.graph')!;
+    screen.getByText(subject, { exact: true }).closest('[role="row"]')!.querySelector('svg.log-graph')!;
   expect(graph('main-02').querySelectorAll('line')).toHaveLength(2);
   expect(graph('main-04').querySelector('.graph-arrow')).toBeNull();
   await choose('Long Edges', 'View Options');
@@ -356,10 +356,10 @@ it('C03.08/.12: toggling compact and left independently preserves refs, SHA orde
   let s = await open(initial, undefined, persist);
   const row = (id: number) => screen.getByText(titles[id], { exact: true }).closest('[role=row]')!;
   const assertsRefs = (isCompact: boolean, isLeft: boolean) => {
-    const subject = row(0).querySelector('.cell.subject')!;
+    const subject = row(0).querySelector('.log-cell.subject')!;
     const text = subject.querySelector('.subject-text')!;
-    expect(subject.querySelectorAll('.refs')).toHaveLength(1);
-    const refs = subject.querySelector('.refs')!;
+    expect(subject.querySelectorAll('.log-refs')).toHaveLength(1);
+    const refs = subject.querySelector('.log-refs')!;
     expect(refs.classList.contains('left')).toBe(isLeft);
     expect([...subject.children].indexOf(refs) < [...subject.children].indexOf(text)).toBe(isLeft);
     const labels = [...refs.querySelectorAll('.ref-label')].map((node) => [

@@ -56,7 +56,7 @@ function installTooltips() {
         return;
       }
       tooltipEl = document.createElement('div');
-      tooltipEl.className = 'tooltip';
+      tooltipEl.className = 'ui-tooltip';
       tooltipEl.setAttribute('role', 'tooltip');
       tooltipEl.textContent = target.dataset.tip!;
       if (target.dataset.shortcut) {
@@ -119,7 +119,7 @@ export function ActionButton({ icon, tip, shortcut, onClick, disabled, busy, tog
         } else onClick?.(e);
       }}
     >
-      {busy ? <span class="spinner" /> : <Icon name={icon} />}
+      {busy ? <span class="ui-spinner" /> : <Icon name={icon} />}
       {menu && <span class="dropdown-mark" />}
     </button>
   );
@@ -137,7 +137,7 @@ export function Toolbar({
   style?: JSX.CSSProperties;
 }) {
   return (
-    <div class={`toolbar ${vertical ? 'vertical' : ''} ${cls ?? ''}`} style={style}>
+    <div class={`ui-toolbar ${vertical ? 'vertical' : ''} ${cls ?? ''}`} style={style}>
       {children}
     </div>
   );
@@ -167,7 +167,7 @@ export function Checkbox({
   tip?: string;
 }) {
   return (
-    <label class={`checkbox ${disabled ? 'disabled' : ''}`} data-tip={tip}>
+    <label class={`ui-checkbox ${disabled ? 'disabled' : ''}`} data-tip={tip}>
       <input
         type="checkbox"
         checked={checked}
@@ -193,7 +193,7 @@ export function Radio({
   disabled?: boolean;
 }) {
   return (
-    <label class="radio">
+    <label class="ui-radio">
       <input type="radio" name={name} checked={checked} disabled={disabled} onChange={() => onChange()} />
       <span>{label}</span>
     </label>
@@ -220,7 +220,7 @@ export function Button({
   return (
     <button
       type="button"
-      class={`btn ${primary ? 'primary' : ''}`}
+      class={`ui-btn ${primary ? 'primary' : ''}`}
       onClick={onClick}
       disabled={disabled}
       data-tip={tip}
@@ -259,7 +259,7 @@ export function Segmented<T extends string>({
   ariaLabel?: string;
 }) {
   return (
-    <span class={`segmented ${cls ?? ''}`} role="group" aria-label={ariaLabel}>
+    <span class={`ui-segmented ${cls ?? ''}`} role="group" aria-label={ariaLabel}>
       {options.map((o) => (
         <button
           key={o.value}
@@ -293,13 +293,13 @@ export function Segmented<T extends string>({
   const ref = useRef<HTMLButtonElement>(null);
   return (
     <span class="btn-split">
-      <button type="button" class={`btn ${primary ? 'primary' : ''}`} onClick={onClick} disabled={disabled}>
+      <button type="button" class={`ui-btn ${primary ? 'primary' : ''}`} onClick={onClick} disabled={disabled}>
         {children}
       </button>
       <button
         ref={ref}
         type="button"
-        class={`btn arrow ${primary ? 'primary' : ''}`}
+        class={`ui-btn arrow ${primary ? 'primary' : ''}`}
         aria-label={t('More options')}
         aria-haspopup="menu"
         disabled={disabled}
@@ -372,11 +372,11 @@ export function Split({
     : { width: `${effectiveSize}px`, flex: 'none' };
   const fill: JSX.CSSProperties = { flex: 1 };
   return (
-    <div class={`split ${vertical ? 'vertical' : ''}`} ref={ref}>
+    <div class={`ui-split ${vertical ? 'vertical' : ''}`} ref={ref}>
       <div class="pane" style={second ? fill : fixed}>
         {children[0]}
       </div>
-      <div class="splitter" onMouseDown={onDown} />
+      <div class="ui-splitter" onMouseDown={onDown} />
       <div class="pane" style={second ? fixed : fill}>
         {children[1]}
       </div>
@@ -652,7 +652,7 @@ export function Tree<T>(props: TreeProps<T>) {
 
   return (
     <div
-      class={`tree ${props.class ?? ''}`}
+      class={`ui-tree ${props.class ?? ''}`}
       ref={ref}
       role="tree"
       aria-multiselectable="true"

@@ -172,7 +172,7 @@ export function CsvPreview({ content, delimiter = ',' }: CsvPreviewProps) {
   return (
     <div class="preview-csv">
       <div class="preview-csv-scroll">
-        <table class="preview-csv-table mono">
+        <table class="preview-csv-table ui-mono">
           <thead>
             <tr>
               <th class="preview-csv-index" scope="col">

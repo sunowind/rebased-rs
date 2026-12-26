@@ -440,7 +440,7 @@ export function FileViewer({
   } else if (state.status === 'loading') {
     body = (
       <div class="file-viewer-notice" role="status">
-        <span class="spinner" />
+        <span class="ui-spinner" />
         <div class="file-viewer-notice-title">{t('Loading…')}</div>
         <div class="file-viewer-notice-text">{path}</div>
       </div>
@@ -495,15 +495,15 @@ export function FileViewer({
               )}
             </span>
             <span class="spacer" />
-            <button type="button" class="link" onClick={() => void save(true)}>
+            <button type="button" class="ui-link" onClick={() => void save(true)}>
               {t('Overwrite Disk')}
             </button>
-            <button type="button" class="link" onClick={() => void reloadFromDisk()}>
+            <button type="button" class="ui-link" onClick={() => void reloadFromDisk()}>
               {t('Reload from Disk')}
             </button>
             <button
               type="button"
-              class="link"
+              class="ui-link"
               onClick={() => {
                 reloadGeneration.current++;
                 setReloadError(undefined);

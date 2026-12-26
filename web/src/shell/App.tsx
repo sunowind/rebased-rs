@@ -1238,12 +1238,12 @@ export function App() {
               : t('{0} in {1}? Local changes may be lost.', item.label, root)}
           </div>
           <div class="shell-confirm-actions">
-            <button type="button" class="btn" onClick={close}>
+            <button type="button" class="ui-btn" onClick={close}>
               {t('Cancel')}
             </button>
             <button
               type="button"
-              class="btn"
+              class="ui-btn"
               onClick={() => {
                 if (submitted || modalsRef.current.at(-1) !== confirmation) return;
                 submitted = true;

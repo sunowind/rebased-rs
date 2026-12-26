@@ -721,8 +721,8 @@ it('C13.09: retains an actionable recovery error after the Update dialog has clo
     fireEvent.click(dialog.getByRole('button', { name: 'OK' }));
   });
   expect(screen.queryByRole('dialog')).toBeNull();
-  expect(document.querySelector('.toast.error .toast-message')?.textContent).toBe(message);
-  expect(document.querySelector('.toast.info')).toBeNull();
+  expect(document.querySelector('.shell-toast.error .toast-message')?.textContent).toBe(message);
+  expect(document.querySelector('.shell-toast.info')).toBeNull();
   expect(rpcTransport.callsOf('dialogSubmit')).toHaveLength(1);
 });
 

@@ -154,7 +154,7 @@ export function MermaidBlock({ code, class: cls }: MermaidBlockProps) {
           {t('The Mermaid diagram could not be rendered.')}
           <span class="preview-notice-detail">{error}</span>
         </div>
-        <pre class="preview-mermaid-source mono">
+        <pre class="preview-mermaid-source ui-mono">
           <code>{code}</code>
         </pre>
       </div>
@@ -165,7 +165,7 @@ export function MermaidBlock({ code, class: cls }: MermaidBlockProps) {
     <div class={`preview-mermaid ${cls ?? ''}`}>
       {rendering && !url && (
         <div class="preview-notice-inline" role="status">
-          <span class="spinner" />
+          <span class="ui-spinner" />
           {t('Rendering diagram…')}
         </div>
       )}

@@ -85,7 +85,7 @@ describe('ops.remotes', () => {
   ];
   const props = { repos, remotes, initialRoot: repos[1].root };
   const fields = () => screen.getAllByRole('textbox') as HTMLInputElement[];
-  const selected = () => document.querySelector('.remote-table tr.selected .mono')?.textContent;
+  const selected = () => document.querySelector('.remote-table tr.selected .ui-mono')?.textContent;
 
   it('selects a row in the requested repository, then edits the exact clicked row', () => {
     open('ops.remotes', props);

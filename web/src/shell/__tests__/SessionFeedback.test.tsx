@@ -88,11 +88,11 @@ it('A73 dismisses only the chosen toast with a separate mounted sibling', async 
       toast: { id: 'notice-b', level: 'error', title: 'Second notice', durationMs: 60_000 },
     });
   });
-  const first = screen.getByText('First notice').closest<HTMLElement>('.toast')!;
-  const second = screen.getByText('Second notice').closest<HTMLElement>('.toast')!;
+  const first = screen.getByText('First notice').closest<HTMLElement>('.shell-toast')!;
+  const second = screen.getByText('Second notice').closest<HTMLElement>('.shell-toast')!;
   fireEvent.click(within(first).getByRole('button', { name: 'Dismiss' }));
   expect(screen.queryByText('First notice')).toBeNull();
-  expect(screen.getByText('Second notice').closest('.toast')).toBe(second);
+  expect(screen.getByText('Second notice').closest('.shell-toast')).toBe(second);
   fireEvent.click(within(second).getByRole('button', { name: 'Dismiss' }));
   expect(screen.queryByText('Second notice')).toBeNull();
 });
@@ -116,9 +116,9 @@ it('A27: surfaces a missing Git executable on Open and allows clearing the overr
     throw new Error('Cannot run git: No such file or directory');
   });
   fireEvent.click(
-    within(document.querySelector<HTMLElement>('.welcome')!).getByRole('button', { name: 'Open Repository…' }),
+    within(document.querySelector<HTMLElement>('.shell-welcome')!).getByRole('button', { name: 'Open Repository…' }),
   );
-  expect((await screen.findByText('Cannot run git: No such file or directory')).closest('.toast')).not.toBeNull();
+  expect((await screen.findByText('Cannot run git: No such file or directory')).closest('.shell-toast')).not.toBeNull();
   openSettings();
   expect(git().value).toBe('/fixture/no-git');
   fireEvent.input(git(), { target: { value: '   ' } });

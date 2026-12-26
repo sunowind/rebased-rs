@@ -179,7 +179,11 @@ function ChangesTree({ onOpenFile }: { onOpenFile?: OpenFile }) {
           <>
             {t('No merged conflicts.')}
             <br />
-            <button type="button" class="link" onClick={() => ((s.showChangesToParents = true), void s.loadDetails())}>
+            <button
+              type="button"
+              class="ui-link"
+              onClick={() => ((s.showChangesToParents = true), void s.loadDetails())}
+            >
               {t('Show changes to parents')}
             </button>
           </>
@@ -187,7 +191,7 @@ function ChangesTree({ onOpenFile }: { onOpenFile?: OpenFile }) {
           <>
             {t('No changes that affect selected paths.')}
             <br />
-            <button type="button" class="link" onClick={() => s.updateSettings({ showOnlyAffectedChanges: false })}>
+            <button type="button" class="ui-link" onClick={() => s.updateSettings({ showOnlyAffectedChanges: false })}>
               {t('Show changes for all paths')}
             </button>
           </>
@@ -262,7 +266,7 @@ function Details() {
   return (
     <section class="log-inspector-details" aria-label={t('Commit Details')}>
       <h2 class="log-inspector-heading">{t('Commit Details')}</h2>
-      <div class="details">
+      <div class="log-details">
         {!shown.length && (
           <div class="log-inspector-details-state" role="status">
             {!s.selection.size
@@ -275,7 +279,7 @@ function Details() {
           </div>
         )}
         {shown.length > 0 && s.selection.size > shown.length && (
-          <div class="secondary">{t('(showing {0} of {1} selected commits)', shown.length, s.selection.size)}</div>
+          <div class="ui-secondary">{t('(showing {0} of {1} selected commits)', shown.length, s.selection.size)}</div>
         )}
         {shown.map((c, i) => (
           <div key={c.hash}>
@@ -329,7 +333,7 @@ function CommitInfo({ c, single }: { c: CommitDetails; single: boolean }) {
       <div class="subject-line">{linkify(s, subject || c.subject)}</div>
       {body && <div class="body">{linkify(s, body)}</div>}
       <div class="meta">
-        <span class="link hash" data-tip={t('Copy Revision Number')} onClick={() => s.copyText(c.hash)}>
+        <span class="ui-link hash" data-tip={t('Copy Revision Number')} onClick={() => s.copyText(c.hash)}>
           {c.hash.slice(0, 8)}
         </span>{' '}
         {c.authorName} <a href={`mailto:${c.authorEmail}`}>&lt;{c.authorEmail}&gt;</a>{' '}
@@ -362,7 +366,7 @@ function CommitInfo({ c, single }: { c: CommitDetails; single: boolean }) {
       {single && (
         <div class="section branch-list">
           {branches === undefined ? (
-            <span class="secondary">{t('In branches: loading…')}</span>
+            <span class="ui-secondary">{t('In branches: loading…')}</span>
           ) : branches.length === 0 ? (
             <span>{t('Not in any branch')}</span>
           ) : (
@@ -372,7 +376,7 @@ function CommitInfo({ c, single }: { c: CommitDetails; single: boolean }) {
                 ? branches.join(', ')
                 : `${branches.slice(0, 3).join(', ').slice(0, 30)}…`}{' '}
               {branches.length > 3 && (
-                <button type="button" class="link" onClick={() => setShowAll(!showAll)}>
+                <button type="button" class="ui-link" onClick={() => setShowAll(!showAll)}>
                   {showAll ? t('Hide') : t('Show all')}
                 </button>
               )}

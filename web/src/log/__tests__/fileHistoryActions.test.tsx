@@ -314,10 +314,10 @@ it('updates the file-history-only layout menu and reflects the setting on reopen
   expect(calls('setSettings')).toMatchObject([
     { scope: 'history-B', params: { params: { patch: { showDetails: true } } } },
   ]);
-  expect(history().querySelector('.details')).not.toBeNull();
+  expect(history().querySelector('.log-details')).not.toBeNull();
   expect((await showDetails()).querySelector('.menu-icon > *')).not.toBeNull();
-  expect(log('log-A').querySelector('.details')).toBeNull();
-  expect(log('log-B').querySelector('.details')).toBeNull();
+  expect(log('log-A').querySelector('.log-details')).toBeNull();
+  expect(log('log-B').querySelector('.log-details')).toBeNull();
   expect(selected('history-B')).toBe('both paths');
 });
 

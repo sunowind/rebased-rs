@@ -121,7 +121,7 @@ export function DialogFrame({
     s.esc = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       // A popup (menu, combo completion) is open: Esc closes just the popup, IntelliJ-style.
-      if (document.querySelector('.popup')) {
+      if (document.querySelector('.ui-popup')) {
         e.preventDefault();
         e.stopImmediatePropagation();
         closePopup();
@@ -141,7 +141,7 @@ export function DialogFrame({
     };
     s.enter = (e: KeyboardEvent) => {
       if (e.key !== 'Enter' || onOk === undefined || okDisabled) return;
-      if (document.querySelector('.popup')) return;
+      if (document.querySelector('.ui-popup')) return;
       if (e.defaultPrevented) return; // an inline editor applied the Enter itself
       const el = e.target as HTMLElement;
       if (el.tagName === 'BUTTON' && !el.classList.contains('primary')) return; // native activation
@@ -161,7 +161,7 @@ export function DialogFrame({
 
   useEffect(() => {
     const first = ref.current?.querySelector<HTMLElement>(
-      '[autofocus], input:not([type=checkbox]):not([type=radio]), textarea, select, .tree',
+      '[autofocus], input:not([type=checkbox]):not([type=radio]), textarea, select, .ui-tree',
     );
     first?.focus();
   }, []);
@@ -169,7 +169,7 @@ export function DialogFrame({
   const style: JSX.CSSProperties = { width: typeof width === 'number' ? `${width}px` : width };
   if (height) style.height = typeof height === 'number' ? `${height}px` : height;
   return (
-    <div class={`dialog ${resizable ? 'resizable' : ''}`} style={style} ref={ref} role="dialog" aria-label={title}>
+    <div class={`dialog-root ${resizable ? 'resizable' : ''}`} style={style} ref={ref} role="dialog" aria-label={title}>
       <div class="dialog-title">
         <span>{title}</span>
         <span class="spacer" />

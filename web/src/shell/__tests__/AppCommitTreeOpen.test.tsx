@@ -249,8 +249,8 @@ describe('Commit tree through the application shell', () => {
       fireEvent.click(screen.getByRole('menuitem', { name: /^Merge…/ }));
     });
     expect(calls('commitMergeConflict')).toEqual([{ key: second.root + '\0' + chosen }]);
-    expect(document.querySelector('.toast.error .toast-message')?.textContent).toBe(message);
-    expect(document.querySelectorAll('.toast')).toHaveLength(1);
+    expect(document.querySelector('.shell-toast.error .toast-message')?.textContent).toBe(message);
+    expect(document.querySelectorAll('.shell-toast')).toHaveLength(1);
     expect(rpcTransport.methods().filter((m) => /^commit(Accept|Rollback|Revert)/.test(m))).toEqual([]);
     expect(selectedRepo()).toBe(second.root);
     expect(row(chosen)).toBeTruthy();

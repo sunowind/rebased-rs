@@ -16,7 +16,7 @@ installDomShims();
 
 const bundle = JSON.parse(readFileSync('l10n/bundle.l10n.zh-cn.json', 'utf8'));
 const theme = (dark: boolean) => ({ dark, themeClass: dark ? 'ij-dark' : 'ij-light' });
-const welcome = () => within(document.querySelector<HTMLElement>('.welcome')!);
+const welcome = () => within(document.querySelector<HTMLElement>('.shell-welcome')!);
 const options = async (query: string) => {
   act(() => rpcTransport.emitEvent('appMenuEvent', { name: 'menu:openCommandPalette' }));
   const dialog = within(screen.getByRole('dialog', { name: t('Command Palette') }));
@@ -62,7 +62,7 @@ async function mount() {
   await act(async () => {
     mounted = render(<App />);
   });
-  expect(document.querySelector('.welcome')).not.toBeNull();
+  expect(document.querySelector('.shell-welcome')).not.toBeNull();
   return mounted;
 }
 

@@ -319,7 +319,7 @@ export function ShelfTab({ state, activeRoot }: ShelfTabProps) {
         emptyText={
           <>
             <div>{t('No shelved changes')}</div>
-            <div class="secondary" style={{ marginTop: '4px' }}>
+            <div class="ui-secondary" style={{ marginTop: '4px' }}>
               {t('Use Shelve Changes in the Commit tab to put changes aside')}
             </div>
           </>

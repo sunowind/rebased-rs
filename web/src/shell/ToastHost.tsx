@@ -44,8 +44,8 @@ export const ToastHost = memo(function ToastHost({ toasts, progress, onDismiss, 
     // `aria-live="polite"` announces balloons without interrupting the workbench (screen readers).
     <div class="toast-host" aria-live="polite" aria-relevant="additions text">
       {progress.map((p) => (
-        <div class="toast progress" key={p.id}>
-          {p.done ? <Icon name="general/greenCheckmark" /> : <span class="spinner" />}
+        <div class="shell-toast progress" key={p.id}>
+          {p.done ? <Icon name="general/greenCheckmark" /> : <span class="ui-spinner" />}
           <div class="toast-body">
             <div class="toast-title">{p.title}</div>
             {p.message && <div class="toast-message">{p.message}</div>}
@@ -57,7 +57,7 @@ export const ToastHost = memo(function ToastHost({ toasts, progress, onDismiss, 
       ))}
       {toasts.map((x) => (
         <div
-          class={`toast ${x.level}`}
+          class={`shell-toast ${x.level}`}
           key={x.id}
           onMouseEnter={() => onPause?.(x.id)}
           onMouseLeave={() => onResume?.(x.id)}

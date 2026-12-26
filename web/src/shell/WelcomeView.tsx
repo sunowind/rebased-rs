@@ -20,7 +20,7 @@ export interface WelcomeViewProps {
 
 export function WelcomeView({ recent, onPick, onOpen, onClone, onCreate }: WelcomeViewProps) {
   return (
-    <div class="welcome welcome-layout">
+    <div class="shell-welcome welcome-layout">
       <div class="welcome-hero">
         <div class="welcome-logo">{t('Rebased')}</div>
         <div class="welcome-subtitle">{t('A native Git workbench')}</div>
@@ -55,7 +55,7 @@ export function WelcomeView({ recent, onPick, onOpen, onClone, onCreate }: Welco
               <Icon name="nodes/folder" size={20} />
               <span class="welcome-recent-text">
                 <span class="name">{r.name}</span>
-                <span class="path mono">{r.root}</span>
+                <span class="path ui-mono">{r.root}</span>
               </span>
             </button>
           ))

@@ -143,7 +143,7 @@ function CodeBlock({ code, lang }: { code: string; lang?: string }) {
   return (
     <div class="preview-code">
       {lang && <span class="preview-code-lang">{lang}</span>}
-      <pre class="mono">
+      <pre class="ui-mono">
         <code>
           {lines.map((line, i) => (
             <>
@@ -431,7 +431,7 @@ function renderBlocks(
       case 'html':
         // Raw HTML never becomes markup: it is shown as literal text of a code block.
         out.push(
-          <pre class="preview-raw-html-block mono" key={key}>
+          <pre class="preview-raw-html-block ui-mono" key={key}>
             <code>{token.text ?? token.raw ?? ''}</code>
           </pre>,
         );

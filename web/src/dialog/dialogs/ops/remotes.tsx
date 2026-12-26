@@ -217,7 +217,7 @@ registerDialog<RemoteProps>('ops.remotes', ({ props, submit, cancel, dialogId })
       }
     >
       <div class="panel-box" style={{ minHeight: '240px' }}>
-        <div class="toolbar" style={{ minHeight: '30px', borderBottom: '1px solid var(--border-subtle)' }}>
+        <div class="ui-toolbar" style={{ minHeight: '30px', borderBottom: '1px solid var(--border-subtle)' }}>
           <button
             type="button"
             class="action-button"
@@ -250,7 +250,7 @@ registerDialog<RemoteProps>('ops.remotes', ({ props, submit, cancel, dialogId })
           </button>
         </div>
         <div class="remote-table">
-          <table class="table">
+          <table class="ui-table">
             <thead>
               <tr>
                 {multi && <th>{t('Repository')}</th>}
@@ -272,12 +272,12 @@ registerDialog<RemoteProps>('ops.remotes', ({ props, submit, cancel, dialogId })
                   onDblClick={() => !writing.current && setEditing(editDraft(r))}
                 >
                   {multi && (
-                    <td class="secondary" title={r.root}>
+                    <td class="ui-secondary" title={r.root}>
                       {repoLabel({ name: r.repo, root: r.root })}
                     </td>
                   )}
                   <td>{r.name}</td>
-                  <td class="mono" style={{ maxWidth: '380px' }}>
+                  <td class="ui-mono" style={{ maxWidth: '380px' }}>
                     {r.url}
                   </td>
                 </tr>

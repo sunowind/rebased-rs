@@ -87,7 +87,7 @@ export function ChangesSelector({
           }}
         />
         <span class="spacer" style={{ flex: 1 }} />
-        <span class="secondary" style={{ paddingRight: '6px' }}>
+        <span class="ui-secondary" style={{ paddingRight: '6px' }}>
           {t('{0} of {1} selected', included.size, countText(files.length))}
         </span>
       </Toolbar>

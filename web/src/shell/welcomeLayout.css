@@ -1,4 +1,4 @@
-.welcome.welcome-layout {
+.shell-welcome.welcome-layout {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 22.5rem));
   align-items: start;

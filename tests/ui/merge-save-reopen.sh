@@ -85,12 +85,12 @@ initial_windows="$(merge_window)" || fail 'Cannot enumerate app windows'
 js "(async()=>{const api=window.__TAURI_INTERNALS__;await api.invoke('app_open_repo',{params:{path:'$root'}});await api.invoke('app_set_active_repo',{params:{root:'$root'}});const s=await api.invoke('app_get_state');if(s.repos.length!==1||s.repos[0].root!=='$root')throw new Error('Wrong disposable repo');return s.repos[0].root;})()"
 wait_js "!!document.querySelector('.tab-view.active .log-table')" 'Fixture log did not render'
 js "(()=>{const stripe=document.querySelector('.side-stripe-button[aria-label=Commit]');if(stripe)stripe.click();const side=document.querySelector('.side-head .side-switch[aria-label=Commit]');if(side)side.click();return true;})()"
-wait_js "!!document.querySelector('.commit-sidebar .operation-banner .link')" 'Expected a merge operation banner'
-click_named '.commit-sidebar .operation-banner .link' 'Resolve…'
-wait_js "document.querySelector('.dialog[aria-label=Conflicts]')?.textContent.includes('conflict.txt')" 'Wrong Conflicts row'
+wait_js "!!document.querySelector('.commit-sidebar .operation-banner .ui-link')" 'Expected a merge operation banner'
+click_named '.commit-sidebar .operation-banner .ui-link' 'Resolve…'
+wait_js "document.querySelector('.dialog-root[aria-label=Conflicts]')?.textContent.includes('conflict.txt')" 'Wrong Conflicts row'
 open_editor() {
   window=main
-  click_named '.dialog[aria-label=Conflicts] .dialog-south button' 'Resolve Manually'
+  click_named '.dialog-root[aria-label=Conflicts] .dialog-south button' 'Resolve Manually'
   window="$(wait_window)"
   wait_js "document.querySelectorAll('.mg-pane').length===3 && !!document.querySelector('.mg-result .cm-content')" 'Missing three-way panes'
 }
@@ -130,15 +130,15 @@ click_named '.mg-ask button' 'Save and Close|保存并关闭'
 wait_closed
 # Close only the intended Conflicts dialog; no Git continuation.
 window=main
-click_named '.dialog[aria-label=Conflicts] .dialog-south button' Close
-wait_js "!document.querySelector('.dialog[aria-label=Conflicts]')" 'Conflicts dialog did not close'
+click_named '.dialog-root[aria-label=Conflicts] .dialog-south button' Close
+wait_js "!document.querySelector('.dialog-root[aria-label=Conflicts]')" 'Conflicts dialog did not close'
 assert_index
 printf 'PASS: reopening the same conflict in its existing Conflicts session shows the saved Result; Git remains unresolved. Fixture: %s\n' "$root"
 
 # Closing the whole dialog disposed of the old session. Reopen the file via
 # a newly created Conflicts dialog, not just another child of the same dialog.
-click_named '.commit-sidebar .operation-banner .link' 'Resolve…'
-wait_js "document.querySelector('.dialog[aria-label=Conflicts]')?.textContent.includes('conflict.txt')" 'Fresh Conflicts dialog lacks fixture'
+click_named '.commit-sidebar .operation-banner .ui-link' 'Resolve…'
+wait_js "document.querySelector('.dialog-root[aria-label=Conflicts]')?.textContent.includes('conflict.txt')" 'Fresh Conflicts dialog lacks fixture'
 open_editor
 cmp "$root/conflict.txt" "$oracle/expected"
 assert_index
@@ -148,8 +148,8 @@ wait_js "!!document.querySelector('.mg-ask')" 'Fresh draft close confirmation mi
 click_named '.mg-ask button' 'Save and Close|保存并关闭'
 wait_closed
 window=main
-click_named '.dialog[aria-label=Conflicts] .dialog-south button' Close
-wait_js "!document.querySelector('.dialog[aria-label=Conflicts]')" 'Fresh Conflicts dialog did not close'
+click_named '.dialog-root[aria-label=Conflicts] .dialog-south button' Close
+wait_js "!document.querySelector('.dialog-root[aria-label=Conflicts]')" 'Fresh Conflicts dialog did not close'
 cmp "$root/conflict.txt" "$oracle/expected"
 assert_index
 printf 'PASS: a fresh Conflicts session restores the exact saved draft and still leaves Git unresolved.\n'

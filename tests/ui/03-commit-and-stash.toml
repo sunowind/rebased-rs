@@ -139,7 +139,7 @@ script = '''
   const deadline = Date.now() + 6000;
   let addedClicked = false;
   while (Date.now() < deadline) {
-    const item = [...document.querySelectorAll('.popup .menu-item')].find(candidate => label(candidate) === 'Add to VCS');
+    const item = [...document.querySelectorAll('.ui-popup .menu-item')].find(candidate => label(candidate) === 'Add to VCS');
     if (item) {
       if (item.getAttribute('aria-disabled') === 'true') throw new Error('the "Add to VCS" action is disabled for notes/scratch.txt');
       item.click();
@@ -186,7 +186,7 @@ expected = "ui-test: commit the fixture working tree"
 [[step]]
 name = "click Commit"
 action = "click"
-target = ".commit-panel .commit-buttons .btn.primary"
+target = ".commit-panel .commit-buttons .ui-btn.primary"
 
 [[step]]
 name = "the working tree is clean after the commit"
@@ -272,7 +272,7 @@ name = "Pop the stash"
 action = "eval"
 script = '''
 (() => {
-  const button = [...document.querySelectorAll('.commit-sidebar .stash-buttons .btn')].find(candidate => (candidate.textContent || '').trim() === 'Pop');
+  const button = [...document.querySelectorAll('.commit-sidebar .stash-buttons .ui-btn')].find(candidate => (candidate.textContent || '').trim() === 'Pop');
   if (!button) throw new Error('the Pop button of the Stash tab is missing');
   if (button.disabled) throw new Error('the Pop button is disabled although a stash is selected');
   button.click();
@@ -304,7 +304,7 @@ script = '''
 [[step]]
 name = "no error balloon is shown"
 action = "assert-hidden"
-target = ".toast.error"
+target = ".shell-toast.error"
 
 [[step]]
 name = "no page error was logged"

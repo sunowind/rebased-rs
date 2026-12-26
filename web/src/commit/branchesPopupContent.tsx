@@ -525,7 +525,7 @@ export function BranchesPopupContent({
         />
         {fetching || state.fetching ? (
           <span class="branches-fetching" data-tip={t('Fetching…')}>
-            <span class="spinner" />
+            <span class="ui-spinner" />
           </span>
         ) : (
           <ActionButton icon="vcs/fetch" tip={t('Fetch')} onClick={() => fire(commands.branchesFetch())} />

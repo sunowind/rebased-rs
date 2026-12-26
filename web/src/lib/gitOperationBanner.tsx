@@ -62,13 +62,13 @@ export function GitOperationBanner({ repo, text, conflicts, logCommand }: Props)
   const blocked = pending || unverifiable;
   if (!confirming) {
     return (
-      <div class={logCommand ? 'banner warning' : 'banner operation-banner'}>
+      <div class={logCommand ? 'ui-banner warning' : 'ui-banner operation-banner'}>
         <span>{text}</span>
         <span class="spacer" />
         {conflicts ? (
           <button
             type="button"
-            class="link"
+            class="ui-link"
             disabled={pending}
             onClick={() => fire(commands.commitResolveConflicts({ root: repo.root }))}
           >
@@ -76,7 +76,7 @@ export function GitOperationBanner({ repo, text, conflicts, logCommand }: Props)
           </button>
         ) : (
           repo.operation !== 'bisect' && (
-            <button type="button" class="link" disabled={blocked} onClick={() => submit('continue')}>
+            <button type="button" class="ui-link" disabled={blocked} onClick={() => submit('continue')}>
               {logCommand ? t('Continue') : labels.continue}
             </button>
           )
@@ -85,7 +85,7 @@ export function GitOperationBanner({ repo, text, conflicts, logCommand }: Props)
           <button
             ref={skip}
             type="button"
-            class="link"
+            class="ui-link"
             disabled={blocked}
             onClick={rebase ? () => setConfirming('skip') : () => submit('skip')}
           >
@@ -96,7 +96,7 @@ export function GitOperationBanner({ repo, text, conflicts, logCommand }: Props)
           <button
             ref={abort}
             type="button"
-            class="link"
+            class="ui-link"
             disabled={blocked}
             onClick={rebase ? () => setConfirming('abort') : () => submit('abort')}
           >
@@ -110,7 +110,7 @@ export function GitOperationBanner({ repo, text, conflicts, logCommand }: Props)
   const skipping = confirming === 'skip';
   return (
     <div
-      class="banner warning operation-banner"
+      class="ui-banner warning operation-banner"
       role="alertdialog"
       aria-label={skipping ? t('Skip Commit') : labels.abort}
       aria-describedby={warningId}
@@ -126,10 +126,10 @@ export function GitOperationBanner({ repo, text, conflicts, logCommand }: Props)
           ? t('Drop the current commit from the rebase in {0}? Local changes may be lost.', repo.root)
           : t('{0} in {1}? Local changes may be lost.', labels.abort, repo.root)}
       </span>
-      <button ref={cancel} type="button" class="link" onClick={() => setConfirming(undefined)}>
+      <button ref={cancel} type="button" class="ui-link" onClick={() => setConfirming(undefined)}>
         {t('Cancel')}
       </button>
-      <button type="button" class="link" onClick={() => submit(confirming)}>
+      <button type="button" class="ui-link" onClick={() => submit(confirming)}>
         {skipping ? t('Skip') : t('Abort')}
       </button>
     </div>

@@ -133,7 +133,7 @@ export function BranchesPanel({ onHide }: { onHide: () => void }) {
             <Icon name="nodes/tag" />
           ) : (
             <span
-              class="star"
+              class="log-star"
               data-tip={r.favorite ? t('Remove from Favorites') : t('Add to Favorites')}
               onClick={(e) => {
                 e.stopPropagation();
@@ -153,12 +153,12 @@ export function BranchesPanel({ onHide }: { onHide: () => void }) {
               </span>
             ) : null}
             {repoNames ? (
-              <span class="secondary" style={{ marginLeft: '6px' }}>
+              <span class="ui-secondary" style={{ marginLeft: '6px' }}>
                 ({repoNames})
               </span>
             ) : (
               r.upstream && (
-                <span class="secondary" style={{ marginLeft: '6px' }}>
+                <span class="ui-secondary" style={{ marginLeft: '6px' }}>
                   {r.upstream}
                 </span>
               )

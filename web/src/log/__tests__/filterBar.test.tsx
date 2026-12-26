@@ -1651,7 +1651,7 @@ describe('Log branches pane: two roots sharing branch and tag names', () => {
     expect(labels().filter((l) => l === 'feature/x')).toHaveLength(4);
   });
 
-  const star = (label: Element) => label.closest('[role=treeitem]')!.querySelector<HTMLElement>('.star')!;
+  const star = (label: Element) => label.closest('[role=treeitem]')!.querySelector<HTMLElement>('.log-star')!;
   const favorite = (root: string, type = 'local', arg = 'add') => ({
     command: 'branch',
     args: { id: 'toggleFavorite', type, name: type === 'local' ? 'feature/x' : 'origin/main', root, arg },
@@ -1678,7 +1678,7 @@ describe('Log branches pane: two roots sharing branch and tag names', () => {
     const button = () => chip('Mark/Unmark As Favorite') as HTMLButtonElement;
     fireEvent.mouseDown(local(3));
     expect(button().disabled).toBe(true);
-    local(3).closest('[role=treeitem]')!.querySelector<HTMLElement>('.star')?.click();
+    local(3).closest('[role=treeitem]')!.querySelector<HTMLElement>('.log-star')?.click();
     button().click();
     expect(callsOf('action')).toHaveLength(0);
     fireEvent.mouseDown(local(1));

@@ -88,7 +88,7 @@ export function RefLabels({ labels, left }: { labels: RefLabel[]; left?: boolean
   if (!labels.length) return null;
   const sorted = sortRefLabels(labels);
   return (
-    <span class={`refs ${left ? 'left' : ''}`}>
+    <span class={`log-refs ${left ? 'left' : ''}`}>
       {sorted.map((l) => (
         // The ref type is part of the key: a branch and a tag of the same name are distinct labels.
         <span

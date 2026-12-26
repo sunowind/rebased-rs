@@ -232,7 +232,7 @@ registerDialog<Payload>('commit.conflicts', ({ props, cancel, dialogId }) => {
         <span class="conflicts-side-label">{yours ? row.yours : row.theirs}</span>
         {show && (
           <button
-            class="btn conflicts-accept"
+            class="ui-btn conflicts-accept"
             disabled={disabled}
             onClick={(e) => {
               e.stopPropagation();
@@ -282,7 +282,7 @@ registerDialog<Payload>('commit.conflicts', ({ props, cancel, dialogId }) => {
         )}
       </div>
       {sel.some((row) => !canOpenManually(row)) && (
-        <div class="conflicts-description secondary">
+        <div class="conflicts-description ui-secondary">
           {t('Accept a side to resolve binary or deleted/modified files.')}
         </div>
       )}
@@ -301,7 +301,7 @@ registerDialog<Payload>('commit.conflicts', ({ props, cancel, dialogId }) => {
           onClick={() => void runProtected(() => commands.dialogConflictsResolveAutomatically(dialogId))}
         >
           <span class="conflicts-magic">
-            {data.busy ? <span class="spinner" /> : <Icon name="diff/magicResolve@14x14" />}
+            {data.busy ? <span class="ui-spinner" /> : <Icon name="diff/magicResolve@14x14" />}
             {data.busy ? t('Resolving Conflicts…') : t('Resolve All Simple Conflicts')}
           </span>
         </Button>
@@ -324,7 +324,7 @@ registerDialog<Payload>('commit.conflicts', ({ props, cancel, dialogId }) => {
         tabIndex={0}
         onMouseLeave={() => setHovered(undefined)}
       >
-        <table class="table conflicts-table">
+        <table class="ui-table conflicts-table">
           <thead>
             <tr>
               <th></th>
@@ -348,7 +348,7 @@ registerDialog<Payload>('commit.conflicts', ({ props, cancel, dialogId }) => {
                       <Icon name={collapsed.has(l.key) ? 'general/chevronRight' : 'general/chevronDown'} />
                       <Icon name={l.resolved ? 'general/greenCheckmark' : 'vcs/remove'} />
                       <b>{l.resolved ? t('Resolved') : t('Unresolved')}</b>
-                      <span class="secondary">{plural(l.files, t('1 file'), t('{0} files', l.files))}</span>
+                      <span class="ui-secondary">{plural(l.files, t('1 file'), t('{0} files', l.files))}</span>
                     </span>
                   </td>
                 </tr>

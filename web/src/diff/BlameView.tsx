@@ -250,7 +250,7 @@ export function BlameView({ path, lines, content, onSelectCommit, repoRoot, onOp
           ]}
         />
       </Toolbar>
-      <div class="diff-body mono blame-body" ref={body}>
+      <div class="diff-body ui-mono blame-body" ref={body}>
         {contentView}
       </div>
     </div>

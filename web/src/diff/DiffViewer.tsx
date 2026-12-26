@@ -462,7 +462,7 @@ export function DiffViewer({
     ) : (
       <>
         {t('Cannot show diff')}
-        {error && <span class="secondary diff-error">{error}</span>}
+        {error && <span class="ui-secondary diff-error">{error}</span>}
       </>
     );
   else if (diff.binary) content = t('Binary files differ');
@@ -494,7 +494,7 @@ export function DiffViewer({
             <span>{basename(path)}</span>
           </span>
           {mode === 'diff' && view && (
-            <span class="secondary diff-count">
+            <span class="ui-secondary diff-count">
               {view.blocks === 0
                 ? t('No differences')
                 : current >= 0 && current < view.blocks
@@ -628,7 +628,7 @@ export function DiffViewer({
         )}
       </Toolbar>
       <div
-        class={`diff-body mono ${unified ? 'unified' : 'side'} ${wrap ? 'wrap' : ''} ${mode === 'diff' ? '' : 'hidden'}`}
+        class={`diff-body ui-mono ${unified ? 'unified' : 'side'} ${wrap ? 'wrap' : ''} ${mode === 'diff' ? '' : 'hidden'}`}
         ref={body}
         tabIndex={0}
         onKeyDown={(e) => {
@@ -648,7 +648,7 @@ export function DiffViewer({
             e.keyCode === 229 ||
             !e.currentTarget.contains(document.activeElement) ||
             e.currentTarget.closest('.tab-view:not(.active), [inert]') ||
-            document.querySelector('.popup, [role="dialog"], dialog[open]')
+            document.querySelector('.ui-popup, [role="dialog"], dialog[open]')
           )
             return;
           e.preventDefault();

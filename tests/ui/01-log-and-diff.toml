@@ -96,7 +96,7 @@ script = '''
   if (!options) throw new Error('the View Options button of the changes browser is missing');
   options.click();
   await wait(250);
-  const items = () => [...document.querySelectorAll('.popup .menu-item')];
+  const items = () => [...document.querySelectorAll('.ui-popup .menu-item')];
   const label = item => (((item.querySelector('.menu-text') || {}).textContent) || '').trim();
   const layout = items().find(item => label(item).startsWith('Configure Layout'));
   if (!layout) throw new Error('the Configure Layout menu entry is missing');
@@ -137,7 +137,7 @@ script = '''
   const deadline = Date.now() + 10000;
   let last = '';
   while (Date.now() < deadline) {
-    const el = document.querySelector('.tab-view.active .details .subject-line');
+    const el = document.querySelector('.tab-view.active .log-details .subject-line');
     last = (el && el.textContent ? el.textContent : '').trim();
     if (last.includes(subject)) return last;
     await new Promise(resolve => setTimeout(resolve, 100));
@@ -149,7 +149,7 @@ script = '''
 [[step]]
 name = "the details pane shows the subject of the two-file commit"
 action = "assert-contains"
-target = ".tab-view.active .details .subject-line"
+target = ".tab-view.active .log-details .subject-line"
 expected = "fixture: two changed files"
 
 [[step]]
@@ -161,12 +161,12 @@ script = '''
   const deadline = Date.now() + 8000;
   let text = '';
   while (Date.now() < deadline) {
-    const tree = document.querySelector('.tab-view.active .log-right .tree');
+    const tree = document.querySelector('.tab-view.active .log-right .ui-tree');
     text = tree ? tree.textContent || '' : '';
     if (text.includes('app.txt') && text.includes('util.txt')) return text.length;
     await new Promise(resolve => setTimeout(resolve, 100));
   }
-  if (!document.querySelector('.tab-view.active .log-right .tree')) {
+  if (!document.querySelector('.tab-view.active .log-right .ui-tree')) {
     throw new Error('the changed-files tree of the log tab is missing');
   }
   throw new Error('the changes browser does not list app.txt and util.txt: ' + text);
@@ -252,7 +252,7 @@ script = '''
 [[step]]
 name = "no error balloon is shown"
 action = "assert-hidden"
-target = ".toast.error"
+target = ".shell-toast.error"
 
 [[step]]
 name = "no page error was logged"

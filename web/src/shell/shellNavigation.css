@@ -1,7 +1,7 @@
 /* Keep the 24px navigation rows. Selection persists independently of hover and focus:
    a tinted surface plus an inset marker for selection, a full outline for keyboard focus. */
 .repo-tabs .repo-tab.active,
-.tab-strip .tab.active,
+.tab-strip .shell-tab.active,
 .side-head .side-switch.selected {
   color: var(--fg);
   background: var(--bg-current-branch);
@@ -9,7 +9,7 @@
 }
 
 .repo-tabs .repo-tab.active:hover,
-.tab-strip .tab.active:hover,
+.tab-strip .shell-tab.active:hover,
 .side-head .side-switch.selected:hover {
   background: color-mix(in srgb, var(--bg-current-branch) 76%, var(--bg-action-hover));
 }
@@ -17,7 +17,7 @@
 /* Increase the actual button box, not just the glyph. A larger box stays inside its own tab,
    so closing a tab cannot intercept an adjacent tab or cover the drag strip. */
 .repo-tabs .repo-tab .close,
-.tab-strip .tab .tab-close {
+.tab-strip .shell-tab .tab-close {
   flex: none;
   width: 24px;
   height: 24px;
@@ -25,25 +25,25 @@
   min-height: 24px;
 }
 
-.tab-strip .tab.tab-dragging {
+.tab-strip .shell-tab.tab-dragging {
   opacity: 0.55;
 }
 
-.tab-strip .tab.tab-drop-before {
+.tab-strip .shell-tab.tab-drop-before {
   box-shadow: inset 2px 0 0 var(--accent);
 }
 
-.tab-strip .tab.tab-drop-after {
+.tab-strip .shell-tab.tab-drop-after {
   box-shadow: inset -2px 0 0 var(--accent);
 }
 
-.tab-strip .tab.active.tab-drop-before {
+.tab-strip .shell-tab.active.tab-drop-before {
   box-shadow:
     inset 0 -2px var(--accent),
     inset 2px 0 0 var(--accent);
 }
 
-.tab-strip .tab.active.tab-drop-after {
+.tab-strip .shell-tab.active.tab-drop-after {
   box-shadow:
     inset 0 -2px var(--accent),
     inset -2px 0 0 var(--accent);
@@ -52,8 +52,8 @@
 /* An inset ring survives clipping in both horizontal tab scrollers. */
 .repo-tabs .repo-tab:focus-visible,
 .repo-tabs .repo-tab .close:focus-visible,
-.tab-strip .tab:focus-visible,
-.tab-strip .tab .tab-close:focus-visible,
+.tab-strip .shell-tab:focus-visible,
+.tab-strip .shell-tab .tab-close:focus-visible,
 .side-head .side-switch:focus-visible,
 .side-stripe .side-stripe-button:focus-visible {
   outline: 2px solid var(--fg-link);

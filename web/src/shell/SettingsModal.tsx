@@ -229,7 +229,7 @@ export function SettingsModal({ settings, locale = 'system', onLocaleChange, onS
               <label for="settings-editor-command">{t('Editor command')}</label>
               <input
                 id="settings-editor-command"
-                class="text-field mono"
+                class="text-field ui-mono"
                 placeholder="code --goto {path}:{line}"
                 value={editorCommand}
                 onInput={(e) => setEditorCommand((e.currentTarget as HTMLInputElement).value)}
@@ -254,7 +254,7 @@ export function SettingsModal({ settings, locale = 'system', onLocaleChange, onS
               <label for="settings-terminal-command">{t('Terminal command')}</label>
               <input
                 id="settings-terminal-command"
-                class="text-field mono"
+                class="text-field ui-mono"
                 placeholder="ghostty --working-directory={dir}"
                 value={terminalCommand}
                 onInput={(e) => setTerminalCommand((e.currentTarget as HTMLInputElement).value)}

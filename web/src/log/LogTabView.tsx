@@ -137,18 +137,18 @@ function CompareBanner() {
   if (!c) return null;
   const label = (ref: string) => ref.replace(/^refs\/(heads|remotes)\//, '');
   return (
-    <div class="banner compare-banner">
+    <div class="ui-banner compare-banner">
       <Icon name="vcs/diff" />
       <span>{commitsNotIn(label(c.ref), label(c.with))}</span>
       <span class="spacer" />
       <button
         type="button"
-        class="link"
+        class="ui-link"
         onClick={() => s.sendCommand('ideagittool.compareRefs', { root: s.root, ref: c.with, with: c.ref })}
       >
         {t('Swap Branches')}
       </button>
-      <button type="button" class="link" disabled>
+      <button type="button" class="ui-link" disabled>
         {t('Show Files Diff')} ({t('Not supported')})
       </button>
     </div>
@@ -270,7 +270,7 @@ function LogTabBody({ onOpenFile }: { onOpenFile?: (root: string, path: string, 
   }, [tabId]);
 
   const center = (
-    <div class="center">
+    <div class="log-center">
       <FilterBar onGoTo={() => setGoTo(true)} />
       <CompareBanner />
       <OperationBanner />

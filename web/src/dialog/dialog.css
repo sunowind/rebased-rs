@@ -1,13 +1,13 @@
 /*
- * The floating modal dialog window (frame.tsx <DialogFrame>). All rules are scoped under `.dialog`
- * (and `.modal-frame > .dialog` for the mounted mode) so they never leak into the shell or the
+ * The floating modal dialog window (frame.tsx <DialogFrame>). All rules are scoped under `.dialog-root`
+ * (and `.modal-frame > .dialog-root` for the mounted mode) so they never leak into the shell or the
  * log / merge views that share the global stylesheet. Colors come from the IntelliJ New UI
  * variables of web/src/lib/base.css — there are no VS Code theme variables.
  */
 
 /* Mounted inside the shell's <ModalHost>: the host frame already provides the window chrome
    (background, border, radius, shadow, centered layout), the dialog fills it completely. */
-.modal-frame > .dialog {
+.modal-frame > .dialog-root {
   background: transparent;
   border: none;
   box-shadow: none;
@@ -16,7 +16,7 @@
 }
 
 /* Standalone mode (no modal host): the dialog is its own window. */
-.dialog {
+.dialog-root {
   background: var(--bg);
   border: 1px solid var(--border-popup);
   border-radius: 10px;
@@ -27,12 +27,12 @@
   max-width: calc(100vw - 60px);
   min-height: 0;
 }
-.dialog.resizable {
+.dialog-root.resizable {
   resize: both;
   overflow: hidden;
 }
 
-.dialog .dialog-title {
+.dialog-root .dialog-title {
   height: 40px;
   display: flex;
   align-items: center;
@@ -40,11 +40,11 @@
   font-weight: 600;
   flex: none;
 }
-.dialog .dialog-title .spacer {
+.dialog-root .dialog-title .spacer {
   flex: 1;
 }
 
-.dialog .dialog-content {
+.dialog-root .dialog-content {
   padding: 4px 16px 8px;
   overflow: auto;
   flex: 1;
@@ -54,7 +54,7 @@
   gap: 6px;
 }
 
-.dialog .dialog-error {
+.dialog-root .dialog-error {
   margin: 0 16px;
   padding: 6px 10px;
   border-radius: 4px;
@@ -67,90 +67,90 @@
   user-select: text;
 }
 
-.dialog .dialog-south {
+.dialog-root .dialog-south {
   display: flex;
   align-items: center;
   padding: 12px 16px 14px;
   gap: 8px;
   flex: none;
 }
-.dialog .dialog-south-left {
+.dialog-root .dialog-south-left {
   flex: 1;
   display: flex;
   align-items: center;
   gap: 8px;
 }
-.dialog .dialog-buttons {
+.dialog-root .dialog-buttons {
   display: flex;
   gap: 8px;
 }
 
-.dialog .dialog-scope-value {
+.dialog-root .dialog-scope-value {
   overflow-wrap: anywhere;
   user-select: text;
 }
 
 /* Form rows (frame.tsx <Row>), like IntelliJ's Kotlin UI DSL. */
-.dialog .form-row {
+.dialog-root .form-row {
   display: flex;
   align-items: center;
   gap: 8px;
   min-height: 30px;
 }
-.dialog .form-row.top {
+.dialog-root .form-row.top {
   align-items: flex-start;
 }
-.dialog .form-row.top .form-label {
+.dialog-root .form-row.top .form-label {
   padding-top: 6px;
 }
-.dialog .form-label {
+.dialog-root .form-label {
   flex: none;
   min-width: 90px;
   white-space: nowrap;
 }
-.dialog .form-field {
+.dialog-root .form-field {
   flex: 1;
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
 }
-.dialog .form-field > .text-field,
-.dialog .form-field > select.combo,
-.dialog .form-field > textarea {
+.dialog-root .form-field > .text-field,
+.dialog-root .form-field > select.combo,
+.dialog-root .form-field > textarea {
   flex: 1;
 }
-.dialog .form-group {
+.dialog-root .form-group {
   margin-top: 8px;
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
-.dialog .form-group-title {
+.dialog-root .form-group-title {
   color: var(--fg-secondary);
   display: flex;
   align-items: center;
   gap: 8px;
   margin-bottom: 4px;
 }
-.dialog .form-group-title::after {
+.dialog-root .form-group-title::after {
   content: "";
   flex: 1;
   height: 1px;
   background: var(--separator);
 }
-.dialog .comment {
+.dialog-root .comment {
   color: var(--fg-secondary);
   font-size: 12px;
   margin-left: 22px;
   margin-top: -4px;
 }
-.dialog .wide-labels .form-label {
+.dialog-root .wide-labels .form-label {
   min-width: 118px;
 }
 
 /* Boxed lists and tables inside dialogs. */
-.dialog .panel-box {
+.dialog-root .panel-box {
   border: 1px solid var(--border-subtle);
   border-radius: 4px;
   background: var(--bg-editor);
@@ -158,11 +158,11 @@
   flex-direction: column;
   min-height: 0;
 }
-.dialog .table {
+.dialog-root .ui-table {
   width: 100%;
   border-collapse: collapse;
 }
-.dialog .table th {
+.dialog-root .ui-table th {
   text-align: left;
   font-weight: normal;
   color: var(--fg-secondary);
@@ -170,16 +170,16 @@
   border-bottom: 1px solid var(--border-subtle);
   white-space: nowrap;
 }
-.dialog .table td {
+.dialog-root .ui-table td {
   padding: 0 8px;
   height: 24px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.dialog .table tr.selected td {
+.dialog-root .ui-table tr.selected td {
   background: var(--bg-selection);
 }
-.dialog .table tbody tr:hover:not(.selected) td {
+.dialog-root .ui-table tbody tr:hover:not(.selected) td {
   background: var(--bg-row-hover);
 }

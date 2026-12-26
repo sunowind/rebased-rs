@@ -79,7 +79,7 @@ script = '''
 
   const deadline = Date.now() + 6000;
   while (Date.now() < deadline) {
-    const item = [...document.querySelectorAll('.popup .menu-item')].find(candidate =>
+    const item = [...document.querySelectorAll('.ui-popup .menu-item')].find(candidate =>
       (((candidate.querySelector('.menu-text') || {}).textContent) || '').trim().startsWith('New Tag'));
     if (item) {
       if (item.getAttribute('aria-disabled') === 'true') throw new Error('the New Tag… entry is disabled');
@@ -96,35 +96,35 @@ script = '''
 [[step]]
 name = "the Tag dialog opens"
 action = "wait"
-selector = ".modal-frame .dialog[aria-label=\"Tag\"]"
+selector = ".modal-frame .dialog-root[aria-label=\"Tag\"]"
 timeout_ms = 15000
 
 [[step]]
 name = "the Tag dialog is visible"
 action = "assert-visible"
-target = ".modal-frame .dialog[aria-label=\"Tag\"]"
+target = ".modal-frame .dialog-root[aria-label=\"Tag\"]"
 
 [[step]]
 name = "type the tag name"
 action = "fill"
-target = ".modal-frame .dialog[aria-label=\"Tag\"] .form-field input.text-field:not(.mono)"
+target = ".modal-frame .dialog-root[aria-label=\"Tag\"] .form-field input.text-field:not(.ui-mono)"
 value = "v0.1.0-test"
 
 [[step]]
 name = "the tag name landed in the field"
 action = "assert-value"
-target = ".modal-frame .dialog[aria-label=\"Tag\"] .form-field input.text-field:not(.mono)"
+target = ".modal-frame .dialog-root[aria-label=\"Tag\"] .form-field input.text-field:not(.ui-mono)"
 expected = "v0.1.0-test"
 
 [[step]]
 name = "create the tag"
 action = "click"
-target = ".modal-frame .dialog[aria-label=\"Tag\"] .dialog-south .btn.primary"
+target = ".modal-frame .dialog-root[aria-label=\"Tag\"] .dialog-south .ui-btn.primary"
 
 [[step]]
 name = "the Tag dialog closes after a successful submit"
 action = "wait"
-selector = ".modal-frame .dialog[aria-label=\"Tag\"]"
+selector = ".modal-frame .dialog-root[aria-label=\"Tag\"]"
 gone = true
 timeout_ms = 20000
 
@@ -148,7 +148,7 @@ script = '''
 [[step]]
 name = "no error balloon is shown"
 action = "assert-hidden"
-target = ".toast.error"
+target = ".shell-toast.error"
 
 [[step]]
 name = "no page error was logged"

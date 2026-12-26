@@ -58,7 +58,7 @@ export function commitShortcut(e: KeyboardEvent, source: 'tree' | 'editor') {
     e.repeat ||
     (e.ctrlKey && e.metaKey) ||
     (e.shiftKey && e.altKey) ||
-    document.querySelector('.modal-backdrop, .palette-backdrop, .popup')
+    document.querySelector('.modal-backdrop, .palette-backdrop, .ui-popup')
   )
     return 'blocked';
   if (enter) return e.altKey || e.shiftKey ? 'blocked' : 'commit';
@@ -449,7 +449,7 @@ export function CommitPanel({
         e.shiftKey ||
         (e.ctrlKey && e.metaKey) ||
         e.repeat ||
-        document.querySelector('.modal-backdrop, .palette-backdrop, .popup')
+        document.querySelector('.modal-backdrop, .palette-backdrop, .ui-popup')
       )
         return;
       const gear = (e.currentTarget as HTMLElement).querySelector<HTMLButtonElement>('.commit-buttons .action-button');
@@ -462,7 +462,7 @@ export function CommitPanel({
         e.isComposing ||
         e.keyCode === 229 ||
         e.defaultPrevented ||
-        document.querySelector('.modal-backdrop, .palette-backdrop, .popup')
+        document.querySelector('.modal-backdrop, .palette-backdrop, .ui-popup')
       )
         return;
       e.preventDefault();
