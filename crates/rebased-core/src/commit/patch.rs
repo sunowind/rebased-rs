@@ -1143,7 +1143,7 @@ pub fn rebase_patch_paths(patch: &str, repo_root: &Path, base_path: &Path) -> St
             continue;
         }
         if let Some((marker, side, rest)) = parse_minus_plus_line(line) {
-            out.push(format!("{marker} {side}/{}", fix(&rest)));
+            out.push(format!("{marker} {side}/{}", fix(rest)));
             continue;
         }
         let mut matched = false;
@@ -1170,13 +1170,10 @@ pub fn rebase_patch_paths(patch: &str, repo_root: &Path, base_path: &Path) -> St
 
 /// `---|+++ a|b/<path>` line.
 fn parse_minus_plus_line(line: &str) -> Option<(&'static str, &'static str, &str)> {
-    let (marker, rest) = if let Some(rest) = line.strip_prefix("--- ") {
-        ("---", rest)
-    } else if let Some(rest) = line.strip_prefix("+++ ") {
-        ("+++", rest)
-    } else {
-        return None;
-    };
+    let (marker, rest) = line
+        .strip_prefix("--- ")
+        .map(|rest| ("---", rest))
+        .or_else(|| line.strip_prefix("+++ ").map(|rest| ("+++", rest)))?;
     let side: &'static str = match rest.as_bytes().first()? {
         b'a' => "a",
         b'b' => "b",
@@ -1608,9 +1605,10 @@ diff --git a/old.txt b/new.txt\nsimilarity index 90%\nrename from old.txt\nrenam
 
         let repo = open_repo(&exec, dir.path());
         let second = out(&exec, dir.path(), &["rev-parse", "HEAD"]).await;
-        let result = create_patch_from_commits(&exec, &repo, &[second.clone()], None, false)
-            .await
-            .unwrap();
+        let result =
+            create_patch_from_commits(&exec, &repo, std::slice::from_ref(&second), None, false)
+                .await
+                .unwrap();
         assert_eq!(
             result.base,
             out(&exec, dir.path(), &["rev-parse", "HEAD~1"]).await
@@ -1633,7 +1631,7 @@ diff --git a/old.txt b/new.txt\nsimilarity index 90%\nrename from old.txt\nrenam
         let limited = create_patch_from_commits(
             &exec,
             &repo,
-            &[second.clone()],
+            std::slice::from_ref(&second),
             Some(&["drop.txt".to_string()]),
             false,
         )
@@ -1645,7 +1643,7 @@ diff --git a/old.txt b/new.txt\nsimilarity index 90%\nrename from old.txt\nrenam
         let rename_only = create_patch_from_commits(
             &exec,
             &repo,
-            &[second.clone()],
+            std::slice::from_ref(&second),
             Some(&["renamed.txt".into()]),
             false,
         )

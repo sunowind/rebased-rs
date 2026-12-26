@@ -378,14 +378,13 @@ fn exec_blocking(
         // always joined before returning, so no reader thread outlives the
         // invocation.
         std::thread::scope(|scope| {
-            scope.spawn(move || match stdin_pipe {
-                Some(mut stdin) => {
+            scope.spawn(move || {
+                // Close stdin immediately when unset, like `child.stdin.end()`.
+                if let Some(mut stdin) = stdin_pipe {
                     if let Some(data) = input {
                         let _ = stdin.write_all(&data);
                     }
                 }
-                // Close stdin immediately, like `child.stdin.end()`.
-                None => {}
             });
             let out_thread = stdout_pipe.map(|mut pipe| {
                 scope.spawn(move || {
@@ -821,8 +820,10 @@ mod tests {
     async fn cancellation_already_cancelled_token() {
         let exec = test_executor();
         let (_tx, rx) = watch::channel(true); // already cancelled
-        let mut opts = ExecOptions::default();
-        opts.cancel = Some(rx);
+        let opts = ExecOptions {
+            cancel: Some(rx),
+            ..Default::default()
+        };
         let result = exec.run_with(None, &["--version"], opts).await;
         assert!(matches!(result, Err(CoreError::Cancelled(_))));
     }

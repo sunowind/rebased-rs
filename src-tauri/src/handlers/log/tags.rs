@@ -229,7 +229,7 @@ impl Delete {
             return Err(invalid("Select one local tag."));
         }
         let (pin, reference) = checkout::capture_ref(state, args, tab).await?;
-        if args["root"] != pin.root || args["name"] != &reference["refs/tags/".len()..] {
+        if args["root"] != pin.root || args["name"] != reference["refs/tags/".len()..] {
             return Err(invalid("Select one local tag."));
         }
         let object = TagPush::tag_object(state, &pin, &reference).await?;

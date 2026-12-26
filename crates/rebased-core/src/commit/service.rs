@@ -581,6 +581,7 @@ impl CommitService {
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn commit_with_target(
         &mut self,
         message: &str,
@@ -1974,7 +1975,7 @@ mod tests {
 
             fs::write(&file, "shelved\n").unwrap();
             service.refresh().await.unwrap();
-            let changes = service.changes_for_keys(&[key.clone()]);
+            let changes = service.changes_for_keys(std::slice::from_ref(&key));
             let shelf = service
                 .shelve_changes(&changes, "patch", true)
                 .await
@@ -1989,7 +1990,7 @@ mod tests {
             service.refresh().await.unwrap();
             service
                 .changelists
-                .move_to(&[key.clone()], &source)
+                .move_to(std::slice::from_ref(&key), &source)
                 .unwrap();
             service
                 .unshelve_into_changelist(&shelf.id, &["file".into()], remove_applied, &dest)
@@ -2229,7 +2230,7 @@ mod tests {
 
         // Empty message with files: refused with the exact reason.
         let outcome = service
-            .commit("  ", false, None, &[a_key.clone()])
+            .commit("  ", false, None, std::slice::from_ref(&a_key))
             .await
             .unwrap();
         assert!(!outcome.ok);
@@ -2681,7 +2682,7 @@ mod tests {
         assert_eq!(state.repos[0].operation, OngoingOperation::Merge);
         let key = change_key_of(&state.conflicts[0]);
         let outcome = service
-            .commit("merge it", false, None, &[key.clone()])
+            .commit("merge it", false, None, std::slice::from_ref(&key))
             .await
             .unwrap();
         assert!(!outcome.ok);
@@ -2772,7 +2773,12 @@ mod tests {
         let root = dir.path().to_string_lossy().into_owned();
         let b_key = change_key(&root, "b.txt");
         let id = service
-            .new_changelist("Feature", Some("wip"), true, Some(&[b_key.clone()]))
+            .new_changelist(
+                "Feature",
+                Some("wip"),
+                true,
+                Some(std::slice::from_ref(&b_key)),
+            )
             .unwrap();
         let state = service.build_state().await.unwrap();
         let feature = state.changelists.iter().find(|l| l.id == id).unwrap();
@@ -2924,7 +2930,7 @@ mod tests {
         service.refresh().await.unwrap();
         let state = service.build_state().await.unwrap();
         assert_eq!(state.ignored.len(), 1, "{:?}", state.ignored);
-        assert_eq!(state.settings.show_ignored, true);
+        assert!(state.settings.show_ignored);
 
         let mut options = service.options().unwrap();
         options.author = "Some One <some@one.example>".into();
@@ -3328,12 +3334,12 @@ mod tests {
         let a_key = change_key(&root, "a.txt");
 
         let patch = service
-            .create_patch(&[a_key.clone()], false, None)
+            .create_patch(std::slice::from_ref(&a_key), false, None)
             .await
             .unwrap();
         assert!(patch.contains("+changed"));
         let reversed = service
-            .create_patch(&[a_key.clone()], true, None)
+            .create_patch(std::slice::from_ref(&a_key), true, None)
             .await
             .unwrap();
         assert!(reversed.contains("-changed"));
@@ -3432,7 +3438,7 @@ mod tests {
         let a_key = change_key(&root, "a.txt");
 
         // junk.log is unversioned → ignore writes it into .gitignore.
-        service.ignore(&[junk_key.clone()]).unwrap();
+        service.ignore(std::slice::from_ref(&junk_key)).unwrap();
         assert!(fs::read_to_string(dir.path().join(".gitignore"))
             .unwrap()
             .contains("/junk.artifact"));
@@ -3546,7 +3552,7 @@ mod tests {
         let index = out(&exec, dir.path(), &["ls-files", "--stage"]).await;
         // Default: the hook rejects the commit.
         let outcome = service
-            .commit("hooked", false, None, &[key.clone()])
+            .commit("hooked", false, None, std::slice::from_ref(&key))
             .await
             .unwrap();
         assert!(!outcome.ok);
@@ -3564,7 +3570,7 @@ mod tests {
         // A silent hook is still recognized (an executable hook is active).
         fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
         let outcome = service
-            .commit("hooked", false, None, &[key.clone()])
+            .commit("hooked", false, None, std::slice::from_ref(&key))
             .await
             .unwrap();
         assert!(!outcome.ok);

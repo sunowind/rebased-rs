@@ -40,3 +40,6 @@ node_modules/
 
 # Local planning & handover notes
 /docs/
+
+# DevFlow scratch plans
+/.devflow/

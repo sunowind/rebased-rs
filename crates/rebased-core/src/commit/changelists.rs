@@ -447,7 +447,7 @@ mod tests {
         let mut cl = lists(&store);
         let c1 = change("a");
         let c2 = change("b");
-        cl.sync(&[c1.clone()], &[]).unwrap();
+        cl.sync(std::slice::from_ref(&c1), &[]).unwrap();
         let id = cl.add("Feature", Some(""), true).unwrap();
         let res = cl.sync(&[c1.clone(), c2.clone()], &[]).unwrap();
         let default = res.iter().find(|l| l.name == "Changes").unwrap();

@@ -1092,36 +1092,6 @@ pub fn restore_conflict_titles(
 
 // ------------------------------------------------------------------ ongoing operations
 
-/// Abort the operation in progress (merge / rebase / cherry-pick / revert /
-/// am / bisect). `None` is in progress → [`CoreError::Invalid`].
-pub async fn abort_operation(exec: &GitExecutor, root: &Path) -> Result<(), CoreError> {
-    let op = detect_operation(exec, root).await;
-    match op {
-        OngoingOperation::None => Err(CoreError::Invalid(
-            "There is no operation in progress".into(),
-        )),
-        OngoingOperation::Bisect => {
-            exec.run_with(
-                Some(root),
-                &["bisect", "reset"],
-                allow_opts(&RunOptions::default()),
-            )
-            .await?;
-            Ok(())
-        }
-        other => {
-            let name = operation_word(other);
-            exec.run_with(
-                Some(root),
-                &[name, "--abort"],
-                allow_opts(&RunOptions::default()),
-            )
-            .await?;
-            Ok(())
-        }
-    }
-}
-
 /// Continue the operation in progress (commit the merge, `rebase
 /// --continue`, …). Rebase only continues with explicitly staged resolution;
 /// other operations retain the reference retry behavior.
@@ -1389,7 +1359,7 @@ mod tests {
         .await
         .unwrap();
         assert!(matches!(outcome, OperationOutcome::Conflicts { .. }));
-        abort_operation(&exec, dir.path()).await.unwrap();
+        sh(&exec, dir.path(), &["rebase", "--abort"]).await;
         assert_eq!(sh(&exec, dir.path(), &["rev-parse", "HEAD"]).await, head);
         assert_eq!(
             current_branch(&exec, dir.path()).await.as_deref(),
@@ -1547,8 +1517,7 @@ mod tests {
         let mut saver = StashSaver::new(false);
         assert!(!saver.save(&exec, dir.path(), "noop").await.unwrap());
 
-        // No operation in progress: abort / continue / skip fail.
-        assert!(abort_operation(&exec, dir.path()).await.is_err());
+        // No operation in progress: continue / skip fail.
         assert!(continue_operation(&exec, dir.path()).await.is_err());
         assert!(skip_commit(&exec, dir.path()).await.is_err());
     }
@@ -1599,7 +1568,7 @@ mod tests {
         );
         assert!(has_local_changes(&exec, dir.path(), false).await);
 
-        abort_operation(&exec, dir.path()).await.unwrap();
+        sh(&exec, dir.path(), &["merge", "--abort"]).await;
         assert_eq!(
             detect_operation(&exec, dir.path()).await,
             OngoingOperation::None
@@ -1879,9 +1848,8 @@ mod tests {
         let err = skip_commit(&exec, dir.path()).await.unwrap_err();
         assert!(err.to_string().contains("no rebase in progress"), "{err}");
         // Aborting works and the rebase-only helpers are refused again.
-        abort_operation(&exec, dir.path()).await.unwrap();
+        sh(&exec, dir.path(), &["merge", "--abort"]).await;
         assert!(skip_commit(&exec, dir.path()).await.is_err());
-        assert!(abort_operation(&exec, dir.path()).await.is_err());
     }
 
     #[tokio::test]
@@ -1907,7 +1875,7 @@ mod tests {
         );
         assert_eq!(operation_word(OngoingOperation::CherryPick), "cherry-pick");
 
-        abort_operation(&exec, dir.path()).await.unwrap();
+        sh(&exec, dir.path(), &["cherry-pick", "--abort"]).await;
         assert_eq!(
             detect_operation(&exec, dir.path()).await,
             OngoingOperation::None
@@ -2438,7 +2406,7 @@ mod tests {
         assert_eq!(&stashes_after_conflict[1..], &stashes_after_err);
         assert_eq!(stashes_after_conflict.last(), Some(&user_stash_hash));
 
-        abort_operation(&exec, dir.path()).await.unwrap();
+        sh(&exec, dir.path(), &["merge", "--abort"]).await;
         assert_eq!(
             detect_operation(&exec, dir.path()).await,
             OngoingOperation::None

@@ -505,6 +505,7 @@ pub fn window_titles(
 /// Builds the `MergeInit` payload of one file (`MergeTool.open`): the three
 /// revision contents (Yours on the left, already swapped during a rebase),
 /// the persisted settings and context lines, and the iterative progress.
+#[allow(clippy::too_many_arguments)]
 pub fn build_merge_init(
     path: &str,
     titles: MergeTitles,

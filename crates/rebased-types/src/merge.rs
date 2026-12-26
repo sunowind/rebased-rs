@@ -220,12 +220,3 @@ pub enum CompareMode {
     #[serde(rename = "base-right")]
     BaseRight,
 }
-
-/// Payload of the `merge:<sessionId>` / `merge:closeRequested` event
-/// (docs/CONTRACTS.md §3): the host wants to close the window; the frontend
-/// answers with `flushAndClose` (MergeFinish).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct MergeCloseRequest {
-    pub session_id: String,
-}

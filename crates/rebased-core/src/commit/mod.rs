@@ -131,9 +131,11 @@ impl TempPath {
             dir: false,
         })
     }
+}
 
-    pub(crate) fn to_string(&self) -> String {
-        self.path.to_string_lossy().into_owned()
+impl std::fmt::Display for TempPath {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.path.to_string_lossy())
     }
 }
 

@@ -781,13 +781,13 @@ mod tests {
                 );
             }
             if span == 40 {
-                for i in 3..37 {
-                    let row = visualize_row(&rows[i], i as i64, g.segments(), false);
+                for (i, item) in rows.iter().enumerate().take(37).skip(3) {
+                    let row = visualize_row(item, i as i64, g.segments(), false);
                     assert_eq!((row.edges.len(), row.width), (2, 1), "row {i}");
                 }
-                for i in 2..38 {
+                for (i, item) in rows.iter().enumerate().take(38).skip(2) {
                     assert_eq!(
-                        visualize_row(&rows[i], i as i64, g.segments(), true).width,
+                        visualize_row(item, i as i64, g.segments(), true).width,
                         2,
                         "row {i}"
                     );

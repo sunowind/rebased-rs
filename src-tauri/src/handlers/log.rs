@@ -863,7 +863,7 @@ impl TagPush {
             return Err(invalid("Select one tag to push."));
         }
         let (pin, reference) = checkout::capture_ref(state, args, tab).await?;
-        if args["root"] != pin.root || args["name"] != &reference["refs/tags/".len()..] {
+        if args["root"] != pin.root || args["name"] != reference["refs/tags/".len()..] {
             return Err(invalid("Select one tag to push."));
         }
         let path = Path::new(&pin.root);
@@ -3007,12 +3007,7 @@ async fn plan_interactive_rebase_from_log(
     let commits = history::load_rebase_commits(exec, repo, base.as_deref()).await?;
     let mut previous = base.as_deref();
     for commit in &commits {
-        if commit
-            .parents
-            .iter()
-            .map(String::as_str)
-            .ne(previous.into_iter())
-        {
+        if commit.parents.iter().map(String::as_str).ne(previous) {
             return Err(invalid(
                 "Interactive Rebase from Here requires a linear range",
             ));
@@ -3667,7 +3662,7 @@ mod tests {
         )
         .is_empty());
         assert_eq!(
-            split_change_key(&format!("/r\u{0}a.rs")),
+            split_change_key("/r\u{0}a.rs"),
             Some(("/r".to_string(), "a.rs".to_string()))
         );
     }
@@ -4265,7 +4260,7 @@ mod tests {
             .to_string();
         let state = test_state();
 
-        let changes = load_commit_changes(&state.executor, &root, &[hash.clone()])
+        let changes = load_commit_changes(&state.executor, &root, std::slice::from_ref(&hash))
             .await
             .unwrap();
         assert_eq!(changes.len(), 1);
@@ -4387,7 +4382,7 @@ mod tests {
             .to_string();
         let state = test_state();
 
-        let path = resolve_action_path(&state, &root, &json!({}), &[hash.clone()])
+        let path = resolve_action_path(&state, &root, &json!({}), std::slice::from_ref(&hash))
             .await
             .unwrap();
         assert_eq!(path, "only.txt");
@@ -4397,7 +4392,7 @@ mod tests {
                 &state,
                 &root,
                 &json!({ "path": "only.txt" }),
-                &[hash.clone()]
+                std::slice::from_ref(&hash)
             )
             .await
             .unwrap(),
@@ -4927,7 +4922,7 @@ mod tests {
         }
         assert_eq!(test_support::git(b, &["show-ref", "--head"]), all_refs);
         assert_eq!(std::fs::read(b.join(".git/index")).unwrap(), repos[1].2);
-        let files = load_commit_changes(&state.executor, root_b, &[tag.clone()])
+        let files = load_commit_changes(&state.executor, root_b, std::slice::from_ref(&tag))
             .await
             .unwrap();
         let selected = files.into_iter().find(|file| file.path == path).unwrap();
@@ -6380,7 +6375,7 @@ mod tests {
             .trim()
             .to_string();
         let state = test_state();
-        let changes = load_commit_changes(&state.executor, &root, &[hash.clone()])
+        let changes = load_commit_changes(&state.executor, &root, std::slice::from_ref(&hash))
             .await
             .unwrap();
         let only_b: Vec<Change> = changes

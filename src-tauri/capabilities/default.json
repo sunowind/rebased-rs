@@ -17,7 +17,6 @@
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "core:event:deny-emit",
-    "core:event:deny-emit-to",
-    "pilot:default"
+    "core:event:deny-emit-to"
   ]
 }

@@ -251,36 +251,6 @@ pub struct CommitDetails {
     pub signer: Option<String>,
 }
 
-/// A shelved changelist (IntelliJ shelf).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct ShelvedChangeList {
-    pub id: String,
-    pub root: String,
-    pub name: String,
-    /// Unix seconds.
-    pub date: i64,
-    pub files: Vec<Change>,
-    /// Deleted shelves stay in "Recently Deleted" until cleaned.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[specta(optional)]
-    pub deleted: Option<bool>,
-}
-
-/// A changelist grouping local changes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct ChangeListInfo {
-    pub id: String,
-    pub name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[specta(optional)]
-    pub comment: Option<String>,
-    pub is_default: bool,
-    /// Files are keyed as `${root}\u0000${path}`.
-    pub files: Vec<String>,
-}
-
 /// One row of the commit graph, computed on the host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]

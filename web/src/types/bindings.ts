@@ -30,7 +30,6 @@ export const commands = {
 	branchesReady: (options?: InvokeOptions) => __TAURI_INVOKE<BranchesState>("branches_ready", undefined, options),
 	branchesFetch: (options?: InvokeOptions) => __TAURI_INVOKE<BranchesFetchResult>("branches_fetch", undefined, options),
 	branchesSetSetting: (params: BranchesSetSettingParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("branches_set_setting", { params }, options),
-	branchesToggleFavorite: (params: RefAddress, options?: InvokeOptions) => __TAURI_INVOKE<null>("branches_toggle_favorite", { params }, options),
 	branchesRunTop: (params: BranchesRunTopParams, options?: InvokeOptions) => __TAURI_INVOKE<Value>("branches_run_top", { params }, options),
 	branchesRefActions: (params: RefAddress, options?: InvokeOptions) => __TAURI_INVOKE<ActionItem[]>("branches_ref_actions", { params }, options),
 	branchesRunRef: (params: BranchesRunRefParams, options?: InvokeOptions) => __TAURI_INVOKE<Value>("branches_run_ref", { params }, options),
@@ -47,7 +46,6 @@ export const commands = {
 	commitAmendMessage: (params: CommitAmendMessageParams, options?: InvokeOptions) => __TAURI_INVOKE<string>("commit_amend_message", { params }, options),
 	commitAmendCandidates: (options?: InvokeOptions) => __TAURI_INVOKE<CommitAmendCandidate[]>("commit_amend_candidates", undefined, options),
 	commitSaveDraft: (params: CommitDraftParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_save_draft", { params }, options),
-	commitDefaultAuthor: (options?: InvokeOptions) => __TAURI_INVOKE<string>("commit_default_author", undefined, options),
 	commitIdentity: (params: CommitRootParams, options?: InvokeOptions) => __TAURI_INVOKE<CommitIdentity>("commit_identity", { params }, options),
 	commitSetOptions: (patch: CommitOptionsPatch, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_set_options", { patch }, options),
 	commitRollback: (params: CommitKeysParams, options?: InvokeOptions) => __TAURI_INVOKE<null>("commit_rollback", { params }, options),
@@ -456,16 +454,6 @@ export type Change = {
 /**  MergeConflictType.Type. */
 export type ChangeKind = "inserted" | "deleted" | "modified" | "conflict";
 
-/**  A changelist grouping local changes. */
-export type ChangeListInfo = {
-	id: string,
-	name: string,
-	comment?: string | null,
-	isDefault: boolean,
-	/**  Files are keyed as `${root}\u0000${path}`. */
-	files: string[],
-};
-
 /**  Per change state (TextMergeChange.State): result line range and resolved flags. */
 export type ChangeState = {
 	start: number,
@@ -797,21 +785,6 @@ export type CommitViewState = {
 
 /**  Compare Contents targets. */
 export type CompareMode = "left-result" | "result-right" | "left-right" | "base-left" | "base-result" | "base-right";
-
-/**  Context of one conflicted file, shown in the iterative Conflicts dialog. */
-export type ConflictContext = {
-	root: string,
-	/**  Repository-relative path (forward slashes). */
-	path: string,
-	/**  "Yours" pane title parts (already swapped during a rebase). */
-	leftTitle: TitlePart[],
-	/**  "Theirs" pane title parts (already swapped during a rebase). */
-	rightTitle: TitlePart[],
-	/**  Stage-2 (ours) blob reference, null when the side is missing. */
-	ours: string | null,
-	/**  Stage-3 (theirs) blob reference, null when the side is missing. */
-	theirs: string | null,
-};
 
 /**  One git console line (see docs/CONTRACTS.md §3). */
 export type ConsoleLineEvent = {
@@ -1296,15 +1269,6 @@ export type MergeChange = {
 };
 
 /**
- *  Payload of the `merge:<sessionId>` / `merge:closeRequested` event
- *  (docs/CONTRACTS.md §3): the host wants to close the window; the frontend
- *  answers with `flushAndClose` (MergeFinish).
- */
-export type MergeCloseRequest = {
-	sessionId: string,
-};
-
-/**
  *  Typed Stage-2 counterpart of the `merge:<winId>` / `merge:closeRequested`
  *  handshake event (docs/CONTRACTS.md §6).
  */
@@ -1456,21 +1420,6 @@ export type ProgressEvent = {
 	done: boolean,
 };
 
-/**  A push preview / plan (force push, tags, upstream). */
-export type PushPlan = {
-	root: string,
-	remote: string,
-	/**  Branch to push (short name). */
-	branch: string,
-	/**  Remote ref the branch tracks, null when the branch has no upstream. */
-	upstream: string | null,
-	/**  Commits that would be pushed / that the upstream is ahead. */
-	ahead: number,
-	behind: number,
-	/**  Whether the push requires `--force` / `--force-with-lease`. */
-	force: boolean,
-};
-
 /**  Required only for the Push dialog, which shares the rebase file commands. */
 export type PushPreviewGeneration = {
 	target: number,
@@ -1483,15 +1432,6 @@ export type QuitRequestedEvent = {
 
 /**  An interactive rebase todo line action. */
 export type RebaseTodoAction = "pick" | "reword" | "edit" | "squash" | "fixup" | "drop" | "exec" | "break";
-
-/**  One line of an interactive rebase todo list. */
-export type RebaseTodoItem = {
-	action: RebaseTodoAction,
-	/**  Commit hash, null for `exec` / `break` lines. */
-	hash?: string | null,
-	/**  Subject / command, null for `break` lines. */
-	message?: string | null,
-};
 
 /**  A recently opened repository (see docs/CONTRACTS.md §4). */
 export type RecentRepo = {
@@ -1569,26 +1509,6 @@ export type RepoHead = {
 	operation: OngoingOperation,
 	/**  Same observed rebase step as the Commit sidebar; never reused between repositories. */
 	rebaseAbortToken?: string | null,
-};
-
-/**  State of one open repository. */
-export type RepoInfo = {
-	root: string,
-	/**  Folder name of the root, shown in the UI. */
-	name: string,
-	/**  Current branch short name, omitted when HEAD is detached. */
-	branch?: string | null,
-	headHash?: string | null,
-	detached: boolean,
-	operation: OngoingOperation,
-	/**  For a rebase: branch being rebased and onto. */
-	rebaseHeadName?: string | null,
-	upstream?: string | null,
-	ahead: number,
-	behind: number,
-	/**  Fresh repository with no commits. */
-	empty: boolean,
-	shallow: boolean,
 };
 
 export type RepoListFilesParams = {
@@ -1778,18 +1698,6 @@ export type ShelfInfo = {
 	/**  Unix seconds. */
 	date: number,
 	files: ShelfFileInfo[],
-	/**  Deleted shelves stay in "Recently Deleted" until cleaned. */
-	deleted?: boolean | null,
-};
-
-/**  A shelved changelist (IntelliJ shelf). */
-export type ShelvedChangeList = {
-	id: string,
-	root: string,
-	name: string,
-	/**  Unix seconds. */
-	date: number,
-	files: Change[],
 	/**  Deleted shelves stay in "Recently Deleted" until cleaned. */
 	deleted?: boolean | null,
 };

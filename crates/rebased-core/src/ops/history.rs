@@ -1238,7 +1238,7 @@ pub async fn undo_commit(
         ));
     }
     // Capture the message before the commit disappears.
-    let messages = commit_messages(exec, root, &[full.clone()]).await?;
+    let messages = commit_messages(exec, root, std::slice::from_ref(&full)).await?;
     let message = messages.first().map(|c| c.body.clone()).unwrap_or_default();
     if parents == 1 {
         exec.run(Some(root), &["reset", "--soft", "HEAD~1"]).await?;
@@ -1281,29 +1281,6 @@ pub async fn ensure_in_current_branch(
         }
     }
     Ok(())
-}
-
-/// Remote branches that contain the first commit (the "already pushed"
-/// warning of the host).
-pub async fn pushed_remotes(
-    exec: &GitExecutor,
-    root: &Path,
-    hash: &str,
-) -> Result<Vec<String>, CoreError> {
-    let out = exec
-        .run_with(
-            Some(root),
-            &["branch", "-r", "--contains", hash],
-            quiet_allow(),
-        )
-        .await?;
-    Ok(out
-        .stdout_utf8()
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(str::to_string)
-        .collect())
 }
 
 fn quiet_allow() -> ExecOptions {
@@ -1818,7 +1795,7 @@ mod tests {
                 .unwrap(),
             OperationOutcome::Stopped { .. }
         ));
-        engine::abort_operation(&exec, dir.path()).await.unwrap();
+        sh(&exec, dir.path(), &["rebase", "--abort"]).await;
         assert_eq!(sh(&exec, dir.path(), &["rev-parse", "HEAD"]).await, head);
         assert_eq!(
             sh(&exec, dir.path(), &["rev-parse", "HEAD^{tree}"]).await,
@@ -1858,7 +1835,7 @@ mod tests {
                 .unwrap(),
             OperationOutcome::Stopped { .. }
         ));
-        engine::abort_operation(&exec, root).await.unwrap();
+        sh(&exec, root, &["rebase", "--abort"]).await;
         assert_eq!(sh(&exec, root, &["rev-parse", "HEAD"]).await, head);
         assert_eq!(sh(&exec, root, &["rev-parse", ":staged.txt"]).await, index);
         assert_eq!(std::fs::read(root.join("staged.txt")).unwrap(), b"staged\n");
@@ -1949,7 +1926,7 @@ mod tests {
         let r = cherry_pick(
             &exec,
             dir.path(),
-            &[s.clone()],
+            std::slice::from_ref(&s),
             SmartPolicy::Smart,
             &mut saver,
         )
@@ -2027,9 +2004,11 @@ mod tests {
             .contains("release one"));
         // Guards: a non-HEAD commit is rejected.
         let b = hash_of(&exec, dir.path(), "commit b").await;
-        assert!(ensure_in_current_branch(&exec, dir.path(), &[b.clone()])
-            .await
-            .is_ok());
+        assert!(
+            ensure_in_current_branch(&exec, dir.path(), std::slice::from_ref(&b))
+                .await
+                .is_ok()
+        );
     }
 
     #[tokio::test]

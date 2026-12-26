@@ -175,7 +175,6 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             handlers::branches::branches_ready,
             handlers::branches::branches_fetch,
             handlers::branches::branches_set_setting,
-            handlers::branches::branches_toggle_favorite,
             handlers::branches::branches_run_top,
             handlers::branches::branches_ref_actions,
             handlers::branches::branches_run_ref,
@@ -193,7 +192,6 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             handlers::commit::commit_amend_message,
             handlers::commit::commit_amend_candidates,
             handlers::commit::commit_save_draft,
-            handlers::commit::commit_default_author,
             handlers::commit::commit_identity,
             handlers::commit::commit_set_options,
             handlers::commit::commit_rollback,
@@ -311,7 +309,6 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         .typ::<rebased_types::ShelfInfo>()
         .typ::<rebased_types::StashInfo>()
         .typ::<rebased_types::Change>()
-        .typ::<rebased_types::ChangeListInfo>()
         .typ::<rebased_types::ChangeStatus>()
         .typ::<rebased_types::Commit>()
         .typ::<rebased_types::CommitDetails>()
@@ -322,8 +319,6 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         .typ::<rebased_types::Ref>()
         .typ::<rebased_types::RefType>()
         .typ::<rebased_types::Remote>()
-        .typ::<rebased_types::RepoInfo>()
-        .typ::<rebased_types::ShelvedChangeList>()
         .typ::<rebased_types::Stash>()
         .typ::<rebased_types::BlameLine>()
         .typ::<rebased_types::ContextInfo>()
@@ -359,7 +354,6 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         .typ::<rebased_types::IgnorePolicy>()
         .typ::<rebased_types::LineEdit>()
         .typ::<rebased_types::MergeChange>()
-        .typ::<rebased_types::MergeCloseRequest>()
         .typ::<rebased_types::MergeFinish>()
         .typ::<rebased_types::MergeInit>()
         .typ::<rebased_types::MergeProgress>()
@@ -369,10 +363,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         .typ::<rebased_types::Side>()
         .typ::<rebased_types::ThreeSide>()
         .typ::<rebased_types::TitlePart>()
-        .typ::<rebased_types::ConflictContext>()
-        .typ::<rebased_types::PushPlan>()
         .typ::<rebased_types::RebaseTodoAction>()
-        .typ::<rebased_types::RebaseTodoItem>()
         .typ::<rebased_types::WorktreeInfo>()
         .typ::<rebased_types::AppSettings>()
         .typ::<rebased_types::AppState>()
@@ -416,10 +407,9 @@ pub fn run_with_paths(initial_paths: Vec<PathBuf>) {
             }
         }))
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_clipboard_manager::init())
-        .plugin(tauri_plugin_opener::init());
+        .plugin(tauri_plugin_clipboard_manager::init());
 
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, feature = "pilot"))]
     let builder = builder.plugin(tauri_plugin_pilot::init());
 
     let specta = specta_builder();
@@ -430,6 +420,12 @@ pub fn run_with_paths(initial_paths: Vec<PathBuf>) {
         .on_menu_event(menu::on_menu_event)
         .setup(move |app| {
             specta.mount_events(app);
+            #[cfg(all(debug_assertions, feature = "pilot"))]
+            app.add_capability(
+                tauri::ipc::CapabilityBuilder::new("pilot")
+                    .windows(["main", "merge-*", "diff-*"])
+                    .permission("pilot:default"),
+            )?;
             #[cfg(target_os = "macos")]
             set_macos_app_icon();
             let handle = app.handle().clone();
@@ -896,7 +892,7 @@ mod tests {
         let tab_id = init["tabId"].as_str().expect("tab id").to_string();
         assert_eq!(init["root"], root);
         assert!(!init["title"].as_str().unwrap_or_default().is_empty());
-        assert!(init["refs"].as_array().unwrap().len() >= 1);
+        assert!(!init["refs"].as_array().unwrap().is_empty());
 
         // log:<tabId> / rows → both commits, newest first.
         let rows =
@@ -956,6 +952,139 @@ mod tests {
         let size = img.size();
         assert_eq!(size.width, 512.0);
         assert_eq!(size.height, 512.0);
+    }
+
+    fn permission_id(entry: &Value) -> &str {
+        entry
+            .as_str()
+            .or_else(|| entry.get("identifier").and_then(Value::as_str))
+            .expect("capability permission must be a string or object with identifier")
+    }
+
+    fn load_capabilities() -> Vec<(String, Vec<String>, Vec<String>)> {
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+        let mut paths: Vec<_> = std::fs::read_dir(&dir)
+            .expect("read src-tauri/capabilities")
+            .map(|entry| entry.expect("dir entry").path())
+            .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("json"))
+            .collect();
+        paths.sort();
+        assert!(!paths.is_empty(), "expected at least one capability JSON");
+
+        paths
+            .into_iter()
+            .map(|path| {
+                let raw = std::fs::read_to_string(&path)
+                    .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+                let json: Value = serde_json::from_str(&raw)
+                    .unwrap_or_else(|e| panic!("parse {}: {e}", path.display()));
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                let windows = json["windows"]
+                    .as_array()
+                    .unwrap_or_else(|| panic!("{name}: missing windows array"))
+                    .iter()
+                    .map(|v| v.as_str().expect("window label string").to_string())
+                    .collect();
+                let permissions = json["permissions"]
+                    .as_array()
+                    .unwrap_or_else(|| panic!("{name}: missing permissions array"))
+                    .iter()
+                    .map(|v| permission_id(v).to_string())
+                    .collect();
+                (name, windows, permissions)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn tauri_csp_allows_blob_images() {
+        let conf_path =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tauri.conf.json");
+        let raw = std::fs::read_to_string(&conf_path).expect("read tauri.conf.json");
+        let conf: Value = serde_json::from_str(&raw).expect("parse tauri.conf.json");
+        let csp = conf["app"]["security"]["csp"]
+            .as_str()
+            .expect("app.security.csp must be a string");
+        let img_src = csp
+            .split(';')
+            .map(str::trim)
+            .find_map(|directive| {
+                let mut tokens = directive.split_ascii_whitespace();
+                let name = tokens.next()?;
+                name.eq_ignore_ascii_case("img-src")
+                    .then(|| tokens.collect::<Vec<_>>())
+            })
+            .expect("app.security.csp must define img-src");
+        assert!(
+            img_src.iter().any(|src| src.eq_ignore_ascii_case("blob:")),
+            "img-src must include blob:, got {img_src:?}"
+        );
+    }
+
+    #[test]
+    fn capability_permissions_honor_least_privilege_contract() {
+        let caps = load_capabilities();
+        let forbidden = [
+            "clipboard-manager:default",
+            "opener:default",
+            "pilot:default",
+            "core:default",
+            "core:event:default",
+            "core:event:allow-emit",
+            "core:event:allow-emit-to",
+        ];
+
+        for (name, windows, perms) in &caps {
+            for denied in forbidden {
+                assert!(
+                    !perms.iter().any(|p| p == denied),
+                    "capability {name} must not grant {denied}"
+                );
+            }
+            if perms.iter().any(|p| p == "dialog:default") {
+                assert_eq!(
+                    windows,
+                    &vec!["main".to_string()],
+                    "capability {name} grants dialog:default outside main"
+                );
+            }
+            if windows.iter().any(|w| w == "merge-*" || w == "*") {
+                assert!(
+                    !perms.iter().any(|p| p == "core:window:allow-destroy"),
+                    "capability {name} covering merge-* must not grant core:window:allow-destroy"
+                );
+            }
+        }
+
+        let dialog_caps: Vec<_> = caps
+            .iter()
+            .filter(|(_, _, perms)| perms.iter().any(|p| p == "dialog:default"))
+            .collect();
+        assert_eq!(
+            dialog_caps.len(),
+            1,
+            "expected exactly one main capability granting dialog:default"
+        );
+
+        let merge_caps: Vec<_> = caps
+            .iter()
+            .filter(|(_, windows, _)| windows.iter().any(|w| w == "merge-*") && windows.len() == 1)
+            .collect();
+        assert_eq!(
+            merge_caps.len(),
+            1,
+            "expected a dedicated merge-* capability file"
+        );
+        let (merge_name, _, merge_perms) = merge_caps[0];
+        for required in [
+            "clipboard-manager:allow-read-text",
+            "clipboard-manager:allow-write-text",
+        ] {
+            assert!(
+                merge_perms.iter().any(|p| p == required),
+                "capability {merge_name} must grant {required}"
+            );
+        }
     }
 }
 

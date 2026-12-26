@@ -31,8 +31,8 @@ pub use commit::{
     CommitViewState, DoubleClickAction, ShelfFileInfo, ShelfInfo, StashInfo,
 };
 pub use git::{
-    Change, ChangeListInfo, ChangeStatus, Commit, CommitDetails, EdgeArrow, GraphEdge, GraphRow,
-    OngoingOperation, Ref, RefType, Remote, RepoInfo, ShelvedChangeList, Stash,
+    Change, ChangeStatus, Commit, CommitDetails, EdgeArrow, GraphEdge, GraphRow, OngoingOperation,
+    Ref, RefType, Remote, RepoInfo, Stash,
 };
 pub use log::{
     BlameLine, ContextInfo, DetailsResult, DiffHunk, DiffLine, DiffLineKind, DiffPreviewLocation,
@@ -42,15 +42,15 @@ pub use log::{
 };
 pub use merge::{
     ChangeKind, ChangeState, CompareMode, HighlightMode, IgnorePolicy, LineEdit, MergeChange,
-    MergeCloseRequest, MergeFinish, MergeInit, MergeProgress, MergeResult, MergeSettings,
-    MergeTitles, Side, ThreeSide, TitlePart,
+    MergeFinish, MergeInit, MergeProgress, MergeResult, MergeSettings, MergeTitles, Side,
+    ThreeSide, TitlePart,
 };
 pub use ops::{ConflictContext, PushPlan, RebaseTodoAction, RebaseTodoItem, WorktreeInfo};
 pub use rpc::{
     AppSettings, AppState, ConsoleLineEvent, ConsoleLineKind, ExternalEditor, ExternalTerminal,
     ProgressEvent, RecentRepo, RepoFileContentKind, RepoListFilesResult, RepoReadFileBytesResult,
-    RepoReadFileResult, RepoSummary, RepoWriteFileResult, RpcError, RpcEvent, RpcRequest,
-    RpcResponse, ThemeClass, ThemeData, ThemeMode, Toast, ToastLevel,
+    RepoReadFileResult, RepoSummary, RepoWriteFileResult, RpcError, ThemeClass, ThemeData,
+    ThemeMode, Toast, ToastLevel,
 };
 
 #[cfg(test)]

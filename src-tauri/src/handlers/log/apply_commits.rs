@@ -193,7 +193,9 @@ mod tests {
     use super::*;
     use crate::handlers::test_support::{commit_all, git, isolated, write, Cleanup};
 
-    fn snapshot(root: &Path) -> (String, Vec<u8>, [Vec<u8>; 2], Option<Vec<u8>>) {
+    type Snapshot = (String, Vec<u8>, [Vec<u8>; 2], Option<Vec<u8>>);
+
+    fn snapshot(root: &Path) -> Snapshot {
         (
             git(root, &["show-ref", "--head"]),
             std::fs::read(root.join(".git/index")).unwrap(),
@@ -343,7 +345,7 @@ mod tests {
         let plan = Review::capture(
             &state,
             &log,
-            &capture(&[selected.clone()], false),
+            &capture(std::slice::from_ref(&selected), false),
             "cherryPick",
         )
         .await

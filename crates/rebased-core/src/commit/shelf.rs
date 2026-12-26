@@ -359,7 +359,7 @@ impl Shelf {
     /// The shelves, newest first, mapped onto the wire `ShelfInfo` DTOs.
     pub fn list(&self) -> Vec<ShelfInfo> {
         let mut items = self.items.clone();
-        items.sort_by(|a, b| b.date.cmp(&a.date));
+        items.sort_by_key(|a| std::cmp::Reverse(a.date));
         items
             .into_iter()
             .map(|s| ShelfInfo {
@@ -1426,7 +1426,7 @@ mod tests {
         assert_eq!(shelf.get(&item.id).unwrap().files[0].path, "b.txt");
 
         // Soft delete → Recently Deleted; restore brings it back.
-        shelf.delete(&[item.id.clone()], false).unwrap();
+        shelf.delete(std::slice::from_ref(&item.id), false).unwrap();
         assert_eq!(shelf.get(&item.id).unwrap().deleted, Some(true));
         // A stale multi-selection must not restore whichever rows survived.
         let metadata = storage.path().join("shelf.json");
@@ -1450,7 +1450,7 @@ mod tests {
             .delete_files(&item.id, &["b.txt".to_string()])
             .unwrap();
         assert_eq!(shelf.get(&item.id).unwrap().deleted, Some(true));
-        shelf.delete(&[item.id.clone()], true).unwrap();
+        shelf.delete(std::slice::from_ref(&item.id), true).unwrap();
         assert!(shelf.get(&item.id).is_none());
         assert!(!storage.path().join(format!("{}.patch", item.id)).exists());
         assert!(shelf.list().is_empty());
@@ -1738,7 +1738,7 @@ mod tests {
         import_patch_files(
             &mut shelf,
             &dir.path().to_string_lossy(),
-            &[patch_path.clone()],
+            std::slice::from_ref(&patch_path),
         )
         .await
         .unwrap();
@@ -1887,7 +1887,9 @@ mod tests {
             CoreError::Invalid(_)
         ));
         assert!(matches!(
-            shelf.delete(&[escape.clone()], false).unwrap_err(),
+            shelf
+                .delete(std::slice::from_ref(&escape), false)
+                .unwrap_err(),
             CoreError::Invalid(_)
         ));
         assert!(matches!(

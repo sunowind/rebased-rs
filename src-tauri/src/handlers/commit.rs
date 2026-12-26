@@ -99,10 +99,11 @@ async fn dispatch_inner(
         }
         "setIncludedExactly" => {
             let keys = str_list_field(&params, "keys");
-            select_commit_files(state, &keys).await.map_err(|error| {
-                crate::events::emit_error_toast(app, "Commit Files", error.message.clone());
-                error
-            })?;
+            select_commit_files(state, &keys)
+                .await
+                .inspect_err(|error| {
+                    crate::events::emit_error_toast(app, "Commit Files", error.message.clone());
+                })?;
             Value::Null
         }
         "setSettings" => set_settings(state, &params).await?,
@@ -147,9 +148,8 @@ async fn dispatch_inner(
         "rollback" => rollback(app, state, &params).await?,
         "addToVcs" => {
             let keys = str_list_field(&params, "keys");
-            add_untracked(state, &keys).await.map_err(|error| {
+            add_untracked(state, &keys).await.inspect_err(|error| {
                 crate::events::emit_error_toast(app, "Add to VCS", error.message.clone());
-                error
             })?;
             Value::Null
         }
@@ -184,9 +184,8 @@ async fn dispatch_inner(
         "editChangelist" => {
             let edited = edit_changelist(app, state, &params)
                 .await
-                .map_err(|error| {
+                .inspect_err(|error| {
                     crate::events::emit_error_toast(app, "Edit Changelist", error.message.clone());
-                    error
                 })?;
             if !edited {
                 return Ok(Value::Null);
@@ -198,9 +197,8 @@ async fn dispatch_inner(
                 show_dialog(app, &state.dialogs, "confirm", props, None)
             })
             .await
-            .map_err(|error| {
+            .inspect_err(|error| {
                 crate::events::emit_error_toast(app, "Delete Changelist", error.message.clone());
-                error
             })?;
             if !removed {
                 return Ok(Value::Null);
@@ -208,24 +206,26 @@ async fn dispatch_inner(
             Value::Null
         }
         "setActiveChangelist" => {
-            activate_changelist(state, &params).await.map_err(|error| {
-                crate::events::emit_error_toast(
-                    app,
-                    "Set Active Changelist",
-                    error.message.clone(),
-                );
-                error
-            })?;
+            activate_changelist(state, &params)
+                .await
+                .inspect_err(|error| {
+                    crate::events::emit_error_toast(
+                        app,
+                        "Set Active Changelist",
+                        error.message.clone(),
+                    );
+                })?;
             Value::Null
         }
-        "moveToChangelist" => move_to_changelist(state, &params).await.map_err(|error| {
-            crate::events::emit_error_toast(
-                app,
-                "Move to Another Changelist",
-                error.message.clone(),
-            );
-            error
-        })?,
+        "moveToChangelist" => move_to_changelist(state, &params)
+            .await
+            .inspect_err(|error| {
+                crate::events::emit_error_toast(
+                    app,
+                    "Move to Another Changelist",
+                    error.message.clone(),
+                );
+            })?,
         "shelve" => shelve(app, state, &params).await?,
         "shelveSilently" => {
             let keys = params
@@ -316,9 +316,8 @@ async fn dispatch_inner(
                 .map_err(|e| RpcError::new("unknown", format!("file picker task failed: {e}")))
             })
             .await
-            .map_err(|error| {
+            .inspect_err(|error| {
                 crate::events::emit_error_toast(app, "Import Patches", error.message.clone());
-                error
             })?;
             if !imported {
                 return Ok(Value::Null);
@@ -360,9 +359,8 @@ async fn dispatch_inner(
                 bool_field(&params, "reinstateIndex"),
             )
             .await
-            .map_err(|error| {
+            .inspect_err(|error| {
                 crate::events::emit_error_toast(app, title, error.message.clone());
-                error
             })?;
             if let Some(repo) = state.repos.get(&root) {
                 let _ = repo.refresh().await;
@@ -372,9 +370,8 @@ async fn dispatch_inner(
             }
             to_json(&outcome)?
         }
-        "unstashAs" => unstash_as(app, state, &params).await.map_err(|error| {
+        "unstashAs" => unstash_as(app, state, &params).await.inspect_err(|error| {
             crate::events::emit_error_toast(app, "Unstash Changes", error.message.clone());
-            error
         })?,
         "stashDrop" => {
             let root = str_field(&params, "root")
@@ -399,9 +396,8 @@ async fn dispatch_inner(
         "openSource" => open_source(state, &params)?,
         "copyPath" => copy_path(state, &params, |text| write_clipboard(app, text))
             .await
-            .map_err(|error| {
+            .inspect_err(|error| {
                 crate::events::emit_error_toast(app, "Copy Path/Reference", error.message.clone());
-                error
             })?,
         "resolveConflicts" => {
             match str_field(&params, "root") {
@@ -421,14 +417,12 @@ async fn dispatch_inner(
         "acceptYours" | "acceptTheirs" | "revertResolved" => {
             conflict_action(state, method, &params)
                 .await
-                .map_err(|error| {
+                .inspect_err(|error| {
                     crate::events::emit_error_toast(app, "Merge Conflicts", error.message.clone());
-                    error
                 })?
         }
-        "operation" => operation(app, state, &params).await.map_err(|error| {
+        "operation" => operation(app, state, &params).await.inspect_err(|error| {
             crate::events::emit_error_toast(app, "Git Operation", error.message.clone());
-            error
         })?,
         other => return Err(unknown_method("commit", other)),
     };
@@ -817,9 +811,8 @@ async fn apply_rollback(
 
 async fn rollback(app: &AppHandle, state: &AppState, params: &Value) -> Result<Value, RpcError> {
     let keys = crate::handlers::dialog::require_keys(params, "commit.rollback")?;
-    let (props, plan) = prepare_rollback(state, keys).await.map_err(|error| {
+    let (props, plan) = prepare_rollback(state, keys).await.inspect_err(|error| {
         crate::events::emit_error_toast(app, "Rollback", error.message.clone());
-        error
     })?;
     let plan = Arc::new(plan);
     let app_handle = app.clone();
@@ -1455,9 +1448,8 @@ async fn clean_shelves(
         async move {
             finish_shelf_clean(&app.state::<AppState>(), &root, &shown, &payload)
                 .await
-                .map_err(|error| {
+                .inspect_err(|error| {
                     crate::events::emit_error_toast(&app, "Clean Shelf", error.message.clone());
-                    error
                 })
         }
     });
@@ -2903,7 +2895,7 @@ async fn show_diff(app: &AppHandle, state: &AppState, params: &Value) -> Result<
         validate_repo_relative_path(&root, &path)?;
         let mut request = DiffWindowRequest::diff(&root, &path, "HEAD", "WORKTREE");
         if let Some(view) = &view {
-            if let Some(change) = changes_for_keys(view, &[key.clone()]).first() {
+            if let Some(change) = changes_for_keys(view, std::slice::from_ref(key)).first() {
                 request.old_path = change.old_path.clone();
             }
         }
@@ -3036,10 +3028,12 @@ async fn merge_conflict(
     state: &AppState,
     params: &Value,
 ) -> Result<Value, RpcError> {
-    let (session_id, root, path) = start_context_merge(state, params).await.map_err(|error| {
-        crate::events::emit_error_toast(app, "Merge", error.message.clone());
-        error
-    })?;
+    let (session_id, root, path) =
+        start_context_merge(state, params)
+            .await
+            .inspect_err(|error| {
+                crate::events::emit_error_toast(app, "Merge", error.message.clone());
+            })?;
     // Opened straight from the context menu: the window finishes its own
     // single-file session (no Conflicts dialog is behind it).
     windows::open_merge_window(app, state, &session_id, &root, &path, None, true).await?;
@@ -3610,15 +3604,6 @@ pub async fn commit_save_draft(
     call(&app, state.inner(), "saveDraft", &params)
         .await
         .map(|_| ())
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn commit_default_author(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<String, RpcError> {
-    parse_result(call(&app, state.inner(), "defaultAuthor", &()).await?)
 }
 
 #[tauri::command]
@@ -7108,7 +7093,6 @@ mod specta_contract {
                 crate::handlers::commit::commit_amend_message,
                 crate::handlers::commit::commit_amend_candidates,
                 crate::handlers::commit::commit_save_draft,
-                crate::handlers::commit::commit_default_author,
                 crate::handlers::commit::commit_identity,
                 crate::handlers::commit::commit_set_options,
                 crate::handlers::commit::commit_rollback,
@@ -7232,10 +7216,7 @@ mod specta_contract {
             let Some(rest) = line.strip_prefix("export type ") else {
                 continue;
             };
-            let name = rest
-                .split(|c: char| c == ' ' || c == '=' || c == '<')
-                .next()
-                .unwrap_or("");
+            let name = rest.split([' ', '=', '<']).next().unwrap_or("");
             if !name.is_empty() {
                 assert!(
                     names.insert(name.to_string()),

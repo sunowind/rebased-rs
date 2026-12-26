@@ -516,10 +516,7 @@ fn update_file<R>(
     f: impl FnOnce(&mut FileConflictState) -> R,
 ) -> Option<R> {
     let mut st = sess.state.lock().expect("conflicts session state");
-    st.files
-        .iter_mut()
-        .find(|x| x.path == path)
-        .map(|file| f(file))
+    st.files.iter_mut().find(|x| x.path == path).map(f)
 }
 
 fn row_of(f: &FileConflictState, c: &Change, reverse: bool) -> ConflictRow {
@@ -3474,7 +3471,7 @@ mod tests {
         let mut progress = MergeFinish {
             result: MergeResult::Cancel,
             lines: original.lines.clone(),
-            states: vec![original.states[1].clone()],
+            states: vec![original.states[1]],
             content_modified: false,
         };
         svc.save_file_progress(&id, "f.txt", progress.clone())

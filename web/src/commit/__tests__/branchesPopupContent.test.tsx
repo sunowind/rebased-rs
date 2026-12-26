@@ -174,7 +174,6 @@ describe('BranchesPopup: scoped keyboard navigation and dismissal', () => {
     rpcTransport.replies({
       branchesReady: grouped(false),
       branchesRunRef: null,
-      branchesToggleFavorite: null,
       branchesRefActions: [{ label: 'Checkout', action: 'checkout' }],
     });
     render(<BranchesPopupContent onError={onError} />);
@@ -207,7 +206,6 @@ describe('BranchesPopup: scoped keyboard navigation and dismissal', () => {
     expect(rpcTransport.paramsOf('branchesRefActions')).toEqual({ root: '/beta', type: 'local', name: 'topic' });
     expect(requests()).toHaveLength(3);
     expect(rpcTransport.callsOf('branchesSetSetting')).toHaveLength(0);
-    expect(rpcTransport.callsOf('branchesToggleFavorite')).toHaveLength(0);
   });
 
   it('matches branches and repository names without leaving unrelated rows or a phantom selection', async () => {

@@ -1408,7 +1408,6 @@ describe('CommitPanel', () => {
             ? { name: 'Bob', email: 'bob@example.com', signingEnabled: false }
             : { name: 'Alice', email: 'alice@example.com', signingEnabled: false },
         )
-        .reply('commitDefaultAuthor', 'Alice <alice@example.com>')
         .reply('commitSetOptions', null);
       const view = render(<CommitSidebar activeRoot={peer.root} />);
       await screen.findByLabelText('Commit Message');

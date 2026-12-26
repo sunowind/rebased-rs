@@ -116,7 +116,7 @@ impl MergedStream {
 }
 
 enum CommitSource {
-    Single(LogStream),
+    Single(Box<LogStream>),
     Merged(MergedStream),
 }
 
@@ -413,7 +413,7 @@ impl LogModel {
             return Ok(());
         }
         self.stream = Some(if sources.len() == 1 {
-            CommitSource::Single(sources.pop().expect("len checked"))
+            CommitSource::Single(Box::new(sources.pop().expect("len checked")))
         } else {
             CommitSource::Merged(MergedStream::new(sources))
         });
@@ -621,7 +621,7 @@ impl LogModel {
                 .await?;
             for l in out.stdout_utf8().split('\n') {
                 let a = strip_shortlog_count(l);
-                if a.is_empty() || seen.iter().any(|s| *s == a) {
+                if a.is_empty() || seen.contains(&a) {
                     continue;
                 }
                 seen.push(a);
@@ -1016,7 +1016,7 @@ mod tests {
         dir
     }
 
-    async fn open_repo(exec: &GitExecutor, dir: &PathBuf) -> Arc<Repository> {
+    async fn open_repo(exec: &GitExecutor, dir: &Path) -> Arc<Repository> {
         let manager = crate::repo::RepositoryManager::new(exec.clone(), None);
         manager
             .open(dir)

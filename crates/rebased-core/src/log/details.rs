@@ -371,7 +371,7 @@ pub fn remote_web_url(url: &str) -> Option<String> {
         .strip_prefix("git@")
     {
         Some(rest) => {
-            let sep = rest.find(|c| c == ':' || c == '/')?;
+            let sep = rest.find([':', '/'])?;
             return Some(format!(
                 "https://{}/{}",
                 &rest[..sep],
@@ -380,13 +380,10 @@ pub fn remote_web_url(url: &str) -> Option<String> {
         }
         None => url,
     };
-    let (scheme, rest) = if let Some(r) = rest.strip_prefix("https://") {
-        ("https", r)
-    } else if let Some(r) = rest.strip_prefix("http://") {
-        ("http", r)
-    } else {
-        return None;
-    };
+    let (scheme, rest) = rest
+        .strip_prefix("https://")
+        .map(|r| ("https", r))
+        .or_else(|| rest.strip_prefix("http://").map(|r| ("http", r)))?;
     // Drop a user-info prefix (https://user@host/...).
     let at = rest.find('@').filter(|&i| rest[..i].find('/').is_none());
     let rest = at.map(|i| &rest[i + 1..]).unwrap_or(rest);
@@ -615,7 +612,7 @@ mod tests {
             &["commit", "--allow-empty", "-m", subject, "-m", body_line],
         );
         let hash = head(&dir);
-        let d = load_details(&exec, &dir, &[hash.clone()])
+        let d = load_details(&exec, &dir, std::slice::from_ref(&hash))
             .await
             .unwrap()
             .pop()
@@ -676,9 +673,10 @@ mod tests {
         let base = git(&dir, &["rev-parse", "HEAD~2"]).trim().to_string();
 
         // Single commit: diff to its first parent.
-        let (changes, left, right) = load_changes(&exec, &dir, &[head.clone()], |_| None)
-            .await
-            .unwrap();
+        let (changes, left, right) =
+            load_changes(&exec, &dir, std::slice::from_ref(&head), |_| None)
+                .await
+                .unwrap();
         assert_eq!(left, mid);
         assert_eq!(right, head);
         assert_eq!(changes.len(), 1);
@@ -696,9 +694,10 @@ mod tests {
         assert!(paths.contains(&"a.txt") && paths.contains(&"c.txt") && paths.contains(&"d.txt"));
 
         // Root commit: left is the empty tree, everything is added.
-        let (changes, left, right) = load_changes(&exec, &dir, &[base.clone()], |_| None)
-            .await
-            .unwrap();
+        let (changes, left, right) =
+            load_changes(&exec, &dir, std::slice::from_ref(&base), |_| None)
+                .await
+                .unwrap();
         assert_eq!(left, EMPTY_TREE);
         assert_eq!(right, base);
         assert!(changes.iter().all(|c| c.status == ChangeStatus::Added));
@@ -715,7 +714,7 @@ mod tests {
         let exec = test_exec();
         let head = head(&dir);
         let root = git(&dir, &["rev-parse", "HEAD~2"]).trim().to_string();
-        let (changes, left, _) = load_changes(&exec, &dir, &[head.clone()], |h| {
+        let (changes, left, _) = load_changes(&exec, &dir, std::slice::from_ref(&head), |h| {
             assert_eq!(h, head.as_str());
             Some(vec![root.clone()])
         })
@@ -864,7 +863,9 @@ mod tests {
         let dir = temp_repo("sigs").await;
         let exec = test_exec();
         let head = head(&dir);
-        let out = load_signatures(&exec, &dir, &[head.clone()]).await.unwrap();
+        let out = load_signatures(&exec, &dir, std::slice::from_ref(&head))
+            .await
+            .unwrap();
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].0, head);
         assert_eq!(out[0].1.status, "N");

@@ -1572,6 +1572,6 @@ mod tests {
             .unwrap();
         assert!(event.refs, "ref change: {event:?}");
         assert!(event.status, "git dir changes refresh both: {event:?}");
-        assert_eq!(repo.refs().iter().any(|r| r.name == "fresh"), true);
+        assert!(repo.refs().iter().any(|r| r.name == "fresh"));
     }
 }

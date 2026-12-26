@@ -16,8 +16,8 @@ use crate::exec::GitExecutor;
 use crate::git_args;
 use crate::ops::engine::{
     self, checkout as git_checkout, current_branch, is_ancestor, list_refs, rev_parse,
-    run_conflict_aware, validate_new_branch, with_smart_operation, CheckoutSpec, OperationOutcome,
-    RunOptions, SmartPolicy, StashSaver,
+    validate_new_branch, with_smart_operation, CheckoutSpec, OperationOutcome, RunOptions,
+    SmartPolicy, StashSaver,
 };
 use crate::ops::history;
 use crate::ops::remote::{self, PushSpec};
@@ -907,8 +907,7 @@ pub async fn create_branch(
         git_args::positional(from)?;
     }
     let refs = list_refs(exec, root, &Default::default()).await?;
-    validate_new_branch(&refs, options.name, options.overwrite)
-        .map_err(|e| CoreError::Invalid(e))?;
+    validate_new_branch(&refs, options.name, options.overwrite).map_err(CoreError::Invalid)?;
     let from = options.from.unwrap_or("HEAD");
     if !options.checkout {
         let mut args: Vec<&str> = vec!["branch"];
@@ -956,134 +955,6 @@ pub async fn create_branch(
     .await?;
     record_checkout(store, root, options.name).await;
     Ok(outcome)
-}
-
-/// "Checkout and Rebase onto": a remote ref gets a local branch first.
-pub async fn checkout_and_rebase(
-    exec: &GitExecutor,
-    root: &Path,
-    name: &str,
-    kind: BranchRefKind,
-    saver: &mut dyn engine::ChangesSaver,
-) -> Result<OperationOutcome, CoreError> {
-    git_args::positional(name)?;
-    let current = current_branch(exec, root).await.ok_or_else(|| {
-        CoreError::Invalid("Rebase is not possible in the detached HEAD state".into())
-    })?;
-    let mut branch = name.to_string();
-    if kind == BranchRefKind::Remote {
-        let refs = list_refs(exec, root, &Default::default()).await?;
-        let reference = refs
-            .iter()
-            .find(|r| r.ref_type == RefType::Remote && r.name == name);
-        if let Some(reference) = reference {
-            let remote = reference.remote.clone().unwrap_or_default();
-            branch = name[remote.len() + 1..].to_string();
-            git_args::positional(&branch)?;
-            let local_exists = refs
-                .iter()
-                .any(|r| r.ref_type == RefType::Local && r.name == branch);
-            if !local_exists {
-                exec.run(Some(root), &["branch", "--track", "--", &branch, name])
-                    .await?;
-            }
-        }
-    }
-    // git checkout <branch> && git rebase <current>
-    let checkout = run_conflict_aware(
-        exec,
-        root,
-        &["checkout", &branch, "--"],
-        &RunOptions::default(),
-    )
-    .await?;
-    if !checkout.is_success() {
-        return Ok(checkout);
-    }
-    history::rebase_branch(
-        exec,
-        root,
-        &current,
-        &history::RebaseBranchOptions::default(),
-        saver,
-    )
-    .await
-}
-
-/// "Checkout and Update": check the branch out, then update it.
-pub async fn checkout_and_update(
-    exec: &GitExecutor,
-    root: &Path,
-    name: &str,
-    kind: BranchRefKind,
-    method: UpdateMethodChoice,
-    store: Option<&Store>,
-) -> Result<update::RootUpdateResult, CoreError> {
-    let outcome = checkout_ref(
-        exec,
-        root,
-        name,
-        kind,
-        &CheckoutRefOptions {
-            divergence: Some(RemoteDivergence::DropLocal),
-            ..Default::default()
-        },
-        store,
-    )
-    .await?;
-    if let CheckoutRefOutcome::Outcome(outcome) = &outcome {
-        if !outcome.is_success() {
-            return Err(CoreError::Other(outcome.output().to_string()));
-        }
-    }
-    let mut results = update::update_project(
-        exec,
-        &[root.to_path_buf()],
-        method,
-        CleanWorkingTreePolicy::Stash,
-        None,
-    )
-    .await?;
-    Ok(results.remove(0))
-}
-
-/// "Rebase `<current>` onto `<ref>`".
-pub async fn rebase_current_onto(
-    exec: &GitExecutor,
-    root: &Path,
-    name: &str,
-    saver: &mut dyn engine::ChangesSaver,
-) -> Result<OperationOutcome, CoreError> {
-    if current_branch(exec, root).await.is_none() {
-        return Err(CoreError::Invalid(
-            "Rebase is not possible in the detached HEAD state".into(),
-        ));
-    }
-    history::rebase_branch(
-        exec,
-        root,
-        name,
-        &history::RebaseBranchOptions::default(),
-        saver,
-    )
-    .await
-}
-
-/// "Merge `<ref>` into `<current>`".
-pub async fn merge_into_current(
-    exec: &GitExecutor,
-    root: &Path,
-    name: &str,
-    saver: &mut dyn engine::ChangesSaver,
-) -> Result<OperationOutcome, CoreError> {
-    history::merge_branch(
-        exec,
-        root,
-        name,
-        &history::MergeBranchOptions::default(),
-        saver,
-    )
-    .await
 }
 
 /// "Pull into `<current>` Using Rebase/Merge" on a remote branch.
@@ -1380,25 +1251,6 @@ pub async fn checkout_tag(
     git_args::positional(name)?;
     let reference = format!("refs/tags/{name}");
     history::checkout_revision(exec, root, &reference, policy, saver).await
-}
-
-/// Merges a tag into the current branch.
-pub async fn merge_tag(
-    exec: &GitExecutor,
-    root: &Path,
-    name: &str,
-    saver: &mut dyn engine::ChangesSaver,
-) -> Result<OperationOutcome, CoreError> {
-    git_args::positional(name)?;
-    let reference = format!("refs/tags/{name}");
-    history::merge_branch(
-        exec,
-        root,
-        &reference,
-        &history::MergeBranchOptions::default(),
-        saver,
-    )
-    .await
 }
 
 /// Pushes a tag to `remote`.
@@ -1989,7 +1841,7 @@ mod tests {
         let repo = std::sync::Arc::new(repo);
         let state = branches_state(
             &exec,
-            &[repo.clone()],
+            std::slice::from_ref(&repo),
             settings.clone(),
             Some(&store),
             false,

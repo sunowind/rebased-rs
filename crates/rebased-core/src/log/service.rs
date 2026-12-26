@@ -2015,7 +2015,7 @@ mod tests {
 
         // Strongly typed value from the real repository state.
         let tab = service.tab(&tab_id).unwrap();
-        let context = tab.context(&[head.clone()]).await.unwrap();
+        let context = tab.context(std::slice::from_ref(&head)).await.unwrap();
         assert_eq!(context.operation, rebased_types::OngoingOperation::None);
         assert_eq!(
             serde_json::to_value(&context).unwrap()["operation"],

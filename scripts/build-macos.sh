@@ -27,4 +27,4 @@ export APPLE_SIGNING_IDENTITY="${APPLE_SIGNING_IDENTITY:--}"
 # Keep local source and registry paths out of Rust panic messages.
 export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=~"
 exec pnpm exec tauri build --target aarch64-apple-darwin --bundles "$bundle" \
-  --config '{"bundle":{"resources":{"../LICENSE":"LICENSE","../NOTICE":"NOTICE","../target/THIRD-PARTY.txt":"THIRD-PARTY.txt"}}}' "$@"
+  --config '{"bundle":{"resources":{"../LICENSE":"LICENSE","../NOTICE":"NOTICE","../target/THIRD-PARTY.txt":"THIRD-PARTY.txt"}}}' "$@" -- --no-default-features

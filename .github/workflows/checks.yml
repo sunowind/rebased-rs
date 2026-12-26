@@ -71,5 +71,5 @@ jobs:
           unset REBASED_TYPES_WRITE
           cargo test --locked --workspace
           wait "$harness"
-      - run: cargo clippy --locked --workspace --all-targets
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: git diff --exit-code -- Cargo.lock pnpm-lock.yaml web/pnpm-lock.yaml

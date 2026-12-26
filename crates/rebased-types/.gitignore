@@ -1,4 +1,0 @@
-# ts-rs writes per-type binding fragments to TS_RS_EXPORT_DIR (./bindings when
-# unset) via the #[ts(export)] tests. The single binding file actually used by
-# the web app is web/src/types/generated.ts (merged by the export_bindings test).
-bindings/

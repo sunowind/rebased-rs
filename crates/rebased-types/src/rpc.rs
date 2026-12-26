@@ -8,7 +8,6 @@
 //! - events: `listen('rpc:evt', { scope, name, data })`.
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 /// Deep / light theme identifier of the IDE-like UI shell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -311,19 +310,6 @@ pub struct AppState {
     pub settings: AppSettings,
 }
 
-/// One RPC command (frontend -> backend, see docs/CONTRACTS.md §2.1).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct RpcRequest {
-    /// Namespace name or routed instance (`log:<tabId>`, `merge:<sessionId>`).
-    pub scope: String,
-    pub method: String,
-    /// Method parameters, shape frozen by the method table.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[specta(optional)]
-    pub params: Option<Value>,
-}
-
 /// Structured error carried by a failed RPC (docs/CONTRACTS.md §2.2):
 /// the Tauri invoke promise rejects with this JSON object.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -336,30 +322,4 @@ pub struct RpcError {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub cancelled: Option<bool>,
-}
-
-/// RPC result envelope. On the wire a success returns the result directly and
-/// a failure rejects with [`RpcError`]; this type is the internal union used
-/// by the Rust router (docs/CONTRACTS.md §5.1).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct RpcResponse {
-    /// The method's JSON result on success.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[specta(optional)]
-    pub result: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[specta(optional)]
-    pub error: Option<RpcError>,
-}
-
-/// One backend event (backend -> frontend, `listen('rpc:evt')`, docs/CONTRACTS.md §2.4).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct RpcEvent {
-    /// `"app"` (broadcast) or an instance scope (`"log:<tabId>"`, `"merge:<sessionId>"`).
-    pub scope: String,
-    pub name: String,
-    /// Event payload, shape frozen by the event table (docs/CONTRACTS.md §3).
-    pub data: Value,
 }

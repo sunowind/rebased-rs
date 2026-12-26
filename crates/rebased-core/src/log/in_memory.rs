@@ -754,7 +754,15 @@ pub async fn prepare_extract_selected_changes(
         &target,
     )
     .await?;
-    let second = commit_tree(exec, root, &target.tree, &[first.clone()], message, &target).await?;
+    let second = commit_tree(
+        exec,
+        root,
+        &target.tree,
+        std::slice::from_ref(&first),
+        message,
+        &target,
+    )
+    .await?;
     let mut head = second.clone();
     for c in &rest {
         head = commit_tree(exec, root, &c.tree, &[head], &c.message, c).await?;
@@ -1075,11 +1083,17 @@ mod tests {
         let before_refs = sh(&dir, "git show-ref --heads");
         let before_index = sh(&dir, "git ls-files --stage");
         let remote_before = sh(&bare, "git rev-parse refs/heads/release");
-        let tip =
-            add_commits_to_remote_branch(&exec, &dir, &[hash.clone()], "origin", "release", None)
-                .await
-                .unwrap()
-                .expect("new tip");
+        let tip = add_commits_to_remote_branch(
+            &exec,
+            &dir,
+            std::slice::from_ref(&hash),
+            "origin",
+            "release",
+            None,
+        )
+        .await
+        .unwrap()
+        .expect("new tip");
         assert_eq!(
             sh(&dir, &format!("git log -1 --format=%s {tip}")).trim(),
             "add d"

@@ -11,6 +11,10 @@ name = "rebased_rs_lib"
 # The macOS executable links this library directly. Avoid two extra native bundles.
 crate-type = ["rlib"]
 
+[features]
+default = ["pilot"]
+pilot = ["dep:tauri-plugin-pilot"]
+
 [build-dependencies]
 tauri-build.workspace = true
 
@@ -23,11 +27,9 @@ serde_json.workspace = true
 tauri.workspace = true
 tauri-plugin-clipboard-manager.workspace = true
 tauri-plugin-dialog.workspace = true
-tauri-plugin-opener.workspace = true
 tauri-plugin-single-instance.workspace = true
-tauri-plugin-pilot.workspace = true
+tauri-plugin-pilot = { workspace = true, optional = true }
 specta.workspace = true
-specta-typescript.workspace = true
 tauri-specta.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -37,3 +39,4 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["NSD
 
 [dev-dependencies]
 rusqlite.workspace = true
+specta-typescript.workspace = true

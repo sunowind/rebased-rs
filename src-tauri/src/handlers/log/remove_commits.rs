@@ -312,7 +312,9 @@ mod tests {
     use super::*;
     use crate::handlers::test_support::{commit_all, git, isolated, write, Cleanup};
 
-    fn snapshot(root: &Path) -> (String, Vec<u8>, Vec<(String, Vec<u8>)>, bool) {
+    type Snapshot = (String, Vec<u8>, Vec<(String, Vec<u8>)>, bool);
+
+    fn snapshot(root: &Path) -> Snapshot {
         let refs = git(root, &["show-ref", "--head"]);
         let index = std::fs::read(root.join(".git/index")).unwrap();
         let files = ["a.txt", "remove-one", "keep", "remove-two", "tip"]

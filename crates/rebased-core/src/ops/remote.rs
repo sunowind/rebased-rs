@@ -204,9 +204,10 @@ async fn send_push(
     args.push(spec.remote.clone());
     args.push(refspec);
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let mut run_opts = RunOptions::default();
-    run_opts.env = opts.env.clone();
-    run_opts.cancel = opts.cancel.clone();
+    let run_opts = RunOptions {
+        env: opts.env.clone(),
+        cancel: opts.cancel.clone(),
+    };
     let r = exec
         .run_with(
             Some(root),
@@ -559,9 +560,10 @@ pub async fn fetch(
         }
     }
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let mut run_opts = RunOptions::default();
-    run_opts.env = opts.env.clone();
-    run_opts.cancel = opts.cancel.clone();
+    let run_opts = RunOptions {
+        env: opts.env.clone(),
+        cancel: opts.cancel.clone(),
+    };
     let r = exec
         .run_with(
             Some(root),
@@ -827,9 +829,10 @@ pub async fn clone_repo(
     }
     args.extend(["--".into(), url.into(), dir.into_owned()]);
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let mut run_opts = RunOptions::default();
-    run_opts.env = opts.env.clone();
-    run_opts.cancel = opts.cancel.clone();
+    let run_opts = RunOptions {
+        env: opts.env.clone(),
+        cancel: opts.cancel.clone(),
+    };
     exec.run_with(None, &arg_refs, ExecOptions::from(run_opts))
         .await?;
     Ok(())

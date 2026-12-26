@@ -136,16 +136,16 @@ impl ShellEnv {
         let base = vars
             .as_ref()
             .and_then(|v| v.get("PATH"))
-            .map(|p| OsString::from(p))
+            .map(OsString::from)
             .unwrap_or(current_path);
         let fallback: Vec<&OsStr> = FALLBACK_PATH_ENTRIES.iter().map(OsStr::new).collect();
         let ssh_auth_sock = vars
             .as_ref()
-            .and_then(|v| v.get("SSH_AUTH_SOCK").map(|s| OsString::from(s)))
+            .and_then(|v| v.get("SSH_AUTH_SOCK").map(OsString::from))
             .or_else(|| std::env::var_os("SSH_AUTH_SOCK"));
         let gnupg_home = vars
             .as_ref()
-            .and_then(|v| v.get("GNUPGHOME").map(|s| OsString::from(s)))
+            .and_then(|v| v.get("GNUPGHOME").map(OsString::from))
             .or_else(|| std::env::var_os("GNUPGHOME"));
         ShellEnv {
             path: merge_path_entries(&base, &fallback),

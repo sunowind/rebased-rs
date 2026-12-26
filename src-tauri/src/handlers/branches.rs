@@ -777,23 +777,6 @@ pub async fn branches_set_setting(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn branches_toggle_favorite(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, crate::AppState>,
-    params: rebased_types::RefAddress,
-) -> Result<(), crate::rpc::RpcError> {
-    dispatch(
-        &app,
-        state.inner(),
-        "toggleFavorite",
-        Some(typed_params(&params, "branches.toggleFavorite")?),
-    )
-    .await?;
-    Ok(())
-}
-
-#[tauri::command]
-#[specta::specta]
 pub async fn branches_run_top(
     app: tauri::AppHandle,
     state: tauri::State<'_, crate::AppState>,

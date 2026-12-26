@@ -968,7 +968,6 @@ pub async fn update_force_pushed_branch(
     }
     let restore = if saved {
         let r = saver
-            .as_deref_mut()
             .expect("saved implies saver")
             .restore(exec, root)
             .await?;
@@ -1713,7 +1712,7 @@ mod tests {
             OngoingOperation::Merge
         );
         // Aborting the merge leaves the branch as it was.
-        engine::abort_operation(&exec, a.path()).await.unwrap();
+        sh(&exec, a.path(), &["merge", "--abort"]).await;
         assert_eq!(
             subjects(&exec, a.path()).await,
             vec!["local change", "base"]
@@ -1978,7 +1977,7 @@ mod tests {
                 .stdout_utf8(),
             "saved\n"
         );
-        engine::abort_operation(&exec, a.path()).await.unwrap();
+        sh(&exec, a.path(), &["cherry-pick", "--abort"]).await;
         assert_eq!(sh(&exec, a.path(), &["rev-parse", &backup]).await, old);
         assert_eq!(
             exec.run(Some(a.path()), &["show", "refs/stash:base.txt"])

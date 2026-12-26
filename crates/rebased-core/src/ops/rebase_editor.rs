@@ -275,7 +275,7 @@ pub fn build_todo(mut entries: Vec<RebaseEntry>, msg_dir: &Path) -> Result<Strin
         let next = entries[k + 1..]
             .iter()
             .find(|e| e.action != RebaseTodoAction::Drop);
-        let group_continues = next.map_or(false, |e| {
+        let group_continues = next.is_some_and(|e| {
             e.action == RebaseTodoAction::Squash || e.action == RebaseTodoAction::Fixup
         });
         let message = entries[k].message.clone();
