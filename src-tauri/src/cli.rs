@@ -13,7 +13,190 @@
 //!    Tauri window or single-instance lock is created.
 
 use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
+
+/// Embedded copy of the terminal launcher so `Rebased > Install Command Line…`
+/// works from any `.app` bundle location without needing the source checkout.
+const LAUNCHER_SCRIPT: &str = include_str!("../../scripts/rebased");
+const LAUNCHER_MARKER: &str = "Terminal launcher for Rebased.app";
+
+/// Outcome of installing the `rebased` CLI launcher.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CliInstallResult {
+    pub target: PathBuf,
+    pub already_installed: bool,
+    pub in_path: bool,
+}
+
+/// Installs the `rebased` launcher into `~/.local/bin/rebased`.
+pub(crate) fn install_cli(path_env: &OsStr) -> Result<CliInstallResult, String> {
+    let home = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+        .ok_or_else(|| "HOME environment variable is not set".to_string())?;
+    install_cli_into(&home.join(".local/bin"), path_env)
+}
+
+/// Installs the `rebased` launcher into `target_dir/rebased`, replacing only
+/// a previous Rebased launcher (or symlink named `rebased`).
+pub(crate) fn install_cli_into(
+    target_dir: &Path,
+    path_env: &OsStr,
+) -> Result<CliInstallResult, String> {
+    let target = target_dir.join("rebased");
+    std::fs::create_dir_all(target_dir)
+        .map_err(|e| format!("Failed to create {}: {e}", target_dir.display()))?;
+
+    let mut already_installed = false;
+    match std::fs::symlink_metadata(&target) {
+        Ok(meta) => {
+            if meta.file_type().is_dir() {
+                return Err(format!("Cannot replace directory at {}.", target.display()));
+            } else if meta.file_type().is_symlink() {
+                let link_target = std::fs::read_link(&target)
+                    .map_err(|e| format!("Failed to inspect symlink {}: {e}", target.display()))?;
+                if link_target.file_name() != Some(OsStr::new("rebased")) {
+                    return Err(format!(
+                        "Refusing to overwrite unrelated symlink at {} (-> {}).",
+                        target.display(),
+                        link_target.display()
+                    ));
+                }
+            } else {
+                let existing = std::fs::read(&target)
+                    .map_err(|e| format!("Failed to read {}: {e}", target.display()))?;
+                if existing == LAUNCHER_SCRIPT.as_bytes() && is_executable(&meta) {
+                    already_installed = true;
+                } else {
+                    let text = String::from_utf8_lossy(&existing);
+                    if !text.contains(LAUNCHER_MARKER) {
+                        return Err(format!(
+                            "Refusing to overwrite existing file at {}.",
+                            target.display()
+                        ));
+                    }
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(format!("Failed to inspect {}: {e}", target.display()));
+        }
+    }
+
+    if !already_installed {
+        write_executable_atomic(target_dir, &target, LAUNCHER_SCRIPT.as_bytes())?;
+    }
+
+    Ok(CliInstallResult {
+        in_path: dir_is_in_path(target_dir, path_env),
+        target,
+        already_installed,
+    })
+}
+
+/// Formats the title and body shown after installing the CLI launcher.
+pub(crate) fn format_install_message(result: &CliInstallResult) -> (&'static str, String) {
+    let title = if result.already_installed {
+        "Command Line Tool Already Installed"
+    } else {
+        "Command Line Tool Installed"
+    };
+    let status = if result.already_installed {
+        format!(
+            "The 'rebased' command is already installed at:\n{}",
+            result.target.display()
+        )
+    } else {
+        format!(
+            "Installed the 'rebased' command at:\n{}",
+            result.target.display()
+        )
+    };
+    let next = if result.in_path {
+        "You can now run 'rebased .' in a terminal to open a repository.".to_string()
+    } else {
+        let dir = result
+            .target
+            .parent()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "~/.local/bin".to_string());
+        format!("Add {dir} to your PATH to use it in a terminal:\n\nexport PATH=\"{dir}:$PATH\"")
+    };
+    (title, format!("{status}\n\n{next}"))
+}
+
+fn dir_is_in_path(dir: &Path, path_env: &OsStr) -> bool {
+    let dir_canon = dir.canonicalize().ok();
+    std::env::split_paths(path_env).any(|entry| {
+        if entry == dir {
+            return true;
+        }
+        if let Some(ref canon) = dir_canon {
+            return entry.canonicalize().ok().as_ref() == Some(canon);
+        }
+        false
+    })
+}
+
+#[cfg(unix)]
+fn is_executable(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o111 != 0
+}
+
+#[cfg(not(unix))]
+fn is_executable(_meta: &std::fs::Metadata) -> bool {
+    true
+}
+
+fn write_executable_atomic(dir: &Path, target: &Path, contents: &[u8]) -> Result<(), String> {
+    let pid = std::process::id();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_path = dir.join(format!(".rebased-install-{pid}-{nanos}"));
+
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp_path)
+        .map_err(|e| {
+            format!(
+                "Failed to create temporary file {}: {e}",
+                tmp_path.display()
+            )
+        })?;
+
+    let write_res = (|| -> Result<(), String> {
+        file.write_all(contents)
+            .map_err(|e| format!("Failed to write {}: {e}", tmp_path.display()))?;
+        file.flush()
+            .map_err(|e| format!("Failed to flush {}: {e}", tmp_path.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = file
+                .metadata()
+                .map_err(|e| format!("Failed to read metadata for {}: {e}", tmp_path.display()))?
+                .permissions();
+            perms.set_mode(0o755);
+            file.set_permissions(perms)
+                .map_err(|e| format!("Failed to chmod {}: {e}", tmp_path.display()))?;
+        }
+        drop(file);
+        std::fs::rename(&tmp_path, target)
+            .map_err(|e| format!("Failed to install {}: {e}", target.display()))
+    })();
+
+    if write_res.is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+    write_res
+}
 
 /// How the process was started, decided before Tauri boots.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -229,5 +412,90 @@ mod tests {
             None,
         )
         .is_err());
+    }
+
+    fn temp_bin_dir(name: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "rebased-cli-test-{name}-{}-{nanos}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn install_cli_writes_executable_and_is_idempotent() {
+        let dir = temp_bin_dir("fresh");
+        let path_env = std::ffi::OsString::from(format!("/usr/bin:{}", dir.display()));
+        let first = install_cli_into(&dir, &path_env).unwrap();
+        assert_eq!(first.target, dir.join("rebased"));
+        assert!(!first.already_installed);
+        assert!(first.in_path);
+        assert_eq!(
+            std::fs::read(&first.target).unwrap(),
+            LAUNCHER_SCRIPT.as_bytes()
+        );
+        assert!(is_executable(&std::fs::metadata(&first.target).unwrap()));
+
+        let second = install_cli_into(&dir, &path_env).unwrap();
+        assert!(second.already_installed);
+        assert!(second.in_path);
+
+        let (title, body) = format_install_message(&first);
+        assert_eq!(title, "Command Line Tool Installed");
+        assert!(body.contains("rebased ."));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_cli_reports_missing_path_entry() {
+        let dir = temp_bin_dir("no-path");
+        let res = install_cli_into(&dir, OsStr::new("/usr/bin:/bin")).unwrap();
+        assert!(!res.in_path);
+        let (_, body) = format_install_message(&res);
+        assert!(body.contains("export PATH="));
+        assert!(body.contains(&dir.display().to_string()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_cli_refuses_to_overwrite_unrelated_file() {
+        let dir = temp_bin_dir("unrelated");
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("rebased");
+        std::fs::write(&target, b"#!/bin/sh\necho custom\n").unwrap();
+        let err = install_cli_into(&dir, OsStr::new("")).unwrap_err();
+        assert!(err.contains("Refusing to overwrite"));
+        assert_eq!(std::fs::read(&target).unwrap(), b"#!/bin/sh\necho custom\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_cli_replaces_rebased_symlink_without_touching_target() {
+        let dir = temp_bin_dir("symlink");
+        std::fs::create_dir_all(&dir).unwrap();
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let orig = outside.join("rebased");
+        std::fs::write(&orig, b"old launcher").unwrap();
+        let target = dir.join("rebased");
+        std::os::unix::fs::symlink(&orig, &target).unwrap();
+
+        let res = install_cli_into(&dir, OsStr::new("")).unwrap();
+        assert!(!res.already_installed);
+        assert!(!std::fs::symlink_metadata(&target)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(std::fs::read(&orig).unwrap(), b"old launcher");
+        assert_eq!(std::fs::read(&target).unwrap(), LAUNCHER_SCRIPT.as_bytes());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

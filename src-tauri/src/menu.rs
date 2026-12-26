@@ -62,6 +62,11 @@ pub(crate) const MENU_ITEMS: &[MenuItemSpec] = &[
         accelerator: Some("CmdOrCtrl+,"),
     },
     MenuItemSpec {
+        id: "installCli",
+        label: "Install Command Line…",
+        accelerator: None,
+    },
+    MenuItemSpec {
         id: "openRepo",
         label: "Open Repository…",
         accelerator: Some("CmdOrCtrl+O"),
@@ -178,6 +183,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         ),
     )?;
     let settings = menu_item(app, "settings")?;
+    let install_cli = menu_item(app, "installCli")?;
     let services = PredefinedMenuItem::services(app, None)?;
     let hide = PredefinedMenuItem::hide(app, None)?;
     let quit = menu_item(app, "quit")?;
@@ -189,6 +195,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             &about,
             &PredefinedMenuItem::separator(app)?,
             &settings,
+            &install_cli,
             &PredefinedMenuItem::separator(app)?,
             &services,
             &PredefinedMenuItem::separator(app)?,
@@ -316,6 +323,8 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 pub(crate) enum MenuRoute {
     /// Application Quit (including the native shortcut).
     Quit,
+    /// `Rebased > Install Command Line…`.
+    InstallCli,
     /// `Git > Fetch`: every open repository.
     Fetch,
     /// Opens one of the host-driven `ops.*` dialogs.
@@ -337,6 +346,7 @@ pub(crate) enum MenuRoute {
 /// The click routing table: every id of [`MENU_ITEMS`] has exactly one entry.
 pub(crate) const MENU_ROUTES: &[(&str, MenuRoute)] = &[
     ("quit", MenuRoute::Quit),
+    ("installCli", MenuRoute::InstallCli),
     ("openRepo", MenuRoute::Emit("menu:openRepository")),
     ("settings", MenuRoute::Emit("menu:openSettings")),
     ("commandPalette", MenuRoute::Emit("menu:openCommandPalette")),
@@ -398,6 +408,7 @@ pub(crate) fn menu_route(id: &str) -> Option<MenuRoute> {
 pub fn on_menu_event(app: &AppHandle, event: MenuEvent) {
     match menu_route(event.id().as_ref()) {
         Some(MenuRoute::Quit) => crate::quit::request(app),
+        Some(MenuRoute::InstallCli) => spawn_install_cli(app),
         Some(MenuRoute::Emit(name)) => emit_menu(app, name),
         Some(MenuRoute::Shortcut { key, shift, ctrl }) => forward_shortcut(app, key, shift, ctrl),
         Some(MenuRoute::Fetch) => spawn_fetch(app),
@@ -473,6 +484,39 @@ fn spawn_git_dialog(app: &AppHandle, dialog: GitDialog) {
             events::emit_error_toast(&app, dialog.title(), e.message);
         }
         handlers::app::broadcast_repos(&app, &state);
+    });
+}
+
+/// `Rebased > Install Command Line…` — installs `rebased` into
+/// `~/.local/bin/rebased` and shows a native status dialog.
+fn spawn_install_cli(app: &AppHandle) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+
+    let path_env = {
+        let state = app.state::<AppState>();
+        if !state.shell_env.path.is_empty() {
+            state.shell_env.path.clone()
+        } else {
+            std::env::var_os("PATH").unwrap_or_default()
+        }
+    };
+    let app = app.clone();
+    std::thread::spawn(move || match crate::cli::install_cli(&path_env) {
+        Ok(result) => {
+            let (title, body) = crate::cli::format_install_message(&result);
+            app.dialog()
+                .message(body)
+                .title(title)
+                .kind(MessageDialogKind::Info)
+                .show(|_| {});
+        }
+        Err(err) => {
+            app.dialog()
+                .message(err)
+                .title("Could Not Install Command Line Tool")
+                .kind(MessageDialogKind::Error)
+                .show(|_| {});
+        }
     });
 }
 
@@ -632,9 +676,11 @@ mod tests {
         ] {
             assert_eq!(spec(id).accelerator, accelerator, "item {id}");
         }
-        // Toggle Git Console has no accelerator on purpose (⌘⇧C stays a
-        // webview shortcut) and the Git menu dialogs need no chord.
+        // Toggle Git Console and Install Command Line have no accelerator on
+        // purpose (⌘⇧C stays a webview shortcut) and the Git menu dialogs need
+        // no chord.
         for id in [
+            "installCli",
             "toggleConsole",
             "gitFetch",
             "gitPull",
@@ -653,6 +699,7 @@ mod tests {
     #[test]
     fn menu_routes_map_onto_the_host_actions() {
         assert_eq!(menu_route("quit"), Some(MenuRoute::Quit));
+        assert_eq!(menu_route("installCli"), Some(MenuRoute::InstallCli));
         assert_eq!(menu_route("reload"), Some(MenuRoute::Emit("menu:reload")));
         assert_eq!(menu_route("gitFetch"), Some(MenuRoute::Fetch));
         assert_eq!(
