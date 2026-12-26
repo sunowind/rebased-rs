@@ -94,7 +94,7 @@ bash scripts/verify-dmg.sh "$(node -p "require('./package.json').version")"
 
 验证脚本会把应用复制到临时目录，检查签名和架构，不启动桌面界面。需要用 `rebased .` 打开仓库时，可以运行 `bash scripts/install-cli.sh` 安装启动器。
 
-推送版本标签后，工作流通过验证才会生成发布**草稿**。正式发布前需确认安装体验和核心 Git 操作。打包前会等待标签对应提交在 main 上通过 Checks，不会重复跑测试。若路径过滤跳过了 Checks，请在 main 仍指向该提交时手动运行 Checks。
+推送版本标签后，工作流通过验证才会生成发布**草稿**。正式发布前需确认安装体验和核心 Git 操作。打包前会等待标签对应提交在 main 上通过 Checks，不会重复跑测试。若路径过滤跳过了 Checks，请在 main 仍指向该提交时手动运行 Checks。 若最新匹配的 Checks 失败或被取消，重新运行并通过后再重试 Release。可用 `bash scripts/test-release-checks.sh` 离线测试发布条件（需要 jq）。
 
 </details>
 

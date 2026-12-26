@@ -9,17 +9,22 @@ sha="${GITHUB_SHA:?}"
 max_attempts=130
 for ((attempt = 1; attempt <= max_attempts; attempt++)); do
   runs=$(gh api --method GET "$endpoint" -f branch=main -f "head_sha=$sha" -F per_page=100)
-  passed=$(jq -r --arg sha "$sha" --arg repo "$GITHUB_REPOSITORY" '
+  latest=$(jq -r --arg sha "$sha" --arg repo "$GITHUB_REPOSITORY" '
     [.workflow_runs[] |
       select(.head_sha == $sha and .head_branch == "main" and
              .head_repository.full_name == $repo and
-             (.event == "push" or .event == "workflow_dispatch") and
-             .status == "completed" and .conclusion == "success")] |
-      first | .id // empty
+             (.event == "push" or .event == "workflow_dispatch"))] |
+      max_by(.id) | select(.status == "completed") |
+      [.id, (.conclusion // "unknown")] | @tsv
   ' <<< "$runs")
-  if [[ -n "$passed" ]]; then
-    printf 'Checks passed for %s (run %s).\n' "$sha" "$passed"
-    exit 0
+  if [[ -n "$latest" ]]; then
+    read -r run_id conclusion <<< "$latest"
+    if [[ "$conclusion" == success ]]; then
+      printf 'Checks passed for %s (run %s).\n' "$sha" "$run_id"
+      exit 0
+    fi
+    echo "::error::Checks run $run_id for $sha ended with $conclusion. Rerun Checks successfully, then retry Release."
+    exit 1
   fi
   if (( attempt == 1 || attempt % 10 == 0 )); then
     printf 'Waiting for a successful Checks run on main for %s (%s/%s).\n' "$sha" "$attempt" "$max_attempts"

@@ -28,3 +28,8 @@
 - Validate changes locally before committing using the relevant gates above.
 - Keep commits focused. Leave unrelated work untouched and push only on explicit request.
 - Verify a clean merge before deleting a worktree.
+
+## Release verification
+- Use the repository tauri-package skill for macOS builds. Check Python 3.11+ and jq first. Run `pnpm bump patch` for a patch release, update CHANGELOG.md, then run `python3 scripts/check-version.py "v$(jq -er .version package.json)"`.
+- For release gate edits run `bash scripts/test-release-checks.sh` offline. Keep the same-repository, main, exact SHA and event filters. Wait for the newest matching Checks run to pass before tagging.
+- Verify the newly built DMG with `bash scripts/verify-dmg.sh "$(jq -er .version package.json)"`. Distinguish the local build from the CI artifact. Check the draft's tag commit, downloads and checksum before authorized publication. Keep publication separate from tag creation.
