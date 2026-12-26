@@ -5,6 +5,7 @@ import { Icon } from './icons';
 import { formatShortcut } from './keys';
 import { t } from './l10n';
 import { anchorBelow, type MenuEntry, showMenu } from './menu';
+import { useDragResize } from './useDragResize';
 
 // ---------------------------------------------------------------- Local UI-state persistence
 
@@ -335,9 +336,7 @@ export function Split({
   const [size, setSize] = useState<number>(() => persistedValue(`split:${persistKey}`, initial));
   const [totalSize, setTotalSize] = useState<number>(0);
   const ref = useRef<HTMLDivElement>(null);
-  const dragCleanupRef = useRef<(() => void) | null>(null);
-
-  useEffect(() => () => dragCleanupRef.current?.(), []);
+  const { start: startDrag } = useDragResize();
 
   useLayoutEffect(() => {
     const el = ref.current;
@@ -354,37 +353,19 @@ export function Split({
   const effectiveSize = clamp(size, totalSize);
 
   const onDown = (e: MouseEvent) => {
-    e.preventDefault();
-    dragCleanupRef.current?.();
     const rect = ref.current!.getBoundingClientRect();
     const total = vertical ? rect.height : rect.width;
     let latest = effectiveSize;
-    let finished = false;
-    const prevCursor = document.body.style.cursor;
-    const prevUserSelect = document.body.style.userSelect;
-    document.body.style.cursor = vertical ? 'row-resize' : 'col-resize';
-    document.body.style.userSelect = 'none';
-    const move = (ev: MouseEvent) => {
-      const pos = vertical ? ev.clientY - rect.top : ev.clientX - rect.left;
-      const s = second ? total - pos : pos;
-      latest = clamp(s, total);
-      setSize(latest);
-    };
-    const finish = () => {
-      if (finished) return;
-      finished = true;
-      document.removeEventListener('mousemove', move);
-      document.removeEventListener('mouseup', finish);
-      window.removeEventListener('blur', finish);
-      document.body.style.cursor = prevCursor;
-      document.body.style.userSelect = prevUserSelect;
-      if (dragCleanupRef.current === finish) dragCleanupRef.current = null;
-      persistValue(`split:${persistKey}`, latest);
-    };
-    dragCleanupRef.current = finish;
-    document.addEventListener('mousemove', move);
-    document.addEventListener('mouseup', finish);
-    window.addEventListener('blur', finish);
+    startDrag(e, {
+      cursor: vertical ? 'row-resize' : 'col-resize',
+      onMove: (ev) => {
+        const pos = vertical ? ev.clientY - rect.top : ev.clientX - rect.left;
+        const s = second ? total - pos : pos;
+        latest = clamp(s, total);
+        setSize(latest);
+      },
+      onEnd: () => persistValue(`split:${persistKey}`, latest),
+    });
   };
   const fixed: JSX.CSSProperties = vertical
     ? { height: `${effectiveSize}px`, flex: 'none' }

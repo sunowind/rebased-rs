@@ -481,3 +481,66 @@ it('A75–86: welcome protects repository-only actions but still offers palette,
   expect(calls('appPickAndOpenRepo')).toHaveLength(1);
   expect(document.querySelector('.welcome')).toBeTruthy();
 });
+
+it('AC-4B.1: menu:gitCommit / menu:gitPush / menu:gitBranches route to shell handlers without JS eval', async () => {
+  await mount('rail');
+  menu('gitPush');
+  expect(calls('branchesRunTop')).toEqual([{ action: 'push', root: b }]);
+
+  menu('gitBranches');
+  const branchesInput = await panel('Branches').findByRole('textbox');
+  await waitFor(() => expect(document.activeElement).toBe(branchesInput));
+  expect(calls('branchesReady')).toHaveLength(1);
+  close();
+  expect(screen.queryByRole('dialog')).toBeNull();
+
+  focus(selection());
+  menu('gitCommit');
+  const editor = await screen.findByRole('textbox', { name: 'Commit Message' });
+  await waitFor(() => expect(document.activeElement).toBe(editor));
+  expect(editor).toHaveProperty('value', 'B draft');
+  expect(calls('commitCommit')).toEqual([]);
+
+  // Editable focus must keep blocking menu:gitBranches (A77 invariant).
+  menu('gitBranches');
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(calls('branchesReady')).toHaveLength(1);
+});
+
+it('AC-4B.1: menu:git* events respect modal, palette, and welcome guards', async () => {
+  await mount('rail');
+  press(keys.settings);
+  const field = screen.getByLabelText('Git executable path');
+  await waitFor(() => expect(document.activeElement).toBe(field));
+  const count = rpcTransport.calls.length;
+  menu('gitCommit');
+  menu('gitPush');
+  menu('gitBranches');
+  expect(rpcTransport.calls).toHaveLength(count);
+  expect(screen.getAllByRole('dialog')).toHaveLength(1);
+  expect(persisted('shell.sidebarVisible', false)).toBe(false);
+  close();
+
+  press(keys.palette);
+  const query = panel('Command Palette').getByRole('combobox');
+  await waitFor(() => expect(document.activeElement).toBe(query));
+  const paletteCount = rpcTransport.calls.length;
+  menu('gitCommit');
+  menu('gitPush');
+  menu('gitBranches');
+  expect(rpcTransport.calls).toHaveLength(paletteCount);
+  expect(screen.getAllByRole('dialog')).toHaveLength(1);
+  expect(persisted('shell.sidebarVisible', false)).toBe(false);
+  close();
+
+  cleanup();
+  rpcTransport.reset();
+  await mount('welcome');
+  const welcomeCount = rpcTransport.calls.length;
+  menu('gitCommit');
+  menu('gitPush');
+  menu('gitBranches');
+  expect(rpcTransport.calls).toHaveLength(welcomeCount);
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(persisted('shell.sidebarVisible', false)).toBe(false);
+});

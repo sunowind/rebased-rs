@@ -335,12 +335,6 @@ pub(crate) enum MenuRoute {
     InteractiveRebase,
     /// Forwards a `menu:*` event to the main window.
     Emit(&'static str),
-    /// Re-dispatches a shell shortcut into the main webview.
-    Shortcut {
-        key: &'static str,
-        shift: bool,
-        ctrl: bool,
-    },
 }
 
 /// The click routing table: every id of [`MENU_ITEMS`] has exactly one entry.
@@ -353,33 +347,12 @@ pub(crate) const MENU_ROUTES: &[(&str, MenuRoute)] = &[
     ("toggleConsole", MenuRoute::Emit("menu:toggleConsole")),
     ("closeTab", MenuRoute::Emit("menu:closeTab")),
     ("reload", MenuRoute::Emit("menu:reload")),
-    // Git menu: the shell owns the Commit panel / Push dialog / Branches popup
-    // and already implements their shortcuts; the menu re-dispatches the same
-    // key event so both paths share one implementation.
-    (
-        "gitCommit",
-        MenuRoute::Shortcut {
-            key: "k",
-            shift: false,
-            ctrl: false,
-        },
-    ),
-    (
-        "gitPush",
-        MenuRoute::Shortcut {
-            key: "k",
-            shift: true,
-            ctrl: false,
-        },
-    ),
-    (
-        "gitBranches",
-        MenuRoute::Shortcut {
-            key: "v",
-            shift: false,
-            ctrl: true,
-        },
-    ),
+    // Git menu: the shell owns the Commit panel / Push dialog / Branches popup,
+    // so emit typed AppMenuEvent values routed to the same handlers as the
+    // keyboard shortcuts.
+    ("gitCommit", MenuRoute::Emit("menu:gitCommit")),
+    ("gitPush", MenuRoute::Emit("menu:gitPush")),
+    ("gitBranches", MenuRoute::Emit("menu:gitBranches")),
     ("gitFetch", MenuRoute::Fetch),
     ("gitUpdateProject", MenuRoute::Dialog(GitDialog::Update)),
     ("gitPull", MenuRoute::Dialog(GitDialog::Pull)),
@@ -410,7 +383,6 @@ pub fn on_menu_event(app: &AppHandle, event: MenuEvent) {
         Some(MenuRoute::Quit) => crate::quit::request(app),
         Some(MenuRoute::InstallCli) => spawn_install_cli(app),
         Some(MenuRoute::Emit(name)) => emit_menu(app, name),
-        Some(MenuRoute::Shortcut { key, shift, ctrl }) => forward_shortcut(app, key, shift, ctrl),
         Some(MenuRoute::Fetch) => spawn_fetch(app),
         Some(MenuRoute::Dialog(dialog)) => spawn_git_dialog(app, dialog),
         Some(MenuRoute::ResolveConflicts) => spawn_resolve_conflicts(app),
@@ -419,7 +391,7 @@ pub fn on_menu_event(app: &AppHandle, event: MenuEvent) {
     }
 }
 
-fn emit_menu(app: &AppHandle, name: &str) {
+pub(crate) fn emit_menu(app: &AppHandle, name: &str) {
     emit_typed_to(
         app,
         MAIN_WINDOW,
@@ -577,24 +549,6 @@ fn spawn_interactive_rebase(app: &AppHandle) {
     });
 }
 
-/// Re-dispatches a shell shortcut (`CmdOrCtrl`/`Shift`/`Ctrl` + key) into the
-/// main webview: the Git menu accelerators and the shell's global key handler
-/// then run the exact same action instead of duplicating the UI logic in the
-/// host. `ctrl` is the literal Control key (the branches chord `⌃V`).
-fn forward_shortcut(app: &AppHandle, key: &str, shift: bool, ctrl: bool) {
-    let Some(main) = app.get_webview_window(MAIN_WINDOW) else {
-        return;
-    };
-    let meta = !ctrl && cfg!(target_os = "macos");
-    let ctrl_flag = ctrl || !cfg!(target_os = "macos");
-    let script = format!(
-        "window.dispatchEvent(new KeyboardEvent('keydown', {{ key: {key:?}, metaKey: {meta}, shiftKey: {shift}, ctrlKey: {ctrl_flag}, bubbles: true }}))"
-    );
-    if let Err(e) = main.eval(&script) {
-        eprintln!("menu: cannot forward the {key:?} shortcut: {e}");
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -721,34 +675,17 @@ mod tests {
         }
     }
 
-    /// The Git menu re-dispatches the shell's own shortcuts instead of
-    /// duplicating their logic in the host.
+    /// The Git menu emits typed `AppMenuEvent` values routed to the shell's
+    /// own shortcut handlers instead of evaluating JS or duplicating UI logic.
     #[test]
-    fn git_menu_forwards_the_shell_shortcuts() {
-        assert_eq!(
-            menu_route("gitCommit"),
-            Some(MenuRoute::Shortcut {
-                key: "k",
-                shift: false,
-                ctrl: false
-            })
-        );
-        assert_eq!(
-            menu_route("gitPush"),
-            Some(MenuRoute::Shortcut {
-                key: "k",
-                shift: true,
-                ctrl: false
-            })
-        );
-        assert_eq!(
-            menu_route("gitBranches"),
-            Some(MenuRoute::Shortcut {
-                key: "v",
-                shift: false,
-                ctrl: true
-            })
-        );
+    fn git_menu_emits_typed_shell_events() {
+        for (id, name) in [
+            ("gitCommit", "menu:gitCommit"),
+            ("gitPush", "menu:gitPush"),
+            ("gitBranches", "menu:gitBranches"),
+        ] {
+            assert_eq!(menu_route(id), Some(MenuRoute::Emit(name)), "item {id}");
+        }
     }
 
     #[test]

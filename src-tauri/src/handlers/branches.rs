@@ -18,7 +18,6 @@ use crate::errors::{bool_field, invalid, str_field, to_json, unknown_method};
 use crate::handlers::app::{typed_params, typed_result};
 use crate::handlers::log;
 use crate::rpc::RpcError;
-use crate::windows::MAIN_WINDOW;
 use crate::AppState;
 
 mod scoped_fetch;
@@ -328,14 +327,10 @@ async fn run_top(app: &AppHandle, state: &AppState, params: &Value) -> Result<Va
         "abortOperation" | "continueOperation" | "skipCommit" => {
             Err(invalid("Refresh and confirm the current operation"))
         }
-        // The Commit panel is shell UI: re-dispatch its shortcut so the menu
-        // accelerator and the shell's key handler share one implementation.
+        // The Commit panel is shell UI: emit the typed menu event so the menu
+        // accelerator, Branches popup, and shell key handler share one path.
         "commit" => {
-            if let Some(main) = app.get_webview_window(MAIN_WINDOW) {
-                let _ = main.eval(
-                    "window.dispatchEvent(new KeyboardEvent('keydown',{key:'k',metaKey:true,bubbles:true}))",
-                );
-            }
+            crate::menu::emit_menu(app, "menu:gitCommit");
             Ok(Value::Null)
         }
         // No Push dialog was driven by the host before Wave 2: the Branches

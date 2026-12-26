@@ -15,17 +15,12 @@
 // §2.3) and the browser preview rejects every call: a tab that cannot get its payload shows the
 // host's message with a retry action instead of a blank/frozen workbench.
 
-import { open as openNativeFolder } from '@tauri-apps/plugin-dialog';
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import { open as openNativeFolder } from '@tauri-apps/plugin-dialog';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { CommitSidebar } from '../commit';
 import { DialogView } from '../dialog';
-import { BlameView } from '../diff/BlameView';
-import { DiffViewer } from '../diff/DiffViewer';
-import { historicalRenameOldPath } from '../diff/historicalRename';
-import { FileViewer } from '../file/FileViewer';
-import { ActionButton, basename } from '../lib/components';
-import type { PaletteItem } from '../lib/commandPalette';
+import { basename } from '../lib/components';
 import { loadPaletteMru, recordPaletteMru } from '../lib/commandPalette';
 import { Icon } from '../lib/icons';
 import { isMac, shortcutKey } from '../lib/keys';
@@ -33,32 +28,15 @@ import type { Language, Locale } from '../lib/l10n';
 import { getLanguage, onLocaleChange, setLocale, t } from '../lib/l10n';
 import type { MenuEntry } from '../lib/menu';
 import { recordQuickOpenMru } from '../lib/quickOpen';
-import {
-  BrowserPreviewError,
-  CancelledError,
-  commands,
-  events,
-  listenEvent,
-  fire,
-  inTauriShell,
-  persist,
-  persisted,
-} from '../lib/rpc';
+import { commands, events, fire, inTauriShell, listenEvent, persist, persisted } from '../lib/rpc';
 import { applyTheme } from '../lib/theme';
-import { LogTabView } from '../log/LogTabView';
+import { useDragResize } from '../lib/useDragResize';
 import type {
   ActionItem,
   AppSettings,
-  BlameLine,
   BranchesRepo,
   BranchesState,
-  BranchRef,
   Change,
-  ConsoleLineEvent,
-  LogCompare,
-  LogFilters,
-  LogInit,
-  LogOptions,
   OpsCloneParams,
   ProgressEvent,
   RecentRepo,
@@ -67,179 +45,39 @@ import type {
 } from '../types/bindings';
 import { BranchesPopup } from './BranchesPopup';
 import { CommandPalette } from './CommandPalette';
-import { GitConsole } from './GitConsole';
+import { ConsoleDrawer, type ConsoleHistorySnapshot } from './ConsoleDrawer';
 import { type ModalEntry, ModalHost } from './ModalHost';
+import { buildPaletteItems, type PaletteActions, type ShellTopAction } from './paletteItems';
 import { QuickOpenModal } from './QuickOpenModal';
 import { RepoHealthBanner } from './RepoHealthBanner';
 import { SettingsModal } from './SettingsModal';
-import { type ShellToast, type ShellToastLevel, ToastHost } from './ToastHost';
-import { TopToolbar } from './TopToolbar';
-import type { ToolbarBusy } from './TopToolbar';
+import {
+  type BlameShellTab,
+  compareTargetOf,
+  DEFAULT_OPTIONS,
+  type DiffShellTab,
+  type EditableShellTab,
+  EMPTY_FILTERS,
+  errorText,
+  type FileShellTab,
+  isEditable,
+  isLogTab,
+  type LogShellTab,
+  MAIN_TAB,
+  newTabId,
+  nextToastId,
+  type OpenLogRequest,
+  type ShellTab,
+  TAB_ICON,
+} from './shellTypes';
+import { TabStrip, TabViews, UnsavedChangesDialog } from './TabViews';
+import { createToastController, type ShellToast, type ShellToastController, ShellToastHost } from './ToastHost';
+import { TopToolbar, type ToolbarBusy } from './TopToolbar';
 import { WelcomeView } from './WelcomeView';
 import { WorktreesView } from './WorktreesView';
 
-// ---------------------------------------------------------------- Tab model
-
-type LogTabKind = 'log' | 'history' | 'compare';
-
-interface BaseTab {
-  /** Shell-side tab id (DOM key; also the stable id of a repository's main log tab). */
-  id: string;
-  /** Repository the tab belongs to (tabs die with their repository). */
-  root: string;
-  title: string;
-  closable: boolean;
-}
-
-interface LogShellTab extends BaseTab {
-  kind: LogTabKind;
-  status: 'loading' | 'ready' | 'unavailable';
-  /** `log.openTab` payload; absent until the host answered. */
-  init?: LogInit;
-  /** Request the tab was opened with: retrying must keep filters / compare / selection. */
-  filters?: LogFilters;
-  compare?: LogCompare;
-  select?: string;
-  error?: string;
-}
-
-interface BlameShellTab extends BaseTab {
-  kind: 'blame';
-  status: 'loading' | 'ready' | 'unavailable';
-  path: string;
-  revision: string;
-  lines?: BlameLine[];
-  content?: string | null;
-  error?: string;
-}
-
-interface DiffShellTab extends BaseTab {
-  kind: 'diff';
-  change: Change;
-  /** Left revision (`HEAD` for working-tree diffs). */
-  before: string;
-  /** Right revision (`''` for working-tree diffs). */
-  after: string;
-  /** Sibling changed files for Previous / Next File navigation inside the diff toolbar. */
-  files?: Change[];
-  /** Unsaved CodeMirror changes in an editable diff tab. */
-  dirty?: boolean;
-}
-
-interface FileShellTab extends BaseTab {
-  kind: 'file';
-  /** Repository-relative path of the opened file. */
-  path: string;
-  /** 1-based line to scroll to (Jump to Source / Blame line). */
-  line?: number;
-  /** Incremented on every jump request, so a repeated jump to the same line still scrolls. */
-  lineToken: number;
-  /** Unsaved CodeMirror changes; a closing tab asks before discarding them. */
-  dirty: boolean;
-}
-
-type ShellTab = LogShellTab | BlameShellTab | DiffShellTab | FileShellTab;
-type EditableShellTab = FileShellTab | DiffShellTab;
-
-const isLogTab = (tab: ShellTab): tab is LogShellTab =>
-  tab.kind === 'log' || tab.kind === 'history' || tab.kind === 'compare';
-
-const TAB_ICON: Record<ShellTab['kind'], string> = {
-  log: 'graph/graphLayout',
-  history: 'general/history',
-  compare: 'vcs/diff',
-  blame: 'nodes/annotation',
-  diff: 'vcs/diff',
-  file: 'fileTypes/text',
-};
-
-/** Filters of a fresh log tab (no filtering); the host extends them per tab. */
-const EMPTY_FILTERS: LogFilters = { branches: [], users: [], paths: [], text: '', regex: false, matchCase: false };
-const DEFAULT_OPTIONS: LogOptions = { sort: 'topo', firstParent: false };
-
-/** Stable id of the (non-closable) main log tab of a repository. */
-const MAIN_TAB = (root: string) => `main:${root}`;
-
-let nextTabId = 1;
-const newTabId = (kind: string) => `${kind}-${nextTabId++}`;
-
-let nextToastSeq = 1;
-const nextToastId = () => `shell-${nextToastSeq++}`;
-
-/** Auto-dismiss timer of a toast; `paused` keeps the remaining time while the balloon is hovered. */
-interface ToastTimer {
-  handle: number;
-  deadline: number;
-  remaining: number;
-  paused: boolean;
-}
-
-/** Balloons shown at once; older ones are dropped (and their timers cleared). */
-const TOAST_LIMIT = 7;
-
-const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
-
-/**
- * Palette entry of one branch / remote branch / tag: the checkout is exactly the `branches.runRef`
- * call of <BranchesPopupContent/>, and its rejection reaches the palette's onError (shell toast).
- */
-function branchItem(repo: BranchesState['repos'][number], ref: BranchRef): PaletteItem {
-  const { root, name: repoName } = repo;
-  const badge = ref.current
-    ? t('Current')
-    : ref.type === 'remote'
-      ? t('Remote')
-      : ref.type === 'tag'
-        ? t('Tag')
-        : undefined;
-  return {
-    id: `branch:${root}:${ref.type}:${ref.name}`,
-    category: 'Branch',
-    title: ref.name,
-    subtitle: ref.upstream ?? (ref.type === 'local' ? repoName : root),
-    badge,
-    keywords: ['branch', 'checkout', 'switch', ref.type],
-    run: () => {
-      if (ref.current) return undefined;
-      return commands
-        .branchesRunRef({
-          root,
-          name: ref.name,
-          type: ref.type,
-          action: 'checkout',
-          currentBranch: repo.branch,
-          expectedHead: repo.headHash,
-          expectedHash: ref.hash,
-        })
-        .then(() => undefined);
-    },
-  };
-}
-
-const isEditable = (target: EventTarget | null) => {
-  const el = target as HTMLElement | null;
-  if (!el) return false;
-  return (
-    el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable === true
-  );
-};
-
-interface OpenLogRequest {
-  /** Reuse an existing shell tab id (the main log tab, a retry of a failed tab). */
-  id?: string;
-  kind: LogTabKind;
-  root: string;
-  title?: string;
-  filters?: LogFilters;
-  compare?: LogCompare;
-  /** Hash to select after loading (link from the Commit sidebar / Blame view). */
-  select?: string;
-  closable?: boolean;
-}
-
-function boundedHistory(lines: ConsoleLineEvent[], limit?: number) {
-  return limit && lines.length > limit ? lines.slice(-limit) : lines;
-}
+// `progress` notifications are not part of the typed event contract; the host never emits them.
+const EMPTY_PROGRESS: ProgressEvent[] = [];
 
 export function App() {
   const [repos, setRepos] = useState<RepoSummary[]>([]);
@@ -247,11 +85,7 @@ export function App() {
   const [recentRepos, setRecentRepos] = useState<RecentRepo[]>([]);
   const recentRequest = useRef(0);
   const [settings, setSettings] = useState<AppSettings | null>(null);
-  const [consoleLines, setConsoleLines] = useState<ConsoleLineEvent[]>([]);
-  const consoleClearEpoch = useRef(0);
-  const [toasts, setToasts] = useState<ShellToast[]>([]);
-  // `progress` notifications are not part of the typed event contract; the host never emits them.
-  const progress: ProgressEvent[] = [];
+  const [initialConsoleHistory, setInitialConsoleHistory] = useState<ConsoleHistorySnapshot | null>(null);
   // The Git Console starts collapsed so the workbench owns >=80% of the canvas on first launch
   // (and on the 1024x680 minimum window); the last explicit toggle is remembered.
   const [consoleVisible, setConsoleVisible] = useState<boolean>(() => persisted('shell.consoleVisible', false));
@@ -281,24 +115,19 @@ export function App() {
   const localeRef = useRef(locale);
   const [tabs, setTabs] = useState<ShellTab[]>([]);
   const [tabOrder, setTabOrder] = useState<Record<string, string[]>>({});
-  const [draggingTabId, setDraggingTabId] = useState<string | null>(null);
-  const [dropTarget, setDropTarget] = useState<{ id: string; after: boolean } | null>(null);
-  const dragTabRef = useRef<{ root: string; id: string } | null>(null);
-  const dragFromCloseRef = useRef(false);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const savedTabIdRef = useRef<string | null>(persisted<string | null>('shell.activeTabId', null));
 
   // Latest values for the handlers (state updates are async; shortcuts / events need the current one).
-  const consoleHeightRef = useRef(consoleHeight);
   const sidebarWidthRef = useRef(sidebarWidth);
   const settingsRef = useRef(settings);
+  const consoleLineLimitRef = useRef<number | undefined>(settings?.consoleLineLimit);
   const activeRootRef = useRef(activeRoot);
   const tabsRef = useRef<ShellTab[]>(tabs);
   // Opening a Log allocates a host model even if its loading tab has since closed.
   const pendingLogs = useRef(new Map<string, LogShellTab>());
   const pendingBlames = useRef(new Map<string, BlameShellTab>());
   const showLogTimerRef = useRef<number | undefined>(undefined);
-  const dragCleanupRef = useRef<(() => void) | null>(null);
   const logRefreshRef = useRef(new Map<string, () => void>());
   const fileDirtyRef = useRef(new Map<string, boolean>());
   const fileSaveRef = useRef(new Map<string, () => Promise<boolean>>());
@@ -312,14 +141,23 @@ export function App() {
   // In-flight guard for the top toolbar actions: a second click must not stack another fetch/update.
   const toolbarBusyRef = useRef<ToolbarBusy>({});
   const [toolbarBusy, setToolbarBusy] = useState<ToolbarBusy>({});
+  const toastControllerRef = useRef<ShellToastController | null>(null);
+  if (!toastControllerRef.current) toastControllerRef.current = createToastController();
+  const toastController = toastControllerRef.current;
+  const { start: startDrag } = useDragResize();
+
   activeRootRef.current = activeRoot;
   tabsRef.current = tabs;
   activeTabIdRef.current = activeTabId;
   modalsRef.current = modals;
+  consoleLineLimitRef.current = settings?.consoleLineLimit;
 
   useEffect(() => {
     settingsRef.current = settings;
   }, [settings]);
+
+  const pushToast = useCallback((toast: ShellToast) => toastController.push(toast), [toastController]);
+  const reportError = useCallback((e: unknown) => toastController.reportError(e), [toastController]);
 
   const activateTabForRoot = useCallback((root: string, id: string) => {
     activeTabByRootRef.current.set(root, id);
@@ -371,80 +209,6 @@ export function App() {
     });
   }, []);
 
-  const clearTabDrag = useCallback(() => {
-    dragTabRef.current = null;
-    dragFromCloseRef.current = false;
-    setDraggingTabId(null);
-    setDropTarget(null);
-  }, []);
-
-  // ---------------------------------------------------------------- Toasts
-
-  const toastTimers = useRef(new Map<string, ToastTimer>());
-  const toastsRef = useRef<ShellToast[]>([]);
-
-  const dismissToast = useCallback((id: string) => {
-    const timer = toastTimers.current.get(id);
-    if (timer) {
-      clearTimeout(timer.handle);
-      toastTimers.current.delete(id);
-    }
-    const next = toastsRef.current.filter((x) => x.id !== id);
-    toastsRef.current = next;
-    setToasts(next);
-  }, []);
-
-  /** Starts (or restarts) the auto-dismiss timer of a toast. */
-  const armToast = (id: string, ms: number) => {
-    const previous = toastTimers.current.get(id);
-    if (previous) clearTimeout(previous.handle);
-    const handle = window.setTimeout(() => dismissToast(id), ms);
-    toastTimers.current.set(id, { handle, deadline: performance.now() + ms, remaining: ms, paused: false });
-  };
-
-  const pushToast = (toast: ShellToast) => {
-    // Dropped toasts must not leave their timers behind.
-    const overflow = toastsRef.current.length + 1 - TOAST_LIMIT;
-    if (overflow > 0) {
-      for (const dropped of toastsRef.current.slice(0, overflow)) {
-        const timer = toastTimers.current.get(dropped.id);
-        if (timer) {
-          clearTimeout(timer.handle);
-          toastTimers.current.delete(dropped.id);
-        }
-      }
-    }
-    const next = [...toastsRef.current.slice(-(TOAST_LIMIT - 1)), toast];
-    toastsRef.current = next;
-    setToasts(next);
-    armToast(toast.id, toast.durationMs ?? 5000);
-  };
-
-  /** Hovering a balloon pauses its auto-dismiss, so it can be read and dismissed by hand. */
-  const pauseToast = (id: string) => {
-    const timer = toastTimers.current.get(id);
-    if (!timer || timer.paused) return;
-    clearTimeout(timer.handle);
-    timer.paused = true;
-    timer.remaining = Math.max(300, timer.deadline - performance.now());
-  };
-
-  const resumeToast = (id: string) => {
-    const timer = toastTimers.current.get(id);
-    if (!timer || !timer.paused) return;
-    timer.paused = false;
-    timer.handle = window.setTimeout(() => dismissToast(id), timer.remaining);
-    timer.deadline = performance.now() + timer.remaining;
-  };
-
-  /** Toasts a failure unless it is a cancellation (silent) or the browser-preview state (bannered). */
-  const reportError = (e: unknown) => {
-    if (e instanceof CancelledError || e instanceof BrowserPreviewError) return;
-    pushToast({ id: nextToastId(), level: 'error', title: t('Error'), message: errorText(e) });
-  };
-  const reportErrorRef = useRef(reportError);
-  reportErrorRef.current = reportError;
-
   // ---------------------------------------------------------------- Tab plumbing
 
   const registerLogRefresh = useCallback((tabId: string, refresh: () => void) => {
@@ -453,6 +217,11 @@ export function App() {
     return () => {
       if (handlers.get(tabId) === refresh) handlers.delete(tabId);
     };
+  }, []);
+
+  const registerFileSave = useCallback((id: string, save: (() => Promise<boolean>) | null) => {
+    if (save) fileSaveRef.current.set(id, save);
+    else fileSaveRef.current.delete(id);
   }, []);
 
   const patchLogTab = useCallback((id: string, update: (tab: LogShellTab) => LogShellTab) => {
@@ -546,7 +315,7 @@ export function App() {
             // Finish the intercepted request once, just as Tauri does after an unprevented close.
             void window.destroy().catch((error) => {
               closingConfirmedRef.current = false;
-              reportErrorRef.current(error);
+              reportError(error);
             });
           },
         );
@@ -555,12 +324,12 @@ export function App() {
         if (live) unlisten = off;
         else off();
       })
-      .catch((error) => reportErrorRef.current(error));
+      .catch((error) => reportError(error));
     return () => {
       live = false;
       unlisten?.();
     };
-  }, [protectFileTabs]);
+  }, [protectFileTabs, reportError]);
 
   useEffect(() => {
     let heldRequest: number | undefined;
@@ -589,7 +358,7 @@ export function App() {
         timer = window.setTimeout(() => release(requestId), 2000);
       }
       void commands.appQuitResponse(requestId, ready).catch((error) => {
-        reportErrorRef.current(error);
+        reportError(error);
         release(requestId);
       });
     });
@@ -598,7 +367,7 @@ export function App() {
       window.clearTimeout(timer);
       release();
     };
-  }, []);
+  }, [reportError]);
 
   const closeTab = useCallback(
     (id: string) => {
@@ -659,7 +428,7 @@ export function App() {
         if (pendingLogs.current.get(id) === tab) pendingLogs.current.delete(id);
       }
     },
-    [patchLogTab],
+    [activateTabForRoot, patchLogTab],
   );
 
   /** Opens a blame tab for a file (`blame.blameFile` + the optional `blame.fileContent` code column). */
@@ -854,7 +623,7 @@ export function App() {
             if (!current() || !tabsRef.current.some((x) => x.id === id && isLogTab(x) && x.init?.tabId === tabId))
               return;
             if (!result.selected) {
-              reportErrorRef.current(new Error(t('Commit {0} is not visible in the main log.', hash.slice(0, 8))));
+              reportError(new Error(t('Commit {0} is not visible in the main log.', hash.slice(0, 8))));
               return;
             }
             activateTabForRoot(root, id);
@@ -865,7 +634,7 @@ export function App() {
             });
           })
           .catch((error) => {
-            if (current()) reportErrorRef.current(error);
+            if (current()) reportError(error);
           });
         return;
       }
@@ -878,7 +647,7 @@ export function App() {
         void openLogTab({ id, kind: 'log', root, title: t('Log'), select: hash, closable: false });
       });
     },
-    [activateTabForRoot, openLogTab],
+    [activateTabForRoot, openLogTab, reportError],
   );
 
   /** New filtered log tab from the active tab's filters (`+` / `Option+G`). */
@@ -1031,6 +800,19 @@ export function App() {
             }
             break;
           }
+          case 'menu:gitCommit':
+            if (modalsRef.current.length || document.querySelector('.palette-backdrop')) return;
+            if (activeRootRef.current) shortcuts.current.focusCommit();
+            break;
+          case 'menu:gitPush':
+            if (modalsRef.current.length || document.querySelector('.palette-backdrop')) return;
+            shortcuts.current.runTopAction('push');
+            break;
+          case 'menu:gitBranches':
+            if (modalsRef.current.length || document.querySelector('.palette-backdrop')) return;
+            if (isEditable(document.activeElement)) return;
+            shortcuts.current.toggleBranches();
+            break;
         }
       }),
     );
@@ -1054,25 +836,6 @@ export function App() {
         switchToRepoTab(root);
       }),
     );
-    offs.push(
-      listenEvent(events.appConsoleEvent, (p) =>
-        setConsoleLines((lines) => boundedHistory([...lines, p.line], settingsRef.current?.consoleLineLimit)),
-      ),
-    );
-    offs.push(
-      listenEvent(events.appToastEvent, (p) => {
-        const toast = p.toast;
-        // The backend severity (ToastLevel) maps onto the shell's balloon levels.
-        const level: ShellToastLevel = toast.level === 'error' ? 'error' : toast.level === 'warn' ? 'warning' : 'info';
-        pushToast({
-          id: toast.id || nextToastId(),
-          level,
-          title: toast.title,
-          message: toast.message ?? undefined,
-          durationMs: toast.durationMs ?? undefined,
-        });
-      }),
-    );
     // Live theme updates now arrive as the typed `appThemeEvent` (the legacy dispatcher is gone).
     offs.push(listenEvent(events.appThemeEvent, (p) => applyTheme(p.theme)));
     // The host opens / closes its floating dialogs by id (docs/CONTRACTS.md §3.2 dialog bridge).
@@ -1086,34 +849,35 @@ export function App() {
         if (d.dialogId) closeModal(`dialog:${d.dialogId}`);
       }),
     );
+    let live = true;
     if (inTauriShell) {
       void (async () => {
         try {
           const request = ++recentRequest.current;
-          const clearEpoch = consoleClearEpoch.current;
           const state = await commands.appGetState();
+          if (!live) return;
           applyTheme(state.theme);
           setRepos(state.repos);
           setActiveRoot(state.activeRepo?.root ?? state.repos[0]?.root ?? null);
           if (request === recentRequest.current) setRecentRepos(state.recentRepos);
           setSettings(state.settings);
           settingsRef.current = state.settings;
+          consoleLineLimitRef.current = state.settings.consoleLineLimit;
           const history = await commands.appGetConsoleHistory();
-          if (clearEpoch === consoleClearEpoch.current) {
-            setConsoleLines(boundedHistory(history, settingsRef.current?.consoleLineLimit));
-          }
+          if (!live) return;
+          setInitialConsoleHistory({ lines: history, limit: settingsRef.current?.consoleLineLimit });
         } catch (e) {
-          reportError(e);
+          if (live) reportError(e);
         }
       })();
     }
     return () => {
+      live = false;
       recentRequest.current++;
       pendingLogs.current.clear();
       pendingBlames.current.clear();
       window.clearTimeout(showLogTimerRef.current);
       showLogTimerRef.current = undefined;
-      dragCleanupRef.current?.();
       offs.forEach((off) => off());
     };
   }, []);
@@ -1263,12 +1027,6 @@ export function App() {
   };
   closeRepoRef.current = closeRepo;
 
-  const clearConsole = () => {
-    consoleClearEpoch.current++;
-    fire(commands.appClearConsole());
-    setConsoleLines([]);
-  };
-
   /**
    * Welcome view "Create New Repository…": pick a folder, `git init` it (`ops.init`) and open it as
    * the active repository. Failures (not writable, not empty, no Git) surface as an error toast.
@@ -1368,8 +1126,8 @@ export function App() {
     try {
       const merged = await commands.appUpdateSettings(partial);
       settingsRef.current = merged;
+      consoleLineLimitRef.current = merged.consoleLineLimit;
       setSettings(merged);
-      setConsoleLines((lines) => boundedHistory(lines, merged.consoleLineLimit));
       pushToast({ id: nextToastId(), level: 'success', title: t('Settings saved') });
       return true;
     } catch (e) {
@@ -1504,17 +1262,7 @@ export function App() {
 
   /** `branches` scope top actions: the ones that open a webview dialog. */
   const runTopAction = useCallback(
-    (
-      action:
-        | 'updateProject'
-        | 'push'
-        | 'pull'
-        | 'merge'
-        | 'rebase'
-        | 'reset'
-        | 'manageRemotes'
-        | 'checkoutTagOrRevision',
-    ) => {
+    (action: ShellTopAction) => {
       const root = activeRootRef.current;
       if (!root) return;
       if (action === 'updateProject' || action === 'push') {
@@ -1524,7 +1272,17 @@ export function App() {
         void commands.branchesRunTop({ action, root }).catch(reportError);
       }
     },
-    [runToolbarAction],
+    [runToolbarAction, reportError],
+  );
+
+  // These palette actions advertise a particular root. Keep the toolbar's busy
+  // guard but surface a rejected request, including failure to open a preview.
+  const runScopedAction = useCallback(
+    (action: 'fetch' | 'push', targetRoot: string | null) => {
+      if (!targetRoot || activeRootRef.current !== targetRoot) return;
+      void runToolbarAction(action, () => commands.branchesRunTop({ action, root: targetRoot }).catch(reportError));
+    },
+    [runToolbarAction, reportError],
   );
 
   const selectRepo = useCallback(
@@ -1571,40 +1329,6 @@ export function App() {
     setQuickOpenRoot(root);
   }, []);
 
-  /** Palette entries run the very handlers of the toolbar / menus / shortcuts (no host duplication). */
-  const paletteHandlers = useRef({
-    runTopAction,
-    focusCommit,
-    toggleBranches,
-    toggleConsole,
-    toggleSidebar,
-    openNewLogTab,
-    openSettings,
-    saveSettings,
-    pickAndOpenRepo,
-    openRepo,
-    closeRepo,
-    selectRepo,
-    closeTab,
-    openQuickOpen,
-  });
-  paletteHandlers.current = {
-    runTopAction,
-    focusCommit,
-    toggleBranches,
-    toggleConsole,
-    toggleSidebar,
-    openNewLogTab,
-    openSettings,
-    saveSettings,
-    pickAndOpenRepo,
-    openRepo,
-    closeRepo,
-    selectRepo,
-    closeTab,
-    openQuickOpen,
-  };
-
   /** "Open Worktrees": the Worktrees tool window replaces the Commit sidebar view. */
   const openWorktrees = () => {
     persist('shell.sidebarVisible', true);
@@ -1618,321 +1342,59 @@ export function App() {
     if (tab?.closable) closeTab(tab.id);
   };
 
+  /** Palette entries run the very handlers of the toolbar / menus / shortcuts (no host duplication). */
+  const paletteHandlers = useRef<PaletteActions>({
+    runTopAction,
+    runScopedAction,
+    focusCommit,
+    toggleBranches,
+    toggleConsole,
+    toggleSidebar,
+    openWorktrees,
+    openNewLogTab,
+    openSettings,
+    saveSettings,
+    pickAndOpenRepo,
+    openRepo,
+    closeRepo,
+    selectRepo,
+    closeActiveTab,
+    openQuickOpen,
+    setLocale: setLocaleState,
+  });
+  paletteHandlers.current = {
+    runTopAction,
+    runScopedAction,
+    focusCommit,
+    toggleBranches,
+    toggleConsole,
+    toggleSidebar,
+    openWorktrees,
+    openNewLogTab,
+    openSettings,
+    saveSettings,
+    pickAndOpenRepo,
+    openRepo,
+    closeRepo,
+    selectRepo,
+    closeActiveTab,
+    openQuickOpen,
+    setLocale: setLocaleState,
+  };
+
   // The whole palette catalogue; rebuilt when the repository / branch / tab / language state changes.
-  const paletteItems = useMemo<PaletteItem[]>(() => {
-    const h = paletteHandlers.current;
-    const root = activeRepo?.root ?? null;
-    const items: PaletteItem[] = [];
-
-    // These palette actions advertise a particular root. Keep the toolbar's busy
-    // guard but surface a rejected request, including failure to open a preview.
-    const scopedAction = (action: 'fetch' | 'push') => {
-      if (!root || activeRootRef.current !== root) return;
-      void runToolbarAction(action, () => commands.branchesRunTop({ action, root }).catch(reportErrorRef.current));
-    };
-
-    // ---- Git ----
-    items.push(
-      {
-        id: 'git.fetch',
-        category: 'Git',
-        title: t('Fetch'),
-        enTitle: 'Fetch',
-        subtitle: root ?? undefined,
-        keywords: ['fetch', 'pull', 'download', 'origin'],
-        run: () => scopedAction('fetch'),
-      },
-      {
-        id: 'git.updateProject',
-        category: 'Git',
-        title: t('Update Project'),
-        enTitle: 'Update Project',
-        subtitle: root ?? undefined,
-        keywords: ['pull', 'update', 'merge', 'rebase', 'up'],
-        shortcut: 'Cmd+T',
-        run: () => h.runTopAction('updateProject'),
-      },
-      {
-        id: 'git.commit',
-        category: 'Git',
-        title: t('Commit…'),
-        enTitle: 'Commit…',
-        subtitle: root ?? undefined,
-        keywords: ['commit', 'changelist', 'message'],
-        shortcut: 'Cmd+K',
-        run: h.focusCommit,
-      },
-      {
-        id: 'git.push',
-        category: 'Git',
-        title: t('Push…'),
-        enTitle: 'Push…',
-        subtitle: root ?? undefined,
-        keywords: ['push', 'upload', 'remote'],
-        shortcut: 'Cmd+Shift+K',
-        run: () => scopedAction('push'),
-      },
-      {
-        id: 'git.pull',
-        category: 'Git',
-        title: t('Pull…'),
-        enTitle: 'Pull…',
-        subtitle: root ?? undefined,
-        keywords: ['pull', 'download', 'fetch', 'remote', 'incoming'],
-        run: () => h.runTopAction('pull'),
-      },
-      {
-        id: 'git.merge',
-        category: 'Git',
-        title: t('Merge…'),
-        enTitle: 'Merge…',
-        subtitle: root ?? undefined,
-        keywords: ['merge', 'branch', 'combine'],
-        run: () => h.runTopAction('merge'),
-      },
-      {
-        id: 'git.rebase',
-        category: 'Git',
-        title: t('Rebase…'),
-        enTitle: 'Rebase…',
-        subtitle: root ?? undefined,
-        keywords: ['rebase', 'onto', 'upstream'],
-        run: () => h.runTopAction('rebase'),
-      },
-      {
-        id: 'git.checkoutRevision',
-        category: 'Git',
-        title: t('Checkout Tag or Revision…'),
-        enTitle: 'Checkout Tag or Revision…',
-        subtitle: root ?? undefined,
-        keywords: ['checkout', 'tag', 'revision', 'hash', 'detached'],
-        run: () => h.runTopAction('checkoutTagOrRevision'),
-      },
-      {
-        id: 'git.resetHead',
-        category: 'Git',
-        title: t('Reset HEAD…'),
-        enTitle: 'Reset HEAD…',
-        subtitle: root ?? undefined,
-        keywords: ['reset', 'head', 'soft', 'mixed', 'hard'],
-        run: () => h.runTopAction('reset'),
-      },
-      {
-        id: 'git.manageRemotes',
-        category: 'Git',
-        title: t('Manage Remotes…'),
-        enTitle: 'Manage Remotes…',
-        subtitle: root ?? undefined,
-        keywords: ['remote', 'remotes', 'origin', 'url', 'add'],
-        run: () => h.runTopAction('manageRemotes'),
-      },
-      {
-        id: 'git.interactiveRebase',
-        category: 'Git',
-        title: t('Interactive Rebase…'),
-        enTitle: 'Interactive Rebase…',
-        subtitle: root ?? undefined,
-        keywords: ['rebase', 'squash', 'edit', 'todo', 'rewrite'],
-        run: async () => {
-          if (root) await commands.opsRebase({ root, interactive: true });
-        },
-      },
-      {
-        id: 'git.resolveConflicts',
-        category: 'Git',
-        title: t('Resolve Conflicts…'),
-        enTitle: 'Resolve Conflicts…',
-        subtitle: root ?? undefined,
-        keywords: ['conflict', 'merge', 'resolve', 'ours', 'theirs'],
-        run: async () => {
-          await commands.commitResolveConflicts(root ? { root } : {});
-        },
-      },
-      {
-        id: 'git.branches',
-        category: 'Git',
-        title: t('Branches…'),
-        enTitle: 'Branches…',
-        subtitle: root ?? undefined,
-        keywords: ['branch', 'checkout', 'switch', 'popup'],
-        shortcut: 'Ctrl+V',
-        run: h.toggleBranches,
-      },
-    );
-
-    // ---- Repositories ----
-    items.push({
-      id: 'repo.open',
-      category: 'Repo',
-      title: t('Open Repository…'),
-      enTitle: 'Open Repository…',
-      keywords: ['open', 'add', 'folder', 'clone'],
-      shortcut: 'Cmd+O',
-      run: () => void h.pickAndOpenRepo(),
-    });
-    if (root) {
-      items.push({
-        id: 'repo.closeCurrent',
-        category: 'Repo',
-        title: t('Close Current Repository'),
-        enTitle: 'Close Current Repository',
-        subtitle: root,
-        keywords: ['close', 'remove', 'eject'],
-        run: () => h.closeRepo(root),
-      });
-    }
-    for (const repo of repos) {
-      items.push({
-        id: `repo:open:${repo.root}`,
-        category: 'Repo',
-        title: repo.name,
-        subtitle: repo.root,
-        badge: repo.root === root ? t('Current') : t('Open'),
-        keywords: ['repo', 'repository', 'switch', repo.name],
-        run: () => h.selectRepo(repo.root),
-      });
-    }
-    const openRoots = new Set(repos.map((r) => r.root));
-    for (const recent of recentRepos) {
-      if (openRoots.has(recent.root)) continue;
-      items.push({
-        id: `repo:recent:${recent.root}`,
-        category: 'Repo',
-        title: recent.name,
-        subtitle: recent.root,
-        keywords: ['recent', 'repo', 'repository', recent.name],
-        run: () => void h.openRepo(recent.root),
-      });
-    }
-
-    // ---- Branches / tags of the open repositories (branches.ready model) ----
-    for (const repoState of paletteBranches?.repos ?? []) {
-      for (const ref of repoState.refs) {
-        items.push(branchItem(repoState, ref));
-      }
-    }
-
-    // ---- View ----
-    items.push(
-      {
-        id: 'view.sidebar',
-        category: 'View',
-        title: t('Toggle Commit Sidebar'),
-        enTitle: 'Toggle Commit Sidebar',
-        keywords: ['panel', 'sidebar', 'hide', 'show', 'toolwindow'],
-        run: h.toggleSidebar,
-      },
-      {
-        id: 'view.worktrees',
-        category: 'View',
-        title: t('Open Worktrees'),
-        enTitle: 'Open Worktrees',
-        keywords: ['wt', 'worktree', 'sidebar', 'folders'],
-        run: openWorktrees,
-      },
-      {
-        id: 'view.console',
-        category: 'View',
-        title: t('Toggle Git Console'),
-        enTitle: 'Toggle Git Console',
-        keywords: ['console', 'terminal', 'output', 'log'],
-        shortcut: 'Cmd+Shift+C',
-        run: h.toggleConsole,
-      },
-      {
-        id: 'view.newLogTab',
-        category: 'View',
-        title: t('Open New Git Log Tab'),
-        enTitle: 'Open New Git Log Tab',
-        keywords: ['log', 'tab', 'new', 'graph'],
-        shortcut: 'Alt+G',
-        run: h.openNewLogTab,
-      },
-      {
-        id: 'view.quickOpen',
-        category: 'View',
-        title: t('Quick Open File'),
-        enTitle: 'Quick Open File',
-        subtitle: root ?? undefined,
-        keywords: ['file', 'open', 'find', 'go to', 'quick', 'source'],
-        shortcut: 'Cmd+P',
-        run: h.openQuickOpen,
-      },
-      {
-        id: 'view.closeTab',
-        category: 'View',
-        title: t('Close Current Tab'),
-        enTitle: 'Close Current Tab',
-        keywords: ['tab', 'close'],
-        shortcut: 'Cmd+W',
-        run: closeActiveTab,
-      },
-    );
-
-    // ---- Settings ----
-    items.push(
-      {
-        id: 'settings.open',
-        category: 'Settings',
-        title: t('Open Settings…'),
-        enTitle: 'Open Settings…',
-        keywords: ['preferences', 'settings', 'options'],
-        shortcut: 'Cmd+,',
-        run: h.openSettings,
-      },
-      {
-        id: 'settings.theme.auto',
-        category: 'Settings',
-        title: t('Theme: Auto'),
-        enTitle: 'Theme: Auto',
-        keywords: ['theme', 'appearance', 'system'],
-        run: () => void h.saveSettings({ themeMode: 'auto' }),
-      },
-      {
-        id: 'settings.theme.light',
-        category: 'Settings',
-        title: t('Theme: Light'),
-        enTitle: 'Theme: Light',
-        keywords: ['theme', 'appearance', 'day'],
-        run: () => void h.saveSettings({ themeMode: 'light' }),
-      },
-      {
-        id: 'settings.theme.dark',
-        category: 'Settings',
-        title: t('Theme: Dark'),
-        enTitle: 'Theme: Dark',
-        keywords: ['theme', 'appearance', 'night'],
-        run: () => void h.saveSettings({ themeMode: 'dark' }),
-      },
-      {
-        id: 'settings.language.system',
-        category: 'Settings',
-        title: t('Language: System'),
-        enTitle: 'Language: System',
-        keywords: ['language', 'locale', 'english', 'chinese', '中文'],
-        run: () => setLocaleState('system'),
-      },
-      {
-        id: 'settings.language.en',
-        category: 'Settings',
-        title: t('Language: English'),
-        enTitle: 'Language: English',
-        keywords: ['language', 'locale', 'english'],
-        run: () => setLocaleState('en'),
-      },
-      {
-        id: 'settings.language.zh',
-        category: 'Settings',
-        title: t('Language: Chinese'),
-        enTitle: 'Language: Chinese',
-        keywords: ['language', 'locale', 'chinese', '中文'],
-        run: () => setLocaleState('zh-cn'),
-      },
-    );
-
-    return items;
-    // `t()` inside the memo re-runs after the new locale bundle finishes loading (`appliedLang`).
-  }, [activeRepo?.root, repos, recentRepos, paletteBranches, locale, appliedLang]);
+  // `t()` inside the memo re-runs after the new locale bundle finishes loading (`appliedLang`).
+  const paletteItems = useMemo(
+    () =>
+      buildPaletteItems({
+        root: activeRepo?.root ?? null,
+        repos,
+        recentRepos,
+        paletteBranches,
+        actions: paletteHandlers.current,
+      }),
+    [activeRepo?.root, repos, recentRepos, paletteBranches, locale, appliedLang],
+  );
 
   // ---------------------------------------------------------------- Global shortcuts
 
@@ -2032,71 +1494,21 @@ export function App() {
 
   // ---------------------------------------------------------------- Splitters
 
-  const startSidebarDrag = (e: MouseEvent) => {
-    e.preventDefault();
-    dragCleanupRef.current?.();
-    const prevCursor = document.body.style.cursor;
-    const prevUserSelect = document.body.style.userSelect;
-    document.body.style.cursor = 'col-resize';
-    document.body.style.userSelect = 'none';
-    let finished = false;
-    const move = (ev: MouseEvent) => {
-      const maxW = Math.max(200, Math.min(480, Math.floor(window.innerWidth * 0.4)));
-      const w = Math.max(180, Math.min(maxW, ev.clientX));
-      sidebarWidthRef.current = w;
-      setSidebarWidth(w);
-    };
-    const finish = () => {
-      if (finished) return;
-      finished = true;
-      document.removeEventListener('mousemove', move);
-      document.removeEventListener('mouseup', finish);
-      window.removeEventListener('blur', finish);
-      document.body.style.cursor = prevCursor;
-      document.body.style.userSelect = prevUserSelect;
-      if (dragCleanupRef.current === finish) dragCleanupRef.current = null;
-      persist('shell.sidebarWidth', sidebarWidthRef.current);
-    };
-    dragCleanupRef.current = finish;
-    document.addEventListener('mousemove', move);
-    document.addEventListener('mouseup', finish);
-    window.addEventListener('blur', finish);
-  };
-
-  const startConsoleDrag = (e: MouseEvent) => {
-    e.preventDefault();
-    dragCleanupRef.current?.();
-    const startY = e.clientY;
-    const startHeight = consoleHeightRef.current;
-    const prevCursor = document.body.style.cursor;
-    const prevUserSelect = document.body.style.userSelect;
-    // Dragging the splitter must not select text or flicker the cursor over the webview.
-    document.body.style.cursor = 'row-resize';
-    document.body.style.userSelect = 'none';
-    let finished = false;
-    const move = (ev: MouseEvent) => {
-      // Height follows the pointer delta (never the absolute window position of the splitter).
-      const max = Math.max(120, startHeight + startY - 38);
-      const h = Math.max(120, Math.min(max, startHeight + (startY - ev.clientY)));
-      consoleHeightRef.current = h;
-      setConsoleHeight(h);
-    };
-    const finish = () => {
-      if (finished) return;
-      finished = true;
-      document.removeEventListener('mousemove', move);
-      document.removeEventListener('mouseup', finish);
-      window.removeEventListener('blur', finish);
-      document.body.style.cursor = prevCursor;
-      document.body.style.userSelect = prevUserSelect;
-      if (dragCleanupRef.current === finish) dragCleanupRef.current = null;
-      persist('shell.consoleHeight', consoleHeightRef.current);
-    };
-    dragCleanupRef.current = finish;
-    document.addEventListener('mousemove', move);
-    document.addEventListener('mouseup', finish);
-    window.addEventListener('blur', finish);
-  };
+  const startSidebarDrag = useCallback(
+    (e: MouseEvent) => {
+      startDrag(e, {
+        cursor: 'col-resize',
+        onMove: (ev) => {
+          const maxW = Math.max(200, Math.min(480, Math.floor(window.innerWidth * 0.4)));
+          const w = Math.max(180, Math.min(maxW, ev.clientX));
+          sidebarWidthRef.current = w;
+          setSidebarWidth(w);
+        },
+        onEnd: () => persist('shell.sidebarWidth', sidebarWidthRef.current),
+      });
+    },
+    [startDrag],
+  );
 
   // ---------------------------------------------------------------- Render
 
@@ -2108,22 +1520,7 @@ export function App() {
       : activeTab?.kind === 'blame' || activeTab?.kind === 'file'
         ? activeTab.path
         : undefined;
-  /** Compare target of the `+` menu: the active branch against its upstream (or another ref). */
-  const compareTarget = ((): LogCompare | undefined => {
-    if (!activeTab || !isLogTab(activeTab) || !activeTab.init) return undefined;
-    const { head, refs } = activeTab.init;
-    if (head.detached || !head.branch) return undefined;
-    const tabRefs = refs.filter((r) => !r.root || r.root === activeTab.root);
-    const local = tabRefs.find((r) => r.type === 'local' && r.name === head.branch);
-    if (!local) return undefined;
-    const upstream = local.upstream
-      ? (tabRefs.find((r) => r.type === 'remote' && r.name === local.upstream) ??
-        tabRefs.find((r) => r.type === 'local' && r.name === local.upstream))
-      : undefined;
-    const other =
-      upstream ?? tabRefs.find((r) => (r.type === 'local' || r.type === 'remote') && r.fullName !== local.fullName);
-    return other ? { ref: local.fullName, with: other.fullName } : undefined;
-  })();
+  const compareTarget = compareTargetOf(activeTab);
   const activeLogReady =
     activeTab !== null && isLogTab(activeTab) && activeTab.status === 'ready' && activeTab.init !== undefined;
 
@@ -2287,241 +1684,47 @@ export function App() {
               </div>
             )}
             <div class="shell-main">
-              <div class="tab-strip">
-                <div class="tabs" role="tablist" aria-label={t('Open tabs')}>
-                  {visibleTabs.map((tab) => {
-                    const dropClass =
-                      dropTarget?.id === tab.id ? (dropTarget.after ? 'tab-drop-after' : 'tab-drop-before') : '';
-                    return (
-                      <div
-                        key={tab.id}
-                        role="tab"
-                        tabIndex={0}
-                        draggable
-                        aria-selected={tab.id === activeTabId}
-                        class={`tab ${tab.id === activeTabId ? 'active' : ''} ${draggingTabId === tab.id ? 'tab-dragging' : ''} ${dropClass}`}
-                        data-tip={repos.length > 1 && activeRepo ? `${activeRepo.name}: ${tab.title}` : tab.title}
-                        onMouseDown={() => {
-                          dragFromCloseRef.current = false;
-                          activateTabForRoot(tab.root, tab.id);
-                        }}
-                        onDragStart={(e) => {
-                          if (dragFromCloseRef.current) {
-                            e.preventDefault();
-                            dragFromCloseRef.current = false;
-                            return;
-                          }
-                          dragTabRef.current = { root: tab.root, id: tab.id };
-                          setDraggingTabId(tab.id);
-                          setDropTarget(null);
-                          if (e.dataTransfer) {
-                            e.dataTransfer.effectAllowed = 'move';
-                            e.dataTransfer.setData('text/plain', tab.id);
-                          }
-                        }}
-                        onDragOver={(e) => {
-                          const dragging = dragTabRef.current;
-                          if (!dragging || dragging.root !== tab.root || dragging.id === tab.id) return;
-                          e.preventDefault();
-                          if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
-                          const rect = e.currentTarget.getBoundingClientRect();
-                          const after = e.clientX >= rect.left + rect.width / 2;
-                          setDropTarget((prev) =>
-                            prev?.id === tab.id && prev.after === after ? prev : { id: tab.id, after },
-                          );
-                        }}
-                        onDragLeave={(e) => {
-                          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-                            setDropTarget((prev) => (prev?.id === tab.id ? null : prev));
-                          }
-                        }}
-                        onDrop={(e) => {
-                          const dragging = dragTabRef.current;
-                          if (!dragging || dragging.root !== tab.root || dragging.id === tab.id) return;
-                          e.preventDefault();
-                          const rect = e.currentTarget.getBoundingClientRect();
-                          const after = e.clientX >= rect.left + rect.width / 2;
-                          reorderTab(tab.root, dragging.id, tab.id, after);
-                          clearTabDrag();
-                        }}
-                        onDragEnd={clearTabDrag}
-                        onKeyDown={(e) => {
-                          if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
-                            e.preventDefault();
-                            activateTabForRoot(tab.root, tab.id);
-                          }
-                        }}
-                      >
-                        <Icon name={TAB_ICON[tab.kind]} size={14} />
-                        <span class="tab-title">{tab.title}</span>
-                        {(tab.kind === 'file' || tab.kind === 'diff') && tab.dirty && (
-                          <span
-                            class="tab-dirty-dot"
-                            aria-label={t('Unsaved changes')}
-                            data-tip={t('Unsaved changes')}
-                          />
-                        )}
-                        {tab.closable && (
-                          <button
-                            type="button"
-                            class="tab-close"
-                            draggable={false}
-                            aria-label={t('Close {0}', tab.title)}
-                            data-tip={t('Close {0}', tab.title)}
-                            onMouseDown={(e) => {
-                              dragFromCloseRef.current = true;
-                              e.stopPropagation();
-                            }}
-                            onDragStart={(e) => {
-                              e.preventDefault();
-                              e.stopPropagation();
-                            }}
-                            onClick={(e) => {
-                              dragFromCloseRef.current = false;
-                              e.stopPropagation();
-                              closeTab(tab.id);
-                            }}
-                          >
-                            <Icon name="general/closeSmall" size={12} />
-                          </button>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-                <ActionButton icon="general/add" tip={t('Open New Git Log Tab')} menu={plusMenu} />
-                <span class="tab-strip-spacer" />
-                {activeLogReady && (
-                  <ActionButton icon="general/refresh" tip={t('Refresh')} onClick={refreshActiveTab} />
-                )}
-              </div>
-              <div class="tab-views">
-                {tabs.map((tab) => {
-                  const isActive = tab.id === activeTabId && tab.root === activeRepo?.root;
-                  return (
-                    <div key={tab.id} class={`tab-view ${isActive ? 'active' : ''}`}>
-                      {tab.kind === 'file' ? (
-                        <FileViewer
-                          root={tab.root}
-                          path={tab.path}
-                          line={tab.line}
-                          lineToken={tab.lineToken}
-                          active={isActive}
-                          onDirtyChange={(dirty) => setFileTabDirty(tab.id, dirty)}
-                          onRegisterSave={(save) => {
-                            if (save) fileSaveRef.current.set(tab.id, save);
-                            else fileSaveRef.current.delete(tab.id);
-                          }}
-                          onError={reportError}
-                          onSaved={(path) =>
-                            pushToast({
-                              id: nextToastId(),
-                              level: 'success',
-                              title: t('Saved'),
-                              message: path,
-                              durationMs: 2000,
-                            })
-                          }
-                        />
-                      ) : tab.kind === 'diff' ? (
-                        <DiffTabView
-                          tab={tab}
-                          onOpenFile={openFileTab}
-                          onSelectFile={(next) => switchDiffTabFile(tab.id, next)}
-                          onDirtyChange={(dirty) => setFileTabDirty(tab.id, dirty)}
-                          onRegisterSave={(save) => {
-                            if (save) fileSaveRef.current.set(tab.id, save);
-                            else fileSaveRef.current.delete(tab.id);
-                          }}
-                          onError={reportError}
-                        />
-                      ) : tab.kind === 'blame' ? (
-                        tab.lines ? (
-                          <BlameView
-                            path={tab.path}
-                            lines={tab.lines}
-                            content={tab.content ?? undefined}
-                            repoRoot={tab.root}
-                            onSelectCommit={(hash) => selectCommit(tab.root, hash, tab.id)}
-                            onOpenFile={openFileTab}
-                          />
-                        ) : (
-                          <TabNotice
-                            icon={TAB_ICON.blame}
-                            title={tab.title}
-                            message={tab.status === 'loading' ? t('Loading…') : tab.error}
-                            onRetry={
-                              tab.error ? () => void openBlameTab(tab.root, tab.path, tab.revision, tab.id) : undefined
-                            }
-                          />
-                        )
-                      ) : tab.init && tab.status === 'ready' ? (
-                        <LogTabView
-                          key={tab.init.tabId}
-                          tabId={tab.init.tabId}
-                          active={isActive}
-                          initial={tab.init}
-                          registerRefresh={registerLogRefresh}
-                          onShowInLog={(hash) => selectCommit(tab.root, hash, tab.id)}
-                          onFileHistory={(root, path, hash) =>
-                            void openLogTab({
-                              kind: 'history',
-                              root,
-                              filters: { ...EMPTY_FILTERS, paths: [path], branches: [hash] },
-                            })
-                          }
-                          onNewTab={(filters) => void openLogTab({ kind: 'log', root: tab.root, filters })}
-                          onOpenBlame={(root, path, revision) => void openBlameTab(root, path, revision)}
-                          onOpenFile={openFileTab}
-                          onOpenDiff={(change, left, right, files) =>
-                            openDiffTab(
-                              { ...change, root: change.root ?? tab.root },
-                              left,
-                              right,
-                              files?.map((c) => ({ ...c, root: c.root ?? tab.root })),
-                            )
-                          }
-                          onError={reportError}
-                        />
-                      ) : (
-                        <TabNotice
-                          icon={TAB_ICON[tab.kind]}
-                          title={tab.title}
-                          message={tab.status === 'loading' ? t('Loading…') : tab.error}
-                          onRetry={
-                            tab.error
-                              ? () =>
-                                  void openLogTab({
-                                    id: tab.id,
-                                    kind: tab.kind,
-                                    root: tab.root,
-                                    title: tab.title,
-                                    closable: tab.closable,
-                                    // A retried history / compare tab must keep its filters and refs.
-                                    filters: tab.filters,
-                                    compare: tab.compare,
-                                    select: tab.select,
-                                  })
-                              : undefined
-                          }
-                        />
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
+              <TabStrip
+                visibleTabs={visibleTabs}
+                activeTabId={activeTabId}
+                activeRepo={activeRepo}
+                repoCount={repos.length}
+                activeLogReady={activeLogReady}
+                onActivateTab={activateTabForRoot}
+                onReorderTab={reorderTab}
+                onCloseTab={closeTab}
+                plusMenu={plusMenu}
+                onRefresh={refreshActiveTab}
+              />
+              <TabViews
+                tabs={tabs}
+                activeTabId={activeTabId}
+                activeRoot={activeRepo?.root ?? null}
+                onSetFileTabDirty={setFileTabDirty}
+                onRegisterFileSave={registerFileSave}
+                onOpenFile={openFileTab}
+                onSwitchDiffTabFile={switchDiffTabFile}
+                onSelectCommit={selectCommit}
+                onOpenBlameTab={openBlameTab}
+                onOpenLogTab={openLogTab}
+                onOpenDiffTab={openDiffTab}
+                registerLogRefresh={registerLogRefresh}
+                onError={reportError}
+                onPushToast={pushToast}
+              />
             </div>
           </>
         )}
       </div>
-      {consoleVisible && (
-        <>
-          <div class="shell-console-resizer" onMouseDown={startConsoleDrag} />
-          <div class="shell-console" style={{ height: `${consoleHeight}px` }}>
-            <GitConsole lines={consoleLines} onClear={clearConsole} onCollapse={toggleConsole} />
-          </div>
-        </>
-      )}
+      <ConsoleDrawer
+        visible={consoleVisible}
+        height={consoleHeight}
+        lineLimit={settings?.consoleLineLimit}
+        lineLimitRef={consoleLineLimitRef}
+        initialHistory={initialConsoleHistory}
+        onHeightChange={setConsoleHeight}
+        onCollapse={toggleConsole}
+      />
       {branchPopup && (
         <BranchesPopup
           root={branchPopup.root}
@@ -2556,136 +1759,7 @@ export function App() {
         />
       )}
       <ModalHost modals={modals} close={closeModal} closeTop={closeTopModal} />
-      <ToastHost
-        toasts={toasts}
-        progress={progress}
-        onDismiss={dismissToast}
-        onPause={pauseToast}
-        onResume={resumeToast}
-      />
-    </div>
-  );
-}
-
-/** Empty / failed tab body: what the tab waits for, plus its host message and a retry action. */
-function TabNotice({
-  icon,
-  title,
-  message,
-  onRetry,
-}: {
-  icon: string;
-  title: string;
-  message?: string;
-  onRetry?: () => void;
-}) {
-  return (
-    <div class="tab-notice">
-      <Icon name={icon} size={20} />
-      <div class="tab-notice-title">{title}</div>
-      {message && <div class="tab-notice-message">{message}</div>}
-      {onRetry && <ActionButton icon="general/refresh" tip={t('Refresh')} onClick={onRetry} />}
-    </div>
-  );
-}
-
-/** Diff tab: working-tree (`after === ''`) or historical commit diff in the shell's <DiffViewer/>. */
-function DiffTabView({
-  tab,
-  onOpenFile,
-  onSelectFile,
-  onDirtyChange,
-  onRegisterSave,
-  onError,
-}: {
-  tab: DiffShellTab;
-  onOpenFile?: (root: string, path: string, line?: number) => void;
-  onSelectFile?: (change: Change) => void;
-  onDirtyChange?: (dirty: boolean) => void;
-  onRegisterSave?: (save: (() => Promise<boolean>) | null) => void;
-  onError?: (err: unknown) => void;
-}) {
-  const { change, before, after, files } = tab;
-  const sourcePath = historicalRenameOldPath(change.path, change.oldPath ?? undefined, before, after);
-  const fetchDiff = useCallback(
-    (context: number) =>
-      commands.diffGetDiff({
-        repoRoot: change.root,
-        path: change.path,
-        before,
-        after,
-        context,
-        ...(sourcePath ? { oldPath: sourcePath } : {}),
-      }),
-    [change.root, change.path, sourcePath, before, after],
-  );
-  const editable = after === '';
-  const rev = editable ? undefined : change.status === 'D' ? before : after;
-  const fileIndex = files?.findIndex((c) => c.path === change.path && c.root === change.root) ?? -1;
-  const hasFileNav = !!files && files.length > 0 && !!onSelectFile;
-  return (
-    <DiffViewer
-      onDirtyChange={onDirtyChange}
-      onRegisterSave={onRegisterSave}
-      onError={onError}
-      path={change.path}
-      oldPath={change.oldPath ?? undefined}
-      fetchDiff={fetchDiff}
-      repoRoot={sourcePath ? undefined : change.root}
-      onOpenFile={sourcePath ? undefined : onOpenFile}
-      rev={rev}
-      editable={editable}
-      canPrevFile={hasFileNav && fileIndex > 0}
-      canNextFile={hasFileNav && fileIndex >= 0 && fileIndex < files.length - 1}
-      onPrevFile={hasFileNav ? () => files[fileIndex - 1] && onSelectFile(files[fileIndex - 1]) : undefined}
-      onNextFile={hasFileNav ? () => files[fileIndex + 1] && onSelectFile(files[fileIndex + 1]) : undefined}
-    />
-  );
-}
-
-/** "Unsaved changes in <file>" of a dirty `file` tab: Discard & Close, or keep editing. */
-function UnsavedChangesDialog({
-  title,
-  path,
-  discardLabel,
-  onDiscard,
-  onCancel,
-  onSave,
-}: {
-  title: string;
-  path: string;
-  discardLabel?: string;
-  onDiscard: () => void;
-  onCancel: () => void;
-  onSave: () => Promise<boolean>;
-}) {
-  const [saving, setSaving] = useState(false);
-  return (
-    <div class="shell-confirm">
-      <div class="shell-confirm-title">{t('Unsaved changes in {0}', title)}</div>
-      <div class="shell-confirm-message" data-tip={path}>
-        {path}
-      </div>
-      <div class="shell-confirm-hint">{t('The editor has changes that are not saved to disk yet.')}</div>
-      <div class="shell-confirm-actions">
-        <button type="button" class="btn" disabled={saving} onClick={onCancel}>
-          {t('Cancel')}
-        </button>
-        <button
-          type="button"
-          class="btn"
-          disabled={saving}
-          onClick={() => {
-            setSaving(true);
-            void onSave().finally(() => setSaving(false));
-          }}
-        >
-          {t('Save')}
-        </button>
-        <button type="button" class="btn primary" disabled={saving} onClick={onDiscard}>
-          {discardLabel ?? t('Discard & Close')}
-        </button>
-      </div>
+      <ShellToastHost controller={toastController} progress={EMPTY_PROGRESS} />
     </div>
   );
 }
