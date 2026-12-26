@@ -28,21 +28,6 @@ pub enum DialogCall {
     Value(Value),
 }
 
-/// Dispatches `dialog:<dialogId>`.
-pub async fn dispatch(
-    _app: &AppHandle,
-    state: &AppState,
-    dialog_id: &str,
-    method: &str,
-    params: Option<Value>,
-) -> Result<Value, RpcError> {
-    let params = params.unwrap_or(Value::Null);
-    match call_core(state, dialog_id, method, params).await? {
-        DialogCall::Value(value) => Ok(value),
-        DialogCall::Resolved | DialogCall::Ignored => Ok(Value::Null),
-    }
-}
-
 /// The Tauri-free routing core of the dialog scope (unit-tested).
 pub async fn call_core(
     state: &AppState,
@@ -604,8 +589,19 @@ pub struct DialogRowsEvent {
     pub rows: Value,
 }
 
+async fn call_value(
+    state: &AppState,
+    dialog_id: &str,
+    method: &str,
+    params: Value,
+) -> Result<Value, RpcError> {
+    match call_core(state, dialog_id, method, params).await? {
+        DialogCall::Value(value) => Ok(value),
+        DialogCall::Resolved | DialogCall::Ignored => Ok(Value::Null),
+    }
+}
+
 async fn call(
-    app: &AppHandle,
     state: &AppState,
     dialog_id: &str,
     method: &str,
@@ -613,7 +609,7 @@ async fn call(
 ) -> Result<Value, RpcError> {
     let value = serde_json::to_value(params)
         .map_err(|e| RpcError::new("unknown", format!("params serialization failed: {e}")))?;
-    dispatch(app, state, dialog_id, method, Some(value)).await
+    call_value(state, dialog_id, method, value).await
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
@@ -694,11 +690,11 @@ pub struct DialogRebaseShowDiffParams {
 #[tauri::command]
 #[specta::specta]
 pub async fn dialog_cancel(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     dialog_id: String,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), &dialog_id, "cancel", &())
+    call_core(state.inner(), &dialog_id, "cancel", Value::Null)
         .await
         .map(|_| ())
 }
@@ -708,14 +704,19 @@ pub async fn dialog_cancel(
 #[tauri::command]
 #[specta::specta]
 pub async fn dialog_close(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     dialog_id: String,
     params: Option<Value>,
 ) -> Result<(), RpcError> {
-    dispatch(&app, state.inner(), &dialog_id, "close", params)
-        .await
-        .map(|_| ())
+    call_core(
+        state.inner(),
+        &dialog_id,
+        "close",
+        params.unwrap_or(Value::Null),
+    )
+    .await
+    .map(|_| ())
 }
 
 /// Generic `dialog:<dialogId>` submit. The payload stays a controlled
@@ -723,12 +724,12 @@ pub async fn dialog_close(
 #[tauri::command]
 #[specta::specta]
 pub async fn dialog_submit(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     dialog_id: String,
     payload: Value,
 ) -> Result<Value, RpcError> {
-    dispatch(&app, state.inner(), &dialog_id, "submit", Some(payload)).await
+    call_value(state.inner(), &dialog_id, "submit", payload).await
 }
 
 /// Typed bridge to the per-dialog method router (custom dialog methods whose
@@ -736,13 +737,19 @@ pub async fn dialog_submit(
 #[tauri::command]
 #[specta::specta]
 pub async fn dialog_method(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     dialog_id: String,
     method: String,
     params: Option<Value>,
 ) -> Result<Value, RpcError> {
-    dispatch(&app, state.inner(), &dialog_id, &method, params).await
+    call_value(
+        state.inner(),
+        &dialog_id,
+        &method,
+        params.unwrap_or(Value::Null),
+    )
+    .await
 }
 
 // ---- `commit.conflicts` dialog ----
@@ -750,12 +757,12 @@ pub async fn dialog_method(
 #[tauri::command]
 #[specta::specta]
 pub async fn dialog_conflicts_open(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     dialog_id: String,
     params: DialogConflictsPathsParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), &dialog_id, "open", &params)
+    call(state.inner(), &dialog_id, "open", &params)
         .await
         .map(|_| ())
 }
@@ -763,12 +770,12 @@ pub async fn dialog_conflicts_open(
 #[tauri::command]
 #[specta::specta]
 pub async fn dialog_conflicts_accept(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     dialog_id: String,
     params: DialogConflictsAcceptParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), &dialog_id, "accept", &params)
+    call(state.inner(), &dialog_id, "accept", &params)
         .await
         .map(|_| ())
 }
@@ -776,12 +783,12 @@ pub async fn dialog_conflicts_accept(
 #[tauri::command]
 #[specta::specta]
 pub async fn dialog_conflicts_revert(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     dialog_id: String,
     params: DialogConflictsPathsParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), &dialog_id, "revert", &params)
+    call(state.inner(), &dialog_id, "revert", &params)
         .await
         .map(|_| ())
 }
@@ -789,23 +796,28 @@ pub async fn dialog_conflicts_revert(
 #[tauri::command]
 #[specta::specta]
 pub async fn dialog_conflicts_resolve_automatically(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     dialog_id: String,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), &dialog_id, "resolveAutomatically", &())
-        .await
-        .map(|_| ())
+    call_core(
+        state.inner(),
+        &dialog_id,
+        "resolveAutomatically",
+        Value::Null,
+    )
+    .await
+    .map(|_| ())
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn dialog_conflicts_accept_and_finish(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     dialog_id: String,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), &dialog_id, "acceptAndFinish", &())
+    call_core(state.inner(), &dialog_id, "acceptAndFinish", Value::Null)
         .await
         .map(|_| ())
 }
@@ -815,45 +827,45 @@ pub async fn dialog_conflicts_accept_and_finish(
 #[tauri::command]
 #[specta::specta]
 pub async fn dialog_stash_list(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     dialog_id: String,
     params: DialogStashRootParams,
 ) -> Result<Value, RpcError> {
-    call(&app, state.inner(), &dialog_id, "list", &params).await
+    call(state.inner(), &dialog_id, "list", &params).await
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn dialog_stash_drop(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     dialog_id: String,
     params: DialogStashDropParams,
 ) -> Result<Value, RpcError> {
-    call(&app, state.inner(), &dialog_id, "drop", &params).await
+    call(state.inner(), &dialog_id, "drop", &params).await
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn dialog_stash_clear(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     dialog_id: String,
     params: DialogStashRootParams,
 ) -> Result<Value, RpcError> {
-    call(&app, state.inner(), &dialog_id, "clear", &params).await
+    call(state.inner(), &dialog_id, "clear", &params).await
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn dialog_stash_view(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     dialog_id: String,
     params: DialogStashViewParams,
 ) -> Result<Value, RpcError> {
-    call(&app, state.inner(), &dialog_id, "view", &params).await
+    call(state.inner(), &dialog_id, "view", &params).await
 }
 
 // ---- `commit.createPatch` dialog ----
@@ -861,22 +873,22 @@ pub async fn dialog_stash_view(
 #[tauri::command]
 #[specta::specta]
 pub async fn dialog_create_patch_browse_file(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     dialog_id: String,
     params: DialogCreatePatchBrowseFileParams,
 ) -> Result<Value, RpcError> {
-    call(&app, state.inner(), &dialog_id, "browseFile", &params).await
+    call(state.inner(), &dialog_id, "browseFile", &params).await
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn dialog_create_patch_browse_dir(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     dialog_id: String,
 ) -> Result<Value, RpcError> {
-    call(&app, state.inner(), &dialog_id, "browseDir", &()).await
+    call_value(state.inner(), &dialog_id, "browseDir", Value::Null).await
 }
 
 // ---- `ops.interactiveRebase` dialog ----
@@ -884,23 +896,23 @@ pub async fn dialog_create_patch_browse_dir(
 #[tauri::command]
 #[specta::specta]
 pub async fn dialog_rebase_commit_changes(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     dialog_id: String,
     params: DialogRebaseCommitChangesParams,
 ) -> Result<Value, RpcError> {
-    call(&app, state.inner(), &dialog_id, "commitChanges", &params).await
+    call(state.inner(), &dialog_id, "commitChanges", &params).await
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn dialog_rebase_show_diff(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     dialog_id: String,
     params: DialogRebaseShowDiffParams,
 ) -> Result<Value, RpcError> {
-    call(&app, state.inner(), &dialog_id, "showDiff", &params).await
+    call(state.inner(), &dialog_id, "showDiff", &params).await
 }
 
 #[cfg(test)]

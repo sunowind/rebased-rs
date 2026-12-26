@@ -2,50 +2,36 @@
 //! `blame.fileContent` appendix method of P1-E).
 
 use rebased_core::log::blame::BlameOptions;
-use serde::Deserialize;
-use serde_json::Value;
 
-use crate::errors::{invalid, parse_params, to_json, unknown_method};
-use crate::handlers::app::{typed_params, typed_result};
+use crate::errors::invalid;
 use crate::handlers::checked_repo_path;
 use crate::rpc::RpcError;
 use crate::AppState;
 
-/// Dispatches `blame.*`.
-pub async fn dispatch(
-    _app: &tauri::AppHandle,
+async fn blame_file(
     state: &AppState,
-    method: &str,
-    params: Option<Value>,
-) -> Result<Value, RpcError> {
-    match method {
-        "blameFile" => {
-            let p: BlameParams = parse_params(params, "blame.blameFile")?;
-            check(&p)?;
-            // Only opened repositories, only paths that stay inside them.
-            let (root, _) = checked_repo_path(state, &p.repo_root, &p.path)?;
-            let opts = p.opts.unwrap_or_default().into();
-            let lines = state
-                .log
-                .blame_file(&root, &p.path, p.revision.as_deref(), opts)
-                .await?;
-            to_json(&lines)
-        }
-        "fileContent" => {
-            let p: BlameParams = parse_params(params, "blame.fileContent")?;
-            check(&p)?;
-            let (root, _) = checked_repo_path(state, &p.repo_root, &p.path)?;
-            let content = state
-                .log
-                .file_content(&root, &p.path, p.revision.as_deref())
-                .await?;
-            Ok(Value::String(content))
-        }
-        other => Err(unknown_method("blame", other)),
-    }
+    p: &BlameFileParams,
+) -> Result<Vec<rebased_types::BlameLine>, RpcError> {
+    check(p)?;
+    // Only opened repositories, only paths that stay inside them.
+    let (root, _) = checked_repo_path(state, &p.repo_root, &p.path)?;
+    let opts = p.opts.clone().unwrap_or_default().into();
+    Ok(state
+        .log
+        .blame_file(&root, &p.path, p.revision.as_deref(), opts)
+        .await?)
 }
 
-fn check(p: &BlameParams) -> Result<(), RpcError> {
+async fn file_content(state: &AppState, p: &BlameFileParams) -> Result<String, RpcError> {
+    check(p)?;
+    let (root, _) = checked_repo_path(state, &p.repo_root, &p.path)?;
+    Ok(state
+        .log
+        .file_content(&root, &p.path, p.revision.as_deref())
+        .await?)
+}
+
+fn check(p: &BlameFileParams) -> Result<(), RpcError> {
     if p.repo_root.trim().is_empty() {
         return Err(invalid("blame requires a repoRoot"));
     }
@@ -55,45 +41,7 @@ fn check(p: &BlameParams) -> Result<(), RpcError> {
     Ok(())
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct BlameParams {
-    #[serde(alias = "root")]
-    repo_root: String,
-    path: String,
-    #[serde(default)]
-    revision: Option<String>,
-    #[serde(default)]
-    opts: Option<BlameOptionsDto>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct BlameOptionsDto {
-    #[serde(default)]
-    ignore_whitespace: bool,
-    #[serde(default)]
-    detect_movements_within_file: bool,
-    #[serde(default)]
-    detect_movements_across_files: bool,
-}
-
-impl From<BlameOptionsDto> for BlameOptions {
-    fn from(dto: BlameOptionsDto) -> BlameOptions {
-        BlameOptions {
-            ignore_whitespace: dto.ignore_whitespace,
-            detect_movements_within_file: dto.detect_movements_within_file,
-            detect_movements_across_files: dto.detect_movements_across_files,
-        }
-    }
-}
-
-// =====================================================================
-// Stage 2A — strongly typed tauri-specta commands. Delegating to `dispatch`
-// keeps `checked_repo_path` and the blame options mapping identical.
-// =====================================================================
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct BlameOptionsPatch {
     #[serde(default)]
@@ -102,6 +50,16 @@ pub struct BlameOptionsPatch {
     pub detect_movements_within_file: bool,
     #[serde(default)]
     pub detect_movements_across_files: bool,
+}
+
+impl From<BlameOptionsPatch> for BlameOptions {
+    fn from(dto: BlameOptionsPatch) -> BlameOptions {
+        BlameOptions {
+            ignore_whitespace: dto.ignore_whitespace,
+            detect_movements_within_file: dto.detect_movements_within_file,
+            detect_movements_across_files: dto.detect_movements_across_files,
+        }
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
@@ -120,35 +78,21 @@ pub struct BlameFileParams {
 #[tauri::command]
 #[specta::specta]
 pub async fn blame_blame_file(
-    app: tauri::AppHandle,
+    _app: tauri::AppHandle,
     state: tauri::State<'_, crate::AppState>,
     params: BlameFileParams,
 ) -> Result<Vec<rebased_types::BlameLine>, crate::rpc::RpcError> {
-    let value = dispatch(
-        &app,
-        state.inner(),
-        "blameFile",
-        Some(typed_params(&params, "blame.blameFile")?),
-    )
-    .await?;
-    typed_result(value, "blame.blameFile")
+    blame_file(state.inner(), &params).await
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn blame_file_content(
-    app: tauri::AppHandle,
+    _app: tauri::AppHandle,
     state: tauri::State<'_, crate::AppState>,
     params: BlameFileParams,
 ) -> Result<String, crate::rpc::RpcError> {
-    let value = dispatch(
-        &app,
-        state.inner(),
-        "fileContent",
-        Some(typed_params(&params, "blame.fileContent")?),
-    )
-    .await?;
-    typed_result(value, "blame.fileContent")
+    file_content(state.inner(), &params).await
 }
 
 #[cfg(test)]
@@ -159,7 +103,7 @@ mod tests {
 
     #[test]
     fn blame_params_carry_the_optional_movement_flags() {
-        let p: BlameParams = serde_json::from_value(serde_json::json!({
+        let p: BlameFileParams = serde_json::from_value(serde_json::json!({
             "repoRoot": "/r",
             "path": "a.rs",
             "revision": "HEAD~1",
@@ -175,37 +119,42 @@ mod tests {
 
     #[test]
     fn defaults_disable_every_option() {
-        let p: BlameParams =
+        let p: BlameFileParams =
             serde_json::from_value(serde_json::json!({ "repoRoot": "/r", "path": "a" })).unwrap();
         let opts: BlameOptions = p.opts.unwrap_or_default().into();
         assert!(!opts.ignore_whitespace && !opts.detect_movements_across_files);
     }
 
     #[test]
-    fn params_accept_the_root_alias_and_an_absent_revision() {
-        let p: BlameParams =
-            serde_json::from_value(serde_json::json!({ "root": "/r", "path": "a.rs" })).unwrap();
+    fn params_require_repo_root_and_allow_an_absent_revision() {
+        let p: BlameFileParams =
+            serde_json::from_value(serde_json::json!({ "repoRoot": "/r", "path": "a.rs" }))
+                .unwrap();
         assert_eq!(p.repo_root, "/r");
         assert_eq!(p.revision, None);
+        assert!(serde_json::from_value::<BlameFileParams>(
+            serde_json::json!({ "root": "/r", "path": "a.rs" })
+        )
+        .is_err());
     }
 
     /// `blame.*` param validation runs before any git command.
     #[test]
     fn check_requires_a_repository_and_a_path() {
-        let missing_root: BlameParams =
+        let missing_root: BlameFileParams =
             serde_json::from_value(serde_json::json!({ "repoRoot": "  ", "path": "a.rs" }))
                 .unwrap();
         let error = check(&missing_root).unwrap_err();
         assert_eq!(error.code, "invalid");
         assert_eq!(error.message, "blame requires a repoRoot");
 
-        let missing_path: BlameParams =
+        let missing_path: BlameFileParams =
             serde_json::from_value(serde_json::json!({ "repoRoot": "/r", "path": "" })).unwrap();
         let error = check(&missing_path).unwrap_err();
         assert_eq!(error.code, "invalid");
         assert_eq!(error.message, "blame requires a path");
 
-        let ok: BlameParams =
+        let ok: BlameFileParams =
             serde_json::from_value(serde_json::json!({ "repoRoot": "/r", "path": "a.rs" }))
                 .unwrap();
         assert!(check(&ok).is_ok());

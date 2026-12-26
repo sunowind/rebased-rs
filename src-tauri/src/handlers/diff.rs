@@ -1,40 +1,20 @@
 //! `diff` namespace: file diffs (docs/CONTRACTS.md §7 `diff.getDiff`).
 
-use serde_json::Value;
-use tauri::AppHandle;
-
-use crate::errors::{invalid, parse_params, to_json, unknown_method};
-use crate::handlers::app::{typed_params, typed_result};
+use crate::errors::invalid;
 use crate::handlers::{checked_repo_path, normalize_revision};
 use crate::rpc::RpcError;
 use crate::AppState;
 
-/// Dispatches `diff.*`.
-pub async fn dispatch(
-    _app: &AppHandle,
-    state: &AppState,
-    method: &str,
-    params: Option<Value>,
-) -> Result<Value, RpcError> {
-    match method {
-        "getDiff" => {
-            let p: GetDiffParams = parse_params(params, "diff.getDiff")?;
-            to_json(&get_diff_at(state, &p).await?)
-        }
-        other => Err(unknown_method("diff", other)),
-    }
-}
-
 async fn get_diff_at(
     state: &AppState,
-    p: &GetDiffParams,
+    p: &DiffGetDiffParams,
 ) -> Result<rebased_types::FileDiffResult, RpcError> {
     if p.path.trim().is_empty() {
         return Err(invalid("diff.getDiff requires a path"));
     }
     let (root, _) = checked_repo_path(state, &p.repo_root, &p.path)?;
-    let mut before = normalize_revision(&p.before);
-    let mut after = normalize_revision(&p.after);
+    let mut before = normalize_revision(p.before.as_deref().unwrap_or(""));
+    let mut after = normalize_revision(p.after.as_deref().unwrap_or(""));
     if let Some(old) = p.old_path.as_deref() {
         if old == p.path {
             return Err(invalid("A historical rename requires two different paths"));
@@ -79,31 +59,9 @@ async fn get_diff_at(
     Ok(result)
 }
 
-fn params_context(p: &GetDiffParams) -> u32 {
+fn params_context(p: &DiffGetDiffParams) -> u32 {
     p.context.unwrap_or(3)
 }
-
-#[derive(Debug, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct GetDiffParams {
-    /// `diff.getDiff` uses `repoRoot`; `root` is accepted as well.
-    #[serde(alias = "root")]
-    repo_root: String,
-    path: String,
-    #[serde(default)]
-    old_path: Option<String>,
-    #[serde(default)]
-    before: String,
-    #[serde(default)]
-    after: String,
-    #[serde(default)]
-    context: Option<u32>,
-}
-
-// =====================================================================
-// Stage 2A — strongly typed tauri-specta command. Delegating to `dispatch`
-// keeps `checked_repo_path` and revision normalization identical.
-// =====================================================================
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -128,7 +86,7 @@ pub struct DiffGetDiffParams {
 #[tauri::command]
 #[specta::specta]
 pub async fn diff_get_diff(
-    app: tauri::AppHandle,
+    _app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     state: tauri::State<'_, crate::AppState>,
     params: DiffGetDiffParams,
@@ -151,14 +109,7 @@ pub async fn diff_get_diff(
         .await
         .map_err(|_| invalid("Could not compare the merge panes"));
     }
-    let value = dispatch(
-        &app,
-        state.inner(),
-        "getDiff",
-        Some(typed_params(&params, "diff.getDiff")?),
-    )
-    .await?;
-    typed_result(value, "diff.getDiff")
+    get_diff_at(state.inner(), &params).await
 }
 
 #[cfg(test)]
@@ -168,29 +119,30 @@ mod tests {
     use crate::test_state;
 
     #[test]
-    fn get_diff_params_accept_both_root_spellings() {
-        let a: GetDiffParams =
+    fn get_diff_params_require_repo_root() {
+        let a: DiffGetDiffParams =
             serde_json::from_value(serde_json::json!({ "repoRoot": "/r", "path": "a.rs" }))
                 .unwrap();
         assert_eq!(a.repo_root, "/r");
-        let b: GetDiffParams =
-            serde_json::from_value(serde_json::json!({ "root": "/r", "path": "a.rs" })).unwrap();
-        assert_eq!(b.repo_root, "/r");
-        assert_eq!(params_context(&b), 3);
+        assert_eq!(params_context(&a), 3);
+        assert!(serde_json::from_value::<DiffGetDiffParams>(
+            serde_json::json!({ "root": "/r", "path": "a.rs" })
+        )
+        .is_err());
     }
 
     /// `context` is optional (3 by default) and `0` is a real value, never a
     /// missing one.
     #[test]
     fn diff_context_defaults_to_three_lines() {
-        let p: GetDiffParams = serde_json::from_value(serde_json::json!({
+        let p: DiffGetDiffParams = serde_json::from_value(serde_json::json!({
             "repoRoot": "/r",
             "path": "a.rs",
             "context": 0
         }))
         .unwrap();
         assert_eq!(params_context(&p), 0);
-        let p: GetDiffParams = serde_json::from_value(serde_json::json!({
+        let p: DiffGetDiffParams = serde_json::from_value(serde_json::json!({
             "repoRoot": "/r",
             "path": "a.rs",
             "context": 12
@@ -203,13 +155,19 @@ mod tests {
     /// sentinel), which is what `diff.getDiff` passes to the engine.
     #[test]
     fn absent_revisions_mean_the_working_tree() {
-        let p: GetDiffParams = serde_json::from_value(serde_json::json!({
+        let p: DiffGetDiffParams = serde_json::from_value(serde_json::json!({
             "repoRoot": "/r",
             "path": "a.rs"
         }))
         .unwrap();
-        assert_eq!(normalize_revision(&p.before), "WORKTREE");
-        assert_eq!(normalize_revision(&p.after), "WORKTREE");
+        assert_eq!(
+            normalize_revision(p.before.as_deref().unwrap_or("")),
+            "WORKTREE"
+        );
+        assert_eq!(
+            normalize_revision(p.after.as_deref().unwrap_or("")),
+            "WORKTREE"
+        );
     }
 
     #[tokio::test]
@@ -262,12 +220,12 @@ mod tests {
             .map(|(root, _, _)| capture(root))
             .collect::<Vec<_>>();
         let (repo, before, after) = &data[1];
-        let mut p = GetDiffParams {
+        let mut p = DiffGetDiffParams {
             repo_root: repo.to_str().unwrap().to_owned(),
             path: NEW.into(),
             old_path: None,
-            before: before.clone(),
-            after: after.clone(),
+            before: Some(before.clone()),
+            after: Some(after.clone()),
             context: Some(3),
         };
         let edits = |result: rebased_types::FileDiffResult| {
@@ -301,7 +259,7 @@ mod tests {
             .message
             .contains("original path"));
         p.old_path = Some(OLD.into());
-        p.after = "WORKTREE".into();
+        p.after = Some("WORKTREE".into());
         assert!(get_diff_at(&state, &p)
             .await
             .unwrap_err()
@@ -450,7 +408,7 @@ mod tests {
             assert_eq!(error.code, "invalid", "path {bad:?}");
         }
         // The namespace also refuses an empty path before any work.
-        let p: GetDiffParams =
+        let p: DiffGetDiffParams =
             serde_json::from_value(serde_json::json!({ "repoRoot": "/r", "path": "  " })).unwrap();
         assert!(p.path.trim().is_empty());
         test_support::assert_clean(&dir);

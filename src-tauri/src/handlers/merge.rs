@@ -13,65 +13,11 @@ use serde_json::Value;
 use tauri::{AppHandle, State};
 
 use crate::dialog_host::emit_typed_to;
-use crate::errors::{invalid, parse_value, to_json, unknown_method};
+use crate::errors::invalid;
 use crate::handlers::dialog::DialogRowsEvent;
 use crate::rpc::RpcError;
 use crate::windows::{self, DiffWindowRequest, MergeWindowEntry, MAIN_WINDOW};
 use crate::AppState;
-
-/// Dispatches `merge:<winId>`.
-pub async fn dispatch(
-    app: &AppHandle,
-    state: &AppState,
-    win_id: &str,
-    method: &str,
-    params: Option<Value>,
-) -> Result<Value, RpcError> {
-    let entry = windows::merge_entry(state, win_id)?;
-    let params = params.unwrap_or(Value::Null);
-    match method {
-        "getInit" => {
-            let (init, editor_version) = state
-                .conflicts
-                .open_editor(&entry.session_id, &entry.file_path)
-                .await?;
-            to_json(&MergeEditorInit {
-                init,
-                editor_version,
-            })
-        }
-        // Debounced checkpoints of the webview (`progress`) persist the
-        // current result as "Save and Close" progress.
-        "progress" => {
-            let snapshot = parse_value(params, "merge.progress")?;
-            let followup = after_merge_event(state, &entry, snapshot, MergeEvent::Progress).await?;
-            emit_rows(app, &followup);
-            Ok(Value::Null)
-        }
-        // Handshake step 3+4: persist, then destroy the window.
-        "flushAndClose" => {
-            let finish = parse_value(params, "merge.flushAndClose")?;
-            let followup = after_merge_event(state, &entry, finish, MergeEvent::Finish).await?;
-            emit_rows(app, &followup);
-            if followup.session_ended {
-                // The staged file changed the Commit tool window.
-                let _ = crate::handlers::commit::broadcast_state(app, state).await;
-            }
-            windows::destroy_merge_window(app, state, win_id);
-            Ok(Value::Null)
-        }
-        "saveSettings" => {
-            let params: MergeSaveSettingsParams = parse_value(params, "merge.saveSettings")?;
-            to_json(&state.conflicts.save_editor_settings(
-                &entry.session_id,
-                &entry.file_path,
-                params.editor_version,
-                &params.settings,
-            )?)
-        }
-        other => Err(unknown_method(&format!("merge:{win_id}"), other)),
-    }
-}
 
 // ---------------------------------------------------------------- follow-up
 
@@ -275,27 +221,9 @@ fn open_comparison(
 
 // ---------------------------------------------------------------- Stage 2 typed commands
 //
-// Snapshot comparisons bind their Tauri source directly. Other commands use [`dispatch`] (which keeps
-// the `merge_entry` / `validate_repo_relative_path` handshake intact). The
-// `winId` is an explicit argument; `MergeInit` / `MergeFinish` are reused
-// `rebased-types` DTOs.
-
-async fn call(
-    app: &AppHandle,
-    state: &AppState,
-    win_id: &str,
-    method: &str,
-    params: &impl Serialize,
-) -> Result<Value, RpcError> {
-    let value = serde_json::to_value(params)
-        .map_err(|e| RpcError::new("unknown", format!("params serialization failed: {e}")))?;
-    dispatch(app, state, win_id, method, Some(value)).await
-}
-
-fn parse_result<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, RpcError> {
-    serde_json::from_value(value)
-        .map_err(|e| RpcError::new("unknown", format!("result serialization failed: {e}")))
-}
+// Each command resolves `merge_entry` and calls the underlying conflict
+// service or comparison helper directly. `winId` is an explicit argument and
+// `MergeInit` / `MergeFinish` reuse `rebased-types` DTOs.
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -334,11 +262,19 @@ pub struct MergeCompareParams {
 #[tauri::command]
 #[specta::specta]
 pub async fn merge_get_init(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     win_id: String,
 ) -> Result<MergeEditorInit, RpcError> {
-    parse_result(call(&app, state.inner(), &win_id, "getInit", &()).await?)
+    let entry = windows::merge_entry(state.inner(), &win_id)?;
+    let (init, editor_version) = state
+        .conflicts
+        .open_editor(&entry.session_id, &entry.file_path)
+        .await?;
+    Ok(MergeEditorInit {
+        init,
+        editor_version,
+    })
 }
 
 #[tauri::command]
@@ -349,9 +285,10 @@ pub async fn merge_progress(
     win_id: String,
     finish: MergeEditorSnapshot,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), &win_id, "progress", &finish)
-        .await
-        .map(|_| ())
+    let entry = windows::merge_entry(state.inner(), &win_id)?;
+    let followup = after_merge_event(state.inner(), &entry, finish, MergeEvent::Progress).await?;
+    emit_rows(&app, &followup);
+    Ok(())
 }
 
 #[tauri::command]
@@ -362,20 +299,32 @@ pub async fn merge_flush_and_close(
     win_id: String,
     finish: MergeEditorSnapshot,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), &win_id, "flushAndClose", &finish)
-        .await
-        .map(|_| ())
+    let entry = windows::merge_entry(state.inner(), &win_id)?;
+    let followup = after_merge_event(state.inner(), &entry, finish, MergeEvent::Finish).await?;
+    emit_rows(&app, &followup);
+    if followup.session_ended {
+        // The staged file changed the Commit tool window.
+        let _ = crate::handlers::commit::broadcast_state(&app, state.inner()).await;
+    }
+    windows::destroy_merge_window(&app, state.inner(), &win_id);
+    Ok(())
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn merge_save_settings(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     win_id: String,
     params: MergeSaveSettingsParams,
 ) -> Result<u32, RpcError> {
-    parse_result(call(&app, state.inner(), &win_id, "saveSettings", &params).await?)
+    let entry = windows::merge_entry(state.inner(), &win_id)?;
+    Ok(state.conflicts.save_editor_settings(
+        &entry.session_id,
+        &entry.file_path,
+        params.editor_version,
+        &params.settings,
+    )?)
 }
 
 #[tauri::command]
@@ -395,6 +344,7 @@ pub async fn merge_compare(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::errors::parse_value;
     use crate::handlers::test_support;
     use crate::test_state;
     use serde_json::json;

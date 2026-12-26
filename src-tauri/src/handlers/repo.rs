@@ -26,12 +26,8 @@ use rebased_types::{
     RepoFileContentKind, RepoListFilesResult, RepoReadFileBytesResult, RepoReadFileResult,
     RepoWriteFileResult,
 };
-use serde::Deserialize;
-use serde_json::Value;
-use tauri::AppHandle;
 
-use crate::errors::{invalid, not_found, parse_params, parse_value, to_json, unknown_method};
-use crate::handlers::app::{typed_params, typed_result};
+use crate::errors::{invalid, not_found};
 use crate::handlers::{require_repo, validate_repo_content_path};
 use crate::rpc::RpcError;
 use crate::AppState;
@@ -45,33 +41,15 @@ pub(crate) const MAX_BINARY_FILE_BYTES: u64 = 10 * 1024 * 1024;
 /// Number of leading bytes sniffed for NUL bytes when deciding text vs binary.
 const SNIFF_BYTES: usize = 8192;
 
-/// Dispatches `repo.*`.
-pub async fn dispatch(
-    _app: &AppHandle,
-    state: &AppState,
-    method: &str,
-    params: Option<Value>,
-) -> Result<Value, RpcError> {
-    match method {
-        "listFiles" => list_files(state, params).await,
-        "readFile" => read_file(state, params).await,
-        "readFileBytes" => read_file_bytes(state, params).await,
-        "writeFile" => write_file(state, params).await,
-        other => Err(unknown_method("repo", other)),
-    }
-}
-
 // ------------------------------------------------------------------ listFiles
 
-async fn list_files(state: &AppState, params: Option<Value>) -> Result<Value, RpcError> {
-    // `listFiles` works without params (every optional field has a default).
-    let p: ListFilesParams = match params {
-        Some(value) if !value.is_null() => parse_value(value, "repo.listFiles")?,
-        _ => ListFilesParams::default(),
-    };
-    let (root, _repo) = require_repo(state, p.root)?;
+async fn list_files(
+    state: &AppState,
+    params: RepoListFilesParams,
+) -> Result<RepoListFilesResult, RpcError> {
+    let (root, _repo) = require_repo(state, params.root)?;
     let files = list_files_at(state, &root).await?;
-    to_json(&RepoListFilesResult { root, files })
+    Ok(RepoListFilesResult { root, files })
 }
 
 /// Tracked plus untracked, non-ignored files of the working tree (`.git/`
@@ -105,11 +83,12 @@ pub(crate) async fn list_files_at(state: &AppState, root: &str) -> Result<Vec<St
 
 // ------------------------------------------------------------------- readFile
 
-async fn read_file(state: &AppState, params: Option<Value>) -> Result<Value, RpcError> {
-    let p: ReadFileParams = parse_params(params, "repo.readFile")?;
-    let (root, _repo) = require_repo(state, p.root)?;
-    let result = read_file_at(state, &root, &p.path, p.rev.as_deref()).await?;
-    to_json(&result)
+async fn read_file(
+    state: &AppState,
+    params: RepoReadFileParams,
+) -> Result<RepoReadFileResult, RpcError> {
+    let (root, _repo) = require_repo(state, params.root)?;
+    read_file_at(state, &root, &params.path, params.rev.as_deref()).await
 }
 
 /// Reads one file from the working tree (`rev` empty) or one revision.
@@ -306,11 +285,12 @@ fn validate_revision(rev: &str) -> Result<(), RpcError> {
 
 // -------------------------------------------------------------- readFileBytes
 
-async fn read_file_bytes(state: &AppState, params: Option<Value>) -> Result<Value, RpcError> {
-    let p: ReadFileParams = parse_params(params, "repo.readFileBytes")?;
-    let (root, _repo) = require_repo(state, p.root)?;
-    let result = read_file_bytes_at(state, &root, &p.path, p.rev.as_deref()).await?;
-    to_json(&result)
+async fn read_file_bytes(
+    state: &AppState,
+    params: RepoReadFileParams,
+) -> Result<RepoReadFileBytesResult, RpcError> {
+    let (root, _repo) = require_repo(state, params.root)?;
+    read_file_bytes_at(state, &root, &params.path, params.rev.as_deref()).await
 }
 
 /// Reads one file / blob as raw bytes (base64), from the working tree (`rev`
@@ -456,14 +436,21 @@ async fn read_revision_bytes(
 
 // ------------------------------------------------------------------ writeFile
 
-async fn write_file(state: &AppState, params: Option<Value>) -> Result<Value, RpcError> {
-    let p: WriteFileParams = parse_params(params, "repo.writeFile")?;
-    let (root, repo) = require_repo(state, p.root)?;
-    let result = write_file_at(&root, &p.path, &p.content, p.expected_mtime_ms)?;
+async fn write_file(
+    state: &AppState,
+    params: RepoWriteFileParams,
+) -> Result<RepoWriteFileResult, RpcError> {
+    let (root, repo) = require_repo(state, params.root)?;
+    let result = write_file_at(
+        &root,
+        &params.path,
+        &params.content,
+        params.expected_mtime_ms,
+    )?;
     // The change is on disk: refresh the workbench so the status / diff view
     // catches up without waiting for the watcher.
     let _ = repo.refresh().await;
-    to_json(&result)
+    Ok(result)
 }
 
 /// Atomic worktree write with an optional optimistic modification-time lock.
@@ -672,41 +659,7 @@ pub(crate) fn mime_from_path(path: &str) -> Option<String> {
 
 // ---------------------------------------------------------------------- params
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ListFilesParams {
-    #[serde(default)]
-    root: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ReadFileParams {
-    #[serde(default)]
-    root: Option<String>,
-    path: String,
-    #[serde(default)]
-    rev: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WriteFileParams {
-    #[serde(default)]
-    root: Option<String>,
-    path: String,
-    content: String,
-    #[serde(default)]
-    expected_mtime_ms: Option<u64>,
-}
-
-// =====================================================================
-// Stage 2A — strongly typed tauri-specta commands. They reuse the legacy
-// `dispatch` (and therefore `validate_repo_content_path` / `require_repo`)
-// so no path-traversal or `.git` guard can drift between the two paths.
-// =====================================================================
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RepoListFilesParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -742,69 +695,41 @@ pub struct RepoWriteFileParams {
 #[tauri::command]
 #[specta::specta]
 pub async fn repo_list_files(
-    app: tauri::AppHandle,
+    _app: tauri::AppHandle,
     state: tauri::State<'_, crate::AppState>,
     params: RepoListFilesParams,
 ) -> Result<rebased_types::RepoListFilesResult, crate::rpc::RpcError> {
-    let value = dispatch(
-        &app,
-        state.inner(),
-        "listFiles",
-        Some(typed_params(&params, "repo.listFiles")?),
-    )
-    .await?;
-    typed_result(value, "repo.listFiles")
+    list_files(state.inner(), params).await
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn repo_read_file(
-    app: tauri::AppHandle,
+    _app: tauri::AppHandle,
     state: tauri::State<'_, crate::AppState>,
     params: RepoReadFileParams,
 ) -> Result<rebased_types::RepoReadFileResult, crate::rpc::RpcError> {
-    let value = dispatch(
-        &app,
-        state.inner(),
-        "readFile",
-        Some(typed_params(&params, "repo.readFile")?),
-    )
-    .await?;
-    typed_result(value, "repo.readFile")
+    read_file(state.inner(), params).await
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn repo_read_file_bytes(
-    app: tauri::AppHandle,
+    _app: tauri::AppHandle,
     state: tauri::State<'_, crate::AppState>,
     params: RepoReadFileParams,
 ) -> Result<rebased_types::RepoReadFileBytesResult, crate::rpc::RpcError> {
-    let value = dispatch(
-        &app,
-        state.inner(),
-        "readFileBytes",
-        Some(typed_params(&params, "repo.readFileBytes")?),
-    )
-    .await?;
-    typed_result(value, "repo.readFileBytes")
+    read_file_bytes(state.inner(), params).await
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn repo_write_file(
-    app: tauri::AppHandle,
+    _app: tauri::AppHandle,
     state: tauri::State<'_, crate::AppState>,
     params: RepoWriteFileParams,
 ) -> Result<rebased_types::RepoWriteFileResult, crate::rpc::RpcError> {
-    let value = dispatch(
-        &app,
-        state.inner(),
-        "writeFile",
-        Some(typed_params(&params, "repo.writeFile")?),
-    )
-    .await?;
-    typed_result(value, "repo.writeFile")
+    write_file(state.inner(), params).await
 }
 
 #[cfg(test)]
@@ -853,20 +778,25 @@ mod tests {
     #[tokio::test]
     async fn list_files_requires_an_open_repository() {
         let state = test_state();
-        let error = list_files(&state, Some(serde_json::json!({ "root": "/tmp/not-open" })))
-            .await
-            .unwrap_err();
+        let error = list_files(
+            &state,
+            RepoListFilesParams {
+                root: Some("/tmp/not-open".into()),
+            },
+        )
+        .await
+        .unwrap_err();
         assert_eq!(error.code, "notFound");
     }
 
     #[tokio::test]
     async fn list_files_accepts_missing_params() {
         let (_dir, state, root) = open_repo("repo-list-files-no-params").await;
-        // `listFiles` has no required field: `null` / absent params fall back to
-        // the active repository instead of failing with `invalid`.
-        for params in [None, Some(Value::Null)] {
-            let value = list_files(&state, params).await.unwrap();
-            let result: RepoListFilesResult = serde_json::from_value(value).unwrap();
+        // `listFiles` has no required field: omitted `root` falls back to the
+        // active repository instead of failing with `invalid`.
+        let empty: RepoListFilesParams = serde_json::from_value(serde_json::json!({})).unwrap();
+        for params in [RepoListFilesParams::default(), empty] {
+            let result = list_files(&state, params).await.unwrap();
             assert_eq!(result.root, root);
             assert!(result.files.contains(&"a.txt".to_string()));
         }
@@ -927,9 +857,12 @@ mod tests {
             )
         };
         let (before_a, before_b) = (state_before(&a), state_before(&b));
-        let params = || Some(serde_json::json!({ "root": br, "path": "same.txt" }));
-        let live: RepoReadFileResult =
-            serde_json::from_value(read_file(&state, params()).await.unwrap()).unwrap();
+        let params = || RepoReadFileParams {
+            root: Some(br.clone()),
+            path: "same.txt".into(),
+            rev: None,
+        };
+        let live = read_file(&state, params()).await.unwrap();
         assert_eq!(
             (live.root.as_str(), live.path.as_str()),
             (br.as_str(), "same.txt")
@@ -1411,9 +1344,7 @@ mod tests {
     #[test]
     fn dispatch_reports_unknown_methods() {
         let state = test_state();
-        // `dispatch` needs an `AppHandle`; only the fallback arm is reachable
-        // without one, so the routing table stays covered by name.
-        let err = unknown_method("repo", "nope");
+        let err = crate::errors::unknown_method("repo", "nope");
         assert_eq!(err.code, "unknownMethod");
         assert_eq!(err.message, "unknown method repo.nope");
         assert!(state.repos.repositories().is_empty());
