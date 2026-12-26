@@ -32,6 +32,7 @@ find_bin() {
     "${REBASED_BIN:-}"
     "/Applications/Rebased.app/Contents/MacOS/rebased-rs"
     "$HOME/Applications/Rebased.app/Contents/MacOS/rebased-rs"
+    "$repo_root/target/aarch64-apple-darwin/release/bundle/macos/Rebased.app/Contents/MacOS/rebased-rs"
     "$repo_root/target/release/bundle/macos/Rebased.app/Contents/MacOS/rebased-rs"
     "$repo_root/target/release/rebased-rs"
   )
@@ -88,7 +89,7 @@ for arg in "$@"; do
 done
 
 bin="$(find_bin)" || {
-  echo "rebased: Rebased.app binary not found. Run 'pnpm dlx @tauri-apps/cli@2 build --bundles app' or install Rebased.app into /Applications." >&2
+  echo "rebased: Rebased.app binary not found. Run 'pnpm build:app' or install Rebased.app into /Applications." >&2
   exit 1
 }
 

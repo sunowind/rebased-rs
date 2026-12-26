@@ -34,8 +34,51 @@ use crate::rpc::RpcError;
 use crate::windows::{self, DiffWindowRequest};
 use crate::AppState;
 
+/// Toast title for `commit.*` methods that do not already emit an error toast
+/// internally or inline in `dispatch_inner`.
+fn missing_error_toast_title(method: &str) -> Option<&'static str> {
+    match method {
+        "refresh" => Some("Refresh"),
+        "setIncluded" => Some("Commit Files"),
+        "setSettings" => Some("Commit Settings"),
+        "commit" => Some("Commit"),
+        "removeFromVcs" => Some("Remove from VCS"),
+        "ignore" => Some("Ignore Files"),
+        "newChangelist" => Some("New Changelist"),
+        "shelve" => Some("Shelve Changes"),
+        "unshelve" | "unshelveSilently" => Some("Unshelve Changes"),
+        "deleteShelves" => Some("Delete Shelves"),
+        "deleteShelfFiles" => Some("Delete Shelf Files"),
+        "restoreShelves" => Some("Restore Shelves"),
+        "cleanShelves" => Some("Clean Shelf"),
+        "renameShelf" => Some("Rename Shelf"),
+        "createPatch" => Some("Create Patch"),
+        "copyPatch" => Some("Copy Patch"),
+        "stashChanges" => Some("Stash Changes"),
+        "showDiff" | "previewDiff" => Some("Show Diff"),
+        "openSource" => Some("Open Source"),
+        "resolveConflicts" => Some("Resolve Conflicts"),
+        _ => None,
+    }
+}
+
 /// Dispatches `commit.*`.
 pub async fn dispatch(
+    app: &AppHandle,
+    state: &AppState,
+    method: &str,
+    params: Option<Value>,
+) -> Result<Value, RpcError> {
+    let result = dispatch_inner(app, state, method, params).await;
+    if let Err(ref error) = result {
+        if let Some(title) = missing_error_toast_title(method) {
+            crate::events::emit_error_toast_if_not_cancelled(app, title, error);
+        }
+    }
+    result
+}
+
+async fn dispatch_inner(
     app: &AppHandle,
     state: &AppState,
     method: &str,
@@ -7339,3 +7382,79 @@ mod shelf_cancel_shortcut_tests;
 
 #[cfg(test)]
 mod refresh_resolve_tests;
+
+#[cfg(test)]
+mod toast_policy_tests {
+    use super::missing_error_toast_title;
+
+    #[test]
+    fn untoasted_fire_commands_map_to_error_toast_titles() {
+        for method in [
+            "commit",
+            "refresh",
+            "removeFromVcs",
+            "ignore",
+            "unshelveSilently",
+            "deleteShelves",
+            "deleteShelfFiles",
+            "restoreShelves",
+            "copyPatch",
+            "resolveConflicts",
+            "shelve",
+            "unshelve",
+            "cleanShelves",
+            "renameShelf",
+            "createPatch",
+            "newChangelist",
+            "stashChanges",
+            "showDiff",
+            "previewDiff",
+            "openSource",
+            "setIncluded",
+            "setSettings",
+        ] {
+            assert!(
+                missing_error_toast_title(method).is_some(),
+                "expected toast title for {method}"
+            );
+        }
+    }
+
+    #[test]
+    fn already_toasted_or_draft_commands_do_not_duplicate_toasts() {
+        for method in [
+            "saveDraft",
+            "setIncludedExactly",
+            "addToVcs",
+            "deleteFiles",
+            "editChangelist",
+            "removeChangelist",
+            "setActiveChangelist",
+            "moveToChangelist",
+            "shelveSilently",
+            "importPatches",
+            "stashApply",
+            "unstashAs",
+            "stashDrop",
+            "stashClear",
+            "copyPath",
+            "acceptYours",
+            "acceptTheirs",
+            "revertResolved",
+            "operation",
+            "rollback",
+            "stashDiff",
+            "shelfDiff",
+            "shelfCompareWithLocal",
+            "shelfCreatePatch",
+            "shelfCopyPatch",
+            "mergeConflict",
+        ] {
+            assert_eq!(
+                missing_error_toast_title(method),
+                None,
+                "did not expect duplicate toast title for {method}"
+            );
+        }
+    }
+}

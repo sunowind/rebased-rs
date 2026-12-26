@@ -90,22 +90,28 @@ export function CommitSidebar(props: CommitSidebarProps) {
     // A state event can arrive before ready returns the saved draft.
     let latest: CommitViewState | undefined;
     let ready = false;
+    let cancelled = false;
     const off = listenEvent(events.commitStateEvent, (p) => {
       latest = p.state;
-      if (ready) setWorkspace(p.state);
+      if (ready && !cancelled) setWorkspace(p.state);
     });
     commands
       .commitReady()
       .then((r) => {
+        if (cancelled) return;
         ready = true;
         setWorkspace(latest ?? r.state);
         setDraft(r.draft);
       })
       .catch(() => {
+        if (cancelled) return;
         ready = true;
         setWorkspace(latest);
       });
-    return off;
+    return () => {
+      cancelled = true;
+      off();
+    };
   }, []);
 
   // The Branches tab lives in its own `branches` scope popup; the sidebar only has the three tabs.

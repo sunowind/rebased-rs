@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "diff",
+  "description": "Capabilities restricted to standalone diff and blame windows",
+  "windows": ["diff-*"],
+  "permissions": [
+    "core:window:allow-destroy"
+  ]
+}

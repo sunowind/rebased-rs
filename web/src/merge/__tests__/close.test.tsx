@@ -3,6 +3,7 @@ import { undo } from '@codemirror/commands';
 import { EditorView } from '@codemirror/view';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
 import { expect, it, vi } from 'vitest';
+import { setLocale } from '../../lib/l10n';
 import { rpcTransport } from '../../test/rpcMock';
 import { MergeApp } from '../main';
 import { init, twoConflicts } from './mountedMerge';
@@ -325,5 +326,59 @@ it('does not checkpoint initial scrolling, but persists a resolution even withou
     });
   } finally {
     vi.useRealTimers();
+  }
+});
+
+it('prompts for confirmation on native close for a dirty non-iterative merge', async () => {
+  rpcTransport.replies({ mergeProgress: undefined, mergeFlushAndClose: undefined });
+  const { container } = render(<MergeApp init={{ ...init, iterative: false }} winId="merge-non-iter" />);
+  const view = EditorView.findFromDOM(container.querySelector<HTMLElement>('.mg-result .cm-editor')!)!;
+  await act(async () => view.dispatch({ changes: { from: 0, insert: 'draft-' }, userEvent: 'input.type' }));
+  await act(async () => rpcTransport.emitEvent('mergeCloseRequestedEvent', { sessionId: 'merge-non-iter' }));
+  expect(rpcTransport.callsOf('mergeFlushAndClose')).toHaveLength(0);
+  const dialog = within(await screen.findByRole('dialog', { name: 'Cancel Merge' }));
+  fireEvent.click(dialog.getByRole('button', { name: 'Continue Merge' }));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(view.state.doc.toString()).toBe('draft-header\nbase\nfooter');
+  expect(rpcTransport.callsOf('mergeFlushAndClose')).toHaveLength(0);
+
+  await act(async () => rpcTransport.emitEvent('mergeCloseRequestedEvent', { sessionId: 'merge-non-iter' }));
+  const confirm = within(await screen.findByRole('dialog', { name: 'Cancel Merge' }));
+  fireEvent.click(confirm.getByRole('button', { name: 'Discard Changes and Cancel Merge' }));
+  await waitFor(() => expect(rpcTransport.callsOf('mergeFlushAndClose')).toHaveLength(1));
+  expect(rpcTransport.paramsOf('mergeFlushAndClose')).toMatchObject({ result: 'CANCEL', contentModified: true });
+});
+
+it('focuses an open confirmation dialog when native close arrives', async () => {
+  rpcTransport.replies({ mergeProgress: undefined, mergeFlushAndClose: undefined });
+  const { container } = render(<MergeApp init={init} winId="merge-focus-ask" />);
+  const view = EditorView.findFromDOM(container.querySelector<HTMLElement>('.mg-result .cm-editor')!)!;
+  await act(async () => view.dispatch({ changes: { from: 0, insert: 'draft-' }, userEvent: 'input.type' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save and Close' }));
+  const dialog = screen.getByRole('dialog', { name: 'Save and Close' });
+  view.focus();
+  expect(dialog.contains(document.activeElement)).toBe(false);
+  await act(async () => rpcTransport.emitEvent('mergeCloseRequestedEvent', { sessionId: 'merge-focus-ask' }));
+  expect(dialog.contains(document.activeElement)).toBe(true);
+  expect(rpcTransport.callsOf('mergeFlushAndClose')).toHaveLength(0);
+});
+
+it('re-renders translated controls when locale changes after mount', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({ 'Apply Result': '应用结果' }), { status: 200 }));
+  try {
+    await setLocale('en');
+    render(<MergeApp init={init} winId="merge-l10n" />);
+    expect(screen.getByRole('button', { name: 'Apply Result' })).toBeTruthy();
+    await act(async () => {
+      await setLocale('zh-cn');
+    });
+    await waitFor(() => expect(screen.getByRole('button', { name: '应用结果' })).toBeTruthy());
+    expect(document.documentElement.lang).toBe('zh-CN');
+  } finally {
+    await act(async () => {
+      await setLocale('en');
+    });
+    globalThis.fetch = originalFetch;
   }
 });

@@ -18,7 +18,7 @@ import '../lib/base.css';
 import './diff.css';
 import type { BlameLine } from '../types/bindings';
 import { applyTheme } from '../lib/theme';
-import { t } from '../lib/l10n';
+import { type Language, type Locale, getLanguage, onLocaleChange, setLocale, t } from '../lib/l10n';
 import type { HunkNav } from './DiffViewer';
 import { historicalRenameOldPath } from './historicalRename';
 
@@ -38,7 +38,7 @@ if (import.meta.env.DEV) {
   if (mock.installMockTauriIfRequested()) mockDefaults = mock.MOCK_DIFF_DEFAULTS;
 }
 
-const { commands, events, listenEvent, inTauriShell } = await import('../lib/rpc');
+const { commands, events, listenEvent, inTauriShell, persisted } = await import('../lib/rpc');
 const { DiffViewer, HUNK_NAV_EVENT } = await import('./DiffViewer');
 const { BlameView } = await import('./BlameView');
 
@@ -164,6 +164,17 @@ function App() {
     inTauriShell,
     params?.path,
   );
+  const [appliedLang, setAppliedLang] = useState<Language>(() => getLanguage());
+
+  useEffect(() => onLocaleChange(setAppliedLang), []);
+  useEffect(() => {
+    const saved = persisted<Locale>('shell.locale', 'system');
+    const next: Locale = saved === 'en' || saved === 'zh-cn' ? saved : 'system';
+    void setLocale(next);
+  }, []);
+  useEffect(() => {
+    document.documentElement.lang = appliedLang === 'zh-cn' ? 'zh-CN' : 'en';
+  }, [appliedLang]);
 
   // Theme: start from the persisted system appearance, then follow the host's theme state
   // (boot snapshot + live `theme` events; the rpc dispatcher applies them to <body>).

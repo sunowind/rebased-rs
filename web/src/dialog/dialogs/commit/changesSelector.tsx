@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { ActionButton, Toolbar, Tree, type TreeNode } from '../../../lib/components';
 import { t } from '../../../lib/l10n';
 import {
@@ -60,6 +60,12 @@ export function ChangesSelector({
     ];
   }, [files, groupByDirectory, keyOf, rootLabel]);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(['root', ...allGroupKeys(nodes)]));
+  const expandNextRef = useRef(false);
+  useEffect(() => {
+    if (!expandNextRef.current) return;
+    expandNextRef.current = false;
+    setExpanded((e) => new Set([...e, ...allGroupKeys(nodes)]));
+  }, [nodes]);
   const [selection, setSelection] = useState<Set<string>>(new Set());
   const checkState = useMemo(() => makeCheckState(included, keyOf), [included, keyOf]);
   return (
@@ -76,8 +82,8 @@ export function ChangesSelector({
           tip={t('Group By Directory')}
           toggled={groupByDirectory}
           onClick={() => {
-            setGroupByDirectory(!groupByDirectory);
-            setTimeout(() => setExpanded((e) => new Set([...e, ...allGroupKeys(nodes)])));
+            expandNextRef.current = true;
+            setGroupByDirectory((current) => !current);
           }}
         />
         <span class="spacer" style={{ flex: 1 }} />

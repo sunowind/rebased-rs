@@ -93,6 +93,8 @@ pub struct MergeWindowEntry {
     /// The window was opened from `commit.mergeConflict` (one file, no
     /// Conflicts dialog behind it), so finishing it ends its own session.
     pub standalone_single_file: bool,
+    /// Monotonic generation identifying this concrete window instance.
+    pub epoch: u64,
     pub state: MergeWindowState,
 }
 
@@ -100,11 +102,17 @@ pub struct MergeWindowEntry {
 #[derive(Default)]
 pub struct MergeWindowRegistry {
     entries: HashMap<String, MergeWindowEntry>,
+    next_epoch: u64,
 }
 
 impl MergeWindowRegistry {
     pub fn new() -> MergeWindowRegistry {
         MergeWindowRegistry::default()
+    }
+
+    fn allocate_epoch(&mut self) -> u64 {
+        self.next_epoch = self.next_epoch.wrapping_add(1).max(1);
+        self.next_epoch
     }
 
     /// Registers (or refreshes) a window; returns `true` when it is new.
@@ -123,6 +131,7 @@ impl MergeWindowRegistry {
             .map(|e| e.state)
             .unwrap_or_default();
         let is_new = !self.entries.contains_key(win_id);
+        let epoch = self.allocate_epoch();
         self.entries.insert(
             win_id.to_string(),
             MergeWindowEntry {
@@ -131,6 +140,7 @@ impl MergeWindowRegistry {
                 file_path: file_path.to_string(),
                 conflicts_dialog_id: conflicts_dialog_id.map(str::to_string),
                 standalone_single_file,
+                epoch,
                 state: MergeWindowState {
                     destroying: false,
                     ..state
@@ -138,6 +148,56 @@ impl MergeWindowRegistry {
             },
         );
         is_new
+    }
+
+    /// Reserves a window id/label for `(session_id, root, file_path)`.
+    /// Reuses a live (non-destroying) entry for the same file and session; if
+    /// the previous window is still being destroyed asynchronously, allocates a
+    /// fresh `win_id` and epoch so the dying window's `Destroyed` event can
+    /// neither collide with nor remove the replacement window.
+    pub fn prepare_open(
+        &mut self,
+        base_id: &str,
+        session_id: &str,
+        root: &str,
+        file_path: &str,
+        conflicts_dialog_id: Option<&str>,
+        standalone_single_file: bool,
+    ) -> (String, u64, bool) {
+        if let Some((existing_id, existing)) = self.entries.iter_mut().find(|(_, e)| {
+            !e.state.destroying
+                && e.session_id == session_id
+                && e.root == root
+                && e.file_path == file_path
+        }) {
+            existing.conflicts_dialog_id = conflicts_dialog_id.map(str::to_string);
+            existing.standalone_single_file = standalone_single_file;
+            return (existing_id.clone(), existing.epoch, true);
+        }
+        let epoch = self.allocate_epoch();
+        let win_id = if !self.entries.contains_key(base_id) {
+            base_id.to_string()
+        } else {
+            let mut candidate = format!("{base_id}-{epoch}");
+            while self.entries.contains_key(&candidate) {
+                let extra = self.allocate_epoch();
+                candidate = format!("{base_id}-{extra}");
+            }
+            candidate
+        };
+        self.entries.insert(
+            win_id.clone(),
+            MergeWindowEntry {
+                session_id: session_id.to_string(),
+                root: root.to_string(),
+                file_path: file_path.to_string(),
+                conflicts_dialog_id: conflicts_dialog_id.map(str::to_string),
+                standalone_single_file,
+                epoch,
+                state: MergeWindowState::new(),
+            },
+        );
+        (win_id, epoch, false)
     }
 
     pub fn get(&self, win_id: &str) -> Option<&MergeWindowEntry> {
@@ -166,6 +226,15 @@ impl MergeWindowRegistry {
 
     pub fn remove(&mut self, win_id: &str) -> Option<MergeWindowEntry> {
         self.entries.remove(win_id)
+    }
+
+    /// Removes `win_id` only when its entry still belongs to `epoch`.
+    pub fn remove_if_epoch(&mut self, win_id: &str, epoch: u64) -> Option<MergeWindowEntry> {
+        if self.entries.get(win_id).is_some_and(|e| e.epoch == epoch) {
+            self.entries.remove(win_id)
+        } else {
+            None
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -366,23 +435,25 @@ pub async fn open_merge_window(
         }
         return Err(error.into());
     }
-    let win_id = merge_window_id(conflicts_session_id, file_path);
-    let label = merge_window_label(&win_id);
-    {
+    let base_id = merge_window_id(conflicts_session_id, file_path);
+    let (win_id, epoch, reused) = {
         let mut registry = state.merge_windows.lock().expect("merge windows");
-        registry.insert(
-            &win_id,
+        registry.prepare_open(
+            &base_id,
             conflicts_session_id,
             root,
             file_path,
             conflicts_dialog_id,
             standalone_single_file,
-        );
-    }
-    if let Some(existing) = app.get_webview_window(&label) {
-        let _ = existing.show();
-        let _ = existing.set_focus();
-        return Ok(win_id);
+        )
+    };
+    let label = merge_window_label(&win_id);
+    if reused {
+        if let Some(existing) = app.get_webview_window(&label) {
+            let _ = existing.show();
+            let _ = existing.set_focus();
+            return Ok(win_id);
+        }
     }
     let url = format!("merge.html?session={}", encode_component(&win_id));
     let file_name = file_path.rsplit('/').next().unwrap_or(file_path);
@@ -404,7 +475,7 @@ pub async fn open_merge_window(
                 .merge_windows
                 .lock()
                 .expect("merge windows")
-                .remove(&win_id);
+                .remove_if_epoch(&win_id, epoch);
             Err(RpcError::new(
                 "window.failed",
                 format!("cannot open the merge window: {e}"),
@@ -425,20 +496,22 @@ pub fn merge_entry(state: &crate::AppState, win_id: &str) -> Result<MergeWindowE
 }
 
 /// Destroys the merge window after `flushAndClose` (handshake step 4).
+/// Keeps the entry marked `destroying` until `WindowEvent::Destroyed` arrives
+/// so a rapid reopen allocates a fresh window label instead of reusing the
+/// dying handle. If the native window is already gone, cleans up immediately.
 pub fn destroy_merge_window(app: &AppHandle, state: &crate::AppState, win_id: &str) {
     state
         .merge_windows
         .lock()
         .expect("merge windows")
         .begin_destroy(win_id);
-    if let Some(window) = app.get_webview_window(&merge_window_label(win_id)) {
-        let _ = window.destroy();
+    let cleanup_now = match app.get_webview_window(&merge_window_label(win_id)) {
+        Some(window) => window.destroy().is_err(),
+        None => true,
+    };
+    if cleanup_now {
+        on_merge_window_destroyed(state, win_id);
     }
-    state
-        .merge_windows
-        .lock()
-        .expect("merge windows")
-        .remove(win_id);
 }
 
 /// `WindowEvent::Destroyed` of a merge window: forgets the window and drops
@@ -448,9 +521,31 @@ pub fn on_merge_window_destroyed(
     state: &crate::AppState,
     win_id: &str,
 ) -> Option<MergeWindowEntry> {
+    on_merge_window_destroyed_inner(state, win_id, None)
+}
+
+/// Epoch-checked variant of [`on_merge_window_destroyed`]: ignores stale
+/// destruction notifications if `win_id` has already been replaced.
+#[cfg(test)]
+pub fn on_merge_window_destroyed_epoch(
+    state: &crate::AppState,
+    win_id: &str,
+    epoch: u64,
+) -> Option<MergeWindowEntry> {
+    on_merge_window_destroyed_inner(state, win_id, Some(epoch))
+}
+
+fn on_merge_window_destroyed_inner(
+    state: &crate::AppState,
+    win_id: &str,
+    epoch: Option<u64>,
+) -> Option<MergeWindowEntry> {
     let (entry, session_still_used) = {
         let mut registry = state.merge_windows.lock().expect("merge windows");
-        let entry = registry.remove(win_id)?;
+        let entry = match epoch {
+            Some(expected) => registry.remove_if_epoch(win_id, expected)?,
+            None => registry.remove(win_id)?,
+        };
         let still_used = registry.has_session(&entry.session_id);
         (entry, still_used)
     };
@@ -917,6 +1012,7 @@ mod tests {
                 file_path: "a.rs".into(),
                 conflicts_dialog_id: None,
                 standalone_single_file: false,
+                epoch: 1,
                 state: MergeWindowState::new(),
             })
         );
@@ -974,5 +1070,79 @@ mod tests {
         assert!(registry.has_session("s1"));
         assert!(registry.remove("w2").is_some());
         assert!(!registry.has_session("s1"));
+    }
+
+    #[test]
+    fn merge_window_reopen_while_destroying_allocates_fresh_id_and_preserves_replacement() {
+        let state = crate::test_state();
+        let session = "s-race".to_string();
+        let base_id = merge_window_id(&session, "conflict.rs");
+
+        let (first_id, first_epoch, first_reused) = state
+            .merge_windows
+            .lock()
+            .unwrap()
+            .prepare_open(&base_id, &session, "/repo", "conflict.rs", None, true);
+        assert_eq!(first_id, base_id);
+        assert!(!first_reused);
+
+        // Normal reopen while live reuses the existing id/epoch.
+        let (again_id, again_epoch, again_reused) = state
+            .merge_windows
+            .lock()
+            .unwrap()
+            .prepare_open(&base_id, &session, "/repo", "conflict.rs", None, true);
+        assert_eq!(
+            (again_id, again_epoch, again_reused),
+            (first_id.clone(), first_epoch, true)
+        );
+
+        // Begin asynchronous destroy: entry stays marked destroying.
+        assert!(state.merge_windows.lock().unwrap().begin_destroy(&first_id));
+        assert!(
+            state
+                .merge_windows
+                .lock()
+                .unwrap()
+                .get(&first_id)
+                .unwrap()
+                .state
+                .destroying
+        );
+
+        // Rapid reopen while the old window is destroying allocates a fresh id and epoch.
+        let (second_id, second_epoch, second_reused) = state
+            .merge_windows
+            .lock()
+            .unwrap()
+            .prepare_open(&base_id, &session, "/repo", "conflict.rs", None, true);
+        assert!(!second_reused);
+        assert_ne!(second_id, first_id);
+        assert_ne!(second_epoch, first_epoch);
+        assert_eq!(state.merge_windows.lock().unwrap().len(), 2);
+
+        // Old window's Destroyed event removes only the old entry, never the replacement.
+        let removed_old = on_merge_window_destroyed(&state, &first_id).expect("old entry");
+        assert_eq!(removed_old.epoch, first_epoch);
+        let registry = state.merge_windows.lock().unwrap();
+        assert!(registry.get(&first_id).is_none());
+        let live = registry.get(&second_id).expect("replacement must remain");
+        assert_eq!(live.epoch, second_epoch);
+        assert!(!live.state.destroying);
+        assert!(registry.has_session(&session));
+        drop(registry);
+
+        // Stale epoch removal on the replacement id is a no-op; matching epoch removes it.
+        assert!(on_merge_window_destroyed_epoch(&state, &second_id, first_epoch).is_none());
+        assert!(state
+            .merge_windows
+            .lock()
+            .unwrap()
+            .get(&second_id)
+            .is_some());
+        let removed_new =
+            on_merge_window_destroyed_epoch(&state, &second_id, second_epoch).expect("new entry");
+        assert_eq!(removed_new.epoch, second_epoch);
+        assert!(state.merge_windows.lock().unwrap().is_empty());
     }
 }

@@ -52,6 +52,22 @@ pub fn emit_error_toast(app: &AppHandle, title: &str, message: String) {
     emit_toast(app, rebased_types::ToastLevel::Error, title, message, None);
 }
 
+/// Returns whether an RPC error should surface as a toast (user cancellations stay silent).
+pub fn should_toast_error(error: &crate::rpc::RpcError) -> bool {
+    error.cancelled != Some(true)
+}
+
+/// Emits an error toast unless the error represents a user cancellation.
+pub fn emit_error_toast_if_not_cancelled(
+    app: &AppHandle,
+    title: &str,
+    error: &crate::rpc::RpcError,
+) {
+    if should_toast_error(error) {
+        emit_error_toast(app, title, error.message.clone());
+    }
+}
+
 /// Emits an informational toast (`AppToastEvent`) with a short auto-dismiss.
 pub fn emit_info_toast(app: &AppHandle, title: &str, message: String) {
     emit_toast(
@@ -80,5 +96,15 @@ mod tests {
         assert_eq!(event.toast.level, rebased_types::ToastLevel::Error);
         assert_eq!(event.toast.title, "Push");
         assert_eq!(event.toast.message.as_deref(), Some("rejected"));
+    }
+
+    #[test]
+    fn should_toast_error_skips_cancelled_errors() {
+        assert!(should_toast_error(&crate::rpc::RpcError::new(
+            "invalid", "boom"
+        )));
+        assert!(!should_toast_error(&crate::rpc::RpcError::cancelled(
+            "user cancelled"
+        )));
     }
 }

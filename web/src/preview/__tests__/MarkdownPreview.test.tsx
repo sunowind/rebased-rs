@@ -217,12 +217,35 @@ describe('MarkdownPreview images', () => {
 });
 
 describe('MarkdownPreview mermaid', () => {
+  it('renders normalized, deduplicated heading ids for in-page anchors', () => {
+    md(['# Title', '', '## Title', '', '## Title', '', '## Café & Code!', '', '## `Code` **Bold**', ''].join('\n'));
+    const ids = [...document.querySelectorAll('h1, h2')].map((el) => el.id);
+    expect(ids).toEqual(['title', 'title-1', 'title-2', 'cafe-code', 'code-bold']);
+  });
+
   it('hands a mermaid fence to the lazily loaded renderer', async () => {
     md(['```mermaid', 'graph TD; A-->B;', '```', ''].join('\n'));
     await waitFor(() => expect(mermaidApi.render).toHaveBeenCalledTimes(1));
-    expect(mermaidApi.initialize).toHaveBeenCalled();
+    expect(mermaidApi.initialize).toHaveBeenCalledWith(
+      expect.objectContaining({
+        suppressErrorRendering: true,
+        maxTextSize: 50_000,
+        maxEdges: 500,
+      }),
+    );
     expect(mermaidApi.render.mock.calls[0][1]).toBe('graph TD; A-->B;');
     await waitFor(() => expect(document.querySelector('.preview-mermaid-canvas img')).not.toBeNull());
+  });
+
+  it('skips rendering oversized mermaid diagrams with a fallback alert', async () => {
+    const oversized = `graph TD;\n${'A-->B;\n'.repeat(15_000)}`;
+    expect(oversized.length).toBeGreaterThan(100_000);
+    md(['```mermaid', oversized, '```', ''].join('\n'));
+    await waitFor(() =>
+      expect(screen.getByRole('alert').textContent).toContain('The Mermaid diagram could not be rendered.'),
+    );
+    expect(screen.getByRole('alert').textContent).toContain('100000');
+    expect(mermaidApi.render).not.toHaveBeenCalled();
   });
 
   it('falls back to the source when the diagram cannot be rendered', async () => {

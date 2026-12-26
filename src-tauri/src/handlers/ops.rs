@@ -195,9 +195,32 @@ async fn worktrees_op(state: &AppState, params: Value) -> Result<Value, RpcError
     }
 }
 
+fn require_clone_field(params: &Value, field: &str, reject_ext: bool) -> Result<String, RpcError> {
+    let raw = params
+        .get(field)
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid(format!("ops.clone requires a {field}")))?;
+    if raw.chars().any(char::is_control) {
+        return Err(invalid(format!(
+            "ops.clone {field} contains illegal characters"
+        )));
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(invalid(format!("ops.clone requires a {field}")));
+    }
+    if trimmed.starts_with('-') {
+        return Err(invalid(format!("ops.clone {field} cannot start with '-'")));
+    }
+    if reject_ext && trimmed.to_ascii_lowercase().starts_with("ext::") {
+        return Err(invalid("ops.clone does not allow the ext:: protocol"));
+    }
+    Ok(trimmed.to_string())
+}
+
 async fn clone_repo(state: &AppState, params: Value) -> Result<Value, RpcError> {
-    let url = str_field(&params, "url").ok_or_else(|| invalid("ops.clone requires a url"))?;
-    let dir = str_field(&params, "dir").ok_or_else(|| invalid("ops.clone requires a dir"))?;
+    let url = require_clone_field(&params, "url", true)?;
+    let dir = require_clone_field(&params, "dir", false)?;
     let depth = params
         .get("depth")
         .and_then(Value::as_u64)
@@ -3784,6 +3807,25 @@ mod tests {
         assert_eq!(error.message, "ops.clone requires a url");
         let error = clone_repo(&state, json!({ "url": "u" })).await.unwrap_err();
         assert_eq!(error.message, "ops.clone requires a dir");
+
+        for bad in [
+            json!({ "url": "--upload-pack=id", "dir": "/tmp/x" }),
+            json!({ "url": "  -oProxyCommand=id", "dir": "/tmp/x" }),
+            json!({ "url": "ext::sh -c id", "dir": "/tmp/x" }),
+            json!({ "url": "EXT::sh -c id", "dir": "/tmp/x" }),
+            json!({ "url": "  ext::sh -c id", "dir": "/tmp/x" }),
+            json!({ "url": "https://example.com/a\0b.git", "dir": "/tmp/x" }),
+            json!({ "url": "https://example.com/a\nb.git", "dir": "/tmp/x" }),
+            json!({ "url": "https://example.com/a.git", "dir": "-target" }),
+            json!({ "url": "https://example.com/a.git", "dir": "  -target" }),
+            json!({ "url": "https://example.com/a.git", "dir": "/tmp/x\0y" }),
+            json!({ "url": "https://example.com/a.git", "dir": "/tmp/x\ny" }),
+            json!({ "url": "   ", "dir": "/tmp/x" }),
+            json!({ "url": "https://example.com/a.git", "dir": "   " }),
+        ] {
+            let error = clone_repo(&state, bad.clone()).await.unwrap_err();
+            assert_eq!(error.code, "invalid", "expected invalid for {bad}");
+        }
     }
 
     #[tokio::test]

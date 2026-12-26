@@ -430,6 +430,7 @@ mod tests {
             file_path: path.to_string(),
             conflicts_dialog_id: dialog.map(str::to_string),
             standalone_single_file: standalone,
+            epoch: 1,
             state: windows::MergeWindowState::new(),
         }
     }

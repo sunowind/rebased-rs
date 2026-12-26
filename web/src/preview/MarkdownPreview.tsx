@@ -284,7 +284,36 @@ function alignStyle(align: string | null | undefined) {
   return align ? { textAlign: align as 'left' | 'center' | 'right' } : undefined;
 }
 
-function renderList(token: MdToken, ctx: Ctx, key: string): ComponentChildren {
+function tokenPlainText(tokens: MdToken[] | undefined, fallback = ''): string {
+  if (!tokens?.length) return fallback;
+  return tokens
+    .map((tok) => (tok.tokens?.length ? tokenPlainText(tok.tokens, tok.text ?? '') : (tok.text ?? '')))
+    .join('');
+}
+
+function headingSlug(text: string): string {
+  const slug = text
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim()
+    .replace(/[^\p{L}\p{N}\s-]/gu, '')
+    .replace(/[\s_-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return slug || 'section';
+}
+
+function createSlugger(): (text: string) => string {
+  const counts = new Map<string, number>();
+  return (rawText: string) => {
+    const base = headingSlug(rawText);
+    const count = counts.get(base) ?? 0;
+    counts.set(base, count + 1);
+    return count === 0 ? base : `${base}-${count}`;
+  };
+}
+
+function renderList(token: MdToken, ctx: Ctx, key: string, slug: (text: string) => string): ComponentChildren {
   const items = token.items ?? [];
   const children = items.map((item, i) => {
     const itemKey = `${key}.${i}`;
@@ -308,7 +337,7 @@ function renderList(token: MdToken, ctx: Ctx, key: string): ComponentChildren {
           tok.type === 'text' || tok.type === 'paragraph' ? (
             <span key={`${itemKey}.${j}`}>{renderInlines(tok.tokens, ctx, `${itemKey}.${j}`)}</span>
           ) : (
-            renderBlocks([tok], ctx, `${itemKey}.${j}`)
+            renderBlocks([tok], ctx, `${itemKey}.${j}`, slug)
           ),
         )}
       </li>
@@ -356,7 +385,12 @@ function renderTable(token: MdToken, ctx: Ctx, key: string): ComponentChildren {
   );
 }
 
-function renderBlocks(tokens: MdToken[], ctx: Ctx, keyPrefix: string): ComponentChildren[] {
+function renderBlocks(
+  tokens: MdToken[],
+  ctx: Ctx,
+  keyPrefix: string,
+  slug: (text: string) => string,
+): ComponentChildren[] {
   const out: ComponentChildren[] = [];
   tokens.forEach((token, i) => {
     const key = `${keyPrefix}.${i}`;
@@ -364,17 +398,22 @@ function renderBlocks(tokens: MdToken[], ctx: Ctx, keyPrefix: string): Component
       case 'heading': {
         const depth = Math.min(6, Math.max(1, token.depth ?? 1));
         const Heading = `h${depth}` as 'h1';
-        out.push(<Heading key={key}>{renderInlines(token.tokens, ctx, key)}</Heading>);
+        const id = slug(tokenPlainText(token.tokens, token.text ?? ''));
+        out.push(
+          <Heading key={key} id={id}>
+            {renderInlines(token.tokens, ctx, key)}
+          </Heading>,
+        );
         break;
       }
       case 'paragraph':
         out.push(<p key={key}>{renderInlines(token.tokens, ctx, key)}</p>);
         break;
       case 'blockquote':
-        out.push(<blockquote key={key}>{renderBlocks(token.tokens ?? [], ctx, key)}</blockquote>);
+        out.push(<blockquote key={key}>{renderBlocks(token.tokens ?? [], ctx, key, slug)}</blockquote>);
         break;
       case 'list':
-        out.push(renderList(token, ctx, key));
+        out.push(renderList(token, ctx, key, slug));
         break;
       case 'table':
         out.push(renderTable(token, ctx, key));
@@ -411,5 +450,5 @@ export function MarkdownPreview({ content, root, path, rev }: MarkdownPreviewPro
   const tokens = useMemo(() => marked.lexer(content) as unknown as MdToken[], [content]);
   const ctx = useMemo<Ctx>(() => ({ root, path, rev }), [root, path, rev]);
   if (!tokens.length) return <div class="preview-notice">{t('The document is empty.')}</div>;
-  return <div class="preview-markdown">{renderBlocks(tokens, ctx, 'md')}</div>;
+  return <div class="preview-markdown">{renderBlocks(tokens, ctx, 'md', createSlugger())}</div>;
 }

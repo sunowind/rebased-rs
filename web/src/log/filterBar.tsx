@@ -350,6 +350,7 @@ function SearchField() {
   const s = useLogStoreSlice(['filters']);
   const [text, setText] = useState(s.filters.text);
   const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
   useEffect(() => setText(s.filters.text), [s.filters.text]);
   const apply = (v: string) => {
     clearTimeout(timer.current);

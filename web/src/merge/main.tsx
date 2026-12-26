@@ -22,7 +22,7 @@ import '../lib/base.css';
 import './merge.css';
 import { ActionButton, Button, Separator, Spacer, Toolbar } from '../lib/components';
 import { Icon } from '../lib/icons';
-import { t } from '../lib/l10n';
+import { type Language, type Locale, getLanguage, onLocaleChange, setLocale, t } from '../lib/l10n';
 import { anchorAt, type MenuEntry, showMenu } from '../lib/menu';
 import { applyTheme, onThemeChange, theme } from '../lib/theme';
 import type {
@@ -44,7 +44,7 @@ if (import.meta.env.DEV) {
   if (mock.installMockTauriIfRequested()) mockSessionId = mock.MOCK_MERGE_SESSION_ID;
 }
 
-const { commands, events, listenEvent, inTauriShell } = await import('../lib/rpc');
+const { commands, events, listenEvent, inTauriShell, persisted } = await import('../lib/rpc');
 
 function titlePlainText(parts: TitlePart[]): string {
   return parts.map((p) => p.text).join('');
@@ -71,6 +71,7 @@ export function MergeApp({ init, winId }: { init: MergeEditorInit; winId: string
   const ctl = useRef<MergeController>();
   if (!ctl.current) ctl.current = new MergeController(init, init.settings, theme.dark);
   const c = ctl.current;
+  const [appliedLang, setAppliedLang] = useState<Language>(() => getLanguage());
   const [, setTick] = useState(0);
   const [settings, setSettings] = useState<MergeSettings>(init.settings);
   const [balloon, setBalloon] = useState(false);
@@ -145,20 +146,34 @@ export function MergeApp({ init, winId }: { init: MergeEditorInit; winId: string
       });
     });
 
+  // Follow the active UI language and re-render once an async bundle finishes loading.
+  useEffect(() => onLocaleChange(setAppliedLang), []);
+  useEffect(() => {
+    document.documentElement.lang = appliedLang === 'zh-cn' ? 'zh-CN' : 'en';
+  }, [appliedLang]);
+
   // Live theme updates arrive as the typed `appThemeEvent`; initial theme is applied in boot().
   useEffect(() => onThemeChange((dark) => c.setDark(dark)), [c]);
   useEffect(() => listenEvent(events.appThemeEvent, (p) => applyTheme(p.theme)), []);
 
-  // The window-close handshake (docs/CONTRACTS.md §6): flush the current result and let the host
-  // persist it ("Save and Close" semantics) and destroy the window.
+  // The window-close handshake (docs/CONTRACTS.md §6): iterative merges flush the draft directly;
+  // non-iterative merges with unsaved edits confirm like Cancel instead of discarding silently.
   useEffect(
     () =>
       listenEvent(events.mergeCloseRequestedEvent, (p) => {
-        if (p.sessionId !== winId || !startClose()) return;
-        // The native close gesture saves the current draft directly.
-        void flushClose('CANCEL');
+        if (p.sessionId !== winId || finished.current || changingIgnore.current) return;
+        if (confirming.current) {
+          // Focus the open confirmation modal instead of silently dropping native close or bypassing it.
+          askRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
+          return;
+        }
+        if (!init.iterative && c.contentModified) {
+          void latestRef.current.finish('CANCEL');
+          return;
+        }
+        if (startClose()) void flushClose('CANCEL');
       }),
-    [winId],
+    [winId, init.iterative, c],
   );
 
   useLayoutEffect(() => {
@@ -749,10 +764,14 @@ export function MergeApp({ init, winId }: { init: MergeEditorInit; winId: string
 
 // ---------------------------------------------------------------- boot
 
-/** Boots the window: WASM module + `getInit` + host theme in parallel, then the three-pane editor. */
+/** Boots the window: WASM module + `getInit` + host theme + persisted locale in parallel, then the three-pane editor. */
 async function boot(): Promise<void> {
   const root = document.getElementById('app')!;
+  const savedLocale = persisted<Locale>('shell.locale', 'system');
+  const locale: Locale = savedLocale === 'en' || savedLocale === 'zh-cn' ? savedLocale : 'system';
+  const localePromise = setLocale(locale);
   if (!inTauriShell) {
+    await localePromise;
     render(
       <div class="mg-empty">
         {t(
@@ -773,15 +792,20 @@ async function boot(): Promise<void> {
   const query = new URLSearchParams(window.location.search);
   const sessionId = query.get('session') ?? mockSessionId ?? null;
   if (!sessionId) {
-    await appStatePromise;
+    await Promise.all([appStatePromise, localePromise]);
     render(<div class="mg-empty">{t('Missing URL parameters: {0}', 'session')}</div>, root);
     return;
   }
   try {
-    const [, init] = await Promise.all([initMergeWasm(), commands.mergeGetInit(sessionId), appStatePromise]);
+    const [, init] = await Promise.all([
+      initMergeWasm(),
+      commands.mergeGetInit(sessionId),
+      appStatePromise,
+      localePromise,
+    ]);
     render(<MergeApp init={init} winId={sessionId} />, root);
   } catch (e) {
-    await appStatePromise;
+    await Promise.all([appStatePromise, localePromise]);
     render(
       <div class="mg-empty">
         {t('Error')}: {e instanceof Error ? e.message : String(e)}

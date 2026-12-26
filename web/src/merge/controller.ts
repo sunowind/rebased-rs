@@ -103,6 +103,7 @@ export class MergeController {
   private initFrame = 0;
   private goToFrame = 0;
   private leftScrollFrame = 0;
+  private langGen = 0;
   private destroyed = false;
   private readonly pathPool: Record<Side, SVGPathElement[]> = { left: [], right: [] };
   private readonly listeners = new Set<() => void>();
@@ -247,8 +248,7 @@ export class MergeController {
     });
   }
 
-  destroy() {
-    this.destroyed = true;
+  private cancelFrames() {
     if (this.frame) cancelAnimationFrame(this.frame);
     if (this.syncFrame) cancelAnimationFrame(this.syncFrame);
     if (this.initFrame) cancelAnimationFrame(this.initFrame);
@@ -259,6 +259,12 @@ export class MergeController {
     this.initFrame = 0;
     this.goToFrame = 0;
     this.leftScrollFrame = 0;
+  }
+
+  destroy() {
+    this.destroyed = true;
+    this.langGen++;
+    this.cancelFrames();
     this.resizeObserver?.disconnect();
     this.resizeObserver = undefined;
     if (this.views) {
@@ -270,11 +276,12 @@ export class MergeController {
   }
 
   private async loadLanguage() {
+    const gen = ++this.langGen;
     const desc = LanguageDescription.matchFilename(languages, this.init.fileName);
     if (!desc) return;
     try {
       const support = await desc.load();
-      if (this.destroyed || !this.views) return;
+      if (this.destroyed || gen !== this.langGen || !this.views) return;
       for (const v of Object.values(this.views)) v.dispatch({ effects: this.lang.reconfigure(support) });
       this.scheduleResetLeftScroll();
     } catch {
@@ -411,6 +418,8 @@ export class MergeController {
 
   /** Recomputes the changes with new settings (ignore policy) and starts the merge over. */
   restart(settings: MergeSettings) {
+    this.langGen++;
+    this.cancelFrames();
     this.settings = settings;
     for (const v of Object.values(this.views)) v.destroy();
     this.expandedGroups.clear();

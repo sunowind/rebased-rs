@@ -1,19 +1,23 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability set for the main window and child (merge/diff) windows",
+  "description": "Shared baseline capabilities for the main window and child (merge/diff) windows",
   "windows": ["main", "merge-*", "diff-*"],
   "permissions": [
-    "core:default",
+    "core:app:default",
+    "core:path:default",
     "core:window:default",
     "core:window:allow-start-dragging",
     "core:window:allow-toggle-maximize",
-    "core:window:allow-destroy",
     "core:webview:default",
-    "core:event:default",
-    "dialog:default",
-    "clipboard-manager:default",
-    "opener:default",
+    "core:resources:default",
+    "core:image:default",
+    "core:menu:default",
+    "core:tray:default",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:event:deny-emit",
+    "core:event:deny-emit-to",
     "pilot:default"
   ]
 }

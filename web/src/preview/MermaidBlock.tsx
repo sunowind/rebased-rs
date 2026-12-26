@@ -39,6 +39,8 @@ function enqueue<T>(task: () => Promise<T>): Promise<T> {
   return run;
 }
 
+const MAX_MERMAID_SOURCE_LENGTH = 100_000;
+
 let diagramSeq = 0;
 
 /**
@@ -86,13 +88,25 @@ export function MermaidBlock({ code, class: cls }: MermaidBlockProps) {
 
   useEffect(() => {
     let live = true;
-    setRendering(true);
     setError(undefined);
+    if (code.length > MAX_MERMAID_SOURCE_LENGTH) {
+      setZoomTrigger(null);
+      applyUrl(undefined);
+      setError(`Diagram exceeds maximum source size (${code.length} / ${MAX_MERMAID_SOURCE_LENGTH} characters).`);
+      setRendering(false);
+      return () => {
+        live = false;
+      };
+    }
+    setRendering(true);
     enqueue(async () => {
       const mermaid = await loadMermaid();
       mermaid.initialize({
         startOnLoad: false,
         securityLevel: 'strict',
+        suppressErrorRendering: true,
+        maxTextSize: 50_000,
+        maxEdges: 500,
         theme: dark ? 'dark' : 'default',
         fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif",
       });

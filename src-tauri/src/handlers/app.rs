@@ -1387,18 +1387,46 @@ pub struct AppSettingsPatch {
 
 // --------------------------------------------------------------- commands
 
+fn report_app_error_with<T>(
+    title: &str,
+    result: Result<T, RpcError>,
+    notify: impl FnOnce(&str, &RpcError),
+) -> Result<T, RpcError> {
+    if let Err(ref error) = result {
+        if crate::events::should_toast_error(error) {
+            notify(title, error);
+        }
+    }
+    result
+}
+
+fn report_app_error<T>(
+    app: &AppHandle,
+    title: &str,
+    result: Result<T, RpcError>,
+) -> Result<T, RpcError> {
+    report_app_error_with(title, result, |title, error| {
+        crate::events::emit_error_toast(app, title, error.message.clone());
+    })
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn app_refresh_repo(
+    app: tauri::AppHandle,
     state: tauri::State<'_, crate::AppState>,
     root: String,
 ) -> Result<(), crate::rpc::RpcError> {
-    let repo = state
-        .repos
-        .get(&root)
-        .ok_or_else(|| not_found("repository is not open"))?;
-    repo.refresh_checked().await?;
-    Ok(())
+    let result = async {
+        let repo = state
+            .repos
+            .get(&root)
+            .ok_or_else(|| not_found("repository is not open"))?;
+        repo.refresh_checked().await?;
+        Ok(())
+    }
+    .await;
+    report_app_error(&app, "Refresh Repository", result)
 }
 
 #[tauri::command]
@@ -1516,14 +1544,18 @@ pub async fn app_open_in_editor(
     state: tauri::State<'_, crate::AppState>,
     params: AppOpenTargetParams,
 ) -> Result<(), crate::rpc::RpcError> {
-    dispatch(
-        &app,
-        state.inner(),
-        "openInEditor",
-        Some(typed_params(&params, "app.openInEditor")?),
-    )
-    .await?;
-    Ok(())
+    let result = async {
+        dispatch(
+            &app,
+            state.inner(),
+            "openInEditor",
+            Some(typed_params(&params, "app.openInEditor")?),
+        )
+        .await?;
+        Ok(())
+    }
+    .await;
+    report_app_error(&app, "Open in Editor", result)
 }
 
 #[tauri::command]
@@ -1533,14 +1565,18 @@ pub async fn app_reveal_in_finder(
     state: tauri::State<'_, crate::AppState>,
     params: AppOpenTargetParams,
 ) -> Result<(), crate::rpc::RpcError> {
-    dispatch(
-        &app,
-        state.inner(),
-        "revealInFinder",
-        Some(typed_params(&params, "app.revealInFinder")?),
-    )
-    .await?;
-    Ok(())
+    let result = async {
+        dispatch(
+            &app,
+            state.inner(),
+            "revealInFinder",
+            Some(typed_params(&params, "app.revealInFinder")?),
+        )
+        .await?;
+        Ok(())
+    }
+    .await;
+    report_app_error(&app, "Reveal in Finder", result)
 }
 
 #[tauri::command]
@@ -1550,14 +1586,18 @@ pub async fn app_open_in_terminal(
     state: tauri::State<'_, crate::AppState>,
     params: AppOpenTargetParams,
 ) -> Result<(), crate::rpc::RpcError> {
-    dispatch(
-        &app,
-        state.inner(),
-        "openInTerminal",
-        Some(typed_params(&params, "app.openInTerminal")?),
-    )
-    .await?;
-    Ok(())
+    let result = async {
+        dispatch(
+            &app,
+            state.inner(),
+            "openInTerminal",
+            Some(typed_params(&params, "app.openInTerminal")?),
+        )
+        .await?;
+        Ok(())
+    }
+    .await;
+    report_app_error(&app, "Open in Terminal", result)
 }
 
 #[tauri::command]
@@ -1567,14 +1607,18 @@ pub async fn app_open_remote_in_browser(
     state: tauri::State<'_, crate::AppState>,
     params: AppOpenRemoteParams,
 ) -> Result<(), crate::rpc::RpcError> {
-    dispatch(
-        &app,
-        state.inner(),
-        "openRemoteInBrowser",
-        Some(typed_params(&params, "app.openRemoteInBrowser")?),
-    )
-    .await?;
-    Ok(())
+    let result = async {
+        dispatch(
+            &app,
+            state.inner(),
+            "openRemoteInBrowser",
+            Some(typed_params(&params, "app.openRemoteInBrowser")?),
+        )
+        .await?;
+        Ok(())
+    }
+    .await;
+    report_app_error(&app, "Open Remote in Browser", result)
 }
 
 #[cfg(test)]
@@ -2646,5 +2690,39 @@ mod stage2_contract {
         ] {
             assert!(generated.contains(ty), "missing event type {ty}");
         }
+    }
+
+    #[test]
+    fn report_app_error_toasts_failures_and_skips_cancellations() {
+        use super::report_app_error_with;
+        use crate::rpc::RpcError;
+        let mut seen = Vec::new();
+        let err = report_app_error_with(
+            "Open in Editor",
+            Err::<(), _>(RpcError::new("invalid", "editor missing")),
+            |title, e| seen.push((title.to_string(), e.message.clone())),
+        )
+        .unwrap_err();
+        assert_eq!(err.message, "editor missing");
+        assert_eq!(
+            seen,
+            vec![("Open in Editor".to_string(), "editor missing".to_string())]
+        );
+
+        seen.clear();
+        let cancelled = report_app_error_with(
+            "Refresh Repository",
+            Err::<(), _>(RpcError::cancelled("stopped")),
+            |title, e| seen.push((title.to_string(), e.message.clone())),
+        )
+        .unwrap_err();
+        assert_eq!(cancelled.cancelled, Some(true));
+        assert!(seen.is_empty());
+
+        report_app_error_with("Open in Terminal", Ok(42), |title, e| {
+            seen.push((title.to_string(), e.message.clone()))
+        })
+        .unwrap();
+        assert!(seen.is_empty());
     }
 }

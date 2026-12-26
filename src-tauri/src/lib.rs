@@ -67,6 +67,8 @@ pub struct AppState {
     pub dialogs: Arc<DialogHost>,
     /// Root of the active repository, `None` until one is opened.
     pub active_repo: RwLock<Option<String>>,
+    /// Serializes branch favorite read-check-toggle updates without blocking `CommitService`.
+    pub favorites_lock: tokio::sync::Mutex<()>,
     /// Live merge windows (`merge:<winId>` scope, close handshake state).
     pub merge_windows: Mutex<MergeWindowRegistry>,
     pub(crate) merge_comparisons: handlers::merge::Comparisons,
@@ -121,6 +123,7 @@ impl AppState {
             conflicts,
             dialogs: Arc::new(DialogHost::new()),
             active_repo: RwLock::new(None),
+            favorites_lock: tokio::sync::Mutex::new(()),
             merge_windows: Mutex::new(MergeWindowRegistry::new()),
             merge_comparisons: Default::default(),
         })

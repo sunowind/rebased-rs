@@ -53,13 +53,18 @@ function GoTo({ onClose }: { onClose: () => void }) {
   const [value, setValue] = useState('');
   const [error, setError] = useState(false);
   const input = useRef<HTMLInputElement>(null);
-  useEffect(() => input.current?.focus(), []);
+  const blurTimer = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    input.current?.focus();
+    return () => clearTimeout(blurTimer.current);
+  }, []);
   const go = async () => {
     const q = value.trim();
     if (!q) return;
     const local = s.refs.find((r) => r.name === q)?.hash ?? q;
     const i = s.indexOfHash(local);
     if (i >= 0) {
+      clearTimeout(blurTimer.current);
       await s.selectIndex(i);
       onClose();
       focusLogTable(s);
@@ -67,6 +72,7 @@ function GoTo({ onClose }: { onClose: () => void }) {
     }
     const r = await s.findCommit(q);
     if (r) {
+      clearTimeout(blurTimer.current);
       await s.selectIndex(r.index, { hash: r.hash });
       onClose();
       focusLogTable(s);
@@ -92,11 +98,15 @@ function GoTo({ onClose }: { onClose: () => void }) {
         onKeyDown={(e) => {
           if (e.key === 'Enter') void go();
           if (e.key === 'Escape') {
+            clearTimeout(blurTimer.current);
             onClose();
             focusLogTable(s);
           }
         }}
-        onBlur={() => setTimeout(onClose, 150)}
+        onBlur={() => {
+          clearTimeout(blurTimer.current);
+          blurTimer.current = window.setTimeout(onClose, 150);
+        }}
       />
       <datalist id={`go-to-refs-${s.init.tabId}`}>
         {matches.map((r) => (

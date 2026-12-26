@@ -122,6 +122,8 @@ interface DiffShellTab extends BaseTab {
   after: string;
   /** Sibling changed files for Previous / Next File navigation inside the diff toolbar. */
   files?: Change[];
+  /** Unsaved CodeMirror changes in an editable diff tab. */
+  dirty?: boolean;
 }
 
 interface FileShellTab extends BaseTab {
@@ -294,6 +296,9 @@ export function App() {
   const tabsRef = useRef<ShellTab[]>(tabs);
   // Opening a Log allocates a host model even if its loading tab has since closed.
   const pendingLogs = useRef(new Map<string, LogShellTab>());
+  const pendingBlames = useRef(new Map<string, BlameShellTab>());
+  const showLogTimerRef = useRef<number | undefined>(undefined);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
   const logRefreshRef = useRef(new Map<string, () => void>());
   const fileDirtyRef = useRef(new Map<string, boolean>());
   const fileSaveRef = useRef(new Map<string, () => Promise<boolean>>());
@@ -463,6 +468,7 @@ export function App() {
     const tab = tabsRef.current.find((x) => x.id === id);
     if (!tab) return;
     pendingLogs.current.delete(id);
+    pendingBlames.current.delete(id);
     // Log tabs own a host model: release it before dropping the view.
     if (isLogTab(tab) && tab.init) fire(commands.logCloseTab({ tabId: tab.init.tabId }));
     fileDirtyRef.current.delete(id);
@@ -482,7 +488,7 @@ export function App() {
           (tab): tab is EditableShellTab =>
             (tab.kind === 'file' || tab.kind === 'diff') &&
             scope(tab) &&
-            (fileDirtyRef.current.get(tab.id) ?? (tab.kind === 'file' && tab.dirty)),
+            (fileDirtyRef.current.get(tab.id) ?? Boolean(tab.dirty)),
         );
       const affected = dirty();
       if (!affected.length) {
@@ -568,8 +574,7 @@ export function App() {
     const off = listenEvent(events.quitRequestedEvent, ({ requestId }) => {
       const dirty = tabsRef.current.some(
         (tab) =>
-          (tab.kind === 'file' || tab.kind === 'diff') &&
-          (fileDirtyRef.current.get(tab.id) ?? (tab.kind === 'file' && tab.dirty)),
+          (tab.kind === 'file' || tab.kind === 'diff') && (fileDirtyRef.current.get(tab.id) ?? Boolean(tab.dirty)),
       );
       const ready =
         !dirty &&
@@ -671,18 +676,25 @@ export function App() {
         path,
         revision,
       };
+      pendingBlames.current.set(id, tab);
       setTabs((ts) => [...ts.filter((x) => x.id !== id), tab]);
       activateTabForRoot(root, id);
       try {
-        const lines = await commands.blameBlameFile({ repoRoot: root, path, revision });
-        // The code column is optional: a host without `fileContent` degrades to the annotation only.
-        const content = await commands.blameFileContent({ repoRoot: root, path, revision }).catch(() => null);
+        const [lines, content] = await Promise.all([
+          commands.blameBlameFile({ repoRoot: root, path, revision }),
+          // The code column is optional: a host without `fileContent` degrades to the annotation only.
+          commands.blameFileContent({ repoRoot: root, path, revision }).catch(() => null),
+        ]);
+        if (pendingBlames.current.get(id) !== tab) return;
         patchBlameTab(id, (x) => ({ ...x, status: 'ready', lines, content }));
       } catch (e) {
+        if (pendingBlames.current.get(id) !== tab) return;
         patchBlameTab(id, (x) => ({ ...x, status: 'unavailable', error: errorText(e) }));
+      } finally {
+        if (pendingBlames.current.get(id) === tab) pendingBlames.current.delete(id);
       }
     },
-    [patchBlameTab],
+    [activateTabForRoot, patchBlameTab],
   );
 
   /** Shows a single local change in the main area; the working-tree diff preview tab is reused per repository. */
@@ -692,6 +704,9 @@ export function App() {
         (x): x is DiffShellTab => x.kind === 'diff' && x.after === '' && x.root === change.root,
       );
       const id = existing?.id ?? newTabId('diff');
+      const sameFile = Boolean(
+        existing && existing.change.root === change.root && existing.change.path === change.path,
+      );
       const tab: DiffShellTab = {
         id,
         kind: 'diff',
@@ -702,13 +717,14 @@ export function App() {
         before: 'HEAD',
         after: '',
         files,
+        dirty: sameFile ? existing?.dirty : false,
       };
       const apply = () => {
+        if (!sameFile) fileDirtyRef.current.delete(id);
         setTabs((ts) => (existing ? ts.map((x) => (x.id === id ? tab : x)) : [...ts, tab]));
         activateTabForRoot(change.root, id);
       };
-      if (existing && (existing.change.root !== change.root || existing.change.path !== change.path))
-        protectFileTabs((file) => file.id === id, apply);
+      if (existing && !sameFile) protectFileTabs((file) => file.id === id, apply);
       else apply();
     },
     [activateTabForRoot, protectFileTabs],
@@ -806,10 +822,14 @@ export function App() {
     [activateTabForRoot],
   );
 
-  /** <FileViewer/> reports its CodeMirror dirty state here, for the tab marker and the close guard. */
+  /** <FileViewer/> and editable <DiffViewer/> report dirty state here, for the tab marker and close guard. */
   const setFileTabDirty = useCallback((id: string, dirty: boolean) => {
     fileDirtyRef.current.set(id, dirty);
-    setTabs((ts) => ts.map((x) => (x.id === id && x.kind === 'file' && x.dirty !== dirty ? { ...x, dirty } : x)));
+    setTabs((ts) =>
+      ts.map((x) =>
+        x.id === id && (x.kind === 'file' || x.kind === 'diff') && Boolean(x.dirty) !== dirty ? { ...x, dirty } : x,
+      ),
+    );
   }, []);
 
   /** Links a commit of the Commit sidebar / Blame view into the log: selects it in the main log tab. */
@@ -876,10 +896,11 @@ export function App() {
     const id = MAIN_TAB(root);
     if (tabsRef.current.some((x) => x.id === id)) activateTabForRoot(root, id);
     else void openLogTab({ id, kind: 'log', root, title: t('Log'), closable: false });
-    window.setTimeout(
-      () => document.querySelector<HTMLElement>('.tab-view.active .log-table')?.focus({ preventScroll: true }),
-      0,
-    );
+    window.clearTimeout(showLogTimerRef.current);
+    showLogTimerRef.current = window.setTimeout(() => {
+      showLogTimerRef.current = undefined;
+      document.querySelector<HTMLElement>('.tab-view.active .log-table')?.focus({ preventScroll: true });
+    }, 0);
   }, [activateTabForRoot, openLogTab]);
 
   // ---------------------------------------------------------------- Modals (dialog stack)
@@ -1089,6 +1110,10 @@ export function App() {
     return () => {
       recentRequest.current++;
       pendingLogs.current.clear();
+      pendingBlames.current.clear();
+      window.clearTimeout(showLogTimerRef.current);
+      showLogTimerRef.current = undefined;
+      dragCleanupRef.current?.();
       offs.forEach((off) => off());
     };
   }, []);
@@ -1110,6 +1135,7 @@ export function App() {
       for (const tab of ts) {
         if (!roots.has(tab.root)) {
           pendingLogs.current.delete(tab.id);
+          pendingBlames.current.delete(tab.id);
           fileDirtyRef.current.delete(tab.id);
           fileSaveRef.current.delete(tab.id);
           activeTabByRootRef.current.delete(tab.root);
@@ -2008,29 +2034,38 @@ export function App() {
 
   const startSidebarDrag = (e: MouseEvent) => {
     e.preventDefault();
+    dragCleanupRef.current?.();
     const prevCursor = document.body.style.cursor;
     const prevUserSelect = document.body.style.userSelect;
     document.body.style.cursor = 'col-resize';
     document.body.style.userSelect = 'none';
+    let finished = false;
     const move = (ev: MouseEvent) => {
       const maxW = Math.max(200, Math.min(480, Math.floor(window.innerWidth * 0.4)));
       const w = Math.max(180, Math.min(maxW, ev.clientX));
       sidebarWidthRef.current = w;
       setSidebarWidth(w);
     };
-    const up = () => {
+    const finish = () => {
+      if (finished) return;
+      finished = true;
       document.removeEventListener('mousemove', move);
-      document.removeEventListener('mouseup', up);
+      document.removeEventListener('mouseup', finish);
+      window.removeEventListener('blur', finish);
       document.body.style.cursor = prevCursor;
       document.body.style.userSelect = prevUserSelect;
+      if (dragCleanupRef.current === finish) dragCleanupRef.current = null;
       persist('shell.sidebarWidth', sidebarWidthRef.current);
     };
+    dragCleanupRef.current = finish;
     document.addEventListener('mousemove', move);
-    document.addEventListener('mouseup', up);
+    document.addEventListener('mouseup', finish);
+    window.addEventListener('blur', finish);
   };
 
   const startConsoleDrag = (e: MouseEvent) => {
     e.preventDefault();
+    dragCleanupRef.current?.();
     const startY = e.clientY;
     const startHeight = consoleHeightRef.current;
     const prevCursor = document.body.style.cursor;
@@ -2038,6 +2073,7 @@ export function App() {
     // Dragging the splitter must not select text or flicker the cursor over the webview.
     document.body.style.cursor = 'row-resize';
     document.body.style.userSelect = 'none';
+    let finished = false;
     const move = (ev: MouseEvent) => {
       // Height follows the pointer delta (never the absolute window position of the splitter).
       const max = Math.max(120, startHeight + startY - 38);
@@ -2045,15 +2081,21 @@ export function App() {
       consoleHeightRef.current = h;
       setConsoleHeight(h);
     };
-    const up = () => {
+    const finish = () => {
+      if (finished) return;
+      finished = true;
       document.removeEventListener('mousemove', move);
-      document.removeEventListener('mouseup', up);
+      document.removeEventListener('mouseup', finish);
+      window.removeEventListener('blur', finish);
       document.body.style.cursor = prevCursor;
       document.body.style.userSelect = prevUserSelect;
+      if (dragCleanupRef.current === finish) dragCleanupRef.current = null;
       persist('shell.consoleHeight', consoleHeightRef.current);
     };
+    dragCleanupRef.current = finish;
     document.addEventListener('mousemove', move);
-    document.addEventListener('mouseup', up);
+    document.addEventListener('mouseup', finish);
+    window.addEventListener('blur', finish);
   };
 
   // ---------------------------------------------------------------- Render
@@ -2312,7 +2354,7 @@ export function App() {
                       >
                         <Icon name={TAB_ICON[tab.kind]} size={14} />
                         <span class="tab-title">{tab.title}</span>
-                        {tab.kind === 'file' && tab.dirty && (
+                        {(tab.kind === 'file' || tab.kind === 'diff') && tab.dirty && (
                           <span
                             class="tab-dirty-dot"
                             aria-label={t('Unsaved changes')}

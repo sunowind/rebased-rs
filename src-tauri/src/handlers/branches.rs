@@ -53,7 +53,9 @@ pub async fn dispatch(
             emit_state(app, state).await?;
             Ok(Value::Null)
         }
-        "runTop" => run_top(app, state, &params).await,
+        "runTop" => run_top(app, state, &params).await.inspect_err(|error| {
+            crate::events::emit_error_toast_if_not_cancelled(app, "Git", error);
+        }),
         "refActions" => {
             let address = parse_address(&params)?;
             let root = address
@@ -169,7 +171,7 @@ pub(super) async fn favorite(
         Value::String(value) if value == "remove" => Some(false),
         _ => return Err(invalid_target()),
     };
-    let _guard = state.commit.lock().await;
+    let _guard = state.favorites_lock.lock().await;
     let repo = state.repos.get(root).ok_or_else(invalid_target)?;
     if let Some(id) = tab {
         if !state
