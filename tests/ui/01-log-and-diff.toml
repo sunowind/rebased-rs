@@ -183,8 +183,8 @@ timeout_ms = 20000
 [[step]]
 name = "the preview shows the first changed file"
 action = "assert-contains"
-target = ".tab-view.active .log-tab .diff-title"
-expected = "src/app.txt"
+target = ".tab-view.active .log-tab .diff-title[title='src/app.txt']"
+expected = "app.txt"
 
 [[step]]
 name = "side-by-side renders a left and a right code column"
@@ -217,8 +217,9 @@ script = '''
   const deadline = Date.now() + 6000;
   let title = '';
   while (Date.now() < deadline) {
-    title = ((document.querySelector('.tab-view.active .log-tab .diff-title') || {}).textContent || '').trim();
-    if (title.includes('src/util.txt')) return title;
+    const label = document.querySelector('.tab-view.active .log-tab .diff-title');
+    title = label?.title || '';
+    if (title === 'src/util.txt' && label.textContent.trim() === 'util.txt') return title;
     await new Promise(resolve => setTimeout(resolve, 100));
   }
   throw new Error('the preview did not switch to src/util.txt, title is "' + title + '"');
@@ -238,8 +239,9 @@ script = '''
   const deadline = Date.now() + 6000;
   let title = '';
   while (Date.now() < deadline) {
-    title = ((document.querySelector('.tab-view.active .log-tab .diff-title') || {}).textContent || '').trim();
-    if (title.includes('src/app.txt')) return title;
+    const label = document.querySelector('.tab-view.active .log-tab .diff-title');
+    title = label?.title || '';
+    if (title === 'src/app.txt' && label.textContent.trim() === 'app.txt') return title;
     await new Promise(resolve => setTimeout(resolve, 100));
   }
   throw new Error('the preview did not switch back to src/app.txt, title is "' + title + '"');
