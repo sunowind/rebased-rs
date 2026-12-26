@@ -1,0 +1,4 @@
+interface:
+  display_name: "Tauri macOS Packaging"
+  short_description: "Build and verify Rebased apps and Apple Silicon DMGs"
+  default_prompt: "Use $tauri-package to build and verify a local Rebased DMG."

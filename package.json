@@ -8,6 +8,7 @@
     "prepare": "husky",
     "dev": "tauri dev",
     "build": "bash scripts/build-macos.sh",
+    "build:app": "bash scripts/build-macos.sh --app",
     "typecheck": "pnpm --dir web typecheck",
     "gen-types": "bash scripts/gen-types.sh",
     "l10n-check": "node scripts/l10n-check.mjs",

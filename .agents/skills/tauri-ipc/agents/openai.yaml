@@ -1,0 +1,4 @@
+interface:
+  display_name: "Tauri IPC"
+  short_description: "Trace Rust commands, events and generated web bindings"
+  default_prompt: "Use $tauri-ipc to check a Rebased command from Rust to the webview."

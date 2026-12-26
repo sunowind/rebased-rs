@@ -60,7 +60,7 @@ pnpm dev
 <details>
 <summary>Run local checks</summary>
 
-Running `pnpm install` at the repository root enables Husky. Build WASM before the first type check. Before each commit, Husky checks Rust formatting, TypeScript and translations across the working tree. Unstaged changes can block a commit. The hook leaves files and staging untouched. Pushing runs no local checks.
+Running `pnpm install` at the repository root enables Husky. Build WASM before the first type check. Husky uses staged paths to select Rust formatting, TypeScript and translation checks. Each selected check reads the working tree. Unstaged changes can block a commit. The hook leaves files and staging untouched. Pushing runs no local checks.
 
 The [Checks workflow](.github/workflows/checks.yml) runs on code pushes and pull requests to main and on manual dispatch. It builds the production web app, checks formatting, lint and binding drift, and runs both Python harness tests and the full Rust and frontend test suites. The Python harness tests do not launch the app; see the [desktop test guide](tests/ui/README.md) for native verification. Tag builds run Vite through Tauri when packaging the DMG. Run the checks locally with the following commands.
 
@@ -68,8 +68,7 @@ The [Checks workflow](.github/workflows/checks.yml) runs on code pushes and pull
 cargo fmt --all -- --check
 pnpm --dir web format:check
 pnpm --dir web lint
-pnpm --dir web build:wasm
-pnpm --dir web exec vite build
+pnpm --dir web build
 pnpm typecheck
 pnpm l10n-check
 python3 scripts/test_ui_fixture.py && python3 scripts/test_ui_runner.py
@@ -84,6 +83,8 @@ git diff --exit-code -- Cargo.lock pnpm-lock.yaml web/pnpm-lock.yaml
 
 <details>
 <summary>Build the DMG or install the CLI launcher</summary>
+
+For a local signed app without the disk image, run `pnpm build:app`. The app is in `target/aarch64-apple-darwin/release/bundle/macos/Rebased.app`.
 
 Run `pnpm build` to create the ARM64 DMG in `target/aarch64-apple-darwin/release/bundle/dmg/`. Verify the current DMG and generate its checksum with:
 

@@ -10,6 +10,7 @@ Cargo.lock.bak
 # Node / Web / Vite
 node_modules/
 /web/dist
+/web/.vite-build.*
 /web/.vite
 *.tsbuildinfo
 
@@ -26,6 +27,7 @@ node_modules/
 *.app
 
 # Local env / logs / IDE
+/home/
 .env
 .env.*
 *.log

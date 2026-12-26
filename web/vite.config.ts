@@ -11,6 +11,8 @@ export default defineConfig({
   },
   build: {
     target: 'esnext',
+    // Tauri embeds these assets locally, without HTTP compression.
+    reportCompressedSize: false,
     rollupOptions: {
       input: {
         main: resolve(__dirname, 'index.html'),

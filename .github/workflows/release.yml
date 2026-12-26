@@ -14,7 +14,7 @@ concurrency:
 jobs:
   verify-checks:
     runs-on: ubuntu-24.04
-    timeout-minutes: 42
+    timeout-minutes: 70
     permissions:
       actions: read
       contents: read
@@ -22,6 +22,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - run: python3 scripts/check-version.py "$GITHUB_REF_NAME"
       - name: Wait for Checks on the tagged commit
         env:
           GH_TOKEN: ${{ github.token }}
@@ -38,7 +39,6 @@ jobs:
         with:
           persist-credentials: false
       - run: |
-          python3 scripts/check-version.py "$GITHUB_REF_NAME"
           test "$(uname -m)" = arm64
           rustup toolchain install --no-self-update
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -53,6 +53,7 @@ jobs:
           name: macos-arm64
           path: target/aarch64-apple-darwin/release/bundle/dmg/*.dmg*
           if-no-files-found: error
+          compression-level: 0 # DMGs are already compressed.
           retention-days: 1
           overwrite: true
 

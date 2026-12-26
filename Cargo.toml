@@ -50,5 +50,10 @@ rebased-core = { path = "crates/rebased-core" }
 
 [profile.release]
 codegen-units = 1
-lto = true
+lto = "thin"
 opt-level = "s"
+
+# Parallelize native code generation without changing the WASM crate.
+[profile.release.package.rebased-rs]
+codegen-units = 16
+strip = "symbols"

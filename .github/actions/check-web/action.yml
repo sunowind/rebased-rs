@@ -4,14 +4,14 @@ runs:
   using: composite
   steps:
     - uses: ./.github/actions/setup-web
-    - name: Check frontend formatting and lint
+    - name: Build WASM while checking formatting and lint
       shell: bash
       run: |
+        pnpm --dir web build:wasm &
+        wasm=$!
         pnpm --dir web format:check
         pnpm --dir web lint
-    - name: Build WASM
-      shell: bash
-      run: pnpm --dir web build:wasm
+        wait "$wasm"
     - name: Check types and translations
       shell: bash
       run: |

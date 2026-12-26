@@ -60,7 +60,7 @@ pnpm dev
 <details>
 <summary>运行本地检查</summary>
 
-在根目录运行 `pnpm install` 会启用 Husky。首次检查类型前先构建 WASM。每次提交前，Husky 会检查整个工作区的 Rust 格式、TypeScript 类型和翻译。未暂存的改动也可能阻止提交，钩子不会改写文件或暂存区。推送时不运行本地检查。
+在根目录运行 `pnpm install` 会启用 Husky。首次检查类型前先构建 WASM。提交前，Husky 根据暂存路径选择 Rust 格式、TypeScript 类型和翻译检查，选中的检查会读取工作区。未暂存的改动也可能阻止提交，钩子不会改写文件或暂存区。推送时不运行本地检查。
 
 向 main 推送代码、向 main 提交 PR 或手动触发 [Checks](.github/workflows/checks.yml) 时，CI 会构建生产版前端、检查格式、lint 和类型绑定是否有差异，并运行两项 Python 测试工具自测以及完整的 Rust 和前端测试。两项 Python 自测不会启动桌面应用；实际原生验收见[桌面测试指南](tests/ui/README.md)。标签构建由 Tauri 在打包 DMG 时调用 Vite。可在本地运行以下检查。
 
@@ -68,8 +68,7 @@ pnpm dev
 cargo fmt --all -- --check
 pnpm --dir web format:check
 pnpm --dir web lint
-pnpm --dir web build:wasm
-pnpm --dir web exec vite build
+pnpm --dir web build
 pnpm typecheck
 pnpm l10n-check
 python3 scripts/test_ui_fixture.py && python3 scripts/test_ui_runner.py
@@ -84,6 +83,8 @@ git diff --exit-code -- Cargo.lock pnpm-lock.yaml web/pnpm-lock.yaml
 
 <details>
 <summary>打包 DMG 或安装命令行启动器</summary>
+
+本地只需验证签名后的应用时，运行 `pnpm build:app`，直接生成 `target/aarch64-apple-darwin/release/bundle/macos/Rebased.app`，跳过制作磁盘镜像。
 
 运行 `pnpm build`，ARM64 DMG 会生成到 `target/aarch64-apple-darwin/release/bundle/dmg/`。用以下命令验证当前版本的 DMG 并生成校验文件：
 

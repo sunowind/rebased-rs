@@ -12,6 +12,8 @@ export default defineConfig({
   plugins: [preact()],
   test: {
     environment: 'jsdom',
+    // Reuse jsdom workers while keeping a separate VM context per test file.
+    pool: 'vmThreads',
     globals: false,
     include: ['src/**/__tests__/**/*.test.{ts,tsx}'],
     restoreMocks: true,

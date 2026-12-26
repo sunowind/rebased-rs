@@ -8,7 +8,8 @@ default-run = "rebased-rs"
 
 [lib]
 name = "rebased_rs_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# The macOS executable links this library directly. Avoid two extra native bundles.
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build.workspace = true

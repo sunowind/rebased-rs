@@ -30,7 +30,7 @@ jobs:
       - run: rustup toolchain install --no-self-update
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - uses: ./.github/actions/check-web
-      - run: pnpm --dir web exec vite build
+      - run: pnpm --dir web exec bash ../scripts/build-web.sh
       - run: git diff --exit-code -- Cargo.lock pnpm-lock.yaml web/pnpm-lock.yaml
 
   checks:
@@ -52,7 +52,7 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '26.13.1'
-      - run: python3 scripts/test_ui_fixture.py && python3 scripts/test_ui_runner.py
+          package-manager-cache: false
       - name: Verify Git used by core tests
         run: |
           command -v git
@@ -60,9 +60,12 @@ jobs:
           # Some macOS test executors use system Git instead of the runner PATH.
           /usr/bin/git --version
           git merge-tree --write-tree --merge-base=HEAD HEAD HEAD > /dev/null
-      - name: Test Rust workspace including TypeScript binding drift
+      - name: Test UI harness and Rust workspace including TypeScript binding drift
         run: |
+          (python3 scripts/test_ui_fixture.py && python3 scripts/test_ui_runner.py) &
+          harness=$!
           unset REBASED_TYPES_WRITE
           cargo test --locked --workspace
+          wait "$harness"
       - run: cargo clippy --locked --workspace --all-targets
       - run: git diff --exit-code -- Cargo.lock pnpm-lock.yaml web/pnpm-lock.yaml

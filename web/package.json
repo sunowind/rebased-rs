@@ -9,7 +9,7 @@
     "build:wasm": "bash ../scripts/build-wasm.sh",
     "build:wasm:dev": "bash ../scripts/build-wasm.sh --dev",
     "dev": "bash ../scripts/build-wasm.sh --dev && vite",
-    "build": "bash ../scripts/build-wasm.sh && vite build",
+    "build": "bash ../scripts/build-wasm.sh && bash ../scripts/build-web.sh",
     "format": "biome format --write .",
     "format:check": "biome format .",
     "lint": "biome lint --error-on-warnings .",

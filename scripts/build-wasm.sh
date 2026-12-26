@@ -25,10 +25,15 @@ if ! command -v wasm-pack >/dev/null 2>&1; then
 fi
 
 if command -v rustup >/dev/null 2>&1; then
-  if ! rustup target list --installed | grep -q '^wasm32-unknown-unknown$'; then
+  if ! grep -Fxq 'wasm32-unknown-unknown' <<< "$(rustup target list --installed)"; then
     echo "error: rust target wasm32-unknown-unknown is not installed. Run: rustup target add wasm32-unknown-unknown" >&2
     exit 1
   fi
+fi
+
+# Keep the size-optimized WASM profile independent of native ThinLTO.
+if [[ "$profile" == "--release" ]]; then
+  export CARGO_PROFILE_RELEASE_LTO="${CARGO_PROFILE_RELEASE_LTO:-fat}"
 fi
 
 out_dir="$repo_root/web/src/wasm/pkg"
