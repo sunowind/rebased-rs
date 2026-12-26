@@ -6,11 +6,12 @@ use std::path::{Path, PathBuf};
 use rebased_core::exec::ExecOptions;
 use rebased_core::store::SETTINGS_KV_KEY;
 use rebased_types::{ExternalEditor, ExternalTerminal};
-use serde::Deserialize;
-use serde_json::{json, Value};
+#[cfg(test)]
+use serde_json::json;
+use serde_json::Value;
 use tauri::{AppHandle, Manager};
 
-use crate::errors::{invalid, not_found, parse_params, to_json};
+use crate::errors::{invalid, not_found, to_json};
 use crate::handlers::{
     cli_available, mac_app_exists, require_open_repo_or_worktree, require_root, spawn_launch,
     validate_open_path, validate_program, validate_repo_relative_path, Launch,
@@ -19,79 +20,34 @@ use crate::rpc::RpcError;
 use crate::windows;
 use crate::AppState;
 
-/// Dispatches `app.*`.
-pub async fn dispatch(
-    app: &AppHandle,
-    state: &AppState,
-    method: &str,
-    params: Option<Value>,
-) -> Result<Value, RpcError> {
-    match method {
-        "getState" => get_state(app, state),
-        "openRepo" => {
-            let p: OpenRepoParams = parse_params(params, "app.openRepo")?;
-            let summary = open_repo(state, &p.path).await?;
-            broadcast_repos(app, state);
-            Ok(summary)
-        }
-        "closeRepo" => {
-            let p: CloseRepoParams = parse_params(params, "app.closeRepo")?;
-            close_repo(state, &p.root)?;
-            broadcast_repos(app, state);
-            Ok(Value::Null)
-        }
-        "setActiveRepo" => {
-            let p: SetActiveRepoParams = parse_params(params, "app.setActiveRepo")?;
-            let root = set_active_repo(state, &p.root)?;
-            broadcast_repos(app, state);
-            Ok(json!({ "root": root }))
-        }
-        "pickAndOpenRepo" => {
-            let picked = pick_and_open_repo(app, state).await?;
-            if !picked.is_null() {
-                broadcast_repos(app, state);
-            }
-            Ok(picked)
-        }
-        "getConsoleHistory" => to_json(&state.executor.console_history()),
-        "clearConsole" => {
-            state.executor.clear_console();
-            Ok(Value::Null)
-        }
-        "updateSettings" => {
-            let patch = params.ok_or_else(|| invalid("app.updateSettings requires params"))?;
-            update_settings(app, state, patch)
-        }
-        "openInEditor" => open_in_editor(state, params).await,
-        "revealInFinder" => reveal_in_finder(state, params).await,
-        "openInTerminal" => open_in_terminal(state, params).await,
-        "openRemoteInBrowser" => open_remote_in_browser(state, params).await,
-        other => Err(crate::errors::unknown_method("app", other)),
-    }
-}
-
-/// `app.getState` → the serialized workbench state.
-fn get_state(app: &AppHandle, state: &AppState) -> Result<Value, RpcError> {
-    let settings = to_json(&state.store.get_settings()?)?;
-    let recent_repos = to_json(&state.store.list_recent_repos()?)?;
-    let repos = to_json(&state.repos.repo_summaries())?;
+fn get_state(app: &AppHandle, state: &AppState) -> Result<rebased_types::AppState, RpcError> {
+    let settings = state.store.get_settings()?;
+    let recent_repos = state.store.list_recent_repos()?;
+    let repos = state.repos.repo_summaries();
     let active_root = state.active_root();
     let active_repo = repos
-        .as_array()
-        .and_then(|list| {
-            list.iter()
-                .find(|r| r["root"].as_str() == active_root.as_deref())
-        })
-        .cloned()
-        .or_else(|| repos.as_array().and_then(|l| l.first().cloned()))
-        .unwrap_or(Value::Null);
-    Ok(json!({
-        "repos": repos,
-        "recentRepos": recent_repos,
-        "activeRepo": active_repo,
-        "theme": current_theme(app, &settings),
-        "settings": settings,
-    }))
+        .iter()
+        .find(|repo| Some(repo.root.as_str()) == active_root.as_deref())
+        .or_else(|| repos.first())
+        .cloned();
+    let theme = serde_json::from_value(current_theme(app, &to_json(&settings)?)).map_err(|e| {
+        RpcError::new(
+            "unknown",
+            format!("app.getState result deserialization failed: {e}"),
+        )
+    })?;
+    Ok(rebased_types::AppState {
+        repos,
+        recent_repos,
+        active_repo,
+        theme,
+        settings,
+    })
+}
+
+/// JSON summary for existing CLI and operation callers.
+pub async fn open_repo(state: &AppState, path: &str) -> Result<Value, RpcError> {
+    to_json(&open_repo_summary(state, path).await?)
 }
 
 /// Effective theme right now (docs/CONTRACTS.md §3 `app/theme`).
@@ -105,7 +61,10 @@ pub(crate) fn current_theme(app: &AppHandle, settings: &Value) -> Value {
 
 /// Opens the repository at `path` through the `RepositoryManager` (FSEvents
 /// watcher + cached summary), persists it and activates it.
-pub async fn open_repo(state: &AppState, path: &str) -> Result<Value, RpcError> {
+pub(crate) async fn open_repo_summary(
+    state: &AppState,
+    path: &str,
+) -> Result<rebased_types::RepoSummary, RpcError> {
     let path = path.trim();
     if path.is_empty() {
         return Err(invalid("app.openRepo requires a non-empty path"));
@@ -115,13 +74,9 @@ pub async fn open_repo(state: &AppState, path: &str) -> Result<Value, RpcError> 
         .open(Path::new(path))
         .await?
         .ok_or_else(|| invalid(format!("not a git repository: {path}")))?;
-    let summary = to_json(&repo.summary())?;
-    let root = summary["root"]
-        .as_str()
-        .ok_or_else(|| invalid("repository root is unavailable"))?
-        .to_string();
-    state.store.add_open_repo(&root)?;
-    state.set_active_root(Some(root));
+    let summary = repo.summary();
+    state.store.add_open_repo(&summary.root)?;
+    state.set_active_root(Some(summary.root.clone()));
     Ok(summary)
 }
 
@@ -165,7 +120,10 @@ pub fn close_repo(state: &AppState, root: &str) -> Result<(), RpcError> {
 
 /// `app.pickAndOpenRepo` — native folder picker; cancellation returns
 /// `null` (not an error, docs/CONTRACTS.md §4).
-pub async fn pick_and_open_repo(app: &AppHandle, state: &AppState) -> Result<Value, RpcError> {
+async fn pick_and_open_repo(
+    app: &AppHandle,
+    state: &AppState,
+) -> Result<Option<rebased_types::RepoSummary>, RpcError> {
     let dialog_app = app.clone();
     let picked = tauri::async_runtime::spawn_blocking(move || {
         use tauri_plugin_dialog::DialogExt;
@@ -174,18 +132,29 @@ pub async fn pick_and_open_repo(app: &AppHandle, state: &AppState) -> Result<Val
     .await
     .map_err(|e| RpcError::new("unknown", format!("folder picker task failed: {e}")))?;
     match picked {
-        None => Ok(Value::Null),
+        None => Ok(None),
         Some(file_path) => {
             let path = file_path
                 .into_path()
                 .map_err(|e| invalid(format!("selected folder is not accessible: {e}")))?;
-            open_repo(state, &path.to_string_lossy()).await
+            open_repo_summary(state, &path.to_string_lossy())
+                .await
+                .map(Some)
         }
     }
 }
 
 /// `app.updateSettings` — partial patch merged onto the persisted settings.
-fn update_settings(app: &AppHandle, state: &AppState, patch: Value) -> Result<Value, RpcError> {
+fn update_settings(
+    app: &AppHandle,
+    state: &AppState,
+    patch: AppSettingsPatch,
+) -> Result<rebased_types::AppSettings, RpcError> {
+    let patch = serde_json::to_value(patch).map_err(|e| {
+        invalid(format!(
+            "app.updateSettings params serialization failed: {e}"
+        ))
+    })?;
     validate_settings_patch(&patch)?;
     let current = to_json(&state.store.get_settings()?)?;
     let mut merged = current.clone();
@@ -204,7 +173,12 @@ fn update_settings(app: &AppHandle, state: &AppState, patch: Value) -> Result<Va
             let _ = tauri_specta::Event::emit(&AppThemeEvent { theme }, app);
         }
     }
-    Ok(merged)
+    serde_json::from_value(merged).map_err(|e| {
+        RpcError::new(
+            "unknown",
+            format!("app.updateSettings result deserialization failed: {e}"),
+        )
+    })
 }
 
 /// `Partial<AppSettings>` semantics: present keys override, absent keys keep
@@ -359,8 +333,7 @@ fn validate_line(line: Option<u32>) -> Result<Option<u32>, RpcError> {
 }
 
 /// `app.openInEditor { root, path?, line? }`.
-async fn open_in_editor(state: &AppState, params: Option<Value>) -> Result<Value, RpcError> {
-    let p: OpenTargetParams = parse_params(params, "app.openInEditor")?;
+async fn open_in_editor(state: &AppState, p: AppOpenTargetParams) -> Result<(), RpcError> {
     let line = validate_line(p.line)?;
     let target = resolve_open_target(state, p.root, p.path).await?;
     let settings = state.store.get_settings()?;
@@ -372,21 +345,19 @@ async fn open_in_editor(state: &AppState, params: Option<Value>) -> Result<Value
         &EditorAvailability::detect(),
     )?;
     spawn_launch(&launch)?;
-    Ok(Value::Null)
+    Ok(())
 }
 
 /// `app.revealInFinder { root, path? }`.
-async fn reveal_in_finder(state: &AppState, params: Option<Value>) -> Result<Value, RpcError> {
-    let p: OpenTargetParams = parse_params(params, "app.revealInFinder")?;
+async fn reveal_in_finder(state: &AppState, p: AppOpenTargetParams) -> Result<(), RpcError> {
     let target = resolve_open_target(state, p.root, p.path).await?;
     spawn_launch(&reveal_launch(&target.absolute, target.relative.is_some()))?;
-    Ok(Value::Null)
+    Ok(())
 }
 
 /// `app.openInTerminal { root, path? }`: the parent directory of a file, the
 /// directory itself otherwise.
-async fn open_in_terminal(state: &AppState, params: Option<Value>) -> Result<Value, RpcError> {
-    let p: OpenTargetParams = parse_params(params, "app.openInTerminal")?;
+async fn open_in_terminal(state: &AppState, p: AppOpenTargetParams) -> Result<(), RpcError> {
     let target = resolve_open_target(state, p.root, p.path).await?;
     let dir = working_directory(&target.absolute);
     let settings = state.store.get_settings()?;
@@ -399,7 +370,7 @@ async fn open_in_terminal(state: &AppState, params: Option<Value>) -> Result<Val
         let bin = crate::handlers::resolve_herdr_cli().unwrap_or_else(|| "herdr-app".to_string());
         let existing = herdr_space_id_for_dir(&bin, &dir).await;
         spawn_launch(&herdr_launch_for_dir(&bin, &dir, existing.as_deref()))?;
-        return Ok(Value::Null);
+        return Ok(());
     }
     let launch = terminal_launch(
         settings.external_terminal,
@@ -408,22 +379,18 @@ async fn open_in_terminal(state: &AppState, params: Option<Value>) -> Result<Val
         &avail,
     )?;
     spawn_launch(&launch)?;
-    Ok(Value::Null)
+    Ok(())
 }
 
 /// `app.openRemoteInBrowser { root, remote?, hash?, path?, line? }`.
-async fn open_remote_in_browser(
-    state: &AppState,
-    params: Option<Value>,
-) -> Result<Value, RpcError> {
-    let p: OpenRemoteParams = parse_params(params, "app.openRemoteInBrowser")?;
+async fn open_remote_in_browser(state: &AppState, p: AppOpenRemoteParams) -> Result<(), RpcError> {
     let line = validate_line(p.line)?;
     let target = resolve_open_target(state, p.root, p.path).await?;
     let remote_url = remote_url_of(state, &target.root, p.remote.as_deref()).await?;
     let hash = p.hash.as_deref().map(str::trim).filter(|h| !h.is_empty());
     let url = remote_web_url(&remote_url, hash, target.relative.as_deref(), line)?;
     crate::handlers::open_http_url(&url)?;
-    Ok(Value::Null)
+    Ok(())
 }
 
 /// Directory of a terminal launch: the file's parent when `path` is a file.
@@ -1160,85 +1127,6 @@ pub fn broadcast_repos(app: &AppHandle, state: &AppState) {
     let _ = tauri_specta::Event::emit(&AppReposEvent { repos: summaries }, app);
 }
 
-/// `app.openRepo { path }`.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct OpenRepoParams {
-    path: String,
-}
-
-/// `app.closeRepo { root }`.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CloseRepoParams {
-    root: String,
-}
-
-/// `app.setActiveRepo { root }`.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SetActiveRepoParams {
-    root: String,
-}
-
-/// `app.openInEditor` / `app.revealInFinder` / `app.openInTerminal` params.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct OpenTargetParams {
-    root: Option<String>,
-    path: Option<String>,
-    line: Option<u32>,
-}
-
-/// `app.openRemoteInBrowser` params.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct OpenRemoteParams {
-    root: Option<String>,
-    remote: Option<String>,
-    hash: Option<String>,
-    path: Option<String>,
-    line: Option<u32>,
-}
-
-// =====================================================================
-// Stage 2A — strongly typed tauri-specta commands & events.
-//
-// The legacy `dispatch(...)` above stays untouched. Every typed command is a
-// thin wrapper that re-invokes the very same dispatcher with its params
-// serialized to the frozen `Value` envelope, so path validation, cancellation
-// and the `app/repos` / `app/theme` broadcasts are bit-for-bit identical
-// during the Stage 2 transition. The result `Value` is decoded back into the
-// matching `rebased_types` DTO (or a small command-local response type).
-// =====================================================================
-
-/// Serializes a typed command's params into the legacy dispatcher's `Value`
-/// envelope. Shared by every Stage 2A domain.
-pub(crate) fn typed_params<T: serde::Serialize>(
-    params: &T,
-    context: &str,
-) -> Result<Value, RpcError> {
-    serde_json::to_value(params).map_err(|e| {
-        RpcError::new(
-            "invalid",
-            format!("{context} params serialization failed: {e}"),
-        )
-    })
-}
-
-/// Decodes the legacy dispatcher's `Value` result back into a typed DTO.
-pub(crate) fn typed_result<T: serde::de::DeserializeOwned>(
-    value: Value,
-    context: &str,
-) -> Result<T, RpcError> {
-    serde_json::from_value(value).map_err(|e| {
-        RpcError::new(
-            "unknown",
-            format!("{context} result deserialization failed: {e}"),
-        )
-    })
-}
-
 // --------------------------------------------------------------- events
 
 /// `app` / `repos` — full list of open repositories.
@@ -1435,8 +1323,7 @@ pub async fn app_get_state(
     app: tauri::AppHandle,
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<rebased_types::AppState, crate::rpc::RpcError> {
-    let value = dispatch(&app, state.inner(), "getState", None).await?;
-    typed_result(value, "app.getState")
+    get_state(&app, state.inner())
 }
 
 #[tauri::command]
@@ -1446,14 +1333,9 @@ pub async fn app_open_repo(
     state: tauri::State<'_, crate::AppState>,
     params: AppOpenRepoParams,
 ) -> Result<rebased_types::RepoSummary, crate::rpc::RpcError> {
-    let value = dispatch(
-        &app,
-        state.inner(),
-        "openRepo",
-        Some(typed_params(&params, "app.openRepo")?),
-    )
-    .await?;
-    typed_result(value, "app.openRepo")
+    let summary = open_repo_summary(state.inner(), &params.path).await?;
+    broadcast_repos(&app, state.inner());
+    Ok(summary)
 }
 
 #[tauri::command]
@@ -1463,13 +1345,8 @@ pub async fn app_close_repo(
     state: tauri::State<'_, crate::AppState>,
     params: AppCloseRepoParams,
 ) -> Result<(), crate::rpc::RpcError> {
-    dispatch(
-        &app,
-        state.inner(),
-        "closeRepo",
-        Some(typed_params(&params, "app.closeRepo")?),
-    )
-    .await?;
+    close_repo(state.inner(), &params.root)?;
+    broadcast_repos(&app, state.inner());
     Ok(())
 }
 
@@ -1480,14 +1357,9 @@ pub async fn app_set_active_repo(
     state: tauri::State<'_, crate::AppState>,
     params: AppSetActiveRepoParams,
 ) -> Result<AppSetActiveRepoResult, crate::rpc::RpcError> {
-    let value = dispatch(
-        &app,
-        state.inner(),
-        "setActiveRepo",
-        Some(typed_params(&params, "app.setActiveRepo")?),
-    )
-    .await?;
-    typed_result(value, "app.setActiveRepo")
+    let root = set_active_repo(state.inner(), &params.root)?;
+    broadcast_repos(&app, state.inner());
+    Ok(AppSetActiveRepoResult { root })
 }
 
 #[tauri::command]
@@ -1496,27 +1368,29 @@ pub async fn app_pick_and_open_repo(
     app: tauri::AppHandle,
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<Option<rebased_types::RepoSummary>, crate::rpc::RpcError> {
-    let value = dispatch(&app, state.inner(), "pickAndOpenRepo", None).await?;
-    typed_result(value, "app.pickAndOpenRepo")
+    let picked = pick_and_open_repo(&app, state.inner()).await?;
+    if picked.is_some() {
+        broadcast_repos(&app, state.inner());
+    }
+    Ok(picked)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn app_get_console_history(
-    app: tauri::AppHandle,
+    _app: tauri::AppHandle,
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<Vec<rebased_types::ConsoleLineEvent>, crate::rpc::RpcError> {
-    let value = dispatch(&app, state.inner(), "getConsoleHistory", None).await?;
-    typed_result(value, "app.getConsoleHistory")
+    Ok(state.executor.console_history())
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn app_clear_console(
-    app: tauri::AppHandle,
+    _app: tauri::AppHandle,
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<(), crate::rpc::RpcError> {
-    dispatch(&app, state.inner(), "clearConsole", None).await?;
+    state.executor.clear_console();
     Ok(())
 }
 
@@ -1527,14 +1401,7 @@ pub async fn app_update_settings(
     state: tauri::State<'_, crate::AppState>,
     params: AppSettingsPatch,
 ) -> Result<rebased_types::AppSettings, crate::rpc::RpcError> {
-    let value = dispatch(
-        &app,
-        state.inner(),
-        "updateSettings",
-        Some(typed_params(&params, "app.updateSettings")?),
-    )
-    .await?;
-    typed_result(value, "app.updateSettings")
+    update_settings(&app, state.inner(), params)
 }
 
 #[tauri::command]
@@ -1544,17 +1411,7 @@ pub async fn app_open_in_editor(
     state: tauri::State<'_, crate::AppState>,
     params: AppOpenTargetParams,
 ) -> Result<(), crate::rpc::RpcError> {
-    let result = async {
-        dispatch(
-            &app,
-            state.inner(),
-            "openInEditor",
-            Some(typed_params(&params, "app.openInEditor")?),
-        )
-        .await?;
-        Ok(())
-    }
-    .await;
+    let result = open_in_editor(state.inner(), params).await;
     report_app_error(&app, "Open in Editor", result)
 }
 
@@ -1565,17 +1422,7 @@ pub async fn app_reveal_in_finder(
     state: tauri::State<'_, crate::AppState>,
     params: AppOpenTargetParams,
 ) -> Result<(), crate::rpc::RpcError> {
-    let result = async {
-        dispatch(
-            &app,
-            state.inner(),
-            "revealInFinder",
-            Some(typed_params(&params, "app.revealInFinder")?),
-        )
-        .await?;
-        Ok(())
-    }
-    .await;
+    let result = reveal_in_finder(state.inner(), params).await;
     report_app_error(&app, "Reveal in Finder", result)
 }
 
@@ -1586,17 +1433,7 @@ pub async fn app_open_in_terminal(
     state: tauri::State<'_, crate::AppState>,
     params: AppOpenTargetParams,
 ) -> Result<(), crate::rpc::RpcError> {
-    let result = async {
-        dispatch(
-            &app,
-            state.inner(),
-            "openInTerminal",
-            Some(typed_params(&params, "app.openInTerminal")?),
-        )
-        .await?;
-        Ok(())
-    }
-    .await;
+    let result = open_in_terminal(state.inner(), params).await;
     report_app_error(&app, "Open in Terminal", result)
 }
 
@@ -1607,17 +1444,7 @@ pub async fn app_open_remote_in_browser(
     state: tauri::State<'_, crate::AppState>,
     params: AppOpenRemoteParams,
 ) -> Result<(), crate::rpc::RpcError> {
-    let result = async {
-        dispatch(
-            &app,
-            state.inner(),
-            "openRemoteInBrowser",
-            Some(typed_params(&params, "app.openRemoteInBrowser")?),
-        )
-        .await?;
-        Ok(())
-    }
-    .await;
+    let result = open_remote_in_browser(state.inner(), params).await;
     report_app_error(&app, "Open Remote in Browser", result)
 }
 
@@ -2448,7 +2275,9 @@ mod tests {
     async fn worktree_browser_targets_reject_missing_and_local_remotes_before_launch() {
         use crate::handlers::test_support::{commit_all, git, isolated, write, Cleanup};
 
-        if !isolated("handlers::app::tests::worktree_browser_targets_reject_missing_and_local_remotes_before_launch") {
+        if !isolated(
+            "handlers::app::tests::worktree_browser_targets_reject_missing_and_local_remotes_before_launch",
+        ) {
             return;
         }
         let mut cleanup = Cleanup::new();

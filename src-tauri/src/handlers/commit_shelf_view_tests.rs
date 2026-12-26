@@ -65,9 +65,16 @@ async fn shelf_view_reads_only_exact_stored_blobs_from_the_selected_shelf_root()
         (ra, &shelves[0], "A", paths[1]),
         (rb, &shelves[1], "B", paths[1]),
     ] {
-        let request = shelf_diff_request(&state, &json!({"id":shelf.id,"path":path}), false)
-            .await
-            .unwrap();
+        let request = shelf_diff_request(
+            &state,
+            CommitShelfDiffParams {
+                id: shelf.id.clone(),
+                path: path.into(),
+            },
+            false,
+        )
+        .await
+        .unwrap();
         assert_eq!(request.repo_root, root);
         assert_eq!(request.path, path);
         assert!(request.old_path.is_none());
@@ -90,14 +97,20 @@ async fn shelf_view_reads_only_exact_stored_blobs_from_the_selected_shelf_root()
     }
     assert!(shelf_diff_request(
         &state,
-        &json!({"id":shelves[0].id,"path":"added.txt"}),
+        CommitShelfDiffParams {
+            id: shelves[0].id.clone(),
+            path: "added.txt".into()
+        },
         false
     )
     .await
     .is_err());
     assert!(shelf_diff_request(
         &state,
-        &json!({"id":shelves[0].id,"path":"nested/not-present.txt"}),
+        CommitShelfDiffParams {
+            id: shelves[0].id.clone(),
+            path: "nested/not-present.txt".into()
+        },
         false
     )
     .await

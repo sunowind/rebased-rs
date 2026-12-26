@@ -1,9 +1,5 @@
-//! RPC namespace handlers (the routing table of docs/CONTRACTS.md §2.3).
-//!
-//! Every namespace lives in its own module and exposes
-//! `dispatch(app, state, method, params)` (or an instance variant taking the
-//! routed id). The Tauri-free `*_core` helpers hold the actual work so the
-//! end-to-end smoke test can drive them without an `AppHandle`.
+//! Typed Tauri commands grouped by namespace. Tauri-free helpers let tests
+//! exercise the underlying operations without an AppHandle.
 
 pub mod app;
 pub mod blame;

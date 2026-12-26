@@ -21,9 +21,7 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Manager, State};
 
 use crate::dialog_host::{emit_typed, show_dialog, DialogMethods, DialogStep};
-use crate::errors::{
-    bool_field, invalid, not_found, str_field, str_list_field, to_json, unknown_method,
-};
+use crate::errors::{bool_field, invalid, not_found, str_field, to_json};
 use crate::handlers::dialog::{self, confirm_props};
 use crate::handlers::ops::outcome_json;
 use crate::handlers::{
@@ -35,7 +33,7 @@ use crate::windows::{self, DiffWindowRequest};
 use crate::AppState;
 
 /// Toast title for `commit.*` methods that do not already emit an error toast
-/// internally or inline in `dispatch_inner`.
+/// inside their command or dialog handler.
 fn missing_error_toast_title(method: &str) -> Option<&'static str> {
     match method {
         "refresh" => Some("Refresh"),
@@ -62,374 +60,48 @@ fn missing_error_toast_title(method: &str) -> Option<&'static str> {
     }
 }
 
-/// Dispatches `commit.*`.
-pub async fn dispatch(
+/// Finish only after the operation has released the commit lock. A failed
+/// broadcast follows the same toast policy as the operation itself.
+async fn finish<T>(
     app: &AppHandle,
     state: &AppState,
     method: &str,
-    params: Option<Value>,
-) -> Result<Value, RpcError> {
-    let result = dispatch_inner(app, state, method, params).await;
-    if let Err(ref error) = result {
+    result: Result<T, RpcError>,
+) -> Result<T, RpcError> {
+    let result = match result {
+        Ok(value) if is_mutating(method) => broadcast_state(app, state).await.map(|()| value),
+        other => other,
+    };
+    result.inspect_err(|error| {
         if let Some(title) = missing_error_toast_title(method) {
             crate::events::emit_error_toast_if_not_cancelled(app, title, error);
         }
-    }
-    result
+    })
 }
 
-async fn dispatch_inner(
+/// Cancelled changelist and import dialogs leave the original view untouched.
+async fn finish_dialog(
     app: &AppHandle,
     state: &AppState,
     method: &str,
-    params: Option<Value>,
-) -> Result<Value, RpcError> {
-    let params = params.unwrap_or(Value::Null);
-    let value = match method {
-        "ready" => ready_state(state).await?,
-        "refresh" => {
-            state.commit.lock().await.refresh().await?;
-            Value::Null
-        }
-        "setIncluded" => {
-            let keys = str_list_field(&params, "keys");
-            let value = bool_field(&params, "value");
-            state.commit.lock().await.set_included(&keys, value)?;
-            Value::Null
-        }
-        "setIncludedExactly" => {
-            let keys = str_list_field(&params, "keys");
-            select_commit_files(state, &keys)
-                .await
-                .inspect_err(|error| {
-                    crate::events::emit_error_toast(app, "Commit Files", error.message.clone());
-                })?;
-            Value::Null
-        }
-        "setSettings" => set_settings(state, &params).await?,
-        "commit" => commit(app, state, &params).await?,
-        "amendMessage" => {
-            let root = str_field(&params, "root");
-            let hash = str_field(&params, "hash");
-            let message = state
-                .commit
-                .lock()
-                .await
-                .amend_message(root.as_deref(), hash.as_deref())
-                .await?;
-            Value::String(message)
-        }
-        "amendCandidates" => {
-            let list = state.commit.lock().await.amend_candidates().await?;
-            to_json(&list)?
-        }
-        "saveDraft" => {
-            let message = str_field(&params, "message").unwrap_or_default();
-            state.commit.lock().await.save_draft(&message)?;
-            Value::Null
-        }
-        "defaultAuthor" => {
-            let author = state.commit.lock().await.default_author().await?;
-            Value::String(author)
-        }
-        "identity" => {
-            let identity = state
-                .commit
-                .lock()
-                .await
-                .identity_for_root(str_field(&params, "root").as_deref())
-                .await?;
-            to_json(&identity)?
-        }
-        "setOptions" => {
-            set_options(state, &params).await?;
-            Value::Null
-        }
-        "rollback" => rollback(app, state, &params).await?,
-        "addToVcs" => {
-            let keys = str_list_field(&params, "keys");
-            add_untracked(state, &keys).await.inspect_err(|error| {
-                crate::events::emit_error_toast(app, "Add to VCS", error.message.clone());
-            })?;
-            Value::Null
-        }
-        "removeFromVcs" => {
-            let keys = str_list_field(&params, "keys");
-            state.commit.lock().await.remove_from_vcs(&keys).await?;
-            Value::Null
-        }
-        "ignore" => {
-            let keys = str_list_field(&params, "keys");
-            state.commit.lock().await.ignore(&keys)?;
-            Value::Null
-        }
-        "deleteFiles" => {
-            let keys = str_list_field(&params, "keys");
-            if let Err(error) = confirmed_delete_files(state, &keys, |props| {
-                show_dialog(app, &state.dialogs, "confirm", props, None)
-            })
-            .await
-            {
-                crate::events::emit_error_toast(app, "Delete Files", error.message.clone());
-                return Err(error);
-            }
-            Value::Null
-        }
-        "newChangelist" => {
-            if !new_changelist(app, state, &params).await? {
-                return Ok(Value::Null);
-            }
-            Value::Null
-        }
-        "editChangelist" => {
-            let edited = edit_changelist(app, state, &params)
-                .await
-                .inspect_err(|error| {
-                    crate::events::emit_error_toast(app, "Edit Changelist", error.message.clone());
-                })?;
-            if !edited {
-                return Ok(Value::Null);
-            }
-            Value::Null
-        }
-        "removeChangelist" => {
-            let removed = confirmed_remove_changelist(state, &params, |props| {
-                show_dialog(app, &state.dialogs, "confirm", props, None)
-            })
-            .await
-            .inspect_err(|error| {
-                crate::events::emit_error_toast(app, "Delete Changelist", error.message.clone());
-            })?;
-            if !removed {
-                return Ok(Value::Null);
-            }
-            Value::Null
-        }
-        "setActiveChangelist" => {
-            activate_changelist(state, &params)
-                .await
-                .inspect_err(|error| {
-                    crate::events::emit_error_toast(
-                        app,
-                        "Set Active Changelist",
-                        error.message.clone(),
-                    );
-                })?;
-            Value::Null
-        }
-        "moveToChangelist" => move_to_changelist(state, &params)
-            .await
-            .inspect_err(|error| {
-                crate::events::emit_error_toast(
-                    app,
-                    "Move to Another Changelist",
-                    error.message.clone(),
-                );
-            })?,
-        "shelve" => shelve(app, state, &params).await?,
-        "shelveSilently" => {
-            let keys = params
-                .get("keys")
-                .and_then(Value::as_array)
-                .ok_or_else(|| invalid("Select the files to shelve."))?;
-            let keys: Vec<_> = keys
-                .iter()
-                .map(|value| {
-                    value
-                        .as_str()
-                        .map(str::to_owned)
-                        .ok_or_else(|| invalid("Select the files to shelve."))
-                })
-                .collect::<Result<_, _>>()?;
-            state
-                .commit
-                .lock()
-                .await
-                .shelve_silently(&keys)
-                .await
-                .map_err(|error| {
-                    let error = RpcError::from(error);
-                    crate::events::emit_error_toast(app, "Shelve Changes", error.message.clone());
-                    error
-                })?;
-            Value::Null
-        }
-        "unshelve" => unshelve(app, state, &params).await?,
-        "unshelveSilently" => {
-            let ids = str_list_field(&params, "ids");
-            let paths = non_empty_list(&params, "paths");
-            state
-                .commit
-                .lock()
-                .await
-                .unshelve_silently(&ids, paths.as_deref())
-                .await?;
-            Value::Null
-        }
-        "deleteShelves" => {
-            let ids = str_list_field(&params, "ids");
-            let mut commit = state.commit.lock().await;
-            let view = commit.build_state().await?;
-            // Shelves already in "Recently Deleted" are removed for good.
-            let permanently = shelves_in_recycle_bin(&view.shelves, &ids);
-            commit.delete_shelves(&ids, permanently)?;
-            Value::Null
-        }
-        "deleteShelfFiles" => {
-            let id = require_id(&params, "commit.deleteShelfFiles")?;
-            let paths = str_list_field(&params, "paths");
-            state.commit.lock().await.delete_shelf_files(&id, &paths)?;
-            Value::Null
-        }
-        "restoreShelves" => {
-            let ids = str_list_field(&params, "ids");
-            state.commit.lock().await.restore_shelves(&ids)?;
-            Value::Null
-        }
-        "cleanShelves" => clean_shelves(app, state, &params).await?,
-        "renameShelf" => rename_shelf(app, state, &params).await?,
-        "createPatch" => create_patch(app, state, &params).await?,
-        "copyPatch" => {
-            let keys = str_list_field(&params, "keys");
-            let patch = state
-                .commit
-                .lock()
-                .await
-                .create_patch(&keys, false, None)
-                .await?;
-            write_clipboard(app, &patch)?;
-            Value::Null
-        }
-        "importPatches" => {
-            let dialog_app = app.clone();
-            let imported = import_patches(state, &params, move |root| async move {
-                tauri::async_runtime::spawn_blocking(move || {
-                    use tauri_plugin_dialog::DialogExt;
-                    dialog_app
-                        .dialog()
-                        .file()
-                        .set_title(format!("Import Patches into {root}"))
-                        .set_directory(root)
-                        .blocking_pick_files()
-                })
-                .await
-                .map_err(|e| RpcError::new("unknown", format!("file picker task failed: {e}")))
-            })
-            .await
-            .inspect_err(|error| {
-                crate::events::emit_error_toast(app, "Import Patches", error.message.clone());
-            })?;
-            if !imported {
-                return Ok(Value::Null);
-            }
-            Value::Null
-        }
-        "shelfDiff" => shelf_diff(app, state, &params, false).await?,
-        "shelfCompareWithLocal" => shelf_diff(app, state, &params, true).await?,
-        "shelfCreatePatch" => shelf_patch(app, state, &params, false).await?,
-        "shelfCopyPatch" => shelf_patch(app, state, &params, true).await?,
-        "stashChanges" => stash_changes(app, state, &params).await?,
-        "stashFiles" => {
-            let root = params["root"]
-                .as_str()
-                .ok_or_else(|| invalid("commit.stashFiles requires a root"))?;
-            let hash = params["hash"]
-                .as_str()
-                .or_else(|| params["ref"].as_str())
-                .ok_or_else(|| invalid("commit.stashFiles requires a hash"))?;
-            let files = unstash_view_files(state, root, hash).await?;
-            to_json(&files)?
-        }
-        "stashApply" => {
-            let root = str_field(&params, "root")
-                .ok_or_else(|| invalid("commit.stashApply requires a root"))?;
-            let hash = str_field(&params, "ref")
-                .ok_or_else(|| invalid("commit.stashApply requires a stash hash"))?;
-            let pop = bool_field(&params, "pop");
-            let title = if pop {
-                "Could not pop stash"
-            } else {
-                "Could not apply stash"
-            };
-            let outcome = apply_stash_row(
-                state,
-                &root,
-                &hash,
-                pop,
-                bool_field(&params, "reinstateIndex"),
-            )
-            .await
-            .inspect_err(|error| {
-                crate::events::emit_error_toast(app, title, error.message.clone());
-            })?;
-            if let Some(repo) = state.repos.get(&root) {
-                let _ = repo.refresh().await;
-            }
-            if let Err(error) = require_stash_applied(&outcome) {
-                crate::events::emit_error_toast(app, title, error.message);
-            }
-            to_json(&outcome)?
-        }
-        "unstashAs" => unstash_as(app, state, &params).await.inspect_err(|error| {
-            crate::events::emit_error_toast(app, "Unstash Changes", error.message.clone());
-        })?,
-        "stashDrop" => {
-            let root = str_field(&params, "root")
-                .ok_or_else(|| invalid("commit.stashDrop requires a root"))?;
-            let hash = str_field(&params, "ref")
-                .ok_or_else(|| invalid("commit.stashDrop requires a stash hash"))?;
-            confirmed_stash_delete(app, state, &root, Some(&hash))
-                .await
-                .map_err(|error| report_stash_delete_error(app, error))?;
-            Value::Null
-        }
-        "stashClear" => {
-            let root = str_field(&params, "root")
-                .ok_or_else(|| invalid("commit.stashClear requires a root"))?;
-            confirmed_stash_delete(app, state, &root, None)
-                .await
-                .map_err(|error| report_stash_delete_error(app, error))?;
-            Value::Null
-        }
-        "stashDiff" => stash_diff(app, state, &params).await?,
-        "showDiff" | "previewDiff" => show_diff(app, state, &params).await?,
-        "openSource" => open_source(state, &params)?,
-        "copyPath" => copy_path(state, &params, |text| write_clipboard(app, text))
-            .await
-            .inspect_err(|error| {
-                crate::events::emit_error_toast(app, "Copy Path/Reference", error.message.clone());
-            })?,
-        "resolveConflicts" => {
-            match str_field(&params, "root") {
-                Some(root) => {
-                    dialog::start_conflicts_dialog(app, state, &root).await?;
-                }
-                None => {
-                    let started = dialog::start_conflicts_for_open_repos(app, state).await?;
-                    if started == 0 {
-                        return Err(invalid("There are no conflicts to resolve"));
-                    }
-                }
-            }
-            Value::Null
-        }
-        "mergeConflict" => merge_conflict(app, state, &params).await?,
-        "acceptYours" | "acceptTheirs" | "revertResolved" => {
-            conflict_action(state, method, &params)
-                .await
-                .inspect_err(|error| {
-                    crate::events::emit_error_toast(app, "Merge Conflicts", error.message.clone());
-                })?
-        }
-        "operation" => operation(app, state, &params).await.inspect_err(|error| {
-            crate::events::emit_error_toast(app, "Git Operation", error.message.clone());
-        })?,
-        other => return Err(unknown_method("commit", other)),
-    };
-    if is_mutating(method) {
-        broadcast_state(app, state).await?;
+    result: Result<bool, RpcError>,
+) -> Result<(), RpcError> {
+    if matches!(result, Ok(false)) {
+        return Ok(());
     }
-    Ok(value)
+    finish(app, state, method, result.map(|_| ())).await
+}
+
+/// Match str_field's whitespace and empty-string semantics for typed fields.
+fn trimmed(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn selected_keys(keys: Vec<String>, context: &str) -> Result<Vec<String>, RpcError> {
+    if keys.is_empty() {
+        return Err(invalid(format!("{context}: no files selected")));
+    }
+    Ok(keys)
 }
 
 // Do not follow the leaf: deleting a symlink removes the link, not its target.
@@ -596,38 +268,42 @@ pub async fn broadcast_state(app: &AppHandle, state: &AppState) -> Result<(), Rp
     Ok(())
 }
 
-/// `commit.ready` payload `{ state, draft }` (also used by the smoke test).
-pub async fn ready_state(state: &AppState) -> Result<Value, RpcError> {
-    let (view, draft) = state.commit.lock().await.ready().await?;
-    Ok(json!({ "state": to_json(&view)?, "draft": draft }))
+async fn ready(state: &AppState) -> Result<CommitReadyResult, RpcError> {
+    let (state, draft) = state.commit.lock().await.ready().await?;
+    Ok(CommitReadyResult { state, draft })
 }
 
-async fn set_settings(state: &AppState, params: &Value) -> Result<Value, RpcError> {
+#[cfg(test)]
+pub async fn ready_state(state: &AppState) -> Result<Value, RpcError> {
+    to_json(&ready(state).await?)
+}
+
+async fn set_settings(state: &AppState, params: CommitSettingsPatch) -> Result<(), RpcError> {
     let mut commit = state.commit.lock().await;
     let mut settings = commit.settings()?;
     apply_view_settings_patch(&mut settings, params);
     commit.set_settings(&settings)?;
-    Ok(Value::Null)
+    Ok(())
 }
 
 /// Applies a `Partial<CommitViewSettings>` patch.
-pub fn apply_view_settings_patch(settings: &mut CommitViewSettings, patch: &Value) {
-    if let Some(v) = patch.get("groupByDirectory").and_then(Value::as_bool) {
+pub fn apply_view_settings_patch(settings: &mut CommitViewSettings, patch: CommitSettingsPatch) {
+    if let Some(v) = patch.group_by_directory {
         settings.group_by_directory = v;
     }
-    if let Some(v) = patch.get("groupByRepository").and_then(Value::as_bool) {
+    if let Some(v) = patch.group_by_repository {
         settings.group_by_repository = v;
     }
-    if let Some(v) = patch.get("showIgnored").and_then(Value::as_bool) {
+    if let Some(v) = patch.show_ignored {
         settings.show_ignored = v;
     }
-    if let Some(v) = patch.get("showDiffPreview").and_then(Value::as_bool) {
+    if let Some(v) = patch.show_diff_preview {
         settings.show_diff_preview = v;
     }
-    if let Some(v) = patch.get("showRecycledShelves").and_then(Value::as_bool) {
+    if let Some(v) = patch.show_recycled_shelves {
         settings.show_recycled_shelves = v;
     }
-    if let Some(v) = patch.get("doubleClick").and_then(Value::as_str) {
+    if let Some(v) = patch.double_click {
         settings.double_click = if v == "source" {
             DoubleClickAction::Source
         } else {
@@ -636,50 +312,46 @@ pub fn apply_view_settings_patch(settings: &mut CommitViewSettings, patch: &Valu
     }
 }
 
-async fn set_options(state: &AppState, params: &Value) -> Result<Value, RpcError> {
+async fn set_options(state: &AppState, params: CommitOptionsPatch) -> Result<(), RpcError> {
     let mut commit = state.commit.lock().await;
     let mut options: CommitOptionsState = commit.options()?;
-    if let Some(v) = params.get("author").and_then(Value::as_str) {
-        options.author = v.to_string();
+    if let Some(v) = params.author {
+        options.author = v;
     }
-    if let Some(v) = params.get("signOff").and_then(Value::as_bool) {
+    if let Some(v) = params.sign_off {
         options.sign_off = v;
     }
-    if let Some(v) = params.get("extraMoveCommit").and_then(Value::as_bool) {
+    if let Some(v) = params.extra_move_commit {
         options.extra_move_commit = v;
     }
     commit.set_options(&options)?;
-    Ok(Value::Null)
+    Ok(())
 }
 
 // ---------------------------------------------------------------- commit
 
-async fn commit(app: &AppHandle, state: &AppState, params: &Value) -> Result<Value, RpcError> {
-    let message = str_field(params, "message").unwrap_or_default();
-    let amend = bool_field(params, "amend");
-    let amend_hash = str_field(params, "amendHash");
-    let amend_root = str_field(params, "amendRoot");
-    let keys = str_list_field(params, "keys");
-    let push = bool_field(params, "push");
-    let retry_token = str_field(params, "retryToken");
-    let expected_head = str_field(params, "expectedAmendHead");
-    let expected_branch = str_field(params, "expectedAmendBranch");
+async fn commit(
+    app: &AppHandle,
+    state: &AppState,
+    params: CommitParams,
+) -> Result<CommitResult, RpcError> {
+    let push = params.push.unwrap_or_default();
     let intent = rebased_core::commit::service::CommitIntent {
         push,
-        no_verify: bool_field(params, "noVerify"),
-        retry_token: retry_token.as_deref(),
-        expected_amend_head: expected_head.as_deref(),
-        expected_amend_branch: expected_branch.as_deref(),
+        no_verify: params.no_verify.unwrap_or_default(),
+        retry_token: trimmed(params.retry_token.as_deref()),
+        expected_amend_head: trimmed(params.expected_amend_head.as_deref()),
+        expected_amend_branch: trimmed(params.expected_amend_branch.as_deref()),
     };
     let outcome = {
         let mut commit = state.commit.lock().await;
         commit
             .commit_with_target(
-                &message,
-                amend,
-                amend_hash.as_deref(),
-                amend_root.as_deref(),
-                &keys,
+                trimmed(params.message.as_deref()).unwrap_or_default(),
+                params.amend.unwrap_or_default(),
+                trimmed(params.amend_hash.as_deref()),
+                trimmed(params.amend_root.as_deref()),
+                &params.keys,
                 false,
                 intent,
             )
@@ -730,12 +402,12 @@ async fn commit(app: &AppHandle, state: &AppState, params: &Value) -> Result<Val
             }
         }
     }
-    Ok(json!({
-        "ok": outcome.ok,
-        "error": outcome.error,
-        "hookFailed": outcome.hook_failed,
-        "retryToken": outcome.retry_token
-    }))
+    Ok(CommitResult {
+        ok: outcome.ok,
+        error: outcome.error,
+        hook_failed: outcome.hook_failed,
+        retry_token: outcome.retry_token,
+    })
 }
 
 // ---------------------------------------------------------------- dialogs
@@ -809,8 +481,12 @@ async fn apply_rollback(
     Ok(Value::Null)
 }
 
-async fn rollback(app: &AppHandle, state: &AppState, params: &Value) -> Result<Value, RpcError> {
-    let keys = crate::handlers::dialog::require_keys(params, "commit.rollback")?;
+async fn rollback(
+    app: &AppHandle,
+    state: &AppState,
+    params: CommitKeysParams,
+) -> Result<(), RpcError> {
+    let keys = selected_keys(params.keys, "commit.rollback")?;
     let (props, plan) = prepare_rollback(state, keys).await.inspect_err(|error| {
         crate::events::emit_error_toast(app, "Rollback", error.message.clone());
     })?;
@@ -825,7 +501,7 @@ async fn rollback(app: &AppHandle, state: &AppState, params: &Value) -> Result<V
         }
     });
     show_dialog(app, &state.dialogs, "commit.rollback", props, Some(methods)).await?;
-    Ok(Value::Null)
+    Ok(())
 }
 
 fn changelist_fields(payload: &Value) -> Result<(String, Option<&str>), RpcError> {
@@ -905,9 +581,8 @@ async fn submit_new_changelist(
 async fn new_changelist(
     app: &AppHandle,
     state: &AppState,
-    params: &Value,
+    keys: Vec<String>,
 ) -> Result<bool, RpcError> {
-    let keys = str_list_field(params, "keys");
     let existing = changelist_names(state).await;
     let props = json!({
         "mode": "new",
@@ -934,11 +609,9 @@ async fn new_changelist(
 }
 
 impl CommitChangelistTarget {
-    fn parse(params: &Value) -> Result<Self, RpcError> {
-        let mut target: Self = serde_json::from_value(params.clone())
-            .map_err(|_| invalid("Select one changelist in the active repository."))?;
-        target.keys.sort();
-        Ok(target)
+    fn sorted(mut self) -> Self {
+        self.keys.sort();
+        self
     }
 
     // Edit and activation affect workspace metadata, not file assignments.
@@ -966,8 +639,18 @@ impl CommitChangelistTarget {
     }
 }
 
+#[cfg(test)]
 async fn activate_changelist(state: &AppState, params: &Value) -> Result<(), RpcError> {
-    let target = CommitChangelistTarget::parse(params)?;
+    activate_target(
+        state,
+        serde_json::from_value(params.clone())
+            .map_err(|_| invalid("Select one changelist in the active repository."))?,
+    )
+    .await
+}
+
+async fn activate_target(state: &AppState, params: CommitChangelistTarget) -> Result<(), RpcError> {
+    let target = params.sorted();
     let mut commit = state.commit.lock().await;
     target.check_visible(state, commit.changelists())?;
     if commit.changelists().active_id() == target.id {
@@ -1026,9 +709,9 @@ async fn submit_edit_changelist(
 async fn edit_changelist(
     app: &AppHandle,
     state: &AppState,
-    params: &Value,
+    params: CommitChangelistTarget,
 ) -> Result<bool, RpcError> {
-    let target = CommitChangelistTarget::parse(params)?;
+    let target = params.sorted();
     // Do not build_state() here: opening and cancelling an edit is read-only.
     let props = {
         let commit = state.commit.lock().await;
@@ -1054,6 +737,7 @@ async fn edit_changelist(
     .is_some())
 }
 
+#[cfg(test)]
 async fn confirmed_remove_changelist<F>(
     state: &AppState,
     params: &Value,
@@ -1062,9 +746,26 @@ async fn confirmed_remove_changelist<F>(
 where
     F: std::future::Future<Output = Result<Option<Value>, RpcError>>,
 {
+    remove_target(
+        state,
+        serde_json::from_value(params.clone())
+            .map_err(|_| invalid("Select one changelist in the active repository."))?,
+        confirm,
+    )
+    .await
+}
+
+async fn remove_target<F>(
+    state: &AppState,
+    params: CommitChangelistTarget,
+    confirm: impl FnOnce(Value) -> F,
+) -> Result<bool, RpcError>
+where
+    F: std::future::Future<Output = Result<Option<Value>, RpcError>>,
+{
     use rebased_core::commit::changelists::DEFAULT_ID;
     let stale = || invalid("The changelist or repository changed. Refresh and try again.");
-    let request = CommitChangelistTarget::parse(params)?;
+    let request = params.sorted();
     let in_root = |key: &String| {
         key.split_once('\0')
             .is_some_and(|(root, path)| root == request.root && !path.is_empty())
@@ -1147,17 +848,20 @@ where
     Ok(true)
 }
 
-async fn move_to_changelist(state: &AppState, params: &Value) -> Result<Value, RpcError> {
-    let keys = dialog::require_keys(params, "commit.moveToChangelist")?;
-    let list_id =
-        str_field(params, "listId").ok_or_else(|| invalid("Choose a destination changelist."))?;
+async fn move_to_changelist(
+    state: &AppState,
+    params: CommitMoveToChangelistParams,
+) -> Result<(), RpcError> {
+    let keys = selected_keys(params.keys, "commit.moveToChangelist")?;
+    let list_id = trimmed(params.list_id.as_deref())
+        .ok_or_else(|| invalid("Choose a destination changelist."))?;
     let mut commit = state.commit.lock().await;
-    if commit.changelists().name_of(&list_id).is_none() {
+    if commit.changelists().name_of(list_id).is_none() {
         return Err(not_found("The selected changelist no longer exists."));
     }
     validate_changelist_keys(state, &keys).await?;
-    commit.move_to_changelist(&keys, &list_id)?;
-    Ok(Value::Null)
+    commit.move_to_changelist(&keys, list_id)?;
+    Ok(())
 }
 
 async fn validate_changelist_keys(state: &AppState, keys: &[String]) -> Result<(), RpcError> {
@@ -1211,8 +915,12 @@ async fn validate_change_keys(
     Ok(())
 }
 
-async fn shelve(app: &AppHandle, state: &AppState, params: &Value) -> Result<Value, RpcError> {
-    let keys = crate::handlers::dialog::require_keys(params, "commit.shelve")?;
+async fn shelve(
+    app: &AppHandle,
+    state: &AppState,
+    params: CommitKeysParams,
+) -> Result<(), RpcError> {
+    let keys = selected_keys(params.keys, "commit.shelve")?;
     let view = state.commit.lock().await.build_state().await?;
     let offered = changes_for_keys(&view, &keys);
     if offered.len() != keys.len() {
@@ -1233,7 +941,7 @@ async fn shelve(app: &AppHandle, state: &AppState, params: &Value) -> Result<Val
         async move { shelve_submit(&app.state::<AppState>(), &offered, &payload).await }
     });
     show_dialog(app, &state.dialogs, "commit.shelve", props, Some(methods)).await?;
-    Ok(Value::Null)
+    Ok(())
 }
 
 async fn shelve_submit(
@@ -1294,8 +1002,12 @@ async fn shelve_submit(
     Ok(Value::Null)
 }
 
-async fn unshelve(app: &AppHandle, state: &AppState, params: &Value) -> Result<Value, RpcError> {
-    let id = require_id(params, "commit.unshelve")?;
+async fn unshelve(
+    app: &AppHandle,
+    state: &AppState,
+    params: CommitUnshelveParams,
+) -> Result<(), RpcError> {
+    let id = require_id(&params.id, "commit.unshelve")?;
     let view = state.commit.lock().await.build_state().await?;
     let shelf = view
         .shelves
@@ -1307,8 +1019,8 @@ async fn unshelve(app: &AppHandle, state: &AppState, params: &Value) -> Result<V
         .iter()
         .map(|file| file.path.clone())
         .collect::<Vec<_>>();
-    let selected = match params.get("paths") {
-        Some(paths) => scoped_unshelve_paths(Some(paths), &available)?,
+    let selected = match params.paths {
+        Some(paths) => validate_unshelve_paths(paths, &available)?,
         None => available,
     };
     if selected.is_empty() {
@@ -1333,7 +1045,7 @@ async fn unshelve(app: &AppHandle, state: &AppState, params: &Value) -> Result<V
         async move { review.submit(&app.state::<AppState>(), &payload).await }
     });
     show_dialog(app, &state.dialogs, "commit.unshelve", props, Some(methods)).await?;
-    Ok(Value::Null)
+    Ok(())
 }
 
 #[derive(Clone)]
@@ -1430,14 +1142,14 @@ fn shelf_clean_props(root: &str, shown: &[ShelfInfo]) -> Value {
 async fn clean_shelves(
     app: &AppHandle,
     state: &AppState,
-    params: &Value,
-) -> Result<Value, RpcError> {
-    let root = str_field(params, "root")
+    params: CommitRootParams,
+) -> Result<(), RpcError> {
+    let root = trimmed(params.root.as_deref())
         .ok_or_else(|| invalid("Clean Shelf requires an open repository"))?;
-    let root = require_open_repo(state, &root)?;
+    let root = require_open_repo(state, root)?;
     let shown = recycled_shelves(&*state.commit.lock().await, &root);
     if shown.is_empty() {
-        return Ok(Value::Null);
+        return Ok(());
     }
     let props = shelf_clean_props(&root, &shown);
     let app_handle = app.clone();
@@ -1454,7 +1166,7 @@ async fn clean_shelves(
         }
     });
     show_dialog(app, &state.dialogs, "confirm", props, Some(methods)).await?;
-    Ok(Value::Null)
+    Ok(())
 }
 
 async fn finish_shelf_clean(
@@ -1478,11 +1190,11 @@ async fn finish_shelf_clean(
 async fn rename_shelf(
     app: &AppHandle,
     state: &AppState,
-    params: &Value,
+    params: CommitRenameShelfParams,
 ) -> Result<Value, RpcError> {
-    let id = require_id(params, "commit.renameShelf")?;
-    if let Some(name) = params.get("name").filter(|name| !name.is_null()) {
-        return submit_shelf_rename(state, &id, None, name).await;
+    let id = require_id(&params.id, "commit.renameShelf")?;
+    if let Some(name) = params.name {
+        return submit_shelf_rename(state, &id, None, &Value::String(name)).await;
     }
     let current = state
         .commit
@@ -1628,9 +1340,9 @@ async fn browse_dir(app: &AppHandle) -> Result<Value, RpcError> {
 async fn create_patch(
     app: &AppHandle,
     state: &AppState,
-    params: &Value,
-) -> Result<Value, RpcError> {
-    let keys = crate::handlers::dialog::require_keys(params, "commit.createPatch")?;
+    params: CommitKeysParams,
+) -> Result<(), RpcError> {
+    let keys = selected_keys(params.keys, "commit.createPatch")?;
     let view = state.commit.lock().await.build_state().await?;
     let offered = changes_for_keys(&view, &keys);
     if offered.len() != keys.len() {
@@ -1666,7 +1378,7 @@ async fn create_patch(
         Some(methods),
     )
     .await?;
-    Ok(Value::Null)
+    Ok(())
 }
 
 async fn submit_local_patch(
@@ -1899,15 +1611,16 @@ fn encode_patch(patch: &str, encoding: Option<&Value>) -> Result<Vec<u8>, RpcErr
 // switch cannot redirect the import, and reopening the same path is a new instance.
 async fn import_patches<F>(
     state: &AppState,
-    params: &Value,
+    params: CommitRootParams,
     pick: impl FnOnce(String) -> F,
 ) -> Result<bool, RpcError>
 where
     F: std::future::Future<Output = Result<Option<Vec<tauri_plugin_dialog::FilePath>>, RpcError>>,
 {
     let stale = || invalid("The repository changed. Reopen Import Patches and try again.");
-    let root = params["root"]
-        .as_str()
+    let root = params
+        .root
+        .as_deref()
         .filter(|r| !r.trim().is_empty())
         .ok_or_else(stale)?;
     let repo = state
@@ -1944,16 +1657,17 @@ where
 
 // ---------------------------------------------------------------- stash
 
-fn stash_changes_props(state: &AppState, params: &Value) -> Result<Value, RpcError> {
-    let explicit_root = match params {
-        Value::Null => None,
-        Value::Object(values) => match values.get("root") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(root)) if !root.trim().is_empty() => Some(root.clone()),
-            _ => return Err(invalid("A valid repository root is required")),
-        },
-        _ => return Err(invalid("Invalid stash request")),
-    };
+fn stash_changes_props(
+    state: &AppState,
+    params: Option<CommitRootParams>,
+) -> Result<Value, RpcError> {
+    let explicit_root = params.and_then(|p| p.root);
+    if explicit_root
+        .as_deref()
+        .is_some_and(|root| root.trim().is_empty())
+    {
+        return Err(invalid("A valid repository root is required"));
+    }
     let (root, _) = crate::handlers::require_repo(state, explicit_root)?;
     let repos: Vec<Value> = state
         .repos
@@ -1967,7 +1681,7 @@ fn stash_changes_props(state: &AppState, params: &Value) -> Result<Value, RpcErr
 async fn stash_changes(
     app: &AppHandle,
     state: &AppState,
-    params: &Value,
+    params: Option<CommitRootParams>,
 ) -> Result<Value, RpcError> {
     let props = stash_changes_props(state, params)?;
     let app_handle = app.clone();
@@ -2378,13 +2092,17 @@ async fn submit_unstash(state: &AppState, payload: &Value) -> Result<(), RpcErro
     require_stash_applied(&outcome)
 }
 
-async fn unstash_as(app: &AppHandle, state: &AppState, params: &Value) -> Result<Value, RpcError> {
+async fn unstash_as(
+    app: &AppHandle,
+    state: &AppState,
+    params: CommitStashRefParams,
+) -> Result<(), RpcError> {
     let root =
-        str_field(params, "root").ok_or_else(|| invalid("commit.unstashAs requires a root"))?;
+        trimmed(Some(&params.root)).ok_or_else(|| invalid("commit.unstashAs requires a root"))?;
     // The shared command DTO calls this field ref; this entry accepts only a full OID.
-    let hash = str_field(params, "ref")
+    let hash = trimmed(Some(&params.ref_name))
         .ok_or_else(|| invalid("commit.unstashAs requires a stash hash"))?;
-    let props = unstash_open_props(state, &root, &hash).await?;
+    let props = unstash_open_props(state, root, hash).await?;
     let app_handle = app.clone();
     let methods: DialogMethods = Arc::new(move |_dialog_id, method, payload| {
         let app = app_handle.clone();
@@ -2433,7 +2151,7 @@ async fn unstash_as(app: &AppHandle, state: &AppState, params: &Value) -> Result
         })
     });
     show_dialog(app, &state.dialogs, "commit.unstash", props, Some(methods)).await?;
-    Ok(Value::Null)
+    Ok(())
 }
 
 /// Before/after revisions of `commit.stashDiff`:
@@ -2477,7 +2195,11 @@ fn stash_file_diff_request(
     Ok(DiffWindowRequest::diff(root, &file.path, &before, &after))
 }
 
-async fn stash_diff(app: &AppHandle, state: &AppState, params: &Value) -> Result<Value, RpcError> {
+async fn stash_diff(
+    app: &AppHandle,
+    state: &AppState,
+    params: CommitStashDiffParams,
+) -> Result<(), RpcError> {
     let result = stash_diff_request(state, params)
         .await
         .and_then(|request| windows::open_diff_window(app, &request));
@@ -2485,25 +2207,34 @@ async fn stash_diff(app: &AppHandle, state: &AppState, params: &Value) -> Result
         crate::events::emit_error_toast(app, "Stash", error.message.clone());
         return Err(error);
     }
-    Ok(Value::Null)
+    Ok(())
 }
 
 async fn stash_diff_request(
     state: &AppState,
-    params: &Value,
+    params: CommitStashDiffParams,
 ) -> Result<DiffWindowRequest, RpcError> {
-    let file: StashFile = serde_json::from_value(
-        params
-            .get("file")
-            .cloned()
-            .ok_or_else(|| invalid("commit.stashDiff requires a file"))?,
-    )
-    .map_err(|e| invalid(format!("invalid stash file: {e}")))?;
+    let CommitStashFile {
+        root,
+        path,
+        old_path,
+        status,
+        left,
+        right,
+    } = params.file;
+    let file = StashFile {
+        root,
+        path,
+        old_path,
+        status,
+        left,
+        right,
+    };
     let root = require_open_repo(state, &file.root)?;
     let path = crate::handlers::validate_repo_content_path(&root, &file.path)?;
-    let with_local = str_field(params, "withLocal");
-    let request = stash_file_diff_request(&root, &file, with_local.as_deref())?;
-    if with_local.as_deref() == Some("after") {
+    let with_local = trimmed(params.with_local.as_deref());
+    let request = stash_file_diff_request(&root, &file, with_local)?;
+    if with_local == Some("after") {
         // A dropped stash can still resolve as a dangling Git object. Require
         // the current row and exact file, including the -u third-parent case.
         let hash = file.right.strip_suffix("^3").unwrap_or(&file.right);
@@ -2560,9 +2291,9 @@ async fn stash_diff_request(
 async fn shelf_diff(
     app: &AppHandle,
     state: &AppState,
-    params: &Value,
+    params: CommitShelfDiffParams,
     with_local: bool,
-) -> Result<Value, RpcError> {
+) -> Result<(), RpcError> {
     let result = shelf_diff_request(state, params, with_local)
         .await
         .and_then(|request| windows::open_diff_window(app, &request));
@@ -2570,19 +2301,19 @@ async fn shelf_diff(
         crate::events::emit_error_toast(app, "Shelf", error.message.clone());
         return Err(error);
     }
-    Ok(Value::Null)
+    Ok(())
 }
 
 async fn shelf_diff_request(
     state: &AppState,
-    params: &Value,
+    params: CommitShelfDiffParams,
     with_local: bool,
 ) -> Result<DiffWindowRequest, RpcError> {
-    let id = require_id(params, "commit.shelfDiff")?;
-    let path = params["path"]
-        .as_str()
-        .filter(|p| !p.is_empty())
-        .ok_or_else(|| invalid("commit.shelfDiff requires a path"))?;
+    let id = require_id(&params.id, "commit.shelfDiff")?;
+    let path = params.path.as_str();
+    if path.is_empty() {
+        return Err(invalid("commit.shelfDiff requires a path"));
+    }
     let view = state.commit.lock().await.build_state().await?;
     let shelf = view
         .shelves
@@ -2651,6 +2382,10 @@ fn shelf_export_paths(value: Option<&Value>, allowed: &[String]) -> Result<Vec<S
     let paths: Vec<String> = value
         .and_then(|value| serde_json::from_value(value.clone()).ok())
         .ok_or_else(|| invalid("Select at least one file from the shelf patch"))?;
+    validate_export_paths(paths, allowed)
+}
+
+fn validate_export_paths(paths: Vec<String>, allowed: &[String]) -> Result<Vec<String>, RpcError> {
     if paths.is_empty()
         || paths
             .iter()
@@ -2698,15 +2433,15 @@ impl ShelfPatchExport {
 
 async fn capture_shelf_patch_export(
     state: &AppState,
-    params: &Value,
+    params: CommitShelfPatchParams,
 ) -> Result<ShelfPatchExport, RpcError> {
-    let id = require_id(params, "commit.shelfCreatePatch")?;
+    let id = require_id(&params.id, "commit.shelfCreatePatch")?;
     let (shelf, text) = state.commit.lock().await.shelf_patch_snapshot(&id)?;
     let allowed: Vec<_> = shelf.files.iter().map(|file| file.path.clone()).collect();
     // The published optional/nullable field means no subset when absent or
     // null. An actual list must be valid and nonempty; never widen it.
-    let paths = match params.get("paths").filter(|value| !value.is_null()) {
-        Some(value) => shelf_export_paths(Some(value), &allowed)?,
+    let paths = match params.paths {
+        Some(value) => validate_export_paths(value, &allowed)?,
         None if !allowed.is_empty() => allowed.clone(),
         None => return Err(invalid("The selected shelf has no files")),
     };
@@ -2820,9 +2555,9 @@ fn write_new_shelf_patch(path: &Path, bytes: &[u8]) -> Result<(), RpcError> {
 async fn shelf_patch(
     app: &AppHandle,
     state: &AppState,
-    params: &Value,
+    params: CommitShelfPatchParams,
     to_clipboard: bool,
-) -> Result<Value, RpcError> {
+) -> Result<(), RpcError> {
     let notify = |error: RpcError| {
         crate::events::emit_error_toast(app, "Shelf", error.message.clone());
         error
@@ -2833,7 +2568,7 @@ async fn shelf_patch(
     let scope = export.paths();
     if to_clipboard {
         write_clipboard(app, &export.text(&scope)).map_err(notify)?;
-        return Ok(Value::Null);
+        return Ok(());
     }
     let props = export.props();
     let export = Arc::new(export);
@@ -2873,16 +2608,22 @@ async fn shelf_patch(
         Some(methods),
     )
     .await?;
-    Ok(Value::Null)
+    Ok(())
 }
 
 // ---------------------------------------------------------------- file actions
 
-async fn show_diff(app: &AppHandle, state: &AppState, params: &Value) -> Result<Value, RpcError> {
-    let keys = match non_empty_list(params, "keys") {
-        Some(keys) => keys,
-        None => str_field(params, "key").into_iter().collect(),
-    };
+async fn show_diff(
+    app: &AppHandle,
+    state: &AppState,
+    params: CommitShowDiffParams,
+) -> Result<(), RpcError> {
+    let keys = non_empty_list(params.keys).unwrap_or_else(|| {
+        trimmed(params.key.as_deref())
+            .map(str::to_owned)
+            .into_iter()
+            .collect()
+    });
     if keys.is_empty() {
         return Err(invalid("commit.showDiff requires a file"));
     }
@@ -2905,11 +2646,10 @@ async fn show_diff(app: &AppHandle, state: &AppState, params: &Value) -> Result<
             break;
         }
     }
-    Ok(Value::Null)
+    Ok(())
 }
 
-fn open_source(state: &AppState, params: &Value) -> Result<Value, RpcError> {
-    let keys = str_list_field(params, "keys");
+fn open_source(state: &AppState, keys: Vec<String>) -> Result<(), RpcError> {
     if keys.is_empty() {
         return Err(invalid("commit.openSource requires a file"));
     }
@@ -2926,16 +2666,16 @@ fn open_source(state: &AppState, params: &Value) -> Result<Value, RpcError> {
         }
         open_external_path(&root, &path)?;
     }
-    Ok(Value::Null)
+    Ok(())
 }
 
 async fn copy_path(
     state: &AppState,
-    params: &Value,
+    params: CommitCopyPathParams,
     write: impl FnOnce(&str) -> Result<(), RpcError>,
-) -> Result<Value, RpcError> {
-    let keys = dialog::require_keys(params, "commit.copyPath")?;
-    let kind = str_field(params, "kind").unwrap_or_else(|| "absolute".to_string());
+) -> Result<(), RpcError> {
+    let keys = selected_keys(params.keys, "commit.copyPath")?;
+    let kind = trimmed(params.kind.as_deref()).unwrap_or("absolute");
     let view = state.commit.lock().await.build_state().await?;
     let changes = changes_for_keys(&view, &keys);
     if changes.len() != keys.len() {
@@ -2945,7 +2685,7 @@ async fn copy_path(
     }
     let mut lines: Vec<String> = Vec::new();
     for change in &changes {
-        let line = match kind.as_str() {
+        let line = match kind {
             "name" => change
                 .path
                 .rsplit('/')
@@ -2975,34 +2715,74 @@ async fn copy_path(
         lines.push(line);
     }
     write(&lines.join("\n"))?;
-    Ok(Value::Null)
+    Ok(())
 }
 
+async fn accept_conflicts(
+    state: &AppState,
+    keys: Vec<String>,
+    yours: bool,
+) -> Result<(), RpcError> {
+    let keys = selected_keys(keys, if yours { "acceptYours" } else { "acceptTheirs" })?;
+    state.commit.lock().await.accept(&keys, yours).await?;
+    Ok(())
+}
+
+async fn revert_conflicts(
+    state: &AppState,
+    keys: Vec<String>,
+) -> Result<CommitRevertResolvedResult, RpcError> {
+    let keys = selected_keys(keys, "revertResolved")?;
+    let reverted = state
+        .commit
+        .lock()
+        .await
+        .revert_resolved(Some(&keys))
+        .await?;
+    Ok(CommitRevertResolvedResult {
+        reverted: u32::try_from(reverted)
+            .map_err(|e| RpcError::new("unknown", format!("result serialization failed: {e}")))?,
+    })
+}
+
+#[cfg(test)]
 async fn conflict_action(
     state: &AppState,
     method: &str,
     params: &Value,
 ) -> Result<Value, RpcError> {
-    let keys = dialog::require_keys(params, method)?;
-    let mut commit = state.commit.lock().await;
+    let keys = crate::errors::str_list_field(params, "keys");
     match method {
-        "revertResolved" => Ok(json!({ "reverted": commit.revert_resolved(Some(&keys)).await? })),
+        "revertResolved" => to_json(&revert_conflicts(state, keys).await?),
         "acceptYours" | "acceptTheirs" => {
-            commit.accept(&keys, method == "acceptYours").await?;
+            accept_conflicts(state, keys, method == "acceptYours").await?;
             Ok(Value::Null)
         }
-        _ => Err(unknown_method("commit", method)),
+        _ => Err(crate::errors::unknown_method("commit", method)),
     }
 }
 
+#[cfg(test)]
 async fn start_context_merge(
     state: &AppState,
     params: &Value,
 ) -> Result<(String, String, String), RpcError> {
-    let key = str_field(params, "key")
+    start_merge_for_key(
+        state,
+        serde_json::from_value(params.clone())
+            .map_err(|_| invalid("commit.mergeConflict requires a change key"))?,
+    )
+    .await
+}
+
+async fn start_merge_for_key(
+    state: &AppState,
+    params: CommitKeyParams,
+) -> Result<(String, String, String), RpcError> {
+    let key = trimmed(Some(&params.key))
         .ok_or_else(|| invalid("commit.mergeConflict requires a change key"))?;
     let (root, path) =
-        split_change_key(&key).ok_or_else(|| invalid(format!("invalid change key: {key}")))?;
+        split_change_key(key).ok_or_else(|| invalid(format!("invalid change key: {key}")))?;
     if root.trim().is_empty() {
         return Err(invalid("Merge requires an explicit repository."));
     }
@@ -3026,10 +2806,10 @@ async fn start_context_merge(
 async fn merge_conflict(
     app: &AppHandle,
     state: &AppState,
-    params: &Value,
-) -> Result<Value, RpcError> {
+    params: CommitKeyParams,
+) -> Result<CommitMergeConflictResult, RpcError> {
     let (session_id, root, path) =
-        start_context_merge(state, params)
+        start_merge_for_key(state, params)
             .await
             .inspect_err(|error| {
                 crate::events::emit_error_toast(app, "Merge", error.message.clone());
@@ -3037,27 +2817,57 @@ async fn merge_conflict(
     // Opened straight from the context menu: the window finishes its own
     // single-file session (no Conflicts dialog is behind it).
     windows::open_merge_window(app, state, &session_id, &root, &path, None, true).await?;
-    Ok(json!({ "sessionId": session_id }))
+    Ok(CommitMergeConflictResult { session_id })
 }
 
-async fn run_banner_operation(
-    state: &AppState,
-    params: &Value,
-) -> Result<Option<engine::OperationOutcome>, RpcError> {
+fn banner_params(params: &Value) -> Result<CommitOperationParams, RpcError> {
     let root = params["root"]
         .as_str()
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| invalid("Git operation requires an explicit repository"))?;
-    let expected = serde_json::from_value(params["expectedOperation"].clone())
+    let expected_operation = serde_json::from_value(params["expectedOperation"].clone())
         .map_err(|_| invalid("Refresh and select the current operation"))?;
     let action = params["action"]
         .as_str()
         .ok_or_else(|| invalid("Missing banner action"))?;
+    Ok(CommitOperationParams {
+        root: Some(root.to_owned()),
+        expected_operation: Some(expected_operation),
+        action: action.to_owned(),
+        rebase_abort_token: params["rebaseAbortToken"].as_str().map(str::to_owned),
+    })
+}
+
+#[cfg(test)]
+async fn run_banner_operation(
+    state: &AppState,
+    params: &Value,
+) -> Result<Option<engine::OperationOutcome>, RpcError> {
+    execute_banner_operation(state, &banner_params(params)?).await
+}
+
+async fn execute_banner_operation(
+    state: &AppState,
+    params: &CommitOperationParams,
+) -> Result<Option<engine::OperationOutcome>, RpcError> {
+    let root = params
+        .root
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| invalid("Git operation requires an explicit repository"))?;
+    let expected = params
+        .expected_operation
+        .ok_or_else(|| invalid("Refresh and select the current operation"))?;
     let result = state
         .commit
         .lock()
         .await
-        .banner_operation(action, root, expected, params["rebaseAbortToken"].as_str())
+        .banner_operation(
+            &params.action,
+            root,
+            expected,
+            params.rebase_abort_token.as_deref(),
+        )
         .await?;
     if matches!(
         result,
@@ -3075,11 +2885,20 @@ pub(super) async fn operation(
     state: &AppState,
     params: &Value,
 ) -> Result<Value, RpcError> {
-    let Some(outcome) = run_banner_operation(state, params).await? else {
+    typed_operation(app, state, banner_params(params)?).await
+}
+
+async fn typed_operation(
+    app: &AppHandle,
+    state: &AppState,
+    params: CommitOperationParams,
+) -> Result<Value, RpcError> {
+    let Some(outcome) = execute_banner_operation(state, &params).await? else {
         return Ok(Value::Null);
     };
-    let root = params["root"]
-        .as_str()
+    let root = params
+        .root
+        .as_deref()
         .ok_or_else(|| invalid("Missing operation root"))?;
     dialog::open_conflicts_if_any(app, state, root).await?;
     Ok(outcome_json(&outcome))
@@ -3098,8 +2917,10 @@ pub fn shelves_in_recycle_bin(shelves: &[ShelfInfo], ids: &[String]) -> bool {
         })
 }
 
-fn require_id(params: &Value, context: &str) -> Result<String, RpcError> {
-    str_field(params, "id").ok_or_else(|| invalid(format!("{context} requires an id")))
+fn require_id(id: &str, context: &str) -> Result<String, RpcError> {
+    trimmed(Some(id))
+        .map(str::to_owned)
+        .ok_or_else(|| invalid(format!("{context} requires an id")))
 }
 
 fn scoped_unshelve_paths(
@@ -3109,6 +2930,13 @@ fn scoped_unshelve_paths(
     let paths: Vec<String> = paths
         .and_then(|value| serde_json::from_value(value.clone()).ok())
         .ok_or_else(|| invalid("Select at least one shelved file"))?;
+    validate_unshelve_paths(paths, allowed)
+}
+
+fn validate_unshelve_paths(
+    paths: Vec<String>,
+    allowed: &[String],
+) -> Result<Vec<String>, RpcError> {
     if paths.is_empty() {
         return Err(invalid("Select at least one shelved file"));
     }
@@ -3121,13 +2949,8 @@ fn scoped_unshelve_paths(
     Ok(paths)
 }
 
-fn non_empty_list(params: &Value, key: &str) -> Option<Vec<String>> {
-    let list = str_list_field(params, key);
-    if list.is_empty() {
-        None
-    } else {
-        Some(list)
-    }
+fn non_empty_list(list: Option<Vec<String>>) -> Option<Vec<String>> {
+    list.filter(|entries| !entries.is_empty())
 }
 
 async fn changelist_names(state: &AppState) -> Vec<String> {
@@ -3161,33 +2984,7 @@ fn is_git_metadata_path(path: &str) -> bool {
         })
 }
 
-// ---------------------------------------------------------------- Stage 2 typed commands
-//
-// These are the strongly typed `tauri-specta` entry points for the frozen
-// `commit.*` method table. They keep the existing [`dispatch`] intact (so
-// `rpc.rs` keeps building unchanged during Stage 2) and serialize the typed
-// request structs into the very same `Value` the legacy router consumes. That
-// preserves every `resolve_repo_relative_path` / `require_root` /
-// `require_repo` check and every `RpcError::cancelled` path without
-// duplicating the 1600-line dispatch body.
-
-/// Serializes a typed request into the legacy router's `Value` params.
-async fn call(
-    app: &AppHandle,
-    state: &AppState,
-    method: &str,
-    params: &impl Serialize,
-) -> Result<Value, RpcError> {
-    let value = serde_json::to_value(params)
-        .map_err(|e| RpcError::new("unknown", format!("params serialization failed: {e}")))?;
-    dispatch(app, state, method, Some(value)).await
-}
-
-/// Lifts a legacy `Value` result into a typed response.
-fn parse_result<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, RpcError> {
-    serde_json::from_value(value)
-        .map_err(|e| RpcError::new("unknown", format!("result serialization failed: {e}")))
-}
+// ---------------------------------------------------------------- Typed commands
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -3517,16 +3314,23 @@ pub struct CommitRevertResolvedResult {
 #[tauri::command]
 #[specta::specta]
 pub async fn commit_ready(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<CommitReadyResult, RpcError> {
-    parse_result(call(&app, state.inner(), "ready", &()).await?)
+    ready(&state).await
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn commit_refresh(app: AppHandle, state: State<'_, AppState>) -> Result<(), RpcError> {
-    call(&app, state.inner(), "refresh", &()).await.map(|_| ())
+    let result = state
+        .commit
+        .lock()
+        .await
+        .refresh()
+        .await
+        .map_err(RpcError::from);
+    finish(&app, &state, "refresh", result).await
 }
 
 #[tauri::command]
@@ -3536,9 +3340,13 @@ pub async fn commit_set_included(
     state: State<'_, AppState>,
     params: CommitSetIncludedParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "setIncluded", &params)
+    let result = state
+        .commit
+        .lock()
         .await
-        .map(|_| ())
+        .set_included(&params.keys, params.value)
+        .map_err(RpcError::from);
+    finish(&app, &state, "setIncluded", result).await
 }
 
 #[tauri::command]
@@ -3548,9 +3356,12 @@ pub async fn commit_set_included_exactly(
     state: State<'_, AppState>,
     params: CommitKeysParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "setIncludedExactly", &params)
+    let result = select_commit_files(&state, &params.keys)
         .await
-        .map(|_| ())
+        .inspect_err(|error| {
+            crate::events::emit_error_toast(&app, "Commit Files", error.message.clone());
+        });
+    finish(&app, &state, "setIncludedExactly", result).await
 }
 
 #[tauri::command]
@@ -3560,9 +3371,8 @@ pub async fn commit_set_settings(
     state: State<'_, AppState>,
     patch: CommitSettingsPatch,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "setSettings", &patch)
-        .await
-        .map(|_| ())
+    let result = set_settings(&state, patch).await;
+    finish(&app, &state, "setSettings", result).await
 }
 
 #[tauri::command]
@@ -3572,26 +3382,45 @@ pub async fn commit_commit(
     state: State<'_, AppState>,
     params: CommitParams,
 ) -> Result<CommitResult, RpcError> {
-    parse_result(call(&app, state.inner(), "commit", &params).await?)
+    let result = commit(&app, &state, params).await;
+    finish(&app, &state, "commit", result).await
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn commit_amend_message(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     params: CommitAmendMessageParams,
 ) -> Result<String, RpcError> {
-    parse_result(call(&app, state.inner(), "amendMessage", &params).await?)
+    Ok(state
+        .commit
+        .lock()
+        .await
+        .amend_message(
+            trimmed(params.root.as_deref()),
+            trimmed(params.hash.as_deref()),
+        )
+        .await?)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn commit_amend_candidates(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Vec<CommitAmendCandidate>, RpcError> {
-    parse_result(call(&app, state.inner(), "amendCandidates", &()).await?)
+    let candidates = state.commit.lock().await.amend_candidates().await?;
+    Ok(candidates
+        .into_iter()
+        .map(|c| CommitAmendCandidate {
+            hash: c.hash,
+            subject: c.subject,
+            author: c.author,
+            date: c.date as f64,
+            root: c.root,
+        })
+        .collect())
 }
 
 #[tauri::command]
@@ -3601,19 +3430,28 @@ pub async fn commit_save_draft(
     state: State<'_, AppState>,
     params: CommitDraftParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "saveDraft", &params)
+    let result = state
+        .commit
+        .lock()
         .await
-        .map(|_| ())
+        .save_draft(trimmed(params.message.as_deref()).unwrap_or_default())
+        .map_err(RpcError::from);
+    finish(&app, &state, "saveDraft", result).await
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn commit_identity(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     params: CommitRootParams,
 ) -> Result<CommitIdentity, RpcError> {
-    parse_result(call(&app, state.inner(), "identity", &params).await?)
+    Ok(state
+        .commit
+        .lock()
+        .await
+        .identity_for_root(trimmed(params.root.as_deref()))
+        .await?)
 }
 
 #[tauri::command]
@@ -3623,9 +3461,8 @@ pub async fn commit_set_options(
     state: State<'_, AppState>,
     patch: CommitOptionsPatch,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "setOptions", &patch)
-        .await
-        .map(|_| ())
+    let result = set_options(&state, patch).await;
+    finish(&app, &state, "setOptions", result).await
 }
 
 #[tauri::command]
@@ -3635,9 +3472,8 @@ pub async fn commit_rollback(
     state: State<'_, AppState>,
     params: CommitKeysParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "rollback", &params)
-        .await
-        .map(|_| ())
+    let result = rollback(&app, &state, params).await;
+    finish(&app, &state, "rollback", result).await
 }
 
 #[tauri::command]
@@ -3647,9 +3483,12 @@ pub async fn commit_add_to_vcs(
     state: State<'_, AppState>,
     params: CommitKeysParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "addToVcs", &params)
+    let result = add_untracked(&state, &params.keys)
         .await
-        .map(|_| ())
+        .inspect_err(|error| {
+            crate::events::emit_error_toast(&app, "Add to VCS", error.message.clone());
+        });
+    finish(&app, &state, "addToVcs", result).await
 }
 
 #[tauri::command]
@@ -3659,9 +3498,14 @@ pub async fn commit_remove_from_vcs(
     state: State<'_, AppState>,
     params: CommitKeysParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "removeFromVcs", &params)
+    let result = state
+        .commit
+        .lock()
         .await
-        .map(|_| ())
+        .remove_from_vcs(&params.keys)
+        .await
+        .map_err(RpcError::from);
+    finish(&app, &state, "removeFromVcs", result).await
 }
 
 #[tauri::command]
@@ -3671,9 +3515,13 @@ pub async fn commit_ignore(
     state: State<'_, AppState>,
     params: CommitKeysParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "ignore", &params)
+    let result = state
+        .commit
+        .lock()
         .await
-        .map(|_| ())
+        .ignore(&params.keys)
+        .map_err(RpcError::from);
+    finish(&app, &state, "ignore", result).await
 }
 
 #[tauri::command]
@@ -3683,9 +3531,14 @@ pub async fn commit_delete_files(
     state: State<'_, AppState>,
     params: CommitKeysParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "deleteFiles", &params)
-        .await
-        .map(|_| ())
+    let result = confirmed_delete_files(&state, &params.keys, |props| {
+        show_dialog(&app, &state.dialogs, "confirm", props, None)
+    })
+    .await
+    .inspect_err(|error| {
+        crate::events::emit_error_toast(&app, "Delete Files", error.message.clone());
+    });
+    finish(&app, &state, "deleteFiles", result).await
 }
 
 #[tauri::command]
@@ -3695,9 +3548,8 @@ pub async fn commit_new_changelist(
     state: State<'_, AppState>,
     params: CommitKeysParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "newChangelist", &params)
-        .await
-        .map(|_| ())
+    let result = new_changelist(&app, &state, params.keys).await;
+    finish_dialog(&app, &state, "newChangelist", result).await
 }
 
 #[tauri::command]
@@ -3707,9 +3559,12 @@ pub async fn commit_edit_changelist(
     state: State<'_, AppState>,
     params: CommitChangelistTarget,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "editChangelist", &params)
+    let result = edit_changelist(&app, &state, params)
         .await
-        .map(|_| ())
+        .inspect_err(|error| {
+            crate::events::emit_error_toast(&app, "Edit Changelist", error.message.clone());
+        });
+    finish_dialog(&app, &state, "editChangelist", result).await
 }
 
 #[tauri::command]
@@ -3719,9 +3574,14 @@ pub async fn commit_remove_changelist(
     state: State<'_, AppState>,
     params: CommitChangelistTarget,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "removeChangelist", &params)
-        .await
-        .map(|_| ())
+    let result = remove_target(&state, params, |props| {
+        show_dialog(&app, &state.dialogs, "confirm", props, None)
+    })
+    .await
+    .inspect_err(|error| {
+        crate::events::emit_error_toast(&app, "Delete Changelist", error.message.clone());
+    });
+    finish_dialog(&app, &state, "removeChangelist", result).await
 }
 
 #[tauri::command]
@@ -3731,9 +3591,10 @@ pub async fn commit_set_active_changelist(
     state: State<'_, AppState>,
     params: CommitChangelistTarget,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "setActiveChangelist", &params)
-        .await
-        .map(|_| ())
+    let result = activate_target(&state, params).await.inspect_err(|error| {
+        crate::events::emit_error_toast(&app, "Set Active Changelist", error.message.clone());
+    });
+    finish(&app, &state, "setActiveChangelist", result).await
 }
 
 #[tauri::command]
@@ -3743,9 +3604,16 @@ pub async fn commit_move_to_changelist(
     state: State<'_, AppState>,
     params: CommitMoveToChangelistParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "moveToChangelist", &params)
+    let result = move_to_changelist(&state, params)
         .await
-        .map(|_| ())
+        .inspect_err(|error| {
+            crate::events::emit_error_toast(
+                &app,
+                "Move to Another Changelist",
+                error.message.clone(),
+            );
+        });
+    finish(&app, &state, "moveToChangelist", result).await
 }
 
 #[tauri::command]
@@ -3755,9 +3623,8 @@ pub async fn commit_shelve(
     state: State<'_, AppState>,
     params: CommitKeysParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "shelve", &params)
-        .await
-        .map(|_| ())
+    let result = shelve(&app, &state, params).await;
+    finish(&app, &state, "shelve", result).await
 }
 
 #[tauri::command]
@@ -3767,9 +3634,18 @@ pub async fn commit_shelve_silently(
     state: State<'_, AppState>,
     params: CommitKeysParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "shelveSilently", &params)
+    let result = state
+        .commit
+        .lock()
+        .await
+        .shelve_silently(&params.keys)
         .await
         .map(|_| ())
+        .map_err(RpcError::from)
+        .inspect_err(|error| {
+            crate::events::emit_error_toast(&app, "Shelve Changes", error.message.clone());
+        });
+    finish(&app, &state, "shelveSilently", result).await
 }
 
 #[tauri::command]
@@ -3779,9 +3655,8 @@ pub async fn commit_unshelve(
     state: State<'_, AppState>,
     params: CommitUnshelveParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "unshelve", &params)
-        .await
-        .map(|_| ())
+    let result = unshelve(&app, &state, params).await;
+    finish(&app, &state, "unshelve", result).await
 }
 
 #[tauri::command]
@@ -3791,9 +3666,14 @@ pub async fn commit_unshelve_silently(
     state: State<'_, AppState>,
     params: CommitUnshelveSilentlyParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "unshelveSilently", &params)
+    let result = state
+        .commit
+        .lock()
         .await
-        .map(|_| ())
+        .unshelve_silently(&params.ids, non_empty_list(params.paths).as_deref())
+        .await
+        .map_err(RpcError::from);
+    finish(&app, &state, "unshelveSilently", result).await
 }
 
 #[tauri::command]
@@ -3803,9 +3683,15 @@ pub async fn commit_delete_shelves(
     state: State<'_, AppState>,
     params: CommitIdsParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "deleteShelves", &params)
-        .await
-        .map(|_| ())
+    let result = async {
+        let mut commit = state.commit.lock().await;
+        let view = commit.build_state().await?;
+        let permanently = shelves_in_recycle_bin(&view.shelves, &params.ids);
+        commit.delete_shelves(&params.ids, permanently)?;
+        Ok(())
+    }
+    .await;
+    finish(&app, &state, "deleteShelves", result).await
 }
 
 #[tauri::command]
@@ -3815,9 +3701,18 @@ pub async fn commit_delete_shelf_files(
     state: State<'_, AppState>,
     params: CommitDeleteShelfFilesParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "deleteShelfFiles", &params)
-        .await
-        .map(|_| ())
+    let result = async {
+        let id = trimmed(Some(&params.id))
+            .ok_or_else(|| invalid("commit.deleteShelfFiles requires an id"))?;
+        state
+            .commit
+            .lock()
+            .await
+            .delete_shelf_files(id, &params.paths)?;
+        Ok(())
+    }
+    .await;
+    finish(&app, &state, "deleteShelfFiles", result).await
 }
 
 #[tauri::command]
@@ -3827,9 +3722,13 @@ pub async fn commit_restore_shelves(
     state: State<'_, AppState>,
     params: CommitIdsParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "restoreShelves", &params)
+    let result = state
+        .commit
+        .lock()
         .await
-        .map(|_| ())
+        .restore_shelves(&params.ids)
+        .map_err(RpcError::from);
+    finish(&app, &state, "restoreShelves", result).await
 }
 
 #[tauri::command]
@@ -3839,9 +3738,8 @@ pub async fn commit_clean_shelves(
     state: State<'_, AppState>,
     params: CommitRootParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "cleanShelves", &params)
-        .await
-        .map(|_| ())
+    let result = clean_shelves(&app, &state, params).await;
+    finish(&app, &state, "cleanShelves", result).await
 }
 
 #[tauri::command]
@@ -3851,9 +3749,8 @@ pub async fn commit_rename_shelf(
     state: State<'_, AppState>,
     params: CommitRenameShelfParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "renameShelf", &params)
-        .await
-        .map(|_| ())
+    let result = rename_shelf(&app, &state, params).await.map(|_| ());
+    finish(&app, &state, "renameShelf", result).await
 }
 
 #[tauri::command]
@@ -3863,9 +3760,8 @@ pub async fn commit_create_patch(
     state: State<'_, AppState>,
     params: CommitKeysParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "createPatch", &params)
-        .await
-        .map(|_| ())
+    let result = create_patch(&app, &state, params).await;
+    finish(&app, &state, "createPatch", result).await
 }
 
 #[tauri::command]
@@ -3875,9 +3771,17 @@ pub async fn commit_copy_patch(
     state: State<'_, AppState>,
     params: CommitKeysParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "copyPatch", &params)
-        .await
-        .map(|_| ())
+    let result = async {
+        let patch = state
+            .commit
+            .lock()
+            .await
+            .create_patch(&params.keys, false, None)
+            .await?;
+        write_clipboard(&app, &patch)
+    }
+    .await;
+    finish(&app, &state, "copyPatch", result).await
 }
 
 #[tauri::command]
@@ -3887,9 +3791,25 @@ pub async fn commit_import_patches(
     state: State<'_, AppState>,
     params: CommitRootParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "importPatches", &params)
+    let dialog_app = app.clone();
+    let result = import_patches(&state, params, move |root| async move {
+        tauri::async_runtime::spawn_blocking(move || {
+            use tauri_plugin_dialog::DialogExt;
+            dialog_app
+                .dialog()
+                .file()
+                .set_title(format!("Import Patches into {root}"))
+                .set_directory(root)
+                .blocking_pick_files()
+        })
         .await
-        .map(|_| ())
+        .map_err(|e| RpcError::new("unknown", format!("file picker task failed: {e}")))
+    })
+    .await
+    .inspect_err(|error| {
+        crate::events::emit_error_toast(&app, "Import Patches", error.message.clone());
+    });
+    finish_dialog(&app, &state, "importPatches", result).await
 }
 
 #[tauri::command]
@@ -3899,9 +3819,7 @@ pub async fn commit_shelf_diff(
     state: State<'_, AppState>,
     params: CommitShelfDiffParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "shelfDiff", &params)
-        .await
-        .map(|_| ())
+    shelf_diff(&app, &state, params, false).await
 }
 
 #[tauri::command]
@@ -3911,9 +3829,7 @@ pub async fn commit_shelf_compare_with_local(
     state: State<'_, AppState>,
     params: CommitShelfDiffParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "shelfCompareWithLocal", &params)
-        .await
-        .map(|_| ())
+    shelf_diff(&app, &state, params, true).await
 }
 
 #[tauri::command]
@@ -3923,9 +3839,7 @@ pub async fn commit_shelf_create_patch(
     state: State<'_, AppState>,
     params: CommitShelfPatchParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "shelfCreatePatch", &params)
-        .await
-        .map(|_| ())
+    shelf_patch(&app, &state, params, false).await
 }
 
 #[tauri::command]
@@ -3935,9 +3849,7 @@ pub async fn commit_shelf_copy_patch(
     state: State<'_, AppState>,
     params: CommitShelfPatchParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "shelfCopyPatch", &params)
-        .await
-        .map(|_| ())
+    shelf_patch(&app, &state, params, true).await
 }
 
 #[tauri::command]
@@ -3947,19 +3859,29 @@ pub async fn commit_stash_changes(
     state: State<'_, AppState>,
     params: Option<CommitRootParams>,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "stashChanges", &params)
-        .await
-        .map(|_| ())
+    let result = stash_changes(&app, &state, params).await.map(|_| ());
+    finish(&app, &state, "stashChanges", result).await
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn commit_stash_files(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     params: CommitStashRefParams,
 ) -> Result<Vec<CommitStashFile>, RpcError> {
-    parse_result(call(&app, state.inner(), "stashFiles", &params).await?)
+    let files = unstash_view_files(&state, &params.root, &params.ref_name).await?;
+    Ok(files
+        .into_iter()
+        .map(|file| CommitStashFile {
+            root: file.root,
+            path: file.path,
+            old_path: file.old_path,
+            status: file.status,
+            left: file.left,
+            right: file.right,
+        })
+        .collect())
 }
 
 #[tauri::command]
@@ -3969,7 +3891,37 @@ pub async fn commit_stash_apply(
     state: State<'_, AppState>,
     params: CommitStashApplyParams,
 ) -> Result<CommitStashApplyResult, RpcError> {
-    parse_result(call(&app, state.inner(), "stashApply", &params).await?)
+    let root =
+        trimmed(Some(&params.root)).ok_or_else(|| invalid("commit.stashApply requires a root"))?;
+    let hash = trimmed(Some(&params.ref_name))
+        .ok_or_else(|| invalid("commit.stashApply requires a stash hash"))?;
+    let pop = params.pop.unwrap_or_default();
+    let title = if pop {
+        "Could not pop stash"
+    } else {
+        "Could not apply stash"
+    };
+    let outcome = apply_stash_row(
+        &state,
+        root,
+        hash,
+        pop,
+        params.reinstate_index.unwrap_or_default(),
+    )
+    .await
+    .inspect_err(|error| crate::events::emit_error_toast(&app, title, error.message.clone()))?;
+    if let Some(repo) = state.repos.get(root) {
+        let _ = repo.refresh().await;
+    }
+    if let Err(error) = require_stash_applied(&outcome) {
+        crate::events::emit_error_toast(&app, title, error.message);
+    }
+    let result = Ok(CommitStashApplyResult {
+        ok: outcome.ok,
+        conflicts: outcome.conflicts,
+        error: outcome.error,
+    });
+    finish(&app, &state, "stashApply", result).await
 }
 
 #[tauri::command]
@@ -3979,9 +3931,10 @@ pub async fn commit_unstash_as(
     state: State<'_, AppState>,
     params: CommitStashRefParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "unstashAs", &params)
-        .await
-        .map(|_| ())
+    let result = unstash_as(&app, &state, params).await.inspect_err(|error| {
+        crate::events::emit_error_toast(&app, "Unstash Changes", error.message.clone());
+    });
+    finish(&app, &state, "unstashAs", result).await
 }
 
 #[tauri::command]
@@ -3991,9 +3944,19 @@ pub async fn commit_stash_drop(
     state: State<'_, AppState>,
     params: CommitStashRefParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "stashDrop", &params)
-        .await
-        .map(|_| ())
+    let result = confirmed_stash_delete(
+        &app,
+        &state,
+        trimmed(Some(&params.root)).ok_or_else(|| invalid("commit.stashDrop requires a root"))?,
+        Some(
+            trimmed(Some(&params.ref_name))
+                .ok_or_else(|| invalid("commit.stashDrop requires a stash hash"))?,
+        ),
+    )
+    .await
+    .map_err(|error| report_stash_delete_error(&app, error))
+    .map(|_| ());
+    finish(&app, &state, "stashDrop", result).await
 }
 
 #[tauri::command]
@@ -4003,9 +3966,17 @@ pub async fn commit_stash_clear(
     state: State<'_, AppState>,
     params: CommitRootParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "stashClear", &params)
-        .await
-        .map(|_| ())
+    let result = confirmed_stash_delete(
+        &app,
+        &state,
+        trimmed(params.root.as_deref())
+            .ok_or_else(|| invalid("commit.stashClear requires a root"))?,
+        None,
+    )
+    .await
+    .map_err(|error| report_stash_delete_error(&app, error))
+    .map(|_| ());
+    finish(&app, &state, "stashClear", result).await
 }
 
 #[tauri::command]
@@ -4015,9 +3986,7 @@ pub async fn commit_stash_diff(
     state: State<'_, AppState>,
     params: CommitStashDiffParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "stashDiff", &params)
-        .await
-        .map(|_| ())
+    stash_diff(&app, &state, params).await
 }
 
 #[tauri::command]
@@ -4027,9 +3996,8 @@ pub async fn commit_show_diff(
     state: State<'_, AppState>,
     params: CommitShowDiffParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "showDiff", &params)
-        .await
-        .map(|_| ())
+    let result = show_diff(&app, &state, params).await;
+    finish(&app, &state, "showDiff", result).await
 }
 
 #[tauri::command]
@@ -4039,9 +4007,8 @@ pub async fn commit_preview_diff(
     state: State<'_, AppState>,
     params: CommitShowDiffParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "previewDiff", &params)
-        .await
-        .map(|_| ())
+    let result = show_diff(&app, &state, params).await;
+    finish(&app, &state, "previewDiff", result).await
 }
 
 #[tauri::command]
@@ -4051,9 +4018,8 @@ pub async fn commit_open_source(
     state: State<'_, AppState>,
     params: CommitKeysParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "openSource", &params)
-        .await
-        .map(|_| ())
+    let result = open_source(&state, params.keys);
+    finish(&app, &state, "openSource", result).await
 }
 
 #[tauri::command]
@@ -4063,9 +4029,12 @@ pub async fn commit_copy_path(
     state: State<'_, AppState>,
     params: CommitCopyPathParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "copyPath", &params)
+    let result = copy_path(&state, params, |text| write_clipboard(&app, text))
         .await
-        .map(|_| ())
+        .inspect_err(|error| {
+            crate::events::emit_error_toast(&app, "Copy Path/Reference", error.message.clone());
+        });
+    finish(&app, &state, "copyPath", result).await
 }
 
 #[tauri::command]
@@ -4075,9 +4044,16 @@ pub async fn commit_resolve_conflicts(
     state: State<'_, AppState>,
     params: CommitRootParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "resolveConflicts", &params)
-        .await
-        .map(|_| ())
+    let result = async {
+        if let Some(root) = trimmed(params.root.as_deref()) {
+            dialog::start_conflicts_dialog(&app, &state, root).await?;
+        } else if dialog::start_conflicts_for_open_repos(&app, &state).await? == 0 {
+            return Err(invalid("There are no conflicts to resolve"));
+        }
+        Ok(())
+    }
+    .await;
+    finish(&app, &state, "resolveConflicts", result).await
 }
 
 #[tauri::command]
@@ -4087,7 +4063,7 @@ pub async fn commit_merge_conflict(
     state: State<'_, AppState>,
     params: CommitKeyParams,
 ) -> Result<CommitMergeConflictResult, RpcError> {
-    parse_result(call(&app, state.inner(), "mergeConflict", &params).await?)
+    merge_conflict(&app, &state, params).await
 }
 
 #[tauri::command]
@@ -4097,9 +4073,12 @@ pub async fn commit_accept_yours(
     state: State<'_, AppState>,
     params: CommitKeysParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "acceptYours", &params)
+    let result = accept_conflicts(&state, params.keys, true)
         .await
-        .map(|_| ())
+        .inspect_err(|error| {
+            crate::events::emit_error_toast(&app, "Merge Conflicts", error.message.clone());
+        });
+    finish(&app, &state, "acceptYours", result).await
 }
 
 #[tauri::command]
@@ -4109,9 +4088,12 @@ pub async fn commit_accept_theirs(
     state: State<'_, AppState>,
     params: CommitKeysParams,
 ) -> Result<(), RpcError> {
-    call(&app, state.inner(), "acceptTheirs", &params)
+    let result = accept_conflicts(&state, params.keys, false)
         .await
-        .map(|_| ())
+        .inspect_err(|error| {
+            crate::events::emit_error_toast(&app, "Merge Conflicts", error.message.clone());
+        });
+    finish(&app, &state, "acceptTheirs", result).await
 }
 
 #[tauri::command]
@@ -4121,7 +4103,12 @@ pub async fn commit_revert_resolved(
     state: State<'_, AppState>,
     params: CommitKeysParams,
 ) -> Result<CommitRevertResolvedResult, RpcError> {
-    parse_result(call(&app, state.inner(), "revertResolved", &params).await?)
+    let result = revert_conflicts(&state, params.keys)
+        .await
+        .inspect_err(|error| {
+            crate::events::emit_error_toast(&app, "Merge Conflicts", error.message.clone());
+        });
+    finish(&app, &state, "revertResolved", result).await
 }
 
 /// `commit.operation` returns the engine's `outcome_json`, whose shape varies
@@ -4133,13 +4120,40 @@ pub async fn commit_operation(
     state: State<'_, AppState>,
     params: CommitOperationParams,
 ) -> Result<Value, RpcError> {
-    call(&app, state.inner(), "operation", &params).await
+    let result = typed_operation(&app, &state, params)
+        .await
+        .inspect_err(|error| {
+            crate::events::emit_error_toast(&app, "Git Operation", error.message.clone());
+        });
+    finish(&app, &state, "operation", result).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_state;
+
+    fn decode<T: serde::de::DeserializeOwned>(params: &Value) -> Result<T, RpcError> {
+        serde_json::from_value(params.clone()).map_err(|error| invalid(error.to_string()))
+    }
+
+    fn stash_changes_props(state: &AppState, params: &Value) -> Result<Value, RpcError> {
+        super::stash_changes_props(state, decode(params)?)
+    }
+
+    async fn capture_shelf_patch_export(
+        state: &AppState,
+        params: &Value,
+    ) -> Result<ShelfPatchExport, RpcError> {
+        super::capture_shelf_patch_export(state, decode(params)?).await
+    }
+
+    async fn stash_diff_request(
+        state: &AppState,
+        params: &Value,
+    ) -> Result<DiffWindowRequest, RpcError> {
+        super::stash_diff_request(state, decode(params)?).await
+    }
 
     #[tokio::test]
     async fn copy_path_variants_use_selected_roots_without_touching_the_system_clipboard() {
@@ -4173,10 +4187,14 @@ mod tests {
             ("reference", format!("topic/copy:{relative}")),
         ] {
             let mut captured = Vec::new();
-            copy_path(&state, &json!({"kind":kind, "keys":[ka]}), |text| {
-                captured.push(text.to_owned());
-                Ok(())
-            })
+            copy_path(
+                &state,
+                decode(&json!({"kind":kind, "keys":[ka]})).unwrap(),
+                |text| {
+                    captured.push(text.to_owned());
+                    Ok(())
+                },
+            )
             .await
             .unwrap();
             assert_eq!(captured, [expected], "{kind}");
@@ -4184,7 +4202,7 @@ mod tests {
         let mut captured = Vec::new();
         copy_path(
             &state,
-            &json!({"kind":"reference", "keys":[kb,ka]}),
+            decode(&json!({"kind":"reference", "keys":[kb,ka]})).unwrap(),
             |text| {
                 captured.push(text.to_owned());
                 Ok(())
@@ -4197,7 +4215,7 @@ mod tests {
             [format!("HEAD:{relative}\ntopic/copy:{relative}")]
         );
 
-        let failure = copy_path(&state, &json!({"keys": [ka]}), |text| {
+        let failure = copy_path(&state, decode(&json!({"keys": [ka]})).unwrap(), |text| {
             assert_eq!(text, absolute);
             Err(RpcError::new("clipboard.failed", "mock write failed"))
         })
@@ -4209,10 +4227,14 @@ mod tests {
         crate::handlers::app::close_repo(&state, a.to_str().unwrap()).unwrap();
         captured.clear();
         for keys in [vec![], vec![&ka], vec![&kb, &ka]] {
-            let result = copy_path(&state, &json!({"kind":"absolute","keys":keys}), |text| {
-                captured.push(text.to_owned());
-                Ok(())
-            })
+            let result = copy_path(
+                &state,
+                decode(&json!({"kind":"absolute","keys":keys})).unwrap(),
+                |text| {
+                    captured.push(text.to_owned());
+                    Ok(())
+                },
+            )
             .await;
             assert!(
                 captured.is_empty(),
@@ -4795,7 +4817,9 @@ mod tests {
         use std::fs;
 
         async fn request_diff(state: &AppState, params: &Value, local: bool) -> Value {
-            let request = shelf_diff_request(state, params, local).await.unwrap();
+            let request = shelf_diff_request(state, decode(params).unwrap(), local)
+                .await
+                .unwrap();
             let diff = state
                 .log
                 .get_diff(
@@ -4846,14 +4870,14 @@ mod tests {
             write(&repo, "a.txt", "decoy\n");
             let renamed = params("renamed.txt");
             assert_eq!(
-                shelf_diff_request(&state, &renamed, false)
+                shelf_diff_request(&state, decode(&renamed).unwrap(), false)
                     .await
                     .unwrap()
                     .old_path
                     .as_deref(),
                 Some("a.txt")
             );
-            assert!(shelf_diff_request(&state, &renamed, true)
+            assert!(shelf_diff_request(&state, decode(&renamed).unwrap(), true)
                 .await
                 .unwrap()
                 .old_path
@@ -4870,15 +4894,21 @@ mod tests {
                 json!([{"t":"-","s":"new file"},{"t":"+","s":"local add"}])
             );
             write(&repo, "gone.txt", "restored local\n");
-            assert!(shelf_diff_request(&state, &params("gone.txt"), true)
-                .await
-                .is_err());
+            assert!(
+                shelf_diff_request(&state, decode(&params("gone.txt")).unwrap(), true)
+                    .await
+                    .is_err()
+            );
             fs::rename(repo.join("renamed.txt"), repo.join("elsewhere.txt")).unwrap();
-            assert!(shelf_diff_request(&state, &renamed, true).await.is_err());
-            state.repos.close(root);
-            assert!(shelf_diff_request(&state, &params("added.txt"), true)
+            assert!(shelf_diff_request(&state, decode(&renamed).unwrap(), true)
                 .await
                 .is_err());
+            state.repos.close(root);
+            assert!(
+                shelf_diff_request(&state, decode(&params("added.txt")).unwrap(), true)
+                    .await
+                    .is_err()
+            );
         }
 
         #[tokio::test]
@@ -5264,12 +5294,15 @@ mod tests {
             "showRecycledShelves": false,
         }))
         .unwrap();
-        apply_view_settings_patch(&mut settings, &json!({ "doubleClick": "source" }));
+        apply_view_settings_patch(
+            &mut settings,
+            decode(&json!({ "doubleClick": "source" })).unwrap(),
+        );
         assert_eq!(settings.double_click, DoubleClickAction::Source);
         assert!(settings.group_by_repository);
         apply_view_settings_patch(
             &mut settings,
-            &json!({ "showIgnored": true, "groupByDirectory": true }),
+            decode(&json!({ "showIgnored": true, "groupByDirectory": true })).unwrap(),
         );
         assert!(settings.show_ignored);
         assert!(settings.group_by_directory);
@@ -5554,21 +5587,23 @@ mod tests {
         let stored = || Shelf::new(state.data_dir.clone()).unwrap();
         let params = json!({ "root": selected });
         for bad in [json!({}), json!({"root":""}), json!({"root":dir})] {
-            assert!(
-                import_patches(&state, &bad, |_| async { panic!("no implicit picker") })
-                    .await
-                    .is_err()
-            );
+            assert!(import_patches(&state, decode(&bad).unwrap(), |_| async {
+                panic!("no implicit picker")
+            })
+            .await
+            .is_err());
         }
-        assert!(!import_patches(&state, &params, |root| async move {
-            assert_eq!(root, selected);
-            Ok(None)
-        })
-        .await
-        .unwrap());
+        assert!(
+            !import_patches(&state, decode(&params).unwrap(), |root| async move {
+                assert_eq!(root, selected);
+                Ok(None)
+            })
+            .await
+            .unwrap()
+        );
         assert_eq!(snapshot(), before);
         let picked = || Some(vec![FilePath::Path(literal.clone())]);
-        assert!(import_patches(&state, &params, |_| async {
+        assert!(import_patches(&state, decode(&params).unwrap(), |_| async {
             assert!(state.repos.close(selected));
             state.repos.open(&b).await.unwrap().unwrap();
             Ok(picked())
@@ -5579,12 +5614,14 @@ mod tests {
         .contains("changed"));
         assert!(stored().list().is_empty());
         assert_eq!(snapshot(), before);
-        assert!(import_patches(&state, &params, |root| async move {
-            assert_eq!(root, selected);
-            Ok(picked())
-        })
-        .await
-        .unwrap());
+        assert!(
+            import_patches(&state, decode(&params).unwrap(), |root| async move {
+                assert_eq!(root, selected);
+                Ok(picked())
+            })
+            .await
+            .unwrap()
+        );
         let saved = stored();
         let rows = saved.list();
         assert_eq!(rows.len(), 1);
@@ -5682,10 +5719,13 @@ mod tests {
         assert_eq!(identity.name, "Bob");
         assert_eq!(identity.email, "bob@example.com");
         // Options persist as one shared preference. Setting them does not edit either repo.
-        set_options(&state, &json!({"author": "Reviewer <review@example.com>"}))
-            .await
-            .unwrap();
-        set_options(&state, &json!({"signOff": true}))
+        set_options(
+            &state,
+            decode(&json!({"author": "Reviewer <review@example.com>"})).unwrap(),
+        )
+        .await
+        .unwrap();
+        set_options(&state, decode(&json!({"signOff": true})).unwrap())
             .await
             .unwrap();
         let options = state
@@ -5712,9 +5752,12 @@ mod tests {
             "Reviewer <review@example.com>|Bob <bob@example.com>|override\n\nSigned-off-by: Bob <bob@example.com>");
         assert_eq!(git(&b, &["rev-parse", "HEAD^"]), before.1 .0);
         write(&b, "a.txt", "next\n");
-        set_options(&state, &json!({"author": "", "signOff": false}))
-            .await
-            .unwrap();
+        set_options(
+            &state,
+            decode(&json!({"author": "", "signOff": false})).unwrap(),
+        )
+        .await
+        .unwrap();
         let result = state
             .commit
             .lock()
@@ -5760,11 +5803,10 @@ mod tests {
 
     #[test]
     fn required_ids_are_validated() {
-        assert!(require_id(&json!({}), "x").is_err());
-        assert_eq!(
-            require_id(&json!({ "id": "shelf-1" }), "x").unwrap(),
-            "shelf-1"
-        );
+        assert!(serde_json::from_value::<CommitUnshelveParams>(json!({})).is_err());
+        assert!(require_id("", "x").is_err());
+        assert!(require_id("   ", "x").is_err());
+        assert_eq!(require_id("shelf-1", "x").unwrap(), "shelf-1");
     }
 
     #[test]
@@ -5798,9 +5840,9 @@ mod tests {
 
     #[test]
     fn empty_lists_become_none() {
-        assert_eq!(non_empty_list(&json!({ "paths": [] }), "paths"), None);
+        assert_eq!(non_empty_list(Some(vec![])), None);
         assert_eq!(
-            non_empty_list(&json!({ "paths": ["a"] }), "paths"),
+            non_empty_list(Some(vec!["a".to_string()])),
             Some(vec!["a".to_string()])
         );
     }
@@ -5849,7 +5891,9 @@ mod tests {
             json!({"keys": [selected, key(&a, "gone.txt")], "listId": dest}),
         ] {
             assert!(
-                move_to_changelist(&state, &params).await.is_err(),
+                move_to_changelist(&state, decode(&params).unwrap())
+                    .await
+                    .is_err(),
                 "{params}"
             );
             assert_eq!(
@@ -5857,9 +5901,12 @@ mod tests {
                 active
             );
         }
-        move_to_changelist(&state, &json!({"keys":[selected], "listId":dest}))
-            .await
-            .unwrap();
+        move_to_changelist(
+            &state,
+            decode(&json!({"keys":[selected], "listId":dest})).unwrap(),
+        )
+        .await
+        .unwrap();
         let commit = state.commit.lock().await;
         assert_eq!(commit.changelists().list_of(&selected), dest);
         assert_eq!(commit.changelists().list_of(&other), active);
@@ -7227,9 +7274,7 @@ mod specta_contract {
     }
 }
 
-/// The typed Stage-2 params must serialize to exactly the camelCase keys the
-/// legacy `dispatch` reads (otherwise path validation / cancellation would
-/// silently change), and the typed results must parse its `Value` shapes.
+/// Freeze request keys and result shapes independently of command routing.
 #[cfg(test)]
 mod typed_wire_tests {
     use super::*;
@@ -7256,7 +7301,7 @@ mod typed_wire_tests {
             "showRecycledShelves": false,
         }))
         .unwrap();
-        apply_view_settings_patch(&mut settings, &value);
+        apply_view_settings_patch(&mut settings, patch);
         assert!(settings.group_by_directory);
         assert_eq!(settings.double_click, DoubleClickAction::Source);
 
@@ -7308,25 +7353,28 @@ mod typed_wire_tests {
     #[test]
     fn typed_commit_results_parse_the_legacy_shapes() {
         let commit: CommitResult =
-            parse_result(json!({ "ok": true, "error": null, "hookFailed": false })).unwrap();
+            serde_json::from_value(json!({ "ok": true, "error": null, "hookFailed": false }))
+                .unwrap();
         assert!(commit.ok);
         assert_eq!(commit.error, None);
         assert!(!commit.hook_failed);
 
-        let merge: CommitMergeConflictResult = parse_result(json!({ "sessionId": "s-1" })).unwrap();
+        let merge: CommitMergeConflictResult =
+            serde_json::from_value(json!({ "sessionId": "s-1" })).unwrap();
         assert_eq!(merge.session_id, "s-1");
 
-        let reverted: CommitRevertResolvedResult = parse_result(json!({ "reverted": 3 })).unwrap();
+        let reverted: CommitRevertResolvedResult =
+            serde_json::from_value(json!({ "reverted": 3 })).unwrap();
         assert_eq!(reverted.reverted, 3);
 
-        let apply: CommitStashApplyResult = parse_result(json!({
+        let apply: CommitStashApplyResult = serde_json::from_value(json!({
             "ok": false, "conflicts": true, "error": "conflict"
         }))
         .unwrap();
         assert!(!apply.ok && apply.conflicts);
         assert_eq!(apply.error.as_deref(), Some("conflict"));
 
-        let candidate: CommitAmendCandidate = parse_result(json!({
+        let candidate: CommitAmendCandidate = serde_json::from_value(json!({
             "hash": "h", "subject": "s", "author": "a", "date": 123, "root": "/r"
         }))
         .unwrap();

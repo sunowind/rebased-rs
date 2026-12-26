@@ -14,8 +14,7 @@ use std::sync::Arc;
 use tauri::{AppHandle, Manager};
 
 use crate::dialog_host::{show_dialog, DialogMethods, DialogStep};
-use crate::errors::{bool_field, invalid, str_field, to_json, unknown_method};
-use crate::handlers::app::{typed_params, typed_result};
+use crate::errors::{invalid, str_field, to_json};
 use crate::handlers::log;
 use crate::rpc::RpcError;
 use crate::AppState;
@@ -25,59 +24,6 @@ pub(super) use scoped_fetch::fetch_selected;
 
 /// KV key of the persisted Branches settings.
 const SETTINGS_KEY: &str = "branches.settings";
-
-/// Dispatches `branches.*`.
-pub async fn dispatch(
-    app: &AppHandle,
-    state: &AppState,
-    method: &str,
-    params: Option<Value>,
-) -> Result<Value, RpcError> {
-    let params = params.unwrap_or(Value::Null);
-    match method {
-        "ready" => to_json(&build_state(state).await?),
-        "fetch" => fetch(app, state).await,
-        "setSetting" => {
-            let key = str_field(&params, "key")
-                .ok_or_else(|| invalid("branches.setSetting requires a key"))?;
-            let value = bool_field(&params, "value");
-            let mut settings = load_settings(state);
-            apply_setting(&mut settings, &key, value)?;
-            save_settings(state, &settings)?;
-            emit_state(app, state).await?;
-            Ok(Value::Null)
-        }
-        "toggleFavorite" => {
-            favorite(state, &params, None).await?;
-            emit_state(app, state).await?;
-            Ok(Value::Null)
-        }
-        "runTop" => run_top(app, state, &params).await.inspect_err(|error| {
-            crate::events::emit_error_toast_if_not_cancelled(app, "Git", error);
-        }),
-        "refActions" => {
-            let address = parse_address(&params)?;
-            let root = address
-                .root
-                .as_deref()
-                .ok_or_else(|| invalid("Select a branch in one repository."))?;
-            let root = crate::handlers::require_open_repo(state, root)?;
-            let settings = load_settings(state);
-            let actions = branches::ref_actions(
-                &state.executor,
-                std::path::Path::new(&root),
-                &address.name,
-                address.ref_type,
-                settings.sync_control,
-                mac(),
-            )
-            .await?;
-            to_json(&actions)
-        }
-        "runRef" => run_ref(app, state, &params).await,
-        other => Err(unknown_method("branches", other)),
-    }
-}
 
 fn mac() -> bool {
     cfg!(target_os = "macos")
@@ -127,27 +73,30 @@ fn save_settings(state: &AppState, settings: &BranchesSettings) -> Result<(), Rp
 }
 
 /// Applies one `branches.setSetting` key.
-pub fn apply_setting(
-    settings: &mut BranchesSettings,
-    key: &str,
-    value: bool,
-) -> Result<(), RpcError> {
+fn apply_setting(settings: &mut BranchesSettings, key: BranchesSettingKey, value: bool) {
     match key {
-        "searchActions" => settings.search_actions = value,
-        "groupByDirectory" => settings.group_by_directory = value,
-        "groupByRepository" => settings.group_by_repository = value,
-        "syncControl" => settings.sync_control = value,
-        "showRecent" => settings.show_recent = value,
-        "showTags" => settings.show_tags = value,
-        other => return Err(invalid(format!("unknown branches setting {other:?}"))),
+        BranchesSettingKey::SearchActions => settings.search_actions = value,
+        BranchesSettingKey::GroupByDirectory => settings.group_by_directory = value,
+        BranchesSettingKey::GroupByRepository => settings.group_by_repository = value,
+        BranchesSettingKey::SyncControl => settings.sync_control = value,
+        BranchesSettingKey::ShowRecent => settings.show_recent = value,
+        BranchesSettingKey::ShowTags => settings.show_tags = value,
+    }
+}
+
+fn non_empty(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn validate_ref_name(name: &str) -> Result<(), RpcError> {
+    if name.trim().is_empty() {
+        return Err(invalid("a ref name is required"));
     }
     Ok(())
 }
 
 fn parse_address(params: &Value) -> Result<RefAddress, RpcError> {
-    if str_field(params, "name").is_none() {
-        return Err(invalid("a ref name is required"));
-    }
+    validate_ref_name(params["name"].as_str().unwrap_or_default())?;
     serde_json::from_value(params.clone()).map_err(|e| invalid(format!("invalid ref address: {e}")))
 }
 
@@ -209,7 +158,7 @@ pub(crate) fn full_ref_name_of(name: &str, kind: BranchRefKind) -> String {
 
 // ---------------------------------------------------------------- actions
 
-async fn fetch(app: &AppHandle, state: &AppState) -> Result<Value, RpcError> {
+async fn fetch(app: &AppHandle, state: &AppState) -> BranchesFetchResult {
     let _ = tauri_specta::Event::emit(&BranchesFetchingEvent { fetching: true }, app);
     let (total, failures) = fetch_open_repositories(state).await;
     let _ = tauri_specta::Event::emit(&BranchesFetchingEvent { fetching: false }, app);
@@ -229,7 +178,7 @@ async fn fetch(app: &AppHandle, state: &AppState) -> Result<Value, RpcError> {
             ),
         );
     }
-    Ok(json!({ "failures": failures }))
+    BranchesFetchResult { failures }
 }
 
 async fn fetch_open_repositories(state: &AppState) -> (usize, Vec<String>) {
@@ -256,30 +205,41 @@ async fn fetch_open_repositories(state: &AppState) -> (usize, Vec<String>) {
     (total, failures)
 }
 
-async fn run_top(app: &AppHandle, state: &AppState, params: &Value) -> Result<Value, RpcError> {
-    let action =
-        str_field(params, "action").ok_or_else(|| invalid("branches.runTop requires an action"))?;
+async fn run_top(
+    app: &AppHandle,
+    state: &AppState,
+    params: &BranchesRunTopParams,
+) -> Result<Value, RpcError> {
+    let action = non_empty(Some(&params.action))
+        .ok_or_else(|| invalid("branches.runTop requires an action"))?;
     if action == "fetch" {
-        return fetch_selected(state, params, None).await;
+        return fetch_selected(state, &json!({"root": params.root}), None).await;
     }
     // The shell passes the repository of the popup; the active repository is
     // only the fallback (multi-repository workbenches).
-    let root = crate::handlers::require_root(state, str_field(params, "root"))?;
+    let root =
+        crate::handlers::require_root(state, non_empty(params.root.as_deref()).map(str::to_owned))?;
     let root = crate::handlers::require_open_repo(state, &root)?;
-    let action_id = log::command_id(&action);
+    let action_id = log::command_id(action);
     if action.starts_with("ideagittool.branch.") || action.starts_with("ideagittool.tag.") {
         // runTop only carries the global commands; ref actions go to runRef.
         return Err(invalid(format!("{action} is a ref action, use runRef")));
     }
     // Worktree commands keep their `worktree.` namespace; a bare `open` /
     // `create` (prefix stripped by a caller) is routed the same way.
-    match worktree_command(&action) {
-        Some(true) => return open_worktree_path(state, &root, params).await,
+    let branch = non_empty(params.branch.as_deref()).or_else(|| non_empty(params.name.as_deref()));
+    match worktree_command(action) {
+        Some(true) => {
+            return open_worktree_path(
+                state,
+                &root,
+                &json!({"path": params.path, "branch": branch}),
+            )
+            .await;
+        }
         Some(false) => {
-            let from = str_field(params, "branch")
-                .or_else(|| str_field(params, "name"))
-                .or_else(|| str_field(params, "ref"));
-            open_new_worktree_dialog(app, state, &root, from.as_deref().unwrap_or("")).await?;
+            let from = branch.or_else(|| non_empty(params.reference.as_deref()));
+            open_new_worktree_dialog(app, state, &root, from.unwrap_or("")).await?;
             let _ = emit_state(app, state).await;
             return Ok(Value::Null);
         }
@@ -555,16 +515,21 @@ pub async fn open_new_worktree_dialog(
     Ok(outcome.and_then(|value| str_field(&value, "path")))
 }
 
-async fn run_ref(app: &AppHandle, state: &AppState, params: &Value) -> Result<Value, RpcError> {
-    let address = parse_address(params)?;
-    let action =
-        str_field(params, "action").ok_or_else(|| invalid("branches.runRef requires an action"))?;
-    let tracked = log::command_id(&action) == "trackRemote";
-    let checkout = matches!(log::command_id(&action), "checkout" | "newBranchFrom");
-    let update = log::command_id(&action) == "update";
-    let compare = log::command_id(&action) == "compare";
+async fn run_ref(
+    app: &AppHandle,
+    state: &AppState,
+    params: &BranchesRunRefParams,
+) -> Result<Value, RpcError> {
+    validate_ref_name(&params.name)?;
+    let action = non_empty(Some(&params.action))
+        .ok_or_else(|| invalid("branches.runRef requires an action"))?;
+    let action_id = log::command_id(action);
+    let tracked = action_id == "trackRemote";
+    let checkout = matches!(action_id, "checkout" | "newBranchFrom");
+    let update = action_id == "update";
+    let compare = action_id == "compare";
     let integrate = matches!(
-        log::command_id(&action),
+        action_id,
         "mergeIntoCurrent"
             | "rebaseCurrentOnto"
             | "checkoutAndRebase"
@@ -572,25 +537,21 @@ async fn run_ref(app: &AppHandle, state: &AppState, params: &Value) -> Result<Va
             | "pullMerge"
             | "pullRebase"
     );
-    let local_edit = address.ref_type == BranchRefKind::Local
-        && matches!(log::command_id(&action), "rename" | "delete");
-    let tag_edit = address.ref_type == BranchRefKind::Tag
-        && matches!(log::command_id(&action), "push" | "delete");
-    let favorite = log::command_id(&action) == "toggleFavorite";
+    let local_edit =
+        params.ref_type == BranchRefKind::Local && matches!(action_id, "rename" | "delete");
+    let tag_edit = params.ref_type == BranchRefKind::Tag && matches!(action_id, "push" | "delete");
+    let favorite = action_id == "toggleFavorite";
     if (checkout || update || local_edit || integrate || compare || tag_edit || favorite)
-        && address.root.is_none()
+        && params.root.is_none()
     {
         return Err(invalid("Select a branch or tag in one repository."));
     }
-    if log::command_id(&action) == "delete"
-        && address.ref_type == BranchRefKind::Remote
-        && address.root.is_none()
-    {
+    if action_id == "delete" && params.ref_type == BranchRefKind::Remote && params.root.is_none() {
         let message = "Select a remote branch in one repository.";
         crate::events::emit_error_toast(app, "Delete Remote Branch", message.into());
         return Err(invalid(message));
     }
-    let root = match &address.root {
+    let root = match &params.root {
         Some(root) => root.clone(),
         None if tracked => {
             let message = "Select a local branch in one repository";
@@ -599,7 +560,7 @@ async fn run_ref(app: &AppHandle, state: &AppState, params: &Value) -> Result<Va
         }
         None => crate::handlers::require_root(state, None)?,
     };
-    let args = ref_action_args(&address, &action, &root, params);
+    let args = ref_action_args(params, action, &root);
     let result = log::branch_action(app, state, &args, None).await;
     // Comparison is read-only and does not require rebuilding the popup model.
     if compare {
@@ -621,30 +582,23 @@ async fn run_ref(app: &AppHandle, state: &AppState, params: &Value) -> Result<Va
 
 /// `branches.runRef` → [`log::branch_action`] args: the Branches popup and the
 /// log ref menus share one routing table, with the ref kind as a wire string.
-fn ref_action_args(address: &RefAddress, action: &str, root: &str, params: &Value) -> Value {
+fn ref_action_args(params: &BranchesRunRefParams, action: &str, root: &str) -> Value {
     json!({
         "id": action,
-        "name": address.name,
-        "type": match address.ref_type {
+        "name": params.name,
+        "type": match params.ref_type {
             BranchRefKind::Local => "local",
             BranchRefKind::Remote => "remote",
             BranchRefKind::Tag => "tag",
         },
         "root": root,
-        "currentBranch": str_field(params, "currentBranch"),
-        "expectedHead": str_field(params, "expectedHead"),
-        "expectedHash": str_field(params, "expectedHash"),
-        "path": str_field(params, "path"),
-        "arg": str_field(params, "arg"),
+        "currentBranch": non_empty(params.current_branch.as_deref()),
+        "expectedHead": non_empty(params.expected_head.as_deref()),
+        "expectedHash": non_empty(params.expected_hash.as_deref()),
+        "path": non_empty(params.path.as_deref()),
+        "arg": non_empty(params.arg.as_deref()),
     })
 }
-
-// =====================================================================
-// Stage 2A — strongly typed tauri-specta commands & events. `runTop` /
-// `runRef` keep a controlled `serde_json::Value` result because the underlying
-// operation outcome is genuinely polymorphic; every other command returns a
-// `rebased_types` DTO or a small typed result struct.
-// =====================================================================
 
 /// `branches` / `state` — the full Branches model after every change.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type, tauri_specta::Event)]
@@ -736,11 +690,10 @@ pub struct BranchesRunRefParams {
 #[tauri::command]
 #[specta::specta]
 pub async fn branches_ready(
-    app: tauri::AppHandle,
+    _app: tauri::AppHandle,
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<rebased_types::BranchesState, crate::rpc::RpcError> {
-    let value = dispatch(&app, state.inner(), "ready", None).await?;
-    typed_result(value, "branches.ready")
+    build_state(state.inner()).await
 }
 
 #[tauri::command]
@@ -749,8 +702,7 @@ pub async fn branches_fetch(
     app: tauri::AppHandle,
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<BranchesFetchResult, crate::rpc::RpcError> {
-    let value = dispatch(&app, state.inner(), "fetch", None).await?;
-    typed_result(value, "branches.fetch")
+    Ok(fetch(&app, state.inner()).await)
 }
 
 #[tauri::command]
@@ -760,14 +712,10 @@ pub async fn branches_set_setting(
     state: tauri::State<'_, crate::AppState>,
     params: BranchesSetSettingParams,
 ) -> Result<(), crate::rpc::RpcError> {
-    dispatch(
-        &app,
-        state.inner(),
-        "setSetting",
-        Some(typed_params(&params, "branches.setSetting")?),
-    )
-    .await?;
-    Ok(())
+    let mut settings = load_settings(state.inner());
+    apply_setting(&mut settings, params.key, params.value);
+    save_settings(state.inner(), &settings)?;
+    emit_state(&app, state.inner()).await
 }
 
 #[tauri::command]
@@ -777,30 +725,37 @@ pub async fn branches_run_top(
     state: tauri::State<'_, crate::AppState>,
     params: BranchesRunTopParams,
 ) -> Result<serde_json::Value, crate::rpc::RpcError> {
-    dispatch(
-        &app,
-        state.inner(),
-        "runTop",
-        Some(typed_params(&params, "branches.runTop")?),
-    )
-    .await
+    run_top(&app, state.inner(), &params)
+        .await
+        .inspect_err(|error| {
+            crate::events::emit_error_toast_if_not_cancelled(&app, "Git", error);
+        })
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn branches_ref_actions(
-    app: tauri::AppHandle,
+    _app: tauri::AppHandle,
     state: tauri::State<'_, crate::AppState>,
     params: rebased_types::RefAddress,
 ) -> Result<Vec<rebased_types::ActionItem>, crate::rpc::RpcError> {
-    let value = dispatch(
-        &app,
-        state.inner(),
-        "refActions",
-        Some(typed_params(&params, "branches.refActions")?),
+    validate_ref_name(&params.name)?;
+    let root = params
+        .root
+        .as_deref()
+        .ok_or_else(|| invalid("Select a branch in one repository."))?;
+    let root = crate::handlers::require_open_repo(state.inner(), root)?;
+    let settings = load_settings(state.inner());
+    branches::ref_actions(
+        &state.executor,
+        std::path::Path::new(&root),
+        &params.name,
+        params.ref_type,
+        settings.sync_control,
+        mac(),
     )
-    .await?;
-    typed_result(value, "branches.refActions")
+    .await
+    .map_err(Into::into)
 }
 
 #[tauri::command]
@@ -810,13 +765,7 @@ pub async fn branches_run_ref(
     state: tauri::State<'_, crate::AppState>,
     params: BranchesRunRefParams,
 ) -> Result<serde_json::Value, crate::rpc::RpcError> {
-    dispatch(
-        &app,
-        state.inner(),
-        "runRef",
-        Some(typed_params(&params, "branches.runRef")?),
-    )
-    .await
+    run_ref(&app, state.inner(), &params).await
 }
 
 #[cfg(test)]
@@ -840,10 +789,10 @@ mod tests {
     #[test]
     fn setting_patch_updates_one_key() {
         let mut settings = default_settings();
-        apply_setting(&mut settings, "groupByDirectory", true).unwrap();
+        apply_setting(&mut settings, BranchesSettingKey::GroupByDirectory, true);
         assert!(settings.group_by_directory);
         assert!(settings.group_by_repository);
-        assert!(apply_setting(&mut settings, "nope", true).is_err());
+        assert!(serde_json::from_value::<BranchesSettingKey>(json!("nope")).is_err());
     }
 
     #[test]
@@ -958,16 +907,21 @@ mod tests {
                 .as_bool()
                 .unwrap_or(false);
             let flipped = !before;
-            apply_setting(&mut settings, key, flipped).unwrap();
+            apply_setting(
+                &mut settings,
+                serde_json::from_value(json!(key)).unwrap(),
+                flipped,
+            );
             assert_eq!(
                 serde_json::to_value(&settings).unwrap()[key],
                 serde_json::Value::Bool(flipped),
                 "key {key}"
             );
         }
-        let error = apply_setting(&mut settings, "nope", true).unwrap_err();
-        assert_eq!(error.code, "invalid");
-        assert!(error.message.contains("unknown branches setting"));
+        assert!(serde_json::from_value::<BranchesSetSettingParams>(
+            json!({"key":"nope","value":true})
+        )
+        .is_err());
     }
 
     /// Corrupt persisted settings fall back to the frozen defaults instead of
@@ -994,12 +948,11 @@ mod tests {
     /// optional action arguments stay absent when the caller omits them.
     #[test]
     fn run_ref_args_carry_the_ref_kind_and_the_action() {
-        let address = RefAddress {
-            root: Some("/r".into()),
-            name: "feature".into(),
-            ref_type: BranchRefKind::Local,
-        };
-        let args = ref_action_args(&address, "checkout", "/r", &json!({}));
+        let request: BranchesRunRefParams = serde_json::from_value(json!({
+            "root":"/r","type":"local","name":"feature","action":"checkout"
+        }))
+        .unwrap();
+        let args = ref_action_args(&request, "checkout", "/r");
         assert_eq!(args["id"], "checkout");
         assert_eq!(args["name"], "feature");
         assert_eq!(args["type"], "local");
@@ -1012,19 +965,18 @@ mod tests {
             "currentBranch":"main","expectedHead":"a".repeat(40),"expectedHash":"b".repeat(40),
         }))
         .unwrap();
-        let params = typed_params(&request, "branches.runRef").unwrap();
-        let args = ref_action_args(&parse_address(&params).unwrap(), "checkout", "/r", &params);
+        let args = ref_action_args(&request, "checkout", "/r");
         assert_eq!(args["currentBranch"], "main");
         assert_eq!(args["expectedHead"], "a".repeat(40));
         assert_eq!(args["expectedHash"], "b".repeat(40));
         assert_eq!(args["type"], "tag");
 
-        let args = ref_action_args(
-            &address,
-            "rename",
-            "/r",
-            &json!({ "arg": " renamed ", "path": "a.txt", "currentBranch": "main" }),
-        );
+        let mut request = BranchesRunRefParams {
+            arg: Some(" renamed ".into()),
+            path: Some("a.txt".into()),
+            ..request
+        };
+        let args = ref_action_args(&request, "rename", "/r");
         assert_eq!(args["arg"], "renamed");
         assert_eq!(args["path"], "a.txt");
         assert_eq!(args["currentBranch"], "main");
@@ -1034,15 +986,8 @@ mod tests {
             (BranchRefKind::Remote, "remote"),
             (BranchRefKind::Tag, "tag"),
         ] {
-            let address = RefAddress {
-                root: None,
-                name: "x".into(),
-                ref_type: kind,
-            };
-            assert_eq!(
-                ref_action_args(&address, "chart", "/r", &json!({}))["type"],
-                wire
-            );
+            request.ref_type = kind;
+            assert_eq!(ref_action_args(&request, "chart", "/r")["type"], wire);
         }
     }
 
@@ -1180,7 +1125,11 @@ mod tests {
 
     #[tokio::test]
     async fn my_branches_matches_exclusive_authors_per_clone_not_shared_names() {
-        if !test_support::isolated("handlers::branches::tests::my_branches_matches_exclusive_authors_per_clone_not_shared_names"){return;}
+        if !test_support::isolated(
+            "handlers::branches::tests::my_branches_matches_exclusive_authors_per_clone_not_shared_names",
+        ) {
+            return;
+        }
         let mut cleanup = test_support::Cleanup::new();
         let a = cleanup.repo("mine-a").canonicalize().unwrap();
         let b = cleanup.repo("mine-b").canonicalize().unwrap();
@@ -1254,7 +1203,11 @@ mod tests {
 
     #[tokio::test]
     async fn favorites_are_exact_per_clone_and_namespace_after_reopening() {
-        if !test_support::isolated("handlers::branches::tests::favorites_are_exact_per_clone_and_namespace_after_reopening"){return;}
+        if !test_support::isolated(
+            "handlers::branches::tests::favorites_are_exact_per_clone_and_namespace_after_reopening",
+        ) {
+            return;
+        }
         let mut cleanup = test_support::Cleanup::new();
         let a = cleanup.repo("fav-a").canonicalize().unwrap();
         let b = cleanup.repo("fav-b").canonicalize().unwrap();

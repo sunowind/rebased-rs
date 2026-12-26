@@ -23,29 +23,20 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
 use crate::dialog_host::{self, DialogMethods, DialogStep};
-use crate::errors::{bool_field, invalid, str_field, str_list_field, to_json, unknown_method};
+use crate::errors::{bool_field, invalid, str_field, str_list_field, to_json};
 use crate::events;
-use crate::handlers::app::{typed_params, typed_result};
+use crate::handlers::app::open_repo_summary;
 use crate::handlers::dialog::{self, PushPreviewGeneration};
 use crate::handlers::{require_open_repo, require_repo};
 use crate::rpc::RpcError;
 use crate::AppState;
 
-/// Dispatches `ops.*`.
-pub async fn dispatch(
-    app: &AppHandle,
-    state: &AppState,
-    method: &str,
-    params: Option<Value>,
-) -> Result<Value, RpcError> {
-    let params = params.unwrap_or(Value::Null);
-    match method {
-        "rebase" => rebase(app, state, params).await,
-        "worktrees" => worktrees_op(state, params).await,
-        "clone" => clone_repo(state, params).await,
-        "init" => init_repo(state, params).await,
-        other => Err(unknown_method("ops", other)),
-    }
+fn trimmed(value: Option<String>) -> Option<String> {
+    value
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
 }
 
 // ---------------------------------------------------------------- update / reset outcomes
@@ -76,42 +67,43 @@ pub struct RebaseFlags {
 }
 
 impl RebaseFlags {
-    pub fn from_params(params: &Value) -> RebaseFlags {
-        let options: Vec<&str> = params
-            .get("options")
-            .and_then(Value::as_array)
-            .map(|items| items.iter().filter_map(Value::as_str).collect())
-            .unwrap_or_default();
-        let has = |name: &str| options.contains(&name);
+    pub fn from_params(params: &OpsRebaseParams) -> RebaseFlags {
+        let options = params.options.as_deref().unwrap_or_default();
+        let has = |name: &str| options.iter().any(|option| option == name);
         RebaseFlags {
-            root: bool_field(params, "rebaseRoot") || has("root"),
-            update_refs: bool_field(params, "updateRefs") || has("update-refs"),
-            rebase_merges: bool_field(params, "rebaseMerges") || has("rebase-merges"),
-            interactive: bool_field(params, "interactive") || has("interactive"),
-            autosquash: bool_field(params, "autosquash") || has("autosquash"),
+            root: params.rebase_root.unwrap_or(false) || has("root"),
+            update_refs: params.update_refs.unwrap_or(false) || has("update-refs"),
+            rebase_merges: params.rebase_merges.unwrap_or(false) || has("rebase-merges"),
+            interactive: params.interactive.unwrap_or(false) || has("interactive"),
+            autosquash: params.autosquash.unwrap_or(false) || has("autosquash"),
         }
     }
 }
 
-async fn rebase(app: &AppHandle, state: &AppState, params: Value) -> Result<Value, RpcError> {
-    let (root, _repo) = require_repo(state, str_field(&params, "root"))?;
+async fn rebase(
+    app: &AppHandle,
+    state: &AppState,
+    params: OpsRebaseParams,
+) -> Result<Value, RpcError> {
     let flags = RebaseFlags::from_params(&params);
+    let (root, _repo) = require_repo(state, trimmed(params.root))?;
+    let onto = trimmed(params.onto);
+    let base = trimmed(params.upstream).or_else(|| onto.clone());
     if flags.interactive {
         // The dialog edits the todo list of `upstream..HEAD` first.
-        let base = str_field(&params, "upstream").or_else(|| str_field(&params, "onto"));
         crate::handlers::log::open_interactive_rebase_dialog(app, state, &root, base.as_deref())
             .await?;
         return Ok(Value::Null);
     }
-    let upstream = match str_field(&params, "upstream").or_else(|| str_field(&params, "onto")) {
+    let upstream = match base {
         Some(upstream) => upstream,
         // `git rebase --root` takes no upstream argument at all.
         None if flags.root => "HEAD".to_string(),
         None => return Err(invalid("ops.rebase requires an upstream revision")),
     };
     let options = history::RebaseBranchOptions {
-        onto: str_field(&params, "onto"),
-        switch_branch: str_field(&params, "branch"),
+        onto,
+        switch_branch: trimmed(params.branch),
         interactive: false,
         update_refs: flags.update_refs,
         rebase_merges: flags.rebase_merges,
@@ -136,21 +128,21 @@ async fn rebase(app: &AppHandle, state: &AppState, params: Value) -> Result<Valu
 
 // ---------------------------------------------------------------- worktrees
 
-async fn worktrees_op(state: &AppState, params: Value) -> Result<Value, RpcError> {
-    let (root, _repo) = require_repo(state, str_field(&params, "root"))?;
+async fn worktrees_op(state: &AppState, params: OpsWorktreesParams) -> Result<Value, RpcError> {
+    let (root, _repo) = require_repo(state, trimmed(params.root))?;
     let root_path = Path::new(&root);
-    match str_field(&params, "op").as_deref().unwrap_or("list") {
-        "list" => {
+    match params.op {
+        OpsWorktreesAction::List => {
             let list = worktrees::list_worktrees(&state.executor, root_path).await;
             to_json(&list.iter().map(|w| w.info()).collect::<Vec<_>>())
         }
-        "create" => {
+        OpsWorktreesAction::Create => {
             let request = worktrees::CreateWorktreeRequest {
-                path: str_field(&params, "path")
+                path: trimmed(params.path)
                     .ok_or_else(|| invalid("ops.worktrees.create requires a path"))?,
-                reference: str_field(&params, "reference").unwrap_or_else(|| "HEAD".into()),
-                new_branch: str_field(&params, "branch"),
-                force: bool_field(&params, "force"),
+                reference: trimmed(params.reference).unwrap_or_else(|| "HEAD".into()),
+                new_branch: trimmed(params.branch),
+                force: params.force.unwrap_or(false),
             };
             let outcome = worktrees::create_worktree(
                 &state.executor,
@@ -161,45 +153,40 @@ async fn worktrees_op(state: &AppState, params: Value) -> Result<Value, RpcError
             .await?;
             Ok(outcome_json(&outcome))
         }
-        "remove" => {
-            let path = str_field(&params, "path")
+        OpsWorktreesAction::Remove => {
+            let path = trimmed(params.path)
                 .ok_or_else(|| invalid("ops.worktrees.remove requires a path"))?;
             let outcome = worktrees::remove_worktree(
                 &state.executor,
                 root_path,
                 &path,
-                bool_field(&params, "force"),
+                params.force.unwrap_or(false),
                 &RunOptions::default(),
             )
             .await?;
             Ok(outcome_json(&outcome))
         }
-        "prune" => {
+        OpsWorktreesAction::Prune => {
             worktrees::prune_worktrees(&state.executor, root_path).await?;
             Ok(Value::Null)
         }
-        "lock" => {
-            let path = str_field(&params, "path")
+        OpsWorktreesAction::Lock => {
+            let path = trimmed(params.path)
                 .ok_or_else(|| invalid("ops.worktrees.lock requires a path"))?;
             worktrees::set_worktree_lock(
                 &state.executor,
                 root_path,
                 &path,
-                params.get("lock").and_then(Value::as_bool).unwrap_or(true),
-                str_field(&params, "reason").as_deref(),
+                params.lock.unwrap_or(true),
+                trimmed(params.reason).as_deref(),
             )
             .await?;
             Ok(Value::Null)
         }
-        other => Err(invalid(format!("ops.worktrees: unknown op {other:?}"))),
     }
 }
 
-fn require_clone_field(params: &Value, field: &str, reject_ext: bool) -> Result<String, RpcError> {
-    let raw = params
-        .get(field)
-        .and_then(Value::as_str)
-        .ok_or_else(|| invalid(format!("ops.clone requires a {field}")))?;
+fn require_clone_field(raw: &str, field: &str, reject_ext: bool) -> Result<String, RpcError> {
     if raw.chars().any(char::is_control) {
         return Err(invalid(format!(
             "ops.clone {field} contains illegal characters"
@@ -218,29 +205,30 @@ fn require_clone_field(params: &Value, field: &str, reject_ext: bool) -> Result<
     Ok(trimmed.to_string())
 }
 
-async fn clone_repo(state: &AppState, params: Value) -> Result<Value, RpcError> {
-    let url = require_clone_field(&params, "url", true)?;
-    let dir = require_clone_field(&params, "dir", false)?;
-    let depth = params
-        .get("depth")
-        .and_then(Value::as_u64)
-        .map(|d| d as u32);
+async fn clone_repo(
+    state: &AppState,
+    params: OpsCloneParams,
+) -> Result<rebased_types::RepoSummary, RpcError> {
+    let url = require_clone_field(&params.url, "url", true)?;
+    let dir = require_clone_field(&params.dir, "dir", false)?;
     remote::clone_repo(
         &state.executor,
         &url,
         Path::new(&dir),
-        depth,
+        params.depth,
         &RunOptions::default(),
     )
     .await?;
-    let summary = crate::handlers::app::open_repo(state, &dir).await?;
-    Ok(summary)
+    open_repo_summary(state, &dir).await
 }
 
-async fn init_repo(state: &AppState, params: Value) -> Result<Value, RpcError> {
-    let dir = str_field(&params, "dir").ok_or_else(|| invalid("ops.init requires a dir"))?;
+async fn init_repo(
+    state: &AppState,
+    params: OpsInitParams,
+) -> Result<rebased_types::RepoSummary, RpcError> {
+    let dir = trimmed(Some(params.dir)).ok_or_else(|| invalid("ops.init requires a dir"))?;
     remote::init_repo(&state.executor, Path::new(&dir)).await?;
-    crate::handlers::app::open_repo(state, &dir).await
+    open_repo_summary(state, &dir).await
 }
 
 // ---------------------------------------------------------------- outcomes
@@ -3191,7 +3179,7 @@ pub async fn open_rebase_dialog(
 }
 
 // =====================================================================
-// Stage 2A — strongly typed tauri-specta commands. `rebase` / `worktrees`
+// Strongly typed tauri-specta commands. `rebase` / `worktrees`
 // keep a controlled `serde_json::Value` result because the underlying
 // `OperationOutcome` is a tagged union whose shape varies by operation.
 // =====================================================================
@@ -3292,63 +3280,37 @@ pub async fn ops_rebase(
     state: tauri::State<'_, crate::AppState>,
     params: OpsRebaseParams,
 ) -> Result<serde_json::Value, crate::rpc::RpcError> {
-    dispatch(
-        &app,
-        state.inner(),
-        "rebase",
-        Some(typed_params(&params, "ops.rebase")?),
-    )
-    .await
+    rebase(&app, state.inner(), params).await
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn ops_worktrees(
-    app: tauri::AppHandle,
+    _app: tauri::AppHandle,
     state: tauri::State<'_, crate::AppState>,
     params: OpsWorktreesParams,
 ) -> Result<serde_json::Value, crate::rpc::RpcError> {
-    dispatch(
-        &app,
-        state.inner(),
-        "worktrees",
-        Some(typed_params(&params, "ops.worktrees")?),
-    )
-    .await
+    worktrees_op(state.inner(), params).await
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn ops_clone(
-    app: tauri::AppHandle,
+    _app: tauri::AppHandle,
     state: tauri::State<'_, crate::AppState>,
     params: OpsCloneParams,
 ) -> Result<rebased_types::RepoSummary, crate::rpc::RpcError> {
-    let value = dispatch(
-        &app,
-        state.inner(),
-        "clone",
-        Some(typed_params(&params, "ops.clone")?),
-    )
-    .await?;
-    typed_result(value, "ops.clone")
+    clone_repo(state.inner(), params).await
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn ops_init(
-    app: tauri::AppHandle,
+    _app: tauri::AppHandle,
     state: tauri::State<'_, crate::AppState>,
     params: OpsInitParams,
 ) -> Result<rebased_types::RepoSummary, crate::rpc::RpcError> {
-    let value = dispatch(
-        &app,
-        state.inner(),
-        "init",
-        Some(typed_params(&params, "ops.init")?),
-    )
-    .await?;
-    typed_result(value, "ops.init")
+    init_repo(state.inner(), params).await
 }
 
 #[cfg(test)]
@@ -3357,6 +3319,10 @@ mod tests {
     use crate::handlers::test_support;
     use crate::test_state;
     use std::path::PathBuf;
+
+    fn typed_fixture<T: serde::de::DeserializeOwned>(value: Value) -> T {
+        serde_json::from_value(value).unwrap()
+    }
 
     #[test]
     fn outcome_payloads_cover_every_variant() {
@@ -3555,19 +3521,20 @@ mod tests {
     #[test]
     fn rebase_root_flag_never_reads_the_repository_path() {
         let direct = json!({ "root": "/repo", "rebaseRoot": true });
-        assert!(RebaseFlags::from_params(&direct).root);
+        assert!(RebaseFlags::from_params(&typed_fixture(direct)).root);
         let dialog = json!({ "root": "/repo", "upstream": "", "options": ["root"] });
-        assert!(RebaseFlags::from_params(&dialog).root);
+        assert!(RebaseFlags::from_params(&typed_fixture(dialog)).root);
         let plain = json!({ "root": "/repo", "upstream": "main" });
-        assert!(!RebaseFlags::from_params(&plain).root);
+        assert!(!RebaseFlags::from_params(&typed_fixture(plain)).root);
         // A string `root` can never be coerced into `--root`.
-        assert!(!RebaseFlags::from_params(&json!({ "root": "true" })).root);
+        assert!(!RebaseFlags::from_params(&typed_fixture(json!({ "root": "true" }))).root);
         // The other dialog options are honoured as well.
-        let flags = RebaseFlags::from_params(&json!({
+        let flags = RebaseFlags::from_params(&typed_fixture(json!({
             "root": "/repo",
             "options": ["interactive", "update-refs", "rebase-merges"],
-        }));
-        assert!(flags.interactive && flags.update_refs && flags.rebase_merges);
+            "interactive": false, "autosquash": true,
+        })));
+        assert!(flags.interactive && flags.update_refs && flags.rebase_merges && flags.autosquash);
         assert!(!flags.root);
     }
 
@@ -3724,8 +3691,11 @@ mod tests {
         let (resolved, _repo) = require_repo(&state, Some(root.clone())).unwrap();
         assert_eq!(resolved, root);
         // The dialog's `root` option adds `--root`; the `root` key never does.
-        assert!(RebaseFlags::from_params(&json!({ "root": root, "options": ["root"] })).root);
-        assert!(!RebaseFlags::from_params(&json!({ "root": root })).root);
+        assert!(
+            RebaseFlags::from_params(&typed_fixture(json!({ "root": root, "options": ["root"] })))
+                .root
+        );
+        assert!(!RebaseFlags::from_params(&typed_fixture(json!({ "root": root }))).root);
         test_support::assert_clean(&dir);
     }
 
@@ -3738,21 +3708,24 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.to_string_lossy().into_owned();
 
-        let summary = init_repo(&state, json!({ "dir": path.clone() }))
+        let summary = init_repo(&state, typed_fixture(json!({ "dir": path.clone() })))
             .await
             .unwrap();
         // The root is reported canonicalized (`/var` → `/private/var`).
-        assert_eq!(summary["root"], root_of(&dir));
-        assert_eq!(summary["name"], repo_name(&dir));
+        assert_eq!(summary.root, root_of(&dir));
+        assert_eq!(summary.name, repo_name(&dir));
         // A fresh repository: no commits yet (HEAD is unborn).
-        assert_eq!(summary["headShort"], Value::Null);
-        assert!(!summary["activeBranch"].is_null());
-        assert_eq!(summary["hasTrackedChanges"], false);
+        assert!(summary.head_short.is_none());
+        assert!(summary.active_branch.is_some());
+        assert!(!summary.has_tracked_changes);
         assert_eq!(state.repos.repositories().len(), 1);
         assert!(dir.join(".git").is_dir());
 
-        // A missing `dir` is an `invalid` request.
-        let error = init_repo(&state, json!({})).await.unwrap_err();
+        // Missing fields fail deserialization, blank values fail command validation.
+        assert!(serde_json::from_value::<OpsInitParams>(json!({})).is_err());
+        let error = init_repo(&state, typed_fixture(json!({ "dir": "  " })))
+            .await
+            .unwrap_err();
         assert_eq!(error.code, "invalid");
         assert_eq!(error.message, "ops.init requires a dir");
     }
@@ -3780,10 +3753,10 @@ mod tests {
 
         let summary = clone_repo(
             &state,
-            json!({
+            typed_fixture(json!({
                 "url": bare.to_string_lossy(),
                 "dir": target.to_string_lossy(),
-            }),
+            })),
         )
         .await
         .unwrap();
@@ -3792,20 +3765,24 @@ mod tests {
             .unwrap()
             .to_string_lossy()
             .into_owned();
-        assert_eq!(summary["root"], root);
-        assert_eq!(summary["activeBranch"], "main");
+        assert_eq!(summary.root, root);
+        assert_eq!(summary.active_branch.as_deref(), Some("main"));
         assert_eq!(
             std::fs::read_to_string(target.join("b.txt")).unwrap(),
             "second\n"
         );
         assert_eq!(state.store.list_open_repos().unwrap().len(), 1);
 
-        // A missing `url` / `dir` is rejected before git runs.
-        let error = clone_repo(&state, json!({ "dir": "/tmp/x" }))
+        // Missing and empty fields are rejected before git runs.
+        assert!(serde_json::from_value::<OpsCloneParams>(json!({ "dir": "/tmp/x" })).is_err());
+        assert!(serde_json::from_value::<OpsCloneParams>(json!({ "url": "u" })).is_err());
+        let error = clone_repo(&state, typed_fixture(json!({ "url": "", "dir": "/tmp/x" })))
             .await
             .unwrap_err();
         assert_eq!(error.message, "ops.clone requires a url");
-        let error = clone_repo(&state, json!({ "url": "u" })).await.unwrap_err();
+        let error = clone_repo(&state, typed_fixture(json!({ "url": "u", "dir": "" })))
+            .await
+            .unwrap_err();
         assert_eq!(error.message, "ops.clone requires a dir");
 
         for bad in [
@@ -3823,7 +3800,9 @@ mod tests {
             json!({ "url": "   ", "dir": "/tmp/x" }),
             json!({ "url": "https://example.com/a.git", "dir": "   " }),
         ] {
-            let error = clone_repo(&state, bad.clone()).await.unwrap_err();
+            let error = clone_repo(&state, typed_fixture(bad.clone()))
+                .await
+                .unwrap_err();
             assert_eq!(error.code, "invalid", "expected invalid for {bad}");
         }
     }
@@ -3860,9 +3839,12 @@ mod tests {
         let other_before = git(&other, &listing);
         let branches = git(&target, &["show-ref", "--heads"]);
 
-        worktrees_op(&state, json!({ "root": root_of(&target), "op": "prune" }))
-            .await
-            .unwrap();
+        worktrees_op(
+            &state,
+            typed_fixture(json!({ "root": root_of(&target), "op": "prune" })),
+        )
+        .await
+        .unwrap();
 
         let remaining = git(&target, &listing);
         assert!(!remaining.contains("branch refs/heads/gone\n"));
@@ -3891,7 +3873,7 @@ mod tests {
         state.repos.open(Path::new(&root)).await.unwrap();
 
         // list: the main worktree is reported.
-        let list = worktrees_op(&state, json!({ "root": root, "op": "list" }))
+        let list = worktrees_op(&state, typed_fixture(json!({ "root": root, "op": "list" })))
             .await
             .unwrap();
         let entries = list.as_array().unwrap();
@@ -3903,13 +3885,15 @@ mod tests {
         let wt_path = wt.to_string_lossy().into_owned();
         let created = worktrees_op(
             &state,
-            json!({ "root": root, "op": "create", "path": wt_path, "branch": "wt-branch" }),
+            typed_fixture(
+                json!({ "root": root, "op": "create", "path": wt_path, "branch": "wt-branch" }),
+            ),
         )
         .await
         .unwrap();
         assert_eq!(created["status"], "success");
         assert!(wt.is_dir());
-        let list = worktrees_op(&state, json!({ "root": root, "op": "list" }))
+        let list = worktrees_op(&state, typed_fixture(json!({ "root": root, "op": "list" })))
             .await
             .unwrap();
         assert_eq!(list.as_array().unwrap().len(), 2);
@@ -3922,11 +3906,11 @@ mod tests {
         // lock / unlock are visible in the list.
         worktrees_op(
             &state,
-            json!({ "root": root, "op": "lock", "path": wt_path, "reason": "hd" }),
+            typed_fixture(json!({ "root": root, "op": "lock", "path": wt_path, "reason": "hd" })),
         )
         .await
         .unwrap();
-        let list = worktrees_op(&state, json!({ "root": root, "op": "list" }))
+        let list = worktrees_op(&state, typed_fixture(json!({ "root": root, "op": "list" })))
             .await
             .unwrap();
         let locked = list
@@ -3939,7 +3923,7 @@ mod tests {
         assert_eq!(locked["locked"], "hd");
         worktrees_op(
             &state,
-            json!({ "root": root, "op": "lock", "path": wt_path, "lock": false }),
+            typed_fixture(json!({ "root": root, "op": "lock", "path": wt_path, "lock": false })),
         )
         .await
         .unwrap();
@@ -3947,16 +3931,19 @@ mod tests {
         // remove + prune.
         let removed = worktrees_op(
             &state,
-            json!({ "root": root, "op": "remove", "path": wt_path, "force": true }),
+            typed_fixture(json!({ "root": root, "op": "remove", "path": wt_path, "force": true })),
         )
         .await
         .unwrap();
         assert_eq!(removed["status"], "success");
         assert!(!wt.exists());
-        worktrees_op(&state, json!({ "root": root, "op": "prune" }))
-            .await
-            .unwrap();
-        let list = worktrees_op(&state, json!({ "root": root, "op": "list" }))
+        worktrees_op(
+            &state,
+            typed_fixture(json!({ "root": root, "op": "prune" })),
+        )
+        .await
+        .unwrap();
+        let list = worktrees_op(&state, typed_fixture(json!({ "root": root, "op": "list" })))
             .await
             .unwrap();
         assert_eq!(list.as_array().unwrap().len(), 1);
@@ -3976,19 +3963,20 @@ mod tests {
                 "ops.worktrees.lock requires a path",
             ),
         ] {
-            let error = worktrees_op(&state, params).await.unwrap_err();
+            let error = worktrees_op(&state, typed_fixture(params))
+                .await
+                .unwrap_err();
             assert_eq!(error.code, "invalid");
             assert_eq!(error.message, message);
         }
-        let error = worktrees_op(&state, json!({ "root": root, "op": "nope" }))
-            .await
-            .unwrap_err();
-        assert_eq!(error.code, "invalid");
-        assert!(error.message.contains("unknown op"));
+        assert!(serde_json::from_value::<OpsWorktreesParams>(
+            json!({ "root": root, "op": "nope" })
+        )
+        .is_err());
         // A repository that is not open is refused up front.
         let error = worktrees_op(
             &state,
-            json!({ "root": "/tmp/rebased-not-open", "op": "list" }),
+            typed_fixture(json!({ "root": "/tmp/rebased-not-open", "op": "list" })),
         )
         .await
         .unwrap_err();

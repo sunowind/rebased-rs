@@ -28,9 +28,7 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Manager, State};
 
 use crate::dialog_host::{emit_typed_to, show_dialog, DialogMethods, DialogStep};
-use crate::errors::{
-    invalid, not_found, parse_params, str_field, str_list_field, to_json, unknown_method,
-};
+use crate::errors::{invalid, not_found, str_field, str_list_field, to_json};
 use crate::events;
 use crate::handlers::dialog;
 use crate::handlers::ops::outcome_json;
@@ -62,147 +60,62 @@ pub(crate) use checkout::Target as LogResetTarget;
 
 // ---------------------------------------------------------------- namespace
 
-/// Dispatches the namespace-level `log.*` methods.
-pub async fn dispatch_namespace(
-    _app: &AppHandle,
-    state: &AppState,
-    method: &str,
-    params: Option<Value>,
-) -> Result<Value, RpcError> {
-    match method {
-        "openTab" => open_tab(state, params.unwrap_or(Value::Null)).await,
-        "closeTab" => {
-            let p: TabIdParams = parse_params(params, "log.closeTab")?;
-            state.log.close_tab(&p.tab_id).await;
-            Ok(Value::Null)
-        }
-        other => Err(unknown_method("log", other)),
-    }
+// Match str_field for scalar parameters. Array entries remain verbatim.
+fn trimmed(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|s| !s.is_empty())
 }
 
-/// `log.openTab` — creates the tab and loads its first page.
-pub async fn open_tab(state: &AppState, params: Value) -> Result<Value, RpcError> {
-    let request = open_tab_request(state, &params)?;
-    let init = state.log.open_tab(request).await?;
-    to_json(&init)
-}
-
-fn open_tab_request(state: &AppState, params: &Value) -> Result<OpenTabRequest, RpcError> {
-    let mut roots = str_list_field(params, "repoRoots");
+fn tab_request(state: &AppState, params: LogOpenTabParams) -> Result<OpenTabRequest, RpcError> {
+    let mut roots = params.repo_roots.unwrap_or_default();
     if roots.is_empty() {
-        if let Some(root) = str_field(params, "repoRoot") {
-            roots = vec![root];
-        }
+        let root = trimmed(params.repo_root.as_deref())
+            .map(str::to_owned)
+            .or_else(|| state.active_root())
+            .ok_or_else(|| not_found("log.openTab: no repository is open"))?;
+        roots.push(root);
     }
-    if roots.is_empty() {
-        roots = state.active_root().into_iter().collect();
-    }
-    if roots.is_empty() {
-        return Err(not_found("log.openTab: no repository is open"));
-    }
-    let mode = match str_field(params, "mode").as_deref() {
+    let mode = match trimmed(params.mode.as_deref()) {
         Some("history") | Some("fileHistory") => LogMode::History,
         Some("compare") | Some("compareRefs") => LogMode::Compare,
         _ => LogMode::Log,
     };
-    let mut filters: LogFilters = match params.get("filters") {
-        Some(value) if !value.is_null() => serde_json::from_value(value.clone())
-            .map_err(|e| invalid(format!("invalid log filters: {e}")))?,
-        _ => empty_filters(),
-    };
-    let path_list = str_list_field(params, "paths");
-    if !path_list.is_empty() && filters.paths.is_empty() {
-        filters.paths = path_list;
+    let mut filters = params.filters.unwrap_or_else(empty_filters);
+    if filters.paths.is_empty() {
+        filters.paths = params.paths.unwrap_or_default();
     }
-    let options: LogOptions = match params.get("options") {
-        Some(value) if !value.is_null() => serde_json::from_value(value.clone())
-            .map_err(|e| invalid(format!("invalid log options: {e}")))?,
-        _ => default_options(),
-    };
-    let refs = str_list_field(params, "refs");
-    let compare: Option<LogCompare> = match params.get("compare") {
-        Some(value) if !value.is_null() => Some(
-            serde_json::from_value(value.clone())
-                .map_err(|e| invalid(format!("invalid log compare: {e}")))?,
-        ),
-        _ => match refs.as_slice() {
-            [left, right, ..] => Some(LogCompare {
-                ref_name: left.clone(),
-                with: right.clone(),
-            }),
-            _ => None,
-        },
-    };
-    let multi = params
-        .get("multi")
-        .and_then(Value::as_bool)
-        .unwrap_or(roots.len() > 1);
+    let compare = params.compare.or_else(|| {
+        let mut refs = params.refs?.into_iter();
+        Some(LogCompare {
+            ref_name: refs.next()?,
+            with: refs.next()?,
+        })
+    });
     Ok(OpenTabRequest {
         mode,
+        multi: params.multi.unwrap_or(roots.len() > 1),
         repo_roots: roots,
-        multi,
         filters,
-        options,
+        options: params.options.unwrap_or_else(default_options),
         compare,
-        select: str_field(params, "select"),
+        select: trimmed(params.select.as_deref()).map(str::to_owned),
     })
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct TabIdParams {
-    tab_id: String,
+// Existing fixtures use the public wire shape across handler modules.
+#[cfg(test)]
+fn open_tab_request(state: &AppState, params: &Value) -> Result<OpenTabRequest, RpcError> {
+    let params = serde_json::from_value(params.clone())
+        .map_err(|e| invalid(format!("invalid log.openTab params: {e}")))?;
+    tab_request(state, params)
+}
+
+#[cfg(test)]
+pub async fn open_tab(state: &AppState, params: Value) -> Result<Value, RpcError> {
+    let request = open_tab_request(state, &params)?;
+    to_json(&state.log.open_tab(request).await?)
 }
 
 // ---------------------------------------------------------------- instance
-
-/// Dispatches `log:<tabId>`: host methods first, then the engine's table.
-pub async fn dispatch_tab(
-    app: &AppHandle,
-    state: &AppState,
-    tab_id: &str,
-    method: &str,
-    params: Option<Value>,
-) -> Result<Value, RpcError> {
-    let params = params.unwrap_or(Value::Null);
-    match method {
-        "openDiff" => {
-            let root = require_root(state, str_field(&params, "root"))?;
-            let path = str_field(&params, "path")
-                .ok_or_else(|| invalid("log.openDiff requires a path"))?;
-            let before = normalize_revision(&str_field(&params, "left").unwrap_or_default());
-            let after = normalize_revision(&str_field(&params, "right").unwrap_or_default());
-            let mut request = DiffWindowRequest::diff(&root, &path, &before, &after);
-            request.old_path = str_field(&params, "oldPath");
-            windows::open_diff_window(app, &request)?;
-            Ok(Value::Null)
-        }
-        "openBlame" => {
-            let root = require_root(state, str_field(&params, "root"))?;
-            let path = str_field(&params, "path")
-                .ok_or_else(|| invalid("log.openBlame requires a path"))?;
-            let revision = str_field(&params, "revision");
-            let request = DiffWindowRequest::blame(&root, &path, revision.as_deref());
-            windows::open_diff_window(app, &request)?;
-            Ok(Value::Null)
-        }
-        "pickPaths" => pick_paths(app, state, &params).await,
-        // docs/CONTRACTS.md §7 / shell "link commit into the log": selects an
-        // already loaded commit; `selected: false` means "not loaded yet".
-        "selectRow" => {
-            let hash = str_field(&params, "hash")
-                .ok_or_else(|| invalid("log.selectRow requires a hash"))?;
-            let tab = state
-                .log
-                .tab(tab_id)
-                .ok_or_else(|| not_found(format!("no log tab: {tab_id}")))?;
-            let selected = tab.select(&hash).await?;
-            Ok(json!({ "selected": selected }))
-        }
-        "action" => action(app, state, tab_id, params).await,
-        other => tab_call(state, tab_id, other, params).await,
-    }
-}
 
 /// The engine's instance method table (`LogService::dispatch`).
 pub async fn tab_call(
@@ -223,12 +136,13 @@ pub async fn tab_call(
 }
 
 /// `pickPaths`: native file or folder picker, starting at the log repository.
-async fn pick_paths(app: &AppHandle, state: &AppState, params: &Value) -> Result<Value, RpcError> {
-    let root = require_root(state, str_field(params, "root"))?;
-    let directories = params
-        .get("directories")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+async fn pick_paths(
+    app: &AppHandle,
+    state: &AppState,
+    params: LogPickPathsParams,
+) -> Result<Option<Vec<String>>, RpcError> {
+    let root = require_root(state, trimmed(params.root.as_deref()).map(str::to_owned))?;
+    let directories = params.directories.unwrap_or(false);
     let start = root.clone();
     let dialog_app = app.clone();
     let picked = tauri::async_runtime::spawn_blocking(move || {
@@ -243,7 +157,7 @@ async fn pick_paths(app: &AppHandle, state: &AppState, params: &Value) -> Result
     .await
     .map_err(|e| RpcError::new("unknown", format!("file picker task failed: {e}")))?;
     let Some(files) = picked else {
-        return Ok(Value::Null);
+        return Ok(None);
     };
     let mut out: Vec<String> = Vec::new();
     for file in files {
@@ -254,7 +168,7 @@ async fn pick_paths(app: &AppHandle, state: &AppState, params: &Value) -> Result
             .unwrap_or_else(|| path.to_string_lossy().into_owned());
         out.push(rel);
     }
-    Ok(json!(out))
+    Ok(Some(out))
 }
 
 // ---------------------------------------------------------------- events
@@ -385,16 +299,16 @@ pub fn forward_event(app: &AppHandle, event: LogTabEvent) {
 /// `log:<tabId>` / `action { command, args }` — the host half of the log
 /// context menus (p1-log-web-summary.md §2.3). Every command maps onto the
 /// `commit` / `ops` / window / clipboard primitives.
-pub async fn action(
+async fn action(
     app: &AppHandle,
     state: &AppState,
     tab_id: &str,
-    params: Value,
+    params: LogActionParams,
 ) -> Result<Value, RpcError> {
     let command =
-        str_field(&params, "command").ok_or_else(|| invalid("log.action requires a command"))?;
-    let args = params.get("args").cloned().unwrap_or(Value::Null);
-    match command.as_str() {
+        trimmed(Some(&params.command)).ok_or_else(|| invalid("log.action requires a command"))?;
+    let args = params.args.unwrap_or(Value::Null);
+    match command {
         "copy" => {
             let text = str_field(&args, "text")
                 .or_else(|| {
@@ -2710,17 +2624,16 @@ async fn show_in_log(state: &AppState, root: &str, hash: &str) -> Result<Value, 
             }
         }
     }
-    let init = open_tab(
+    let request = tab_request(
         state,
-        json!({
-            "mode": "log",
-            "repoRoots": [root],
-            "multi": false,
-            "select": hash,
-        }),
-    )
-    .await?;
-    Ok(json!({ "tabId": init["tabId"], "selected": true }))
+        LogOpenTabParams {
+            repo_roots: Some(vec![root.to_owned()]),
+            select: Some(hash.to_owned()),
+            ..Default::default()
+        },
+    )?;
+    let init = state.log.open_tab(request).await?;
+    Ok(json!({ "tabId": init.tab_id, "selected": true }))
 }
 
 // ---------------------------------------------------------------- interactive rebase
@@ -3284,40 +3197,7 @@ pub fn commit_diff_request(root: &str, change: &Change, hash: &str) -> DiffWindo
     request
 }
 
-// ---------------------------------------------------------------- Stage 2 typed commands
-//
-// The typed commands below wrap the frozen namespace / tab routers. They keep
-// `dispatch_namespace` and `dispatch_tab` intact (so `rpc.rs` keeps building
-// unchanged) and carry `tabId` as an explicit argument plus a strongly typed
-// request struct — no raw `Value` where a concrete shape exists.
-
-async fn call_namespace(
-    app: &AppHandle,
-    state: &AppState,
-    method: &str,
-    params: &impl Serialize,
-) -> Result<Value, RpcError> {
-    let value = serde_json::to_value(params)
-        .map_err(|e| RpcError::new("unknown", format!("params serialization failed: {e}")))?;
-    dispatch_namespace(app, state, method, Some(value)).await
-}
-
-async fn call_tab(
-    app: &AppHandle,
-    state: &AppState,
-    tab_id: &str,
-    method: &str,
-    params: &impl Serialize,
-) -> Result<Value, RpcError> {
-    let value = serde_json::to_value(params)
-        .map_err(|e| RpcError::new("unknown", format!("params serialization failed: {e}")))?;
-    dispatch_tab(app, state, tab_id, method, Some(value)).await
-}
-
-fn parse_result<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, RpcError> {
-    serde_json::from_value(value)
-        .map_err(|e| RpcError::new("unknown", format!("result serialization failed: {e}")))
-}
+// ---------------------------------------------------------------- typed commands
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -3442,23 +3322,23 @@ pub struct LogSelectRowResult {
 #[tauri::command]
 #[specta::specta]
 pub async fn log_open_tab(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     params: LogOpenTabParams,
 ) -> Result<rebased_types::LogInit, RpcError> {
-    parse_result(call_namespace(&app, state.inner(), "openTab", &params).await?)
+    let request = tab_request(state.inner(), params)?;
+    Ok(state.log.open_tab(request).await?)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn log_close_tab(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     params: LogCloseTabParams,
 ) -> Result<(), RpcError> {
-    call_namespace(&app, state.inner(), "closeTab", &params)
-        .await
-        .map(|_| ())
+    state.log.close_tab(&params.tab_id).await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -3469,9 +3349,19 @@ pub async fn log_open_diff(
     tab_id: String,
     params: LogOpenDiffParams,
 ) -> Result<(), RpcError> {
-    call_tab(&app, state.inner(), &tab_id, "openDiff", &params)
-        .await
-        .map(|_| ())
+    let _ = tab_id;
+    let root = require_root(
+        state.inner(),
+        trimmed(params.root.as_deref()).map(str::to_owned),
+    )?;
+    let path =
+        trimmed(Some(&params.path)).ok_or_else(|| invalid("log.openDiff requires a path"))?;
+    let before = normalize_revision(params.left.as_deref().unwrap_or_default());
+    let after = normalize_revision(params.right.as_deref().unwrap_or_default());
+    let mut request = DiffWindowRequest::diff(&root, path, &before, &after);
+    request.old_path = trimmed(params.old_path.as_deref()).map(str::to_owned);
+    windows::open_diff_window(&app, &request)?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -3482,9 +3372,16 @@ pub async fn log_open_blame(
     tab_id: String,
     params: LogOpenBlameParams,
 ) -> Result<(), RpcError> {
-    call_tab(&app, state.inner(), &tab_id, "openBlame", &params)
-        .await
-        .map(|_| ())
+    let _ = tab_id;
+    let root = require_root(
+        state.inner(),
+        trimmed(params.root.as_deref()).map(str::to_owned),
+    )?;
+    let path =
+        trimmed(Some(&params.path)).ok_or_else(|| invalid("log.openBlame requires a path"))?;
+    let request = DiffWindowRequest::blame(&root, path, trimmed(params.revision.as_deref()));
+    windows::open_diff_window(&app, &request)?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -3495,18 +3392,28 @@ pub async fn log_pick_paths(
     tab_id: String,
     params: LogPickPathsParams,
 ) -> Result<Option<Vec<String>>, RpcError> {
-    parse_result(call_tab(&app, state.inner(), &tab_id, "pickPaths", &params).await?)
+    let _ = tab_id;
+    pick_paths(&app, state.inner(), params).await
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn log_select_row(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     tab_id: String,
     params: LogSelectRowParams,
 ) -> Result<LogSelectRowResult, RpcError> {
-    parse_result(call_tab(&app, state.inner(), &tab_id, "selectRow", &params).await?)
+    let hash =
+        trimmed(Some(&params.hash)).ok_or_else(|| invalid("log.selectRow requires a hash"))?;
+    let tab = state
+        .log
+        .tab(&tab_id)
+        .ok_or_else(|| not_found(format!("no log tab: {tab_id}")))?;
+    // A commit that has not loaded yet returns selected: false.
+    Ok(LogSelectRowResult {
+        selected: tab.select(hash).await?,
+    })
 }
 
 #[tauri::command]
@@ -3517,7 +3424,7 @@ pub async fn log_action(
     tab_id: String,
     params: LogActionParams,
 ) -> Result<Value, RpcError> {
-    call_tab(&app, state.inner(), &tab_id, "action", &params).await
+    action(&app, state.inner(), &tab_id, params).await
 }
 
 #[tauri::command]
@@ -6648,15 +6555,14 @@ mod tests {
     }
 }
 
-/// The typed Stage-2 params must serialize to exactly the frozen wire keys the
-/// legacy `dispatch_namespace` / `dispatch_tab` routers read.
+/// Keep the command wire keys stable.
 #[cfg(test)]
 mod typed_wire_tests {
     use super::*;
     use crate::test_state;
 
     #[test]
-    fn open_tab_params_round_trip_through_the_legacy_request() {
+    fn open_tab_params_round_trip_to_engine_request() {
         let state = test_state();
         let params = LogOpenTabParams {
             repo_roots: Some(vec!["/repo".into()]),
@@ -6690,6 +6596,26 @@ mod typed_wire_tests {
     }
 
     #[test]
+    fn tab_request_trims_scalars_and_preserves_list_entries() {
+        let request = tab_request(
+            &test_state(),
+            LogOpenTabParams {
+                repo_roots: Some(vec![]),
+                repo_root: Some(" /repo ".into()),
+                mode: Some(" history ".into()),
+                paths: Some(vec![" a.rs ".into()]),
+                select: Some("  ".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(request.repo_roots, vec!["/repo"]);
+        assert_eq!(request.mode, LogMode::History);
+        assert_eq!(request.filters.paths, vec![" a.rs "]);
+        assert_eq!(request.select, None);
+    }
+
+    #[test]
     fn tab_params_use_the_frozen_wire_keys() {
         let diff = serde_json::to_value(&LogOpenDiffParams {
             root: Some("/r".into()),
@@ -6709,9 +6635,10 @@ mod typed_wire_tests {
         .unwrap();
         assert_eq!(action, json!({ "command": "copy" }));
 
-        let result: LogSelectRowResult = parse_result(json!({ "selected": true })).unwrap();
+        let result: LogSelectRowResult =
+            serde_json::from_value(json!({ "selected": true })).unwrap();
         assert!(result.selected);
-        let picked: Option<Vec<String>> = parse_result(Value::Null).unwrap();
+        let picked: Option<Vec<String>> = serde_json::from_value(Value::Null).unwrap();
         assert!(picked.is_none());
     }
 }

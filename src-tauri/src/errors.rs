@@ -1,6 +1,7 @@
 //! Structured RPC error constructors shared by the handlers and the window /
 //! dialog plumbing (wire shape: docs/CONTRACTS.md §2.2).
 
+#[cfg(test)]
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value;
@@ -30,6 +31,7 @@ pub fn unsupported(message: impl Into<String>) -> RpcError {
 
 /// Deserializes typed params; missing or malformed payloads reject with the
 /// stable `invalid` code.
+#[cfg(test)]
 pub fn parse_params<T: DeserializeOwned>(
     params: Option<Value>,
     context: &str,
@@ -41,6 +43,7 @@ pub fn parse_params<T: DeserializeOwned>(
 }
 
 /// Deserializes params that are already present (`null` counts as missing).
+#[cfg(test)]
 pub fn parse_value<T: DeserializeOwned>(value: Value, context: &str) -> Result<T, RpcError> {
     if value.is_null() {
         return Err(invalid(format!("{context} requires params")));
