@@ -134,7 +134,7 @@ export interface NewBranchProps {
   renaming?: string;
 }
 
-export function validateBranchName(name: string, p: NewBranchProps, overwrite: boolean): string | undefined {
+function validateBranchName(name: string, p: NewBranchProps, overwrite: boolean): string | undefined {
   if (!name.trim()) return t('Specify name for the new branch');
   if (name === 'HEAD') return t('HEAD is a reserved keyword');
   if (

@@ -85,12 +85,64 @@ export function parseCsv(content: string, delimiter = ',', maxRows = MAX_CSV_ROW
     if (ch === '\r' || ch === '\n') {
       i += ch === '\r' && content[i + 1] === '\n' ? 2 : 1;
       pushRow();
+      if (rows.length >= maxRows) break;
       continue;
     }
     field += ch;
     i++;
   }
-  if (field !== '' || row.length) pushRow();
+  if (rows.length >= maxRows && i < content.length) {
+    // Once the kept buffer is full, count remaining non-blank rows without allocating fields or row arrays.
+    let hasPrevFields = false;
+    let fieldEmpty = true;
+    while (i < content.length) {
+      const ch = content[i];
+      if (quoted) {
+        if (ch === '"') {
+          if (content[i + 1] === '"') {
+            fieldEmpty = false;
+            i += 2;
+            continue;
+          }
+          quoted = false;
+          i++;
+          continue;
+        }
+        fieldEmpty = false;
+        i++;
+        continue;
+      }
+      if (ch === '"' && fieldEmpty) {
+        quoted = true;
+        i++;
+        continue;
+      }
+      if (ch === delimiter) {
+        hasPrevFields = true;
+        fieldEmpty = true;
+        i++;
+        continue;
+      }
+      if (ch === '\r' || ch === '\n') {
+        i += ch === '\r' && content[i + 1] === '\n' ? 2 : 1;
+        if (hasPrevFields || !fieldEmpty) {
+          totalRows++;
+          truncated = true;
+        }
+        hasPrevFields = false;
+        fieldEmpty = true;
+        continue;
+      }
+      fieldEmpty = false;
+      i++;
+    }
+    if (hasPrevFields || !fieldEmpty) {
+      totalRows++;
+      truncated = true;
+    }
+  } else if (field !== '' || row.length) {
+    pushRow();
+  }
 
   let columns = header?.length ?? 0;
   for (const r of rows) columns = Math.max(columns, r.length);

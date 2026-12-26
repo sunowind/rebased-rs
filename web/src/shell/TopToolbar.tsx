@@ -110,7 +110,7 @@ export function TopToolbar(props: TopToolbarProps) {
       <div class="drag-fill" data-tauri-drag-region />
       <ActionButton
         icon="vcs/fetch"
-        tip={t('Fetch')}
+        tip={repos.length > 1 ? t('Fetch All') : t('Fetch')}
         busy={props.busy?.fetch}
         disabled={!active}
         onClick={props.onFetch}

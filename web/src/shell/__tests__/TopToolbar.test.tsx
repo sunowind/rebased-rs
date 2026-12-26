@@ -120,4 +120,49 @@ describe('repository tab keyboard activation', () => {
     expect(pill.textContent).toContain('Detached HEAD');
     expect(pill.getAttribute('data-tip')).toContain('Detached HEAD');
   });
+
+  it('labels the fetch button Fetch for one repo and Fetch All for multiple repos', () => {
+    const alpha = {
+      root: '/repo/alpha',
+      name: 'alpha',
+      activeBranch: 'main',
+      headShort: null,
+      ahead: 0,
+      behind: 0,
+      hasTrackedChanges: false,
+    };
+    const beta = {
+      root: '/repo/beta',
+      name: 'beta',
+      activeBranch: 'dev',
+      headShort: null,
+      ahead: 0,
+      behind: 0,
+      hasTrackedChanges: false,
+    };
+    const baseProps = {
+      activeRoot: alpha.root,
+      consoleVisible: false,
+      branchesOpen: false,
+      branchPillRef: createRef<HTMLButtonElement>(),
+      onSelectRepo: vi.fn(),
+      onCloseRepo: vi.fn(),
+      onPickRepo: vi.fn(),
+      onToggleBranches: vi.fn(),
+      onFetch: vi.fn(),
+      onUpdateProject: vi.fn(),
+      onCommit: vi.fn(),
+      onPush: vi.fn(),
+      onToggleConsole: vi.fn(),
+      onOpenSettings: vi.fn(),
+    };
+
+    const { rerender } = render(<TopToolbar {...baseProps} repos={[alpha]} />);
+    expect(screen.getByRole('button', { name: 'Fetch' }).getAttribute('data-tip')).toBe('Fetch');
+    expect(screen.queryByRole('button', { name: 'Fetch All' })).toBeNull();
+
+    rerender(<TopToolbar {...baseProps} repos={[alpha, beta]} />);
+    expect(screen.getByRole('button', { name: 'Fetch All' }).getAttribute('data-tip')).toBe('Fetch All');
+    expect(screen.queryByRole('button', { name: 'Fetch' })).toBeNull();
+  });
 });

@@ -1,7 +1,7 @@
 // Independent expectations adapted from vs-idea-gittool v0.5.0 mergeModel,
 // mergeResolve and lineDiff tests (Apache-2.0), plus UTF-16 and editor boundaries.
 import { readFileSync } from 'node:fs';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { EditorState, Transaction } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { history, undo, redo, isolateHistory } from '@codemirror/commands';
@@ -38,6 +38,26 @@ describe('actual wasm-bindgen boundary', () => {
     const simple = createMergeModel('const x = 1, y = 2;', 'const x = 10, y = 2;', 'const x = 1, y = 20;', 'none');
     expect(simple.changes[0].canResolve).toBe(true);
     expect(runMergeCommand(simple, { kind: 'resolveChangeAuto', index: 0 }).lines).toEqual(['const x = 10, y = 20;']);
+  });
+
+  it('caches serialized changes and sides across repeated commands with the same identity', () => {
+    const m = createMergeModel('a\nb\nc', 'a\nL\nc', 'a\nR\nc', 'none');
+    const spy = vi.spyOn(JSON, 'stringify');
+    try {
+      const right = runMergeCommand(m, { kind: 'replaceChange', index: 0, side: 'right' });
+      const firstCalls = spy.mock.calls.map((c) => c[0]);
+      expect(firstCalls).toContain(m.changes);
+      expect(firstCalls).toContain(m.sides);
+
+      spy.mockClear();
+      const left = runMergeCommand({ ...m, ...right }, { kind: 'replaceChange', index: 0, side: 'left' });
+      const secondCalls = spy.mock.calls.map((c) => c[0]);
+      expect(secondCalls).not.toContain(m.changes);
+      expect(secondCalls).not.toContain(m.sides);
+      expect(left.lines).toEqual(['a', 'R', 'L', 'c']);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('exposes EOL, trailing newline, diff and error contracts', () => {

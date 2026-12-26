@@ -28,7 +28,7 @@ function RepoRow({ repos, root, setRoot }: { repos: RepoChoice[]; root: string; 
 
 // ------------------------------------------------------------------ Merge (GitMergeDialog)
 
-export const MERGE_OPTIONS: OptionDef[] = [
+const MERGE_OPTIONS: OptionDef[] = [
   {
     id: 'no-ff',
     flag: '--no-ff',
@@ -160,7 +160,7 @@ registerDialog<MergeProps>('ops.merge', ({ props, submit, cancel }) => {
 
 // ------------------------------------------------------------------ Pull (GitPullDialog)
 
-export const PULL_OPTIONS: OptionDef[] = [
+const PULL_OPTIONS: OptionDef[] = [
   {
     id: 'rebase',
     flag: '--rebase',
@@ -302,7 +302,7 @@ registerDialog<PullProps>('ops.pull', ({ props, submit, cancel }) => {
 
 // ------------------------------------------------------------------ Rebase (GitRebaseDialog)
 
-export const REBASE_OPTIONS: OptionDef[] = [
+const REBASE_OPTIONS: OptionDef[] = [
   {
     id: 'onto',
     flag: '--onto',

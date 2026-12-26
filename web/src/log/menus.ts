@@ -431,7 +431,7 @@ function historyMenu(
 export type MergedRef = Ref & { all?: Ref[] };
 
 /** Repository roots a ref belongs to (several for a merged ref). */
-export function refRoots(store: LogStore, r: MergedRef): string[] {
+function refRoots(store: LogStore, r: MergedRef): string[] {
   return r.all ? r.all.map((x) => x.root ?? store.root) : [r.root ?? store.root];
 }
 
@@ -730,7 +730,7 @@ export function changeAction(store: LogStore, id: string, changes: Change[]) {
 }
 
 /** Destructive snapshot restore only runs for one current commit and explicit file selections. */
-export function canRestoreSelectedFiles(store: LogStore, files: Change[]): boolean {
+function canRestoreSelectedFiles(store: LogStore, files: Change[]): boolean {
   const details = store.details;
   const commit = details?.details[0];
   const root = files[0]?.root;

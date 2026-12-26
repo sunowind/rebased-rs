@@ -1,7 +1,7 @@
 // Checks the UI text translations: every string passed to t() (web/src/lib/l10n.ts) must be a plain string
 // literal with a translation in web/l10n/bundle.l10n.<language>.json, with the same {n} placeholders.
 // English is the source text itself (the literal), so only zh-cn has a bundle.
-// Usage: node scripts/l10n-check.mjs   (exits with 1 when a translation is missing or a call does not use a literal)
+// Usage: node scripts/l10n-check.mjs   (exits with 1 when a translation is missing, unused, or a call does not use a literal)
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -49,6 +49,7 @@ for (const lang of LANGS) {
   const unused = Object.keys(bundle).filter(k => !keys.has(k));
   const missing = [...keys.keys()].filter(k => !(k in bundle));
   for (const k of missing) problems.push(`${keys.get(k)}: no ${lang} translation for "${k}"`);
+  for (const k of unused) problems.push(`${bundlePath}: unused ${lang} translation for "${k}"`);
   for (const [k, v] of Object.entries(bundle)) if (keys.has(k) && placeholders(k) !== placeholders(v)) problems.push(`${keys.get(k)}: ${lang} placeholders differ: "${k}" -> "${v}"`);
   console.log(`${lang}: ${keys.size} strings, ${missing.length} missing, ${unused.length} unused`);
 }

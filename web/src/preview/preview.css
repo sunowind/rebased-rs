@@ -62,53 +62,6 @@
   color: var(--fg-secondary);
 }
 
-/* ------------------------------------------------------------------ segmented mode switch */
-
-.segmented {
-  display: inline-flex;
-  align-items: center;
-  flex: none;
-  padding: 1px;
-  border: 1px solid var(--border-control);
-  border-radius: 5px;
-  background: var(--bg-input);
-}
-
-.segmented > button {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 22px;
-  padding: 0 8px;
-  border: none;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--fg-secondary);
-  font: inherit;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.segmented > button:hover:not(:disabled) {
-  color: var(--fg);
-  background: var(--bg-hover);
-}
-
-.segmented > button.selected {
-  color: var(--fg);
-  background: var(--bg-selection);
-}
-
-.segmented > button:disabled {
-  color: var(--fg-disabled);
-  cursor: default;
-}
-
-.segmented > button:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: -1px;
-}
-
 /* ------------------------------------------------------------------ markdown */
 
 .preview-markdown {

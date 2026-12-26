@@ -26,7 +26,6 @@
     "@tauri-apps/api": "^2.5.0",
     "@tauri-apps/plugin-clipboard-manager": "^2.2.0",
     "@tauri-apps/plugin-dialog": "^2.2.0",
-    "@tauri-apps/plugin-opener": "^2.2.0",
     "marked": "^18.4.0",
     "mermaid": "^12.4.1",
     "preact": "^10.26.0"

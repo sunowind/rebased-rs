@@ -191,16 +191,11 @@ export function applyUserEdits(
 /** Runs one merge command on a snapshot; the returned `edits` are applied in order. */
 export function runMergeCommand(snapshot: MergeSnapshot, cmd: MergeCommand): CommandResult {
   try {
-    const json = requireApi().run_merge_command(
-      JSON.stringify({
-        changes: snapshot.changes,
-        sides: snapshot.sides,
-        lines: snapshot.lines,
-        states: snapshot.states,
-        contentModified: snapshot.contentModified,
-      }),
-      JSON.stringify(cmd),
-    );
+    const snapshotJson =
+      `{"changes":${cachedJson(snapshot.changes)},"sides":${cachedJson(snapshot.sides)},` +
+      `"lines":${JSON.stringify(snapshot.lines)},"states":${JSON.stringify(snapshot.states)},` +
+      `"contentModified":${JSON.stringify(snapshot.contentModified)}}`;
+    const json = requireApi().run_merge_command(snapshotJson, JSON.stringify(cmd));
     return JSON.parse(json) as CommandResult;
   } catch (e) {
     throw new Error(`runMergeCommand failed: ${e instanceof Error ? e.message : String(e)}`);

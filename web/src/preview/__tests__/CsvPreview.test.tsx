@@ -78,6 +78,28 @@ describe('parseCsv', () => {
     expect(t.truncated).toBe(false);
     expect(t.totalRows).toBe(2);
   });
+
+  it('counts quoted multiline rows, blank rows and trailing data accurately after truncation', () => {
+    const csv = ['a,b', '1,x', '2,y', '"line1\nline2",z', '"say ""hi""\nthere",w', '', '""', '"",', 'last,row'].join(
+      '\n',
+    );
+    const t = parseCsv(csv, ',', 2);
+    expect(t.header).toEqual(['a', 'b']);
+    expect(t.rows).toEqual([
+      ['1', 'x'],
+      ['2', 'y'],
+    ]);
+    expect(t.truncated).toBe(true);
+    // 2 kept + 2 quoted multiline + 1 empty-quoted-with-delimiter + 1 trailing = 6 (blank and lone "" skipped)
+    expect(t.totalRows).toBe(6);
+  });
+
+  it('does not mark exact cap followed by blank lines as truncated', () => {
+    const t = parseCsv('a\n1\n2\n\n""\n', ',', 2);
+    expect(t.rows).toEqual([['1'], ['2']]);
+    expect(t.truncated).toBe(false);
+    expect(t.totalRows).toBe(2);
+  });
 });
 
 describe('CsvPreview', () => {
