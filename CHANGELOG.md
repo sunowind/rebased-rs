@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.3.12
+
+- Hardened Git argument validation, Tauri capabilities, host lifecycle handling, error feedback, and UI/shell modularity (eliminating host `eval` and calling typed IPC handlers directly).
+- Scoped shared and feature CSS classes with module prefixes, clarified Fetch All, pruned unused code/dependencies/l10n entries, tightened security/clippy gates, and aligned UI test scenarios.
+
+**Download** — Apple Silicon macOS only. The DMG is ad-hoc signed and not notarized. Run `shasum -a 256 -c Rebased_0.3.12_aarch64.dmg.sha256` alongside the DMG.
+
+### 中文摘要
+
+- 加固 Git 参数校验、Tauri capabilities、宿主生命周期、错误反馈与前后端模块化（移除宿主 `eval` 并统一直接调用强类型 IPC handler）。
+- 为共享与功能模块 CSS 类名添加前缀作用域，明确 Fetch All 语义，清理未使用代码/依赖/多语言词条，收紧安全与 clippy 门禁，并对齐 UI 测试场景。
+- 仅支持 Apple Silicon macOS，使用临时签名，未经 Apple 公证。请用随附的 SHA-256 文件校验。
+
 ## v0.3.11
 
 - Dev builds now skip debuginfo for third-party dependencies while keeping it for workspace crates, and use `codegen-units = 64` for `rebased-rs` to reduce incremental rebuild overhead.
