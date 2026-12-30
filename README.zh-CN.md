@@ -20,18 +20,29 @@ Rebased 是一款独立的 macOS Git 客户端，借鉴 IntelliJ IDEA 的 Git �
 
 ## 下载与安装
 
-仅提供 Apple Silicon Mac 安装包。
+Rebased 仅支持 Apple Silicon Mac，需要安装 Git。可运行 `xcode-select --install` 安装命令行工具。编辑提交历史时建议使用 Git 2.40 或更高版本。
 
-1. 需要 Git。可运行 `xcode-select --install` 安装命令行工具。编辑提交历史时建议使用 Git 2.40 或更高版本。
-2. 从[最新正式版](https://github.com/sunowind/rebased-rs/releases/latest)下载 Apple Silicon 版 DMG 及配套的 `.sha256` 文件。将两个文件放在同一目录，把命令中的 `VERSION` 换成下载的版本号，再运行：
+### 通过 Homebrew 安装
+
+```sh
+brew install --cask sunowind/tap/rebased
+```
+
+以后可用 `brew upgrade --cask sunowind/tap/rebased` 升级。
+
+### 手动安装 DMG
+
+1. 从[最新正式版](https://github.com/sunowind/rebased-rs/releases/latest)下载 Apple Silicon 版 DMG 及配套的 `.sha256` 文件。将两个文件放在同一目录，把命令中的 `VERSION` 换成下载的版本号，再运行：
 
    ```sh
    shasum -a 256 -c Rebased_VERSION_aarch64.dmg.sha256
    ```
 
-3. 打开 DMG，将 Rebased 拖入「应用程序」。
+2. 打开 DMG，将 Rebased 拖入「应用程序」。
 
-**首次启动：**安装包使用 **ad-hoc 签名**，没有 Developer ID 签名或 Apple 公证，Gatekeeper 可能阻止首次启动。确认来源可信并完成校验后，可按 [Apple 指引](https://support.apple.com/zh-cn/102445) 在「系统设置 → 隐私与安全性」中选择「仍要打开」。如果校验失败或系统报告恶意软件，请停止安装。
+### 首次启动
+
+安装包使用 **ad-hoc 签名**，没有 Developer ID 签名或 Apple 公证，Gatekeeper 可能阻止首次启动。确认来源可信并完成校验后，可按 [Apple 指引](https://support.apple.com/zh-cn/102445) 在「系统设置 → 隐私与安全性」中选择「仍要打开」。如果校验失败或系统报告恶意软件，请停止安装。
 
 ## 常见问题
 

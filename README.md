@@ -20,18 +20,29 @@ Press **⌘P** to browse files or **⇧⌘P** to find actions.
 
 ## Download and install
 
-Rebased downloads are available for Apple Silicon macOS only.
+Rebased requires an Apple Silicon Mac and Git. Run `xcode-select --install` if you need Git. Git 2.40 or later is recommended for history editing.
 
-1. Install Git if needed (`xcode-select --install`). Git 2.40+ is recommended for history editing.
-2. Download the Apple Silicon DMG and its `.sha256` file from the [latest stable release](https://github.com/sunowind/rebased-rs/releases/latest). Save both files in the same directory, replace `VERSION` with the downloaded version, and run:
+### Install with Homebrew
+
+```sh
+brew install --cask sunowind/tap/rebased
+```
+
+To update later, run `brew upgrade --cask sunowind/tap/rebased`.
+
+### Install from a DMG
+
+1. Download the Apple Silicon DMG and its `.sha256` file from the [latest stable release](https://github.com/sunowind/rebased-rs/releases/latest). Save both files in the same directory, replace `VERSION` with the downloaded version, and run:
 
    ```sh
    shasum -a 256 -c Rebased_VERSION_aarch64.dmg.sha256
    ```
 
-3. Open the DMG and drag Rebased into Applications.
+2. Open the DMG and drag Rebased into Applications.
 
-**First launch:** Builds use **ad-hoc signing**, not Developer ID signing or Apple notarization. Gatekeeper may block the first launch. If you trust the download and have checked it, follow [Apple’s Open Anyway instructions](https://support.apple.com/en-us/102445) in System Settings → Privacy & Security. Stop if the checksum fails or macOS reports malware.
+### First launch
+
+Builds use **ad-hoc signing**, not Developer ID signing or Apple notarization. Gatekeeper may block the first launch. If you trust the download and have checked it, follow [Apple’s Open Anyway instructions](https://support.apple.com/en-us/102445) in System Settings → Privacy & Security. Stop if the checksum fails or macOS reports malware.
 
 ## FAQ
 
