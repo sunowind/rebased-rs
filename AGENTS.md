@@ -31,5 +31,5 @@
 
 ## Release verification
 - Use the repository tauri-package skill for macOS builds. Check Python 3.11+ and jq first. Run `pnpm bump patch` for a patch release, update CHANGELOG.md, then run `python3 scripts/check-version.py "v$(jq -er .version package.json)"`.
-- For release gate edits run `bash scripts/test-release-checks.sh` offline. Keep the same-repository, main, exact SHA and event filters. Wait for the newest matching Checks run to pass before tagging.
-- Verify the newly built DMG with `bash scripts/verify-dmg.sh "$(jq -er .version package.json)"`. Distinguish the local build from the CI artifact. Check the draft's tag commit, downloads and checksum before authorized publication. Keep publication separate from tag creation.
+- For release gate edits run `bash scripts/test-release-checks.sh` offline. Keep the same-repository, main, exact SHA and event filters. Push the prepared version to main and let Checks call Release. Do not wait locally or create a tag by hand. Manual tag pushes retain the exact-commit Checks gate.
+- Verify the newly built DMG with `bash scripts/verify-dmg.sh "$(jq -er .version package.json)"`. Distinguish the local build from the CI artifact. CI tags the checked commit and publishes a new version automatically after verifying both uploaded digests. Treat a version bump pushed to main as a public release.

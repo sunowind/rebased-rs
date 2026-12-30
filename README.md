@@ -73,7 +73,7 @@ pnpm dev
 
 Running `pnpm install` at the repository root enables Husky. Build WASM before the first type check. Husky uses staged paths to select Rust formatting, TypeScript and translation checks. Each selected check reads the working tree. Unstaged changes can block a commit. The hook leaves files and staging untouched. Pushing runs no local checks.
 
-The [Checks workflow](.github/workflows/checks.yml) runs on code pushes and pull requests to main and on manual dispatch. It builds the production web app, checks formatting, lint and binding drift, and runs both Python harness tests and the full Rust and frontend test suites. The Python harness tests do not launch the app; see the [desktop test guide](tests/ui/README.md) for native verification. Tag builds run Vite through Tauri when packaging the DMG. Run the checks locally with the following commands.
+The [Checks workflow](.github/workflows/checks.yml) runs on code pushes and pull requests to main and on manual dispatch. It builds the production web app, checks formatting, lint and binding drift, and runs both Python harness tests and the full Rust and frontend test suites. The Python harness tests do not launch the app; see the [desktop test guide](tests/ui/README.md) for native verification. Release builds run Vite through Tauri when packaging the DMG. Run the checks locally with the following commands.
 
 ```sh
 cargo fmt --all -- --check
@@ -105,7 +105,7 @@ bash scripts/verify-dmg.sh "$(node -p "require('./package.json').version")"
 
 The verification copies the app to a temporary location and checks the signature and architecture without launching the GUI. Optionally run `bash scripts/install-cli.sh` to install the `rebased .` launcher.
 
-Version tags trigger a verified **draft** release. Packaging waits for Checks to pass on the exact tagged commit on main instead of rerunning the test suites. If path filters skip Checks, run Checks manually on main while it still points to that commit. Review the installation and core Git workflows before publishing. If the newest matching run fails or is cancelled, rerun it successfully and retry Release. Test the gate offline with `bash scripts/test-release-checks.sh` (requires jq).
+For a patch release, run `pnpm bump patch`, update the matching `## vX.Y.Z` entry in `CHANGELOG.md`, and push to `main`. Once Checks passes for a version newer than the latest stable release, CI builds and verifies the DMG, tags the checked commit, verifies the uploaded files, and publishes the release automatically. If Checks was skipped, run it manually on `main`.
 
 </details>
 

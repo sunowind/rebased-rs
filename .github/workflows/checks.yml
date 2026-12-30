@@ -73,3 +73,11 @@ jobs:
           wait "$harness"
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: git diff --exit-code -- Cargo.lock pnpm-lock.yaml web/pnpm-lock.yaml
+
+  release:
+    needs: [frontend, checks]
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    permissions:
+      actions: read
+      contents: write
+    uses: ./.github/workflows/release.yml

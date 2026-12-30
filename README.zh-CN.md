@@ -73,7 +73,7 @@ pnpm dev
 
 在根目录运行 `pnpm install` 会启用 Husky。首次检查类型前先构建 WASM。提交前，Husky 根据暂存路径选择 Rust 格式、TypeScript 类型和翻译检查，选中的检查会读取工作区。未暂存的改动也可能阻止提交，钩子不会改写文件或暂存区。推送时不运行本地检查。
 
-向 main 推送代码、向 main 提交 PR 或手动触发 [Checks](.github/workflows/checks.yml) 时，CI 会构建生产版前端、检查格式、lint 和类型绑定是否有差异，并运行两项 Python 测试工具自测以及完整的 Rust 和前端测试。两项 Python 自测不会启动桌面应用；实际原生验收见[桌面测试指南](tests/ui/README.md)。标签构建由 Tauri 在打包 DMG 时调用 Vite。可在本地运行以下检查。
+向 main 推送代码、向 main 提交 PR 或手动触发 [Checks](.github/workflows/checks.yml) 时，CI 会构建生产版前端、检查格式、lint 和类型绑定是否有差异，并运行两项 Python 测试工具自测以及完整的 Rust 和前端测试。两项 Python 自测不会启动桌面应用；实际原生验收见[桌面测试指南](tests/ui/README.md)。发布构建由 Tauri 在打包 DMG 时调用 Vite。可在本地运行以下检查。
 
 ```sh
 cargo fmt --all -- --check
@@ -105,7 +105,7 @@ bash scripts/verify-dmg.sh "$(node -p "require('./package.json').version")"
 
 验证脚本会把应用复制到临时目录，检查签名和架构，不启动桌面界面。需要用 `rebased .` 打开仓库时，可以运行 `bash scripts/install-cli.sh` 安装启动器。
 
-推送版本标签后，工作流通过验证才会生成发布**草稿**。正式发布前需确认安装体验和核心 Git 操作。打包前会等待标签对应提交在 main 上通过 Checks，不会重复跑测试。若路径过滤跳过了 Checks，请在 main 仍指向该提交时手动运行 Checks。 若最新匹配的 Checks 失败或被取消，重新运行并通过后再重试 Release。可用 `bash scripts/test-release-checks.sh` 离线测试发布条件（需要 jq）。
+发布补丁版时运行 `pnpm bump patch`，更新 `CHANGELOG.md` 中对应的 `## vX.Y.Z` 条目并推送到 `main`。Checks 通过且版本高于最新正式版时，流水线会打包并验证 DMG，为该提交创建标签，校验上传文件后自动公开正式版。无需本地等待或手动打标签。若检查被跳过，可在 `main` 手动运行 Checks。
 
 </details>
 
